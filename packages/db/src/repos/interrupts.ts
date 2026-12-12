@@ -1,4 +1,4 @@
-import { botAccessCondition, publishBotChanges } from "./host-access.ts";
+import { botAccessCondition, publishThreadBotChange } from "./host-access.ts";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { ConfirmBlock, InterruptDecision, InterruptKind, InterruptOriginKind, InterruptQuestionAnswer, InterruptQuestions, SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -81,7 +81,7 @@ export async function insertInterruptInTransaction(tx: DbTransaction, input: Ins
     .insert(runInterrupts)
     .values({ ...input, origin: input.origin ?? "ownbot", status: "pending" })
     .returning();
-  await publishBotChanges(tx, [row!.botId]);
+  await publishThreadBotChange(tx, row!);
   return row!;
 }
 
@@ -209,7 +209,7 @@ export async function settleInterruptInTransaction(
       answeringQuestion ? eq(runInterrupts.kind, "question") : undefined))
     .returning();
   if (interrupt) {
-    await publishBotChanges(tx, [interrupt.botId]);
+    await publishThreadBotChange(tx, interrupt);
     return { ok: true, interrupt };
   }
   const [current] = await tx.select().from(runInterrupts).where(scope).limit(1);

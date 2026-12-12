@@ -5,9 +5,10 @@ import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, schedules, sessions, users, userRoles } from "../schema.ts";
+import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, schedules, sessions, threads, users, userRoles } from "../schema.ts";
 import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
+import { publishThreadChangesWhere } from "./thread-changes.ts";
 
 const INVITATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const DEVICE_LIFETIME_MS = 90 * INVITATION_LIFETIME_MS;
@@ -145,6 +146,9 @@ export async function updateHostAccess(db: Db, input: HostAccessChange & { actor
         }
       }
       await publishBotChanges(tx, [bot.id], input.level === "none" ? { also: [person.userId] } : undefined);
+      if (targetRole === "member") {
+        await publishThreadChangesWhere(tx, sql`${threads.botId} = ${bot.id} and ${threads.userId} = ${person.userId}`);
+      }
       target = { botId: bot.id, outcome: input.level };
     } else {
       const [server] = await tx.select({ id: mcpServers.id }).from(mcpServers).where(eq(mcpServers.id, input.resourceId)).for("share");

@@ -10,7 +10,7 @@ import { transitionEffect } from "./effects.ts";
 import { settleInterruptInTransaction } from "./interrupts.ts";
 import { createRun, transitionRun } from "./runs.ts";
 import { lockThreadForWrite } from "./threads.ts";
-import { stageRunOutcome } from "./run-outcome.ts";
+import { publishSettledDeliveryChanges, stageRunOutcome } from "./run-outcome.ts";
 import { inheritChannelTaskRun } from "./channel-tasks.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -430,6 +430,7 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
         finishedAt: new Date(),
       });
       if (!settled.ok) throw new Error(`run ${runId} no longer waits for its answers`);
+      await publishSettledDeliveryChanges(tx, { ...scope, runId });
     }
     const [routine] = run.taskId
       ? await tx.select({ modelId: routineTasks.modelId, thinkingLevel: routineTasks.thinkingLevel, untrustedPayload: routineTasks.untrustedPayload }).from(routineTasks).where(and(eq(routineTasks.id, run.taskId), eq(routineTasks.userId, input.userId), eq(routineTasks.threadId, input.threadId)))

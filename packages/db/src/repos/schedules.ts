@@ -12,6 +12,7 @@ import { lockCurrentBackgroundJob, retireBackgroundJob } from "./job-outbox.ts";
 import { channels, messagingInbound, messagingRunOrigins, backgroundJobs, botHookDeliveries, botIntegrations, bots, jobOutbox, routineTasks, runInterrupts, runs, scheduleCoalesces, scheduleFires, schedules, threads, users } from "../schema.ts";
 import { activeBotAccessCondition, botHookActorCondition, hasActiveBotAccess, hasMemberProvider, hostManagerCondition } from "./host-access.ts";
 import { cancelRoutineFires, pauseRoutines, recordRoutineChange, stageWakeup } from "./routine-pauses.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 
 export type ScheduleRow = typeof schedules.$inferSelect;
 type Fields = Pick<ScheduleRow, "channelId" | "name" | "cron" | "timezone" | "prompt" | "nextRunAt" | "triggers" | "modelId" | "thinkingLevel" | "webhookEnabled" | "githubEnabled" | "messageProvider" | "notify" | "notificationBindingIds">;
@@ -305,7 +306,10 @@ export async function offerDueSchedule(db: Db, input: { userId: string; routineI
         // The fire names its run's thread once the run exists (schedule_fires_run_fk).
         await tx.update(scheduleFires).set({ runThreadId: row.threadId }).where(and(eq(scheduleFires.userId, input.userId), eq(scheduleFires.id, fire.id)));
         if (input.durable) await queueRoutineExecution(tx, { userId: input.userId, threadId: row.threadId, runId });
-        else await tx.insert(backgroundJobs).values({ userId: input.userId, threadId: row.threadId, runId });
+        else {
+          await tx.insert(backgroundJobs).values({ userId: input.userId, threadId: row.threadId, runId });
+          await publishThreadChanges(tx, [row.threadId]);
+        }
       }
     }
     if (fire && missed && missed.getTime() <= now.getTime()) await tx.insert(scheduleCoalesces).values({ userId: input.userId, scheduleId: row.id, cursor: missed, until: now, cron: row.cron, timezone: row.timezone, triggers: row.triggers });

@@ -2,10 +2,11 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
-import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema } from "@ownbot/contracts";
+import { ChangeEventSchema, ChangeNotificationSchema, ChannelHistorySchema, ChannelRecordSchema, CONTEXT_COMPACTED_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import {
-  appendChannelMessage, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease, createBot, createDb, createThread,
-  finishRun, hostBotGrants, publishBotChanges, publishChanges, revokedAccess, revokeUserAccess, updateHostAccess, users, type DatabaseHandle,
+  appendChannelMessage, appendMessages, appendRunBatch, beginRun, botAccessCondition, bots, CHANGE_CHANNEL, changePersonRole, claimRunLease,
+  clearThreadContext, createBot, createDb, createThread, enqueueChatMessage, finishRun, hostBotGrants, loadThreadEvents,
+  publishBotChanges, publishChanges, revokedAccess, revokeUserAccess, updateHostAccess, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
@@ -146,43 +147,83 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     await expectRecipients([shared.id, archived.id], [...managers, granted, ungranted], true);
   });
 
-  test("one LISTEN fans out run activity to the owner and granted member, including the grant revocation", async () => {
+  test("one LISTEN delivers thread changes only to the thread owner and bot changes to the bot audience", async () => {
     const db = scratch.handle.db;
-    const owner = hostOwner;
+    const owner = await seedActor(db);
     const member = await seedActor(db);
     const outsider = await seedActor(db);
-    const bot = await createBot(db, { userId: owner, name: "Shared" });
-    const thread = await createThread(db, { userId: owner, botId: bot.id });
-    const access = { actorId: owner, personId: member, resourceId: bot.id, kind: "bot" as const, termsAccepted: true };
+    const bot = await createBot(db, { userId: hostOwner, name: "Shared" });
+    const access = { actorId: hostOwner, personId: member, resourceId: bot.id, kind: "bot" as const, termsAccepted: true };
+    expect(await updateHostAccess(db, { ...access, personId: owner, level: "chat" })).toBe("changed");
     expect(await updateHostAccess(db, { ...access, level: "chat" })).toBe("changed");
+    const thread = await createThread(db, { userId: owner, botId: bot.id });
 
     const listen = vi.fn(api.listen);
     const app = createApp({ db: api.db, listen });
-    const [ownerNext, memberNext, outsiderNext] = await Promise.all([
-      openEvents(app, owner), openEvents(app, member), openEvents(app, outsider),
+    const [ownerNext, memberNext, outsiderNext, managerNext] = await Promise.all([
+      openEvents(app, owner), openEvents(app, member), openEvents(app, outsider), openEvents(app, hostOwner),
     ]);
     expect(listen).toHaveBeenCalledTimes(1);
     const subscription = await listen.mock.results[0]!.value;
     onTestFinished(() => subscription.unlisten());
 
-    // A later notification for this subscriber makes absence observable without sleeping.
-    async function expectNoEarlierChange(userId: string, next: () => Promise<unknown>) {
+    // A later notification makes both missing and unexpected changes observable without sleeping.
+    async function expectChanges(userId: string, next: () => Promise<ChangeEvent>, expected: ChangeEvent[]) {
       const marker = { topic: "channel" as const, id: crypto.randomUUID() };
       await db.transaction((tx) => publishChanges(tx, [{ userIds: [userId], change: marker }]));
-      expect(await next()).toEqual(marker);
+      const changes = [];
+      for (let change = await next(); change.topic !== "channel" || change.id !== marker.id; change = await next()) {
+        changes.push(change);
+      }
+      expect(changes).toHaveLength(expected.length);
+      expect(changes).toEqual(expect.arrayContaining(expected));
     }
-    async function expectSharedChange() {
-      expect(await ownerNext()).toEqual({ topic: "bots" });
-      expect(await memberNext()).toEqual({ topic: "bots" });
-      await expectNoEarlierChange(outsider, outsiderNext);
+    const threadChange = { topic: "thread", id: thread.id } as const;
+    const botsChange = { topic: "bots" } as const;
+    async function expectThreadChange(withBots = false, withMember = withBots) {
+      await expectChanges(owner, ownerNext, withBots ? [botsChange, threadChange] : [threadChange]);
+      await expectChanges(hostOwner, managerNext, withBots ? [botsChange] : []);
+      await expectChanges(member, memberNext, withMember ? [botsChange] : []);
+      await expectChanges(outsider, outsiderNext, []);
     }
 
     const scope = { userId: owner, threadId: thread.id, runId: crypto.randomUUID() };
+    const rollback = new Error("Roll back admission");
+    await expect(db.transaction(async (tx) => {
+      expect(await beginRun(tx, { ...scope, resume: null, fingerprint: () => null, async admission() {} })).toMatchObject({ ok: true });
+      throw rollback;
+    })).rejects.toBe(rollback);
+    await expectChanges(owner, ownerNext, []);
     expect(await beginRun(db, { ...scope, resume: null, fingerprint: () => null, async admission() {} })).toMatchObject({ ok: true, run: { status: "queued" } });
-    await expectSharedChange();
+    await expectThreadChange(true);
     const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000 });
     if (!lease || typeof lease === "string") throw new Error("Expected the worker to claim the run");
-    await expectSharedChange();
+    await expectThreadChange(true);
+    const userMessageId = crypto.randomUUID();
+    await appendMessages(db, {
+      ...scope, parentId: null, createdAt: new Date(),
+      messages: [{ id: userMessageId, role: "user", content: { text: "Start" }, runId: scope.runId }],
+      batch: { ...scope, lease, pending: [], project: () => [] },
+      events: () => [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId } }],
+    });
+    await expectThreadChange();
+    const messageId = crypto.randomUUID();
+    for (const delta of ["First", "Second", "Third"]) {
+      expect(await appendRunBatch(db, {
+        ...scope, lease, project: () => [], pending: [{ type: "TEXT_MESSAGE_CONTENT", payload: { type: "TEXT_MESSAGE_CONTENT", messageId, delta } }],
+      })).toMatchObject({ ok: true });
+    }
+    expect((await loadThreadEvents(db, scope)).map(({ type }) => type)).toEqual([
+      "RUN_STARTED", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT",
+    ]);
+    await expectChanges(owner, ownerNext, []);
+    expect(await appendRunBatch(db, {
+      ...scope, lease, project: () => [], compaction: { state: null, rotation: false },
+      pending: [{ type: "CUSTOM", payload: { type: "CUSTOM", name: CONTEXT_COMPACTED_EVENT, value: { trigger: "manual", afterMessageId: userMessageId } } }],
+    })).toMatchObject({ ok: true });
+    await expectThreadChange();
+    expect(await enqueueChatMessage(db, { ...scope, id: crypto.randomUUID(), text: "A follow-up" })).toBe("queued");
+    await expectThreadChange();
     expect(await finishRun(db, {
       ...scope, from: ["running"], to: "failed", finishedAt: new Date(),
       batch: { lease, pending: [], project: () => [] },
@@ -190,20 +231,23 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
         { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "interrupted", message: "The run failed." } },
       ],
     })).toMatchObject({ ok: true });
-    await expectSharedChange();
+    await expectThreadChange(true);
+    expect(await clearThreadContext(db, scope)).toMatchObject({ status: "cleared" });
+    await expectThreadChange();
 
     expect(await updateHostAccess(db, { ...access, level: "none" })).toBe("changed");
-    await expectSharedChange();
+    await expectChanges(owner, ownerNext, [botsChange]);
+    await expectChanges(member, memberNext, [botsChange]);
+    await expectChanges(hostOwner, managerNext, [botsChange]);
+    await expectChanges(outsider, outsiderNext, []);
     expect((await app.request(`/api/bots/${bot.id}`, { headers: asUser(member) })).status).toBe(404);
     const runId = crypto.randomUUID();
     expect(await beginRun(db, { ...scope, runId, resume: null, fingerprint: () => null })).toMatchObject({ ok: true });
-    expect(await ownerNext()).toEqual({ topic: "bots" });
-    await expectNoEarlierChange(member, memberNext);
+    await expectThreadChange(true, false);
     expect(await finishRun(db, { ...scope, runId, from: ["running"], to: "completed", finishedAt: new Date(), events: [] })).toMatchObject({ ok: true });
-    expect(await ownerNext()).toEqual({ topic: "bots" });
-    await expectNoEarlierChange(member, memberNext);
+    await expectThreadChange(true, false);
 
-    expect(await revokeUserAccess(db, { userId: member, revokedBy: owner })).toBe(true);
+    expect(await revokeUserAccess(db, { userId: member, revokedBy: hostOwner })).toBe(true);
     // The feed rechecks the credential before each write, so a revoked member gets no further changes.
     await expect(memberNext()).rejects.toThrow("The change stream ended");
     expect((await app.request("/api/events", { headers: asUser(member) })).status).toBe(401);
@@ -241,8 +285,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     expect(ChannelHistorySchema.parse(await history.json()).messages).toMatchObject([{ text: "A channel update" }]);
 
     expect(await changePersonRole(db, { actorId: hostOwner, personId: owner, role: "member" })).toBe(true);
-    expect(await ownerNext()).toEqual({ topic: "bots" });
-    expect(await ownerNext()).toEqual({ topic: "channel", id: channel.id });
+    expect([await ownerNext(), await ownerNext()]).toEqual(expect.arrayContaining([
+      { topic: "bots" }, { topic: "channel", id: channel.id },
+    ]));
     expect((await app.request(`/api/channels/${channel.id}/messages`, { headers })).status).toBe(404);
     // Background writers can still finish a channel write after the owner loses manager access.
     const message = await appendChannelMessage(db, { actor: { kind: "person", userId: owner }, channelId: channel.id, text: "No longer visible" });

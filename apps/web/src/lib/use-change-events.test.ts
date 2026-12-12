@@ -21,7 +21,7 @@ function connect() {
   const invalidate = vi.spyOn(client, "invalidateQueries");
   const close = subscribeToChanges(client);
   const source = TestEventSource.current;
-  return { invalidate, close, source };
+  return { client, invalidate, close, source };
 }
 
 test("bot, channel and computer activity events invalidate the matching queries", () => {
@@ -49,15 +49,41 @@ test("bot, channel and computer activity events invalidate the matching queries"
 });
 
 test("every ready frame refreshes all mapped topics", () => {
-  const { source, invalidate, close } = connect();
+  const { client, source, invalidate, close } = connect();
+  const first = queryKeys.threadMessages(crypto.randomUUID());
+  const secondId = crypto.randomUUID();
+  const second = queryKeys.threadMessages(secondId);
+  const earlier = queryKeys.earlierThreadMessages(secondId, 5);
+  const botChats = queryKeys.botChats(crypto.randomUUID());
+  const surface = queryKeys.threadSurface(secondId, crypto.randomUUID());
   for (let i = 0; i < 2; i++) {
+    for (const key of [first, second, earlier, botChats, surface]) client.setQueryData(key, {});
     source.dispatchEvent(new Event("ready"));
-    expect(invalidate.mock.calls).toEqual([
+    expect(invalidate.mock.calls).toEqual(expect.arrayContaining([
       [{ queryKey: queryKeys.bots }],
       [{ queryKey: queryKeys.channels }],
-      [{ queryKey: ["computer-activity"] }],
-    ]);
+      [{ queryKey: queryKeys.computerActivities }],
+      [{ queryKey: queryKeys.chatList }],
+    ]));
+    for (const key of [first, second, earlier, botChats]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(surface)?.isInvalidated).toBe(false);
     invalidate.mockClear();
   }
+  close?.();
+});
+
+test("a thread event invalidates its histories and the chat list", () => {
+  const { client, source, close } = connect();
+  const threadId = crypto.randomUUID();
+  const current = queryKeys.threadMessages(threadId);
+  const earlier = queryKeys.earlierThreadMessages(threadId, 5);
+  const other = queryKeys.threadMessages(crypto.randomUUID());
+  const botChats = queryKeys.botChats(crypto.randomUUID());
+  for (const key of [current, earlier, other, queryKeys.chatList, botChats]) client.setQueryData(key, {});
+
+  source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: threadId }) }));
+
+  for (const key of [current, earlier, queryKeys.chatList, botChats]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   close?.();
 });

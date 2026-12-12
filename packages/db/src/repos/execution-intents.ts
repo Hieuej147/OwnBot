@@ -7,6 +7,7 @@ import { lockThreadForWrite } from "./threads.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 import { withRunLease } from "./run-leases.ts";
 import { wakeBotWaits, wokenWaitsText } from "./bot-waits.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 
 /** Called inside admission's transaction; the durable input and queue intent cannot split. */
 export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, value: ExecutionIntent): Promise<void> {
@@ -17,6 +18,7 @@ export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, v
   )).returning({ id: runs.id });
   if (!row) throw new Error("Execution intent requires a queued owned run");
   await stageBackgroundJob(tx, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
+  await publishThreadChanges(tx, [scope.threadId]);
 }
 
 export async function loadExecutionIntent(db: Db, scope: RunScope): Promise<ExecutionIntent | undefined> {

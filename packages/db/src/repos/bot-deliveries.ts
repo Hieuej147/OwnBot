@@ -10,6 +10,7 @@ import { deferBackgroundJob, isCurrentBackgroundJob, lockCurrentBackgroundJob, r
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { createThread } from "./threads.ts";
 import { transitionEffect } from "./effects.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 
 type InboxScope = { userId: string; botId: string };
 
@@ -166,8 +167,15 @@ async function deliveryEndpoints(tx: DbTransaction, scope: {
   return { source, targets, senderName: sender.name };
 }
 
-async function publishDeliveryChanges(tx: DbTransaction, deliveries: readonly Pick<Delivery, "senderBotId" | "recipientBotId">[]) {
+const deliveryThreads = { sourceThreadId: botDeliveries.sourceThreadId, recipientThreadId: botDeliveries.recipientThreadId };
+
+async function publishDeliveryThreadChanges(tx: DbTransaction, deliveries: readonly Pick<Delivery, keyof typeof deliveryThreads>[]) {
+  await publishThreadChanges(tx, deliveries.flatMap(({ sourceThreadId, recipientThreadId }) => [sourceThreadId, recipientThreadId]));
+}
+
+async function publishDeliveryChanges(tx: DbTransaction, deliveries: readonly Pick<Delivery, "senderBotId" | "recipientBotId" | keyof typeof deliveryThreads>[]) {
   await publishBotChanges(tx, deliveries.flatMap(({ senderBotId, recipientBotId }) => [senderBotId, recipientBotId]));
+  await publishDeliveryThreadChanges(tx, deliveries);
 }
 
 async function insertDelivery(tx: DbTransaction, input: typeof botDeliveries.$inferInsert): Promise<Delivery | undefined> {
@@ -346,6 +354,7 @@ export async function dispatchBotDelivery(db: Db, scope: DeliveryScope, jobRecei
     if (bot && thread.archivedAt && fallbackThread?.botId === bot.id) {
       await tx.update(botDeliveries).set({ recipientThreadId: fallbackThread.id, redirectedFromThreadId: thread.id }).where(deliveryKey(scope));
       await deferBackgroundJob(tx, jobReceipt);
+      await publishThreadChanges(tx, [delivery.sourceThreadId, thread.id, fallbackThread.id]);
       return;
     }
     const [inbox] = delivery.replyToMessageId ? [] : await tx.select({ threadId: botInboxes.threadId }).from(botInboxes).where(and(
@@ -441,7 +450,7 @@ export async function interruptBotWork(db: Db, input: {
       or(isNull(botDeliveries.replyToMessageId), eq(botDeliveries.expectsReply, true)),
       // This call's own notice, on a repeat, is not work to take back.
       or(isNull(botDeliveries.originEffectId), ne(botDeliveries.originEffectId, input.effectId)),
-    )).returning({ id: botDeliveries.id });
+    )).returning(deliveryThreads);
     const cancelledMessages = cancelled.length;
     const working = await tx.select({ delivery: botDeliveries, run: { threadId: runs.threadId, id: runs.id } }).from(botDeliveries)
       .innerJoin(runs, and(eq(runs.threadId, botDeliveries.recipientThreadId), eq(runs.id, botDeliveries.recipientRunId)))
@@ -453,6 +462,7 @@ export async function interruptBotWork(db: Db, input: {
     const turn = run ? working.filter((row) => row.run.threadId === run.threadId && row.run.id === run.id).map((row) => row.delivery) : [];
     if (run && !turn.every((delivery) => delivery.senderBotId === input.callerBotId)) {
       if (cancelledMessages) await publishBotChanges(tx, [input.callerBotId, targetBotId]);
+      await publishDeliveryThreadChanges(tx, cancelled);
       return {
         status: "refused", reason: turn.some((delivery) => delivery.senderBotId === input.callerBotId) ? "shared_work" : "other_work",
         cancelledMessages,
@@ -461,24 +471,27 @@ export async function interruptBotWork(db: Db, input: {
     if (run) {
       const stopped = turn.map((delivery) => delivery.id);
       // A stopped request sends no automatic reply when its run ends.
-      await tx.update(botDeliveries).set({ interruptedAt: sql`now()` }).where(and(
+      const interrupted = await tx.update(botDeliveries).set({ interruptedAt: sql`now()` }).where(and(
         eq(botDeliveries.userId, input.userId), inArray(botDeliveries.id, stopped), isNull(botDeliveries.interruptedAt),
-      ));
+      )).returning(deliveryThreads);
+      cancelled.push(...interrupted);
       // One notice per call: a repeat of the same effect finds the one already sent.
       const [sent] = await tx.select({ id: botDeliveries.id }).from(botDeliveries).where(and(
         eq(botDeliveries.userId, input.userId), eq(botDeliveries.originEffectId, input.effectId), eq(botDeliveries.recipientBotId, targetBotId),
       )).limit(1);
       if (!sent) {
-        await insertDelivery(tx, {
+        const notice = await insertDelivery(tx, {
           userId: input.userId, senderBotId: input.callerBotId, senderName: caller.name,
           sourceThreadId: input.sourceThreadId, sourceRunId: input.sourceRunId,
           recipientBotId: targetBotId, recipientThreadId: run.threadId,
           originEffectId: input.effectId, argsFingerprint: input.argsFingerprint,
           text: interruptionNotice(caller.name, stopped, input.reason), expectsReply: false,
         });
+        if (notice) cancelled.push(notice);
       }
     }
     if (run || cancelledMessages) await publishBotChanges(tx, [input.callerBotId, targetBotId]);
+    await publishDeliveryThreadChanges(tx, cancelled);
     return {
       status: "done", interruptedRunId: run?.id ?? null, cancelledMessages,
       ...(run ? { stop: { threadId: run.threadId, runId: run.id } } : {}),
@@ -518,7 +531,7 @@ export async function admitSteeredDelivery(db: Db, scope: { userId: string; thre
     const [delivery] = await tx.update(botDeliveries).set({ status: "admitted", recipientRunId: scope.runId, recipientMessageId: scope.messageId }).where(and(
       eq(botDeliveries.userId, scope.userId), eq(botDeliveries.id, scope.deliveryId), eq(botDeliveries.recipientThreadId, scope.threadId),
       eq(botDeliveries.status, "queued"), isNull(botDeliveries.attachments),
-    )).returning({ senderBotId: botDeliveries.senderBotId, recipientBotId: botDeliveries.recipientBotId });
+    )).returning({ ...deliveryThreads, senderBotId: botDeliveries.senderBotId, recipientBotId: botDeliveries.recipientBotId });
     if (delivery) await publishDeliveryChanges(tx, [delivery]);
     return delivery !== undefined;
   });

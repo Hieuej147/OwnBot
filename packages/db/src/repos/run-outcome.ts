@@ -1,12 +1,21 @@
 import { and, eq, sql } from "drizzle-orm";
 import { PROVIDER_RUN_ERROR_MESSAGES as provider } from "@ownbot/contracts";
-import { events, routineTasks, schedules } from "../schema.ts";
+import { botDeliveries, events, routineTasks, schedules, threads } from "../schema.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 import type { DbTransaction } from "../client.ts";
 import type { Run } from "../schema.ts";
 import { stageChatQueue } from "./chat-queue.ts";
 import { stageBotReply } from "./bot-deliveries.ts";
 import { stageChannelTaskResult } from "./channel-tasks.ts";
+import { publishThreadChangesWhere } from "./thread-changes.ts";
+
+/** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
+export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
+  await publishThreadChangesWhere(tx, sql`exists (select 1 from ${botDeliveries}
+    where ${botDeliveries.sourceThreadId} = ${threads.id} and ${botDeliveries.userId} = ${scope.userId}
+      and ${botDeliveries.recipientThreadId} = ${scope.threadId} and ${botDeliveries.recipientRunId} = ${scope.runId}
+      and not ${botDeliveries.expectsReply} and ${botDeliveries.interruptedAt} is null)`);
+}
 
 /**
  * Stages queued chat work, private bot replies and channel task results. Every terminal writer calls this in the transaction that ends the run.
@@ -30,5 +39,6 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   }
   await stageChatQueue(tx, { userId, threadId: run.threadId, runId: run.id });
   await stageBotReply(tx, userId, run);
+  await publishSettledDeliveryChanges(tx, { userId, threadId: run.threadId, runId: run.id });
   await stageChannelTaskResult(tx, userId, run);
 }

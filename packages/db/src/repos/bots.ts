@@ -7,6 +7,7 @@ import { channelThreadGuard } from "./threads.ts";
 import { hasBotMemoryEmbeddings, stageBotMemorySync } from "./bot-memory-embeddings.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
+import { publishThreadChangesWhere } from "./thread-changes.ts";
 
 export interface BotFields {
   name: string;
@@ -234,6 +235,14 @@ export async function updateBot(
       ...(input.memberActorId ? { memberEdited: true } : {}),
     }).where(and(scope, input.memberActorId ? botAccessCondition(input.memberActorId, "manage") : undefined)).returning();
     if (revokedUsers.length) await publishBotChanges(tx, [input.botId], { also: revokedUsers });
+    if (bot && (input.fields.provider !== undefined || input.fields.modelId !== undefined || input.fields.runtimeKind !== undefined)) {
+      await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
+    }
+    if (bot && input.fields.name !== undefined) {
+      await publishThreadChangesWhere(tx, sql`exists (select 1 from ${botDeliveries}
+        where ${botDeliveries.recipientBotId} = ${bot.id} and ${botDeliveries.userId} = ${threads.userId}
+          and (${botDeliveries.sourceThreadId} = ${threads.id} or ${botDeliveries.recipientThreadId} = ${threads.id}))`);
+    }
     return bot;
   });
 }
@@ -281,6 +290,7 @@ export async function archiveBot(
     // Archiving pauses the bot's routines (rakazo wakeRoutine); a person re-enables them.
     if (bot) {
       await publishBotChanges(tx, [bot.id], { includeArchived: true });
+      await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
       await pauseRoutines(tx, and(eq(schedules.botId, bot.id), eq(schedules.enabled, true))!, input.actorId ?? input.userId, "bot_archived");
       if (input.semanticMemoryEnabled || await hasBotMemoryEmbeddings(tx, input)) await stageBotMemorySync(tx, input);
     }

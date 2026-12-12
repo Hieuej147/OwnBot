@@ -4,6 +4,9 @@ import { queryKeys } from "@ownbot/client-core";
 import { ChangeEventSchema } from "@ownbot/contracts";
 import { CHANGE_EVENTS_URL } from "../api/events";
 
+const [threadKey, , currentHistoryKey] = queryKeys.threadMessages("");
+const [, , earlierHistoryKey] = queryKeys.earlierThreadMessages("", 0);
+
 export function subscribeToChanges(client: QueryClient): (() => void) | undefined {
   if (typeof EventSource === "undefined") return;
   const source = new EventSource(CHANGE_EVENTS_URL, { withCredentials: true });
@@ -28,12 +31,19 @@ export function subscribeToChanges(client: QueryClient): (() => void) | undefine
       case "computer-activity":
         void client.invalidateQueries({ queryKey: queryKeys.computerActivity(change.id) });
         break;
+      case "thread":
+        void client.invalidateQueries({ queryKey: queryKeys.threadMessages(change.id) });
+        void client.invalidateQueries({ predicate: ({ queryKey: [root, id, kind] }) => root === threadKey && id === change.id && kind === earlierHistoryKey });
+        void client.invalidateQueries({ queryKey: queryKeys.chatList });
+        break;
     }
   });
   source.addEventListener("ready", () => {
     void client.invalidateQueries({ queryKey: queryKeys.bots });
     void client.invalidateQueries({ queryKey: queryKeys.channels });
     void client.invalidateQueries({ queryKey: queryKeys.computerActivities });
+    void client.invalidateQueries({ predicate: ({ queryKey: [root, , kind] }) => root === threadKey && (kind === currentHistoryKey || kind === earlierHistoryKey) });
+    void client.invalidateQueries({ queryKey: queryKeys.chatList });
   });
   return () => source.close();
 }
