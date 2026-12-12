@@ -19,6 +19,7 @@ export function createRunErrorStore(): RunErrorStore {
   const notify = () => listeners.forEach((listener) => listener());
   return {
     report(threadKey, error, runId) {
+      if ("code" in error && error.code === "cancelled") return;
       // History polling can return the same failure after the person has dismissed it.
       if (runId !== undefined) {
         if (reportedRuns.get(threadKey) === runId) return;

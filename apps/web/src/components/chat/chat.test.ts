@@ -49,15 +49,14 @@ function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse = { m
     createElement(Chat, { bot: bot(runtime), motion: "idle", threadId, overlay })));
 }
 
-test("the transcript bounds the overlay above the composer", async () => {
+test("provider updates sit above the transcript and composer in the chat layout", async () => {
   mounted = await mountChat(remoteRuntime, undefined, createElement("section", { "aria-label": "Provider updates" }));
   const { container } = mounted;
   const overlay = container.querySelector('[aria-label="Provider updates"]');
   const viewport = container.querySelector("[data-viewport]");
   const composer = container.querySelector('[aria-label="Message"]');
-  expect(viewport?.parentElement?.classList.contains("relative")).toBe(true);
-  expect(overlay?.parentElement).toBe(viewport?.parentElement);
-  expect(viewport?.parentElement?.contains(composer)).toBe(false);
+  expect(overlay?.nextElementSibling).toBe(viewport?.parentElement);
+  expect(overlay?.parentElement?.contains(composer)).toBe(true);
 });
 
 test.each([

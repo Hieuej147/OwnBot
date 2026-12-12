@@ -27,6 +27,8 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner at durable history changes. Refresh that thread's history and the chat list. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. |
+| `GET /api/usage` | `UsageQuerySchema` and `UsageResponseSchema`. Pass `provider` to limit the authenticated user's summary to calls recorded for that CLI. |
+| `GET /api/bots/:botId/sandbox/activity` | `ComputerActivitySchema`. Each recent shell activity includes the command when recorded, its status and the end of its recorded output. |
 | `GET /api/routines`, `POST /api/routines/:id/run` | Routine contracts in [schedules.ts](src/schedules.ts). |
 | `POST /api/me/leave` | A signed-in member or administrator leaves the host. A 204 revokes their browser sessions and device keys, stops their automations and retains their data. The owner is protected. |
 | `POST /api/admin/people/:personId/revoke`, `POST /api/admin/people/:personId/restore` | Host management operations return 204. Restore permits a new sign-in. Prior keys, sessions, approvals and automation remain revoked. |

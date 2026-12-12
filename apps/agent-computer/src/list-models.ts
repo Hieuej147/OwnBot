@@ -12,6 +12,7 @@ const LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
 type Effort = typeof LEVELS[number];
 type Model = { id: string; name: string; efforts: Effort[]; defaultEffort?: Effort; isDefault?: boolean };
 const MAX_MODELS = 1000;
+const CLI_EXIT_GRACE_MS = 3_000;
 const KEY_FILE = "/opt/ownbot/provider-home/.ownbot-api-key";
 const TOKEN = /\b(?:(?:sk-(?:ant-|proj-)?|gh[opurs]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/;
 const clientInfo = { name: "ownbot", version: "1" };
@@ -74,21 +75,31 @@ function peer(protocol: Protocol, cli: string, args: string[], env: NodeJS.Proce
   let bytes = 0;
   let closed = false;
   const lines = createInterface({ input: child.stdout });
-  function close() {
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
+  function finish() {
     if (closed) return;
     closed = true;
-    child.kill("SIGKILL");
     lines.close();
     clearTimeout(timeout);
     for (const settle of pending.values()) settle();
   }
-  const timeout = setTimeout(close, 55_000);
-  child.on("error", close);
-  child.on("close", close);
-  child.stdin.on("error", close);
+  function abort() {
+    finish();
+    clearTimeout(exitTimer);
+    child.kill("SIGKILL");
+    child.stdout.destroy();
+  }
+  const timeout = setTimeout(abort, 55_000);
+  child.on("error", abort);
+  child.on("close", () => {
+    clearTimeout(exitTimer);
+    finish();
+  });
+  child.stdin.on("error", abort);
+  lines.on("error", abort);
   child.stdout.prependListener("data", (chunk: Buffer) => {
     bytes += chunk.length;
-    if (bytes > (protocol === "codex" ? 12 : 32) * 1024 * 1024) close();
+    if (bytes > (protocol === "codex" ? 12 : 32) * 1024 * 1024) abort();
   });
   const send = (frame: Row) => child.stdin.write(`${JSON.stringify(frame)}\n`);
   const rpc = (frame: Row) => send(protocol === "acp" || protocol === "muse" ? { jsonrpc: "2.0", ...frame } : frame);
@@ -115,7 +126,16 @@ function peer(protocol: Protocol, cli: string, args: string[], env: NodeJS.Proce
     }
   });
   return {
-    close, configs, notify: (method: string) => rpc({ method }),
+    abort,
+    close() {
+      if (closed) return;
+      finish();
+      exitTimer = setTimeout(abort, CLI_EXIT_GRACE_MS);
+      // Closing readline pauses stdout. Keep draining while the provider shuts down.
+      child.stdout.resume();
+      child.stdin.end();
+    },
+    configs, notify: (method: string) => rpc({ method }),
     request(method: string, params: Row = {}, wait = 40_000): Promise<Row> {
       if (closed) return Promise.reject(new Refused(undefined));
       const id = protocol === "pi" || protocol === "claude" ? `ownbot-${++sequence}` : ++sequence;
@@ -356,9 +376,11 @@ async function main([protocol, cli, ...args]: string[]) {
     }
     const result = ProviderModelsSchema.parse({ models: [...models.values()] });
     process.stdout.write(`${JSON.stringify(result)}\n`);
-  } finally {
-    connection.close();
+  } catch (error) {
+    connection.abort();
+    throw error;
   }
+  connection.close();
 }
 
 if (import.meta.main) main(process.argv.slice(2)).catch(() => { process.exitCode = 1; });

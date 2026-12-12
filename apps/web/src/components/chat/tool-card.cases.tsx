@@ -61,6 +61,18 @@ describe("ToolCard Trace", () => {
     expect(mounted.container.querySelector("img")).toBeNull();
   });
 
+  it("keeps visual validation details inside the failed step", async () => {
+    const result = { code: "invalid_arguments", retriesLeft: 2, issues: [{ message: "Use a documented template." }] };
+    mounted = await mount(<Card {...part({ toolName: "ui_show", result: JSON.stringify(result), artifact: { error: result.code }, isError: true })} />);
+    const step = mounted.container.querySelector('[data-tool="ui_show"]')!;
+    expect(step.querySelector('[data-slot="trace-title"]')?.textContent).toBe("Show visual");
+    expect([...step.children].some((child) => child.tagName === "P")).toBe(false);
+    const trigger = button(mounted.container, "Show visual");
+    await click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(step.textContent).toContain("Use a documented template.");
+  });
+
   it("only links safe search results", async () => {
     const Search = toolCards.by_name.web_search;
     mounted = await mount(<Search {...part({ toolName: "web_search", result: { results: [

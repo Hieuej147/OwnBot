@@ -63,6 +63,29 @@ test("the global inbox opens the computer panel for a pending takeover", async (
   }
 });
 
+test.each([undefined, "thread"])("shows all command arguments and only offers Open chat outside the thread (%s)", async (liveThreadId) => {
+  mocks.items = [{
+    interruptId: "interrupt", botId: "bot", threadId: "thread", toolName: "run_command", kind: "approval_required",
+    arguments: '{"command":"uptime","description":"Check uptime","timeout":10,"background":false}',
+    message: "Approve?", live: true, answerInChat: false, createdAt: new Date(0).toISOString(), expiresAt: new Date(0).toISOString(),
+  }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, {
+    botName: () => "Bot", ...(liveThreadId ? { liveThreadId } : {}),
+  })));
+  try {
+    const { container } = mounted;
+    expect.soft(container.textContent).toContain("Run command");
+    expect.soft(container.querySelector("pre code")?.textContent).toBe("uptime");
+    expect.soft([...container.querySelectorAll("p")].some((p) => p.textContent === "Check uptime")).toBe(true);
+    expect.soft(container.textContent).toContain("run_command");
+    expect.soft(container.textContent).toMatch(/"timeout":\s*10/);
+    expect.soft(container.textContent).toMatch(/"background":\s*false/);
+    expect.soft([...container.querySelectorAll("a")].some((link) => link.textContent === "Open chat")).toBe(!liveThreadId);
+  } finally {
+    mounted.unmount();
+  }
+});
+
 test("a member's inbox does not poll for computer takeovers or show a cached takeover", async () => {
   mocks.pollTakeovers.mockClear();
   mocks.role = "member";

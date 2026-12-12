@@ -384,6 +384,8 @@ describe.skipIf(!enabled)("HTTP error contract (Postgres)", () => {
       "search: blank query": { send: as("GET", "/api/search?q=%20"), expected: json(400, { error: "invalid_query" }) },
       "usage: unknown parameter": { send: as("GET", "/api/usage?tz=UTC"), expected: json(400, { error: "invalid_query" }) },
       "usage: range over 366 days": { send: as("GET", "/api/usage?from=2024-01-01&to=2025-12-31"), expected: json(400, { error: "invalid_query" }) },
+      "usage: unknown provider": { send: as("GET", "/api/usage?provider=unknown"), expected: json(400, { error: "invalid_query" }) },
+      "usage: repeated provider": { send: as("GET", "/api/usage?provider=claude&provider=codex"), expected: json(400, { error: "invalid_query" }) },
       "auth: no session": {
         send: () => request(harness.app, "GET", "/api/bots"),
         expected: json(401, { error: "unauthorized" }),

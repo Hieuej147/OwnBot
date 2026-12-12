@@ -141,6 +141,24 @@ describe.skipIf(!enabled)("usage ledger repo", () => {
     });
   });
 
+  test("filters by the provider on each call, including when one bot used multiple providers", async () => {
+    const time = "2026-04-01T12:00:00.000Z";
+    await handle.db.insert(usageRecords).values([
+      row(userA, botA1, time, { provider: "claude", inputTokens: 10 }),
+      row(userA, botA1, time, { provider: "codex", inputTokens: 20 }),
+      row(userA, botA2, time, { provider: "codex", inputTokens: 30 }),
+      row(userA, botA2, time, { provider: "claude", source: "run", inputTokens: 40 }),
+      row(userB, botA1, time, { provider: "claude", inputTokens: 50 }),
+    ]);
+    for (const groupBy of ["day", "bot"] as const) {
+      const summary = await summarizeUsage(handle.db, {
+        userId: userA, from: "2026-04-01", to: "2026-04-01", groupBy, provider: "claude",
+      });
+      expect(summary.totals).toMatchObject({ calls: 1, inputTokens: 10 });
+      expect(summary.groups).toMatchObject([groupBy === "day" ? { day: "2026-04-01" } : { botId: botA1 }]);
+    }
+  });
+
   test("insertUsageRecord writes a row; the checks reject a bad source, negative counts and tokens on a missing usage", async () => {
     const base = record(userA, botA1);
     await insertUsageRecord(handle.db, base);

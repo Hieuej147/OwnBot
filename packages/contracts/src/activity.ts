@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SANDBOX_COMMAND_MAX_BYTES } from "./sandbox.ts";
 
 /**
  * Activity of a running tool call (AG-UI ACTIVITY_SNAPSHOT / ACTIVITY_DELTA, @ag-ui/core 0.0.59).
@@ -36,6 +37,7 @@ export const ComputerActivitySchema = z.object({
     id: z.string().uuid(),
     createdAt: z.string().datetime(),
     status: z.enum(SANDBOX_COMMAND_STATUSES),
+    command: z.string().max(SANDBOX_COMMAND_MAX_BYTES).optional(),
     output: z.string().max(COMPUTER_ACTIVITY_TAIL_LENGTH),
     exitCode: z.number().int().nullable().optional(),
     truncated: z.boolean().optional(),

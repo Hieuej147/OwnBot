@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
@@ -7,6 +7,18 @@ import {
 } from "@ownbot/contracts";
 import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import { describeRunError } from "./run-error";
+import { createRunErrorStore } from "./run-errors";
+
+it("ignores a stopped run but still reports a provider failure", () => {
+  const store = createRunErrorStore();
+  const changed = vi.fn();
+  store.subscribe(changed);
+  store.report("thread", Object.assign(new Error("Run cancelled"), { code: "cancelled" }));
+  expect(store.get("thread")).toBeUndefined();
+  expect(changed).not.toHaveBeenCalled();
+  store.report("thread", Object.assign(new Error("Provider failed"), { code: "provider" }), "failed");
+  expect(store.get("thread")?.title).toBe("Something went wrong");
+});
 
 describe("describeRunError", () => {
   it.each([

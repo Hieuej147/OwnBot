@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProviderIdSchema, type ProviderId } from "./providers.ts";
 
 type UsageGroupBy = "day" | "bot";
 export const USAGE_MAX_RANGE_DAYS = 366;
@@ -6,7 +7,7 @@ export const USAGE_DEFAULT_RANGE_DAYS = 30;
 
 const DAY_MS = 86_400_000;
 const GROUP_BY: readonly UsageGroupBy[] = ["day", "bot"];
-const QUERY_KEYS = new Set(["from", "to", "groupBy"]);
+const QUERY_KEYS = new Set(["from", "to", "groupBy", "provider"]);
 // Days outside this range are rejected rather than handed to Postgres.
 const MIN_DAY = "1970-01-01";
 const MAX_DAY = "9999-12-31";
@@ -23,7 +24,7 @@ function formatDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-export type UsageQuery = { from: string; to: string; groupBy: UsageGroupBy };
+export type UsageQuery = { from: string; to: string; groupBy: UsageGroupBy; provider?: ProviderId };
 
 /**
  * from/to are UTC days, both inclusive. Without `to` it is today (UTC); without `from` the range is
@@ -36,6 +37,9 @@ function parseUsageQuery(queries: Record<string, string[]>, now: number): UsageQ
 
   const groupBy = single("groupBy") ?? "day";
   if (!GROUP_BY.includes(groupBy as UsageGroupBy)) return undefined;
+  const rawProvider = single("provider");
+  const provider = rawProvider === undefined ? undefined : ProviderIdSchema.safeParse(rawProvider).data;
+  if (rawProvider !== undefined && provider === undefined) return undefined;
 
   const rawTo = single("to");
   const to = rawTo === undefined ? Math.floor(now / DAY_MS) * DAY_MS : parseDay(rawTo);
@@ -45,7 +49,7 @@ function parseUsageQuery(queries: Record<string, string[]>, now: number): UsageQ
   if (from === undefined || from > to || (to - from) / DAY_MS + 1 > USAGE_MAX_RANGE_DAYS) {
     return undefined;
   }
-  return { from: formatDay(from), to: formatDay(to), groupBy: groupBy as UsageGroupBy };
+  return { from: formatDay(from), to: formatDay(to), groupBy: groupBy as UsageGroupBy, ...(provider ? { provider } : {}) };
 }
 
 
@@ -63,6 +67,7 @@ export const UsageDayGroupSchema = UsageTotalsSchema.extend({ day: z.string() })
 export const UsageBotGroupSchema = UsageTotalsSchema.extend({ botId: z.string(), botName: z.string().nullable(), botArchived: z.boolean() });
 export const UsageResponseSchema = z.object({
   from: z.string(), to: z.string(), groupBy: z.enum(["day", "bot"]), timeZone: z.literal("UTC"),
+  provider: ProviderIdSchema.optional(),
   totals: UsageTotalsSchema, groups: z.array(z.union([UsageDayGroupSchema, UsageBotGroupSchema])),
 });
 export type UsageResponse = z.infer<typeof UsageResponseSchema>;

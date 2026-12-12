@@ -19,4 +19,9 @@ describe("usage API client", () => {
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/usage?from=2026-09-30&to=2026-10-15&groupBy=bot");
   });
+
+  test("requests usage for the selected provider", async () => {
+    await getUsage({ from: "2026-09-30", to: "2026-10-15", groupBy: "bot", provider: "claude" });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/usage?from=2026-09-30&to=2026-10-15&groupBy=bot&provider=claude");
+  });
 });

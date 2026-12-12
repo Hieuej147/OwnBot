@@ -121,6 +121,7 @@ test("edits existing values, removes triggers, and retains server validation on 
   const container = await show(); await click(button(container, "Open routine Morning"));
   expect(field<HTMLInputElement>(container, "Name").value).toBe("Morning"); expect(field<HTMLTextAreaElement>(container, "Instruction").value).toBe("Summarize");
   expect(field<HTMLSelectElement>(container, "Repeat 1").value).toBe("Every day"); expect(field<HTMLInputElement>(container, "Time 1").value).toBe("09:00");
+  expect(field<HTMLSelectElement>(container, "Repeat 1").classList.contains("h-9")).toBe(true);
   await click(button(container, "Add trigger")); await click(button(container, "Weekdays")); await click(button(container, "Remove Schedule 2"));
   await type(field(container, "Repeat 1"), "Advanced"); expect(field<HTMLInputElement>(container, "Cron 1").value).toBe("0 9 * * *");
   await type(field(container, "Cron 1"), "* * * * *"); await submit(container);

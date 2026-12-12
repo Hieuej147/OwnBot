@@ -1,4 +1,4 @@
-import { A2UI_PART_NAME, ASK_USER_TOOL, isRichUiTool } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_USER_TOOL, isRichUiTool, UI_SHOW_TOOL } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -512,7 +512,11 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
     wasRunning.current = outputRunning;
   }, [outputRunning]);
   const failed = state === "failed";
-  const isWebSearch = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name === "web_search";
+  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
+  const isWebSearch = target === "web_search";
+  const result = part.result;
+  const visualValidation = target === UI_SHOW_TOOL && ((storedToolError(part.artifact) ?? liveError) === "invalid_arguments"
+    || (result && typeof result === "object" && "code" in result && result.code === "invalid_arguments"));
   const search = isWebSearch ? searchResult(part.result) : undefined;
   if (supersededStep(part, liveError)) return null;
 
@@ -533,7 +537,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
           {(showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
-      {failed && part.result !== undefined && <p className="ml-6 truncate text-xs text-muted-foreground">{toolResultText(part.result).replace(/\s+/g, " ")}</p>}
+      {failed && result !== undefined && !visualValidation && <p className="ml-6 truncate text-xs text-muted-foreground">{toolResultText(result).replace(/\s+/g, " ")}</p>}
       <TraceCollapsibleContent keepMounted className="ml-6 min-w-0 max-w-[42rem] pb-2">
       {skillPreview && <SkillPackageDetails {...skillPreview} />}
       {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}

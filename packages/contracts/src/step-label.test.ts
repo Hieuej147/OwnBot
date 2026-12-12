@@ -1,6 +1,11 @@
 import { expect, test } from "vitest";
 import { PROVIDER_ACTIVITY_TOOL, stepLabel } from "./step-label.ts";
 
+test("labels host visual and question tools in plain language", () => {
+  expect(stepLabel("ui_show", {})).toBe("Show visual");
+  expect(stepLabel("ask_user", {})).toBe("Ask a question");
+});
+
 test.each([
   ["run_command", { command: "/bin/bash -lc 'ls -la /workspace'" }, "Looking through the folder /workspace…"],
   ["run_command", { command: "find ./docs -name '*.md'" }, "Looking through the folder ./docs…"],

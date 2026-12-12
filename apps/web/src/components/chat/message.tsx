@@ -29,6 +29,7 @@ function CopyButton() {
 }
 
 const TEXT = "min-w-0 text-sm leading-relaxed break-words";
+const BotSenderText = () => <MarkdownText smooth={false} images="link" />;
 
 /** A text part of the bot, rendered as markdown without a bubble. */
 const BotText: TextMessagePartComponent = ({ text }) => {
@@ -81,7 +82,7 @@ export default function Message() {
               </p>
               <p>{groupTask.text}</p>
             </div>
-          ) : <MessagePrimitive.Parts />}
+          ) : <MessagePrimitive.Parts components={botSender ? { Text: BotSenderText } : undefined} />}
         </div>
       ) : (
         !stepsMoved && <ToolParts Text={BotText} />

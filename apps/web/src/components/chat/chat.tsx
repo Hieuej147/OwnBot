@@ -36,7 +36,8 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
   return (
     <ThreadReactionsProvider>
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {overlay}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto">
             <div className={cn(CONTENT_WIDTH, "py-6")}>
               <AuiIf condition={({ thread }) => thread.isLoading && !thread.isRunning && thread.messages.length === 0}>
@@ -57,7 +58,6 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
               <RunErrorNotice />
             </div>
           </ThreadPrimitive.Viewport>
-          {overlay}
         </div>
         <div className={cn(CONTENT_WIDTH, "pb-4 md:pb-6")}>
           {/* A remote agent's ask_user waits on the same live interrupt as a CLI bot's question. */}

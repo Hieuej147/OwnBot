@@ -16,6 +16,7 @@ export * from "./confirm-card.ts";
 export * from "./mcp.ts";
 export * from "./tool-catalog.ts";
 export * from "./step-label.ts";
+export * from "./plain-markdown.ts";
 export * from "./messaging.ts";
 export * from "./message-content.ts";
 export * from "./policy.ts";

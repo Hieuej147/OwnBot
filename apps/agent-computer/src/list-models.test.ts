@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, test } from "vitest";
@@ -7,8 +9,10 @@ import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-s
 const run = promisify(execFile);
 const helper = fileURLToPath(new URL("./list-models.ts", import.meta.url));
 const fake = fileURLToPath(new URL("./fixtures/list-models-cli.mjs", import.meta.url));
-const discover = (protocol: string, scenario = protocol, env: Record<string, string> = {}) => run(process.execPath, [
-  "--disable-warning=ExperimentalWarning", helper, protocol, process.execPath, fake, scenario,
+// A shell pipe also exercises the helper when Node's inherited stdout is not a TTY.
+const discover = (protocol: string, scenario = protocol, env: Record<string, string> = {}, args: string[] = []) => run("/bin/bash", [
+  "-o", "pipefail", "-c", '"$@" | /bin/cat', "ownbot", process.execPath,
+  "--disable-warning=ExperimentalWarning", helper, protocol, process.execPath, fake, scenario, ...args,
 ], { env, timeout: 4000 });
 
 test.each([
@@ -42,4 +46,16 @@ test.each([
 
 test("a repeated Codex pagination cursor fails without forwarding provider output", async () => {
   await expect(discover("codex", "loop")).rejects.toMatchObject({ code: 1, stdout: "", stderr: "" });
+});
+
+test("a successful model probe lets the CLI finish cleanup after stdin closes", async () => {
+  const dir = await mkdtemp(join(process.cwd(), ".model-probe-"));
+  const receipt = join(dir, "eof");
+  try {
+    const { stdout } = await discover("claude", "claude", {}, [receipt]);
+    expect(ProviderModelsSchema.parse(JSON.parse(stdout)).models).not.toHaveLength(0);
+    expect(await readFile(receipt, "utf8")).toBe("stdin closed");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

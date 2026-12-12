@@ -65,6 +65,8 @@ If the supervisor reports **Web access requires the host firewall**, verify the 
 
 The browser saves completed downloads to the workspace. The **Files** tab lets you browse and download workspace files. Take control to upload a local file there. The owner upload limit is 25 MB (25,000,000 bytes).
 
+The **Activity** tab shows recent shell commands recorded for this bot, including commands from its provider CLI. It shows their status and the end of any recorded output.
+
 ## View or take over a screen
 
 Open **Computer** and select **Screen**. Expand it for the larger viewer. A view session can display the screen. A control session adds input and terminal access when your grant permits it.

@@ -35,7 +35,7 @@ function ProviderUpdateToast({ setting, viewerId }: { setting: ProviderSetting; 
   }
 
   return (
-    <div className="pointer-events-auto grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 rounded-xl border bg-card p-3 text-sm text-card-foreground shadow-md">
+    <div className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 rounded-xl border bg-card p-3 text-sm text-card-foreground">
       <span className="mt-0.5 grid size-7 place-items-center rounded-md bg-muted"><ProviderMark id={id} /></span>
       <div className="grid gap-1">
         <p role="status" className="font-medium">{isPending
@@ -61,7 +61,7 @@ function ProviderUpdateToast({ setting, viewerId }: { setting: ProviderSetting; 
 
 export function ProviderUpdateToasts({ providers, viewerId }: { providers: readonly ProviderSetting[]; viewerId: string }) {
   return (
-    <section aria-label="Provider updates" className="pointer-events-none absolute top-0 right-0 z-[15] flex max-h-[min(50%,16rem)] w-full max-w-sm flex-col gap-2 overflow-y-auto px-3 py-2 empty:hidden">
+    <section aria-label="Provider updates" className="flex max-h-[min(28dvh,12rem)] w-full max-w-sm shrink-0 flex-col gap-2 self-end overflow-y-auto px-3 py-2 empty:hidden">
       {providers.filter(({ version, updateVersion }) => version || updateVersion).map((setting) => (
         <ProviderUpdateToast key={`${viewerId}:${setting.id}`} setting={setting} viewerId={viewerId} />
       ))}

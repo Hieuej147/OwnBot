@@ -1,7 +1,9 @@
 import { createInterface } from "node:readline";
+import { createReadStream, writeFileSync, writeSync } from "node:fs";
 
 const protocol = process.argv[2];
-const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+const eofReceipt = process.argv[3];
+const send = (message) => writeSync(1, `${JSON.stringify(message)}\n`);
 const rpc = (id, result) => send({ jsonrpc: "2.0", id, result });
 const choice = (value) => ({ value, name: value });
 const select = (id, category, currentValue, options) => ({ id, category, type: "select", currentValue, options });
@@ -10,7 +12,7 @@ let selected = "local";
 
 process.stderr.write("private stderr: sensitive-token\n");
 send({ type: "diagnostic", token: "sensitive-token" });
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of createInterface({ input: createReadStream("", { fd: 0, autoClose: false }) })) {
   const frame = JSON.parse(line);
   if (protocol === "claude") {
     if (frame.type !== "control_request" || frame.request.subtype !== "initialize") throw Error("Expected initialize");
@@ -72,4 +74,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       ] });
     }
   }
+}
+if (eofReceipt) {
+  const diagnostic = `${"x".repeat(1023)}\n`;
+  for (let i = 0; i < 1024; i++) writeSync(1, diagnostic);
+  writeFileSync(eofReceipt, "stdin closed");
 }

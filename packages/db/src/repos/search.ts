@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../client.ts";
 import { botAccessCondition } from "./host-access.ts";
 import { bots, messageSearchText, messageSearchVector, messages, notSetupMessage, threads } from "../schema.ts";
-import { SEARCH_PAGE_DEFAULT } from "@ownbot/contracts";
+import { plainMarkdown, SEARCH_PAGE_DEFAULT } from "@ownbot/contracts";
 
 export const SEARCH_RESULT_LIMIT = SEARCH_PAGE_DEFAULT;
 
@@ -58,7 +58,13 @@ export function parseHeadline(headline: string): SnippetSegment[] {
     }
   }
   flush();
-  return segments;
+  const cleaned: SnippetSegment[] = [];
+  for (const segment of plainMarkdown(segments, true)) {
+    const last = cleaned.at(-1);
+    if (last?.highlight === segment.highlight) last.text += segment.text;
+    else cleaned.push(segment);
+  }
+  return cleaned;
 }
 
 /**

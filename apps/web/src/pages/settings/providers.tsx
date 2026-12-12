@@ -62,7 +62,7 @@ export default function ProvidersPage() {
         {owner && checksEnabled !== undefined && <ProviderUpdatePreference enabled={checksEnabled} />}
         {providers.length ? <ProviderList providers={providers} /> : <p className="text-sm text-muted-foreground">This host has no managed providers.</p>}
       </>)}
-      <UsageSection />
+      <UsageSection provider={providerId} />
     </PageShell>
   );
 }

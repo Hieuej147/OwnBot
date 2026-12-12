@@ -10,11 +10,14 @@ import { mount, settled, type Mounted } from "../components/bots/connectors/test
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { configureApiClient } from "../api/client";
 import { createBotAgent } from "../lib/chat/bot-agent";
+import { createRunErrorStore } from "../lib/chat/run-errors";
+import { clearLiveSteered, noteSteeredFrame } from "../lib/chat/live-steered";
 import { clearActiveRun, setActiveRun } from "../lib/chat/active-run";
 import { foldResumeEvents, queryKeys, toThreadMessages } from "@ownbot/client-core";
 import { clearLiveReasoning, reasoningFlags } from "@ownbot/client-core";
 import ChatWorkspace from "../components/chat/chat-workspace";
 import Message from "../components/chat/message";
+import LiveSteered from "../components/chat/live-steered";
 import BotMailbox from "../components/chat/bot-mailbox";
 import { ThreadReactionsProvider } from "../components/reactions/thread-reactions";
 import { A2uiSurfacePart } from "../components/chat/a2ui-surface";
@@ -30,6 +33,7 @@ afterEach(() => {
   if (restore) configureApiClient(restore);
   vi.unstubAllGlobals();
   clearLiveReasoning(threadId);
+  clearLiveSteered(threadId);
 });
 
 test("an open idle chat refreshes queued and settled bot messages from history", async () => {
@@ -52,6 +56,7 @@ test("an open idle chat refreshes queued and settled bot messages from history",
         children: [
           createElement(ThreadPrimitive.Messages, { key: "messages", children: () => createElement(Message) }),
           createElement(BotMailbox, { key: "mailbox" }),
+          createElement(LiveSteered, { key: "live" }),
         ],
       }),
     }),
@@ -60,13 +65,19 @@ test("an open idle chat refreshes queued and settled bot messages from history",
   history = { ...history, mailbox: [{ ...origin, direction: "inbound", status: "queued", text: "Found the results.", createdAt: date, discardReason: null, recipientBotId: crypto.randomUUID(), recipientName: "Builder", progress: "asked" }] };
   await settled(() => queries.invalidateQueries({ queryKey: queryKeys.threadMessages(threadId) }));
   await vi.waitFor(() => expect(mounted!.container.textContent).toContain("From Researcher · Queued"));
+  await settled(() => noteSteeredFrame(threadId, "run", {
+    type: "CUSTOM", name: "ownbot.steered",
+    value: { messageId: "result", deliveryId: origin.deliveryId, botMessage: origin, text: "5 + 5 = **10**" },
+  }));
+  expect(mounted.container.querySelector("[data-live-steered] strong")?.textContent).toBe("10");
   history = {
     activeRun: null, headId: "result",
-    messages: [{ id: "result", parentId: null, role: "user", content: "Found the results.", botMessage: origin, createdAt: date, reactions: [] }],
+    messages: [{ id: "result", parentId: null, role: "user", content: "5 + 5 = **10**", botMessage: origin, createdAt: date, reactions: [] }],
   };
   await settled(() => queries.invalidateQueries({ queryKey: queryKeys.threadMessages(threadId) }));
-  await vi.waitFor(() => expect(mounted!.container.textContent).toContain("Reply from Researcher"));
-  expect(mounted.container.textContent).toContain("Found the results.");
+  await vi.waitFor(() => expect(mounted!.container.querySelector("[data-live-steered]")).toBeNull());
+  expect(mounted.container.textContent).toContain("Reply from Researcher");
+  expect(mounted.container.querySelector("strong")?.textContent).toBe("10");
   expect(mounted.container.textContent).not.toContain("Queued");
   queries.clear();
 });
@@ -207,7 +218,14 @@ test("live and resume replace preview activity by its stable id and exclude it f
       { type: "RUN_FINISHED", threadId, runId },
     ];
   };
-  const { atCompletion, requests } = await playLive(frames, true);
+  const warnings: unknown[] = [];
+  vi.stubEnv("SUPPRESS_TRANSFORMATION_WARNINGS", "");
+  const enforceWarning = vi.spyOn(console, "warn").mockImplementation((message) => { warnings.push(message); });
+  const { atCompletion, requests } = await playLive(frames, true).finally(() => {
+    enforceWarning.mockRestore();
+    vi.unstubAllEnvs();
+  });
+  expect(warnings.join(" ")).not.toContain("'/patch' on ACTIVITY_SNAPSHOT");
   expect(atCompletion.filter((part) => part.type === "data")).toEqual([
     { type: "data", data: surface },
     { type: "data", data: { status: "removed", surfaceId: abandoned, runId: requests[0]!.runId } },
@@ -412,8 +430,9 @@ async function playLive(frames: readonly object[] | ((runId: string) => readonly
     },
   });
   let runtime: AssistantRuntime | undefined;
+  const runErrors = createRunErrorStore();
   function Probe() {
-    runtime = useAgUiRuntime({ agent });
+    runtime = useAgUiRuntime({ agent, onError: (error) => runErrors.report(threadId, error) });
     return null;
   }
   mounted = await mount(createElement(Probe));
@@ -428,7 +447,7 @@ async function playLive(frames: readonly object[] | ((runId: string) => readonly
     await vi.waitFor(() => expect(requests).toHaveLength(2));
     await vi.waitFor(() => expect(runtime!.thread.getState().isRunning).toBe(false));
   }
-  return { ...first, requests };
+  return { ...first, requests, error: runErrors.get(threadId) };
 }
 
 test.each(["run_command", PROVIDER_ACTIVITY_TOOL])("live frames and linked history keep reasoning, text and %s calls in order", async (toolCallName) => {
@@ -488,7 +507,7 @@ const endings = {
   failed: { type: "RUN_ERROR", code: "provider", message: "The run failed." },
 };
 
-test.each(Object.entries(endings))("a run %s keeps its live flags until the history reload ran, then forgets them", async (_name, ending) => {
+test.each(Object.entries(endings))("a run %s keeps its live flags until the history reload ran, then forgets them", async (name, ending) => {
   const runId = "00000000-0000-4000-8000-000000000003";
   const frames = [
     { type: "RUN_STARTED", threadId, runId },
@@ -499,7 +518,8 @@ test.each(Object.entries(endings))("a run %s keeps its live flags until the hist
     { type: "REASONING_END", messageId: "r", timestamp: 1200 },
     ...(ending.type === "RUN_FINISHED" ? [{ ...ending, threadId, runId }] : [ending]),
   ];
-  const { atCompletion, after } = await playLive(frames);
+  const { atCompletion, after, error } = await playLive(frames);
+  expect(error?.title).toBe(name === "failed" ? "Something went wrong" : undefined);
   expect(atCompletion.find((part) => part.type === "reasoning")).toMatchObject({ flags: { truncated: true, interrupted: true } });
   expect(after.find((part) => part.type === "reasoning")).toMatchObject({ flags: { truncated: false, interrupted: false } });
 });

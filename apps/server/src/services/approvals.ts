@@ -113,7 +113,7 @@ export function createApprovalService(db: Db) {
             ...(confirmBlock ? { confirmBlock } : {}),
             answerInChat: !live && threadPending > 1,
             ...(live ? { live: true } : {}),
-            ...(!question && !confirmBlock && !interrupt.skillPreview && (live || toolName === "fetch_url") ? { arguments: args } : {}),
+            ...(!question && !confirmBlock && !interrupt.skillPreview && (live || toolName === "fetch_url" || toolName === "run_command") ? { arguments: args } : {}),
             ...(interrupt.skillPreview ? { skillPreview: interrupt.skillPreview } : {}),
             createdAt: interrupt.createdAt.toISOString(),
             expiresAt: interrupt.expiresAt.toISOString(),

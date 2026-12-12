@@ -22,11 +22,24 @@ describe("parseHeadline", () => {
     ]);
   });
 
-  test("text without markers is one plain segment; markup stays text", () => {
+  test("text without markers is one plain segment and HTML stays text", () => {
     expect(parseHeadline("<b>not bold</b> `code`")).toEqual([
-      { text: "<b>not bold</b> `code`", highlight: false },
+      { text: "<b>not bold</b> code", highlight: false },
     ]);
     expect(parseHeadline("")).toEqual([]);
+  });
+
+  test("cleans markdown across highlighted segments and at a clipped bold boundary", () => {
+    expect(parseHeadline(`## **Tide-${START}Keeper${STOP}'s Daughter** Every`)).toEqual([
+      { text: "Tide-", highlight: false },
+      { text: "Keeper", highlight: true },
+      { text: "'s Daughter Every", highlight: false },
+    ]);
+    expect(parseHeadline(`Tide-${START}Keeper${STOP}'s Daughter** Every`)).toEqual([
+      { text: "Tide-", highlight: false },
+      { text: "Keeper", highlight: true },
+      { text: "'s Daughter Every", highlight: false },
+    ]);
   });
 
   test("keeps astral characters intact", () => {

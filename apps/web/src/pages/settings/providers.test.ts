@@ -45,10 +45,10 @@ async function render(providers: ProviderSetting[], hash?: string) {
   queries.useProviderCommand.mockReturnValue({ mutateAsync: vi.fn(), reset: vi.fn() });
   queries.useProviderModels.mockReturnValue({ data: { models: [{ id: "model", name: "Example model", isDefault: true }] } });
   const totals = { calls: 12, inputTokens: 900, outputTokens: 300, costUsd: 0.15, costUnknownCalls: 0, usageMissingCalls: 0 };
-  useUsage.mockImplementation(({ to }, groupBy) => ({
+  useUsage.mockImplementation(({ to }, groupBy, provider) => ({
     data: { totals, groups: groupBy === "day"
       ? [{ ...totals, day: to }]
-      : [{ ...totals, botId: "bot", botName: "Research bot", botArchived: false }] },
+      : [{ ...totals, botId: "bot", botName: provider === "claude" ? "Claude bot" : "Research bot", botArchived: false }] },
   }));
   mounted = await mount(page(hash));
   return mounted.container;
@@ -77,6 +77,10 @@ test("a ready provider offers disconnect and shows the provider's reported defau
   const models = container.querySelector('[aria-label="Claude Code models"]');
   expect(models?.textContent).toContain("Example model");
   expect(models?.textContent).toContain("Provider default");
+  expect(container.textContent).toContain("Claude bot");
+  expect(container.textContent).not.toContain("Research bot");
+  expect(useUsage).toHaveBeenCalledWith(expect.anything(), "bot", "claude");
+  expect(useUsage).toHaveBeenCalledWith(expect.anything(), "day", "claude");
 });
 
 test("the provider page shows the release, last successful check and failed probe step", async () => {

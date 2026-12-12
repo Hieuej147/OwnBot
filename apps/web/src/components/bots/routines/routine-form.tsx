@@ -7,6 +7,7 @@ import { createRoutine, updateRoutine } from "../../../api/routines";
 import { useAccountTimezone } from "../../../lib/routines/account-timezone";
 import { Button } from "../../ui/button";
 import { Input, fieldClassName } from "../../ui/input";
+import { Select } from "../../ui/select";
 import { routineError } from "../../../lib/routines/presentation";
 import { PRESET_FREQS, WEEKDAY_NAMES, cronFromPreset, defaultPreset, describePreset, presetFromCron, type CronPreset, type IntervalUnit, type PresetFreq } from "../../../lib/routines/cron-preset";
 import { useDraftState } from "../../account/draft-guard";
@@ -107,10 +108,10 @@ export default function RoutineForm({ botId, routine, initial, threads, channelI
         <summary className="flex cursor-pointer list-none items-center gap-2 text-sm"><IconAdjustmentsHorizontal className="size-4 text-muted-foreground" />Advanced<span className="ml-auto text-xs text-muted-foreground">{[!readOnlyTiming && schedules.length > 0 ? timezone : null, model.trim() || null, thinking || null].filter(Boolean).join(" · ")}</span></summary>
         <div className="mt-3 grid gap-3">
           {!readOnlyTiming && schedules.length > 0 && label("First run (optional, your local time)", "start", <Input id={`${id}-start`} type="datetime-local" value={startAt} onChange={(e) => setStartAt(e.target.value)} />)}
-          {!readOnlyTiming && label("Timezone", "zone", <select id={`${id}-zone`} className={fieldClassName} value={timezone} onChange={(e) => setTimezone(e.target.value)}>{[...new Set([timezone, ...zones])].map((zone) => <option key={zone}>{zone}</option>)}</select>)}
-          {!channelId && !routine?.channelId && label("Target thread", "thread", <select id={`${id}-thread`} className={fieldClassName} value={target} onChange={(e) => setTarget(e.target.value)}><option value="">New thread for this routine</option>{threads.map((thread) => <option key={thread.id} value={thread.id}>{thread.title ?? "Untitled thread"}</option>)}</select>)}
+          {!readOnlyTiming && label("Timezone", "zone", <Select id={`${id}-zone`} value={timezone} onChange={(e) => setTimezone(e.target.value)}>{[...new Set([timezone, ...zones])].map((zone) => <option key={zone}>{zone}</option>)}</Select>)}
+          {!channelId && !routine?.channelId && label("Target thread", "thread", <Select id={`${id}-thread`} value={target} onChange={(e) => setTarget(e.target.value)}><option value="">New thread for this routine</option>{threads.map((thread) => <option key={thread.id} value={thread.id}>{thread.title ?? "Untitled thread"}</option>)}</Select>)}
           {label("Model override", "model", <Input id={`${id}-model`} maxLength={200} placeholder="Bot default" value={model} onChange={(e) => setModel(e.target.value)} />)}
-          {label("Thinking level", "thinking", <select id={`${id}-thinking`} className={fieldClassName} value={thinking} onChange={(e) => setThinking(e.target.value as typeof thinking)}><option value="">Bot default</option>{ThinkingLevelSchema.options.map((level) => <option key={level}>{level}</option>)}</select>)}
+          {label("Thinking level", "thinking", <Select id={`${id}-thinking`} value={thinking} onChange={(e) => setThinking(e.target.value as typeof thinking)}><option value="">Bot default</option>{ThinkingLevelSchema.options.map((level) => <option key={level}>{level}</option>)}</Select>)}
           <p className="text-xs text-muted-foreground">Overrides apply to scheduled runs. Message runs use an override only when all matched routines agree on the same explicit model and thinking level.</p>
         </div>
       </details>
@@ -133,12 +134,12 @@ function ScheduleFields({ prefix, index, preset, onChange }: { prefix: string; i
   return <div className="grid gap-2">
     <div className="flex flex-wrap items-end gap-2">
       <div className="grid gap-1"><label htmlFor={`${prefix}-freq`} className="text-xs text-muted-foreground">{`Repeat ${n}`}</label>
-        <select id={`${prefix}-freq`} className={fieldClassName} value={preset.freq} onChange={(e) => { const freq = e.target.value as PresetFreq; onChange(freq === "Advanced" ? { freq, cron: cronFromPreset(preset) } : { ...defaultPreset(freq), time: preset.time, weekday: preset.weekday }); }}>{PRESET_FREQS.map((freq) => <option key={freq} value={freq}>{freq === "Advanced" ? "Custom cron" : freq}</option>)}</select></div>
-      {preset.freq === "Every week" && <div className="grid gap-1"><label htmlFor={`${prefix}-day`} className="text-xs text-muted-foreground">{`Day ${n}`}</label><select id={`${prefix}-day`} className={fieldClassName} value={preset.weekday} onChange={(e) => onChange({ weekday: Number(e.target.value) })}>{WEEKDAY_NAMES.map((day, value) => <option key={day} value={value}>{day}</option>)}</select></div>}
+        <Select id={`${prefix}-freq`} value={preset.freq} onChange={(e) => { const freq = e.target.value as PresetFreq; onChange(freq === "Advanced" ? { freq, cron: cronFromPreset(preset) } : { ...defaultPreset(freq), time: preset.time, weekday: preset.weekday }); }}>{PRESET_FREQS.map((freq) => <option key={freq} value={freq}>{freq === "Advanced" ? "Custom cron" : freq}</option>)}</Select></div>
+      {preset.freq === "Every week" && <div className="grid gap-1"><label htmlFor={`${prefix}-day`} className="text-xs text-muted-foreground">{`Day ${n}`}</label><Select id={`${prefix}-day`} value={preset.weekday} onChange={(e) => onChange({ weekday: Number(e.target.value) })}>{WEEKDAY_NAMES.map((day, value) => <option key={day} value={value}>{day}</option>)}</Select></div>}
       {timed && <div className="grid gap-1"><label htmlFor={`${prefix}-time`} className="text-xs text-muted-foreground">{`Time ${n}`}</label><Input id={`${prefix}-time`} type="time" required value={preset.time} onChange={(e) => onChange({ time: e.target.value })} /></div>}
       {preset.freq === "Interval" && <>
         <div className="grid gap-1"><label htmlFor={`${prefix}-n`} className="text-xs text-muted-foreground">{`Every ${n}`}</label><Input id={`${prefix}-n`} type="number" min={1} max={preset.unit === "minutes" ? 59 : preset.unit === "hours" ? 23 : 31} required className="w-24" value={preset.n} onChange={(e) => onChange({ n: Number(e.target.value) })} /></div>
-        <div className="grid gap-1"><label htmlFor={`${prefix}-unit`} className="text-xs text-muted-foreground">{`Unit ${n}`}</label><select id={`${prefix}-unit`} className={fieldClassName} value={preset.unit} onChange={(e) => onChange({ unit: e.target.value as IntervalUnit })}><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></select></div>
+        <div className="grid gap-1"><label htmlFor={`${prefix}-unit`} className="text-xs text-muted-foreground">{`Unit ${n}`}</label><Select id={`${prefix}-unit`} value={preset.unit} onChange={(e) => onChange({ unit: e.target.value as IntervalUnit })}><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></Select></div>
       </>}
     </div>
     {preset.freq === "Advanced" && <div className="grid gap-1"><label htmlFor={`${prefix}-cron`} className="text-xs text-muted-foreground">{`Cron ${n}`}</label><Input id={`${prefix}-cron`} required value={preset.cron} placeholder="minute hour day month weekday" onChange={(e) => onChange({ cron: e.target.value })} /></div>}
