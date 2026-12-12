@@ -7,6 +7,7 @@ import { watchThreadChanges } from "../api/changes";
 import { foregroundRequest, type HostRequest } from "../api/host";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
+import { unsentText } from "./unsent-message";
 
 export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, foreground: AbortSignal | undefined) {
   const scope = useRef<AbortSignal | undefined>(undefined);
@@ -15,6 +16,8 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const [error, setError] = useState<ReturnType<typeof describeRunError>>();
   const stopRequest = useRef<AbortSignal | undefined>(undefined);
   const [stopping, setStopping] = useState(false);
+  const checkUnsent = useRef(false);
+  const sendFailed = useRef(false);
 
   const [agent] = useState(() => new ThreadAgent(thread, async (path, init) => {
     const signal = scope.current;
@@ -53,11 +56,21 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         const history = parseThreadHistoryResponse(await response.json());
         if (signal.aborted) return;
         if (busy()) { sync.refresh(); return; }
+        const unsent = checkUnsent.current ? unsentText(threadRuntime.getState().messages, history.messages) : undefined;
+        checkUnsent.current = false;
         const repository = historyRepository(history);
         threadRuntime.import(repository);
-        setError(history.lastRunError ? describeRunError(history.lastRunError.message) : undefined);
+        if (unsent !== undefined) {
+          sendFailed.current = true;
+          if (!threadRuntime.composer.getState().text) threadRuntime.composer.setText(unsent);
+        }
+        // A failed send leaves no trace on the host, so its error stays until the next send.
+        if (!sendFailed.current) setError(history.lastRunError ? describeRunError(history.lastRunError.message) : undefined);
         agent.replay = history.activeRun ?? null;
-        if (agent.replay) threadRuntime.resumeRun({ parentId: repository.headId ?? null });
+        if (agent.replay) {
+          // Typed as void, but it returns a promise that rejects after onError has already reported the failure.
+          void Promise.resolve(threadRuntime.resumeRun({ parentId: repository.headId ?? null })).catch(() => undefined);
+        }
         setSynced(foreground);
       },
       watch: (changed) => watchThreadChanges(scopedRequest, thread.id, signal, changed),
@@ -72,9 +85,13 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       const running = busy();
       const previous = wasBusy;
       wasBusy = running;
-      if (running && !previous) setError(undefined);
+      if (running && !previous) {
+        sendFailed.current = false;
+        setError(undefined);
+      }
       if (!running && previous) {
         setRunId(undefined);
+        checkUnsent.current = !agent.completed;
         if (!agent.completed) setSynced(undefined);
         sync.settled(agent.completed);
       }
@@ -83,7 +100,10 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     const disconnect = () => {
       unsubscribe();
       if (scope.current === signal) scope.current = undefined;
-      if (busy()) agent.abortRun();
+      if (busy()) {
+        checkUnsent.current = true;
+        agent.abortRun();
+      }
       setRunId(undefined);
       stopRequest.current = undefined;
       setStopping(false);

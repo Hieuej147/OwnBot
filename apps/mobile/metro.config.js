@@ -1,13 +1,19 @@
+const { realpathSync } = require("node:fs");
 const path = require("node:path");
 const { getDefaultConfig } = require("expo/metro-config");
 
 const config = getDefaultConfig(__dirname);
 const upstream = config.resolver.resolveRequest;
 const appEntry = path.join(__dirname, "index.ts");
+const chatUiEntry = path.join(realpathSync(path.join(__dirname, "node_modules/@assistant-ui/react-native")), "package.json");
 
 config.resolver.resolveRequest = (context, name, platform) => {
   const resolve = upstream ?? context.resolveRequest;
-  if (/^(react|react-native)(\/|$)/.test(name)) {
+  // client-core installs the chat packages against web's React. Load mobile's copies so each package runs once.
+  if (/^@assistant-ui\/core(\/|$)/.test(name)) {
+    return resolve({ ...context, originModulePath: chatUiEntry }, name, platform);
+  }
+  if (/^(react|react-native|@ag-ui\/client|@assistant-ui\/react-ag-ui)(\/|$)/.test(name)) {
     // Keep Metro's native conditions and subpath resolution while selecting mobile's copy.
     return resolve({ ...context, originModulePath: appEntry }, name, platform);
   }
