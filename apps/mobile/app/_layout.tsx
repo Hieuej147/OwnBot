@@ -41,6 +41,9 @@ function Routes() {
         <Stack.Protected guard={signedIn}>
           <Stack.Screen name="chat/[threadId]" />
           <Stack.Screen name="new-chat" />
+          <Stack.Screen name="new-bot" />
+          <Stack.Screen name="bot/[botId]/index" />
+          <Stack.Screen name="bot/[botId]/[section]" />
           <Stack.Screen name="settings" />
         </Stack.Protected>
       </Stack>

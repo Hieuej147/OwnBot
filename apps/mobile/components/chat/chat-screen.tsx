@@ -12,7 +12,8 @@ import { getChat, mobileChatsKey } from "../../lib/inbox/inbox";
 import type { SavedChats } from "../../lib/saved/saved-chats";
 import { useSession } from "../../lib/session/session";
 import { useAuth, useSessionServices } from "../../lib/session/session-root";
-import { ScreenHeader } from "../inbox/screen-header";
+import { ChatActions } from "../inbox/chat-actions";
+import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
 import { ChatComposer } from "./chat-composer";
@@ -93,10 +94,14 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
   const { changes, saved } = useSessionServices();
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial });
   const [samples, setSamples] = useState(false);
+  const [options, setOptions] = useState(false);
 
   return (
     <AssistantRuntimeProvider runtime={chat.runtime}>
-      <ScreenHeader title={thread.title || "Chat"} back={onBack} />
+      <ScreenHeader title={thread.title || "Chat"} back={onBack}>
+        <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />
+      </ScreenHeader>
+      {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} />}
       {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
       <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
       {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :

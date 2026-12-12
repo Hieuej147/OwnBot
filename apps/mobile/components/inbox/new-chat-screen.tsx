@@ -10,7 +10,7 @@ import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
-import { ScreenHeader } from "./screen-header";
+import { IconButton, ScreenHeader } from "./screen-header";
 
 export function NewChatScreen() {
   return useAuth().state.status === "signed-in" ? <BotPicker /> : null;
@@ -49,7 +49,9 @@ function BotPicker() {
 
   return (
     <SafeArea className="flex-1 bg-background">
-      <ScreenHeader title="New chat" back={() => router.back()} />
+      <ScreenHeader title="New chat" back={() => router.back()}>
+        <IconButton icon="plus" label="New bot" testID="new-bot" onPress={() => router.push("/new-bot")} />
+      </ScreenHeader>
       {error && <Text accessibilityRole="alert" className="mx-4 my-3 text-destructive">
         Could not start a chat. Check your connection and chat list before trying again.
       </Text>}

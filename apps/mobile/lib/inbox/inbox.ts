@@ -2,13 +2,14 @@ import { BotIdSchema, BotOverviewSchema, BotsResponseSchema, ThreadIdSchema, Thr
   type ThreadPage, type ThreadRecord } from "@ownbot/contracts";
 import { z } from "zod";
 import type { HostRequest } from "../api/host";
-import { hostJson } from "../api/json";
+import { hostEmpty, hostJson, jsonInit } from "../api/json";
 
 export const mobileBotsKey = ["mobile", "bots"] as const;
 export const mobileChatsKey = ["mobile", "chats"] as const;
 
-const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true })
-  .extend({ id: BotIdSchema });
+const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true, pinned: true })
+  // Saved copies from before pinned bots were shown have no value.
+  .extend({ id: BotIdSchema, pinned: z.boolean().default(false) });
 export const inboxThreadSchema = ThreadRecordSchema.extend({ id: ThreadIdSchema, botId: BotIdSchema });
 export const inboxSchema = z.object({ bots: z.array(inboxBotSchema), threads: z.array(inboxThreadSchema) });
 export type Inbox = z.infer<typeof inboxSchema>;
@@ -37,6 +38,21 @@ export async function createChat(request: HostRequest, botId: string, signal: Ab
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal,
   });
   if (thread.botId !== id) throw new Error("OwnBot returned a chat for another bot.");
+  return inboxThreadSchema.parse(thread);
+}
+
+export async function renameChat(request: HostRequest, threadId: string, title: string): Promise<ThreadRecord> {
+  return (await hostJson(request, `/api/threads/${ThreadIdSchema.parse(threadId)}`, ThreadResponseSchema, jsonInit("PATCH", { title }))).thread;
+}
+
+/** The chat leaves the list. The host keeps its history. */
+export function archiveChat(request: HostRequest, threadId: string) {
+  return hostEmpty(request, `/api/threads/${ThreadIdSchema.parse(threadId)}`, { method: "DELETE" });
+}
+
+/** A bot's main chat, created on first use. */
+export async function openInbox(request: HostRequest, botId: string, signal: AbortSignal): Promise<ThreadRecord> {
+  const { thread } = await hostJson(request, `/api/bots/${BotIdSchema.parse(botId)}/threads/inbox`, ThreadResponseSchema, { method: "POST", signal });
   return inboxThreadSchema.parse(thread);
 }
 

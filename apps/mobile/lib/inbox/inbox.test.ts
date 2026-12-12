@@ -3,7 +3,7 @@ import { chatRows, orderedChats, type Inbox } from "./inbox";
 
 const bot: Inbox["bots"][number] = {
   id: "00000000-0000-4000-8000-000000000001", name: "Garden assistant", color: "#123456", avatar: null,
-  archivedAt: null, activity: { running: null, lastFailure: null },
+  archivedAt: null, pinned: false, activity: { running: null, lastFailure: null },
 };
 const chat = (id: string, title: string | null, updatedAt: string) => ({ id, botId: bot.id, title, updatedAt, createdAt: updatedAt, archivedAt: null });
 const older = chat("a", "Planning", "2026-10-01T00:00:00.000Z");

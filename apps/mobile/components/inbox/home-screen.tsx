@@ -5,10 +5,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { chatRows } from "../../lib/inbox/inbox";
 import { useInbox } from "../../lib/inbox/use-inbox";
 import { useAuth } from "../../lib/session/session-root";
+import type { ThreadRecord } from "@ownbot/contracts";
 import { WaitingList } from "../approvals/waiting-list";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
+import { ChatActions } from "./chat-actions";
+import { PinnedBots } from "./pinned-bots";
 import { IconButton, ScreenHeader } from "./screen-header";
 
 function relativeTime(date: string) {
@@ -36,6 +39,7 @@ function InboxScreen() {
   const focused = useIsFocused();
   const [searching, setSearching] = useState(false);
   const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<ThreadRecord>();
   const { inbox, loading, offline, showingSaved, cursor, loadMore, paging, pageError, refresh, manual } = useInbox(focused);
   const rows = useMemo(() => chatRows(inbox, search), [inbox, search]);
 
@@ -55,7 +59,9 @@ function InboxScreen() {
     return (
       <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
         accessibilityLabel={[title, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
-        onPress={() => openChat(thread.id)}
+        onPress={() => openChat(thread.id)} onLongPress={() => setSelected(thread)}
+        accessibilityActions={[{ name: "longpress", label: "Chat options" }]}
+        onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "longpress") setSelected(thread); }}
         className="min-h-18 flex-row items-center gap-3 rounded-lg px-1.5 py-2 active:bg-muted">
         <BotAvatar bot={bot ?? { name, avatar: null }} size={52} />
         <View className="flex-1 gap-0.5">
@@ -87,7 +93,10 @@ function InboxScreen() {
         keyboardShouldPersistTaps="handled" contentContainerClassName="grow px-3 pb-19"
         refreshControl={<RefreshControl refreshing={manual} onRefresh={() => { void refresh(); }}
           colorsClassName="accent-primary" tintColorClassName="accent-primary" />}
-        ListHeaderComponent={focused ? <WaitingList openChat={openChat} /> : undefined}
+        ListHeaderComponent={<>
+          {!searching && <PinnedBots bots={inbox.bots} openChat={openChat} />}
+          {focused && <WaitingList openChat={openChat} />}
+        </>}
         ListEmptyComponent={loading ? <ActivityIndicator className="mx-4.5 my-3" colorClassName="accent-muted-foreground" accessibilityLabel="Loading chats" /> :
           !offline || searching ? <Text className="mx-4.5 my-3 text-muted-foreground">
             {search.trim() ? "No loaded chats match your search." : "No chats yet. Start one with a bot."}
@@ -99,6 +108,7 @@ function InboxScreen() {
       <View className="absolute right-5 rounded-full shadow-md" style={{ bottom: bottom + 16 }}>
         <IconButton icon="plus" primary label="New chat" testID="new-chat" onPress={() => router.push("/new-chat")} />
       </View>
+      {selected && <ChatActions thread={selected} onClose={() => setSelected(undefined)} onArchived={() => setSelected(undefined)} />}
     </SafeArea>
   );
 }
