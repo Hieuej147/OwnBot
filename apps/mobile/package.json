@@ -1,0 +1,33 @@
+{
+  "name": "@ownbot/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_DOTENV=1 expo start",
+    "android": "EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_DOTENV=1 expo run:android"
+  },
+  "dependencies": {
+    "@ag-ui/client": "1.0.5",
+    "@assistant-ui/react-ag-ui": "0.1.11",
+    "@assistant-ui/react-native": "0.1.52",
+    "@expo/metro-runtime": "58.0.17",
+    "@ownbot/client-core": "workspace:*",
+    "@ownbot/contracts": "workspace:*",
+    "@tanstack/react-query": "5.104.0",
+    "expo": "58.0.26",
+    "expo-constants": "58.0.16",
+    "expo-linking": "58.0.17",
+    "expo-router": "58.0.32",
+    "expo-splash-screen": "58.0.14",
+    "expo-status-bar": "58.0.5",
+    "react": "19.3.1",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.11.1",
+    "react-native-screens": "4.30.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0"
+  }
+}

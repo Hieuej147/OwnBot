@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
-import { describeRunError, type RunErrorDescription } from "./run-error";
+import { describeRunError, type RunErrorDescription } from "@ownbot/client-core";
 
 /**
  * The last failed run of each chat of a workspace. The runtime reports a failure from inside the

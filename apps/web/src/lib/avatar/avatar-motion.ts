@@ -1,6 +1,6 @@
 import type { BotRunActivity } from "@ownbot/contracts";
 import { MOTIONS, type AvatarState } from "./engine/motions";
-import type { RunErrorKind } from "../chat/run-error";
+import type { RunErrorKind } from "@ownbot/client-core";
 
 export interface AvatarMotion {
   id: AvatarState;

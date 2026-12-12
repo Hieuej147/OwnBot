@@ -1,0 +1,113 @@
+import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
+import { describeRunError, historyRepository, parseThreadHistoryResponse, requestStopRun, threadMessagesPath } from "@ownbot/client-core";
+import type { ThreadRecord } from "@ownbot/contracts";
+import { uuid } from "expo";
+import { useEffect, useRef, useState } from "react";
+import { watchThreadChanges } from "../api/changes";
+import { foregroundRequest, type HostRequest } from "../api/host";
+import { ThreadAgent } from "./thread-agent";
+import { startThreadSync } from "./thread-sync";
+
+export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, foreground: AbortSignal | undefined) {
+  const scope = useRef<AbortSignal | undefined>(undefined);
+  const [synced, setSynced] = useState<AbortSignal>();
+  const [runId, setRunId] = useState<string>();
+  const [error, setError] = useState<ReturnType<typeof describeRunError>>();
+  const stopRequest = useRef<AbortSignal | undefined>(undefined);
+  const [stopping, setStopping] = useState(false);
+
+  const [agent] = useState(() => new ThreadAgent(thread, async (path, init) => {
+    const signal = scope.current;
+    if (!signal || signal.aborted) throw new DOMException("Chat is in the background.", "AbortError");
+    return foregroundRequest(request, signal)(path, init);
+  }, uuid.v4, setRunId));
+
+  const ready = !!foreground && synced === foreground;
+  const runtime = useAgUiRuntime({
+    agent,
+    isSendDisabled: !ready,
+    showThinking: false,
+    onError(err) {
+      if (!scope.current?.aborted && scope.current && err.name !== "AbortError" && (err as Error & { code?: string }).code !== "cancelled") {
+        setError(describeRunError(err.message));
+      }
+    },
+  });
+
+  useEffect(() => {
+    if (!foreground || foreground.aborted) return;
+    const closed = new AbortController();
+    const signal = AbortSignal.any([foreground, closed.signal]);
+    scope.current = signal;
+    const scopedRequest = foregroundRequest(request, signal);
+    const threadRuntime = runtime.thread;
+    const busy = () => threadRuntime.getState().isRunning;
+    let wasBusy = busy();
+
+    const sync = startThreadSync({
+      signal,
+      busy,
+      async load() {
+        const response = await scopedRequest(threadMessagesPath(thread.id));
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const history = parseThreadHistoryResponse(await response.json());
+        if (signal.aborted) return;
+        if (busy()) { sync.refresh(); return; }
+        const repository = historyRepository(history);
+        threadRuntime.import(repository);
+        setError(history.lastRunError ? describeRunError(history.lastRunError.message) : undefined);
+        agent.replay = history.activeRun ?? null;
+        if (agent.replay) threadRuntime.resumeRun({ parentId: repository.headId ?? null });
+        setSynced(foreground);
+      },
+      watch: (changed) => watchThreadChanges(scopedRequest, thread.id, signal, changed),
+      onLoadError: (err) => {
+        setSynced(undefined);
+        setError(describeRunError(err instanceof Error ? err.message : undefined));
+      },
+    });
+
+    const unsubscribe = threadRuntime.subscribe(() => {
+      if (signal.aborted) return;
+      const running = busy();
+      const previous = wasBusy;
+      wasBusy = running;
+      if (running && !previous) setError(undefined);
+      if (!running && previous) {
+        setRunId(undefined);
+        if (!agent.completed) setSynced(undefined);
+        sync.settled(agent.completed);
+      }
+    });
+
+    const disconnect = () => {
+      unsubscribe();
+      if (scope.current === signal) scope.current = undefined;
+      if (busy()) agent.abortRun();
+      setRunId(undefined);
+      stopRequest.current = undefined;
+      setStopping(false);
+    };
+    signal.addEventListener("abort", disconnect, { once: true });
+    return () => closed.abort();
+  }, [agent, foreground, request, runtime, thread.id]);
+
+  async function stop() {
+    const signal = scope.current;
+    if (!runId || !signal || signal.aborted || stopRequest.current) return;
+    stopRequest.current = signal;
+    setStopping(true);
+    try {
+      await requestStopRun(thread.id, runId, foregroundRequest(request, signal));
+    } catch (err) {
+      if (!signal.aborted) setError(describeRunError(err instanceof Error ? err.message : undefined));
+    } finally {
+      if (stopRequest.current === signal) {
+        stopRequest.current = undefined;
+        setStopping(false);
+      }
+    }
+  }
+
+  return { runtime, ready, error, canStop: !!runId && !stopping, stop };
+}

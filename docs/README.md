@@ -50,6 +50,7 @@
 | [API server](../apps/server/README.md) | Find request, auth, and stream entry points. |
 | [Supervisor](../apps/supervisor/README.md) | Set up Docker, provider runtimes, and screens. |
 | [Web client](../apps/web/README.md) | Run the app and browser tests. |
+| [Mobile client](../apps/mobile/README.md) | Open an existing OwnBot chat on an Android emulator. |
 | [Worker](../apps/worker/README.md) | Run jobs, routines, and recovery. |
 | [Adapter Kit](../packages/adapter-kit/README.md) | Find the ports implemented by runtime adapters. |
 | [Adapters](../packages/adapters/README.md) | Find concrete HTTP, provider, and sandbox clients. |

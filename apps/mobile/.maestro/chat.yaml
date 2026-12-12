@@ -1,0 +1,36 @@
+appId: run.ownbot.mobile
+name: Open, send, and stop an OwnBot chat
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: host-address
+- inputText: ${OWNBOT_MOBILE_HOST}
+- tapOn:
+    id: device-key
+- inputText: ${OWNBOT_MOBILE_DEVICE_KEY}
+- tapOn:
+    id: connect
+- tapOn:
+    id: chat-id
+- inputText: ${OWNBOT_MOBILE_CHAT_ID}
+- tapOn:
+    id: open-chat
+- assertVisible: ${OWNBOT_MOBILE_HISTORY_TEXT}
+- tapOn:
+    id: chat-input
+- inputText: ${OWNBOT_MOBILE_PROMPT}
+- tapOn:
+    id: chat-send
+- assertVisible: ${OWNBOT_MOBILE_REPLY}
+- assertVisible:
+    id: chat-send
+- tapOn:
+    id: chat-input
+- inputText: ${OWNBOT_MOBILE_STOP_PROMPT}
+- tapOn:
+    id: chat-send
+- tapOn:
+    id: chat-stop
+- assertVisible:
+    id: chat-send

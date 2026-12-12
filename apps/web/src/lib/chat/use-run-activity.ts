@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useAuiState } from "@assistant-ui/react";
-import type { RunErrorKind } from "./run-error";
+import type { RunErrorKind } from "@ownbot/client-core";
 import type { RunPhase } from "../avatar/avatar-motion";
 import { useRunError } from "./run-errors";
 import { threadActivityParts } from "./thread-activity";

@@ -2,7 +2,6 @@ import {
   A2uiActionResponseSchema,
   ClearThreadContextResponseSchema,
   CompactThreadResponseSchema,
-  ThreadHistoryResponseSchema,
   ThreadsResponseSchema,
   ThreadResponseSchema,
   ThreadPageSchema,
@@ -13,7 +12,7 @@ import {
   type ThreadHistoryResponse,
 } from "@ownbot/contracts";
 import { apiFetch, apiJson } from "./client.js";
-import { queryKeys } from "@ownbot/client-core";
+import { InvalidThreadHistoryResponseError, parseThreadHistoryResponse, queryKeys, threadMessagesPath, threadReplayPath } from "@ownbot/client-core";
 
 export interface Thread {
   id: string;
@@ -25,24 +24,6 @@ export interface Thread {
 
 export type ThreadMessageRow = ThreadHistoryMessage;
 export type ThreadMessagesResponse = ThreadHistoryResponse;
-
-/** A 2xx history response did not satisfy the shared wire contract. */
-export class InvalidThreadHistoryResponseError extends Error {
-  constructor(readonly issues: readonly { path: readonly PropertyKey[]; message: string }[]) {
-    const details = issues
-      .map((issue) => `${issue.path.length > 0 ? issue.path.join(".") : "response"}: ${issue.message}`)
-      .join("; ");
-    super(`Invalid thread history response: ${details}`);
-    this.name = "InvalidThreadHistoryResponseError";
-  }
-}
-
-/** Validates untrusted JSON at the web boundary; unknown additive fields are ignored by the schema. */
-export function parseThreadHistoryResponse(value: unknown): ThreadMessagesResponse {
-  const parsed = ThreadHistoryResponseSchema.safeParse(value);
-  if (!parsed.success) throw new InvalidThreadHistoryResponseError(parsed.error.issues);
-  return parsed.data;
-}
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
@@ -63,7 +44,7 @@ export async function getThread(id: string): Promise<Thread> {
 
 /** Messages (with their tree), the active branch head and the reactions of one thread. */
 export async function listThreadMessages(threadId: string): Promise<ThreadMessagesResponse> {
-  return parseThreadHistoryResponse(await apiJson<unknown>(`/api/threads/${threadId}/messages`));
+  return parseThreadHistoryResponse(await apiJson<unknown>(threadMessagesPath(threadId)));
 }
 
 export async function getThreadSurface(threadId: string, surfaceId: string, signal: AbortSignal) {
@@ -129,7 +110,7 @@ export async function deleteThread(id: string): Promise<void> {
 /** History transport shared with the resumable runtime; the fetch injection is retained for tests. */
 export async function loadHistory(threadId: string, fetch: typeof globalThis.fetch = apiFetch): Promise<ThreadMessagesResponse> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const res = await fetch(`/api/threads/${threadId}/messages`);
+      const res = await fetch(threadMessagesPath(threadId));
       if (res.status === 404) return { messages: [], headId: null };
       if (!res.ok) {
         throw new Error(`Failed to load history: ${res.status} ${res.statusText}`);
@@ -144,5 +125,5 @@ export async function loadHistory(threadId: string, fetch: typeof globalThis.fet
 }
 
 export function resumeHistory(threadId: string, startSeq: number, runId: string, signal: AbortSignal, fetch: typeof globalThis.fetch = apiFetch): Promise<Response> {
-  return fetch(`/api/threads/${threadId}/events?after=${startSeq - 1}&runId=${encodeURIComponent(runId)}`, { signal });
+  return fetch(threadReplayPath(threadId, startSeq, runId), { signal });
 }

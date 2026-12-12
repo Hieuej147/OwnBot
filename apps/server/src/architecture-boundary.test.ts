@@ -23,6 +23,7 @@ const PACKAGE_DIRS: Record<string, string> = {
   server: "apps/server",
   worker: "apps/worker",
   web: "apps/web",
+  mobile: "apps/mobile",
   contracts: "packages/contracts",
   "client-core": "packages/client-core",
   core: "packages/core",
@@ -47,6 +48,7 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   worker: ["contracts", "db", "adapter-kit", "adapters", "runner"],
   runner: ["core", "contracts", "db", "adapter-kit", "adapters"],
   web: ["contracts", "client-core"],
+  mobile: ["contracts", "client-core"],
   testkit: ["core", "contracts", "db", "adapter-kit", "adapters", "runner", "server", "web", "client-core"],
   // Sandbox deployables depend only on shared wire contracts.
   supervisor: ["contracts"],
@@ -116,7 +118,7 @@ function posix(path: string): string {
 }
 
 const sources: SourceFile[] = Object.entries(PACKAGE_DIRS).flatMap(([pkg, dir]) =>
-  productionFiles(join(repoRoot, dir, "src")).map((abs) => ({
+  (pkg === "mobile" ? ["app", "components", "lib"] : ["src"]).flatMap((folder) => productionFiles(join(repoRoot, dir, folder))).map((abs) => ({
     path: posix(relative(repoRoot, abs)),
     abs,
     pkg,
@@ -338,6 +340,7 @@ describe("workspace package direction", () => {
     expect(edges).toContain("core->contracts");
     expect(edges).toContain("testkit->server");
     expect(edges).toContain("server->adapters");
+    expect(edges).toContain("mobile->client-core");
     expect(edges).toContain("adapters->adapter-kit");
     expect(sources.some((file) => file.pkg === "web")).toBe(true);
   });
