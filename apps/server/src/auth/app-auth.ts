@@ -44,7 +44,7 @@ const SINGLE_USER: Actor = { id: DEV_USER_ID, email: DEV_USER_EMAIL, name: null,
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-function requestOrigin(headers: Headers): string | undefined {
+export function requestOrigin(headers: Headers): string | undefined {
   const origin = headers.get("origin");
   if (origin && origin !== "null") return origin;
   const referer = headers.get("referer");

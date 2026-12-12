@@ -2,7 +2,7 @@ import { actorAccessCondition } from "./actor-access.ts";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { SECRETS_PER_USER_MAX } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { type SecretRow, botIntegrations, bots, mcpMemberCredentials, mcpServers, secretKeyCanary, secrets, users, voiceSettings, websiteLogins } from "../schema.ts";
+import { type SecretRow, apiKeys, botIntegrations, bots, mcpMemberCredentials, mcpServers, mcpStdioBindings, secretKeyCanary, secrets, users, voiceSettings, websiteLogins } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 
 export type SecretMetadataRow = Pick<SecretRow, "id" | "name" | "createdAt" | "updatedAt">;
@@ -73,6 +73,11 @@ export async function getSecretRecord(db: Db, scope: { userId: string; id: strin
   return secret;
 }
 
+export async function recordSecretUse(db: Db, scope: { userId: string; id: string }) {
+  await db.update(secrets).set({ lastUsedAt: new Date() })
+    .where(and(eq(secrets.userId, scope.userId), eq(secrets.id, scope.id), actorAccessCondition(scope.userId)));
+}
+
 /**
  * Replaces a value and counts a revision on every server sending it, in one transaction: cached
  * listings and open approvals were about the old credential. The target is the same, so "Always
@@ -106,21 +111,30 @@ export async function rotateSecretRecord(
 export type DeleteSecretResult = "deleted" | "in_use" | "not_found";
 
 /** Refuses a secret a server still sends. The row lock makes a concurrent reference wait (FK: the backstop). */
-export async function deleteSecretRecord(db: Db | DbTransaction, input: { userId: string; id: string }): Promise<DeleteSecretResult> {
+export async function deleteSecretRecord(db: Db | DbTransaction, input: { userId: string; id: string; disableMcpServers?: string[] }): Promise<DeleteSecretResult> {
   return db.transaction(async (tx) => {
     const scope = and(eq(secrets.id, input.id), eq(secrets.userId, input.userId));
     const [current] = await tx.select({ name: secrets.name }).from(secrets).where(scope).for("update");
     if (!current) return "not_found";
-    const [reference] = await tx
+    const mcpScope = and(eq(mcpServers.secretId, input.id), eq(mcpServers.userId, input.userId));
+    const references = await tx
       .select({ id: mcpServers.id })
       .from(mcpServers)
-      .where(and(eq(mcpServers.secretId, input.id), eq(mcpServers.userId, input.userId)))
-      .limit(1);
-    if (reference) return "in_use";
+      .where(mcpScope).orderBy(asc(mcpServers.id));
+    const confirmed = input.disableMcpServers && [...new Set(input.disableMcpServers)].sort();
+    if (confirmed ? confirmed.length !== references.length || references.some(({ id }, index) => id !== confirmed[index]) : references.length > 0) return "in_use";
     const [integrationReference] = await tx.select({ id: botIntegrations.id }).from(botIntegrations).where(and(eq(botIntegrations.secretId, input.id), eq(botIntegrations.userId, input.userId))).limit(1);
     if (integrationReference) return "in_use";
     const [botReference] = await tx.select({ id: bots.id }).from(bots).where(and(eq(bots.runtimeSecretId, input.id), eq(bots.userId, input.userId))).limit(1);
     if (botReference) return "in_use";
+    const [stdioReference] = await tx.select({ id: mcpStdioBindings.serverId }).from(mcpStdioBindings)
+      .where(and(eq(mcpStdioBindings.secretId, input.id), eq(mcpStdioBindings.userId, input.userId))).limit(1);
+    if (stdioReference) return "in_use";
+    if (confirmed?.length) {
+      await tx.update(mcpServers).set({ enabled: false, secretId: null, secretHeader: null, shareOwnerCredential: false,
+        revision: sql`${mcpServers.revision} + 1`, updatedAt: new Date(),
+      }).where(mcpScope);
+    }
     await tx.delete(secrets).where(scope);
     await auditSecretChange(tx, { userId: input.userId, action: "secret.delete", secretId: input.id, secretName: current.name });
     return "deleted";
@@ -132,6 +146,7 @@ export async function anySecretRecordExists(db: Db): Promise<boolean> {
   const rows = await db.select({ id: secrets.id }).from(secrets).limit(1);
   return rows.length > 0 ||
     (await db.select({ id: websiteLogins.id }).from(websiteLogins).limit(1)).length > 0 ||
+    (await db.select({ id: apiKeys.id }).from(apiKeys).limit(1)).length > 0 ||
     (await db.select({ id: mcpMemberCredentials.id }).from(mcpMemberCredentials).limit(1)).length > 0 ||
     (await db.select({ id: voiceSettings.id }).from(voiceSettings).where(sql`${voiceSettings.ciphertext} is not null`).limit(1)).length > 0;
 }

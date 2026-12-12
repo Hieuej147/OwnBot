@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ConnectMcpCredentialBodySchema, type McpCredentialStatus } from "@ownbot/contracts";
 import { connectMcpCredential, disconnectMcpCredential, listMcpCredentials } from "../../../lib/bots/mcp-credentials";
@@ -9,7 +9,13 @@ import { Input } from "../../ui/input";
 
 export const mcpCredentialsQueryKey = ["mcp-credentials"] as const;
 
-function Connection({ connection }: { connection: McpCredentialStatus }) {
+export function McpConnection({ connection, metadata, confirmDelete, canSave = true, onUpdated }: {
+  connection: McpCredentialStatus;
+  metadata?: ReactNode;
+  confirmDelete?: string;
+  canSave?: boolean;
+  onUpdated?: () => void;
+}) {
   const id = useId();
   const client = useQueryClient();
   const [editingRevision, setEditingRevision] = useState<number>();
@@ -17,6 +23,7 @@ function Connection({ connection }: { connection: McpCredentialStatus }) {
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [deleting, setDeleting] = useState(false);
   useDraftState(editing && dirty, busy);
 
   async function change(work: () => Promise<void>) {
@@ -26,7 +33,9 @@ function Connection({ connection }: { connection: McpCredentialStatus }) {
       await work();
       setDirty(false);
       setEditingRevision(undefined);
+      setDeleting(false);
       await client.invalidateQueries({ queryKey: mcpCredentialsQueryKey });
+      onUpdated?.();
     } catch (error) {
       setError(connectorErrorMessage(error));
       await client.invalidateQueries({ queryKey: mcpCredentialsQueryKey });
@@ -38,6 +47,7 @@ function Connection({ connection }: { connection: McpCredentialStatus }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
+    if (!canSave) return;
     if (editingRevision !== connection.serverRevision) {
       form.reset();
       setEditingRevision(undefined);
@@ -64,6 +74,7 @@ function Connection({ connection }: { connection: McpCredentialStatus }) {
         {!connection.enabled ? "Server disabled" : connection.connected ? "Personal account connected" :
           connection.configuredCredentialAvailable ? "Host account available" : "Personal account required"}
       </p>
+      {metadata}
       {editing ? (
         <form onSubmit={submit} className="grid gap-2" aria-label={`Connect to ${connection.name}`}>
           <label className="text-sm" htmlFor={id}>API token</label>
@@ -78,15 +89,21 @@ function Connection({ connection }: { connection: McpCredentialStatus }) {
             }}>Cancel</Button>
           </div>
         </form>
-      ) : (
+      ) : deleting ? <div className="grid gap-2 text-sm">
+        <p>{confirmDelete}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void change(() => disconnectMcpCredential(connection.serverId))}>Confirm delete</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setDeleting(false)}>Cancel</Button>
+        </div>
+      </div> : (
         <div className="flex gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => {
+          <Button type="button" size="sm" variant="outline" disabled={busy || !canSave} onClick={() => {
             setEditingRevision(connection.serverRevision);
             setError(undefined);
           }}>{connection.connected ? "Replace API token" : "Connect your account"}</Button>
           {connection.connected && (
             <Button type="button" size="sm" variant="outline" disabled={busy}
-              onClick={() => void change(() => disconnectMcpCredential(connection.serverId))}>Disconnect</Button>
+              onClick={() => confirmDelete ? setDeleting(true) : void change(() => disconnectMcpCredential(connection.serverId))}>{confirmDelete ? "Delete" : "Disconnect"}</Button>
           )}
         </div>
       )}
@@ -105,7 +122,7 @@ export default function McpCredentials({ showEmpty = true }: { showEmpty?: boole
       {connections.isError && <p role="alert" className="text-sm">Could not load connections.</p>}
       {connections.data?.length === 0 && <p className="text-sm text-muted-foreground">No MCP servers require a personal account.</p>}
       {connections.data && connections.data.length > 0 &&
-        <ul className="grid gap-2">{connections.data.map((connection) => <Connection key={connection.serverId} connection={connection} />)}</ul>}
+        <ul className="grid gap-2">{connections.data.map((connection) => <McpConnection key={connection.serverId} connection={connection} />)}</ul>}
     </section>
   );
 }

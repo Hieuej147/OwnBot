@@ -16,6 +16,7 @@ function describeMatch(match: unknown) {
     ["Initiators", value.initiators],
     ["Intents", value.intents],
   ].flatMap(([label, values]) => Array.isArray(values) ? [`${label}: ${values.join(", ")}`] : []);
+  if (value.apiKey) details.push(`API key ${value.apiKey.name} at ${value.apiKey.origin}`);
   return { title, details, summary: [title, ...details].join(" · ") };
 }
 

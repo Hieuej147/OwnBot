@@ -16,6 +16,8 @@ import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
+import { releaseChatSteers } from "./chat-queue.ts";
+import { pendingRunSecretRequest } from "./interrupts.ts";
 import { hasActiveBotAccess, publishThreadBotChange } from "./host-access.ts";
 export { hasRunLease } from "./run-fence.ts";
 
@@ -57,7 +59,7 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     const [active] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1);
     const [pending] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.status, "pending"))).limit(1);
     const [first] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "queued"), isNull(runs.stopRequestedAt)))
-      .orderBy(sql`case when ${runs.executionIntent} -> 'resume' <> 'null'::jsonb then 0 else 1 end`, asc(runs.createdAt), asc(runs.id)).limit(1);
+      .orderBy(sql`case when ${runs.executionIntent} -> 'resume' <> 'null'::jsonb or ${runs.executionIntent} ? 'vaultResult' then 0 else 1 end`, asc(runs.createdAt), asc(runs.id)).limit(1);
     if (active || pending || first?.id !== run.id) return "busy";
     if (run.initiator === "routine" || run.taskId !== null) {
       const [counts] = await tx.select({
@@ -172,18 +174,23 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       }
       await tx.update(externalEffects).set({ status: "uncertain", updatedAt: now }).where(and(effectScope, eq(externalEffects.status, "executing")));
       const cancelled = run.stopRequestedAt !== null || !actorAllowed;
-      const settled = await transitionRun(tx, { ...scope, from: ["running"], to: cancelled ? "cancelled" : "failed", finishedAt: now });
+      const protectedRequest = run.executionIntent && !cancelled && !run.botMessage ? await pendingRunSecretRequest(tx, scope) : undefined;
+      const settled = await transitionRun(tx, { ...scope, from: ["running"],
+        to: protectedRequest ? "waiting_input" : cancelled ? "cancelled" : "failed", finishedAt: now });
       if (!settled.ok) return;
-      await cancelRunCliApprovals(tx, scope);
+      await cancelRunCliApprovals(tx, scope, protectedRequest?.id);
+      if (protectedRequest) await releaseChatSteers(tx, scope);
       if (run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
       const history = await tx.select().from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq);
       await logRunEvents(tx, { ...scope, createdAt: now, project: options.project ?? (() => []), events: [
         ...(!event ? [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId, input: { threadId: scope.threadId, runId: scope.runId, messages: [] } } }] : []),
         ...(options.repair?.(history, now) ?? []),
-        { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: cancelled ? "cancelled" : "interrupted", message: cancelled ? "The run was cancelled." : INTERRUPTED_RUN_ERROR_MESSAGE } },
+        protectedRequest
+          ? { runId: scope.runId, type: "RUN_FINISHED", payload: { type: "RUN_FINISHED", threadId: scope.threadId, runId: scope.runId } }
+          : { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: cancelled ? "cancelled" : "interrupted", message: cancelled ? "The run was cancelled." : INTERRUPTED_RUN_ERROR_MESSAGE } },
       ] });
       await cancelBackgroundJob(tx, job);
-      await stageRunOutcome(tx, scope.userId, settled.run);
+      if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run);
       await tx.execute(sql`select pg_notify(${RUN_EVENT_CHANNEL}, ${scope.threadId})`);
       await publishThreadBotChange(tx, scope);
       return "settled" as const;

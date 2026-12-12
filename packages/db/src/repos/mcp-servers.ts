@@ -119,7 +119,7 @@ export async function connectMcpCredential(db: Db, input: CredentialVersion & { 
         mcpAccessCondition(userId), remoteTransport, hasPersonalHeader))
       .for("share");
     if (!server) return false;
-    await tx.insert(mcpMemberCredentials).values({ userId, serverId, id, ciphertext }).onConflictDoUpdate({
+    await tx.insert(mcpMemberCredentials).values({ userId, serverId, id, ciphertext, createdAt: new Date() }).onConflictDoUpdate({
       target: [mcpMemberCredentials.userId, mcpMemberCredentials.serverId], set: { id, ciphertext },
     });
     await auditCredentialChange(tx, { userId, serverId, action: "connect" });
@@ -147,6 +147,11 @@ export async function getMcpCredentialCiphertext(db: Db, scope: CredentialVersio
     .innerJoin(mcpServers, eq(mcpServers.id, mcpMemberCredentials.serverId))
     .where(and(credentialScope(scope), eq(mcpMemberCredentials.id, scope.id), mcpAccessCondition(scope.userId), remoteTransport));
   return row?.ciphertext;
+}
+
+export async function recordMcpCredentialUse(db: Db, scope: CredentialVersion) {
+  await db.update(mcpMemberCredentials).set({ lastUsedAt: new Date() })
+    .where(and(credentialScope(scope), eq(mcpMemberCredentials.id, scope.id)));
 }
 
 const serverAskMatch = (slug: string) => PolicyRuleMatchSchema.parse({ servers: [slug] });

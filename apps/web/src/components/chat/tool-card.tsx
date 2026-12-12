@@ -19,9 +19,9 @@ import { allowToolForBot } from "../../api/policy-rules";
 import { type BatchOutcome, approvalBatch, asksFromSubagent, isAgentApproval, isHandOff } from "../../lib/chat/approval-batch";
 import { Button } from "../ui/button";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
-import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
+import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
 import { ACTIVITY_PART_NAME, reasoningFlags } from "@ownbot/client-core";
-import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
+import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
 import { useNow } from "../../hooks/use-now";
 import { liveToolError } from "../../lib/chat/live-tool-errors";
 import { useChatBotId } from "../../lib/chat/chat-bot";
@@ -264,6 +264,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
   const noteId = useId();
   const rule = alwaysAllowRule({ name: part.toolName, arguments: part.argsText }, { handOff, remoteApproval });
   const fetchHost = rule?.host;
+  const savedKey = rule?.tool === SECRET_REQUEST_TOOL;
 
   async function answer(approved: boolean) {
     setSending(true);
@@ -312,7 +313,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
               aria-describedby={noteId}
               onClick={() => void answerAlwaysAllow()}
             >
-              {fetchHost ? `Always allow ${fetchHost}` : "Always allow"}
+              {fetchHost ? `Always allow ${fetchHost}` : savedKey ? "Always allow this key" : "Always allow"}
             </Button>
           )}
           <Button size="sm" variant="outline" disabled={disabled} onClick={() => void answer(false)}>
@@ -322,7 +323,8 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
       </div>
       {rule && (
         <p id={noteId} className="text-xs text-muted-foreground">
-          Always allow runs {fetchHost ? `fetch_url for ${fetchHost}` : "this tool"} for this bot without asking from now on. A deny rule still wins.
+          {savedKey ? "This bot can use this key at its saved origin without asking. A deny rule still wins."
+            : `Always allow runs ${fetchHost ? `fetch_url for ${fetchHost}` : "this tool"} for this bot without asking from now on. A deny rule still wins.`}
         </p>
       )}
       {noted && (
@@ -625,6 +627,8 @@ const FallbackCard: ToolCallMessagePartComponent = (part) => {
   });
   const mcp = mcpToolLabel(target.name);
   const args = argsSummary(target.arguments);
+  if (target.name === SECRET_REQUEST_TOOL) return <ToolCard part={part} title="Call an API with a saved key"
+    summary={<span className="block max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere">{secretRequestSummary(target.arguments)}</span>} showState />;
   if (STEP_LABEL_TOOLS.has(target.name)) return <ToolCard part={part} title={stepLabel(target.name, target.name === part.toolName ? part.args : part.args.arguments)} showState />;
   if (composio) return <ToolCard part={part} title={`${composio.toolkit} · ${composio.tool}`} summary={args} />;
   if (!mcp) return <ToolCard part={part} title={target.name} summary={args} />;

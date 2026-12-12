@@ -134,9 +134,9 @@ export type AllowToolResult =
  */
 export async function allowToolForBot(
   db: Db,
-  input: { userId: string; botId: string; tool: string; label: string; host?: string },
+  input: { userId: string; botId: string; tool: string; label: string; host?: string; apiKey?: { name: string; origin: string } },
 ): Promise<AllowToolResult> {
-  const match = PolicyRuleMatchSchema.parse({ tools: [input.tool], ...(input.host ? { hosts: [input.host] } : {}) });
+  const match = PolicyRuleMatchSchema.parse({ tools: [input.tool], hosts: input.host ? [input.host] : undefined, apiKey: input.apiKey });
   return db.transaction(async (tx) => {
     const [bot] = await tx
       .select({ archivedAt: bots.archivedAt })

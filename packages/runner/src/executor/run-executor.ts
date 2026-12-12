@@ -221,6 +221,7 @@ export interface ExecuteRunInput {
   admitted?: boolean;
   /** Trusted provenance from web chat admission. */
   webChat?: boolean | undefined;
+  vaultResult?: import("@ownbot/contracts").ExecutionIntent["vaultResult"];
   /** Validated against a committed, actor-scoped surface at admission. */
   surfaceAction?: A2uiUserAction | undefined;
   /** The thread's bot: its runtime, and for a CLI bot the system prompt and the model of this run. */
@@ -979,6 +980,7 @@ function playRun(
                 errorName: code === "timeout" ? "RunTimedOut" : "RunInterrupted",
                 durationMs: Date.now() - startTime,
               }),
+              { preserveSecretRequest: code === "interrupted" && reason === "shutdown" && deps.lease !== undefined },
             );
           }
           if (code === "remote" || code === "refused") {
@@ -1304,6 +1306,7 @@ function playRun(
         remoteData,
         fixtureFileWrites,
         messagingTurn,
+        canRequestSecret: (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
         skills,
         signal: toolSignal,
         offered,
@@ -1365,6 +1368,7 @@ function playRun(
         await verifyLease?.(actionScope);
         const runtimeSignal = toolSignal;
         const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers, signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions });
+        if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
         if (richUi && (remote || (!fixtureRuntime && (ownerCli || hostShared))) && baseGateway.allowsPreview) {
           const possible = [UI_SHOW_TOOL, ...(attachmentStorage?.store ? [HTML_RENDER_TOOL] : [])];
           const allowed = new Set<string>();

@@ -1,5 +1,5 @@
 import type { McpServerTest } from "@ownbot/contracts";
-import { type Db, listGrantedMcpServers } from "@ownbot/db";
+import { type Db, listGrantedMcpServers, recordSecretUse } from "@ownbot/db";
 import { type McpConnectorOptions, type McpServerConfig, type McpSettings, createMcpConnector, createMcpToolCache } from "@ownbot/adapters";
 import { logEvent } from "../../logging/logger.ts";
 import { mcpSchemaCompiles } from "../mcp-arguments.ts";
@@ -17,14 +17,23 @@ export type McpConnectionTest = (
  */
 type McpCredentials = Pick<McpConnectorOptions, "secrets" | "loadMemberCredential">;
 
-export function createMcpConnectionTest(options: { settings: McpSettings } & McpCredentials): McpConnectionTest {
+function trackMcpSecrets({ db, secrets }: { db?: Db; secrets: McpCredentials["secrets"] }) {
+  if (!db) return secrets;
+  return { ...secrets, async load(scope: Parameters<typeof secrets.load>[0]) {
+    const value = await secrets.load(scope);
+    await recordSecretUse(db, scope);
+    return value;
+  } };
+}
+
+export function createMcpConnectionTest(options: { db?: Db; settings: McpSettings } & McpCredentials): McpConnectionTest {
   return async ({ userId, signal, onSecretSent }, server) => {
     let failure: McpServerTest["failure"] = null;
     const dropped: McpServerTest["dropped"] = [];
     const connector = createMcpConnector({
       settings: options.settings,
       servers: { listServers: async () => [server] },
-      secrets: options.secrets,
+      secrets: trackMcpSecrets(options),
       loadMemberCredential: options.loadMemberCredential,
       onSecretSent,
       acceptsInputSchema: mcpSchemaCompiles,
@@ -64,7 +73,7 @@ export function createMcpTools(options: { db: Db; settings: McpSettings } & McpC
       createMcpConnector({
         settings: options.settings,
         servers: { listServers: (actor) => listGrantedMcpServers(options.db, { ...actor, restricted }) },
-        secrets: options.secrets,
+        secrets: trackMcpSecrets(options),
         loadMemberCredential: options.loadMemberCredential,
         cache,
         acceptsInputSchema: mcpSchemaCompiles,

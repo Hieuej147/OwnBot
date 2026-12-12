@@ -56,7 +56,7 @@ export interface ActionGatewayDeps {
 
 /** What a rule can see of an action, from the scope and the server's description of it. */
 function policyContext(scope: ActionScope, action: ActionCheck): PolicyContext {
-  const { host, server, composioToolkit } = action.target;
+  const { host, server, composioToolkit, secretName, secretOrigin } = action.target;
   const path = action.policyPath ?? action.target.path;
   return {
     tool: action.tool,
@@ -67,6 +67,7 @@ function policyContext(scope: ActionScope, action: ActionCheck): PolicyContext {
     ...(host !== undefined ? { host } : {}),
     ...(server !== undefined ? { server } : {}),
     ...(composioToolkit !== undefined ? { composioToolkit } : {}),
+    ...(secretName !== undefined && secretOrigin !== undefined ? { apiKey: { name: secretName, origin: secretOrigin } } : {}),
     ...(path !== undefined ? { path } : {}),
     ...(action.command !== undefined ? { command: action.command } : {}),
     ...(action.nativeProviderTool ? { nativeProviderTool: action.nativeProviderTool } : {}),
@@ -159,7 +160,7 @@ export function createActionGateway(deps: ActionGatewayDeps): ActionGateway {
           target = await action.prepareTarget();
         } catch (error) {
           await deps.audit.append({ ...decisionRow(scope, action, decision), decision: "deny", decisionSource: "safety",
-            reason: "The proposed skill revision could not be verified.", carriedOut: false });
+            reason: "The proposed action could not be verified.", carriedOut: false });
           throw error;
         }
       }

@@ -10,6 +10,11 @@ export const ASK_PROMPT = "Ask me which colour";
 export const NATIVE_ASK_PROMPT = "Ask me which colours to use";
 export const HOLD_NATIVE_ANSWER_PROMPT = `Hold the reply after asking: ${NATIVE_ASK_PROMPT}`;
 export const CONFIRM_PROMPT = "Ask me to confirm publishing the draft";
+export const VAULT_PROMPT = "Check inventory using the protected API";
+export const VAULT_ORIGIN = "https://inventory-api.example.test:8443";
+export const VAULT_PATH = "/inventory";
+export const VAULT_VALUE = "fixture-only-inventory-key";
+export const VAULT_REPLY = "Inventory check finished.";
 /** Start of the setup message a bot made in the UI gets first (apps/server bot-welcome.ts). */
 export const WELCOME_SETUP = "This private setup is for your first interaction.";
 export const WELCOME_GREETING = "Hi! I am ready to help.";

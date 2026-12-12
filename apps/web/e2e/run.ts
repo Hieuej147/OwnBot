@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { createDb, currentDatabaseName } from "../../../packages/db/src/index.ts";
+import { createSecretStore } from "../../../packages/adapters/src/index.ts";
+import { createDbSecretRecords } from "../../../packages/runner/src/services/secrets.ts";
 import { assertE2eDatabaseUrl, E2E_DATABASE_NAME, e2ePorts, LOOPBACK } from "./environment.ts";
 
 const webDir = fileURLToPath(new URL("..", import.meta.url));
@@ -88,6 +90,14 @@ async function run(): Promise<number> {
     const migrated = await execNode(["node_modules/drizzle-kit/bin.cjs", "migrate", "--config=drizzle.config.ts"], dbDir);
     if (interrupted !== undefined) return interrupted;
     if (migrated !== 0) return migrated;
+    const vault = createDb(databaseUrl);
+    const encryptionKey = `fixture-${randomUUID()}`;
+    try {
+      await createSecretStore({ encryptionKey, records: createDbSecretRecords(vault.db) }).start();
+      env.OWNBOT_SECRETS_KEY = encryptionKey;
+    } finally {
+      await vault.close();
+    }
     // Each test opens a fresh browser context. The Vite dev server would send it every source module
     // again on each page load, which uses up the test timeout on a small CI runner.
     const built = await execNode(

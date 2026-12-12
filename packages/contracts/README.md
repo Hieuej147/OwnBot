@@ -27,6 +27,8 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner at durable history changes. Refresh that thread's history and the chat list. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. |
+| `GET /api/vault/requests`, `POST /api/vault/requests/:interruptId/answer` | `SecretRequestsResponseSchema` lists protected chat requests. Send `AnswerSecretBodySchema` in a dedicated HTTPS request. A successful answer returns 204. An unavailable request returns 404. Clients without protected input can omit these endpoints. |
+| `GET /api/vault`, `PATCH /api/vault/keys/:id`, `DELETE /api/vault/keys/:id` | `VaultResponseSchema` contains credential metadata only. `VaultApiKeyUpdateSchema` replaces a key value or changes its bot grants. Updates and deletion return 204. |
 | `GET /api/usage` | `UsageQuerySchema` and `UsageResponseSchema`. Pass `provider` to limit the authenticated user's summary to calls recorded for that CLI. |
 | `GET /api/bots/:botId/sandbox/activity` | `ComputerActivitySchema`. Each recent shell activity includes the command when recorded, its status and the end of its recorded output. |
 | `GET /api/routines`, `POST /api/routines/:id/run` | Routine contracts in [schedules.ts](src/schedules.ts). |
@@ -44,6 +46,12 @@ Use `ui_update` with the latest `surfaceId` and `expectedRevision`. In a composi
 A `Custom` component takes a `title` and up to 64 KiB of `html` with inline CSS and scripts. Up to eight instances can appear in a surface. The page runs in the `html_render` sandbox with the same Remote files in pages setting. Give repeated instances different `data` using a relative binding such as `{"path":"label"}` inside a collection.
 
 In the document, `window.ownbot.getData()` and `getValue()` return the latest values. Subscribe with `window.ownbot.onChange((data, value, editable) => { … })` to receive the initial state and subsequent updates. It returns an unsubscribe function. With `editable` true, call `window.ownbot.setValue(value)` to propose up to 8 KiB of safe JSON for the optional absolute `value` binding. The helper returns whether it posted the edit. The subscription receives the value once the host accepts it. Place a catalog Button outside the frame and reference that binding in its action context to submit the value.
+
+## Protected API keys
+
+With `OWNBOT_SECRETS_KEY` configured, ask a bot to connect an API. The chat card names the HTTPS origin and stores the supplied key for that bot. In **Settings → Vault**, replace the value, grant other bots access, or delete it. Saved values are never returned. Origin strings use canonical host spelling with the non-default port when present.
+
+The bot calls `secret_request` by reference name with an HTTPS URL at the saved origin. Every method asks for approval by default. **Always allow this key** applies to that bot, name, and origin. Replacing a key or changing its bots invalidates pending approvals. Requests reject redirects and private network destinations. The destination receives the key in the configured authentication header. OwnBot masks supported echoes in the response before returning it to the bot.
 
 ## Work on contracts
 

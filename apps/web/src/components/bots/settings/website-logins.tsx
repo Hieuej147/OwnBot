@@ -47,7 +47,7 @@ export default function WebsiteLogins({ botId }: { botId: string }) {
         <Button size="sm" variant="ghost" disabled={busy || editing !== undefined || deleting !== undefined} onClick={() => setDeleting(login.id)}>Delete</Button>
       </>}
     </li>)}</ul>}
-    {editing ? <LoginForm key={editing === "new" ? editing : editing.id} botId={botId} login={editing === "new" ? undefined : editing}
+    {editing ? <WebsiteLoginForm key={editing === "new" ? editing : editing.id} botId={botId} login={editing === "new" ? undefined : editing}
       onCancel={() => setEditing(undefined)} onUpdated={(login) => {
         setLogins((current) => withWebsiteLogin(current, login));
         setEditing(undefined);
@@ -55,7 +55,7 @@ export default function WebsiteLogins({ botId }: { botId: string }) {
   </section>;
 }
 
-function LoginForm({ botId, login, onCancel, onUpdated }: {
+export function WebsiteLoginForm({ botId, login, onCancel, onUpdated }: {
   botId: string; login?: WebsiteLogin; onCancel(): void; onUpdated(login: WebsiteLogin): void;
 }) {
   const [fields, setFields] = useState(() => (login?.fields ?? [{ label: "Username", hidden: false }, { label: "Password", hidden: true }])

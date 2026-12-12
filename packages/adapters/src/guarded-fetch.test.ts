@@ -74,6 +74,13 @@ describe("createGuardedFetch", () => {
     expect(body).toBe("{}");
   });
 
+  test("sends explicitly enabled API methods", async () => {
+    const fetch = createGuardedFetch({ ...LIMITS, allowPrivate: true, methods: ["PATCH"], resolve: resolverOf({ "agent.invalid": ["127.0.0.1"] }) });
+    handler = (_request, response) => response.end("Updated");
+    expect(await (await fetch(url(), { method: "PATCH", body: "{}" })).text()).toBe("Updated");
+    expect(seen.at(-1)?.method).toBe("PATCH");
+  });
+
   test("a status with no body gives a null body and closes the connection", async () => {
     handler = (_request, response) => {
       response.writeHead(204);

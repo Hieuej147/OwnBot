@@ -40,7 +40,7 @@ const UNEXPECTED_BODY_READ_BYTES = 4 * 1024;
 export interface GuardedRequestInput {
   /** An http(s) URL already past its static rules (endpoint-url). */
   url: string;
-  method: "GET" | "POST" | "DELETE";
+  method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
   headers: Record<string, string>;
   body?: string;
   binaryBody?: Uint8Array;

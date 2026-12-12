@@ -21,8 +21,9 @@ import { createWebsiteLoginStore } from "@ownbot/runner/services/website-logins.
 
 import { createMessagingDeliveryService } from "@ownbot/runner/services/messaging-delivery.ts";
 import { createWorkerLifecycle, readAuditRetentionDays } from "./lifecycle.ts";
+import type { GuardedFetch } from "@ownbot/adapters";
 
-export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle): Promise<void> {
+export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle, vaultFetch?: GuardedFetch): Promise<void> {
   const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);
   const handle = createDb();
   const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
@@ -68,6 +69,8 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
       db: handle.db, secrets, mcp: env.mcp, sandbox,
       attachments: attachmentStorage,
       websiteLogins: createWebsiteLoginStore(handle.db, env.secretsKey),
+      secretsKey: env.secretsKey,
+      vaultFetch,
       loadMemberCredential: createMcpMemberCredentialStore(handle.db, env.secretsKey).load,
       schedules: createScheduleService(handle.db),
       memoryEmbedder,

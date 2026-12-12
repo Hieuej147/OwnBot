@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { checkWebUrl, webHost } from "@ownbot/adapters";
-import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
+import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
 import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApproval, createCliQuestion, insertAuditEvent, settleInterruptInTransaction, transitionEffect, withRunLease, type Db, type DbTransaction } from "@ownbot/db";
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
@@ -94,13 +94,15 @@ export function createRunQuestion({ db, scope, lease, push, signal }: RunPermiss
     : db.transaction(action);
   return async (pending, anchorMessageId, requestSignal) => {
     const waitSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+    const protectedRequest = "secretPrompt" in pending.prompt;
+    const event = protectedRequest ? VAULT_REQUEST_EVENT : "ownbot.cli.question";
     waitSignal.throwIfAborted();
     const expiresAt = new Date(Date.now() + CLI_APPROVAL_WAIT_SECONDS * 1000);
     const { id: interruptId } = await change((tx) => createCliQuestion(tx, {
       ...scope, toolCallId: pending.toolCallId, anchorMessageId, ...pending.prompt, expiresAt, originalToolName: pending.originalToolName,
     }));
     try {
-      await push({ type: EventType.CUSTOM, name: "ownbot.cli.question", value: { interruptId } } as BaseEvent);
+      await push({ type: EventType.CUSTOM, name: event, value: { interruptId } } as BaseEvent);
       for (;;) {
         waitSignal.throwIfAborted();
         const answer = await cliQuestionAnswer(db, scope, interruptId);
@@ -114,8 +116,10 @@ export function createRunQuestion({ db, scope, lease, push, signal }: RunPermiss
         await delay(150, undefined, { signal: waitSignal });
       }
     } finally {
-      await change((tx) => settleInterruptInTransaction(tx, { ...scope, interruptId, to: "cancelled", resolvedByRunId: null }), true).catch(() => {});
-      if (!signal.aborted) await push({ type: EventType.CUSTOM, name: "ownbot.cli.question.settled", value: { interruptId } } as BaseEvent);
+      if (!(lease && protectedRequest && waitSignal.reason === "shutdown")) {
+        await change((tx) => settleInterruptInTransaction(tx, { ...scope, interruptId, to: "cancelled", resolvedByRunId: null }), true).catch(() => {});
+      }
+      if (!signal.aborted) await push({ type: EventType.CUSTOM, name: `${event}.settled`, value: { interruptId } } as BaseEvent);
     }
   };
 }

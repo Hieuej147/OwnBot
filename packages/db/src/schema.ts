@@ -56,6 +56,8 @@ import {
   type InterruptKind,
   type InterruptOriginKind,
   type InterruptStatus,
+  type ApiKeyAuth,
+  type ProtectedSecretPrompt,
   type InitiatorKind,
   CONNECTION_STATUSES,
   CONNECTOR_IDS,
@@ -1838,6 +1840,7 @@ export const runInterrupts = pgTable(
     decision: text("decision").$type<InterruptDecision>(),
     question: jsonb("question").$type<InterruptQuestions>(),
     confirmBlock: jsonb("confirm_block").$type<ConfirmBlock>(),
+    secretPrompt: jsonb("secret_prompt").$type<ProtectedSecretPrompt>(),
     answer: jsonb("answer").$type<InterruptQuestionAnswer>(),
     resolvedByRunId: uuid("resolved_by_run_id"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
@@ -1923,6 +1926,7 @@ export const secrets = pgTable(
     ciphertext: text("ciphertext").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   },
   (table) => [
     // Target of mcp_servers' (secret_id, user_id) foreign key.
@@ -1955,9 +1959,41 @@ export const websiteLogins = pgTable("website_logins", {
   ciphertext: text("ciphertext").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
 }, (table) => [
   foreignKey({ name: "website_logins_bot_user_fk", columns: [table.botId, table.userId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
   unique("website_logins_user_bot_name_unique").on(table.userId, table.botId, table.name),
+]);
+
+export const apiKeys = pgTable("api_keys", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull(),
+  botId: uuid("bot_id").notNull(),
+  name: text("name").notNull(),
+  label: text("label").notNull(),
+  origin: text("origin").notNull(),
+  auth: jsonb("auth").$type<ApiKeyAuth>().notNull(),
+  ciphertext: text("ciphertext").notNull(),
+  revision: integer("revision").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+}, (table) => [
+  foreignKey({ name: "api_keys_bot_user_fk", columns: [table.botId, table.userId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
+  unique("api_keys_id_user_unique").on(table.id, table.userId),
+  unique("api_keys_user_name_unique").on(table.userId, table.name),
+  index("api_keys_bot_user_idx").on(table.botId, table.userId),
+  check("api_keys_positive_revision", sql`${table.revision} > 0`),
+]);
+
+export const apiKeyBots = pgTable("api_key_bots", {
+  keyId: uuid("key_id").notNull(),
+  userId: uuid("user_id").notNull(),
+  botId: uuid("bot_id").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.keyId, table.botId] }),
+  foreignKey({ name: "api_key_bots_key_user_fk", columns: [table.keyId, table.userId], foreignColumns: [apiKeys.id, apiKeys.userId] }).onDelete("cascade"),
+  foreignKey({ name: "api_key_bots_bot_user_fk", columns: [table.botId, table.userId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
+  index("api_key_bots_bot_user_idx").on(table.botId, table.userId),
 ]);
 
 /**
@@ -2017,6 +2053,8 @@ export const mcpMemberCredentials = pgTable("mcp_member_credentials", {
   serverId: uuid("server_id").notNull().references(() => mcpServers.id, { onDelete: "cascade" }),
   id: uuid("id").notNull(),
   ciphertext: text("ciphertext").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
 }, (table) => [
   primaryKey({ columns: [table.userId, table.serverId] }),
   index("mcp_member_credentials_server_id_idx").on(table.serverId),

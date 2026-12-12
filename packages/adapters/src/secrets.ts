@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scrypt } from "node:crypto";
 import type { ScryptOptions } from "node:crypto";
-import type { SecretMetadata, SecretRecordStore, SecretStore } from "@ownbot/adapter-kit";
+import type { ApiKeyAuth, SecretMetadata, SecretRecordStore, SecretStore } from "@ownbot/adapter-kit";
 
 // As rakazo adapters/src/secrets.ts:21-30.
 const VERSION_PREFIX = "v2:";
@@ -50,7 +50,7 @@ function lengthPrefixed(part: string): Buffer {
  * Binds a value to its row. Unlike rakazo's record id alone, it holds the owner too, so a row moved to
  * another user does not open. Lengths are explicit, so no two (kind, parts) spell the same bytes.
  */
-const additionalData = (kind: "secret" | "canary" | "website-login" | "mcp-member" | "voice", ...parts: string[]) =>
+const additionalData = (kind: "secret" | "canary" | "website-login" | "mcp-member" | "voice" | "api-key", ...parts: string[]) =>
   Buffer.concat([Buffer.from([AAD_FORMAT]), ...[kind, ...parts].map(lengthPrefixed)]);
 const secretData = (userId: string, id: string) => additionalData("secret", userId.toLowerCase(), id.toLowerCase());
 const CANARY_DATA = additionalData("canary");
@@ -127,6 +127,24 @@ export function websiteLoginCipher(encryptionKey: string | undefined) {
       const text = await open(record.ciphertext, requireKey(), binding(record));
       if (text === null) throw new SecretStoreError("secrets_unavailable");
       return JSON.parse(text);
+    },
+  };
+}
+
+export function apiKeyCipher(encryptionKey: string | undefined) {
+  const requireKey = () => {
+    if (!encryptionKey) throw new SecretStoreError("secrets_unavailable");
+    return encryptionKey;
+  };
+  const binding = (row: { userId: string; botId: string; id: string; name: string; origin: string; auth: ApiKeyAuth }) =>
+    additionalData("api-key", row.userId, row.botId, row.id, row.name, row.origin, row.auth.type,
+      row.auth.type === "basic" ? row.auth.username : row.auth.type === "header" ? row.auth.name.toLowerCase() : "");
+  return {
+    seal: (row: Parameters<typeof binding>[0], value: string) => seal(value, requireKey(), binding(row)),
+    async open(row: Parameters<typeof binding>[0] & { ciphertext: string }): Promise<string> {
+      const value = await open(row.ciphertext, requireKey(), binding(row));
+      if (value === null) throw new SecretStoreError("secrets_unavailable");
+      return value;
     },
   };
 }

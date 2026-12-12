@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { SecretStoreError, websiteLoginCipher } from "@ownbot/adapters";
 import { WebsiteLoginFillSchema, WebsiteLoginSchema, type WebsiteLoginInput } from "@ownbot/contracts";
-import { createWebsiteLogin, deleteWebsiteLogin, findWebsiteLogin, getWebsiteLogin,
+import { createWebsiteLogin, deleteWebsiteLogin, findWebsiteLogin, getWebsiteLogin, recordWebsiteLoginUse,
   listWebsiteLogins, ownsWebsiteLoginBot, rotateWebsiteLogin, type Db } from "@ownbot/db";
 
 type Scope = { userId: string; botId: string };
@@ -60,6 +60,7 @@ export function createWebsiteLoginStore(db: Db, encryptionKey: string | undefine
         value: Array.isArray(values) ? values[index] : undefined,
       });
       if (!fill.success) throw new SecretStoreError("secrets_unavailable");
+      await recordWebsiteLoginUse(db, { ...scope, id: record.id });
       return fill.data;
     },
   };
