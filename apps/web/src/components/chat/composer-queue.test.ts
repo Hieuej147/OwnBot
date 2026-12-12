@@ -153,7 +153,7 @@ beforeEach(async () => {
   restore = configureApiClient({ ...getApiClientConfig(), fetch: fakeFetch });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const chat = createElement(ChatWorkspace, { botId: BOT, children: createElement(PageReplyContext.Provider, { value: pageReply },
-    createElement(Composer, { canSteer: true, busyMessageMode: "queue" }), createElement(Transcript),
+    createElement(Composer, { opening: false, canSteer: true, busyMessageMode: "queue" }), createElement(Transcript),
   ) });
   router = createMemoryRouter([{ path: "*", element: chat }], { initialEntries: ["/c/new?bot=bot-1"] });
   mounted = await mount(createElement(QueryClientProvider, { client: queryClient }, createElement(TooltipProvider, null, createElement(RouterProvider, { router }))));
