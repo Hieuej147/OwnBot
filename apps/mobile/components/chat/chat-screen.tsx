@@ -17,6 +17,7 @@ import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
 import { ChatComposer } from "./chat-composer";
+import { MessageMenuProvider } from "./message-menu";
 import { Transcript } from "./transcript";
 
 export function ChatRoute() {
@@ -103,7 +104,9 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
       </ScreenHeader>
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} />}
       {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
-      <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
+      <MessageMenuProvider threadId={thread.id} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
+        <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
+      </MessageMenuProvider>
       {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
         chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
           {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}

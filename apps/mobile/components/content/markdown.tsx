@@ -17,8 +17,8 @@ const renderers: MarkdownRenderers = {
   image: ({ altText }) => <ImageAlt altText={altText} />,
 };
 
-export const BotMarkdown = memo(function BotMarkdown({ text, copyMessage, animate = false }: {
-  text: string; copyMessage: () => void; animate?: boolean;
+export const BotMarkdown = memo(function BotMarkdown({ text, copyMessage, menuLabel = "Copy message", animate = false }: {
+  text: string; copyMessage: () => void; menuLabel?: string; animate?: boolean;
 }) {
   const theme = useTheme();
   const style = useMemo(() => ({
@@ -32,7 +32,7 @@ export const BotMarkdown = memo(function BotMarkdown({ text, copyMessage, animat
       borderColor: theme.border, rowEvenBackgroundColor: theme.card, rowOddBackgroundColor: theme.background },
     list: { bulletColor: theme.secondary, markerColor: theme.secondary },
   }), [theme]);
-  const menu = useMemo(() => [{ text: "Copy message", onPress: copyMessage }], [copyMessage]);
+  const menu = useMemo(() => [{ text: menuLabel, onPress: copyMessage }], [copyMessage, menuLabel]);
   return <EnrichedMarkdownText markdown={text} flavor="github" markdownStyle={style} md4cFlags={flags}
     selectable allowFontScaling spoilerOverlay="solid" enableTaskListItemToggle={false} enableLinkPreview={false}
     streamingAnimation={animate} streamingConfig={streamingConfig}

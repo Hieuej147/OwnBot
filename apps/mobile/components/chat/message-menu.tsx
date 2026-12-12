@@ -1,0 +1,62 @@
+import { REACTION_EMOJIS, type Reaction, type ReactionEmoji } from "@ownbot/contracts";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { Alert, Pressable, Text, View } from "react-native";
+import { setReaction, type ReactionMap } from "../../lib/chat/reactions";
+import { useSession } from "../../lib/session/session";
+import { copyText } from "../content/primitives";
+import { Sheet, SheetItem } from "../shared/form";
+
+const none: readonly Reaction[] = [];
+const MenuContext = createContext<{ open: (messageId: string, text: string) => void; reactions: ReactionMap }>({ open: () => {}, reactions: new Map() });
+
+/** The menu of a long press on a message: copy and reactions. */
+export function MessageMenuProvider({ threadId, reactions, settled, onReactions, children }: {
+  threadId: string; reactions: ReactionMap;
+  /** The host stores a message while its run ends, so reactions wait for that. */
+  settled: boolean;
+  onReactions: (messageId: string, reactions: readonly Reaction[]) => void; children: ReactNode;
+}) {
+  const { request, foreground } = useSession();
+  const [target, setTarget] = useState<{ id: string; text: string }>();
+  const open = useCallback((id: string, text: string) => setTarget({ id, text }), []);
+  const value = useMemo(() => ({ open, reactions }), [open, reactions]);
+  const mine = (target && reactions.get(target.id)) ?? none;
+
+  async function react(emoji: ReactionEmoji) {
+    if (!target || !foreground) return;
+    const on = !mine.some((reaction) => reaction.emoji === emoji && reaction.reacted);
+    setTarget(undefined);
+    try { onReactions(target.id, await setReaction(request, threadId, target.id, emoji, on, foreground)); }
+    catch { if (!foreground.aborted) Alert.alert("Could not save the reaction", "Check your connection and try again."); }
+  }
+
+  return <MenuContext.Provider value={value}>
+    {children}
+    <Sheet title="Message" open={!!target} onClose={() => setTarget(undefined)}>
+      {settled && reactions.has(target?.id ?? "") && <View accessibilityLabel="Reactions" className="flex-row flex-wrap justify-around px-2 pb-2">
+        {REACTION_EMOJIS.map((emoji) => {
+          const selected = mine.some((reaction) => reaction.emoji === emoji && reaction.reacted);
+          return <Pressable key={emoji} accessibilityRole="button" accessibilityLabel={`React with ${emoji}`} accessibilityState={{ selected }}
+            onPress={() => { void react(emoji); }} className={`size-12 items-center justify-center rounded-full active:bg-muted ${selected ? "bg-muted" : ""}`}>
+            <Text className="text-2xl">{emoji}</Text>
+          </Pressable>;
+        })}
+      </View>}
+      <SheetItem icon="copy" label="Copy text" testID="message-copy" disabled={!target?.text}
+        onPress={() => { if (target) copyText(target.text); setTarget(undefined); }} />
+    </Sheet>
+  </MenuContext.Provider>;
+}
+
+export const useMessageMenu = () => useContext(MenuContext).open;
+
+export function ReactionPills({ messageId }: { messageId: string }) {
+  const used = (useContext(MenuContext).reactions.get(messageId) ?? none).filter(({ count }) => count > 0);
+  if (!used.length) return null;
+  return <View className="flex-row flex-wrap gap-1.5">
+    {used.map(({ emoji, count, reacted }) => <View key={emoji} accessible accessibilityLabel={`${emoji} ${count}${reacted ? ", you reacted" : ""}`}
+      className={`flex-row items-center gap-1 rounded-full border px-2 py-0.5 ${reacted ? "border-foreground" : "border-border"}`}>
+      <Text className="text-sm text-foreground">{emoji} {count}</Text>
+    </View>)}
+  </View>;
+}

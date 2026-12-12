@@ -3,11 +3,12 @@ import { Directory, File, Paths } from "expo-file-system";
 import { createSavedChats, createSavedQueue, type SavedFiles } from "./saved-chats";
 
 const namespace = "dacf1bfd-a534-4475-b231-7be6da461755";
-const root = () => new Directory(Paths.cache, "ownbot-saved-v1");
+/** Everything below is removed when the session ends. */
+export const savedRoot = () => new Directory(Paths.cache, "ownbot-saved-v1");
 const enqueue = createSavedQueue();
 
 export function savedChatsFor(origin: string, userId: string, signal: AbortSignal) {
-  const folder = new Directory(root(), uuid.v5(JSON.stringify([origin, userId]), namespace));
+  const folder = new Directory(savedRoot(), uuid.v5(JSON.stringify([origin, userId]), namespace));
   const file = (name: string) => new File(folder, name);
   const files: SavedFiles = {
     list: () => folder.exists ? folder.list().flatMap((entry) => {
@@ -40,7 +41,7 @@ export function savedChatsFor(origin: string, userId: string, signal: AbortSigna
 export async function clearSavedChats() {
   // Use the same queue as writes, while surfacing a native deletion failure to the session.
   const result = await enqueue(() => {
-    const directory = root();
+    const directory = savedRoot();
     if (directory.exists) directory.delete();
     return true;
   });

@@ -7,7 +7,8 @@ import type { SurfacePart, TranscriptRow } from "../../lib/chat/transcript-parts
 import { createSurfaceForm, type SurfaceForm } from "../../lib/content/form-state";
 import { BotMarkdown } from "../content/markdown";
 import { copyText, Disclosure } from "../content/primitives";
-import { Icon } from "../shared/icon";
+import { Attachments } from "./attachments";
+import { ReactionPills, useMessageMenu } from "./message-menu";
 
 const SurfaceSlot = lazy(async () => ({ default: (await import("../content/a2ui-surface")).SurfaceSlot }));
 
@@ -16,11 +17,7 @@ function labelFor(part: ToolCallMessagePart) {
   return label === "Working…" ? part.toolName.replace(/[_-]+/g, " ") : label;
 }
 
-function formatSize(bytes: number) {
-  return bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-}
-
-const copyActions = [{ name: "copy", label: "Copy message" }];
+const menuActions = [{ name: "longpress", label: "Message options" }];
 type FormCache = Map<string, SurfaceForm>;
 type Props = {
   row: TranscriptRow;
@@ -69,7 +66,8 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
     if (part.type !== "text" || !part.text) return [];
     return [message.role === "user" ? readA2uiActionLabel(part.text) ?? part.text : part.text];
   }), [message.content, message.role]);
-  const copyMessage = useCallback(() => copyText(paragraphs.join("\n\n")), [paragraphs]);
+  const openMenu = useMessageMenu();
+  const showMenu = useCallback(() => openMenu(message.id, paragraphs.join("\n\n")), [message.id, openMenu, paragraphs]);
   if (message.role === "system" || (!paragraphs.length && !steps.length && !surfaces.length && !attachments.length)) return null;
   const user = message.role === "user";
   const animate = !reduceMotion && message.role === "assistant" && message.status.type === "running";
@@ -79,16 +77,14 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
         {steps.map((part) => <ToolStep key={part.toolCallId} part={part} />)}
       </View>
     </Disclosure>}
-    {user ? paragraphs.map((text, index) => <Text key={index} selectable onLongPress={copyMessage} accessibilityActions={copyActions}
-      onAccessibilityAction={copyMessage} className="text-base text-foreground">{text}</Text>)
-      : paragraphs.map((text, index) => <Pressable key={index} accessible={false} onLongPress={copyMessage}>
-        <BotMarkdown text={text} copyMessage={copyMessage} animate={animate} />
+    {user ? paragraphs.map((text, index) => <Text key={index} onLongPress={showMenu} accessibilityActions={menuActions}
+      onAccessibilityAction={showMenu} className="text-base text-foreground">{text}</Text>)
+      : paragraphs.map((text, index) => <Pressable key={index} accessible={false} onLongPress={showMenu}>
+        <BotMarkdown text={text} copyMessage={showMenu} menuLabel="Message options" animate={animate} />
       </Pressable>)}
     {surfaces.length > 0 && <MessageSurfaces surfaces={surfaces} forms={forms} viewport={viewport} threadId={threadId}
       messageId={message.id} />}
-    {attachments.map((file) => <View key={file.artifactId} className="flex-row items-center gap-1.5">
-      <Icon name="file" className="text-muted-foreground" size={18} />
-      <Text selectable className="shrink text-muted-foreground">{file.name} · {formatSize(file.sizeBytes)}</Text>
-    </View>)}
+    {attachments.length > 0 && <Attachments files={attachments} />}
+    <ReactionPills messageId={message.id} />
   </View>;
 });

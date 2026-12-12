@@ -1,11 +1,12 @@
 import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
 import { describeRunError, historyRepository, parseThreadHistoryResponse, requestStopRun, threadMessagesPath } from "@ownbot/client-core";
-import type { ThreadHistoryResponse, ThreadRecord } from "@ownbot/contracts";
+import type { Reaction, ThreadHistoryResponse, ThreadRecord } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChangeFeed } from "../api/changes";
 import { foregroundRequest, type HostRequest } from "../api/host";
 import type { SavedChats } from "../saved/saved-chats";
+import type { ReactionMap } from "./reactions";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
 import { unsentText } from "./unsent-message";
@@ -16,6 +17,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const scope = useRef<AbortSignal | undefined>(undefined);
   const [synced, setSynced] = useState<AbortSignal>();
   const [historyVersion, setHistoryVersion] = useState(0);
+  const [reactions, setReactions] = useState<ReactionMap>(new Map());
   const [runId, setRunId] = useState<string>();
   const [error, setError] = useState<ReturnType<typeof describeRunError>>();
   const stopRequest = useRef<AbortSignal | undefined>(undefined);
@@ -93,6 +95,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         setShowingSaved(false);
         setMissing(false);
         setHistoryVersion((version) => version + 1);
+        setReactions(new Map(history.messages.map((message) => [message.id, message.reactions])));
         if (unsent !== undefined) {
           sendFailed.current = true;
           if (!threadRuntime.composer.getState().text) threadRuntime.composer.setText(unsent);
@@ -167,5 +170,9 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     }
   }
 
-  return { runtime, ready, historyVersion, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
+  function updateReactions(messageId: string, next: readonly Reaction[]) {
+    setReactions((current) => new Map(current).set(messageId, next));
+  }
+
+  return { runtime, ready, historyVersion, reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
 }
