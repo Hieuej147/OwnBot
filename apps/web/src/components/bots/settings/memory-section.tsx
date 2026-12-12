@@ -23,7 +23,8 @@ import {
   withMemory,
 } from "../../../lib/bots/memories";
 import { Button } from "../../ui/button";
-import { fieldClassName, Input } from "../../ui/input";
+import { Input } from "../../ui/input";
+import { Select } from "../../ui/select";
 import { Textarea } from "../../ui/textarea";
 
 /**
@@ -89,7 +90,7 @@ export default function MemorySection({ bot, onSave }: { bot: Bot; onSave: (patc
     </p>
     <div className="grid gap-1">
       <label className="grid gap-1 text-sm">Memory review
-        <select className={fieldClassName} value={bot.memoryReviewInterval ?? DEFAULT_MEMORY_REVIEW_INTERVAL} disabled={locked}
+        <Select value={bot.memoryReviewInterval ?? DEFAULT_MEMORY_REVIEW_INTERVAL} disabled={locked}
           onChange={(event) => {
             const memoryReviewInterval = Number(event.currentTarget.value) as MemoryReviewInterval;
             void change(() => onSave({ memoryReviewInterval }));
@@ -97,7 +98,7 @@ export default function MemorySection({ bot, onSave }: { bot: Bot; onSave: (patc
           {MEMORY_REVIEW_INTERVALS.map((interval) => <option key={interval} value={interval}>
             {interval === 0 ? "Off" : `Every ${interval} turns`}
           </option>)}
-        </select>
+        </Select>
       </label>
       <p className="text-xs text-muted-foreground">{bot.runtime.kind === "cli"
         ? "When enabled, the bot can also review after a pause or when you clear context."
@@ -165,11 +166,11 @@ function MemoryForm({ memory, busy, onSubmit, onCancel }: {
     <label className="grid gap-1 text-sm">Fact<Textarea value={text} required maxLength={BOT_MEMORY_MAX_CHARACTERS} disabled={busy}
       onChange={(event) => setText(event.currentTarget.value)} /></label>
     <div className="grid gap-2 sm:grid-cols-2">
-      <label className="grid gap-1 text-sm">Kept as<select className={fieldClassName} value={inclusion} disabled={busy}
+      <label className="grid gap-1 text-sm">Kept as<Select value={inclusion} disabled={busy}
         onChange={(event) => setInclusion(event.currentTarget.value as BotMemoryInclusion)}>
         <option value="essential">Essential (every message)</option>
         <option value="searchable">Searchable (when needed)</option>
-      </select></label>
+      </Select></label>
       <label className="grid gap-1 text-sm">Website (optional)<Input value={site} placeholder="example.com" maxLength={2048} disabled={busy}
         onChange={(event) => setSite(event.currentTarget.value)} /></label>
     </div>

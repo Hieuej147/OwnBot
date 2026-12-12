@@ -7,11 +7,12 @@ import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-s
 const run = promisify(execFile);
 const helper = fileURLToPath(new URL("./list-models.ts", import.meta.url));
 const fakeCodex = `
-const lines = require("node:readline").createInterface({ input: process.stdin });
+const { createReadStream, writeSync } = require("node:fs");
+const lines = require("node:readline").createInterface({ input: createReadStream("", { fd: 0, autoClose: false }) });
 let ready = false;
 lines.on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
-  const reply = (result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  const reply = (result) => writeSync(1, JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
   if (method === "initialize") reply({});
   else if (method === "initialized") ready = true;
   else if (method === "model/list" && ready && params.includeHidden === true && params.limit > 0) {
@@ -26,7 +27,9 @@ lines.on("line", (line) => {
 });
 `;
 
-const discover = (scenario: string) => run(process.execPath, [helper, "codex", process.execPath, "-e", fakeCodex, scenario], { env: {}, timeout: 6000 });
+const discover = (scenario: string) => run("/bin/bash", [
+  "-o", "pipefail", "-c", '"$@" | /bin/cat', "ownbot", process.execPath, helper, "codex", process.execPath, "-e", fakeCodex, scenario,
+], { env: {}, timeout: 6000 });
 
 test("Codex discovery consolidates a complete catalog and refuses a cyclic catalog", async () => {
   const { stdout } = await discover("complete");

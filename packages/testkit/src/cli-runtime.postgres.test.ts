@@ -247,6 +247,13 @@ test.skipIf(!enabled).each(["approve", "stop", "confirm", "skip", "stop hand-off
     expect(await getRunForThreadUser(db, { userId, threadId, runId })).toMatchObject({
       status: completed ? "completed" : operation === "restart" ? "failed" : "cancelled",
     });
+    if (operation === "stop" || operation === "restart") {
+      const history = await call(`/api/threads/${threadId}/messages`);
+      expect(history.status).toBe(200);
+      const body = await history.json();
+      if (operation === "stop") expect(body).not.toHaveProperty("lastRunError");
+      else expect(body).toHaveProperty("lastRunError.runId", runId);
+    }
     if (operation === "confirm") expect(received).toEqual([["group-permission", false, expect.stringContaining("The person did this themselves")]]);
     // After a lost lease the in-process worker may still decline before it notices; nothing is ever allowed.
     else if (operation === "restart") expect(received.every(([, allowed]) => !allowed)).toBe(true);

@@ -51,6 +51,7 @@ describe("botPreview", () => {
   });
 
   test("keeps Vietnamese text and markup characters as plain text", () => {
-    expect(botPreview("Xin chào <b>bạn</b> **đậm**")).toBe("Xin chào <b>bạn</b> **đậm**");
+    expect(botPreview("Xin chào <b>bạn</b> **đậm**")).toBe("Xin chào <b>bạn</b> đậm");
+    expect(botPreview("## Title **bold**\n`code`, 2 * 3 * 4 and snake_case_name")).toBe("Title bold code, 2 * 3 * 4 and snake_case_name");
   });
 });

@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { ProviderId } from "@ownbot/contracts";
 import type { Db } from "../client.ts";
 import { bots, type NewUsageRecord, usageRecords } from "../schema.ts";
 
@@ -40,6 +41,7 @@ export interface UsageSummaryInput {
   from: string;
   /** Last UTC day, YYYY-MM-DD, inclusive. */
   to: string;
+  provider?: ProviderId;
 }
 
 type UsageRow = {
@@ -121,6 +123,7 @@ export async function summarizeUsage(
     where ${usageRecords.userId} = ${input.userId}
       and ${usageRecords.createdAt} >= (${input.from}::date)::timestamp at time zone 'UTC'
       and ${usageRecords.createdAt} < (${input.to}::date + 1)::timestamp at time zone 'UTC'
+      ${input.provider === undefined ? sql`` : sql`and ${usageRecords.provider} = ${input.provider} and ${usageRecords.source} = 'llm_call'`}
     group by grouping sets (${grouping.groupingSet}, ())
     order by is_total, ${grouping.order}
   `);

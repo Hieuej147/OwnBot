@@ -1,3 +1,5 @@
+import type { UsageQuery } from "@ownbot/contracts";
+
 export const queryKeys = {
   me: ["me"] as const,
   accountTimezone: ["account-timezone"] as const,
@@ -42,5 +44,5 @@ export const queryKeys = {
   approvals: ["approvals"] as const,
   approvalInbox: ["approvals", "inbox"] as const,
   audit: (scope: "mine" | "everyone", filters: Record<string, string | undefined>) => ["audit", scope, filters] as const,
-  usage: (p: { from: string; to: string; groupBy: "day" | "bot" }) => ["usage", p.from, p.to, p.groupBy] as const,
+  usage: (p: UsageQuery) => ["usage", p.from, p.to, p.groupBy, ...(p.provider ? [p.provider] : [])] as const,
 };

@@ -109,8 +109,11 @@ function normalizeRichUiActivity<T>(event: T, runId: string, showSurface?: (surf
   const frame = event as Parameters<typeof readRichUiPreview>[0];
   if (frame.activityType === A2UI_PREVIEW_ACTIVITY) {
     const preview = readRichUiPreview(frame);
-    return preview?.runId === runId
-      ? { ...event, type: EventType.ACTIVITY_SNAPSHOT, activityType: A2UI_DISPLAY_ACTIVITY, replace: true, content: preview } : null;
+    if (preview?.runId !== runId) return null;
+    const snapshot = { ...event, type: EventType.ACTIVITY_SNAPSHOT, activityType: A2UI_DISPLAY_ACTIVITY,
+      replace: true, content: preview } as T & { patch?: unknown };
+    delete snapshot.patch;
+    return snapshot;
   }
   if (frame.type === EventType.ACTIVITY_SNAPSHOT && frame.activityType === A2UI_ACTIVITY) {
     const surface = readA2uiActivity(frame);

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { isHostManager, type ApprovalInboxItem } from "@ownbot/contracts";
+import { isHostManager, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
 import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
 import { alwaysAllow, alwaysAllowRule } from "../../lib/chat/tool-card";
@@ -14,10 +14,32 @@ import { SkillPackageDetails } from "../skills/skill-package-details";
 
 type AllowTool = ReturnType<typeof useApprovalInbox>["allowTool"];
 
-function Item({ item, botName, busy, onAnswer, allowTool }: {
-  item: ApprovalInboxItem; botName: string; busy: boolean; onAnswer: (approved: boolean) => Promise<void>; allowTool: AllowTool;
+function ApprovalArguments({ toolName, raw }: { toolName: string; raw: string }) {
+  const codeStyle = "mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs";
+  if (toolName === "run_command") {
+    let args: unknown;
+    try { args = JSON.parse(raw); } catch { /* Show the stored text below. */ }
+    if (args && typeof args === "object" && "command" in args && typeof args.command === "string") {
+      const { command, ...remaining } = args;
+      const description = "description" in remaining && typeof remaining.description === "string" && remaining.description !== ""
+        ? remaining.description : undefined;
+      const other = Object.entries(remaining).filter(([key]) => key !== "description" || description === undefined);
+      return <>
+        <pre className={codeStyle}><code>{command}</code></pre>
+        {description && <p className="mt-2 whitespace-pre-wrap break-words text-sm">{description}</p>}
+        {other.length > 0 && <pre className={codeStyle}>{JSON.stringify(Object.fromEntries(other), null, 2)}</pre>}
+      </>;
+    }
+  }
+  return <pre className={codeStyle}>{raw}</pre>;
+}
+
+function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
+  item: ApprovalInboxItem; botName: string; busy: boolean; inChat: boolean;
+  onAnswer: (approved: boolean) => Promise<void>; allowTool: AllowTool;
 }) {
   const handOff = item.kind === "hand_off";
+  const title = STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, {}) : item.toolName;
   const rule = alwaysAllowRule({ name: item.toolName, arguments: item.arguments ?? "" }, { handOff });
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<"not_saved" | "not_sent" | null>(null);
@@ -43,10 +65,11 @@ function Item({ item, botName, busy, onAnswer, allowTool }: {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
       <div className="min-w-0 grow basis-60">
-        <p className="break-words text-sm">{botName} {handOff ? "hands this to you" : "wants to"}: <code className="text-xs">{item.toolName}</code></p>
+        <p className="break-words text-sm">{botName} {handOff ? "hands this to you" : "wants to"}: {title}</p>
+        {title !== item.toolName && <code className="break-words text-xs text-muted-foreground">{item.toolName}</code>}
         <p className="break-words text-xs text-muted-foreground">{handOff ? item.message : `Waiting since ${new Date(item.createdAt).toLocaleString()}`}</p>
         {item.skillPreview && <div className="mt-2"><SkillPackageDetails {...item.skillPreview} /></div>}
-        {item.live && item.arguments && <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs">{item.arguments}</pre>}
+        {(item.live || item.toolName === "run_command") && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
         {failure && <p role="alert" className="mt-2 text-xs">{failure === "not_saved"
           ? "Always allow could not be saved. Try again."
           : "Always allow was saved. Try sending your answer again."}</p>}
@@ -68,7 +91,7 @@ function Item({ item, botName, busy, onAnswer, allowTool }: {
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => answerOnce(false)}>Deny</Button>
           </>
         )}
-        <Link className="self-center text-sm underline" to={chatPath(item.threadId)}>Open chat</Link>
+        {!inChat && <Link className="self-center text-sm underline" to={chatPath(item.threadId)}>Open chat</Link>}
       </div>
     </div>
   );
@@ -98,7 +121,7 @@ export default function WaitingForYou({ botName, liveThreadId }: { botName: (id:
         <QuestionCard key={item.interruptId} botName={botName(item.botId)} questions={item.question} busy={answer.isPending}
           onAnswer={(questionAnswer) => answer.mutate({ interruptId: item.interruptId, questionAnswer })} />
       ) : (
-        <Item key={item.interruptId} item={item} botName={botName(item.botId)} busy={answer.isPending} allowTool={allowTool}
+        <Item key={item.interruptId} item={item} botName={botName(item.botId)} busy={answer.isPending} inChat={liveThreadId === item.threadId} allowTool={allowTool}
           onAnswer={async (approved) => { await answer.mutateAsync({
             interruptId: item.interruptId, approved,
             ...(item.live && item.kind === "hand_off" ? { liveHandOff: true } : {}),

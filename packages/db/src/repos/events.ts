@@ -1,7 +1,8 @@
-import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNull, lte, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
-import { events, threads, type Event } from "../schema.ts";
-import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, SANDBOX_COMMAND_ACTIVITY, type ChangeEvent } from "@ownbot/contracts";
+import { events, runs, threads, type Event } from "../schema.ts";
+import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, PROVIDER_ACTIVITY_TOOL, SANDBOX_COMMAND_ACTIVITY, type ChangeEvent } from "@ownbot/contracts";
 import { threadChange } from "./thread-changes.ts";
 
 export interface ThreadEventInput {
@@ -184,19 +185,48 @@ export async function listMemoryChangeThreadEvents(db: Db, userId: string, threa
 
 export async function listComputerCommandEvents(db: Db, input: { userId: string; botId: string }) {
   const messageId = sql<string>`${events.payload}->>'messageId'`;
+  const toolCallId = sql<string>`${events.payload}->>'toolCallId'`;
   const commandActivity = sql`${events.payload}->>'activityType' = ${SANDBOX_COMMAND_ACTIVITY}`;
+  const toolName = sql<string>`${events.payload}->>'toolCallName'`;
+  const related = alias(events, "related_command_event");
+  const sameCall = and(eq(related.threadId, events.threadId), eq(related.runId, events.runId),
+    gte(related.seq, events.seq), sql`${related.payload}->>'toolCallId' = ${toolCallId}`);
+  // The provider activity envelope is written as one JSON args frame with the tool first.
+  const observedCommand = and(eq(toolName, PROVIDER_ACTIVITY_TOOL), exists(db.select({ one: sql`1` }).from(related)
+    .where(and(sameCall, eq(related.type, "TOOL_CALL_ARGS"),
+      sql`${related.payload}->>'delta' like ${'{"tool":"Bash",%'}`))));
+  const replacedCall = db.select({ one: sql`1` }).from(related)
+    .where(and(eq(related.threadId, events.threadId), eq(related.runId, events.runId), gte(related.seq, events.seq), or(
+      and(eq(related.type, "ACTIVITY_SNAPSHOT"), sql`${related.payload}->>'activityType' = ${SANDBOX_COMMAND_ACTIVITY}`,
+        sql`${related.payload}->'content'->>'toolCallId' = ${toolCallId}`),
+      and(eq(related.type, "TOOL_CALL_RESULT"), sql`${related.payload}->>'toolCallId' = ${toolCallId}`,
+        sql`${related.payload} #>> '{metadata,ownbot,error}' = 'provider_permission_requested'`),
+    )));
   const commands = db.$with("commands").as(db.select({
-    threadId: events.threadId, runId: events.runId, seq: events.seq, messageId: messageId.as("message_id"),
+    threadId: events.threadId, runId: events.runId, seq: events.seq, type: events.type,
+    messageId: messageId.as("message_id"),
+    callId: sql<string>`coalesce(${toolCallId}, ${events.payload}->'content'->>'toolCallId')`.as("call_id"),
   }).from(events)
     .innerJoin(threads, eq(threads.id, events.threadId))
     .where(and(eq(threads.userId, input.userId), eq(threads.botId, input.botId), isNotNull(events.runId),
-      eq(events.type, "ACTIVITY_SNAPSHOT"), commandActivity))
+      or(
+        and(eq(events.type, "ACTIVITY_SNAPSHOT"), commandActivity),
+        and(eq(events.type, "TOOL_CALL_START"), or(eq(toolName, "run_command"), observedCommand), notExists(replacedCall)),
+      )))
     .orderBy(desc(events.createdAt), desc(events.threadId), desc(events.seq)).limit(COMPUTER_ACTIVITY_LIMIT));
   const frames = db.select(getTableColumns(events)).from(events)
-    .where(and(eq(events.threadId, commands.threadId), eq(events.runId, commands.runId),
-      gte(events.seq, commands.seq), inArray(events.type, ["ACTIVITY_SNAPSHOT", "ACTIVITY_DELTA"]),
-      commandActivity, eq(messageId, commands.messageId)))
-    .orderBy(asc(events.seq)).limit(ACTIVITY_MAX_DELTAS + 1).as("command_frames");
-  return db.with(commands).select().from(commands).innerJoinLateral(frames, sql`true`)
-    .then((rows) => rows.map((row) => row.command_frames));
+    .where(and(eq(events.threadId, commands.threadId), eq(events.runId, commands.runId), or(
+      and(gte(events.seq, commands.seq), inArray(events.type, ["ACTIVITY_SNAPSHOT", "ACTIVITY_DELTA"]),
+        commandActivity, eq(messageId, commands.messageId)),
+      and(or(eq(commands.type, "ACTIVITY_SNAPSHOT"), gte(events.seq, commands.seq)), eq(toolCallId, commands.callId),
+        inArray(events.type, ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"])),
+    )))
+    .orderBy(asc(events.seq)).limit(2 * (ACTIVITY_MAX_DELTAS + 1)).as("command_frames");
+  return db.with(commands).select({
+    id: frames.id, threadId: frames.threadId, runId: frames.runId, seq: frames.seq, createdAt: frames.createdAt,
+    type: frames.type, payload: frames.payload, runStatus: runs.status,
+  }).from(commands)
+    .innerJoinLateral(frames, sql`true`)
+    .leftJoin(runs, and(eq(runs.threadId, commands.threadId), eq(runs.id, commands.runId)))
+    .orderBy(asc(frames.threadId), asc(frames.seq));
 }

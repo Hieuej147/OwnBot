@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
-import { useAuiState } from "@assistant-ui/react";
+import { TextMessagePartProvider, useAuiState } from "@assistant-ui/react";
 import { liveSteered, subscribeLiveSteered } from "../../lib/chat/live-steered";
 import BotMessageMarker from "./bot-message-marker";
+import MarkdownText from "./markdown-text";
 
 /**
  * The messages the running turn took in, shown as they arrive. The run's
@@ -18,7 +19,9 @@ export default function LiveSteered() {
       {messages.map((message) => (
         <div key={message.messageId} data-live-steered className="max-w-[80%] rounded-2xl bg-bubble-user px-3.5 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap text-bubble-user-foreground">
           {message.botMessage && <BotMessageMarker origin={message.botMessage} />}
-          <p>{message.text}</p>
+          {message.botMessage
+            ? <TextMessagePartProvider text={message.text}><MarkdownText smooth={false} images="link" /></TextMessagePartProvider>
+            : <p>{message.text}</p>}
         </div>
       ))}
     </div>

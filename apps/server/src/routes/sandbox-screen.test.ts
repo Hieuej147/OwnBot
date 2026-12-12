@@ -219,6 +219,38 @@ test("parity activity folds command events in sequence and hides other actors", 
   expect(commandEvents).toHaveBeenCalledExactlyOnceWith({ userId, botId });
 });
 
+test("activity shows CLI commands and prefers the host activity for the same call", async () => {
+  const { owner, commandEvents } = harness();
+  const rows = [
+    ["TOOL_CALL_START", { toolCallId: "host", toolCallName: "run_command" }],
+    ["TOOL_CALL_ARGS", { toolCallId: "host", delta: '{"command":"pwd"}' }],
+    ["ACTIVITY_SNAPSHOT", { activityType: "sandbox.command", messageId: "host-activity",
+      content: { toolCallId: "host", status: "running", chunks: [] } }],
+    ["ACTIVITY_DELTA", { activityType: "sandbox.command", messageId: "host-activity",
+      patch: [{ op: "replace", path: "/status", value: "completed" }] }],
+    ["TOOL_CALL_RESULT", { toolCallId: "host", content: "/workspace" }],
+    ["TOOL_CALL_START", { toolCallId: "cli", toolCallName: "run_command" }],
+    ["TOOL_CALL_ARGS", { toolCallId: "cli", delta: '{"command":"uptime", ' }],
+    ["TOOL_CALL_ARGS", { toolCallId: "cli", delta: '"description":"Check uptime"}' }],
+    ["TOOL_CALL_END", { toolCallId: "cli" }],
+    ["TOOL_CALL_RESULT", { toolCallId: "cli", content: "uptime\nBearer sample-secret-value", metadata: { ownbot: { error: "failed" } } }],
+    ["TOOL_CALL_START", { toolCallId: "observed", toolCallName: "ownbot_provider_activity" }],
+    ["TOOL_CALL_ARGS", { toolCallId: "observed", delta: '{"tool":"Bash","input":{"command":"ls"}}' }],
+    ["TOOL_CALL_END", { toolCallId: "observed" }],
+    ["TOOL_CALL_RESULT", { toolCallId: "observed", content: "notes.txt" }],
+  ] as const;
+  commandEvents.mockResolvedValue(rows.map(([type, payload], index) => ({
+    id: crypto.randomUUID(), threadId: userId, runId: botId, seq: index + 1, type, payload, createdAt: new Date(now + index),
+  })).reverse());
+  const response = await owner(userId, botId, "activity");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ items: [
+    { command: "ls", output: "notes.txt", status: "completed" },
+    { command: "uptime", output: "uptime\nBearer [redacted]", status: "failed" },
+    { command: "pwd", status: "completed" },
+  ] });
+});
+
 test("asleep workspace files use the scoped backup and maintenance hides other actors", async () => {
   const workspaceFiles = vi.fn<NonNullable<NonNullable<Parameters<typeof createSandboxScreenService>[2]>["workspaceFiles"]>>(async (_scope, operation) => ({
     generation: 7, response: operation.action === "list"

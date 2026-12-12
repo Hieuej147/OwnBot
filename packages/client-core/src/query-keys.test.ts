@@ -16,6 +16,9 @@ describe("client query keys", () => {
     expect(queryKeys.usage({ from: "2026-01-01", to: "2026-01-02", groupBy: "bot" })).toEqual([
       "usage", "2026-01-01", "2026-01-02", "bot",
     ]);
+    expect(queryKeys.usage({ from: "2026-01-01", to: "2026-01-02", groupBy: "bot", provider: "claude" })).toEqual([
+      "usage", "2026-01-01", "2026-01-02", "bot", "claude",
+    ]);
     expect(queryKeys.me).toEqual(["me"]);
     expect(queryKeys.bots).toEqual(["bots"]);
   });

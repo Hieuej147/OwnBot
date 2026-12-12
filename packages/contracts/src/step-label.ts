@@ -5,6 +5,7 @@ export const PROVIDER_ACTIVITY_TOOL = "ownbot_provider_activity";
 
 export const STEP_LABEL_TOOLS: ReadonlySet<string> = new Set([
   PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, "run_command", "read_file", "list_files", "write_file", "fetch_url", "web_search",
+  "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui",
 ]);
 
 /**
@@ -95,6 +96,18 @@ export function stepLabel(tool: string, args: unknown): string {
   if (tool === RUN_AGENT_TOOL) {
     const title = firstText(field(args, "title"));
     if (title) return short(title);
+  }
+  switch (name) {
+    case "run_command": return "Run command";
+    case "read_file": return "Read file";
+    case "write_file": return "Write file";
+    case "fetch_url": return "Fetch web page";
+    case "ui_show": return "Show visual";
+    case "ui_update": return "Update visual";
+    case "ui_close": return "Close visual";
+    case "html_render": return "Render page";
+    case "ask_user": return "Ask a question";
+    case "ask_ui": return "Ask for confirmation";
   }
   return "Working…";
 }

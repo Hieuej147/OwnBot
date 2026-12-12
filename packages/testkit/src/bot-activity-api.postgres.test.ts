@@ -180,7 +180,7 @@ describe.skipIf(!enabled)("GET /api/bots last activity and preview", () => {
     expect(bot.lastMessagePreview).not.toBeNull();
     expect(bot.lastMessagePreview!.length).toBeLessThanOrEqual(120);
     expect(bot.lastMessagePreview).not.toMatch(/[\n\t]/);
-    expect(bot.lastMessagePreview!.startsWith("first line ```ts const x = 1; ``` w w")).toBe(true);
+    expect(bot.lastMessagePreview!.startsWith("first line const x = 1; w w")).toBe(true);
     expect(bot.lastMessagePreview!.endsWith("…")).toBe(true);
   });
 

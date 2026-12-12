@@ -54,6 +54,7 @@ export function createBotThreadRuntimeHook(
         onRunEnd: async (threadId, runId, terminal) => {
           if (terminal) finishedRun.current = runId;
           void queryClient.invalidateQueries({ queryKey: computerStatusKey(botId) });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.computerActivity(botId) });
           try {
             if (getActiveRun(threadId)) return;
             const repository = await createHistoryAdapter({ threadId, queryClient }).load();

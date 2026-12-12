@@ -11,6 +11,7 @@ export function ComputerActivity({ botId }: { botId: string }) {
         <span>Command <span className="text-muted-foreground">{item.status}{item.exitCode != null ? ` (exit ${item.exitCode})` : ""}</span></span>
         <time dateTime={item.createdAt} className="text-muted-foreground">{new Date(item.createdAt).toLocaleString()}</time>
       </div>
+      {item.command && <pre className="mt-2 whitespace-pre-wrap break-all text-xs"><code>{item.command}</code></pre>}
       {item.output && <pre className="mt-2 whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{item.output}</pre>}
       {item.truncated && <p className="mt-1 text-xs text-muted-foreground">Output truncated</p>}
     </li>)}

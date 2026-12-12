@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import type { UsageResponse } from "@ownbot/contracts";
+import type { ProviderId, UsageResponse } from "@ownbot/contracts";
 import { providerUsageAnchor } from "../../app/routes";
 import { formatTokenCount, formatUsd, rangeFor } from "../../lib/usage/format";
 import { useUsage, type UsageBotGroup } from "../../lib/usage/queries";
@@ -61,12 +61,12 @@ function UsageByBot({ groups }: { groups: UsageBotGroup[] }) {
   );
 }
 
-export function UsageSection() {
+export function UsageSection({ provider }: { provider?: ProviderId | undefined }) {
   const rangeId = useId();
   const [days, setDays] = useState(30);
   const range = rangeFor(days);
-  const usage = useUsage(range, "bot");
-  const daily = useUsage(range, "day");
+  const usage = useUsage(range, "bot", provider);
+  const daily = useUsage(range, "day", provider);
   const totals = usage.data?.totals;
   const bots = usage.data?.groups.filter((group) => "botId" in group) ?? [];
   const daysWithUsage = daily.data?.groups.filter((group) => "day" in group);

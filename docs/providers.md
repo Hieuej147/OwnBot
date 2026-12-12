@@ -11,6 +11,8 @@ Use a provider CLI inside OwnBot’s Docker sandbox, or connect an external AG-U
 
 OpenCode can use its free models once installed. For other providers, follow the connection options shown for the installed release. Provider login is separate from the identity provider used to sign in to OwnBot.
 
+The usage report on a provider's page counts calls recorded for that CLI. The Providers overview shows usage across all providers and remote agents.
+
 ## Look up a pinned CLI
 
 The [supervisor provider lock](../apps/supervisor/src/provider-lock.ts) fixes release versions, supported architectures, hashes, login methods, and provider destinations.

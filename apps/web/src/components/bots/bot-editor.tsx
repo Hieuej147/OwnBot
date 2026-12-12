@@ -211,11 +211,11 @@ export default function BotEditor(props: BotEditorProps) {
           className="size-4 accent-primary" onChange={(event) => setShowReasoning(event.target.checked)} />
       </Field>}
       {!remote && <Field label="Rich UI" htmlFor={`${id}-rich-ui`}>
-        <select id={`${id}-rich-ui`} value={richUi} disabled={saving} className="h-9 rounded-md border border-border bg-background px-3 text-sm"
+        <Select id={`${id}-rich-ui`} value={richUi} disabled={saving}
           onChange={(event) => setRichUi(RichUiModeSchema.parse(event.target.value))}>
           <option value="auto">Auto</option>
           <option value="off">Off</option>
-        </select>
+        </Select>
       </Field>}
       {!remote && <Field label="Remote files in pages" htmlFor={`${id}-remote-page-files`}>
         <input id={`${id}-remote-page-files`} type="checkbox" checked={remoteFilesInPages} disabled={saving}
@@ -226,12 +226,12 @@ export default function BotEditor(props: BotEditorProps) {
         </p>
       </Field>}
       {!remote && <Field label="Messages while working" htmlFor={`${id}-busy`}>
-        <select id={`${id}-busy`} value={busyMode} disabled={saving} className="h-9 rounded-md border border-border bg-background px-3 text-sm"
+        <Select id={`${id}-busy`} value={busyMode} disabled={saving}
           onChange={(event) => setBusyMode(event.target.value === "" ? "" : BusyMessageModeSchema.parse(event.target.value))}>
           <option value="">Default (steer)</option>
           <option value="steer">Steer: read at the next step</option>
           <option value="queue">Queue: wait for the next turn</option>
-        </select>
+        </Select>
       </Field>}
   </>;
 
