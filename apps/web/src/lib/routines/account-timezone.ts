@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { queryKeys } from "@ownbot/client-core";
+import { localTimezone, queryKeys } from "@ownbot/client-core";
 import { adoptAccountTimezone, getAccountTimezone, setAccountTimezone } from "../../api/routines";
-import { localTimezone } from "./cron-preset";
 
 export function adoptBrowserTimezone() {
   return adoptAccountTimezone(localTimezone());

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { cronFromPreset, defaultPreset, describePreset, presetFromCron } from "./cron-preset";
+import { cronFromPreset, defaultPreset, describePreset, presetFromCron } from "./cron-preset.ts";
 
 describe("routine schedule presets", () => {
   test.each([

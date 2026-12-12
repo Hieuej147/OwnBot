@@ -44,6 +44,8 @@ function Routes() {
           <Stack.Screen name="new-bot" />
           <Stack.Screen name="bot/[botId]/index" />
           <Stack.Screen name="bot/[botId]/[section]" />
+          <Stack.Screen name="bot/[botId]/routines/index" />
+          <Stack.Screen name="bot/[botId]/routines/[routineId]" />
           <Stack.Screen name="settings" />
         </Stack.Protected>
       </Stack>

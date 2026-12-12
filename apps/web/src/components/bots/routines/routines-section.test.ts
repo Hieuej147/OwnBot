@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
 import { alerts, button, click, field, mount, settled, submit, type, type Mounted } from "../connectors/test-dom.ts";
 import RoutinesSection from "./routines-section.tsx";
-import { cronSummary } from "../../../lib/routines/presentation.ts";
+import { cronSummary } from "@ownbot/client-core";
 
 notifyManager.setScheduler(queueMicrotask);
 const id = "22222222-2222-4222-8222-222222222222";

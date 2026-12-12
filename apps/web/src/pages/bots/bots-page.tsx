@@ -11,7 +11,7 @@ import { Button } from "../../components/ui/button";
 import { Skeleton } from "../../components/ui/skeleton";
 import { useMe } from "../../lib/auth/queries";
 import { useRosterActions } from "../../lib/bots/use-roster-actions";
-import { routinePauseText } from "../../lib/routines/presentation";
+import { routinePauseText } from "@ownbot/client-core";
 
 /** `/bots`: the roster (OpenBot `bots.index`), with pin, order and archive. */
 export default function BotsPage() {

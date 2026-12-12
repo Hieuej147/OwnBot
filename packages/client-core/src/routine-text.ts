@@ -1,6 +1,5 @@
 import type { RoutinePauseReason, RoutineRun, Schedule, ScheduleFire, ScheduleTrigger } from "@ownbot/contracts";
-import { describePreset, presetFromCron } from "./cron-preset";
-import { ApiError } from "../../api/client";
+import { describePreset, presetFromCron } from "./cron-preset.ts";
 
 /** Matches rakazo core/cron.ts presets; advanced expressions keep their exact fields. */
 export function cronSummary(cron: string): string {
@@ -40,9 +39,9 @@ export const routinePauseText: Record<RoutinePauseReason, string> = {
   invalid_schedule: "Paused because the schedule is invalid.",
   disabled: "Paused.",
 };
-export function routineError(error: unknown): string {
-  const body = error instanceof ApiError ? error.body as { error?: string; reason?: string } | null : null;
-  if (body?.reason === "too_frequent") return "Triggers are too frequent or too close together. Increase the interval.";
+/** What to tell the person about a refused change; `code` and `reason` are the server's identifiers. */
+export function routineProblem(code: string | undefined, reason: string | undefined): string {
+  if (reason === "too_frequent") return "Triggers are too frequent or too close together. Increase the interval.";
   const messages: Record<string, string> = {
     forbidden: "Only host owners and admins can configure webhook triggers.",
     invalid_schedule: "Invalid cron, timezone, or run time. Check each trigger and use a future time.",
@@ -52,7 +51,7 @@ export function routineError(error: unknown): string {
     not_found: "The routine or target thread is no longer available.",
     duplicate_name: "This bot already has a routine with this name. Choose another name.",
   };
-  return messages[body?.error ?? ""] ?? "Could not save the routine. Please try again.";
+  return messages[code ?? ""] ?? "Could not save the routine. Please try again.";
 }
 
 /** A run's outcome in words: its status, "No reply" for a silent run, and a start more than a minute late. */
