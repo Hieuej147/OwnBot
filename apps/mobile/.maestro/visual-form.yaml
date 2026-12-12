@@ -16,7 +16,8 @@ name: Edit and submit a plan visual
 - tapOn:
     id: a2ui-field-note
 - inputText: "Annual plan"
-- hideKeyboard
+# Enter leaves the field. hideKeyboard goes back when no keyboard is on screen.
+- pressKey: Enter
 - tapOn:
     id: a2ui-action-save
 - extendedWaitUntil:

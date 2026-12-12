@@ -34,7 +34,6 @@ name: Sign in, open an existing chat, start a new chat, and sign out
 - tapOn:
     id: chat-input
 - inputText: ${OWNBOT_MOBILE_PROMPT}
-- hideKeyboard
 - tapOn:
     id: screen-back
 - assertVisible:

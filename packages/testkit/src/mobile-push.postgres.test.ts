@@ -99,6 +99,20 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("mobile push", () => {
     expect(await sendJob()).toBeUndefined();
   });
 
+  test("a failed reply is announced as failed, and a stopped one stays silent", async () => {
+    await registerMobilePush(handle.db, userId, await device(), token());
+    await settle(await finishedRun({ status: "cancelled" }));
+    expect(await staged()).toEqual([]);
+    const bot = await seedBot(handle.db, { userId });
+    const thread = await createThread(handle.db, { userId, botId: bot.id });
+    const run = await createRun(handle.db, { threadId: thread.id, status: "failed" });
+    await settle(run);
+    const [event] = await staged();
+    expect(event).toMatchObject({ subjectId: run.id, kind: "reply" });
+    const batch = await claimMobilePush(handle.db, { userId, eventId: event!.id }, (await sendJob())!, true);
+    expect(batch).toMatchObject({ threadId: thread.id, kind: "reply", failed: true });
+  });
+
   test("a run that only handles another bot's message stays silent, and its reply is announced", async () => {
     await registerMobilePush(handle.db, userId, await device(), token());
     const origin = { deliveryId: crypto.randomUUID(), senderBotId: crypto.randomUUID(), senderName: "Peer", expectsReply: false };

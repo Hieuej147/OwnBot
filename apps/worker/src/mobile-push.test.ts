@@ -16,7 +16,7 @@ const enabled = { OWNBOT_MOBILE_PUSH_ENABLED: "true" };
 const batch = {
   threadId: "11111111-1111-4111-8111-111111111111", kind: "waiting" as const, batchId: "22222222-2222-4222-8222-222222222222" as const,
   targets: [{ id: "delivery", tokenId: "registration", token: "ExponentPushToken[fixture]" }],
-  receipt: { ...receipt, revision: 2 },
+  failed: false, receipt: { ...receipt, revision: 2 },
 };
 
 afterEach(() => vi.resetAllMocks());
@@ -44,6 +44,18 @@ test("sends only generic alert text and the thread ID to the fixed relay", async
   });
   await createMobilePushJobs(db, enabled, sender)["push.send"](scope, receipt);
   expect(settleMobilePush).toHaveBeenCalledWith(db, { ...scope, batchId: batch.batchId }, batch.receipt, [{ id: "delivery", result: { ticketId: "ticket" } }]);
+});
+
+test.each([
+  ["reply", false, "A bot replied"],
+  ["reply", true, "A bot could not finish its reply"],
+  ["routine", false, "A bot routine finished"],
+  ["routine", true, "A bot routine failed"],
+] as const)("announces a %s with failed=%s as %s", async (kind, failed, body) => {
+  vi.mocked(claimMobilePush).mockResolvedValue({ ...batch, kind, failed });
+  const sender = vi.fn<GuardedFetch>(async () => Response.json({ data: [{ status: "ok", id: "ticket" }] }));
+  await createMobilePushJobs(db, enabled, sender)["push.send"](scope, receipt);
+  expect(JSON.parse(String(sender.mock.calls[0]![1]?.body))).toMatchObject([{ body }]);
 });
 
 test.each([

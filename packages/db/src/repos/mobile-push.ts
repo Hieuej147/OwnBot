@@ -74,7 +74,8 @@ export async function stageMobilePush(tx: DbTransaction, input: Pick<PushEvent, 
 }
 
 async function currentPushEvent(tx: DbTransaction, userId: string, eventId: string) {
-  const [event] = await tx.select({ threadId: mobilePushEvents.threadId, kind: mobilePushEvents.kind }).from(mobilePushEvents)
+  const [event] = await tx.select({ threadId: mobilePushEvents.threadId, kind: mobilePushEvents.kind,
+    failed: sql<boolean>`exists (select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId} and ${runs.status} = 'failed')` }).from(mobilePushEvents)
     .innerJoin(threads, and(eq(threads.id, mobilePushEvents.threadId), eq(threads.userId, userId)))
     .innerJoin(bots, eq(bots.id, threads.botId))
     .where(and(eq(mobilePushEvents.id, eventId), eq(mobilePushEvents.userId, userId),
@@ -85,11 +86,10 @@ async function currentPushEvent(tx: DbTransaction, userId: string, eventId: stri
         and ${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > clock_timestamp()
       ) else exists (
         select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId} and ${runs.threadId} = ${threads.id}
-        and ((${mobilePushEvents.kind} = 'routine' and ${runs.status} in ('completed', 'failed'))
-          or (${mobilePushEvents.kind} = 'reply' and ${runs.status} = 'completed' and exists (
+        and (${runs.status} = 'failed' or (${runs.status} = 'completed' and (${mobilePushEvents.kind} = 'routine' or exists (
             select 1 from ${messages} where ${messages.threadId} = ${threads.id} and ${messages.runId} = ${runs.id}
             and ${messages.role} = 'assistant' and ${notSetupMessage(messages.content)}
-          )))
+          ))))
       ) end`,
     ));
   return event;

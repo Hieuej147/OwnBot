@@ -46,7 +46,8 @@ export function createMobilePushJobs(db: Db, env = process.env, fetchExpo: Guard
       const batch = await claimMobilePush(db, scope, receipt, enabled);
       if (!batch) return;
       const data = { threadId: batch.threadId };
-      const body = batch.kind === "waiting" ? "A bot needs your answer" : batch.kind === "routine" ? "A bot routine finished" : "A bot replied";
+      const body = batch.kind === "waiting" ? "A bot needs your answer" : batch.kind === "routine"
+        ? batch.failed ? "A bot routine failed" : "A bot routine finished" : batch.failed ? "A bot could not finish its reply" : "A bot replied";
       const response = await post("send", batch.targets.map(({ token, tokenId }) => ({
         to: token, body, data, channelId: CHANNEL, categoryId: tokenId, priority: "high", ttl: 3600,
       })));

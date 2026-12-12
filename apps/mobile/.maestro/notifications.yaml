@@ -1,19 +1,15 @@
 appId: run.ownbot.mobile
-name: Show push availability and revoke the signed-in device
+name: Show push availability in Settings
 ---
-- launchApp:
-    clearState: true
+# Start from the signed-in chat list on a build without push support.
+- assertVisible:
+    id: chat-list
 - tapOn:
-    id: host-address
-- inputText: ${OWNBOT_MOBILE_HOST}
-- tapOn:
-    id: device-key
-- inputText: ${OWNBOT_MOBILE_DEVICE_KEY}
-- tapOn:
-    id: connect
+    id: settings
 - assertVisible: This build has no push support.
 - assertVisible:
     id: push-notifications
-- tapOn: Sign out
+- tapOn:
+    id: screen-back
 - assertVisible:
-    id: connect
+    id: chat-list

@@ -54,6 +54,8 @@ export function MobilePushProvider({ session, openThreadId, onOpen, children }: 
   const latest = useRef({ request, foreground, registrationId, openThreadId });
   const checkedAt = useRef(0);
   const lastRequest = useRef<HostRequest | undefined>(undefined);
+  const finishSetup = useRef(false);
+  const asked = useRef<HostRequest | undefined>(undefined);
   const lastResponse = Notifications.useLastNotificationResponse();
 
   useLayoutEffect(() => { latest.current = { request, foreground, registrationId, openThreadId }; }, [request, foreground, registrationId, openThreadId]);
@@ -110,7 +112,7 @@ export function MobilePushProvider({ session, openThreadId, onOpen, children }: 
           return;
         }
         if (Platform.OS === "android") await Notifications.setNotificationChannelAsync("ownbot", {
-          name: "OwnBot notifications", importance: Notifications.AndroidImportance.DEFAULT,
+          name: "OwnBot notifications", importance: Notifications.AndroidImportance.HIGH,
         });
         if (foreground.aborted) return;
         const permissions = await Notifications.getPermissionsAsync();
@@ -121,7 +123,8 @@ export function MobilePushProvider({ session, openThreadId, onOpen, children }: 
         }
         const active = latest.current;
         if (active.request !== request || !active.foreground || active.foreground.aborted) {
-          if (active.request === request) setError("Turn on notifications again to finish setup.");
+          // Android pauses the app behind its permission prompt. Finish when the app is active again.
+          finishSetup.current = active.request === request;
           return;
         }
         const { data } = await Notifications.getExpoPushTokenAsync({ projectId, url: EXPO_TOKEN_URL });
@@ -144,9 +147,24 @@ export function MobilePushProvider({ session, openThreadId, onOpen, children }: 
     }
   }
 
+  useEffect(() => {
+    if (!foreground || foreground.aborted || busy || !current?.enabled || current.registrationId) return;
+    if (finishSetup.current) {
+      finishSetup.current = false;
+      void change(true);
+      return;
+    }
+    if (asked.current === current.request) return;
+    asked.current = current.request;
+    // Ask once after sign-in. Later changes are made in Settings.
+    void Notifications.getPermissionsAsync().then(({ status: permission }) => {
+      if (permission === Notifications.PermissionStatus.UNDETERMINED && !foreground.aborted) void change(true);
+    }).catch(() => undefined);
+  }, [busy, current, foreground]);
+
   const detail = !supported ? "This build has no push support."
     : current?.enabled === false ? "This host has push notifications turned off."
-    : "Get an alert when a bot needs an answer or finishes a reply or routine.";
+    : "Get an alert when a bot needs an answer or a reply or routine ends.";
   return <PushContext.Provider value={{ registered: !!registrationId, unavailable: !supported || current?.enabled === false || !foreground, busy, detail, error, change }}>
     {children}
   </PushContext.Provider>;

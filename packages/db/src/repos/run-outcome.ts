@@ -25,7 +25,7 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   const routine = run.initiator === "routine" || run.taskId !== null;
   // A run that only handles another bot's message is not a reply to the person.
   const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
-  if (!internal && (run.status === "completed" || (routine && run.status === "failed"))) {
+  if (!internal && (run.status === "completed" || run.status === "failed")) {
     await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
   }
   if (run.taskId && (run.status === "failed" || run.status === "completed")) {
