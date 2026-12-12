@@ -165,6 +165,8 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["saved", "rotated", "expi
       const [queued] = await db.select({ id: storedRuns.id }).from(storedRuns).where(and(eq(storedRuns.threadId, threadId), eq(storedRuns.status, "queued")));
       expect(queued).toBeDefined();
       const attached = await request(`/api/threads/${threadId}/events?runId=${queued!.id}`);
+      // A real restart ends the first run's process. Here the lost lease ends it, and this process plays one run per thread.
+      await Promise.all(running);
       running.push(work(queued!.id));
       await drive(attached);
     }
