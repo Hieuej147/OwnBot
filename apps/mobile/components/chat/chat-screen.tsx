@@ -2,7 +2,7 @@ import { AssistantRuntimeProvider } from "@assistant-ui/react-native";
 import type { ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
@@ -17,6 +17,9 @@ import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
 import { ChatComposer } from "./chat-composer";
+import { VoiceCallScreen } from "../voice/voice-call";
+import { allowMicrophone } from "../../lib/voice/audio";
+import { useVoiceStatus } from "../../lib/voice/use-voice";
 import { MessageMenuProvider } from "./message-menu";
 import { Transcript } from "./transcript";
 
@@ -96,15 +99,20 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial });
   const [samples, setSamples] = useState(false);
   const [options, setOptions] = useState(false);
+  const [calling, setCalling] = useState(false);
+  const endCall = useCallback(() => setCalling(false), []);
+  const voice = useVoiceStatus().data?.enabled === true;
 
   return (
     <AssistantRuntimeProvider runtime={chat.runtime}>
       <ScreenHeader title={thread.title || "Chat"} back={onBack}>
+        {voice && chat.ready && <IconButton icon="phone" label="Start voice call" testID="chat-call" onPress={() => { void allowMicrophone().then((granted) => { if (granted) setCalling(true); }); }} />}
         <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />
       </ScreenHeader>
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} />}
+      {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
       {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
-      <MessageMenuProvider threadId={thread.id} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
+      <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
         <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
       </MessageMenuProvider>
       {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :

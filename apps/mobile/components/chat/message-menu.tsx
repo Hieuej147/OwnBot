@@ -1,17 +1,23 @@
 import { REACTION_EMOJIS, type Reaction, type ReactionEmoji } from "@ownbot/contracts";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import { setReaction, type ReactionMap } from "../../lib/chat/reactions";
 import { useSession } from "../../lib/session/session";
+import { useReader, useVoiceStatus } from "../../lib/voice/use-voice";
+import type { ReaderState } from "../../lib/voice/reader";
 import { copyText } from "../content/primitives";
+import { Button } from "../shared/button";
 import { Sheet, SheetItem } from "../shared/form";
 
 const none: readonly Reaction[] = [];
+const silent: ReaderState = {};
+const notReading = () => silent;
+const noSubscription = () => () => {};
 const MenuContext = createContext<{ open: (messageId: string, text: string) => void; reactions: ReactionMap }>({ open: () => {}, reactions: new Map() });
 
-/** The menu of a long press on a message: copy and reactions. */
-export function MessageMenuProvider({ threadId, reactions, settled, onReactions, children }: {
-  threadId: string; reactions: ReactionMap;
+/** The menu of a long press on a message: copy, read aloud and reactions. */
+export function MessageMenuProvider({ threadId, botId, reactions, settled, onReactions, children }: {
+  threadId: string; botId: string; reactions: ReactionMap;
   /** The host stores a message while its run ends, so reactions wait for that. */
   settled: boolean;
   onReactions: (messageId: string, reactions: readonly Reaction[]) => void; children: ReactNode;
@@ -19,6 +25,9 @@ export function MessageMenuProvider({ threadId, reactions, settled, onReactions,
   const { request, foreground } = useSession();
   const [target, setTarget] = useState<{ id: string; text: string }>();
   const open = useCallback((id: string, text: string) => setTarget({ id, text }), []);
+  const voice = useVoiceStatus().data?.enabled === true;
+  const reader = useReader(botId, threadId);
+  const reading = useSyncExternalStore(reader?.subscribe ?? noSubscription, reader?.snapshot ?? notReading);
   const value = useMemo(() => ({ open, reactions }), [open, reactions]);
   const mine = (target && reactions.get(target.id)) ?? none;
 
@@ -32,6 +41,8 @@ export function MessageMenuProvider({ threadId, reactions, settled, onReactions,
 
   return <MenuContext.Provider value={value}>
     {children}
+    {reading.messageId && <View className="px-4 py-2"><Button label="Stop reading" secondary testID="reader-stop" onPress={() => reader?.stop()} /></View>}
+    {reading.error && <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">{reading.error}</Text>}
     <Sheet title="Message" open={!!target} onClose={() => setTarget(undefined)}>
       {settled && reactions.has(target?.id ?? "") && <View accessibilityLabel="Reactions" className="flex-row flex-wrap justify-around px-2 pb-2">
         {REACTION_EMOJIS.map((emoji) => {
@@ -44,6 +55,8 @@ export function MessageMenuProvider({ threadId, reactions, settled, onReactions,
       </View>}
       <SheetItem icon="copy" label="Copy text" testID="message-copy" disabled={!target?.text}
         onPress={() => { if (target) copyText(target.text); setTarget(undefined); }} />
+      {voice && reader && <SheetItem icon="speaker" label="Read aloud" testID="message-read" disabled={!target?.text}
+        onPress={() => { if (target) reader.read(target.id, target.text); setTarget(undefined); }} />}
     </Sheet>
   </MenuContext.Provider>;
 }

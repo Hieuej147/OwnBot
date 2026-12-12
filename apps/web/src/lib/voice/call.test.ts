@@ -128,6 +128,23 @@ test("a noise without words resumes the reply it paused", async () => {
   h.call.end();
 });
 
+test("stopping a reply by hand drops the rest and hears the next turn", async () => {
+  const h = harness();
+  await h.call.start();
+  h.audio(0.2, 4);
+  h.audio(0, 9);
+  await h.sent;
+  h.call.reply({ messages: [{ id: "a", text: "First sentence. Second sentence.", complete: true, visual: false }], finished: true });
+  await h.began;
+  h.call.interrupt();
+  expect(h.playbackStopped()).toBe(true);
+  expect(h.call.snapshot()).toMatchObject({ phase: "listening", interrupted: true });
+  h.audio(0.2, 4);
+  h.audio(0, 9);
+  await vi.waitFor(() => expect(h.transcripts).toHaveBeenCalledTimes(2));
+  h.call.end();
+});
+
 test("on-screen input blocks speech capture and microphone loss closes immediately", async () => {
   const h = harness();
   await h.call.start();

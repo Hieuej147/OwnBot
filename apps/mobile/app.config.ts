@@ -26,6 +26,9 @@ const config: ExpoConfig = {
     "expo-router",
     ["expo-secure-store", { configureAndroidBackup: false, faceIDPermission: false }],
     "@react-native-community/datetimepicker",
+    // Voice works only while the app is open, so it needs no background service.
+    ["expo-audio", { microphonePermission: "OwnBot uses the microphone for dictation and voice calls with your bots.",
+      enableBackgroundPlayback: false, enableBackgroundRecording: false }],
     ["expo-notifications", { defaultChannel: "ownbot", enableRemoteNotifications: iosPush, mode: "production" }],
     "./plugins/with-release-signing.cjs",
   ],
