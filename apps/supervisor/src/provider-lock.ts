@@ -68,9 +68,11 @@ export function claudeArtifactUrl(arch: "x64" | "arm64", packageVersion: string)
   return `https://registry.npmjs.org/@anthropic-ai/${name}/-/${name}-${packageVersion}.tgz`;
 }
 const piExtension = "/opt/ownbot/apps/agent-computer/src/pi-extension.ts";
-const PI_ENV = [`PI_CODING_AGENT_DIR=${PROVIDER_HOME}/.pi/agent`, "PI_SKIP_VERSION_CHECK=1"];
+const PI_ENV = [`PI_CODING_AGENT_DIR=${PROVIDER_HOME}/.pi/agent`, "PI_SKIP_VERSION_CHECK=1", "PI_TELEMETRY=0", "PI_OFFLINE=1"];
 const PI_RUNTIME = {
-  version: "1.1.0", entry: "pi", strip: 1,
+  version: "1.1.0", entry: "pi", strip: 1, teamKeyOnly: true,
+  // Pi has no sign-in command and writes an empty auth.json at every start: only the saved key counts.
+  signedInFile: `${PROVIDER_HOME}/.ownbot-api-key`,
   catalog: { protocol: "pi", args: [
     "--mode", "rpc", "--no-session", "--no-tools", "--no-approve", "--no-extensions", "--no-mcp",
     "--extension", piExtension,
@@ -79,7 +81,7 @@ const PI_RUNTIME = {
     x64: { url: "https://github.com/earendil-works/pi/releases/download/v1.1.0/pi-linux-x64.tar.gz", sha256: "3faa94666cd3849d37af320ff749407d0271b07a9b94f420c87e30866e10e289" },
     arm64: { url: "https://github.com/earendil-works/pi/releases/download/v1.1.0/pi-linux-arm64.tar.gz", sha256: "f3b0cac459f9df5420e4e48b48e95d81bfab57b701dd3fe4b08fda7d11d27dab" },
   },
-} satisfies Pick<ProviderRelease, "version" | "entry" | "strip" | "catalog" | "artifacts">;
+} satisfies Pick<ProviderRelease, "version" | "entry" | "strip" | "teamKeyOnly" | "signedInFile" | "catalog" | "artifacts">;
 const codexFlags = CODEX_CONFIG_FLAGS;
 // Claude Agent SDK 0.3.263 uses the same flags for settingSources: [] and strictMcpConfig: true.
 const claudeConfigFlags = ["--setting-sources=", "--strict-mcp-config"];
@@ -105,8 +107,9 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     login: [...claudeConfigFlags, "auth", "login"],
     status: [...claudeConfigFlags, "auth", "status"],
     hosts: ["api.anthropic.com", "claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com"],
-    // Keep account data in its mounted home. OwnBot supplies the bot's saved memory.
-    home: ["DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"],
+    // The account files sit directly in the mounted home. With HOME alone the CLI looks in ~/.claude and
+    // reports a signed-in account as signed out. OwnBot supplies the bot's saved memory.
+    home: [`CLAUDE_CONFIG_DIR=${PROVIDER_HOME}`, "DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"],
     key: "ANTHROPIC_API_KEY",
     teamKeyOnly: true,
   },
@@ -123,7 +126,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     isolation: { mounts: [
       {
         targets: [`${PROVIDER_HOME}/config.toml`],
-        file: { name: "config.toml", content: '# OwnBot manages CLI settings.\napproval_policy = "on-request"\n' },
+        file: { name: "config.toml", content: '# OwnBot manages CLI settings.\napproval_policy = "on-request"\n[projects."/workspace"]\ntrust_level = "untrusted"\n' },
       },
       { targets: [`${PROVIDER_HOME}/rules`, "/workspace/.codex"] },
     ] },
@@ -171,10 +174,11 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       x64: { url: "https://downloads.cursor.com/lab/2026.09.28-64d2043/linux/x64/agent-cli-package.tar.gz", sha256: "6e4cd936a4866b8a77c50ff51a564460d715772fabc477a01aa0f0455d9559f0" },
       arm64: { url: "https://downloads.cursor.com/lab/2026.09.28-64d2043/linux/arm64/agent-cli-package.tar.gz", sha256: "c737599b27d3d8d6743c72b487204e335f3a8ea2fdbaf18302ee207a646ffd8d" },
     },
-    login: ["login"], loginEnv: ["BROWSER=true"], loginFlow: "link",
-    status: ["status"],
+    login: ["login"], loginEnv: ["NO_OPEN_BROWSER=1"], loginFlow: "link",
+    // `status` exits 0 when signed out, and the CLI writes other files at every start.
+    signedInFile: `${PROVIDER_HOME}/.config/cursor/auth.json`,
     hosts: ["cursor.com", "api2.cursor.sh", "api3.cursor.sh"],
-    home: ["CURSOR_DISABLE_AUTO_UPDATE=1", "DO_NOT_TRACK=1"],
+    home: [],
     key: "CURSOR_API_KEY",
   },
   {
@@ -185,9 +189,10 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       x64: { url: "https://registry.npmjs.org/@cline/cli-linux-x64/-/cli-linux-x64-3.0.68.tgz", sha256: "a979929090eb9a934b3907e2cf519368964d6a35e96079d6db4fc89caad98ab1" },
       arm64: { url: "https://registry.npmjs.org/@cline/cli-linux-arm64/-/cli-linux-arm64-3.0.68.tgz", sha256: "5e0ad56ba4c494c437f6dcdc2557c165478e05e1800e1fe6f7d476e4fd4c84f2" },
     },
-    login: ["auth"], loginEnv: ["BROWSER=true"], loginFlow: "device",
-    hosts: ["authkit.cline.bot", "app.cline.bot", "api.cline.bot"],
-    home: ["DO_NOT_TRACK=1"],
+    // Without a provider `auth` opens a setup menu. WorkOS issues the device code.
+    login: ["auth", "-p", "cline"], loginEnv: ["BROWSER=true"], loginFlow: "device",
+    hosts: ["authkit.cline.bot", "app.cline.bot", "api.cline.bot", "api.workos.com"],
+    home: ["CLINE_SESSION_BACKEND_MODE=local", "CLINE_NO_AUTO_UPDATE=1", "DO_NOT_TRACK=1"],
   },
   {
     id: "kimi", version: "1.52.0", entry: "kimi", strip: 1,
@@ -229,7 +234,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     },
     login: ["login", "--device-code"], loginFlow: "device",
     hosts: ["github.com", "api.github.com", "api.githubcopilot.com", "api.individual.githubcopilot.com"],
-    home: ["DO_NOT_TRACK=1", "COPILOT_TELEMETRY_DISABLED=1"],
+    home: ["COPILOT_AUTO_UPDATE=false"],
     key: "COPILOT_GITHUB_TOKEN",
   },
   {
@@ -240,7 +245,8 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       x64: { url: "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-x86_64-3.1.0.tar.gz", sha256: "31e03174516ddc1b8dc2a229a3085ba59a50f4b380753a510ebb204730da4def" },
       arm64: { url: "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-aarch64-3.1.0.tar.gz", sha256: "96276b6d7cc49473e48a79f95c397a05dc7f8b1d5c459893562e0dd533112074" },
     },
-    hosts: ["api.mistral.ai"],
+    acpSignIn: { methodId: "browser-auth", args: ACP_PROVIDER_ARGS.mistral },
+    hosts: ["api.mistral.ai", "console.mistral.ai"],
     home: [`VIBE_HOME=${PROVIDER_HOME}/.vibe`, "VIBE_ENABLE_TELEMETRY=0"],
     key: "MISTRAL_API_KEY",
   },
@@ -252,9 +258,9 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       x64: { url: "https://x.ai/cli/grok-1.0.22-linux-x86_64", sha256: "ad2510e8d7edcfe04fbdd25fa0f19dd1fb5babc8b238532b06e4bf3548d210ad" },
       arm64: { url: "https://x.ai/cli/grok-1.0.22-linux-aarch64", sha256: "85ca59e425db9040451ff37b89c865772be2ccf949638702c3c0d1c2210e0963" },
     },
-    login: ["--no-auto-update", "login"], loginFlow: "device",
-    hosts: ["accounts.x.ai", "api.x.ai", "grok.com"],
-    home: ["DO_NOT_TRACK=1"],
+    login: ["--no-auto-update", "login", "--device-auth"], loginFlow: "device",
+    hosts: ["accounts.x.ai", "auth.x.ai", "api.x.ai", "grok.com", "cli-chat-proxy.grok.com"],
+    home: [`GROK_HOME=${PROVIDER_HOME}`, "GROK_DISABLE_AUTOUPDATER=1", "GROK_TELEMETRY_ENABLED=false"],
     key: "XAI_API_KEY",
   },
   {
