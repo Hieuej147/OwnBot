@@ -161,7 +161,7 @@ test("a bot's create_skill approval shows its proposal and saves and pins it aft
   await expectReady(page);
   await sendMessage(page, `Create fixture skill ${slug}.`);
   const card = chat(page).locator("section").filter({ has: page.getByRole("heading", { name: "Needs you", exact: true }) });
-  await expect(card.getByText("create_skill", { exact: true })).toBeVisible();
+  await expect(card.getByText("wants to: create_skill")).toBeVisible();
   await expect(card.getByText(slug, { exact: true })).toBeVisible();
   await expect(card.getByText("Summarize a project update.", { exact: true })).toBeVisible();
   await expect(card.getByLabel("SKILL.md")).toContainText("List decisions with one owner each.");

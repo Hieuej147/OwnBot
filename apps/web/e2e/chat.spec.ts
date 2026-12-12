@@ -27,7 +27,7 @@ async function approveReplyAttachments(page: Page) {
   const approval = chat(page).locator("section").filter({
     has: page.getByRole("heading", { name: "Needs you", exact: true }),
   });
-  await expect(approval.getByText("attach_files", { exact: true })).toBeVisible();
+  await expect(approval.getByText("wants to: attach_files")).toBeVisible();
   await approval.getByRole("button", { name: "Allow once", exact: true }).click();
 }
 
