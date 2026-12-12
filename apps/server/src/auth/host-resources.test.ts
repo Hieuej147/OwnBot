@@ -321,6 +321,7 @@ const HOST_ONLY = [
   "POST /api/skills/import/github",
   "POST /api/skills/import/preview",
   "POST /api/skills/import/save",
+  "POST /api/vault/mcp-secrets/:id/remove",
   "PUT /api/admin/boundaries/mode",
   "PUT /api/admin/host/skill-learning",
   "PUT /api/admin/member-providers/:provider",
