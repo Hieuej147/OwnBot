@@ -38,7 +38,7 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
         {overlay}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto">
+          <ThreadPrimitive.Viewport className="@container/chat-pane min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className={cn(CONTENT_WIDTH, "py-6")}>
               <AuiIf condition={({ thread }) => thread.isLoading && !thread.isRunning && thread.messages.length === 0}>
                 <ChatSkeleton />

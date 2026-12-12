@@ -175,7 +175,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
         })),
       };
     }
-    const surface = { ...fields, a2ui_operations, summary: input.summary };
+    const surface = { ...fields, a2ui_operations, summary: input.summary, ...(input.width ? { width: input.width } : {}) };
     if (a2uiBytes(surface) > A2UI_MAX_BYTES) return failure("invalid_arguments", retriesLeft(), "The surface exceeds 256 KiB.");
     if (!readA2uiSurfaceInput(surface)) return failure("invalid_arguments", retriesLeft(), "Check the resulting surface data and component bindings.");
     return stage(toolCallId, surface);
@@ -204,7 +204,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     const previous = readA2uiSurfaceInput(surface);
     if (!previous) return failure("not_found", retriesLeft(), "Surface not found in this thread.");
     const fields = { ...surface, revision: surface.revision + 1, mutationToolCallId: toolCallId };
-    if ("input" in request.data) return validateAndStage(toolCallId, request.data.input, fields);
+    if ("input" in request.data) return validateAndStage(toolCallId, request.data.input, { ...fields, width: request.data.input.width });
     const { components, data, dataUpdates: changes, summary = previous.summary } = request.data;
     const composing = components !== undefined || "components" in previous;
     if (!composing && changes?.some(({ path }) => path !== "/data" && !path.startsWith("/data/"))) {
@@ -214,7 +214,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     const base = data === undefined ? previousModel : composing ? data : { data };
     const model = changes ? applyA2uiDataUpdates(base, changes) : base;
     if (!model) return failure("invalid_arguments", retriesLeft(), "Data paths must address existing containers and array indices.");
-    const parsed = composing ? UiShowCompositionInputSchema.safeParse({ components: components ?? ("components" in previous ? previous.components : undefined), data: model, summary })
+    const parsed = composing ? UiShowCompositionInputSchema.safeParse({ components: components ?? ("components" in previous ? previous.components : undefined), data: model, summary, width: previous.width })
       : UiShowTemplateInputSchema.safeParse({ ...previous, data: (model as Record<string, unknown>).data, summary });
     if (!parsed.success) return invalid(parsed.error);
     return validateAndStage(toolCallId, parsed.data, fields, changes ? { base, changes } : undefined);

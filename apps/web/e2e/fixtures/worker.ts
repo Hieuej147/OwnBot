@@ -7,6 +7,7 @@ import { memoryProviderProcess } from "../../../../packages/testkit/src/provider
 import { createSandboxLifecycle } from "../../../../packages/runner/src/sandbox/lifecycle.ts";
 import { CLAUDE_SKILLS_PATH } from "@ownbot/contracts";
 import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./html-page.ts";
+import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT } from "./a2ui-blocks.ts";
 import {
   APPROVAL_PROMPT, ASK_PROMPT, ATTACH_FILES_PROMPT, ATTACHMENT_NOTES, ATTACHMENT_PNG, CONFIRM_PROMPT, FAIL_AFTER_ATTACH_PROMPT, FAIL_WELCOME_DESCRIPTION,
   FILE_PROMPT, GREEN_MEMORY, HOLD_CHAT_QUEUE_TURN, HOLD_NATIVE_ANSWER_PROMPT, NATIVE_ASK_PROMPT, NO_COLOUR_MEMORY_REPLY,
@@ -54,6 +55,9 @@ export function startFakeWorker() {
         sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
         scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
           if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };
+          if (text.endsWith(DASHBOARD_PROMPT)) return { reply: "The dashboard is ready.", richUi: [DASHBOARD] };
+          if (text.endsWith(CUSTOM_PROMPT)) return { reply: "The seat map is ready.", richUi: [CUSTOM] };
+          if (text.includes('"action":"reserve_seat"') && text.includes('"selection":{"seat":"A1"}')) return { reply: CUSTOM_ACTION_REPLY };
           if (text.endsWith(STREAM_RICH_UI_PROMPT)) return {
             reply: RICH_UI_TEXT, pauseArgsAfter: '{"label":"Basic","values":["$10"]}', richUi: [{
               template: "comparison", summary: "The Basic plan costs less.",

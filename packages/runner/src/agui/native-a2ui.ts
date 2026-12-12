@@ -1,5 +1,5 @@
 import { EventType } from "@ag-ui/core";
-import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, a2uiBytes, readA2uiSurfaceInput, type A2uiSurface } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2uiSurfaceSchema, a2uiBytes, readA2uiSurfaceInput, type A2uiSurface } from "@ownbot/contracts";
 import { z } from "zod";
 
 const remoteId = z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Surrogate}]+$/u);
@@ -14,7 +14,7 @@ const data = z.object({
   }).strict(),
 }).strict();
 const envelope = z.object({
-  a2ui_operations: z.tuple([create, components]).rest(data), summary: z.string().optional(),
+  a2ui_operations: z.tuple([create, components]).rest(data), summary: z.string().optional(), width: A2uiSurfaceSchema.shape.width,
 }).strict();
 const appendOperation = z.union([create, components, data]);
 const emptyA2aBaseline = z.object({ operations: z.tuple([]) }).strict();
@@ -28,6 +28,7 @@ type Baseline = {
   path: z.infer<typeof patch>[number]["path"];
   operations: Operation[];
   summary?: string;
+  width?: A2uiSurface["width"];
   painted?: boolean;
 };
 type NativeRead =
@@ -48,8 +49,8 @@ export function isNativeA2uiActivity(frame: unknown): frame is {
     (frame.type === EventType.ACTIVITY_SNAPSHOT || frame.type === EventType.ACTIVITY_DELTA);
 }
 
-function snapshotContent(operations: Operation[], summary?: string) {
-  return { a2ui_operations: operations, ...(summary !== undefined && { summary }) };
+function snapshotContent(operations: Operation[], { summary, width }: Baseline) {
+  return { a2ui_operations: operations, summary, width };
 }
 
 /** Stage only append operations. The executor commits a baseline after the governed paint. */
@@ -78,7 +79,7 @@ export function createNativeA2uiStream() {
       }
       return { ...result, committed: () => {
         baselines.set(messageId, {
-          path: "/a2ui_operations/-", operations: content.a2ui_operations, summary: content.summary, painted: true,
+          path: "/a2ui_operations/-", operations: content.a2ui_operations, summary: content.summary, width: content.width, painted: true,
         });
       } };
     }
@@ -111,7 +112,7 @@ export function createNativeA2uiStream() {
     }
     const result = readNativeA2uiActivity({
       ...frame, type: EventType.ACTIVITY_SNAPSHOT, replace: true,
-      content: snapshotContent([creation, componentUpdate, ...modelUpdates], previous.summary),
+      content: snapshotContent([creation, componentUpdate, ...modelUpdates], previous),
     }, header);
     if (!result.input) {
       if (result.reason === "invalid_surface" && !previous.painted && modelUpdates.length === 0) {
@@ -151,6 +152,7 @@ export function readNativeA2uiActivity(
   const surface: A2uiSurface = {
     ...header, revision: 1, catalogId, catalogRevision: 1, schemaVersion: "0.9.1",
     summary: parsed.data.summary ?? "Interactive content",
+    ...(parsed.data.width ? { width: parsed.data.width } : {}),
     a2ui_operations: [
       { version: "v0.9", createSurface: { surfaceId, catalogId } },
       { version: "v0.9", updateComponents: { ...componentList.updateComponents, surfaceId } },

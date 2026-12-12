@@ -2,17 +2,206 @@ import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EventType, type ActivitySnapshotEvent } from "@ag-ui/client";
-import { foldResumeEvents } from "@ownbot/client-core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { foldResumeEvents, queryKeys } from "@ownbot/client-core";
 import { expect, test, vi } from "vitest";
 import {
   A2UI_ACTIVITY, A2UI_CATALOG, A2UI_PART_NAME, A2uiSurfaceSchema, ThreadSurfaceBodySchema, a2uiCompositionCatalog, type A2uiSurface,
 } from "@ownbot/contracts";
-import { button, mount, type } from "../bots/connectors/test-dom";
+import { ChatBotProvider } from "../../lib/chat/chat-bot";
+import { button, mount, settled, type } from "../bots/connectors/test-dom";
 import SurfaceContent, { a2uiRenderers } from "./a2ui-content";
 import { A2uiSurfacePart } from "./a2ui-surface";
+import DataTable, { tableCsv, tableRowOrder } from "./a2ui-table";
+
+test("sorts formatted numbers stably with blanks last in both directions", () => {
+  const rows = ["$1,200", "12%", "-3.5", " ", "$12", "2", ""].map((value, index) => ({ label: String(index), values: [value] }));
+  expect(tableRowOrder(rows, "", { column: 1, direction: "ascending" })).toEqual([2, 5, 1, 4, 0, 3, 6]);
+  expect(tableRowOrder(rows, "", { column: 1, direction: "descending" })).toEqual([0, 1, 4, 5, 2, 3, 6]);
+  expect(tableRowOrder(rows, "12", { column: 1, direction: "ascending" })).toEqual([1, 4]);
+  expect(tableRowOrder(rows, "", undefined)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+});
+
+test("sorts amounts written with dots or a dong sign as numbers", () => {
+  const rows = ["1.200.000đ", "950.000 ₫", "1.000 VND", "₫2,000,000", "1.5"].map((value, index) => ({ label: String(index), values: [value] }));
+  expect(tableRowOrder(rows, "", { column: 1, direction: "ascending" })).toEqual([4, 2, 1, 0, 3]);
+});
+
+test("exports ordered matching rows and quotes spreadsheet formulas and CSV delimiters", () => {
+  expect(tableCsv(["Option", "Amount"], [{ label: "Hidden", values: ["NA"] }, { label: "Plan B", values: ["-3.5"] },
+    { label: 'Plan A, "standard"', values: ["=SUM(1,2)"] }], [2, 1])).toBe(
+    '"Option","Amount"\r\n"Plan A, ""standard""","\'=SUM(1,2)"\r\n"Plan B","-3.5"',
+  );
+  expect(tableCsv(["A", "B"], ["+cmd", "-cmd", "@ref", "\tabc", "\rabc", "\nsecond line", "  =1", "+10"].map((value) =>
+    ({ label: "Row", values: [value] })), [0, 1, 2, 3, 4, 5, 6, 7])).toBe(
+    ['"A","B"', '"Row","\'+cmd"', '"Row","\'-cmd"', '"Row","\'@ref"', '"Row","\'\tabc"', '"Row","\'\rabc"',
+      '"Row","\nsecond line"', '"Row","\'  =1"', '"Row","+10"'].join("\r\n"),
+  );
+});
+
+test("virtualizes rows while the header cycles sorting and the filter narrows the row count", async () => {
+  const rows = Array.from({ length: 100 }, (_, index) => ({ label: `Plan ${index + 1}`, values: [100 - index] }));
+  const view = await mount(createElement(DataTable, { title: "Plans", columns: ["Option", "Cost"], rows,
+    renderRow: (index) => createElement("tr", { key: index, "data-row": index }, createElement("th", { scope: "row" }, rows[index]!.label)) }));
+  try {
+    const cost = button(view.container, "Cost");
+    const first = () => view.container.querySelector('th[scope="row"]')?.textContent;
+    expect(view.container.querySelectorAll("tr[data-row]").length).toBeLessThan(100);
+    expect(first()).toBe("Plan 1");
+    act(() => cost.click());
+    expect(cost.parentElement?.getAttribute("aria-sort")).toBe("ascending");
+    expect(first()).toBe("Plan 100");
+    act(() => cost.click());
+    expect(cost.parentElement?.getAttribute("aria-sort")).toBe("descending");
+    expect(first()).toBe("Plan 1");
+    act(() => cost.click());
+    expect(cost.parentElement?.hasAttribute("aria-sort")).toBe(false);
+    await type(view.container.querySelector<HTMLInputElement>('input[aria-label="Filter Plans"]')!, "Plan 100");
+    expect(first()).toBe("Plan 100");
+    expect(view.container.querySelector("table")?.getAttribute("aria-rowcount")).toBe("2");
+  } finally { view.unmount(); }
+});
 
 test("the composition catalog and React renderers have the same keys", () => {
   expect(Object.keys(a2uiRenderers).sort()).toEqual(Object.keys(a2uiCompositionCatalog).sort());
+});
+
+function composedSurface(components: unknown[], data: object = {}): A2uiSurface {
+  const surfaceId = crypto.randomUUID();
+  return {
+    surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
+    summary: "Example visual", botName: "Scout", anchorMessageId: "display-anchor", toolCallId: "show-call",
+    a2ui_operations: [
+      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
+      { version: "v0.9", updateComponents: { surfaceId, components } },
+      { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: data } },
+    ],
+  };
+}
+
+test("renders accessible block status and copies the original code text", async () => {
+  const code = "  <example>\n";
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["warning", "steps", "details"] },
+    { id: "warning", component: "Alert", tone: "warning", text: "Allow more time." },
+    { id: "steps", component: "Steps", items: [{ label: "Review", status: "current" }] },
+    { id: "details", component: "Collapsible", title: "Example", child: "code" },
+    { id: "code", component: "Code", text: code, language: "html" },
+  ]);
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    expect(view.container.querySelector(".sr-only")?.textContent).toContain("Warning");
+    expect(view.container.querySelector('[aria-current="step"]')?.textContent).toContain("Review");
+    expect(view.container.querySelector("details")?.open).toBe(false);
+    act(() => view.container.querySelector("summary")!.click());
+    expect(view.container.querySelector("details")?.open).toBe(true);
+    expect(view.container.querySelector("code")?.textContent).toBe(code);
+    expect(view.container.querySelector("example")).toBeNull();
+    await settled(() => button(view.container, "Copy code").click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(code);
+    expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Code copied.");
+  } finally {
+    view.unmount();
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+test("keeps the normal width, Row sizing, and Card padding for stored surfaces", async () => {
+  const surface = composedSurface([
+    { id: "root", component: "Row", children: ["card", "other"] },
+    { id: "card", component: "Card", child: "text" },
+    { id: "text", component: "Text", text: "Card text" },
+    { id: "other", component: "Text", text: "Next to the card" },
+  ]);
+  const stored = A2uiSurfaceSchema.parse(JSON.parse(JSON.stringify(surface)));
+  const dom = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface: stored })));
+  expect(dom.querySelectorAll('[class~="flex-[1_1_12rem]"]')).toHaveLength(2);
+  expect(dom.querySelector('[class~="bg-card"]')?.classList.contains("p-3")).toBe(true);
+  const view = await mount(createElement(A2uiSurfacePart, { data: stored }));
+  try {
+    const visual = view.container.querySelector("section")!;
+    expect(visual.dataset.width).toBe("normal");
+    expect(visual.classList.contains("max-w-2xl")).toBe(true);
+  } finally { view.unmount(); }
+});
+
+test("keeps Custom inside the viewer and delivers bound data updates without reloading", async () => {
+  const botId = crypto.randomUUID();
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.bots, [{ id: botId, remoteFilesInPages: false }]);
+  vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
+  vi.stubGlobal("MutationObserver", window.MutationObserver);
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const drawFrame = () => frames.splice(0).forEach((callback) => callback(0));
+  let setNear!: (visible: boolean) => void;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+      setNear = (isIntersecting) => callback([{ isIntersecting }]);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const boilerplate = composedSurface([
+    { id: "root", component: "Column", children: ["custom", "send"] },
+    { id: "custom", component: "Custom", title: "Seat map", html: "<script>window.example = true</script>",
+      height: 180, data: { path: "/layout" }, value: { path: "/seat" } },
+    { id: "send", component: "Button", child: "text", action: { event: { name: "reserve", context: { seat: { path: "/seat" } } } } },
+    { id: "text", component: "Text", text: "Confirm seat" },
+  ], { layout: { row: 1 }, seat: null });
+  const updated = { ...boilerplate, revision: 2, a2ui_operations: [...boilerplate.a2ui_operations, {
+    version: "v0.9", updateDataModel: { surfaceId: boilerplate.surfaceId, path: "/layout/row", value: 2 },
+  }] };
+  const submitAction = vi.fn(async () => {});
+  const content = (surface: A2uiSurface) => createElement(QueryClientProvider, { client },
+    createElement(ChatBotProvider, { botId, children: createElement(SurfaceContent, { surface, submitAction }) }));
+  const view = await mount(content(boilerplate));
+  try {
+    expect(view.container.querySelector("iframe, script")).toBeNull();
+    await settled(() => setNear(true));
+    const frame = view.container.querySelector("iframe")!;
+    expect(frame.getAttribute("src")).toBe("/html-page-viewer.html");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("srcdoc")).toBeNull();
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    await settled(() => frame.dispatchEvent(new window.Event("load")));
+    const document = post.mock.lastCall![0];
+    expect(document.html).toContain("img-src data: blob:;");
+    expect(document.html).toContain("connect-src 'none'");
+    const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: undefined as ((event: { data: string }) => void) | undefined };
+    const connect = (source: Window) => window.dispatchEvent(new window.MessageEvent("message", {
+      source, origin: "null", data: { type: "custom-port", key: document.bridgeKey }, ports: [port as unknown as MessagePort],
+    }));
+    await settled(() => connect(window));
+    expect(port.postMessage).not.toHaveBeenCalled();
+    await settled(() => connect(frame.contentWindow!));
+    expect(JSON.parse(port.postMessage.mock.lastCall![0])).toEqual({ data: { row: 1 }, value: null, editable: true });
+    const sent = port.postMessage.mock.calls.length;
+    await settled(() => {
+      for (const id of ["B1", "B2", "A1"]) port.onmessage?.({ data: JSON.stringify({ id }) });
+      expect(frames).toHaveLength(1);
+      drawFrame();
+    });
+    expect(port.postMessage).toHaveBeenCalledTimes(sent + 1);
+    expect(submitAction).not.toHaveBeenCalled();
+    await settled(() => { port.onmessage?.({ data: JSON.stringify("é".repeat(5000)) }); drawFrame(); });
+    expect(JSON.parse(port.postMessage.mock.lastCall![0]).value).toEqual({ id: "A1" });
+    await settled(() => button(view.container, "Confirm seat").click());
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ values: { seat: { id: "A1" } } }));
+    await view.rerender(content(updated));
+    expect(view.container.querySelector("iframe")).toBe(frame);
+    expect(post).toHaveBeenCalledOnce();
+    expect(JSON.parse(port.postMessage.mock.lastCall![0])).toEqual({ data: { row: 2 }, value: null, editable: true });
+  } finally {
+    view.unmount();
+    client.clear();
+    vi.unstubAllGlobals();
+  }
 });
 
 test("renders artifact video and audio through the authenticated content route", () => {

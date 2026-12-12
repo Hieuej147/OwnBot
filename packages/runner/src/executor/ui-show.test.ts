@@ -146,6 +146,64 @@ test("previews closed collection items while the composed model is streaming", (
   }
 });
 
+test("streams combo points and paints a Custom placeholder without publishing its source", () => {
+  const frames: RichUiPreview[] = [];
+  let time = 0;
+  const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true,
+    now: () => time, publish: (event) => frames.push(event) });
+  try {
+    preview.ingest("combo", "ui_show", "");
+    time += 100;
+    preview.ingest("combo", "ui_show", '{"template":"chart","width":"wide","data":{"title":"Orders","kind":"combo","secondaryUnit":"%",' +
+      '"series":[{"label":"Units","kind":"bar"},{"label":"Growth","kind":"line","axis":"secondary"}],' +
+      '"points":[{"label":"Monday","values":[12,8]},{"label":"Tuesday');
+    expect(frames.at(-1)).toMatchObject({ status: "building", surface: { width: "wide", a2ui_operations: [
+      expect.anything(), expect.anything(), { updateDataModel: { value: { data: { secondaryUnit: "%", points: [{ label: "Monday", values: [12, 8] }] } } } },
+    ] } });
+
+    time += 100;
+    preview.ingest("custom", "ui_show", "");
+    time += 100;
+    preview.ingest("custom", "ui_show", '{"components":[{"id":"root","component":"Custom","title":"Seat map","html":"<script>');
+    const last = frames.at(-1)!;
+    expect(readRichUiPreview(richUiPreviewFrame(last))).toEqual(last);
+    expect(last).toMatchObject({ status: "building", surface: { a2ui_operations: [expect.anything(), { updateComponents: {
+      components: [{ component: "Text", text: "Building Seat map…" }],
+    } }, expect.anything()] } });
+    time += 100;
+    preview.ingest("custom", "ui_show", 'window.render()</script>"}],"data":{},"summary":"Seat map"}');
+    expect(JSON.stringify(frames)).not.toContain("<script>");
+  } finally {
+    preview.close();
+  }
+});
+
+test("stages Custom bound data through the existing update path and rejects invalid HTML", async () => {
+  const ui = run();
+  const anchorMessageId = crypto.randomUUID();
+  const block = { id: "root", component: "Custom", title: "Map", html: "<canvas></canvas>", data: { path: "/map" } };
+  const payload = { components: [block], data: { map: { seats: 3 } }, summary: "Seat map." };
+  const call = crypto.randomUUID();
+  ui.begin(call, JSON.stringify(payload));
+  const receipt = await ui.show(call, anchorMessageId, payload);
+  expect(receipt).toMatchObject({ status: "shown" });
+  const surface = ui.take(call, true)!.frame.content as A2uiSurface;
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, surface, currentContext: true });
+  const update = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [{ path: "/map/seats", value: 4 }] };
+  const updateCall = crypto.randomUUID();
+  ui.begin(updateCall, JSON.stringify(update));
+  expect(await ui.update(updateCall, update)).toMatchObject({ status: "shown", revision: 2 });
+  expect(readA2uiSurfaceInput(ui.take(updateCall, true)!.frame.content as A2uiSurface)).toEqual({ ...payload, data: { map: { seats: 4 } } });
+
+  for (const html of ["é".repeat(32_769), "<script>\0</script>"]) {
+    const refused = { ...payload, components: [{ ...block, html }] };
+    const call = crypto.randomUUID();
+    ui.begin(call, JSON.stringify(refused));
+    expect(await ui.show(call, anchorMessageId, refused)).toMatchObject({ code: "invalid_arguments" });
+    expect(ui.take(call, false)).toBeUndefined();
+  }
+});
+
 test("stages a composed surface with independent v0.9 component and model operations", async () => {
   const ui = run();
   const toolCallId = crypto.randomUUID();
@@ -157,7 +215,7 @@ test("stages a composed surface with independent v0.9 component and model operat
   const frame = ui.take(toolCallId, true)!.frame;
   expect(frame).toEqual({
     type: "ACTIVITY_SNAPSHOT", messageId: surfaceId, activityType: A2UI_ACTIVITY, replace: true,
-    content: { surfaceId, anchorMessageId, toolCallId, revision: 1, summary: composed.summary,
+    content: { surfaceId, anchorMessageId, toolCallId, revision: 1, summary: composed.summary, width: composed.width,
       catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", botName: "Scout",
       a2ui_operations: [
         { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },

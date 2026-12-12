@@ -32,6 +32,14 @@ export function useA2uiBoundText(path: string | undefined, text: string) {
   return typeof value === "string" ? value : text;
 }
 
+export function useA2uiCustomValue(path: string | undefined, initialValue: A2uiActionValue | undefined) {
+  const form = useContext(SurfaceFormContext);
+  return {
+    value: path !== undefined && form.values.has(path) ? form.values.get(path) : initialValue,
+    onValue: path === undefined || form.disabled ? undefined : (value: A2uiActionValue) => form.update(path, value),
+  };
+}
+
 function ChoicePicker({ component, valuePath }: Props<"ChoicePicker">) {
   const { value, update, disabled } = useFormField(valuePath, component.value);
   const [filter, setFilter] = useState("");
@@ -115,7 +123,8 @@ function actionError(error: unknown) {
 export function SurfaceComposition({ input, children, revision, submitAction }: {
   input: A2uiComposition; children: ReactNode; revision: number; submitAction: SubmitSurfaceAction | undefined;
 }) {
-  const [values, setValues] = useState(() => new Map<string, A2uiActionValue>());
+  const [edits, setEdits] = useState(() => ({ revision, values: new Map<string, A2uiActionValue>() }));
+  const values = edits.revision === revision ? edits.values : new Map<string, A2uiActionValue>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const inFlight = useRef(false);
@@ -145,7 +154,9 @@ export function SurfaceComposition({ input, children, revision, submitAction }: 
   }
 
   return <SurfaceFormContext.Provider value={{ values, disabled: !submitAction || pending,
-    update: (path, value) => setValues((previous) => new Map(previous).set(path, value)),
+    update: (path, value) => setEdits((previous) => ({ revision,
+      values: new Map(previous.revision === revision ? previous.values : undefined).set(path, value),
+    })),
     dispatch: (componentId, actionId) => { void dispatch(componentId, actionId); },
   }}>
     {children}

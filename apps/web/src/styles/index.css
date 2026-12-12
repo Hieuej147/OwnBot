@@ -2,6 +2,31 @@
 @import "tw-animate-css";
 @import "@fontsource-variable/inter";
 
+@layer components {
+  .a2ui-grid {
+    --a2ui-grid-wide: 1;
+    --a2ui-grid-narrow: 1;
+    --a2ui-grid-columns: var(--a2ui-grid-wide);
+    grid-template-columns: repeat(var(--a2ui-grid-columns), minmax(0, 1fr));
+  }
+
+  .a2ui-grid-item {
+    --a2ui-col-span: 1;
+    grid-column: span min(var(--a2ui-col-span), var(--a2ui-grid-columns));
+  }
+
+  @container a2ui-grid (width < 26rem) {
+    .a2ui-grid { --a2ui-grid-columns: var(--a2ui-grid-narrow); }
+  }
+
+  @container chat-pane (width >= 48rem) {
+    .a2ui-visual[data-width="full"] {
+      width: calc(100cqw - 3rem);
+      margin-inline: calc((100% - 100cqw + 3rem) / 2);
+    }
+  }
+}
+
 /*
  * Design tokens, ported from OpenBot app/src/styles.css (MIT, © CopilotKit): flat neutral oklch
  * surfaces, Inter at a 15px root, a 0.55rem radius. `.dark` on <html> (see lib/theme/theme.ts)
