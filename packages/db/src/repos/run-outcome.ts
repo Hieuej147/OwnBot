@@ -8,6 +8,7 @@ import { stageChatQueue } from "./chat-queue.ts";
 import { stageBotReply } from "./bot-deliveries.ts";
 import { stageChannelTaskResult } from "./channel-tasks.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { stageMobilePush } from "./mobile-push.ts";
 
 /** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
 export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
@@ -21,6 +22,12 @@ export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { 
  * Stages queued chat work, private bot replies and channel task results. Every terminal writer calls this in the transaction that ends the run.
  */
 export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Run): Promise<void> {
+  const routine = run.initiator === "routine" || run.taskId !== null;
+  // A run that only handles another bot's message is not a reply to the person.
+  const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
+  if (!internal && (run.status === "completed" || (routine && run.status === "failed"))) {
+    await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
+  }
   if (run.taskId && (run.status === "failed" || run.status === "completed")) {
     const [routine] = await tx.select({ failures: schedules.accountFailures }).from(routineTasks)
       .innerJoin(schedules, and(eq(schedules.id, routineTasks.scheduleId), eq(schedules.userId, userId)))

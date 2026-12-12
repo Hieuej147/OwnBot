@@ -1,6 +1,33 @@
 # OwnBot mobile
 
-M-1 opens an existing OwnBot chat by ID. It shows stored history and streams new replies. Use an OwnBot host with provider sign-in, a device key issued to your account, and a chat that account can open. See [device authentication](../../packages/contracts/README.md#device-authentication) for key issuance.
+Use an OwnBot host with provider sign-in. In the web app, open **Settings → Devices**, name the phone, and copy the device key into the app. Enter the host's HTTPS origin. A device key is displayed once. Sign out on the phone or revoke the device on the web to end access and remove its push registration.
+
+## Build a signed Android APK
+
+1. Use the project's pinned Node and pnpm versions and prepare the workspace dependencies. Install the JDK, Android SDK, NDK and build tools required by the bundled Expo template. The signing script uses an installed Gradle distribution and cached dependencies in offline mode. The Gradle version is listed in the template's `android/gradle/wrapper/gradle-wrapper.properties`. Set `OWNBOT_ANDROID_GRADLE` to the absolute path of that version's `bin/gradle` if it is installed outside the wrapper cache.
+2. Create a release keystore outside the repository. The command prompts for passwords. Keep a secure backup of the file, alias and passwords.
+
+   ```sh
+   keytool -genkeypair -v -keystore "$HOME/ownbot-release.p12" -storetype PKCS12 -alias ownbot -keyalg RSA -keysize 2048 -validity 10000
+   ```
+
+3. Set `OWNBOT_ANDROID_KEYSTORE` to its absolute path and `OWNBOT_ANDROID_KEY_ALIAS` to `ownbot`. Supply `OWNBOT_ANDROID_STORE_PASSWORD` and `OWNBOT_ANDROID_KEY_PASSWORD` through your shell's secure prompt or secret manager. For a PKCS12 keystore these passwords are usually the same. Keep password values out of shell history and turn off shell tracing before setting them.
+4. If you want push notifications, follow the setup below before building. From the repository root, run
+
+   ```sh
+   bash apps/mobile/plugins/build-android-release.sh
+   ```
+
+   The signed arm64 APK is written to `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`. The script uses local Expo prebuild and Gradle with telemetry disabled. It reports missing signing settings by name. Add `--online` to the first build on a machine so that Gradle can download the Android libraries. Later builds run offline.
+5. Copy the APK to an arm64 Android phone and open it, or connect an authorized phone over USB and run `adb install apps/mobile/android/app/build/outputs/apk/release/app-release.apk`.
+6. For an upgrade, update `version` and increase `android.versionCode` in [app.config.ts](app.config.ts). Keep the same package ID and signing key. Open the new APK on the phone or add `-r` to `adb install` to keep the app's data. **If you lose the signing key, people must uninstall and reinstall with the replacement key.**
+
+## Set up optional push notifications
+
+1. Create a project in the Expo dashboard and set `OWNBOT_EXPO_PROJECT_ID` to its project UUID on the build machine. The Expo project is used to relay push. Build and sign the APK locally.
+2. Create a Firebase project and add an Android app with package name `run.ownbot.mobile`. Download `google-services.json`, keep it outside the repository or in its ignored location, and set `OWNBOT_ANDROID_GOOGLE_SERVICES_FILE` to its absolute path. Add the Firebase Cloud Messaging v1 service-account credential to the Android push credentials for your Expo project. The Firebase app file goes into the Android build. Keep the service-account credential in Expo and your secure backup.
+3. Set `OWNBOT_MOBILE_PUSH_ENABLED=true` for both the host API and worker. When using Expo enhanced push security, supply `OWNBOT_EXPO_ACCESS_TOKEN` in the worker's environment. Restart both services after changing their configuration.
+4. Build and install the APK, sign in, and turn on **Push notifications**. Allow the phone's permission prompt. Expo relays a generic alert and the thread ID. Opening the alert retrieves details from the signed-in OwnBot host. An Android build without the Firebase file shows that push is unavailable. For iOS builds with working APNs credentials in Expo, set `OWNBOT_IOS_PUSH_ENABLED=true` on the build machine.
 
 ## Android emulator
 
@@ -19,4 +46,4 @@ Use **Show 500 samples** in a development build to exercise the message list wit
 
 `app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, AG-UI agent, and theme. Unit tests sit beside that code and run from the root with `pnpm exec vitest run apps/mobile`.
 
-The session and chat stay in memory. The current history window reloads when the app returns and the mobile client replays any active run. The composer accepts plain text. Tool steps are summaries and approval prompts direct you to the web. Pairing, secure storage, a chat list, saved history, earlier history paging, rich content, and push belong to later work.
+The current history window reloads when the app returns and the mobile client replays any active run. The composer accepts plain text. Tool steps are summaries and approval prompts direct you to the web.

@@ -92,7 +92,7 @@ test("Host administration includes personal settings and hides host sections fro
   mounted?.unmount();
   expect(adminNav(await show(adminPath("people")))).toEqual([
     "People", "Sign-in activity", "Boundaries", "Host approvals", "Host audit",
-    "Providers", "Voice", "Skills", "Secrets", "General", "Connections", "Notifications", "Approvals", "Audit",
+    "Providers", "Voice", "Skills", "Secrets", "General", "Connections", "Devices", "Notifications", "Approvals", "Audit",
   ]);
   mounted?.unmount();
 

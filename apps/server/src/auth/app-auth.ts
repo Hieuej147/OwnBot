@@ -1,7 +1,7 @@
 import { parseBody } from "../routes/bots.ts";
 import { Hono, type MiddlewareHandler } from "hono";
 import { type AuthConfigResponse, type UserRole, MeResponseSchema, AccountTimezoneSchema, AdoptAccountTimezoneSchema, HostInviteCodeSchema } from "@ownbot/contracts";
-import { DEV_USER_EMAIL, DEV_USER_ID, type Db, accountTimezone, adoptAccountTimezone, setAccountTimezone, storedAccountTimezone, acceptHostInvitation, findDeviceUser, getHostOwnerId, getSignInIdentity, getUserRole, isCurrentBrowserSession, isEmailRevoked, isLocalOwnerEnabled } from "@ownbot/db";
+import { DEV_USER_EMAIL, DEV_USER_ID, type Db, accountTimezone, adoptAccountTimezone, setAccountTimezone, storedAccountTimezone, acceptHostInvitation, findDeviceUser, recordDeviceUse, getHostOwnerId, getSignInIdentity, getUserRole, isCurrentBrowserSession, isEmailRevoked, isLocalOwnerEnabled } from "@ownbot/db";
 import { addressTrusted, type Auth, createAuth } from "./better-auth.ts";
 import { RequestError } from "../http/errors.ts";
 import { withClientIp } from "../http/client-ip.ts";
@@ -25,6 +25,7 @@ declare module "hono" {
     credential: "single_user" | "browser" | "device";
     hostMember: boolean;
     browserSessionId: string | undefined;
+    deviceId: string | undefined;
     checkCredential: () => Promise<boolean>;
   }
 }
@@ -43,6 +44,7 @@ export function createAppAuth(db: Db, settings: AuthSettings): AppAuth {
 const SINGLE_USER: Actor = { id: DEV_USER_ID, email: DEV_USER_EMAIL, name: null, role: "owner" };
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const DEVICE_ONLY_PATHS = new Set(["/api/me/devices/current", "/api/me/devices/current/push-token"]);
 
 export function requestOrigin(headers: Headers): string | undefined {
   const origin = headers.get("origin");
@@ -61,6 +63,7 @@ export function trustedOriginOnly(auth: AppAuth): MiddlewareHandler {
   const trusted = new Set(auth.trustedOrigins);
   return async (c, next) => {
     if (STATE_CHANGING.has(c.req.method) && c.get("credential") !== "device") {
+      if (DEVICE_ONLY_PATHS.has(c.req.path)) throw new RequestError("not_found");
       const origin = requestOrigin(c.req.raw.headers);
       if (!origin || !trusted.has(origin)) throw new AuthRequestError("origin_refused");
     }
@@ -71,9 +74,10 @@ export function trustedOriginOnly(auth: AppAuth): MiddlewareHandler {
 const DEVICE_AUTH = /^Bearer (obd_[A-Za-z0-9_-]{43})$/i;
 
 /** Resolves the live role on every request for cookie sessions and per-device credentials. */
-export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget): MiddlewareHandler {
+export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget, publicUrl?: string): MiddlewareHandler {
+  const origin = publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : "");
   const allowsDeviceKeys = auth.mode === "providers"
-    && (auth.settings.baseUrl.startsWith("https://") || reachOf(auth.settings.baseUrl) === "loopback");
+    && (origin.startsWith("https://") || reachOf(origin) === "loopback");
   return async (c, next) => {
     let actor = SINGLE_USER;
     let credential: "single_user" | "browser" | "device" = "single_user";
@@ -85,7 +89,8 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
       const browser = credential === "browser"
         ? await auth.auth.api.getSession({ headers: c.req.raw.headers, query: { disableCookieCache: true } })
         : null;
-      const user = credential === "device" ? allowsDeviceKeys && key && await findDeviceUser(db, key) : browser?.user;
+      const device = allowsDeviceKeys && key ? await findDeviceUser(db, key) : undefined;
+      const user = credential === "device" ? device : browser?.user;
       c.set("browserSessionId", allowsDeviceKeys ? browser?.session.id : undefined);
       if (!user || (browser ? !await isCurrentBrowserSession(db, user.id, browser.session.id) : await isEmailRevoked(db, user.email))) {
         checkBudget(c);
@@ -97,6 +102,10 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
         throw new AuthRequestError("forbidden");
       }
       actor = { id: user.id, email: user.email, name: user.name || null, role };
+      if (device) {
+        await recordDeviceUse(db, user.id, device.deviceId, device.lastUsedAt);
+        c.set("deviceId", device.deviceId);
+      }
       // Recheck this credential without sliding the browser session or issuing cookies.
       const stillValid = browser
         ? () => isCurrentBrowserSession(db, user.id, browser.session.id)

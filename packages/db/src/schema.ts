@@ -238,8 +238,40 @@ export const hostDeviceKeys = pgTable("host_device_keys", {
   name: text("name").notNull(),
   keyHash: text("key_hash").notNull().unique(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [index("host_device_keys_user_idx").on(table.userId)]);
+
+export const mobilePushTokens = pgTable("mobile_push_tokens", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  deviceId: uuid("device_id").notNull().unique().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
+  token: text("token").notNull().unique(),
+});
+
+export const mobilePushEvents = pgTable("mobile_push_events", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  subjectId: uuid("subject_id").notNull(),
+  kind: text("kind").$type<"waiting" | "reply" | "routine">().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("mobile_push_event_subject_unique").on(table.threadId, table.kind, table.subjectId),
+  index("mobile_push_event_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const mobilePushDeliveries = pgTable("mobile_push_deliveries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  eventId: uuid("event_id").notNull().references(() => mobilePushEvents.id, { onDelete: "cascade" }),
+  tokenId: uuid("token_id").notNull().references(() => mobilePushTokens.id, { onDelete: "cascade" }),
+  attempts: integer("attempts").notNull().default(0),
+  batchId: uuid("batch_id"),
+  ticketId: text("ticket_id"),
+}, (table) => [
+  unique("mobile_push_delivery_event_token_unique").on(table.eventId, table.tokenId),
+  index("mobile_push_delivery_token_idx").on(table.tokenId),
+  index("mobile_push_delivery_batch_idx").on(table.batchId),
+]);
 
 export const hostBotGrants = pgTable("host_bot_grants", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),

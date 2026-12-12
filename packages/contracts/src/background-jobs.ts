@@ -18,6 +18,8 @@ export const BackgroundJobSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal("memory.review"), payload: z.object({ userId, botId: z.string().uuid(), threadId: z.string().uuid() }).strict() }).strict(),
   z.object({ name: z.literal("memory.sync"), payload: z.object({ userId, botId: z.string().uuid(), memoryId: z.string().uuid().optional() }).strict() }).strict(),
   z.object({ name: z.literal("teach.expire"), payload: z.object({ userId, botId: z.string().uuid(), id: z.string().uuid() }).strict() }).strict(),
+  z.object({ name: z.literal("push.send"), payload: z.object({ userId, eventId: z.string().uuid() }).strict() }).strict(),
+  z.object({ name: z.literal("push.receipt"), payload: z.object({ userId, batchId: z.string().uuid() }).strict() }).strict(),
 ]);
 export type BackgroundJob = z.infer<typeof BackgroundJobSchema>;
 export type BackgroundJobName = BackgroundJob["name"];
@@ -25,6 +27,10 @@ export type BackgroundJobName = BackgroundJob["name"];
 /** Keys are generated from validated scope, never supplied by an HTTP client. */
 export function backgroundJobKey(input: BackgroundJob): string {
   const job = BackgroundJobSchema.parse(input);
+  if (job.name === "push.send" || job.name === "push.receipt") {
+    const id = job.name === "push.send" ? job.payload.eventId : job.payload.batchId;
+    return `${job.payload.userId.toLowerCase()}:${job.name}:${id.toLowerCase()}`;
+  }
   if (job.name === "memory.sync") {
     const { userId, botId, memoryId } = job.payload;
     return `${userId.toLowerCase()}:${job.name}:${botId.toLowerCase()}${memoryId ? `:${memoryId.toLowerCase()}` : ""}`;
