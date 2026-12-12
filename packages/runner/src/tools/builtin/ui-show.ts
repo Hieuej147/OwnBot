@@ -43,7 +43,7 @@ export const htmlRender = {
 export const uiUpdate = {
   ...defineTool({
     name: UI_UPDATE_TOOL,
-    description: "Update an open visual in this thread using its surfaceId and expectedRevision. Replace components or data, or set data values at absolute JSON Pointer paths. Bound Custom data updates without reloading the block. Use ui_show help for examples.",
+    description: "Update an open visual using its surfaceId and expectedRevision. Replace components or data, set or remove components by ID with componentUpdates, or set, append, or remove values at absolute JSON Pointers with dataUpdates. Use ui_show help for examples.",
     inputSchema: z.unknown(),
     intent: "read",
     describe: () => ({}),

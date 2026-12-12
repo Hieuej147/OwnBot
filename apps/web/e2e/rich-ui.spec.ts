@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
-import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
-import { DASHBOARD_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
+import { DASHBOARD_PROMPT, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
 
 test("renders two Claude visuals across reconnect and reload and hides the tool when Off", async ({ page }) => {
   const bot = await openSeededBot(page);
@@ -107,6 +107,35 @@ test("draws a visual while its arguments stream, across reconnect, and hands it 
   await expect(headings).toHaveCount(1);
   await expect(visuals.getByRole("status")).toHaveCount(0);
   await expect(part).toHaveCSS("animation-name", "none");
+});
+
+test("keeps a draft and table controls when the bot patches the open visual", async ({ page }) => {
+  const bot = await openSeededBot(page);
+  await sendMessage(page, UPDATE_FORM_PROMPT);
+  const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  const note = visual.getByRole("textbox", { name: "Note" });
+  await expect(note).toBeEnabled();
+  await expectReady(page);
+  await note.fill("Still deciding");
+  const tab = visual.getByRole("tab", { name: "Plans" });
+  await tab.click();
+  await visual.getByText("Plan details", { exact: true }).click();
+  const table = visual.getByRole("table", { name: "Plans", exact: true });
+  const price = table.getByRole("columnheader", { name: "Price" });
+  await price.getByRole("button").click();
+  const filter = visual.getByRole("searchbox", { name: "Filter Plans" });
+  await filter.fill("Plan");
+
+  await updateShownVisual(page, bot.id, "plans");
+  await expect(visual.getByText("Updated plan details", { exact: true })).toBeVisible();
+  await expect(visual).toHaveCount(1);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(visual.locator("details")).toHaveJSProperty("open", true);
+  await expect(price).toHaveAttribute("aria-sort", "ascending");
+  await expect(filter).toHaveValue("Plan");
+  await expect(table.getByRole("rowheader").first()).toHaveText("Plan 2");
+  await expect(table.getByRole("rowheader", { name: "Plan 10", exact: true })).toBeVisible();
+  await expect(note).toHaveValue("Still deciding");
 });
 
 test("sorts and exports a dashboard table and collapses layouts within a narrow container", async ({ page }) => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
-import { BotResponseSchema } from "@ownbot/contracts";
+import { BotResponseSchema, ThreadHistoryResponseSchema, ThreadsResponseSchema } from "@ownbot/contracts";
 import { WELCOME_GREETING } from "./environment.ts";
 
 export async function createBot(page: Page, provider: "claude" | "codex" | "opencode" = "claude") {
@@ -57,4 +57,13 @@ export async function sendMessage(page: Page, message: string) {
 
 export async function expectReady(page: Page) {
   await expect(chat(page).getByRole("button", { name: "Send message", exact: true })).toBeVisible();
+}
+
+export async function updateShownVisual(page: Page, botId: string, fixture: "plans" | "seat map") {
+  const { threads } = ThreadsResponseSchema.parse(await (await page.request.get(`/api/bots/${botId}/threads`)).json());
+  const { messages } = ThreadHistoryResponseSchema.parse(await (await page.request.get(`/api/threads/${threads[0]!.id}/messages`)).json());
+  const surfaces = messages.flatMap((message) => message.surfaces ?? []);
+  expect(surfaces).toHaveLength(1);
+  const { surfaceId, revision } = surfaces[0]!;
+  await sendMessage(page, `Update the ${fixture} fixture ${surfaceId} at revision ${revision}.`);
 }

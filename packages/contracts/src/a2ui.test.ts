@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, UiShowCompositionInputSchema,
-  CustomValueSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, buildA2uiCompositionPreview,
+  CustomValueSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
+  applyA2uiDataUpdates, buildA2uiCompositionPreview,
   readA2uiTemplate, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
   type A2uiActionRequest,
 } from "./a2ui.ts";
@@ -13,6 +14,44 @@ const comparison = {
   template: "comparison", summary: "B is cheaper.",
   data: { title: "Plans", columns: ["Cost"], items: [{ label: "B", values: ["$12"] }] },
 };
+const updateTarget = { surfaceId: crypto.randomUUID(), expectedRevision: 1 };
+
+test("applies ordered data edits to a copy and accepts legacy sets", () => {
+  const model = { "x/y~": ["A", "B"], meta: { extra: true } };
+  const patch = UiUpdateInputSchema.parse({ ...updateTarget, dataUpdates: [
+    { path: "/meta/title", value: "Example" },
+    { op: "append", path: "/x~1y~0", value: ["C", { count: 3 }] },
+    { op: "remove", path: "/x~1y~0/0" },
+    { op: "set", path: "/x~1y~0/0", value: "Updated" },
+    { op: "remove", path: "/meta/extra" },
+  ] });
+  expect(applyA2uiDataUpdates(model, patch.dataUpdates!)).toEqual({ "x/y~": ["Updated", "C", { count: 3 }], meta: { title: "Example" } });
+  expect(model).toEqual({ "x/y~": ["A", "B"], meta: { extra: true } });
+  for (const path of ["/x~1y~0/01", "/x~1y~0/5", "/x~1y~0/length", "/missing/item"]) {
+    expect(applyA2uiDataUpdates(model, [{ op: "remove", path }])).toBeNull();
+  }
+  expect(applyA2uiDataUpdates(model, [{ op: "append", path: "/meta", value: [1] }])).toBeNull();
+});
+
+test("validates strict component and data patch shapes, safe paths, and entry limits", () => {
+  const set = { op: "set", component: { id: "heading", component: "Text", text: "New heading" } };
+  const remove = { op: "remove", id: "old-heading" };
+  expect(UiUpdateInputSchema.parse({ ...updateTarget, componentUpdates: [set, remove] }).componentUpdates).toEqual([set, remove]);
+  for (const componentUpdates of [[], [set, { ...remove, extra: true }], [{ ...set, component: { id: "a", component: "Text" } }],
+    Array.from({ length: 301 }, () => set)]) {
+    expect(UiUpdateInputSchema.safeParse({ ...updateTarget, componentUpdates }).success).toBe(false);
+  }
+  const unsafePaths = ["/model/__proto__", "/model/prototype/key", "/constructor/0", "/", "model/key", "/model/~2"];
+  for (const dataUpdates of [
+    ...unsafePaths.map((path) => [{ op: "remove", path }]),
+    [{ op: "set", path: "/model" }], [{ path: "/model" }],
+    [{ op: "append", path: "/model", value: "item" }], [{ op: "remove", path: "/model", value: null }],
+    [{ op: "append", path: "/model", value: [JSON.parse('{"__proto__":{"polluted":true}}')] }],
+    Array.from({ length: 301 }, () => ({ op: "remove", path: "/model" })),
+  ]) {
+    expect(UiUpdateInputSchema.safeParse({ ...updateTarget, dataUpdates }).success).toBe(false);
+  }
+});
 
 test("resolves escaped JSON pointers and nested collection scopes with shared template data schemas", () => {
   const input = {

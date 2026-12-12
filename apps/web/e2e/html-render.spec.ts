@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
 import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./fixtures/html-page.ts";
 import { CUSTOM_ACTION_REPLY, CUSTOM_PROMPT } from "./fixtures/a2ui-blocks.ts";
-import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
+import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
 
 test("contains bot pages and keeps them across reconnect, reload and clear context", async ({ page }, testInfo) => {
   await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
@@ -139,6 +139,11 @@ test("isolates a Custom block as a page and submits its value only through a cat
   await expect(content.locator("#cdn")).toHaveText("CDN loaded");
   await content.getByRole("button", { name: "Choose A1" }).click();
   await expect(content.locator("#selection")).toHaveText("Selected A1");
+  await content.locator("#selection").evaluate((element) => { element.setAttribute("data-selected-before-update", "true"); });
+  await updateShownVisual(page, bot.id, "seat map");
+  await expect(content.getByRole("button", { name: "Choose A2" })).toBeEnabled();
+  await expect(content.locator("#selection")).toHaveText("Selected A1");
+  await expect(content.locator("#selection")).toHaveAttribute("data-selected-before-update", "true");
   await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toHaveCount(0);
   await visual.getByRole("button", { name: "Confirm seat" }).click();
   await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toBeVisible();

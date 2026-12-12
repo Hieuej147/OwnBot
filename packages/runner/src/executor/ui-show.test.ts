@@ -275,6 +275,78 @@ test("checks revision and ownership and validates the resulting surface before s
   });
 });
 
+test("commits component and data patches together only when the final composition is valid", async () => {
+  const ui = run();
+  const showCall = crypto.randomUUID();
+  const anchorMessageId = crypto.randomUUID();
+  const original = {
+    components: [
+      { id: "root", component: "Column", children: ["old", "heading"] },
+      { id: "old", component: "Text", text: "Old" },
+      { id: "heading", component: "Text", text: { path: "/rows/0" } },
+    ], data: { rows: ["First", "Second"], extra: true }, summary: "Example visual.",
+  };
+  ui.begin(showCall, JSON.stringify(original));
+  const receipt = await ui.show(showCall, anchorMessageId, original);
+  expect(receipt).toMatchObject({ status: "shown", revision: 1 });
+  const surface = ui.take(showCall, true)!.frame.content as A2uiSurface;
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, surface, currentContext: true });
+  const patch = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [
+    { op: "append", path: "/rows", value: ["Third"] }, { op: "remove", path: "/rows/0" }, { op: "remove", path: "/extra" },
+  ] };
+  const ignore = { op: "remove", id: "old" };
+  const broken = { ...patch, componentUpdates: [ignore] };
+  const invalidCall = crypto.randomUUID();
+  ui.begin(invalidCall, JSON.stringify(broken));
+  expect(await ui.update(invalidCall, broken)).toMatchObject({ code: "invalid_arguments", retriesLeft: 2 });
+  expect(ui.take(invalidCall, true)).toBeUndefined();
+  expect(readA2uiSurfaceInput(surface)).toEqual(original);
+
+  const root = { id: "root", component: "Column", children: ["heading", "added"] };
+  const added = { id: "added", component: "Text", text: { path: "/rows/1" } };
+  const update = { ...patch, componentUpdates: [ignore, { op: "set", component: root }, { op: "set", component: added }] };
+  const brokenBinding = { ...update, dataUpdates: [{ op: "remove", path: "/rows/1" }] };
+  const invalidBindingCall = crypto.randomUUID();
+  ui.begin(invalidBindingCall, JSON.stringify(brokenBinding));
+  expect(await ui.update(invalidBindingCall, brokenBinding)).toMatchObject({ code: "invalid_arguments" });
+  expect(ui.take(invalidBindingCall, false)).toBeUndefined();
+
+  const call = crypto.randomUUID();
+  ui.begin(call, JSON.stringify(update));
+  expect(await ui.update(call, update)).toMatchObject({ status: "shown", revision: 2 });
+  const committed = ui.take(call, true)!.frame.content as A2uiSurface;
+  expect(committed).toMatchObject({ surfaceId: surface.surfaceId, mutationToolCallId: call, revision: 2 });
+  expect(readA2uiSurfaceInput(committed)).toEqual({ ...original, components: [root, original.components[2], added], data: { rows: ["Second", "Third"] } });
+});
+
+test("appends and removes template rows under /data", async () => {
+  const ui = run();
+  const showCall = crypto.randomUUID();
+  const anchorMessageId = crypto.randomUUID();
+  ui.begin(showCall, JSON.stringify(input));
+  await ui.show(showCall, anchorMessageId, input);
+  const surface = ui.take(showCall, true)!.frame.content as A2uiSurface;
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, surface, currentContext: true });
+  const items = [{ label: "Count", value: "13" }];
+  const patch = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [
+    { op: "append", path: "/data/items", value: items }, { op: "remove", path: "/data/items/0" },
+  ] };
+  const call = crypto.randomUUID();
+  ui.begin(call, JSON.stringify(patch));
+  expect(await ui.update(call, patch)).toMatchObject({ status: "shown", revision: 2 });
+  expect(readA2uiTemplate(ui.take(call, true)!.frame.content as A2uiSurface)).toEqual({ ...input, data: { ...input.data, items } });
+});
+
+test("streamed update patches leave the committed visual in place until execution", () => {
+  const publish = vi.fn();
+  const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish });
+  try {
+    preview.ingest("update", "ui_update", '{"componentUpdates":[{"op":"set","component":');
+    preview.ingest("update", "ui_update", '{"id":"root","component":"Text","text":"New"}}],"dataUpdates":[{"op":"append"');
+    expect(publish).not.toHaveBeenCalled();
+  } finally { preview.close(); }
+});
+
 test("stages the documented bound form and Button action through ui_show", async () => {
   const ui = run();
   const example = uiShowHelp.composition.examples.find(({ components }) => components.some(({ component }) => component === "Button"))!;

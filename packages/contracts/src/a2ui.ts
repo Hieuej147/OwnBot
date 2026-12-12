@@ -485,13 +485,16 @@ function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
   if ([...heights.values()].some((depth) => depth > MAX_DEPTH)) fail([], "Use at most 12 component levels.");
 }
 
+function hasDataKey(container: object, key: string) {
+  return Object.hasOwn(container, key) && (!Array.isArray(container) || /^(0|[1-9]\d*)$/.test(key));
+}
+
 function readPointer(path: string, model: unknown, scope: unknown, nested: boolean) {
   if (path === "") return scope;
   if (!nested && !path.startsWith("/")) return undefined;
   let current = path.startsWith("/") ? model : scope;
   for (const part of pointerSegments(path)) {
-    if (!current || typeof current !== "object" || !Object.hasOwn(current, part) ||
-      (Array.isArray(current) && !/^(0|[1-9]\d*)$/.test(part))) return undefined;
+    if (!current || typeof current !== "object" || !hasDataKey(current, part)) return undefined;
     current = (current as Record<string, unknown>)[part];
   }
   return current;
@@ -664,6 +667,36 @@ export function resolveA2uiComposition(input: A2uiComposition): A2uiRenderNode |
   return materialize(input, false);
 }
 
+function formFields(root: A2uiRenderNode) {
+  const fields = new Map<string, FormInput>();
+  const nodes = [root];
+  for (const node of nodes) {
+    nodes.push(...node.children);
+    if (node.valuePath && isFormInput(node.component)) fields.set(node.valuePath, node.component);
+  }
+  return fields;
+}
+
+function sameFormValue(left: A2uiActionValue | undefined, right: A2uiActionValue | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) || Array.isArray(right)) return Array.isArray(left) && Array.isArray(right) &&
+    left.length === right.length && left.every((value, index) => sameFormValue(value, right[index]));
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameFormValue(left[key], right[key]));
+}
+
+export function retainA2uiFormEdits(previous: A2uiRenderNode, next: A2uiRenderNode, edits: Map<string, A2uiActionValue>) {
+  if (!edits.size) return edits;
+  const before = formFields(previous);
+  const after = formFields(next);
+  return new Map([...edits].filter(([path, value]) => {
+    const oldField = before.get(path);
+    const newField = after.get(path);
+    return oldField && newField && sameFormValue(oldField.value, newField.value) && validFormValue(newField, value);
+  }));
+}
+
 export function a2uiActionBindings(input: A2uiComposition, componentId: string) {
   const component = input.components.find((entry) => entry.id === componentId);
   if (component?.component !== "Button") return [];
@@ -756,37 +789,58 @@ export function buildA2uiCompositionPreview(
 }
 export const UiShowHelpSchema = z.object({ help: z.literal(true) }).strict();
 const surfaceTarget = { surfaceId: uuid, expectedRevision: z.number().int().positive().safe() };
+const updatePath = formPath.refine((path) => path !== "/", "Use data to replace the root model.");
 const dataUpdate = z.object({
-  path: formPath.refine((path) => path !== "/", "Use data to replace the root model."),
-  value: z.unknown().refine((value) => safeModelValue(value), "Use safe JSON data."),
+  path: updatePath,
+  value: jsonValue,
 }).strict();
-const dataUpdates = z.array(dataUpdate).min(1).max(MAX_COMPONENTS);
+const dataUpdates = z.array(z.union([
+  dataUpdate.extend({ op: z.literal("set").optional() }),
+  z.object({ op: z.literal("append"), path: updatePath, value: z.array(jsonValue) }).strict(),
+  z.object({ op: z.literal("remove"), path: updatePath }).strict(),
+])).min(1).max(MAX_COMPONENTS);
+const componentUpdates = z.array(z.discriminatedUnion("op", [
+  z.object({ op: z.literal("set"), component: componentSchema }).strict(),
+  z.object({ op: z.literal("remove"), id: componentId }).strict(),
+])).min(1).max(MAX_COMPONENTS);
 export const UiUpdateInputSchema = z.object({
   ...surfaceTarget,
   components: composition.shape.components.optional(),
+  componentUpdates: componentUpdates.optional(),
   data: dataModel.optional(),
   dataUpdates: dataUpdates.optional(),
   summary: summary.optional(),
-}).strict().refine(({ components, data, dataUpdates }) => components !== undefined || data !== undefined || dataUpdates !== undefined,
-  "Provide components, data, or dataUpdates.");
+}).strict().refine((input) => input.components !== undefined || input.componentUpdates !== undefined ||
+  input.data !== undefined || input.dataUpdates !== undefined, "Provide components, componentUpdates, data, or dataUpdates.");
 export const UiCloseInputSchema = z.object(surfaceTarget).strict();
 
-/** Apply ordered sub-path writes to a fresh model. Array writes address existing indices. */
+/** Apply ordered edits to a copy. Array paths address existing indices. */
 export function applyA2uiDataUpdates(model: unknown, updates: z.infer<typeof dataUpdates>): Record<string, unknown> | null {
   const parsed = dataModel.safeParse(model);
   if (!parsed.success) return null;
   const next = structuredClone(parsed.data);
-  for (const { path, value } of updates) {
-    const segments = pointerSegments(path);
+  for (const update of updates) {
+    const segments = pointerSegments(update.path);
     const key = segments.pop()!;
     let parent = next;
     for (const segment of segments) {
-      const child = Object.hasOwn(parent, segment) ? parent[segment] : undefined;
+      const child = hasDataKey(parent, segment) ? parent[segment] : undefined;
       if (!child || typeof child !== "object") return null;
       parent = child as Record<string, unknown>;
     }
-    if (Array.isArray(parent) && (!/^(0|[1-9]\d*)$/.test(key) || !Object.hasOwn(parent, key))) return null;
-    parent[key] = structuredClone(value);
+    const exists = hasDataKey(parent, key);
+    if (Array.isArray(parent) && !exists) return null;
+    if (update.op === "append") {
+      const target = exists ? parent[key] : undefined;
+      if (!Array.isArray(target)) return null;
+      for (const item of structuredClone(update.value)) target.push(item);
+    } else if (update.op === "remove") {
+      if (!exists) return null;
+      if (Array.isArray(parent)) parent.splice(Number(key), 1);
+      else delete parent[key];
+    } else {
+      parent[key] = structuredClone(update.value);
+    }
   }
   return next;
 }

@@ -4,6 +4,22 @@ import { HTML_PAGE } from "./html-page.ts";
 export const DASHBOARD_PROMPT = "Show the dashboard layout fixture.";
 export const CUSTOM_PROMPT = "Show the seat selection fixture.";
 export const CUSTOM_ACTION_REPLY = "Seat A1 was selected.";
+export const UPDATE_FORM_PROMPT = "Show the editable plans fixture.";
+
+export const UPDATE_FORM = {
+  summary: "Compare plans and add a note.",
+  components: [
+    { id: "root", component: "Column", children: ["tabs", "note"] },
+    { id: "tabs", component: "Tabs", tabs: [{ title: "Overview", child: "intro" }, { title: "Plans", child: "details" }] },
+    { id: "intro", component: "Text", text: "Compare current plans." },
+    { id: "details", component: "Collapsible", title: "Plan details", child: "plans" },
+    { id: "plans", component: "Table", data: { path: "/plans" } },
+    { id: "note", component: "TextField", label: "Note", value: { path: "/note" } },
+  ],
+  data: { note: "", plans: { title: "Plans", columns: ["Price"], items: Array.from({ length: 9 }, (_, index) => ({
+    label: `Plan ${index + 1}`, values: [`$${index + 1}`],
+  })) } },
+} satisfies A2uiComposition;
 
 export const DASHBOARD = {
   width: "full", summary: "Compare example plan costs and signups.",

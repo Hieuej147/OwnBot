@@ -14,8 +14,14 @@ function metric(id: string, label: string, value: string) {
 export const uiShowHelp = {
   guidance: "Use real data and a short plain-text summary. Optional width: normal (default), wide (chat column), or full (chat pane). Dense plots sample only drawn marks.",
   lifecycle: {
-    guidance: "Keep surfaceId and revision from successful calls. Use ui_update and ui_close on open A2UI surfaces from this thread, including after a Button click. Both require expectedRevision and return the next revision. An update can replace the full component list or data, set sub-paths in order, and include a new summary. Template sub-paths start with /data. Closing preserves the summary and disables all actions.",
-    update: { surfaceId: "<surfaceId>", expectedRevision: 1, dataUpdates: [{ path: "/message", value: "Updated metric" }], summary: "Updated metric." },
+    guidance: "Use the latest surfaceId and revision as expectedRevision for ui_update or ui_close on a visual in this thread. Replace components or data, or patch them in order. componentUpdates sets complete components by ID or removes IDs in a composed surface. Keep all child references valid. dataUpdates uses absolute JSON Pointers, starting at /data for templates. Omit op to set, append an array of items, or remove an existing key or index. The update is atomic. Closing preserves the summary.",
+    update: { surfaceId: "<surfaceId>", expectedRevision: 1, componentUpdates: [
+      { op: "set", component: { id: "root", component: "List", children: { componentId: "item", path: "/items" } } },
+      { op: "set", component: { id: "item", component: "Text", text: { path: "" } } },
+      { op: "remove", id: "old-item" },
+    ], dataUpdates: [
+      { op: "append", path: "/items", value: ["New item"] }, { op: "remove", path: "/items/0" },
+    ] },
     close: { surfaceId: "<surfaceId>", expectedRevision: 2 },
   },
   comparison: {

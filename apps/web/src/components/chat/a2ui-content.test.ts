@@ -66,8 +66,7 @@ test("the composition catalog and React renderers have the same keys", () => {
   expect(Object.keys(a2uiRenderers).sort()).toEqual(Object.keys(a2uiCompositionCatalog).sort());
 });
 
-function composedSurface(components: unknown[], data: object = {}): A2uiSurface {
-  const surfaceId = crypto.randomUUID();
+function composedSurface(components: unknown[], data: object = {}, surfaceId: string = crypto.randomUUID()): A2uiSurface {
   return {
     surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
     summary: "Example visual", botName: "Scout", anchorMessageId: "display-anchor", toolCallId: "show-call",
@@ -191,12 +190,13 @@ test("keeps Custom inside the viewer and delivers bound data updates without rel
     expect(submitAction).not.toHaveBeenCalled();
     await settled(() => { port.onmessage?.({ data: JSON.stringify("é".repeat(5000)) }); drawFrame(); });
     expect(JSON.parse(port.postMessage.mock.lastCall![0]).value).toEqual({ id: "A1" });
-    await settled(() => button(view.container, "Confirm seat").click());
-    expect(submitAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ values: { seat: { id: "A1" } } }));
     await view.rerender(content(updated));
     expect(view.container.querySelector("iframe")).toBe(frame);
     expect(post).toHaveBeenCalledOnce();
-    expect(JSON.parse(port.postMessage.mock.lastCall![0])).toEqual({ data: { row: 2 }, value: null, editable: true });
+    expect(JSON.parse(port.postMessage.mock.lastCall![0])).toEqual({ data: { row: 2 }, value: { id: "A1" }, editable: true });
+    await settled(() => button(view.container, "Confirm seat").click());
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revision: 2, values: { seat: { id: "A1" } } }));
+    expect(JSON.parse(port.postMessage.mock.lastCall![0])).toEqual({ data: { row: 2 }, value: { id: "A1" }, editable: true });
   } finally {
     view.unmount();
     client.clear();
@@ -314,6 +314,112 @@ test("renders all form controls, sends only declared edits, and resets on a new 
     await view.rerender(createElement(SurfaceContent, { surface: { ...surface, revision: 2 }, submitAction }));
     expect(view.container.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("Sculpture");
   } finally { view.unmount(); }
+});
+
+test("keeps unsent fields that are still valid and uses changed bot values", async () => {
+  const components = [
+    { id: "root", component: "Column", children: ["topic", "limit", "choice", "moved"] },
+    { id: "topic", component: "TextField", label: "Topic", value: { path: "/topic" } },
+    { id: "limit", component: "TextField", label: "Limit", value: { path: "/limit" } },
+    { id: "choice", component: "ChoicePicker", label: "Group", value: { path: "/choice" },
+      options: [{ label: "Small", value: "s" }, { label: "Large", value: "l" }] },
+    { id: "moved", component: "TextField", label: "Moved", value: { path: "/original" } },
+  ];
+  const data = { topic: "Bot topic", limit: "2", choice: ["s"], original: "Original", other: "Other" };
+  const surface = composedSurface(components, data);
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(SurfaceContent, { surface, submitAction }));
+  const field = (label: string) => [...view.container.querySelectorAll("label")]
+    .find((entry) => entry.textContent === label)!.querySelector("input")!;
+  const update = (revision: number, nextComponents: unknown[], nextData: object) => view.rerender(createElement(SurfaceContent, {
+    surface: { ...composedSurface(nextComponents, nextData, surface.surfaceId), revision }, submitAction,
+  }));
+  try {
+    await type(field("Topic"), "Unsent topic");
+    await type(field("Limit"), "Unsent limit");
+    await type(field("Moved"), "Unsent moved field");
+    act(() => field("Large").click());
+    await update(2, [components[0], components[1], components[2],
+      { ...components[3], options: [{ label: "Small", value: "s" }] },
+      { ...components[4], value: { path: "/other" } },
+    ], { ...data, limit: "3" });
+    expect(field("Topic").value).toBe("Unsent topic");
+    expect(field("Limit").value).toBe("3");
+    expect(field("Small").checked).toBe(true);
+    expect(field("Moved").value).toBe("Other");
+    await update(3, components, data);
+    expect(field("Topic").value).toBe("Unsent topic");
+    expect(field("Limit").value).toBe("2");
+    expect(field("Small").checked).toBe(true);
+    expect(field("Moved").value).toBe("Original");
+  } finally { view.unmount(); }
+});
+
+test("a sent value stays on screen until the bot updates the visual", async () => {
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["topic", "note", "send"] },
+    { id: "topic", component: "TextField", label: "Topic", value: { path: "/topic" } },
+    { id: "note", component: "TextField", label: "Note", value: { path: "/note" } },
+    { id: "send", component: "Button", child: "text", action: { event: { name: "save", context: { topic: { path: "/topic" }, note: { path: "/note" } } } } },
+    { id: "text", component: "Text", text: "Save" },
+  ], { topic: "", note: "" });
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(SurfaceContent, { surface, submitAction }));
+  const field = (label: string) => [...view.container.querySelectorAll("label")]
+    .find((entry) => entry.textContent === label)!.querySelector("input")!;
+  try {
+    await type(field("Topic"), "Sent topic");
+    await type(field("Note"), "Sent note");
+    await settled(() => button(view.container, "Save").click());
+    expect(field("Topic").value).toBe("Sent topic");
+    await type(field("Note"), "Typed after sending");
+    await view.rerender(createElement(SurfaceContent, { surface: { ...surface, revision: 2 }, submitAction }));
+    expect(field("Topic").value).toBe("");
+    expect(field("Note").value).toBe("Typed after sending");
+  } finally { view.unmount(); }
+});
+
+test("keeps the selected tab, sort, filter, and open section as components move among siblings", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 0; });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  vi.stubGlobal("MutationObserver", window.MutationObserver);
+  const tabs = [{ title: "Overview", child: "overview" }, { title: "Details", child: "details" }];
+  const blocks = [
+    { id: "overview", component: "Text", text: "Overview" },
+    { id: "details", component: "Collapsible", title: "Plans", child: "table" },
+    { id: "table", component: "Table", data: { path: "/plans" } },
+  ];
+  const data = { plans: { title: "Plans", columns: ["Cost"], items: Array.from({ length: 9 }, (_, index) => ({
+    label: `Plan ${index + 1}`, values: [String(index + 1)],
+  })) } };
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["tabs"] },
+    { id: "tabs", component: "Tabs", tabs },
+    ...blocks,
+  ], data);
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    await settled(() => button(view.container, "Details").click());
+    await settled(() => view.container.querySelector("summary")!.click());
+    act(() => button(view.container, "Cost").click());
+    const filter = () => view.container.querySelector<HTMLInputElement>('input[aria-label="Filter Plans"]')!;
+    await type(filter(), "Plan 2");
+    const updated = { ...composedSurface([
+      { id: "root", component: "Column", children: ["notice", "tabs"] },
+      { id: "notice", component: "Text", text: "New plans" },
+      { id: "tabs", component: "Tabs", tabs: [...tabs].reverse() },
+      ...blocks,
+    ], data, surface.surfaceId), revision: 2 };
+    await view.rerender(createElement(SurfaceContent, { surface: updated }));
+    expect(view.container.textContent).toContain("New plans");
+    expect(button(view.container, "Details").getAttribute("aria-selected")).toBe("true");
+    expect(view.container.querySelector("details")?.open).toBe(true);
+    expect(button(view.container, "Cost").parentElement?.getAttribute("aria-sort")).toBe("ascending");
+    expect(filter().value).toBe("Plan 2");
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
 });
 
 test("renders a bound composed visual consistently from live, resumed, and stored snapshots", () => {

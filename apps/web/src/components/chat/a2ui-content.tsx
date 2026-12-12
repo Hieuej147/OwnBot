@@ -184,8 +184,36 @@ function CustomView({ component, valuePath }: CatalogProps<Extract<A2uiRenderCom
   </div>;
 }
 
+function mapChildren<Value>(children: A2uiRenderNode[], render: (child: A2uiRenderNode, key: string, index: number) => Value) {
+  const counts = new Map<string, number>();
+  return children.map((child, index) => {
+    const id = child.component.id;
+    const occurrence = counts.get(id) ?? 0;
+    counts.set(id, occurrence + 1);
+    return render(child, `${id}:${occurrence}`, index);
+  });
+}
+
 function renderChildren(children: A2uiRenderNode[]) {
-  return children.map((child, index) => <A2uiNodeView key={`${child.component.id}-${index}`} {...child} />);
+  return mapChildren(children, (child, key) => <A2uiNodeView key={key} {...child} />);
+}
+
+function SurfaceTabs({ component: { tabs }, children }: CatalogProps<Extract<A2uiRenderComponent, { component: "Tabs" }>>) {
+  const entries = mapChildren(children, (child, key, index) => ({ child, key, title: tabs[index]!.title }));
+  const [selected, setSelected] = useState(entries[0]!.key);
+  const active = entries.some(({ key }) => key === selected) ? selected : entries[0]!.key;
+  if (active !== selected) setSelected(active);
+  return <Tabs.Root className="min-w-0" value={active} onValueChange={(value) => { if (typeof value === "string") setSelected(value); }}>
+    <Tabs.List aria-label="Visual sections" className="flex min-w-0 gap-1 overflow-x-auto border-b border-border">
+      {entries.map(({ key, title }) => <Tabs.Tab key={key} value={key}
+        className="shrink-0 rounded-t-md px-3 py-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring data-active:bg-muted data-active:text-foreground">
+        {title}
+      </Tabs.Tab>)}
+    </Tabs.List>
+    {entries.map(({ child, key }) => <Tabs.Panel key={key} value={key} className="min-w-0 pt-3 focus-visible:outline-2 focus-visible:outline-ring">
+      <A2uiNodeView {...child} />
+    </Tabs.Panel>)}
+  </Tabs.Root>;
 }
 
 export const a2uiRenderers: CatalogRenderers = {
@@ -197,7 +225,7 @@ export const a2uiRenderers: CatalogRenderers = {
     const weighted = children.some((child) => child.component.weight !== undefined);
     return <div className="@container/a2ui-row w-full min-w-0">
       <div className={`flex min-w-0 @max-[26rem]/a2ui-row:flex-col ${alignments[align]} ${justifications[justify]} ${gaps[gap]} ${wrap ? "flex-wrap" : ""}`}>
-        {children.map((child, index) => <div key={`${child.component.id}-${index}`}
+        {mapChildren(children, (child, key) => <div key={key}
           className={`min-w-0 @max-[26rem]/a2ui-row:max-w-full @max-[26rem]/a2ui-row:flex-none ${weighted ? weights[child.component.weight ?? 1] : "flex-[1_1_12rem]"} ${weighted && wrap ? "@min-[26rem]/a2ui-row:min-w-36" : ""}`}>
           <A2uiNodeView {...child} />
         </div>)}
@@ -209,14 +237,14 @@ export const a2uiRenderers: CatalogRenderers = {
   Grid: ({ component: { columns, columnsNarrow, minItemWidth = "medium", gap = "medium" }, children }) =>
     <div className="@container/a2ui-grid w-full min-w-0">
       <div className={`a2ui-grid grid min-w-0 ${gaps[gap]} ${columns === "auto" ? autoColumns[minItemWidth] : gridColumns[columns]} ${columnsNarrow === 2 ? "[--a2ui-grid-narrow:2]" : ""}`}>
-        {children.map((child, index) => <div key={`${child.component.id}-${index}`}
+        {mapChildren(children, (child, key) => <div key={key}
           className={`a2ui-grid-item min-w-0 ${columnSpans[child.placement?.colSpan ?? 1]} ${rowSpans[child.placement?.rowSpan ?? 1]}`}>
           <A2uiNodeView {...child} />
         </div>)}
       </div>
     </div>,
   List: ({ component, children }) => <ul role="list" className={`flex min-w-0 gap-2 ${component.direction === "horizontal" ? "flex-wrap" : "flex-col"}`}>
-    {children.map((child, index) => <li key={`${child.component.id}-${index}`} className="min-w-0"><A2uiNodeView {...child} /></li>)}
+    {mapChildren(children, (child, key) => <li key={key} className="min-w-0"><A2uiNodeView {...child} /></li>)}
   </ul>,
   Text: ({ component: { variant = "body", text }, valuePath }) => {
     const display = useA2uiBoundText(valuePath, text);
@@ -239,17 +267,7 @@ export const a2uiRenderers: CatalogRenderers = {
     const Icon = icons[component.name];
     return <Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />;
   },
-  Tabs: ({ component: { tabs }, children }) => <Tabs.Root className="min-w-0" defaultValue={0}>
-    <Tabs.List aria-label="Visual sections" className="flex min-w-0 gap-1 overflow-x-auto border-b border-border">
-      {tabs.map(({ title }, index) => <Tabs.Tab key={index} value={index}
-        className="shrink-0 rounded-t-md px-3 py-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring data-active:bg-muted data-active:text-foreground">
-        {title}
-      </Tabs.Tab>)}
-    </Tabs.List>
-    {children.map((child, index) => <Tabs.Panel key={index} value={index} className="min-w-0 pt-3 focus-visible:outline-2 focus-visible:outline-ring">
-      <A2uiNodeView {...child} />
-    </Tabs.Panel>)}
-  </Tabs.Root>,
+  Tabs: SurfaceTabs,
   Link: ({ component }) => <SurfaceLink {...component} className="inline-block rounded-md border border-border px-3 py-1.5 text-sm wrap-anywhere hover:bg-muted" />,
   Table: ({ component: { data } }) => <TitledBlock title={data.title}><ComparisonView data={data} /></TitledBlock>,
   Chart: ({ component: { data } }) => <TitledBlock title={data.title}><ChartView data={data} /></TitledBlock>,
@@ -282,10 +300,15 @@ export const a2uiRenderers: CatalogRenderers = {
       </div>
     </li>)}
   </ol>,
-  Collapsible: ({ component, children }) => <details open={component.open} className="min-w-0 rounded-lg border border-border p-3">
-    <summary className="cursor-pointer text-sm font-medium wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring">{component.title}</summary>
-    <div className="mt-2 min-w-0">{renderChildren(children)}</div>
-  </details>,
+  Collapsible: ({ component, children }) => {
+    const [choice, setChoice] = useState<boolean>();
+    const open = choice ?? component.open ?? false;
+    return <details open={open} onToggle={({ currentTarget }) => { if (currentTarget.open !== open) setChoice(currentTarget.open); }}
+      className="min-w-0 rounded-lg border border-border p-3">
+      <summary className="cursor-pointer text-sm font-medium wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring">{component.title}</summary>
+      <div className="mt-2 min-w-0">{renderChildren(children)}</div>
+    </details>;
+  },
   Code: ({ component }) => <CodeBlock text={component.text} language={component.language} />,
   Custom: CustomView,
   ...a2uiFormRenderers,
@@ -309,8 +332,7 @@ export default function SurfaceContent({ surface, submitAction }: {
   if (!input) return fallback;
   if ("components" in input) {
     const root = resolveA2uiComposition(input);
-    const hasCustom = input.components.some(({ component }) => component === "Custom");
-    return root ? <SurfaceComposition key={hasCustom ? surface.surfaceId : `${surface.surfaceId}:${surface.revision}`} input={input} revision={surface.revision}
+    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision}
       submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
       <A2uiNodeView {...root} />
     </SurfaceComposition> : fallback;
