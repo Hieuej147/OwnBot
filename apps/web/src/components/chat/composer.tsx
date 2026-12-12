@@ -50,12 +50,12 @@ function SteerAwayDialog({ open, onConfirm, onClose }: { open: boolean; onConfir
  * Shift+Enter adds a line. While a run is in flight a message is sent to the host queue and Stop
  * ends the run. While an approval is pending, sending asks first (SteerAwayDialog).
  */
-export default function Composer({ canSteer, busyMessageMode }: { canSteer: boolean; busyMessageMode?: "queue" | "steer" | null }) {
+export default function Composer({ opening, canSteer, busyMessageMode }: { opening: boolean; canSteer: boolean; busyMessageMode?: "queue" | "steer" | null }) {
   const aui = useAui();
   const voice = useChatVoice();
   const waiting = useAgUiInterrupts().length > 0;
   const running = useAuiState((state) => state.thread.isRunning);
-  const loading = useAuiState((state) => state.thread.isLoading);
+  const loading = useAuiState((state) => state.thread.isLoading) || opening;
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
   const activeRunId = useSyncExternalStore(subscribeActiveRuns, () => threadId ? getActiveRun(threadId) : undefined);
   const steerAway = useAgUiSteerAway();
