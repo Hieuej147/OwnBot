@@ -1,4 +1,4 @@
-import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
+import { AuiIf, ThreadPrimitive, useAuiState } from "@assistant-ui/react";
 import type { ReactNode } from "react";
 import type { Bot } from "../../lib/bots/types";
 import { STEERABLE_PROVIDERS } from "@ownbot/contracts";
@@ -30,6 +30,8 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
   waitingApproval?: boolean | undefined;
 }) {
   const { data } = useChatHistory(threadId);
+  // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
+  const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
   const skillLearning = data?.skillLearning;
   const activityMotion = motion === "hatch" || motion === "waiting" || motion === "failed" || motion === "rate-limited"
     ? motion : undefined;
@@ -43,7 +45,8 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
               <AuiIf condition={({ thread }) => thread.isLoading && !thread.isRunning && thread.messages.length === 0}>
                 <ChatSkeleton />
               </AuiIf>
-              {!data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
+              {opening && <ChatSkeleton />}
+              {!opening && !data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
                 <EmptyChat bot={bot} motion={motion} />
               </AuiIf>}
               <TurnStepsProvider bot={bot} motion={activityMotion} waitingApproval={waitingApproval}>
@@ -63,7 +66,7 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
           {/* A remote agent's ask_user waits on the same live interrupt as a CLI bot's question. */}
           {threadId && <WaitingForYou liveThreadId={threadId} botName={() => bot.name} />}
           <AwaitingReplies />
-          <Composer busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
+          <Composer opening={opening} busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
         </div>
       </ThreadPrimitive.Root>
     </ThreadReactionsProvider>
