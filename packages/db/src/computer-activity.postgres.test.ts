@@ -35,7 +35,7 @@ test.skipIf(!enabled)("lists bounded computer commands from the user's bot and k
   const thread = await createThread(db, { userId, botId: bot.id, title: "Commands" });
   const otherThread = await createThread(db, { userId, botId: otherBot.id, title: "Other commands" });
   const [otherUserThread] = await db.insert(threads).values({
-    userId: otherUserId, botId: bot.id, title: "Private commands",
+    userId: otherUserId, botId: bot.id, title: "Private commands", titleSource: "user",
   }).returning({ id: threads.id });
   const runId = crypto.randomUUID();
   const frames = (toolCallId: string, toolCallName = "run_command", delta = '{"command":"pwd"}', error?: string):

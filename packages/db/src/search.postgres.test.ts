@@ -217,7 +217,8 @@ describe.skipIf(!enabled)("message full-text search", () => {
     // ts_headline leaves out; the words between them stay, as text.
     expect(text).not.toContain("<");
     expect(text).toContain("alert(1)");
-    expect(text).toContain("**markdown");
+    expect(text).toContain("markdown");
+    expect(text).not.toContain("**");
     // Markers inside the message are removed before ts_headline, so they cannot fake a match.
     expect(text).toContain("fake");
     expect(text).not.toMatch(/[\uE000\uE001]/);
