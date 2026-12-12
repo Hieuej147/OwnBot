@@ -1,15 +1,18 @@
 import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
 import { describeRunError, historyRepository, parseThreadHistoryResponse, requestStopRun, threadMessagesPath } from "@ownbot/client-core";
-import type { ThreadRecord } from "@ownbot/contracts";
+import type { ThreadHistoryResponse, ThreadRecord } from "@ownbot/contracts";
 import { uuid } from "expo";
-import { useEffect, useRef, useState } from "react";
-import { watchThreadChanges } from "../api/changes";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChangeFeed } from "../api/changes";
 import { foregroundRequest, type HostRequest } from "../api/host";
+import type { SavedChats } from "../saved/saved-chats";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
 import { unsentText } from "./unsent-message";
 
-export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, foreground: AbortSignal | undefined) {
+export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, foreground: AbortSignal | undefined, {
+  changes, saved, initial,
+}: { changes: ChangeFeed; saved: SavedChats; initial?: ThreadHistoryResponse }) {
   const scope = useRef<AbortSignal | undefined>(undefined);
   const [synced, setSynced] = useState<AbortSignal>();
   const [runId, setRunId] = useState<string>();
@@ -18,6 +21,12 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const [stopping, setStopping] = useState(false);
   const checkUnsent = useRef(false);
   const sendFailed = useRef(false);
+  const hasServerHistory = useRef(false);
+  const importedSaved = useRef(false);
+  const latestThread = useRef(thread);
+  latestThread.current = thread;
+  const [showingSaved, setShowingSaved] = useState(false);
+  const [missing, setMissing] = useState(false);
 
   const [agent] = useState(() => new ThreadAgent(thread, async (path, init) => {
     const signal = scope.current;
@@ -25,7 +34,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     return foregroundRequest(request, signal)(path, init);
   }, uuid.v4, setRunId));
 
-  const ready = !!foreground && synced === foreground;
+  const ready = !!foreground && synced === foreground && !missing;
   const runtime = useAgUiRuntime({
     agent,
     isSendDisabled: !ready,
@@ -36,6 +45,13 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       }
     },
   });
+
+  useLayoutEffect(() => {
+    if (!initial || hasServerHistory.current || importedSaved.current) return;
+    importedSaved.current = true;
+    runtime.thread.import(historyRepository(initial));
+    setShowingSaved(true);
+  }, [initial, runtime]);
 
   useEffect(() => {
     if (!foreground || foreground.aborted) return;
@@ -52,6 +68,17 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       busy,
       async load() {
         const response = await scopedRequest(threadMessagesPath(thread.id));
+        if (response.status === 404 || response.status === 403) {
+          if (signal.aborted) return;
+          hasServerHistory.current = true;
+          threadRuntime.import(historyRepository({ messages: [], headId: null }));
+          void saved.removeChat(thread.id);
+          setShowingSaved(false);
+          setMissing(true);
+          setSynced(undefined);
+          setError(undefined);
+          return;
+        }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const history = parseThreadHistoryResponse(await response.json());
         if (signal.aborted) return;
@@ -59,7 +86,11 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         const unsent = checkUnsent.current ? unsentText(threadRuntime.getState().messages, history.messages) : undefined;
         checkUnsent.current = false;
         const repository = historyRepository(history);
+        hasServerHistory.current = true;
         threadRuntime.import(repository);
+        void saved.writeChat(latestThread.current, history);
+        setShowingSaved(false);
+        setMissing(false);
         if (unsent !== undefined) {
           sendFailed.current = true;
           if (!threadRuntime.composer.getState().text) threadRuntime.composer.setText(unsent);
@@ -73,12 +104,16 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         }
         setSynced(foreground);
       },
-      watch: (changed) => watchThreadChanges(scopedRequest, thread.id, signal, changed),
       onLoadError: (err) => {
         setSynced(undefined);
         setError(describeRunError(err instanceof Error ? err.message : undefined));
       },
     });
+    const unsubscribeChanges = changes.subscribe((change) => {
+      if (change.topic === "ready" || (change.topic === "thread" && change.id === thread.id)) sync.changed();
+      else if (change.topic === "safety") sync.refresh();
+    });
+    sync.refresh();
 
     const unsubscribe = threadRuntime.subscribe(() => {
       if (signal.aborted) return;
@@ -99,6 +134,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
 
     const disconnect = () => {
       unsubscribe();
+      unsubscribeChanges();
       if (scope.current === signal) scope.current = undefined;
       if (busy()) {
         checkUnsent.current = true;
@@ -110,7 +146,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     };
     signal.addEventListener("abort", disconnect, { once: true });
     return () => closed.abort();
-  }, [agent, foreground, request, runtime, thread.id]);
+  }, [agent, changes, foreground, request, runtime, saved, thread.id]);
 
   async function stop() {
     const signal = scope.current;
@@ -129,5 +165,5 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     }
   }
 
-  return { runtime, ready, error, canStop: !!runId && !stopping, stop };
+  return { runtime, ready, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
 }

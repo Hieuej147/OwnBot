@@ -1,1 +1,1 @@
-export { SessionScreen as default } from "../components/session/session-screen";
+export { HomeScreen as default } from "../components/inbox/home-screen";

@@ -1,6 +1,6 @@
 # OwnBot mobile
 
-M-1 opens an existing OwnBot chat by ID. It shows stored history and streams new replies. Use an OwnBot host with provider sign-in, a device key issued to your account, and a chat that account can open. See [device authentication](../../packages/contracts/README.md#device-authentication) for key issuance.
+OwnBot mobile opens chats from your OwnBot host and streams new replies. Sign in with a device key issued to your account. See [device authentication](../../packages/contracts/README.md#device-authentication) for key issuance.
 
 ## Android emulator
 
@@ -11,12 +11,12 @@ EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_DOTENV=1 pnpm --filter @ownbot/mobile
 pnpm --filter @ownbot/mobile android
 ```
 
-Expo SDK 58 uses the New Architecture. Enter the host's HTTPS origin and device key, then paste the chat UUID from the web address bar and tap **Open chat**. In development, `http://10.0.2.2:<port>` reaches a local host from the standard Android emulator. That host must already accept Bearer device keys. Development builds may also connect to HTTP loopback. Expo's development server supplies the JS bundle while developing.
+Enter the host's HTTPS origin and tap **Continue**. Open **Device settings** on your host to create a key, paste it into the app, and tap **Connect**. Open a chat from the list or use **New chat** to pick a bot. In development, `http://10.0.2.2:<port>` reaches a local host from the standard Android emulator. The host must accept Bearer device keys. Development builds may also connect to HTTP loopback.
 
-Use **Show 500 samples** in a development build to exercise the message list with local sample rows. The Maestro flow in `.maestro/chat.yaml` expects a test host, a seeded chat, a streamed fixture reply, and a second prompt that keeps a run open long enough to stop it.
+Use **Show 500 samples** in a development build to exercise the message list with local sample rows. The Maestro flows in `.maestro/` expect a test host and seeded chat, with a fresh test device key for the flow that signs out. The streaming flow also expects a fixture reply and a second prompt that keeps a run open long enough to stop it.
 
 ## Code layout
 
-`app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, AG-UI agent, and theme. Unit tests sit beside that code and run from the root with `pnpm exec vitest run apps/mobile`.
+`app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, saved chats, AG-UI agent, and theme. Unit tests sit beside that code. Run a focused file from the root with `pnpm exec vitest run apps/mobile/lib/session/session.test.ts`.
 
-The session and chat stay in memory. The current history window reloads when the app returns and the mobile client replays any active run. The composer accepts plain text. Tool steps are summaries and approval prompts direct you to the web. Pairing, secure storage, a chat list, saved history, earlier history paging, rich content, and push belong to later work.
+The app keeps its device key in secure storage. It can open the saved chat list and recently used chats offline. Cached messages are read-only until the host syncs. The app checks for changes and resumes active runs in the foreground. Sign out from **Settings** to remove the local key and saved chats.

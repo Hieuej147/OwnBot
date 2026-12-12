@@ -5,7 +5,8 @@ const DEVELOPMENT_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "10.0.2.2"
 export function hostOrigin(address: string, development: boolean): string {
   const value = address.trim();
   if (!/^https?:\/\/[^/?#\\\s]+\/?$/i.test(value)) throw new Error("Enter an OwnBot origin such as https://ownbot.example.");
-  const url = new URL(value);
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error("Check the hostname and port, then try again."); }
   if (url.username || url.password || value.includes("@")) throw new Error("Enter an OwnBot origin without credentials.");
   if (url.protocol !== "https:" && !(development && DEVELOPMENT_HOSTS.has(url.hostname))) {
     throw new Error("Use HTTPS to connect to OwnBot.");
