@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from "react";
-import { Modal, Pressable, ScrollView, Switch, Text, TextInput, View, type TextInputProps } from "react-native";
+import { useState, type ReactNode, type Ref } from "react";
+import { Modal, Pressable, ScrollView, Switch, Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, type IconName } from "./icon";
 
@@ -44,11 +44,11 @@ export function Field({ label, note, error, children }: { label: string; note?: 
   </View>;
 }
 
-export function TextField({ label, note, error, lines, className, ...input }: Omit<TextInputProps, "multiline" | "numberOfLines"> & {
-  label: string; note?: string | undefined; error?: string | undefined; lines?: number;
+export function TextField({ ref, label, note, error, lines, className, ...input }: Omit<TextInputProps, "multiline" | "numberOfLines"> & {
+  ref?: Ref<TextInputInstance>; label: string; note?: string | undefined; error?: string | undefined; lines?: number;
 }) {
   return <Field label={label} note={note} error={error}>
-    <TextInput accessibilityLabel={label} placeholderTextColorClassName="accent-muted-foreground" {...input} multiline={!!lines}
+    <TextInput ref={ref} accessibilityLabel={label} placeholderTextColorClassName="accent-muted-foreground" {...input} multiline={!!lines}
       textAlignVertical={lines ? "top" : "center"} style={lines ? { minHeight: lines * 22 + 22 } : undefined} className={`${box} ${className ?? ""}`} />
   </Field>;
 }

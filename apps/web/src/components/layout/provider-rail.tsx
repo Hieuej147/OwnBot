@@ -1,7 +1,7 @@
 import { PROVIDER_NAMES, type ProviderSetting } from "@ownbot/contracts";
 import { Link } from "react-router-dom";
 import { providerSettingsPath } from "../../app/routes";
-import { isConnected, managedProviders } from "../../lib/providers/catalog";
+import { isConnected, managedProviders } from "@ownbot/client-core";
 import { orderedUsageWindows, planLimit, usageName } from "../../lib/providers/usage";
 import { PlanLimitBars, PlanLimitRing } from "../providers/plan-limit-bars";
 import { ProviderMark } from "../providers/provider-mark";

@@ -63,6 +63,14 @@ function BotSettings({ bot }: { bot: BotOverview }) {
           onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} />
         <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
           onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />
+        <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
+          onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />
+        {!member && <>
+          <Row icon="package" label="Skills" detail="Instructions for special tasks" testID="bot-skills"
+            onPress={() => router.push({ pathname: "/bot/[botId]/skills", params: { botId: bot.id } })} />
+          <Row icon="link" label="Apps" detail="Connected accounts it may use" testID="bot-apps"
+            onPress={() => router.push({ pathname: "/bot/[botId]/apps", params: { botId: bot.id } })} />
+        </>}
       </RowGroup>
       {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
       {!member && <>

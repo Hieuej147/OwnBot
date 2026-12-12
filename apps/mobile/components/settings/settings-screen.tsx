@@ -2,14 +2,17 @@ import Constants from "expo-constants";
 import { useRouter } from "expo-router";
 import { Alert, ScrollView, Text, View } from "react-native";
 import { useAuth } from "../../lib/session/session-root";
+import { useHostManager } from "../../lib/settings/queries";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
+import { Row, RowGroup } from "../shared/form";
 import { SafeArea } from "../shared/safe-area";
 import { NotificationSetting } from "./notification-setting";
 
 export function SettingsScreen() {
   const router = useRouter();
   const { state } = useAuth();
+  const manager = useHostManager();
   if (state.status !== "signed-in") return null;
   const { user } = state.me;
   const { origin, signOut } = state.session;
@@ -35,6 +38,15 @@ export function SettingsScreen() {
           <Text selectable className="text-base text-foreground">{origin}</Text>
           <Button label="Change host" secondary onPress={() => confirm(true)} />
         </View>
+        <RowGroup title="Your account">
+          <Row icon="link" label="Connections" detail="Accounts your bots may use" testID="settings-connections" onPress={() => router.push("/settings/connections")} />
+          <Row icon="key" label="Vault" detail="Saved keys and logins" testID="settings-vault" onPress={() => router.push("/settings/vault")} />
+          <Row icon="users" label="Archived groups" testID="settings-archived-groups" onPress={() => router.push("/settings/archived-groups")} />
+        </RowGroup>
+        {manager && <RowGroup title="This host">
+          <Row icon="server" label="Providers" detail="Accounts that run the bots" testID="settings-providers" onPress={() => router.push("/settings/providers")} />
+          <Row icon="user" label="People" detail="Members and invitations" testID="settings-people" onPress={() => router.push("/settings/people")} />
+        </RowGroup>}
         <NotificationSetting />
         <View className="gap-2 border-b border-border py-3">
           <Text className="text-muted-foreground">App version</Text>

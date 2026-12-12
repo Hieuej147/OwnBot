@@ -48,9 +48,18 @@ function Routes() {
           <Stack.Screen name="bot/[botId]/index" />
           <Stack.Screen name="bot/[botId]/[section]" />
           <Stack.Screen name="bot/[botId]/computer" />
+          <Stack.Screen name="bot/[botId]/memory" />
+          <Stack.Screen name="bot/[botId]/skills" />
+          <Stack.Screen name="bot/[botId]/apps" />
           <Stack.Screen name="bot/[botId]/routines/index" />
           <Stack.Screen name="bot/[botId]/routines/[routineId]" />
-          <Stack.Screen name="settings" />
+          <Stack.Screen name="settings/index" />
+          <Stack.Screen name="settings/providers/index" />
+          <Stack.Screen name="settings/providers/[provider]" />
+          <Stack.Screen name="settings/people" />
+          <Stack.Screen name="settings/connections" />
+          <Stack.Screen name="settings/vault" />
+          <Stack.Screen name="settings/archived-groups" />
         </Stack.Protected>
       </Stack>
     </MobilePushProvider>

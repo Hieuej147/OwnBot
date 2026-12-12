@@ -1,3 +1,4 @@
+import { skillProblem } from "@ownbot/client-core";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "../api/client";
 import { getSkill, getSkillRevision, listBotSkills, listSkills } from "../api/skills";
@@ -27,15 +28,5 @@ export function useBotSkills(botId: string) {
 
 export function skillErrorText(error: unknown): string {
   const body = error instanceof ApiError ? error.body as { error?: string; reason?: string } | null : null;
-  switch (body?.error) {
-    case "invalid_skill": return body.reason ?? "Check the SKILL.md frontmatter and content.";
-    case "skill_slug_taken": return "A skill with that slug already exists.";
-    case "revision_conflict": return "The skill changed after preview. Preview it again before saving.";
-    case "read_only": return "Built-in skills are read-only. Copy this skill to customize it.";
-    case "skill_limit": return "Your library already has 200 skills.";
-    case "bot_skill_limit": return "This bot already has 32 enabled skills.";
-    case "bot_archived": return "This bot is archived.";
-    case "not_found": return "This skill, bot, or revision is no longer available.";
-    default: return "Could not save your change. Try again.";
-  }
+  return skillProblem(body?.error, body?.reason);
 }

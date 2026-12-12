@@ -3,7 +3,7 @@ import { IconChevronLeft } from "@tabler/icons-react";
 import { CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
 import { Link } from "react-router-dom";
 import { providerAnchor, settingsPath } from "../../app/routes";
-import { isConnected, providerStatus } from "../../lib/providers/catalog";
+import { isConnected, providerStatus } from "@ownbot/client-core";
 import { useProviderCommand } from "../../lib/providers/queries";
 import { Button } from "../ui/button";
 import { Select } from "../ui/select";

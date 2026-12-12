@@ -1,0 +1,28 @@
+import type { UseQueryResult } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
+import type { ReactNode } from "react";
+import { ActivityIndicator, RefreshControl, ScrollView, Text } from "react-native";
+import { ScreenHeader } from "../inbox/screen-header";
+import { Button } from "./button";
+import { SafeArea } from "./safe-area";
+
+/** The body of a settings screen: pull to refresh, one loading state and one failure. */
+export function ListBody<Data>({ query, failure, children }: { query: UseQueryResult<Data>; failure: string; children: (data: Data) => ReactNode }) {
+  const { data, isError, isFetching, isPending, refetch } = query;
+  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-5 px-4 pb-8"
+    refreshControl={<RefreshControl refreshing={isFetching && !isPending} onRefresh={() => { void refetch(); }} />}>
+    {isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading" />}
+    {isError && <><Text accessibilityRole="alert" className="text-destructive">{failure}</Text><Button label="Retry" secondary onPress={() => { void refetch(); }} /></>}
+    {data !== undefined && children(data)}
+  </ScrollView>;
+}
+
+export function ListScreen<Data>({ title, actions, ...body }: { title: string; actions?: ReactNode; query: UseQueryResult<Data>; failure: string; children: (data: Data) => ReactNode }) {
+  const router = useRouter();
+  return <SafeArea className="flex-1 bg-background">
+    <ScreenHeader title={title} back={() => router.back()}>{actions}</ScreenHeader>
+    <ListBody {...body} />
+  </SafeArea>;
+}
+
+export const Failure = ({ text }: { text: string | undefined }) => text ? <Text accessibilityRole="alert" className="text-destructive">{text}</Text> : null;
