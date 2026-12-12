@@ -8,7 +8,6 @@ import { useAuiState } from "@assistant-ui/react-native";
 import { useEffect, useMemo, useRef } from "react";
 import { Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
-import { useTheme } from "../../lib/appearance/theme";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { readSurface, sendSurfaceAction } from "../../lib/content/surface-api";
 import { useSession } from "../../lib/session/session";
@@ -20,7 +19,6 @@ import { A2uiNode, OpenOnWeb } from "./a2ui-nodes";
 export function SurfaceSlot({ data, threadId, near, form }: {
   data: unknown; threadId: string; near: boolean; form: SurfaceForm;
 }) {
-  const theme = useTheme();
   const { origin, request, foreground } = useSession();
   const queryClient = useQueryClient();
   const { changes } = useSessionServices();
@@ -83,13 +81,13 @@ export function SurfaceSlot({ data, threadId, near, form }: {
   const noun = preview?.tool === HTML_RENDER_TOOL ? "page" : "visual";
   const status = preview?.status === "building" ? `Building ${noun}…` : preview?.status === "retrying" ? `Retrying ${noun}…`
     : preview?.status === "failed" ? `Could not build ${noun}.` : undefined;
-  return <View testID={`visual-${id}`} style={{ gap: 8, paddingVertical: 8 }}>
-    {closed && <Text style={{ color: theme.secondary, fontWeight: "600" }}>Visual closed</Text>}
+  return <View testID={`visual-${id}`} className="gap-2 py-2">
+    {closed && <Text className="font-semibold text-muted-foreground">Visual closed</Text>}
     {!closed && input && "components" in input && root ? <SurfaceComposition input={input} root={root}
       revision={committed?.revision ?? 1} preview={!committed} editable={editable} form={form} submit={submit}>
       <A2uiNode node={root} webUrl={webUrl} />
     </SurfaceComposition> : !closed && input && "template" in input ? <CatalogBlock block={input} />
-      : summary && <Text selectable style={{ color: theme.text }}>{summary}</Text>}
-    {status && <Text accessibilityLiveRegion="polite" style={{ color: theme.secondary }}>{status}</Text>}
+      : summary && <Text selectable className="text-foreground">{summary}</Text>}
+    {status && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{status}</Text>}
   </View>;
 }

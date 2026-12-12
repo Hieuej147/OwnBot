@@ -3,11 +3,9 @@ import type { ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/co
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
-import { useTheme } from "../../lib/appearance/theme";
 import { useThreadRuntime } from "../../lib/chat/use-thread-runtime";
 import { parseThreadId } from "../../lib/inbox/chat-link";
 import { getChat, mobileChatsKey } from "../../lib/inbox/inbox";
@@ -16,6 +14,7 @@ import { useSession } from "../../lib/session/session";
 import { useAuth, useSessionServices } from "../../lib/session/session-root";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
+import { SafeArea } from "../shared/safe-area";
 import { ChatComposer } from "./chat-composer";
 import { Transcript } from "./transcript";
 
@@ -34,7 +33,6 @@ export function ChatRoute() {
 }
 
 function OpenChat({ id }: { id: string }) {
-  const theme = useTheme();
   const router = useRouter();
   const focused = useIsFocused();
   const client = useQueryClient();
@@ -68,20 +66,20 @@ function OpenChat({ id }: { id: string }) {
   const listed = client.getQueryData<ThreadPage>(mobileChatsKey)?.threads.find((thread) => thread.id === id);
   const thread = chat.data ?? listed ?? cached?.thread;
   return (
-    <SafeAreaView style={[styles.page, { backgroundColor: theme.background }]}>
-      <KeyboardAvoidingView style={styles.page} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <SafeArea className="flex-1 bg-background">
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
         {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
           onBack={back} initial={cached?.history} /> : <>
           <ScreenHeader title="Chat" back={back} />
-          {chat.isError ? <View style={styles.notice}>
-            <Text accessibilityRole="alert" style={{ color: theme.error }}>
+          {chat.isError ? <View className="gap-2 px-4 py-2">
+            <Text accessibilityRole="alert" className="text-destructive">
               {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
             </Text>
             {!denied && <Button label="Retry" onPress={() => { void refetch(); }} secondary disabled={!foreground} />}
-          </View> : <ActivityIndicator color={theme.secondary} accessibilityLabel="Opening chat" />}
+          </View> : <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening chat" />}
         </>}
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </SafeArea>
   );
 }
 
@@ -92,7 +90,6 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
   onBack: () => void;
   initial?: ThreadHistoryResponse;
 }) {
-  const theme = useTheme();
   const { changes, saved } = useSessionServices();
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial });
   const [samples, setSamples] = useState(false);
@@ -102,16 +99,16 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
       <ScreenHeader title={thread.title || "Chat"} back={onBack} />
       {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
       <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
-      {chat.missing ? <Text accessibilityRole="alert" style={[styles.notice, { color: theme.error }]}>Chat not found.</Text> :
-        chat.showingSaved ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: theme.secondary }]}>
+      {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
+        chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
           {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
         </Text> : !chat.ready && !chat.error && foreground ? (
-          <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: theme.secondary }]}>Loading chat…</Text>
+          <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">Loading chat…</Text>
         ) : null}
       {chat.error && !chat.showingSaved && (
-        <View accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" style={styles.notice}>
-          <Text style={{ color: theme.error, fontWeight: "600" }}>{chat.error.title}</Text>
-          <Text style={{ color: theme.text }}>{chat.error.hint}</Text>
+        <View accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="gap-2 px-4 py-2">
+          <Text className="font-semibold text-destructive">{chat.error.title}</Text>
+          <Text className="text-foreground">{chat.error.hint}</Text>
         </View>
       )}
       <ChatComposer thread={thread} composer={chat.runtime.thread.composer} ready={chat.ready} historyVersion={chat.historyVersion}
@@ -119,7 +116,3 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
     </AssistantRuntimeProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  page: { flex: 1 }, notice: { paddingHorizontal: 16, paddingVertical: 8, gap: 8 },
-});

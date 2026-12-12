@@ -9,8 +9,7 @@ const flags = { latexMath: false };
 const streamingConfig = { tableMode: "progressive", codeBlockMode: "progressive", mediaMode: "hidden" } as const;
 
 function ImageAlt({ altText }: { altText: string }) {
-  const theme = useTheme();
-  return <Text selectable style={{ color: theme.secondary }}>{altText}</Text>;
+  return <Text selectable className="text-muted-foreground">{altText}</Text>;
 }
 
 const renderers: MarkdownRenderers = {

@@ -1,5 +1,4 @@
-import { Pressable, StyleSheet, Text } from "react-native";
-import { useTheme } from "../../lib/appearance/theme";
+import { Pressable, Text } from "react-native";
 
 export function Button({ label, testID, onPress, disabled, secondary }: {
   label: string;
@@ -8,16 +7,11 @@ export function Button({ label, testID, onPress, disabled, secondary }: {
   disabled?: boolean;
   secondary?: boolean;
 }) {
-  const theme = useTheme();
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
       testID={testID} onPress={onPress} disabled={disabled}
-      style={[buttonStyle, { backgroundColor: secondary ? theme.muted : theme.primary, opacity: disabled ? 0.5 : 1 }]}>
-      <Text style={{ color: secondary ? theme.text : theme.onPrimary, fontWeight: "600" }}>{label}</Text>
+      className={`min-h-12 min-w-12 items-center justify-center rounded-lg px-3 active:opacity-80 disabled:opacity-50 ${secondary ? "bg-muted" : "bg-primary"}`}>
+      <Text className={`font-semibold ${secondary ? "text-foreground" : "text-primary-foreground"}`}>{label}</Text>
     </Pressable>
   );
 }
-
-export const buttonStyle = StyleSheet.create({
-  button: { minHeight: 48, minWidth: 48, borderRadius: 9, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
-}).button;

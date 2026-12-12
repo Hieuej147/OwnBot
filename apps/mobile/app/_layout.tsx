@@ -1,3 +1,4 @@
+import "../global.css";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useSyncExternalStore } from "react";
@@ -7,7 +8,7 @@ import { MobilePushProvider } from "../lib/notifications/push";
 import { SessionRoot, useAuth } from "../lib/session/session-root";
 import { useReducedMotion } from "../lib/avatar/use-reduced-motion";
 
-export const unstable_settings = { initialRouteName: "index" };
+export const unstable_settings = { anchor: "index" };
 
 const openChat = (threadId: string) => { redirectChatLink({ path: `/chat/${threadId}`, initial: false }); };
 

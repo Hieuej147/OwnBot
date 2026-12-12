@@ -46,7 +46,9 @@ Use **Show 500 samples** in a development build to exercise the message list wit
 
 ## Code layout
 
-`app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, saved chats, AG-UI agent, and theme. Unit tests sit beside that code. Run a focused file from the root with `pnpm exec vitest run apps/mobile/lib/session/session.test.ts`.
+`app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, saved chats, AG-UI agent, and color access. Unit tests sit beside that code. Run a focused file from the root with `pnpm exec vitest run apps/mobile/lib/session/session.test.ts`.
+
+Style components with Tailwind classes through [Uniwind](https://docs.uniwind.dev). `global.css` holds the light and dark colors and uses the web app's token names. Use `useTheme()` only where a native view takes a color value, such as charts, Markdown, and navigation. Write class names in full so that Tailwind can find them.
 
 The app keeps its device key in secure storage. It can open the saved chat list and recently used chats offline. Cached messages are read-only until the host syncs. The app checks for changes and resumes active runs in the foreground. Sign out from **Settings** to remove the local key and saved chats.
 

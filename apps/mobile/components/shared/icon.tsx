@@ -1,5 +1,6 @@
 import { memo } from "react";
 import Svg, { Path } from "react-native-svg";
+import { withUniwind } from "uniwind";
 
 // Path data from Tabler Icons 3 (MIT, Copyright Paweł Kuna), the icon set of OwnBot web.
 const paths = {
@@ -51,8 +52,7 @@ const paths = {
 };
 export type IconName = keyof typeof paths;
 
-/** Decorative. Put the accessibility label on the control around it. */
-export const Icon = memo(function Icon({ name, color, size = 22 }: { name: IconName; color: string; size?: number }) {
+const IconShape = memo(function IconShape({ name, color, size = 22 }: { name: IconName; color?: string; size?: number }) {
   const filled = name === "stop";
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? color : "none"} stroke={filled ? "none" : color}
@@ -61,3 +61,6 @@ export const Icon = memo(function Icon({ name, color, size = 22 }: { name: IconN
     </Svg>
   );
 });
+
+/** Decorative, colored by a text class. Put the accessibility label on the control around it. */
+export const Icon = withUniwind(IconShape, { color: { fromClassName: "className", styleProperty: "color" } });

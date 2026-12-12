@@ -4,7 +4,6 @@ import { Text, View, type TextInputInstance } from "react-native";
 import { queryKeys } from "@ownbot/client-core";
 import { useQueryClient } from "@tanstack/react-query";
 import { foregroundRequest } from "../../lib/api/host";
-import { useTheme } from "../../lib/appearance/theme";
 import { answerSecret, AnswerError } from "../../lib/approvals/api";
 import { createSecretDraft } from "../../lib/approvals/secret-draft";
 import { useSession } from "../../lib/session/session";
@@ -12,7 +11,6 @@ import { Button } from "../shared/button";
 import { answerActions, AnswerInput, Card } from "./answer-cards";
 
 export function SecretRequest({ item }: { item: Request }) {
-  const theme = useTheme();
   const { origin, request, foreground } = useSession();
   const queryClient = useQueryClient();
   const secure = origin.startsWith("https://");
@@ -58,15 +56,15 @@ export function SecretRequest({ item }: { item: Request }) {
 
   const disabled = busy || answered.current || !foreground || foreground.aborted;
   return <Card title={`${item.botName} requests ${item.replacing ? `a replacement for ${item.label}` : item.label}`} testID="secret-card">
-    <Text style={{ color: theme.text }}>The key will authenticate API requests to {item.origin}.</Text>
+    <Text className="text-foreground">The key will authenticate API requests to {item.origin}.</Text>
     <AnswerInput ref={input} accessibilityLabel="API key" placeholder="API key" testID="secret-input"
       secureTextEntry editable={!disabled && secure} autoCapitalize="none" autoCorrect={false} spellCheck={false}
       autoComplete="off" importantForAutofill="no" maxLength={4096} onChangeText={(value) => {
         if (!sending.current && !answered.current && foreground && !foreground.aborted) draft.write(value);
       }} />
-    {!secure && <Text accessibilityRole="alert" style={{ color: theme.error }}>Connect to OwnBot over HTTPS to save the key.</Text>}
-    {error && <Text accessibilityRole="alert" style={{ color: theme.error }}>{error}</Text>}
-    <View style={answerActions}>
+    {!secure && <Text accessibilityRole="alert" className="text-destructive">Connect to OwnBot over HTTPS to save the key.</Text>}
+    {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
+    <View className={answerActions}>
       <Button label="Skip" secondary disabled={disabled} onPress={() => { void submit(true); }} />
       <Button label="Save" disabled={disabled || !secure} onPress={() => { void submit(false); }} />
     </View>

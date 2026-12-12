@@ -8,7 +8,6 @@ import {
 import { useReducer, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
-import { useTheme } from "../../lib/appearance/theme";
 import { answerPath, createAnswerQueue, decision, isExpired } from "../../lib/approvals/answers";
 import { AnswerError, answerInbox, saveAllowRule } from "../../lib/approvals/api";
 import { useSession } from "../../lib/session/session";
@@ -42,7 +41,6 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
   thread: ThreadRecord; items: ApprovalInboxItem[]; interrupts: readonly AgUiInterrupt[]; secrets: SecretRequestCard[];
   running: boolean; ready: boolean; unavailable: boolean; now: number; historyVersion: number;
 }) {
-  const theme = useTheme();
   const aui = useAui();
   const { request, foreground } = useSession();
   const { changes } = useSessionServices();
@@ -63,15 +61,15 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
     changes.publish({ topic: "thread", id: thread.id });
   }
 
-  return <ScrollView testID="pending-answers" style={{ flexGrow: 0, maxHeight: "45%" }}
-    contentContainerStyle={{ gap: 8 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-    {unavailable && <Text accessibilityRole="alert" style={{ color: theme.error }}>Could not check all pending requests.</Text>}
-    {error && !ids.includes(error.id) && <Text accessibilityRole="alert" style={{ color: theme.error }}>{error.message}</Text>}
+  return <ScrollView testID="pending-answers" className="max-h-[50vh] shrink grow-0"
+    contentContainerClassName="gap-2" nestedScrollEnabled keyboardShouldPersistTaps="handled">
+    {unavailable && <Text accessibilityRole="alert" className="text-destructive">Could not check all pending requests.</Text>}
+    {error && !ids.includes(error.id) && <Text accessibilityRole="alert" className="text-destructive">{error.message}</Text>}
     {ids.map((id) => {
       const item = inbox.get(id);
       const interrupt = pending.get(id);
       const expired = isExpired(item ?? interrupt ?? {}, now);
-      if (expired) return <Text key={id} accessibilityLiveRegion="polite" style={{ color: theme.secondary }}>This request expired.</Text>;
+      if (expired) return <Text key={id} accessibilityLiveRegion="polite" className="text-muted-foreground">This request expired.</Text>;
       const path = answerPath(item, interrupt);
       const origin = InterruptOriginSchema.safeParse(interrupt?.metadata?.ownbot).data;
       const live = !!item?.live;
@@ -125,22 +123,22 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
       const answer = (body: AnswerApprovalBody) => { void send(body); };
       const label = tool ? stepLabel(tool.toolName, tool.args) : name;
       const title = name === SECRET_REQUEST_TOOL ? "Call an API with a saved key" : label === "Working…" ? name : label;
-      return <View key={id} style={{ gap: 5 }}>
+      return <View key={id} className="gap-1.5">
         {item?.confirmBlock ? <ConfirmCard block={item.confirmBlock} busy={disabled} answer={answer} />
           : item?.question ? <QuestionCard questions={item.question} busy={disabled} answer={answer} />
           : <Card title={handOff ? "The bot asks you to take over" : title} testID={handOff ? "handoff-card" : "approval-card"}>
-            {handOff && <Text selectable style={{ color: theme.text }}>{item?.message ?? origin?.handOffReason ?? interrupt?.message ?? title}</Text>}
-            {title !== name && <Text selectable style={{ color: theme.secondary }}>{name}</Text>}
-            {!handOff && !args && interrupt?.message && <Text selectable style={{ color: theme.text }}>{interrupt.message}</Text>}
+            {handOff && <Text selectable className="text-foreground">{item?.message ?? origin?.handOffReason ?? interrupt?.message ?? title}</Text>}
+            {title !== name && <Text selectable className="text-muted-foreground">{name}</Text>}
+            {!handOff && !args && interrupt?.message && <Text selectable className="text-foreground">{interrupt.message}</Text>}
             {args && <CodeBlock code={formatArguments(args)} language="Arguments" />}
             {skill && <Disclosure label={`Skill details · ${skill.name}`}>
-              <View style={{ gap: 6 }}>
-                <Text selectable style={{ color: theme.text }}>{skill.description}</Text>
-                {skill.files.map(({ path, size }) => <Text key={path} selectable style={{ color: theme.secondary }}>{path} · {size} B</Text>)}
+              <View className="gap-1.5">
+                <Text selectable className="text-foreground">{skill.description}</Text>
+                {skill.files.map(({ path, size }) => <Text key={path} selectable className="text-muted-foreground">{path} · {size} B</Text>)}
                 <CodeBlock code={skill.content} language="SKILL.md" />
               </View>
             </Disclosure>}
-            <View style={answerActions}>
+            <View className={answerActions}>
               <Button label={handOff ? "I did it myself" : "Allow once"} testID="approval-allow" disabled={disabled}
                 onPress={() => answer(decision(true, handOff, live))} />
               {rule && !handOff && <Button label={rule.host ? `Always allow ${rule.host}` : rule.tool === SECRET_REQUEST_TOOL ? "Always allow this key" : "Always allow"}
@@ -149,8 +147,8 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
                 onPress={() => answer(decision(false, handOff, live))} />
             </View>
           </Card>}
-        {queue.waiting(id) && <Text style={{ color: theme.secondary }}>Answer the remaining requests to continue.</Text>}
-        {error?.id === id && <Text accessibilityRole="alert" style={{ color: theme.error }}>{error.message}</Text>}
+        {queue.waiting(id) && <Text className="text-muted-foreground">Answer the remaining requests to continue.</Text>}
+        {error?.id === id && <Text accessibilityRole="alert" className="text-destructive">{error.message}</Text>}
       </View>;
     })}
     {secrets.map((item) => <SecretRequest key={item.id} item={item} />)}

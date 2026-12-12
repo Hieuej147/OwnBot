@@ -2,7 +2,6 @@ import { ARTIFACT_MAX_BYTES, isArtifactImage, type A2uiImage, type a2uiCatalog }
 import { useQuery } from "@tanstack/react-query";
 import { Image, Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
-import { useTheme } from "../../lib/appearance/theme";
 import { base64 } from "../../lib/content/base64";
 import { useSession } from "../../lib/session/session";
 import { Icon } from "../shared/icon";
@@ -11,13 +10,11 @@ import { DataTable } from "./data-table";
 import { WebLink } from "./primitives";
 
 export function Title({ title }: { title: string }) {
-  const theme = useTheme();
-  return <Text accessibilityRole="header" style={{ color: theme.text, fontSize: 17, fontWeight: "600" }}>{title}</Text>;
+  return <Text accessibilityRole="header" className="text-lg font-semibold text-foreground">{title}</Text>;
 }
 
 export function ArtifactImage({ id, alt }: { id: string; alt: string }) {
   const { foreground, request } = useSession();
-  const theme = useTheme();
   const image = useQuery({
     queryKey: ["surface-image", id], enabled: !!foreground && !foreground.aborted,
     gcTime: 0, staleTime: Infinity, retry: false,
@@ -35,8 +32,8 @@ export function ArtifactImage({ id, alt }: { id: string; alt: string }) {
     },
   });
   return image.data
-    ? <Image accessible accessibilityLabel={alt} source={{ uri: image.data }} resizeMode="contain" style={{ width: "100%", height: 160 }} />
-    : <Text style={{ color: theme.secondary }}>{alt}</Text>;
+    ? <Image accessible accessibilityLabel={alt} source={{ uri: image.data }} resizeMode="contain" className="h-40 w-full" />
+    : <Text className="text-muted-foreground">{alt}</Text>;
 }
 
 export function Media({ image, link }: { image?: A2uiImage | undefined; link?: { label: string; url: string } | undefined }) {
@@ -53,9 +50,8 @@ const trendArrows = { up: "arrowUp", down: "arrowDown", flat: "arrowRight" } as 
 const trendLabels = { up: "Increase", down: "Decrease", flat: "No change" };
 
 export function CatalogBlock({ block }: { block: Block }) {
-  const theme = useTheme();
   const { template, data } = block;
-  return <View style={{ gap: 8 }}>
+  return <View className="gap-2">
     <Title title={data.title} />
     {template === "comparison" ? <DataTable title={data.title} columns={["Option", ...data.columns]} rows={data.items}
       renderDetail={(index) => <Media {...data.items[index]!} />} />
@@ -63,23 +59,23 @@ export function CatalogBlock({ block }: { block: Block }) {
       : template === "stats" ? <>
         <Media {...data} />
         {data.items.map(({ label, value, detail, change, trend }, index) => <View key={index}
-          style={{ borderWidth: 1, borderColor: theme.border, backgroundColor: theme.card, borderRadius: 8, padding: 12, gap: 4 }}>
-          <Text style={{ color: theme.secondary }}>{label}</Text>
-          <Text style={{ color: theme.text, fontWeight: "600", fontSize: 20 }}>{value}</Text>
+          className="gap-1 rounded-lg border border-border bg-card p-3">
+          <Text className="text-muted-foreground">{label}</Text>
+          <Text className="text-xl font-semibold text-foreground">{value}</Text>
           {change && <View accessible accessibilityLabel={`${trendLabels[change.direction]}, ${change.tone}, ${change.value}`}
-            style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-            <Icon name={trendArrows[change.direction]} size={16} color={theme.secondary} />
-            <Text style={{ color: change.tone === "bad" ? theme.error : theme.text, flexShrink: 1 }}>{change.value}</Text>
-            <Icon name={change.tone === "good" ? "check" : change.tone === "bad" ? "close" : "minus"} size={15} color={theme.secondary} />
+            className="flex-row items-center gap-1.5">
+            <Icon name={trendArrows[change.direction]} size={16} className="text-muted-foreground" />
+            <Text className={`shrink ${change.tone === "bad" ? "text-destructive" : "text-foreground"}`}>{change.value}</Text>
+            <Icon name={change.tone === "good" ? "check" : change.tone === "bad" ? "close" : "minus"} size={15} className="text-muted-foreground" />
           </View>}
           {trend && <Trend values={trend} />}
-          {detail && <Text style={{ color: theme.secondary }}>{detail}</Text>}
+          {detail && <Text className="text-muted-foreground">{detail}</Text>}
         </View>)}
-      </> : <View style={{ borderLeftWidth: 1, borderColor: theme.border, paddingLeft: 12, gap: 12 }}>
-        {data.stops.map((stop, index) => <View key={index} style={{ gap: 3 }}>
-          <Text style={{ color: theme.secondary }}>{stop.time}</Text>
-          <Text style={{ color: theme.text, fontWeight: "600" }}>{stop.label}</Text>
-          {stop.detail && <Text style={{ color: theme.text }}>{stop.detail}</Text>}
+      </> : <View className="gap-3 border-l border-border pl-3">
+        {data.stops.map((stop, index) => <View key={index} className="gap-1">
+          <Text className="text-muted-foreground">{stop.time}</Text>
+          <Text className="font-semibold text-foreground">{stop.label}</Text>
+          {stop.detail && <Text className="text-foreground">{stop.detail}</Text>}
           <Media {...stop} />
         </View>)}
       </View>}

@@ -3,11 +3,14 @@ import Slider from "@react-native-community/slider";
 import { a2uiDateInputType, type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiRenderNode } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { createContext, useContext, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { useTheme } from "../../lib/appearance/theme";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { Button } from "../shared/button";
 import { Checkable } from "./checkable";
+
+const input = "min-h-12 rounded-lg border border-border bg-background px-2.5 py-2 text-base text-foreground";
+const chips = "flex-row flex-wrap gap-2";
 
 const FormContext = createContext({
   values: new Map<string, A2uiActionValue>(), editable: false, canSubmit: false,
@@ -19,7 +22,6 @@ export function SurfaceComposition({ input, root, revision, preview, form, edita
   input: A2uiComposition; root: A2uiRenderNode; revision: number; preview: boolean; editable: boolean;
   form: SurfaceForm; submit: ((request: A2uiActionRequest) => Promise<void>) | undefined; children: ReactNode;
 }) {
-  const theme = useTheme();
   const version = useMemo(() => ({ root, revision, preview }), [preview, revision, root]);
   const [values, setValues] = useState(() => new Map<string, A2uiActionValue>());
   const [error, setError] = useState<string>();
@@ -43,8 +45,8 @@ export function SurfaceComposition({ input, root, revision, preview, form, edita
     },
   }}>
     {children}
-    {pending && <Text accessibilityLiveRegion="polite" style={{ color: theme.secondary }}>Sending to the bot…</Text>}
-    {error && <Text accessibilityRole="alert" style={{ color: theme.error }}>{error}</Text>}
+    {pending && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">Sending to the bot…</Text>}
+    {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
   </FormContext.Provider>;
 }
 
@@ -67,16 +69,14 @@ type Field = Extract<A2uiRenderNode["component"], { component: "TextField" | "Ch
 export function FormField({ component, path }: { component: Field; path: string | undefined }) {
   const field = useField(path, component.value);
   const theme = useTheme();
-  const text = { color: theme.text };
-  const fieldStyle = [styles.input, { borderColor: theme.border, backgroundColor: theme.background, ...text }];
   if (component.component === "TextField") {
     const number = component.variant === "number";
     const multiline = component.variant === "longText";
-    return <View style={styles.field}>
-      <Text style={text}>{component.label}</Text>
+    return <View className="gap-1.5">
+      <Text className="text-foreground">{component.label}</Text>
       <TextInput accessibilityLabel={component.label} testID={`a2ui-field-${component.id}`} value={String(field.value)}
         editable={!field.disabled} keyboardType={number ? (Platform.OS === "ios" ? "numbers-and-punctuation" : "numeric") : "default"}
-        autoComplete="off" multiline={multiline} maxLength={4000} style={fieldStyle} onChangeText={field.update} />
+        autoComplete="off" multiline={multiline} maxLength={4000} className={input} onChangeText={field.update} />
     </View>;
   }
   if (component.component === "ChoicePicker") return <ChoicePicker component={component} path={path} />;
@@ -85,28 +85,26 @@ export function FormField({ component, path }: { component: Field; path: string 
   if (component.component === "DateTimeInput") return <DateField component={component} path={path} />;
   const value = Number(field.value);
   const scale = Math.max(1, Math.abs(component.min ?? 0), Math.abs(component.max));
-  return <View style={styles.field}>
-    <Text style={text}>{component.label ?? "Select a value"} · {value}</Text>
+  return <View className="gap-1.5">
+    <Text className="text-foreground">{component.label ?? "Select a value"} · {value}</Text>
     <Slider
       accessibilityLabel={component.label ?? "Select a value"} accessibilityValue={{ text: String(value) }}
       minimumValue={(component.min ?? 0) / scale} maximumValue={component.max / scale} value={value / scale}
       disabled={field.disabled} minimumTrackTintColor={theme.primary} maximumTrackTintColor={theme.border}
-      thumbTintColor={theme.primary} style={styles.slider} onValueChange={(position) => field.update(position * scale)} />
+      thumbTintColor={theme.primary} style={{ width: "100%", minHeight: 48 }} onValueChange={(position) => field.update(position * scale)} />
   </View>;
 }
 
 function ChoicePicker({ component, path }: { component: Extract<Field, { component: "ChoicePicker" }>; path: string | undefined }) {
   const { value, update, disabled } = useField(path, component.value);
-  const theme = useTheme();
   const [filter, setFilter] = useState("");
   const multiple = component.variant === "multipleSelection";
-  const chips = component.displayStyle === "chips";
-  return <View style={styles.field}>
-    {!!component.label && <Text style={{ color: theme.text }}>{component.label}</Text>}
+  return <View className="gap-1.5">
+    {!!component.label && <Text className="text-foreground">{component.label}</Text>}
     {component.filterable && <TextInput accessibilityLabel={component.label ? `Filter ${component.label}` : "Filter options"}
-      placeholder="Filter options" placeholderTextColor={theme.secondary} value={filter} onChangeText={setFilter} editable={!disabled}
-      style={[styles.input, { color: theme.text, borderColor: theme.border }]} />}
-    <View style={chips ? styles.chips : styles.field}>
+      placeholder="Filter options" placeholderTextColorClassName="accent-muted-foreground" value={filter} onChangeText={setFilter} editable={!disabled}
+      className={input} />}
+    <View className={component.displayStyle === "chips" ? chips : "gap-1.5"}>
       {component.options.filter(({ label }) => label.toLowerCase().includes(filter.trim().toLowerCase())).map((option) => {
         const checked = value.includes(option.value);
         return <Checkable key={option.value} label={option.label} checked={checked} disabled={disabled}
@@ -133,7 +131,6 @@ function readDate(value: string | undefined, type: string) {
 
 function DateField({ component, path }: { component: Extract<Field, { component: "DateTimeInput" }>; path: string | undefined }) {
   const field = useField(path, component.value);
-  const theme = useTheme();
   const type = a2uiDateInputType(component);
   const label = component.label ?? (type === "datetime-local" ? "Date and time" : type === "date" ? "Date" : "Time");
   const [mode, setMode] = useState<"date" | "time">();
@@ -152,9 +149,9 @@ function DateField({ component, path }: { component: Extract<Field, { component:
     if (Platform.OS === "android") setMode(undefined);
   }
 
-  return <View style={styles.field}>
-    <Text style={{ color: theme.text }}>{label}{field.value ? ` · ${field.value}` : ""}</Text>
-    <View style={styles.chips}>
+  return <View className="gap-1.5">
+    <Text className="text-foreground">{label}{field.value ? ` · ${field.value}` : ""}</Text>
+    <View className={chips}>
       {type !== "time" && <Button label="Choose date" secondary disabled={field.disabled} onPress={() => setMode("date")} />}
       {type !== "date" && <Button label="Choose time" secondary disabled={field.disabled} onPress={() => setMode("time")} />}
       {field.value !== "" && <Button label="Clear" secondary disabled={field.disabled} onPress={() => { field.update(""); setMode(undefined); }} />}
@@ -174,21 +171,12 @@ export function ActionButton({ component, children }: Pick<A2uiRenderNode, "chil
 }) {
   const form = useContext(FormContext);
   const label = children[0]?.component;
-  const theme = useTheme();
   if (label?.component !== "Text") return null;
   const primary = component.variant === "primary";
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled: !form.canSubmit }} disabled={!form.canSubmit}
     testID={`a2ui-action-${component.id}`} onPress={() => form.submit(component.id, component.action.event.name)}
-    style={[styles.action, { borderColor: theme.border, borderWidth: component.variant === "borderless" ? 0 : 1,
-      backgroundColor: primary ? theme.primary : theme.card, opacity: form.canSubmit ? 1 : 0.55 }]}>
-    <Text style={{ color: primary ? theme.onPrimary : theme.text, fontWeight: "600" }}>{label.text}</Text>
+    className={`min-h-12 min-w-12 items-center justify-center rounded-lg p-2.5 active:opacity-80 disabled:opacity-50 ${
+      component.variant === "borderless" ? "" : "border border-border"} ${primary ? "bg-primary" : "bg-card"}`}>
+    <Text className={`font-semibold ${primary ? "text-primary-foreground" : "text-foreground"}`}>{label.text}</Text>
   </Pressable>;
 }
-
-const styles = StyleSheet.create({
-  field: { gap: 6 },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 16 },
-  slider: { minHeight: 48, width: "100%" },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  action: { minHeight: 48, minWidth: 48, justifyContent: "center", alignItems: "center", borderRadius: 8, padding: 10 },
-});

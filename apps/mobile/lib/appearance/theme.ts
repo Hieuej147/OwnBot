@@ -1,17 +1,17 @@
-import { useColorScheme } from "react-native";
+import { useMemo } from "react";
+import { useCSSVariable } from "uniwind";
 
-// OwnBot web's neutral background, foreground, card, muted, border and primary tokens.
-const light = {
-  background: "#fafafa", text: "#0a0a0a", card: "#ffffff", muted: "#f2f2f2",
-  secondary: "#636363", border: "#e5e5e5", primary: "#171717", onPrimary: "#fafafa",
-  error: "#b91c1c",
+const names = {
+  background: "--color-background", text: "--color-foreground", card: "--color-card", muted: "--color-muted",
+  secondary: "--color-muted-foreground", border: "--color-border", primary: "--color-primary",
+  onPrimary: "--color-primary-foreground", error: "--color-destructive",
 };
-const dark: typeof light = {
-  background: "#0a0a0a", text: "#fafafa", card: "#171717", muted: "#262626",
-  secondary: "#a1a1a1", border: "#303030", primary: "#e5e5e5", onPrimary: "#171717",
-  error: "#fb7185",
-};
+type Theme = Record<keyof typeof names, string>;
+const keys = Object.keys(names) as (keyof Theme)[];
+const variables = keys.map((key) => names[key]);
 
-export function useTheme() {
-  return useColorScheme() === "dark" ? dark : light;
+/** Colors from global.css for views that cannot take a class: icons, charts, Markdown and navigation. */
+export function useTheme(): Theme {
+  const values = useCSSVariable(variables);
+  return useMemo(() => Object.fromEntries(keys.map((key, index) => [key, String(values[index])])) as Theme, [values]);
 }

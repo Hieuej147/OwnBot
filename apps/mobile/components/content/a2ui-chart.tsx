@@ -9,17 +9,19 @@ import { Disclosure } from "./primitives";
 
 const palette = ["#4f83cc", "#df8754", "#469b83", "#b775be", "#ab943b", "#da6d80", "#859d49", "#6e83c5", "#a28268", "#4d9bab", "#b68b49", "#9b86be"];
 const color = (index: number) => palette[index % palette.length]!;
+const labelWidth = 54;
+/** The library starts a label at its bar's left edge. This centers it under the bars it names. */
+const centered = (barsWidth: number) => ({ transform: [{ translateX: (barsWidth - labelWidth) / 2 }] });
 const format = (value: number) => Number(value.toPrecision(3)).toString();
 const scaleLabel = (scale: number) => (label: string) => format(Number(label) * scale);
 type Category = Extract<ReturnType<typeof chartData>, { points: unknown }>;
 
 function Legend({ labels }: { labels: string[] }) {
-  const theme = useTheme();
   if (labels.length < 2) return null;
-  return <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-    {labels.map((label, index) => <View key={index} style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 }}>
-      <View style={{ backgroundColor: color(index), width: 9, height: 9, borderRadius: 2 }} />
-      <Text style={{ color: theme.text, flexShrink: 1 }}>{label}</Text>
+  return <View className="flex-row flex-wrap gap-2">
+    {labels.map((label, index) => <View key={index} className="shrink flex-row items-center gap-1.5">
+      <View className="size-2.25 rounded-xs" style={{ backgroundColor: color(index) }} />
+      <Text className="shrink text-foreground">{label}</Text>
     </View>)}
   </View>;
 }
@@ -42,7 +44,7 @@ function ChartLines({ plot, width }: { plot: Category; width: number }) {
   const points = stacked ? plot.points.map((point) => ({ ...point, values: stackedValues(point.values) })) : plot.points;
   const dataSet: DataSet[] = plot.series.map((entry, i) => ({
     color: color(i), thickness: 2, strokeDashArray: i ? [4 + i % 3, 3] : [],
-    hideDataPoints: points.length > 16, dataPointsRadius: 3,
+    hideDataPoints: points.length > 16, dataPointsRadius: 3, dataPointsColor: color(i),
     areaChart: entry.kind === "area", startFillColor: color(i), endFillColor: color(i),
     startOpacity: stacked ? 0.85 : 0.22, endOpacity: stacked ? 0.85 : 0.22,
     data: points.map(({ values, label }, index) => ({ value: values[i] ?? 0, label: labelAt(label, index, points.length) })),
@@ -75,11 +77,13 @@ function ChartBars({ plot, width }: { plot: Category; width: number }) {
   }));
   const chart = <BarChart {...(stacked ? { stackData } : { data })} horizontal={horizontal} barWidth={barWidth}
     width={horizontal ? Math.max(126, plot.points.length * groupWidth) : width - 47} height={horizontal ? 100 : 110}
-    initialSpacing={6} spacing={stacked ? groupWidth - barWidth : 4} endSpacing={4} noOfSections={4}
+    {...(horizontal ? {} : { labelWidth })} initialSpacing={Math.max(6, (labelWidth - barWidth) / 2)}
+    spacing={stacked ? groupWidth - barWidth : 4} endSpacing={4} noOfSections={4}
     rulesColor={theme.border} xAxisColor={theme.border} yAxisColor={theme.border}
-    yAxisTextStyle={{ color: theme.secondary, fontSize: 9 }} xAxisLabelTextStyle={{ color: theme.secondary, fontSize: 9 }}
+    yAxisTextStyle={{ color: theme.secondary, fontSize: 9 }}
+    xAxisLabelTextStyle={{ color: theme.secondary, fontSize: 9, ...(horizontal ? {} : centered(stacked ? barWidth : barWidth * plot.series.length)) }}
     yAxisLabelWidth={38} formatYLabel={scaleLabel(plot.scale)} nestedScrollEnabled {...domain} />;
-  return horizontal ? <ScrollView nestedScrollEnabled style={{ maxHeight: 290 }}>{chart}</ScrollView> : chart;
+  return horizontal ? <ScrollView nestedScrollEnabled className="max-h-72.5">{chart}</ScrollView> : chart;
 }
 
 function ComboPlot({ plot, width }: { plot: Category; width: number }) {
@@ -93,14 +97,15 @@ function ComboPlot({ plot, width }: { plot: Category; width: number }) {
   const below = Math.max(primary.noOfSectionsBelowXAxis, secondary.noOfSectionsBelowXAxis);
   const chartWidth = width - (bothAxes ? 82 : 45);
   const barSeries = bars.length ? bars : [{ index: -1, secondary: false }];
-  const groupWidth = (chartWidth - 10) / plot.points.length;
+  const groupWidth = chartWidth / plot.points.length;
   const barWidth = Math.min(16, Math.max(1, groupWidth * 0.72 / barSeries.length));
   const inside = barWidth / 6;
-  const initialSpacing = 5;
+  const groupGap = Math.max(0, groupWidth - barWidth * barSeries.length - inside * (barSeries.length - 1));
+  const initialSpacing = groupGap / 2;
   const lineData = (index: number) => plot.points.map(({ values }) => ({ value: values[index] ?? 0 }));
   const lineConfig = (entry: typeof indexed[number]) => ({
     color: color(entry.index), ...(entry.secondary ? { strokeDashArray: [5, 3] } : {}), thickness: 2, isSecondary: !!entry.secondary,
-    dataPointsRadius: 3, hideDataPoints: plot.points.length > 16,
+    dataPointsRadius: 3, dataPointsColor: color(entry.index), hideDataPoints: plot.points.length > 16,
     initialSpacing: initialSpacing + (barSeries.length - 1) * (barWidth + inside) / 2,
     spacing: groupWidth - barWidth,
   });
@@ -114,13 +119,14 @@ function ComboPlot({ plot, width }: { plot: Category; width: number }) {
         value: values[entry.index] ?? 0, isSecondary: !!entry.secondary, disablePress: true,
         frontColor: overlay || entry.index === -1 ? "transparent" : color(entry.index),
         label: !overlay && i === 0 ? labelAt(label, row, plot.points.length) : "",
-        spacing: i === barSeries.length - 1 ? Math.max(0, groupWidth - barWidth * barSeries.length - inside * i) : inside,
+        spacing: i === barSeries.length - 1 ? groupGap : inside,
       })));
-      return <View pointerEvents="none" key={index} style={overlay ? { position: "absolute", top: 0, left: 0 } : undefined}>
-        <BarChart data={data} width={chartWidth} height={110} barWidth={barWidth} initialSpacing={initialSpacing} endSpacing={5}
+      return <View pointerEvents="none" key={index} className={overlay ? "absolute top-0 left-0" : undefined}>
+        <BarChart data={data} width={chartWidth} height={110} barWidth={barWidth} initialSpacing={initialSpacing} endSpacing={0}
+          labelWidth={labelWidth}
           noOfSections={4} {...primary} noOfSectionsBelowXAxis={below} disableScroll
           rulesColor={border} yAxisColor={border} xAxisColor={border} yAxisLabelWidth={38}
-          yAxisTextStyle={{ color: ink, fontSize: 9 }} xAxisLabelTextStyle={{ color: ink, fontSize: 9 }}
+          yAxisTextStyle={{ color: ink, fontSize: 9 }} xAxisLabelTextStyle={{ color: ink, fontSize: 9, ...centered(groupWidth - groupGap) }}
           formatYLabel={scaleLabel(plot.scale)}
           {...(bothAxes ? { secondaryYAxis: { ...secondary, noOfSectionsBelowXAxis: below, yAxisLabelWidth: 36,
             formatYLabel: scaleLabel(plot.secondaryScale), yAxisTextStyle: { color: ink, fontSize: 9 }, yAxisColor: border } } : {})}
@@ -149,7 +155,6 @@ function ScatterPlot({ plot, width }: { plot: Extract<ReturnType<typeof chartDat
 }
 
 export function ChartView({ chart }: { chart: Chart }) {
-  const theme = useTheme();
   const [width, setWidth] = useState(0);
   const plot = useMemo(() => chartData(chart), [chart]);
   const count = plot.rows.length;
@@ -157,19 +162,19 @@ export function ChartView({ chart }: { chart: Chart }) {
     stackedArea: "Stacked area", pie: "Pie", combo: "Combination", scatter: "Scatter" }[plot.kind];
   const labels = plot.kind === "pie" ? plot.slices.map(({ label }) => label) : plot.series.map(({ label }) => label);
   const summary = `${kind} chart, ${chart.title}. ${count} ${count === 1 ? "row" : "rows"}. ${plot.columns.slice(1).join(", ")}`;
-  return <View style={{ gap: 8 }} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
+  return <View className="gap-2" onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
     <View accessible accessibilityRole="image" accessibilityLabel={summary}>
-      <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={{ gap: 8 }}>
+      <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden className="gap-2">
         {count > 0 && width >= 145 && (plot.kind === "pie" ? (plot.slices.length > 0 ? <PieChart
           radius={Math.min(82, width / 2 - 8)} data={plot.slices.map((slice, i) => ({ value: slice.value, color: color(i) }))} />
-          : <Text style={{ color: theme.secondary }}>All values are zero.</Text>)
+          : <Text className="text-muted-foreground">All values are zero.</Text>)
           : plot.kind === "scatter" ? <ScatterPlot plot={plot} width={width} />
           : plot.kind === "combo" ? <ComboPlot plot={plot} width={width} />
           : plot.kind === "line" || plot.kind === "area" || plot.kind === "stackedArea"
             ? <ChartLines plot={plot} width={width} /> : <ChartBars plot={plot} width={width} />)}
         {count > 0 && <Legend labels={labels} />}
-        {!count && <Text style={{ color: theme.secondary }}>No data.</Text>}
-        {plot.points && plot.points.length < count && <Text style={{ color: theme.secondary }}>
+        {!count && <Text className="text-muted-foreground">No data.</Text>}
+        {plot.points && plot.points.length < count && <Text className="text-muted-foreground">
           Plot shows {plot.points.length} of {count} points.
         </Text>}
       </View>

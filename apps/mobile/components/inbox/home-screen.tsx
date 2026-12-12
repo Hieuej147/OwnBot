@@ -1,14 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { ActivityIndicator, BackHandler, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View, type ListRenderItem } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { useTheme } from "../../lib/appearance/theme";
+import { ActivityIndicator, BackHandler, FlatList, Pressable, RefreshControl, Text, TextInput, View, type ListRenderItem } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { chatRows } from "../../lib/inbox/inbox";
 import { useInbox } from "../../lib/inbox/use-inbox";
 import { useAuth } from "../../lib/session/session-root";
 import { WaitingList } from "../approvals/waiting-list";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
+import { SafeArea } from "../shared/safe-area";
 import { IconButton, ScreenHeader } from "./screen-header";
 
 function relativeTime(date: string) {
@@ -23,16 +23,14 @@ function relativeTime(date: string) {
 
 export function HomeScreen() {
   const { state } = useAuth();
-  const theme = useTheme();
   if (state.status === "signed-in") return <InboxScreen key={`${state.session.origin}/${state.session.userId}`} />;
   if (state.status === "loading") return (
-    <View style={styles.center}><ActivityIndicator color={theme.secondary} accessibilityLabel="Opening OwnBot" /></View>
+    <View className="flex-1 justify-center"><ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening OwnBot" /></View>
   );
   return null;
 }
 
 function InboxScreen() {
-  const theme = useTheme();
   const { bottom } = useSafeAreaInsets();
   const router = useRouter();
   const focused = useIsFocused();
@@ -58,61 +56,49 @@ function InboxScreen() {
       <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
         accessibilityLabel={[title, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
         onPress={() => openChat(thread.id)}
-        style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.muted : theme.background }]}>
+        className="min-h-18 flex-row items-center gap-3 rounded-lg px-1.5 py-2 active:bg-muted">
         <BotAvatar bot={bot ?? { name, avatar: null }} size={52} />
-        <View style={styles.rowText}>
-          <Text numberOfLines={1} style={[styles.chatTitle, { color: theme.text }]}>{title}</Text>
-          <Text numberOfLines={1} style={{ color: theme.secondary }}>{name}</Text>
+        <View className="flex-1 gap-0.5">
+          <Text numberOfLines={1} className="text-lg font-semibold text-foreground">{title}</Text>
+          <Text numberOfLines={1} className="text-muted-foreground">{name}</Text>
         </View>
-        <View style={styles.rowEnd}>
-          <Text style={{ color: theme.secondary }}>{time}</Text>
-          {running && <View style={[styles.dot, { backgroundColor: theme.primary }]} />}
+        <View className="shrink items-end gap-1.5">
+          <Text className="text-muted-foreground">{time}</Text>
+          {running && <View className="size-2 rounded-full bg-primary" />}
         </View>
       </Pressable>
     );
-  }, [offline, openChat, showingSaved, theme]);
+  }, [offline, openChat, showingSaved]);
 
   return (
-    <SafeAreaView style={[styles.page, { backgroundColor: theme.background }]}>
+    <SafeArea className="flex-1 bg-background">
       <ScreenHeader title="Chats">
         <IconButton icon={searching ? "close" : "search"} label={searching ? "Close search" : "Search chats"}
           onPress={searching ? closeSearch : () => setSearching(true)} />
         <IconButton icon="settings" label="Settings" testID="settings" onPress={() => router.push("/settings")} />
       </ScreenHeader>
       {searching && <TextInput autoFocus value={search} onChangeText={setSearch} accessibilityLabel="Search chats"
-        placeholder="Search chats" placeholderTextColor={theme.secondary} returnKeyType="search"
-        style={[styles.search, { backgroundColor: theme.muted, color: theme.text }]} />}
-      {offline && <Text accessibilityLiveRegion="polite" testID="offline-inbox" style={[styles.notice, { color: theme.secondary }]}>
+        placeholder="Search chats" placeholderTextColorClassName="accent-muted-foreground" returnKeyType="search"
+        className="mx-4 mb-2 min-h-12 rounded-xl bg-muted px-3.5 text-base text-foreground" />}
+      {offline && <Text accessibilityLiveRegion="polite" testID="offline-inbox" className="mx-4.5 my-3 text-muted-foreground">
         {rows.length || showingSaved ? "Cannot reach OwnBot. Showing the last loaded chats." : "Cannot reach OwnBot. Check your connection and pull to retry."}
       </Text>}
       <FlatList testID="chat-list" data={rows} keyExtractor={(row) => row.thread.id} renderItem={renderRow}
-        keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}
+        keyboardShouldPersistTaps="handled" contentContainerClassName="grow px-3 pb-19"
         refreshControl={<RefreshControl refreshing={manual} onRefresh={() => { void refresh(); }}
-          colors={[theme.primary]} tintColor={theme.primary} />}
+          colorsClassName="accent-primary" tintColorClassName="accent-primary" />}
         ListHeaderComponent={focused ? <WaitingList openChat={openChat} /> : undefined}
-        ListEmptyComponent={loading ? <ActivityIndicator style={styles.notice} color={theme.secondary} accessibilityLabel="Loading chats" /> :
-          !offline || searching ? <Text style={[styles.notice, { color: theme.secondary }]}>
+        ListEmptyComponent={loading ? <ActivityIndicator className="mx-4.5 my-3" colorClassName="accent-muted-foreground" accessibilityLabel="Loading chats" /> :
+          !offline || searching ? <Text className="mx-4.5 my-3 text-muted-foreground">
             {search.trim() ? "No loaded chats match your search." : "No chats yet. Start one with a bot."}
           </Text> : undefined}
-        ListFooterComponent={cursor ? <View style={styles.footer}>
+        ListFooterComponent={cursor ? <View className="px-1.5 pt-3">
           <Button label={paging ? "Loading chats…" : pageError ? "Retry older chats" : "Load older chats"} secondary disabled={paging}
             onPress={() => { void loadMore(); }} />
         </View> : undefined} />
-      <View style={[styles.newChat, { bottom: bottom + 16 }]}>
+      <View className="absolute right-5 rounded-full shadow-md" style={{ bottom: bottom + 16 }}>
         <IconButton icon="plus" primary label="New chat" testID="new-chat" onPress={() => router.push("/new-chat")} />
       </View>
-    </SafeAreaView>
+    </SafeArea>
   );
 }
-
-const styles = StyleSheet.create({
-  page: { flex: 1 }, center: { flex: 1, justifyContent: "center" },
-  list: { flexGrow: 1, paddingHorizontal: 12, paddingBottom: 76 },
-  search: { fontSize: 16, minHeight: 48, marginHorizontal: 16, marginBottom: 8, borderRadius: 12, paddingHorizontal: 14 },
-  notice: { marginHorizontal: 18, marginVertical: 12, fontSize: 15 },
-  row: { minHeight: 72, flexDirection: "row", alignItems: "center", paddingVertical: 8, paddingHorizontal: 6, gap: 12, borderRadius: 10 },
-  rowText: { flex: 1, gap: 3 }, chatTitle: { fontSize: 17, fontWeight: "600" },
-  rowEnd: { alignItems: "flex-end", flexShrink: 1, gap: 6 }, dot: { width: 8, height: 8, borderRadius: 4 },
-  newChat: { position: "absolute", right: 20, elevation: 3, borderRadius: 24 },
-  footer: { paddingHorizontal: 6, paddingTop: 12 },
-});

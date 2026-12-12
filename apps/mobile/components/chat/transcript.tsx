@@ -1,7 +1,6 @@
 import { fromThreadMessageLike, type ThreadMessage, type ThreadRuntime } from "@assistant-ui/react-native";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, FlatList, StyleSheet, Text, type ListRenderItem, type ListViewToken } from "react-native";
-import { useTheme } from "../../lib/appearance/theme";
+import { AccessibilityInfo, FlatList, Text, type ListRenderItem, type ListViewToken } from "react-native";
 import { createFramedStore } from "../../lib/chat/framed-store";
 import { createViewport } from "../../lib/chat/viewport";
 import { projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/transcript-parts";
@@ -20,6 +19,11 @@ const scheduleFrame = (flush: () => void) => {
   const frame = requestAnimationFrame(flush);
   return () => cancelAnimationFrame(frame);
 };
+
+function lastUserMessage(messages: readonly ThreadMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index--) if (messages[index]!.role === "user") return messages[index]!.id;
+  return undefined;
+}
 
 export const Transcript = memo(function Transcript({ thread, threadId, samples }: { thread: ThreadRuntime; threadId: string; samples: boolean }) {
   const store = useMemo(() => createFramedStore(() => thread.getState().messages, thread.subscribe, scheduleFrame), [thread]);
@@ -45,6 +49,14 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples }
     previous.current = new Map(data.map((row) => [row.message.id, row]));
     latest.current = data;
   }, [data]);
+  const list = useRef<FlatList<TranscriptRow>>(null);
+  const sent = lastUserMessage(messages);
+  const lastSent = useRef(sent);
+  useEffect(() => {
+    // Sending shows the new message even when the reader had scrolled up.
+    if (sent !== lastSent.current) list.current?.scrollToOffset({ offset: 0, animated: false });
+    lastSent.current = sent;
+  }, [sent]);
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
     let active = true;
@@ -63,7 +75,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples }
   const renderMessage = useCallback<ListRenderItem<TranscriptRow>>(({ item }) =>
     <MessageRow row={item} forms={forms} viewport={viewport} threadId={threadId} reduceMotion={reduceMotion} />,
   [forms, reduceMotion, threadId, viewport]);
-  return <FlatList style={styles.list} contentContainerStyle={styles.transcript} testID="chat-transcript"
+  return <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
     data={data} renderItem={renderMessage} keyExtractor={messageKey} inverted windowSize={9}
     viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
     maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
@@ -71,12 +83,5 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples }
 });
 
 function Thinking() {
-  const theme = useTheme();
-  return <Text testID="chat-thinking" accessibilityLiveRegion="polite" style={[styles.thinking, { color: theme.secondary }]}>Thinking…</Text>;
+  return <Text testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">Thinking…</Text>;
 }
-
-const styles = StyleSheet.create({
-  list: { flex: 1 },
-  transcript: { paddingHorizontal: 16, paddingVertical: 12 },
-  thinking: { paddingVertical: 8, fontSize: 14 },
-});

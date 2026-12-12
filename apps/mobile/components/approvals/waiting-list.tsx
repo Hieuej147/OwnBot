@@ -1,11 +1,9 @@
 import { Pressable, Text, View } from "react-native";
-import { useTheme } from "../../lib/appearance/theme";
 import { isExpired } from "../../lib/approvals/answers";
 import { useApprovalInbox, useExpiryClock, useSecretRequests } from "../../lib/approvals/queries";
 import { Icon } from "../shared/icon";
 
 export function WaitingList({ openChat }: { openChat: (threadId: string) => void }) {
-  const theme = useTheme();
   const inbox = useApprovalInbox();
   const vault = useSecretRequests();
   const isError = inbox.isError || vault.isError;
@@ -19,16 +17,15 @@ export function WaitingList({ openChat }: { openChat: (threadId: string) => void
   ];
   if (!requests.length && !isError) return null;
 
-  return <View testID="waiting-list" style={{ gap: 4, marginBottom: 8 }}>
-    <Text accessibilityRole="header" style={{ color: theme.text, fontWeight: "600", fontSize: 16 }}>Needs you</Text>
+  return <View testID="waiting-list" className="mb-2 gap-1">
+    <Text accessibilityRole="header" className="text-base font-semibold text-foreground">Needs you</Text>
     {requests.map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityHint="Opens the chat"
       testID={`waiting-${item.id}`} onPress={() => openChat(item.threadId)}
-      style={{ flexDirection: "row", gap: 8, minHeight: 48, alignItems: "center", paddingHorizontal: 10, paddingVertical: 6,
-        borderRadius: 8, backgroundColor: theme.muted }}>
-      <Icon name={item.icon} size={18} color={theme.secondary} />
-      <Text numberOfLines={2} style={{ color: theme.text, flex: 1 }}>{item.message}</Text>
-      <Icon name="right" size={18} color={theme.secondary} />
+      className="min-h-12 flex-row items-center gap-2 rounded-lg bg-muted px-2.5 py-1.5 active:opacity-80">
+      <Icon name={item.icon} size={18} className="text-muted-foreground" />
+      <Text numberOfLines={2} className="flex-1 text-foreground">{item.message}</Text>
+      <Icon name="right" size={18} className="text-muted-foreground" />
     </Pressable>)}
-    {isError && <Text accessibilityRole="alert" style={{ color: theme.error }}>Could not check what needs your answer.</Text>}
+    {isError && <Text accessibilityRole="alert" className="text-destructive">Could not check what needs your answer.</Text>}
   </View>;
 }

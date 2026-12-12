@@ -1,17 +1,23 @@
 import type { A2uiRenderNode } from "@ownbot/contracts";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
-import { useTheme } from "../../lib/appearance/theme";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { Icon, type IconName } from "../shared/icon";
 import { ArtifactImage, CatalogBlock, Title } from "./a2ui-blocks";
 import { ActionButton, FormField, useBoundText } from "./a2ui-form";
 import { CodeBlock, Disclosure, WebLink } from "./primitives";
 
-const spacing = { none: 0, small: 8, medium: 12, large: 20 };
-const alignItems = { start: "flex-start", center: "center", end: "flex-end", stretch: "stretch" } as const;
-const justifyContent = { start: "flex-start", center: "center", end: "flex-end", spaceBetween: "space-between",
-  spaceAround: "space-around", spaceEvenly: "space-evenly" } as const;
-const headingSizes = { h1: 22, h2: 20, h3: 18, h4: 16, h5: 15, body: 15, caption: 13 };
+// Tailwind finds only complete class names.
+const gaps = { none: "gap-0", small: "gap-2", medium: "gap-3", large: "gap-5" };
+const paddings = { none: "p-0", small: "p-2", medium: "p-3", large: "p-5" };
+const alignments = { start: "items-start", center: "items-center", end: "items-end", stretch: "items-stretch" };
+const justifications = { start: "justify-start", center: "justify-center", end: "justify-end", spaceBetween: "justify-between",
+  spaceAround: "justify-around", spaceEvenly: "justify-evenly" };
+const textStyles = {
+  h1: "text-2xl font-semibold text-foreground", h2: "text-xl font-semibold text-foreground", h3: "text-lg font-semibold text-foreground",
+  h4: "text-base font-semibold text-foreground", h5: "text-sm font-semibold text-foreground",
+  body: "text-base text-foreground", caption: "text-sm text-muted-foreground",
+};
+const box = "rounded-lg border border-border bg-card";
 const statuses = { done: "Done", current: "Current", todo: "To do" };
 
 function entries(children: A2uiRenderNode[]) {
@@ -29,102 +35,70 @@ function Children({ children, webUrl }: { children: A2uiRenderNode[]; webUrl: st
 }
 
 function Tabs({ children, titles, webUrl }: { children: A2uiRenderNode[]; titles: string[]; webUrl: string }) {
-  const theme = useTheme();
   const nodes = entries(children);
   const [selection, setSelection] = useState<string>();
   const active = nodes.find(({ key }) => key === selection) ?? nodes[0];
   if (!active) return null;
-  return <View style={{ gap: 8 }}>
-    <ScrollView horizontal keyboardShouldPersistTaps="handled" style={{ borderBottomWidth: 1, borderColor: theme.border }}>
+  return <View className="gap-2">
+    <ScrollView horizontal keyboardShouldPersistTaps="handled" className="border-b border-border">
       {nodes.map(({ key }, index) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === active.key }}
-        onPress={() => setSelection(key)} style={{ minHeight: 48, minWidth: 48, justifyContent: "center", padding: 10,
-          backgroundColor: key === active.key ? theme.muted : theme.card }}>
-        <Text style={{ color: theme.text, fontWeight: key === active.key ? "600" : "400" }}>{titles[index]}</Text>
+        onPress={() => setSelection(key)} className={`min-h-12 min-w-12 justify-center p-2.5 active:opacity-70 ${
+          key === active.key ? "bg-muted" : "bg-card"}`}>
+        <Text className={key === active.key ? "font-semibold text-foreground" : "text-foreground"}>{titles[index]}</Text>
       </Pressable>)}
     </ScrollView>
     <A2uiNode key={active.key} node={active.node} webUrl={webUrl} />
   </View>;
 }
 
-function Grid({ children, columns, gap, webUrl }: { children: A2uiRenderNode[]; columns: 1 | 2; gap: number; webUrl: string }) {
-  const [width, setWidth] = useState(0);
-  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(new Map());
-  if (columns === 1) return <View style={{ gap }}><Children children={children} webUrl={webUrl} /></View>;
-  const used: boolean[][] = [];
-  const minHeights: number[] = [];
-  let cursor = 0;
-  const nodes = entries(children).map((entry) => {
-    const colSpan = Math.min(2, entry.node.placement?.colSpan ?? 1);
-    const rowSpan = entry.node.placement?.rowSpan ?? 1;
-    const fits = (row: number, col: number) => col + colSpan <= 2 && Array.from({ length: rowSpan },
-      (_, offset) => !(used[row + offset]?.[col] || (colSpan === 2 && used[row + offset]?.[col + 1]))).every(Boolean);
-    while (!fits(Math.floor(cursor / 2), cursor % 2)) cursor++;
-    const row = Math.floor(cursor / 2);
-    const col = cursor % 2;
-    const itemHeight = Math.max(1, ((heights.get(entry.key) ?? 1) - (rowSpan - 1) * gap) / rowSpan);
-    for (let offset = 0; offset < rowSpan; offset++) {
-      const occupied = used[row + offset] ??= [];
-      occupied[col] = true;
-      if (colSpan === 2) occupied[col + 1] = true;
-      minHeights[row + offset] = Math.max(itemHeight, minHeights[row + offset] ?? 0);
-    }
-    cursor += colSpan;
-    return { ...entry, row, col, colSpan };
-  });
-  const offsets = [0];
-  for (const height of minHeights) offsets.push(offsets.at(-1)! + height + gap);
-  const cell = Math.max(1, (width - gap) / 2);
-  return <View onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)} style={{ height: Math.max(1, offsets.at(-1)! - gap) }}>
-    {width > 0 && nodes.map(({ node, key, row, col, colSpan }) => <View key={key}
-      onLayout={({ nativeEvent }) => {
-        const { height } = nativeEvent.layout;
-        setHeights((old) => old.get(key) === height ? old : new Map(old).set(key, height));
-      }}
-      style={{ position: "absolute", top: offsets[row], left: col * (cell + gap), width: cell * colSpan + gap * (colSpan - 1) }}>
-      <A2uiNode node={node} webUrl={webUrl} />
+/** Rows of one or two items. A phone has no room for row spans, so each item takes its own height. */
+function Grid({ children, columns, gap, webUrl }: { children: A2uiRenderNode[]; columns: 1 | 2; gap: string; webUrl: string }) {
+  if (columns === 1) return <View className={gap}><Children children={children} webUrl={webUrl} /></View>;
+  const rows: ReturnType<typeof entries>[] = [];
+  let open = false;
+  for (const entry of entries(children)) {
+    const wide = (entry.node.placement?.colSpan ?? 1) > 1;
+    if (open && !wide) rows.at(-1)!.push(entry);
+    else rows.push([entry]);
+    open = !open && !wide;
+  }
+  return <View className={gap}>
+    {rows.map((row) => <View key={row[0]!.key} className={`flex-row ${gap}`}>
+      {row.map(({ node, key }) => <View key={key} className="flex-1"><A2uiNode node={node} webUrl={webUrl} /></View>)}
     </View>)}
   </View>;
 }
 
 function BoundText({ node }: { node: A2uiRenderNode & { component: Extract<A2uiRenderNode["component"], { component: "Text" }> } }) {
-  const theme = useTheme();
   const { text, variant = "body" } = node.component;
   const value = useBoundText(node.valuePath, text);
   const heading = variant !== "caption" && variant !== "body";
-  return <Text selectable accessibilityRole={heading ? "header" : "text"} style={{ color: variant === "caption" ? theme.secondary : theme.text,
-    fontSize: headingSizes[variant], fontWeight: heading ? "600" : "400" }}>{value}</Text>;
+  return <Text selectable accessibilityRole={heading ? "header" : "text"} className={textStyles[variant]}>{value}</Text>;
 }
 
 export function OpenOnWeb({ title, webUrl }: { title: string; webUrl: string }) {
-  return <View style={{ gap: 4 }}><Title title={title} /><WebLink label="Open on the web" url={webUrl} /></View>;
+  return <View className="gap-1"><Title title={title} /><WebLink label="Open on the web" url={webUrl} /></View>;
 }
 
 export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: string }) {
-  const theme = useTheme();
   const { component, children } = node;
-  const text = { color: theme.text };
-  const muted = { color: theme.secondary };
   const contents = <Children children={children} webUrl={webUrl} />;
-  const box: ViewStyle = { borderWidth: 1, borderColor: theme.border, backgroundColor: theme.card, borderRadius: 8 };
   switch (component.component) {
     case "Column":
     case "Row":
-      return <View style={{
-        gap: spacing[component.gap ?? "medium"], alignItems: alignItems[component.align ?? "stretch"],
-        justifyContent: justifyContent[component.justify ?? "start"],
-        padding: component.component === "Column" ? spacing[component.padding ?? "none"] : 0,
-      }}>{contents}</View>;
+      return <View className={[gaps[component.gap ?? "medium"], alignments[component.align ?? "stretch"],
+        justifications[component.justify ?? "start"],
+        component.component === "Column" ? paddings[component.padding ?? "none"] : ""].join(" ")}>{contents}</View>;
     case "Card":
-      return <View style={[box, { padding: spacing[component.padding ?? "medium"] }]}>{contents}</View>;
+      return <View className={`${box} ${paddings[component.padding ?? "medium"]}`}>{contents}</View>;
     case "Grid":
-      return <Grid children={children} columns={component.columnsNarrow ?? 1} gap={spacing[component.gap ?? "medium"]} webUrl={webUrl} />;
+      return <Grid children={children} columns={component.columnsNarrow ?? 1} gap={gaps[component.gap ?? "medium"]} webUrl={webUrl} />;
     case "List":
-      return <View style={{ gap: 8, ...(component.direction === "horizontal" ? { flexDirection: "row", flexWrap: "wrap" } : {}) }}>{contents}</View>;
+      return <View className={component.direction === "horizontal" ? "flex-row flex-wrap gap-2" : "gap-2"}>{contents}</View>;
     case "Text":
       return <BoundText node={{ ...node, component }} />;
     case "Divider":
-      return <View style={component.axis === "vertical" ? { width: 1, minHeight: 16, backgroundColor: theme.border }
-        : { height: 1, alignSelf: "stretch", backgroundColor: theme.border }} />;
+      return <View className={component.axis === "vertical" ? "min-h-4 w-px bg-border" : "h-px self-stretch bg-border"} />;
     case "Image":
       return component.artifactId ? <ArtifactImage id={component.artifactId} alt={component.alt} />
         : component.url ? <WebLink label={component.alt} url={component.url} /> : null;
@@ -132,13 +106,13 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
     case "AudioPlayer": {
       const label = component.component === "Video" ? "Open video" : "Open audio";
       return <View>
-        {component.component === "AudioPlayer" && component.description && <Text style={text}>{component.description}</Text>}
+        {component.component === "AudioPlayer" && component.description && <Text className="text-foreground">{component.description}</Text>}
         <WebLink label={component.artifactId ? "Open on the web" : label} url={component.artifactId ? webUrl : component.url ?? webUrl} />
       </View>;
     }
     case "Icon": {
       const name: IconName = component.name === "warning" ? "alert" : component.name === "error" ? "close" : component.name;
-      return <Icon name={name} color={theme.secondary} size={20} />;
+      return <Icon name={name} className="text-muted-foreground" size={20} />;
     }
     case "Tabs":
       return <Tabs children={children} titles={component.tabs.map(({ title }) => title)} webUrl={webUrl} />;
@@ -154,33 +128,34 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
       return <CatalogBlock block={{ template: "itinerary", data: component.data }} />;
     case "Progress":
       return <View accessible accessibilityRole="progressbar" accessibilityLabel={component.label}
-        accessibilityValue={{ min: 0, max: 100, now: component.value }} style={{ gap: 5 }}>
-        <Text style={text}>{component.label} · {component.value}%</Text>
-        <View style={{ height: 8, backgroundColor: theme.muted, borderRadius: 4 }}>
-          <View style={{ width: `${component.value}%`, height: 8, borderRadius: 4, backgroundColor: theme.primary }} />
+        accessibilityValue={{ min: 0, max: 100, now: component.value }} className="gap-1.5">
+        <Text className="text-foreground">{component.label} · {component.value}%</Text>
+        <View className="h-2 rounded-full bg-muted">
+          <View className="h-2 rounded-full bg-primary" style={{ width: `${component.value}%` }} />
         </View>
       </View>;
     case "Badge":
-      return <Text style={[text, box, { alignSelf: "flex-start", backgroundColor: theme.muted, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 3 }]}>{component.label}</Text>;
+      return <Text className="self-start rounded-2xl border border-border bg-muted px-2 py-0.75 text-foreground">{component.label}</Text>;
     case "Alert": {
       const icons = { info: "info", success: "check", warning: "alert", error: "close" } as const;
       const tones = { info: "Information", success: "Success", warning: "Warning", error: "Error" };
-      const ink = component.tone === "error" ? theme.error : theme.secondary;
-      return <View accessibilityRole="alert" style={[box, { padding: 10, flexDirection: "row", gap: 8, borderColor: ink }]}>
-        <Icon name={icons[component.tone]} color={ink} size={20} />
-        <View style={{ flex: 1, gap: 3 }}>
-          <Text style={{ color: ink, fontWeight: "600" }}>{component.title ?? tones[component.tone]}</Text>
-          <Text style={text}>{component.text}</Text>
+      const error = component.tone === "error";
+      const ink = error ? "text-destructive" : "text-muted-foreground";
+      return <View accessibilityRole="alert" className={`flex-row gap-2 rounded-lg border bg-card p-2.5 ${error ? "border-destructive" : "border-muted-foreground"}`}>
+        <Icon name={icons[component.tone]} className={ink} size={20} />
+        <View className="flex-1 gap-1">
+          <Text className={`font-semibold ${ink}`}>{component.title ?? tones[component.tone]}</Text>
+          <Text className="text-foreground">{component.text}</Text>
         </View>
       </View>;
     }
     case "Steps":
-      return <View style={{ gap: 8 }}>
-        {component.items.map(({ status, label, detail }, index) => <View key={index} style={{ flexDirection: "row", gap: 8 }}>
-          {status === "done" ? <Icon name="check" color={theme.secondary} size={18} /> : <Text style={muted}>{index + 1}.</Text>}
-          <View style={{ flex: 1 }}>
-            <Text style={{ ...text, fontWeight: "600" }}>{label} <Text style={{ ...muted, fontWeight: "400" }}>{statuses[status]}</Text></Text>
-            {detail && <Text style={text}>{detail}</Text>}
+      return <View className="gap-2">
+        {component.items.map(({ status, label, detail }, index) => <View key={index} className="flex-row gap-2">
+          {status === "done" ? <Icon name="check" className="text-muted-foreground" size={18} /> : <Text className="text-muted-foreground">{index + 1}.</Text>}
+          <View className="flex-1">
+            <Text className="font-semibold text-foreground">{label} <Text className="font-normal text-muted-foreground">{statuses[status]}</Text></Text>
+            {detail && <Text className="text-foreground">{detail}</Text>}
           </View>
         </View>)}
       </View>;
