@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { expect, test, vi } from "vitest";
-import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readCustomPageValue, readHtmlPageMessage } from "./html-page-document";
+import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readCustomPageValue } from "@ownbot/client-core";
+import { readHtmlPageMessage } from "./html-page-document";
 
 const viewer = readFileSync(new URL("../../../public/html-page-viewer.html", import.meta.url), "utf8");
 

@@ -59,6 +59,14 @@ function useField<T extends A2uiActionValue>(path: string | undefined, fallback:
   };
 }
 
+export function useCustomValue(path: string | undefined, fallback: A2uiActionValue | undefined) {
+  const form = useContext(FormContext);
+  return {
+    value: path !== undefined && form.values.has(path) ? form.values.get(path) : fallback,
+    onValue: path === undefined || !form.editable ? undefined : (value: A2uiActionValue) => form.update(path, value),
+  };
+}
+
 export function useBoundText(path: string | undefined, text: string) {
   const value = useContext(FormContext).values.get(path ?? "");
   return typeof value === "string" ? value : text;

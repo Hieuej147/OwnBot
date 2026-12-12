@@ -2,9 +2,11 @@ import type { A2uiRenderNode } from "@ownbot/contracts";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { Icon, type IconName } from "../shared/icon";
-import { ArtifactImage, CatalogBlock, Title } from "./a2ui-blocks";
-import { ActionButton, FormField, useBoundText } from "./a2ui-form";
+import { ArtifactImage, CatalogBlock } from "./a2ui-blocks";
+import { ActionButton, FormField, useBoundText, useCustomValue } from "./a2ui-form";
+import { HtmlView } from "./html-view";
 import { CodeBlock, Disclosure, WebLink } from "./primitives";
+import { useVisualScope } from "./visual-scope";
 
 // Tailwind finds only complete class names.
 const gaps = { none: "gap-0", small: "gap-2", medium: "gap-3", large: "gap-5" };
@@ -76,8 +78,13 @@ function BoundText({ node }: { node: A2uiRenderNode & { component: Extract<A2uiR
   return <Text selectable accessibilityRole={heading ? "header" : "text"} className={textStyles[variant]}>{value}</Text>;
 }
 
-export function OpenOnWeb({ title, webUrl }: { title: string; webUrl: string }) {
-  return <View className="gap-1"><Title title={title} /><WebLink label="Open on the web" url={webUrl} /></View>;
+function CustomBlock({ component, path }: { component: Extract<A2uiRenderNode["component"], { component: "Custom" }>; path: string | undefined }) {
+  const { near, botId, revision } = useVisualScope();
+  const field = useCustomValue(path, component.value);
+  return <View className="overflow-hidden rounded-lg border border-border bg-background">
+    <HtmlView title={component.title} html={component.html} revision={revision} height={component.height} visible={near} botId={botId}
+      fallback={component.title} custom={{ data: component.data, ...field }} />
+  </View>;
 }
 
 export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: string }) {
@@ -164,7 +171,7 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
     case "Code":
       return <CodeBlock code={component.text} language={component.language} />;
     case "Custom":
-      return <OpenOnWeb title={component.title} webUrl={webUrl} />;
+      return <CustomBlock component={component} path={node.valuePath} />;
     case "Button":
       return <ActionButton component={component} children={children} />;
     case "TextField": case "ChoicePicker": case "CheckBox": case "Slider": case "DateTimeInput":

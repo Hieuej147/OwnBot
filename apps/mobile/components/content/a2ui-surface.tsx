@@ -14,7 +14,9 @@ import { useSession } from "../../lib/session/session";
 import { useSessionServices } from "../../lib/session/session-root";
 import { CatalogBlock } from "./a2ui-blocks";
 import { SurfaceComposition } from "./a2ui-form";
-import { A2uiNode, OpenOnWeb } from "./a2ui-nodes";
+import { A2uiNode } from "./a2ui-nodes";
+import { HtmlPage } from "./html-page";
+import { VisualScope } from "./visual-scope";
 
 export function SurfaceSlot({ data, threadId, near, form }: {
   data: unknown; threadId: string; near: boolean; form: SurfaceForm;
@@ -23,6 +25,7 @@ export function SurfaceSlot({ data, threadId, near, form }: {
   const queryClient = useQueryClient();
   const { changes } = useSessionServices();
   const running = useAuiState((state) => state.thread.isRunning);
+  const botId = queryClient.getQueryData<{ botId: string }>(["mobile", "chat", threadId])?.botId;
   const parsed = useMemo(() => {
     const preview = RichUiPreviewSchema.safeParse(data).data;
     if (preview) return { preview, header: undefined, live: undefined, id: preview.surfaceId };
@@ -77,7 +80,7 @@ export function SurfaceSlot({ data, threadId, near, form }: {
     }
   } : undefined;
   if (preview?.status === "removed" || (preview && !running && !committed) || !id) return null;
-  if (header && "htmlPage" in header) return <OpenOnWeb title={header.htmlPage.title} webUrl={webUrl} />;
+  if (header && "htmlPage" in header) return <HtmlPage surface={header} threadId={threadId} botId={botId} near={near} />;
   const noun = preview?.tool === HTML_RENDER_TOOL ? "page" : "visual";
   const status = preview?.status === "building" ? `Building ${noun}…` : preview?.status === "retrying" ? `Retrying ${noun}…`
     : preview?.status === "failed" ? `Could not build ${noun}.` : undefined;
@@ -85,7 +88,7 @@ export function SurfaceSlot({ data, threadId, near, form }: {
     {closed && <Text className="font-semibold text-muted-foreground">Visual closed</Text>}
     {!closed && input && "components" in input && root ? <SurfaceComposition input={input} root={root}
       revision={committed?.revision ?? 1} preview={!committed} editable={editable} form={form} submit={submit}>
-      <A2uiNode node={root} webUrl={webUrl} />
+      <VisualScope value={{ near, botId, revision: committed?.revision ?? 1 }}><A2uiNode node={root} webUrl={webUrl} /></VisualScope>
     </SurfaceComposition> : !closed && input && "template" in input ? <CatalogBlock block={input} />
       : summary && <Text selectable className="text-foreground">{summary}</Text>}
     {status && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{status}</Text>}
