@@ -1,0 +1,155 @@
+import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
+import {
+  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType,
+  type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiRenderComponent, type A2uiRenderNode,
+} from "@ownbot/contracts";
+import { ApiError } from "../../lib/chat/surface-actions";
+
+type Props<Name extends A2uiRenderComponent["component"]> = Omit<A2uiRenderNode, "component"> & {
+  component: Extract<A2uiRenderComponent, { component: Name }>;
+};
+export type SubmitSurfaceAction = (request: A2uiActionRequest) => Promise<void>;
+
+const SurfaceFormContext = createContext({
+  values: new Map<string, A2uiActionValue>(), disabled: true,
+  update: (_path: string, _value: A2uiActionValue) => {},
+  dispatch: (_componentId: string, _actionId: string) => {},
+});
+const fieldClass = "block min-w-0 space-y-1 text-sm wrap-anywhere";
+const inputClass = "block w-full min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-sm";
+
+function useFormField<Value extends string | string[] | number | boolean>(path: string | undefined, initialValue: Value) {
+  const form = useContext(SurfaceFormContext);
+  return {
+    value: (path === undefined ? initialValue : form.values.get(path) ?? initialValue) as Value,
+    disabled: form.disabled || path === undefined,
+    update: (value: Value) => { if (path !== undefined) form.update(path, value); },
+  };
+}
+
+export function useA2uiBoundText(path: string | undefined, text: string) {
+  const value = useContext(SurfaceFormContext).values.get(path ?? "");
+  return typeof value === "string" ? value : text;
+}
+
+function ChoicePicker({ component, valuePath }: Props<"ChoicePicker">) {
+  const { value, update, disabled } = useFormField(valuePath, component.value);
+  const [filter, setFilter] = useState("");
+  const name = useId();
+  const multiple = component.variant === "multipleSelection";
+  const chips = component.displayStyle === "chips";
+  const query = filter.trim().toLowerCase();
+  return <fieldset disabled={disabled} aria-label={component.label ? undefined : "Choose options"} className="min-w-0 space-y-2 text-sm">
+    {component.label && <legend className="wrap-anywhere">{component.label}</legend>}
+    {component.filterable && <input type="search" aria-label={component.label ? `Filter ${component.label}` : "Filter options"} className={inputClass} value={filter}
+      onChange={(event) => setFilter(event.target.value)} />}
+    <div className={chips ? "flex flex-wrap gap-2" : "space-y-1"}>
+      {component.options.filter((option) => option.label.toLowerCase().includes(query)).map((option) =>
+        <label key={option.value} className={chips ? "inline-flex items-center gap-1 rounded-full border border-border px-2 py-1" : "flex items-center gap-2"}>
+          <input className="accent-primary" type={multiple ? "checkbox" : "radio"} name={name} value={option.value} checked={value.includes(option.value)}
+            onChange={(event) => update(!multiple ? [option.value] : event.target.checked ? [...value, option.value] : value.filter((item) => item !== option.value))} />
+          <span className="min-w-0 wrap-anywhere">{option.label}</span>
+        </label>)}
+    </div>
+  </fieldset>;
+}
+
+export const a2uiFormRenderers = {
+  TextField: ({ component, valuePath }: Props<"TextField">) => {
+    const { value, update, disabled } = useFormField(valuePath, component.value);
+    return <label className={fieldClass}>{component.label}
+      {component.variant === "longText"
+        ? <textarea className={inputClass} autoComplete="off" maxLength={4000} disabled={disabled} value={value} onChange={(e) => update(e.target.value)} />
+        : <input className={inputClass} type={component.variant === "number" ? "number" : "text"} step="any" autoComplete="off" maxLength={4000}
+            disabled={disabled} value={value} onChange={(e) => update(e.target.value)} />}
+    </label>;
+  },
+  ChoicePicker,
+  CheckBox: ({ component, valuePath }: Props<"CheckBox">) => {
+    const { value, update, disabled } = useFormField(valuePath, component.value);
+    return <label className="flex items-center gap-2 text-sm wrap-anywhere">
+      <input type="checkbox" className="accent-primary" disabled={disabled} checked={value} onChange={(e) => update(e.target.checked)} />
+      {component.label}
+    </label>;
+  },
+  Slider: ({ component, valuePath }: Props<"Slider">) => {
+    const { value, update, disabled } = useFormField(valuePath, component.value);
+    return <label className={fieldClass}>{component.label} <span aria-hidden="true" className="text-muted-foreground">{value}</span>
+      <input className="block w-full accent-primary" aria-label={component.label ? undefined : "Select a value"} type="range" min={component.min ?? 0} max={component.max} step="any"
+        disabled={disabled} value={value} onChange={(e) => update(e.target.valueAsNumber)} />
+    </label>;
+  },
+  DateTimeInput: ({ component, valuePath }: Props<"DateTimeInput">) => {
+    const { value, update, disabled } = useFormField(valuePath, component.value);
+    const type = a2uiDateInputType(component);
+    return <label className={fieldClass}>{component.label}
+      <input className={inputClass} aria-label={component.label ? undefined : type === "date" ? "Date" : type === "time" ? "Time" : "Date and time"}
+        type={type} autoComplete="off" min={component.min} max={component.max}
+        disabled={disabled} value={value} onChange={(e) => update(e.target.value)} />
+    </label>;
+  },
+  Button: ({ component, children }: Props<"Button">) => {
+    const { disabled, dispatch } = useContext(SurfaceFormContext);
+    const label = children[0]?.component;
+    if (label?.component !== "Text") return null;
+    const appearance = component.variant === "primary" ? "bg-primary text-primary-foreground"
+      : component.variant === "borderless" ? "hover:bg-muted" : "border border-border hover:bg-muted";
+    return <button type="button" disabled={disabled} className={`rounded-md px-3 py-1.5 text-sm wrap-anywhere disabled:opacity-50 ${appearance}`}
+      onClick={(event) => { if (event.detail <= 1) dispatch(component.id, component.action.event.name); }}>{label.text}</button>;
+  },
+};
+
+function actionError(error: unknown) {
+  const body = error instanceof ApiError ? error.body : undefined;
+  const code = body && typeof body === "object" && "error" in body ? body.error : undefined;
+  switch (code) {
+    case "stale_surface": return "This form is out of date. Reload the chat to get the latest version.";
+    case "not_found": case "thread_archived": case "bot_archived": return "This form is no longer available.";
+    case "thread_busy": return "Wait for the current turn to finish, then try again.";
+    case "interrupt_pending": return "Answer the pending request, then try again.";
+    case "invalid_action_values": case "invalid_body": return "Check the form values and try again.";
+    default: return "Could not send the action. Try again.";
+  }
+}
+
+export function SurfaceComposition({ input, children, revision, submitAction }: {
+  input: A2uiComposition; children: ReactNode; revision: number; submitAction: SubmitSurfaceAction | undefined;
+}) {
+  const [values, setValues] = useState(() => new Map<string, A2uiActionValue>());
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const inFlight = useRef(false);
+  const attempt = useRef<{ payload: string; key: string } | undefined>(undefined);
+
+  async function dispatch(componentId: string, actionId: string) {
+    if (!submitAction || inFlight.current) return;
+    const fields = a2uiActionBindings(input, componentId).flatMap(({ key, path }) => values.has(path) ? [[key, values.get(path)]] : []);
+    const action = { componentId, actionId, revision, values: Object.fromEntries(fields) };
+    const payload = JSON.stringify(action);
+    const key = attempt.current?.payload === payload ? attempt.current.key : crypto.randomUUID();
+    const request = A2uiActionRequestSchema.safeParse({ ...action, idempotencyKey: key });
+    if (!request.success) { setError("Check the form values and try again."); return; }
+    attempt.current = { payload, key };
+    inFlight.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      await submitAction(request.data);
+      attempt.current = undefined;
+    } catch (cause) {
+      setError(actionError(cause));
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+
+  return <SurfaceFormContext.Provider value={{ values, disabled: !submitAction || pending,
+    update: (path, value) => setValues((previous) => new Map(previous).set(path, value)),
+    dispatch: (componentId, actionId) => { void dispatch(componentId, actionId); },
+  }}>
+    {children}
+    {pending && <p role="status" className="mt-2 text-sm">Sending to the bot…</p>}
+    {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+  </SurfaceFormContext.Provider>;
+}

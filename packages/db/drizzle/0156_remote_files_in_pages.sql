@@ -1,0 +1,1 @@
+ALTER TABLE "bots" ADD COLUMN "remote_files_in_pages" boolean DEFAULT true NOT NULL;

@@ -1,0 +1,1 @@
+ALTER TABLE "external_effects" ADD CONSTRAINT "external_effects_id_scope_unique" UNIQUE("id","user_id","thread_id","bot_id");

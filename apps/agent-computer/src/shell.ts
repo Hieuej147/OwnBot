@@ -1,0 +1,325 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
+import { type CommandJobStatus, type ProcessFrame, SANDBOX_EGRESS_PROXY_URL, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
+
+/** Python bridge process ids of open owner terminals; their PTY sessions are not strays. */
+export const terminalBridges = new Set<number>();
+
+/**
+ * Commands receive an explicit environment so host credentials and runtime hooks cannot leak.
+ * The proxy variables point to the bot's own egress proxy without credentials. NO_PROXY is empty.
+ */
+export const COMMAND_ENV: Readonly<Record<string, string>> = Object.freeze({
+  PATH: "/usr/local/bin:/usr/bin:/bin",
+  HOME: SANDBOX_WORKSPACE,
+  LANG: "C.UTF-8",
+  TERM: "dumb",
+  TMPDIR: "/tmp",
+  HTTP_PROXY: SANDBOX_EGRESS_PROXY_URL,
+  HTTPS_PROXY: SANDBOX_EGRESS_PROXY_URL,
+  http_proxy: SANDBOX_EGRESS_PROXY_URL,
+  https_proxy: SANDBOX_EGRESS_PROXY_URL,
+  NO_PROXY: "",
+  no_proxy: "",
+});
+
+/** How long a command gets after SIGTERM before SIGKILL, on timeout, abort or after it exits. */
+export const KILL_GRACE_MS = 2_000;
+
+export interface RunCommandOptions {
+  command: string;
+  /** The working directory: a path the caller opened beneath the workspace (e.g. /proc/self/fd/N). */
+  cwd: string;
+  timeoutMs: number;
+  signal: AbortSignal;
+  managed?: true;
+  /** What the command left running once it ended (default: strayProcesses). */
+  strays?: () => number[];
+  /** Gets each frame in order; the exit frame last. */
+  onFrame(frame: ProcessFrame): void;
+}
+
+/** Cuts `text` into pieces of at most `max` UTF-8 bytes at code point boundaries. */
+function pieces(text: string, max: number): string[] {
+  const out: string[] = [];
+  let piece = "";
+  let size = 0;
+  for (const char of text) {
+    const width = Buffer.byteLength(char);
+    if (size + width > max) {
+      out.push(piece);
+      piece = "";
+      size = 0;
+    }
+    piece += char;
+    size += width;
+  }
+  if (piece !== "") out.push(piece);
+  return out;
+}
+
+const killGroup = (child: ChildProcess, signal: NodeJS.Signals): void => {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    // The group is gone.
+  }
+};
+
+/**
+ * SIGKILLs every process in a session, then waits (at most ~1s) until none is left alive. A child
+ * spawned detached leads its own session, and CLIs put helpers in other process groups of that
+ * session (Codex's code-mode host): killing only the group left them running as strays.
+ */
+export async function killSession(sessionId: number | undefined, list: () => ProcessInfo[] = readProcesses): Promise<void> {
+  if (!sessionId) return;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const alive = list().filter((proc) => proc.session === sessionId && proc.state !== "Z" && proc.pid !== process.pid);
+    if (alive.length === 0) return;
+    for (const { pid } of alive) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  session: number;
+  state: string;
+  uid: number;
+}
+
+/**
+ * Reads process entries from /proc. Returns an empty array or skips any process that exits
+ * while being inspected.
+ */
+export function readProcesses(): ProcessInfo[] {
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .map(Number)
+    .flatMap((pid) => {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        const status = readFileSync(`/proc/${pid}/status`, "utf8");
+        const uidMatch = status.match(/^Uid:\s+(\d+)/m);
+        if (!fields[0] || !fields[1] || !fields[3] || !uidMatch) return [];
+        return [{
+          pid,
+          state: fields[0],
+          ppid: Number(fields[1]),
+          session: Number(fields[3]),
+          uid: Number(uidMatch[1]),
+        }];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/**
+ * Pure filter that identifies stray processes.
+ * Excludes:
+ * - init (pid 1) and this API process (selfPid)
+ * - zombie processes (state "Z")
+ * - desktop processes (real UID 1001)
+ * - the active terminal's python bridge process (bridgePids)
+ * - processes in sessions belonging to the terminal (derived from the PTY child whose ppid is a bridge pid).
+ *
+ * A process that escapes the terminal session with setsid has a new session id not matching the
+ * terminal's session leader, so it is still reported as a stray.
+ */
+export function filterStrayProcesses(
+  processes: readonly ProcessInfo[],
+  bridgePids: ReadonlySet<number> = new Set(),
+  selfPid = process.pid,
+): number[] {
+  // Derive terminal session ids: any process whose parent pid is a registered bridge pid (the PTY child).
+  const terminalSessions = new Set<number>();
+  for (const proc of processes) {
+    if (bridgePids.has(proc.ppid)) {
+      terminalSessions.add(proc.session);
+    }
+  }
+
+  const strays: number[] = [];
+  for (const proc of processes) {
+    if (proc.pid === 1 || proc.pid === selfPid) continue;
+    if (proc.state === "Z") continue;
+    // Desktop children can appear after boot. UID 1000 cannot create a process with real UID 1001.
+    if (proc.uid === 1001) continue;
+    // Active terminal python bridge process.
+    if (bridgePids.has(proc.pid)) continue;
+    // Terminal session leader and child processes in the terminal session.
+    // A process that escapes the terminal session with setsid is still a stray.
+    if (terminalSessions.has(proc.session)) continue;
+
+    strays.push(proc.pid);
+  }
+  return strays;
+}
+
+/**
+ * Process ids in this PID namespace other than init (1), this API, desktop processes (uid 1001),
+ * the active terminal bridge, and processes in sessions belonging to the terminal: what a command
+ * left running. setsid or a double fork escapes a process group; the lifecycle removes a computer
+ * with stray processes.
+ */
+export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): number[] {
+  return filterStrayProcesses(readProcesses(), exclude);
+}
+
+/**
+ * Runs `/bin/bash --noprofile --norc -c <command>` in its own process group with COMMAND_ENV.
+ * stdout and stderr go out as frames of at most SANDBOX_FRAME_MAX_BYTES, at most
+ * SANDBOX_OUTPUT_MAX_BYTES in all (the rest is read and dropped: truncated). On timeout or abort
+ * the group gets SIGTERM, then SIGKILL after KILL_GRACE_MS; once the command exits its group is
+ * killed too. Resolves after the one exit frame.
+ */
+export function runCommand(options: RunCommandOptions): Promise<void> {
+  const managed = options.managed === true;
+  const child = spawn(managed ? "/usr/bin/python3" : "/bin/bash", managed
+    ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), options.command]
+    : ["--noprofile", "--norc", "-c", options.command], {
+    cwd: options.cwd,
+    env: { ...COMMAND_ENV },
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let sent = 0;
+  let truncated = false;
+  let timedOut = false;
+  const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+  const emit = (stream: "stdout" | "stderr", text: string): void => {
+    if (text === "" || truncated) return;
+    const room = SANDBOX_OUTPUT_MAX_BYTES - sent;
+    let kept = text;
+    if (Buffer.byteLength(text) > room) {
+      truncated = true;
+      kept = pieces(text, room)[0] ?? "";
+      if (Buffer.byteLength(kept) > room) kept = "";
+    }
+    for (const piece of pieces(kept, SANDBOX_FRAME_MAX_BYTES)) {
+      sent += Buffer.byteLength(piece);
+      options.onFrame({ type: stream, data: piece });
+    }
+  };
+  child.stdout!.on("data", (chunk: Buffer) => emit("stdout", decoders.stdout.write(chunk)));
+  child.stderr!.on("data", (chunk: Buffer) => emit("stderr", decoders.stderr.write(chunk)));
+
+  let killTimer: NodeJS.Timeout | undefined;
+  let pipeTimer: NodeJS.Timeout | undefined;
+  const stop = (): void => {
+    if (managed) child.kill("SIGTERM");
+    else killGroup(child, "SIGTERM");
+    killTimer ??= setTimeout(() => killGroup(child, "SIGKILL"), KILL_GRACE_MS);
+  };
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    stop();
+  }, options.timeoutMs);
+  const onAbort = (): void => stop();
+  options.signal.addEventListener("abort", onAbort, { once: true });
+  if (options.signal.aborted) stop();
+
+  return new Promise((resolve) => {
+    let exitCode: number | null = null;
+    let exited = false;
+    let finished = false;
+    let closed = 0;
+    const finish = (): void => {
+      if (finished || !exited || closed < 2) return;
+      finished = true;
+      clearTimeout(deadline);
+      options.signal.removeEventListener("abort", onAbort);
+      for (const stream of ["stdout", "stderr"] as const) emit(stream, decoders[stream].end());
+      // Background children of the group go with it; their pipes no longer hold the frame back.
+      killGroup(child, "SIGKILL");
+      if (killTimer) clearTimeout(killTimer);
+      if (pipeTimer) clearTimeout(pipeTimer);
+      void killSession(child.pid).finally(() => {
+        options.onFrame({ type: "exit", code: exitCode, timedOut, truncated, clean: (options.strays ?? strayProcesses)().length === 0 });
+        resolve();
+      });
+    };
+    child.on("error", () => {
+      exited = true;
+      closed = 2;
+      finish();
+    });
+    child.on("exit", (code) => {
+      exitCode = code;
+      exited = true;
+      // A background child may keep a pipe open: the group is killed so the pipes close; one that
+      // left the group (setsid) is cut off once the grace is over, and the computer is not clean.
+      if (!managed) killGroup(child, "SIGTERM");
+      pipeTimer = setTimeout(() => {
+        killGroup(child, "SIGKILL");
+        child.stdout!.destroy();
+        child.stderr!.destroy();
+      }, KILL_GRACE_MS).unref();
+      finish();
+    });
+    for (const stream of [child.stdout!, child.stderr!]) {
+      stream.on("close", () => {
+        closed += 1;
+        finish();
+      });
+    }
+  });
+}
+
+/** One managed shell per runtime. Completed results are bounded and live with that runtime. */
+export function createShellJobs(strays: () => number[], run = runCommand) {
+  const jobs = new Map<string, { status: CommandJobStatus; abort: AbortController; done: Promise<void> }>();
+  let active = false;
+  let dirty = false;
+  function status(id: string) {
+    const job = jobs.get(id);
+    return job && { ...job.status };
+  }
+  return {
+    get active() { return active; },
+    get dirty() { return dirty; },
+    status,
+    start(id: string, options: Pick<RunCommandOptions, "command" | "cwd" | "timeoutMs">) {
+      const existing = status(id);
+      if (existing) return existing;
+      if (active || dirty) return undefined;
+      if (jobs.size >= 32) jobs.delete(jobs.keys().next().value!);
+      const abort = new AbortController();
+      const result: CommandJobStatus = { jobId: id, status: "running", exitCode: null, stdout: "", stderr: "", truncated: false };
+      active = true;
+      const done = run({ ...options, signal: abort.signal, managed: true, strays, onFrame(frame) {
+        if (frame.type === "stdout" || frame.type === "stderr") {
+          result[frame.type] += frame.data;
+          return;
+        }
+        dirty = !frame.clean;
+        result.exitCode = frame.code;
+        result.truncated = frame.truncated;
+        result.status = !frame.clean ? "failed" : abort.signal.aborted ? "cancelled" : frame.timedOut ? "timed_out" : frame.code === 0 ? "completed" : "failed";
+        active = false;
+      } }).catch(() => {
+        active = false;
+        dirty = true;
+        result.status = "failed";
+      });
+      jobs.set(id, { status: result, abort, done });
+      return { ...result };
+    },
+    async cancel(id: string) {
+      const job = jobs.get(id);
+      if (job?.status.status === "running") {
+        job.abort.abort();
+        await job.done;
+      }
+      return status(id);
+    },
+  };
+}

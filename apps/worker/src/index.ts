@@ -1,0 +1,100 @@
+import { pathToFileURL } from "node:url";
+import { openArtifactStore, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createBackgroundJobPool, createMemoryEmbedder, createPostgresReconciliationLeadership, createSecretStore, GraphileJobPublisher, GraphileJobWorkerHost } from "@ownbot/adapters";
+import { createDb, databaseUrl, isCurrentBackgroundJob } from "@ownbot/db";
+import { env } from "@ownbot/runner/env.ts";
+import type { AgentRuntime } from "@ownbot/runner/executor/agent-runtime.ts";
+import { createProviderShortCall } from "@ownbot/runner/executor/provider-short-call.ts";
+import { createRemoteAgUiRuntime } from "@ownbot/runner/executor/remote-runtime.ts";
+import { createRemoteCredentialLoader } from "@ownbot/runner/executor/remote-credential.ts";
+import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
+import { createHostOwnerCheck, hostOwnerSettings } from "@ownbot/runner/executor/host-owner.ts";
+import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
+import { createJobReconciler } from "@ownbot/runner/services/background-jobs.ts";
+import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
+import { createScheduleService } from "@ownbot/runner/services/schedules.ts";
+import { sandboxLifecycle } from "@ownbot/runner/sandbox/from-env.ts";
+import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
+import { createToolSources } from "@ownbot/runner/tools/governed.ts";
+import { createMcpMemberCredentialStore } from "@ownbot/runner/services/mcp-member-credentials.ts";
+import { createWebsiteLoginStore } from "@ownbot/runner/services/website-logins.ts";
+
+import { createMessagingDeliveryService } from "@ownbot/runner/services/messaging-delivery.ts";
+import { createWorkerLifecycle, readAuditRetentionDays } from "./lifecycle.ts";
+
+export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle): Promise<void> {
+  const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);
+  const handle = createDb();
+  const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
+  const remoteCredential = createRemoteCredentialLoader(handle.db, secrets);
+  try { await secrets.start(); } catch (error) { await handle.close(); throw error; }
+  const report = (entry?: { event: "queue.message" | "queue.failed"; level: string }) => {
+    if (!entry) logEvent({ event: "queue.reconcile_failed" });
+    else if (entry.event === "queue.failed") logEvent({ event: "queue.failed", level: entry.level });
+    else logEvent({ event: "queue.message", level: entry.level });
+  };
+  const pool = createBackgroundJobPool({ connectionString: databaseUrl(), maxConnections: 4, report });
+  const publisher = new GraphileJobPublisher(pool, report);
+  const reconciler = createJobReconciler({ db: handle.db, publisher, leadership: createPostgresReconciliationLeadership(pool) });
+  const runs = new RunRegistry({ db: handle.db });
+  // Off (undefined) unless SANDBOX_PROVIDER is set: then no sandbox tool and no supervisor call.
+  const sandbox = makeSandbox(handle.db, env.sandbox);
+  const store = await openArtifactStore(env.artifacts);
+  if (!store) logEvent({ event: "artifact.storage_unavailable" });
+  const attachmentStorage = { store, sandbox, maxBytes: env.artifacts.artifactMaxBytes };
+  let failed = false;
+  const workerId = crypto.randomUUID();
+  const host = new GraphileJobWorkerHost(pool, {
+    isCurrent: (receipt) => isCurrentBackgroundJob(handle.db, receipt), report,
+    concurrency: env.routines.maxConcurrent,
+    onFatal: () => { failed = true; void shutdown(); },
+  });
+  const messaging = createMessagingDeliveryService({ db: handle.db, secrets, surface: createMessagingSurface(env.messaging), publicUrl: env.publicUrl });
+  const cli = { db: handle.db, cliSandbox: sandbox, cliOwner: createHostOwnerCheck(handle.db, hostOwnerSettings()) };
+  const memoryEmbedder = env.memoryEmbeddings ? createMemoryEmbedder(env.memoryEmbeddings) : undefined;
+  const worker = createRunWorker({
+    ...cli,
+    attachmentStorage,
+    runtime,
+    messagingDeliver: messaging.deliver,
+    abortMessagingForActor: messaging.abortActor,
+    memoryEmbedder,
+    host, runs, listen: handle.listen,
+    shortCall: createProviderShortCall(cli, sessions),
+    eventPipeline: { ...env.eventPipeline, checkpointMs: Math.min(25, env.eventPipeline.checkpointMs || 25) },
+    remoteRuntime: (bot) => createRemoteAgUiRuntime({ bot, settings: env.remoteAgents, credential: remoteCredential }),
+    cliRuntime: createProviderRuntimes(sessions),
+    ...createToolSources({
+      db: handle.db, secrets, mcp: env.mcp, sandbox,
+      attachments: attachmentStorage,
+      websiteLogins: createWebsiteLoginStore(handle.db, env.secretsKey),
+      loadMemberCredential: createMcpMemberCredentialStore(handle.db, env.secretsKey).load,
+      schedules: createScheduleService(handle.db),
+      memoryEmbedder,
+      composio: env.composio ? { settings: env.composio, client: createComposioClient(env.composio) } : undefined,
+    }),
+  });
+  const lifecycle = createWorkerLifecycle({
+    db: handle.db, workerId, worker, outbox: reconciler, messaging, sandbox, auditRetentionDays, report,
+  });
+  let stopping: Promise<void> | undefined;
+  function shutdown(): Promise<void> {
+    return stopping ??= (async () => {
+      await lifecycle.stop();
+      await publisher.close();
+      await pool.end();
+      await handle.close();
+      process.exitCode = failed ? 1 : 0;
+    })();
+  }
+  process.on("SIGINT", () => { void shutdown(); });
+  process.on("SIGTERM", () => { void shutdown(); });
+  try { await lifecycle.start(); }
+  catch (error) { failed = true; await shutdown(); throw error; }
+  if (stopping) return;
+  logEvent({ event: "worker.ready" });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void startWorker().catch(() => { logEvent({ event: "queue.reconcile_failed" }); process.exitCode = 1; });
+}

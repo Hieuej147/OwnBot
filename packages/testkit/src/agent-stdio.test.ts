@@ -1,0 +1,170 @@
+import { once } from "node:events";
+import { constants, openSync } from "node:fs";
+import { request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { expect, test, vi } from "vitest";
+import type { ActionPermit, SandboxContext } from "@ownbot/adapter-kit";
+import { DockerSandboxProvider } from "@ownbot/adapters";
+import { AGENT_STDIO_PROTOCOL } from "@ownbot/contracts";
+import { createAuthorityCheck } from "../../../apps/agent-computer/src/authority.ts";
+import { agentCatalog } from "../../../apps/agent-computer/src/agent-stdio.ts";
+import { createComputerServer } from "../../../apps/agent-computer/src/server.ts";
+
+const token = "c".repeat(64);
+const permit = {} as ActionPermit;
+
+test("agent stdio survives 120 seconds, refuses another bot and kills the process on Stop", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const botId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const stop = new AbortController();
+  const context = (bot: string, signal = stop.signal): SandboxContext => ({
+    botId: bot, userId, signal,
+    authority: {
+      botId: bot, userId, generation: 1, fence: 1, operationId: crypto.randomUUID(),
+      runId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 5 * 60_000,
+    },
+  });
+  let cleaned!: () => void;
+  const stopped = new Promise<void>((resolve) => { cleaned = resolve; });
+  const server = createComputerServer({
+    token,
+    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+    workspace: {
+      openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
+      read: () => { throw new Error("unexpected read"); },
+      write: () => { throw new Error("unexpected write"); },
+      writeRaw: async () => { throw new Error("unexpected raw write"); },
+      list: () => { throw new Error("unexpected list"); },
+      download: () => { throw new Error("unexpected download"); },
+    },
+    agent: {
+      catalog: new Map([["fake", {
+        command: process.execPath,
+        args: ["-e", "process.stderr.write(String(process.pid)); process.stdin.on('data', data => process.stdout.write(data));"],
+      }]]),
+      retire: () => { throw new Error("unexpected retirement"); },
+    },
+    strays: () => { cleaned(); return []; },
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  const endpoint = { host: "127.0.0.1", port };
+  const provider = new DockerSandboxProvider({
+    supervisorUrl: "http://127.0.0.1:4300",
+    supervisorToken: "s".repeat(40),
+    fetch: async (_url, init) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ profile: "agent" });
+      return Response.json({ providerRef: "computer", generation: 1, endpoint, token, specHash: "a".repeat(64), fresh: true });
+    },
+  });
+  let session: Awaited<ReturnType<typeof provider.openAgentStdio>> | undefined;
+  try {
+    const wrongToken = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request({
+        hostname: endpoint.host, port, path: "/agent/stdio",
+        headers: { authorization: `Bearer ${"d".repeat(64)}`, connection: "Upgrade", upgrade: AGENT_STDIO_PROTOCOL },
+      }, (res) => { res.resume(); resolve(res.statusCode); });
+      req.on("error", reject).end();
+    });
+    expect(wrongToken).toBe(401);
+
+    const current = context(botId);
+    const ref = await provider.provision({ botId, ownerKey: "e".repeat(64), fence: 1, generation: 1, egress: { revision: 0, hosts: [] }, profile: "agent" }, permit, current);
+    const foreign = await provider.openAgentStdio(ref, { profile: "fake" }, permit, context(crypto.randomUUID()));
+    await expect(foreign.events[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: "authority_refused" });
+
+    session = await provider.openAgentStdio(ref, { profile: "fake" }, permit, current);
+    const events = session.events[Symbol.asyncIterator]();
+    const first = await events.next();
+    expect(first.value?.type).toBe("stderr");
+    const pid = Number(Buffer.from(first.value.data, "base64").toString());
+    expect(pid).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(121_000);
+    await session.writeStdin(Buffer.from("Xin chào"));
+    expect(await events.next()).toMatchObject({ value: { type: "stdout", data: Buffer.from("Xin chào").toString("base64") } });
+    stop.abort();
+    await stopped;
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+  } finally {
+    session?.stop();
+    server.close();
+    vi.useRealTimers();
+  }
+});
+
+test("a provider computer starts its locked CLI with the adapter's arguments and the provider's settings only", () => {
+  const base = new Map([["ownbot-test-agent", { command: "/bin/cat", args: [] }]]);
+  expect(agentCatalog(base, {})).toBe(base);
+  const settings = { OWNBOT_AGENT_PROVIDER: "claude", OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/claude", OWNBOT_AGENT_ENV: JSON.stringify(["HOME=/opt/ownbot/provider-home", "DISABLE_TELEMETRY=1"]), OWNBOT_AGENT_KEY_ENV: "ANTHROPIC_API_KEY" };
+  expect(agentCatalog(base, settings).get("claude")).toEqual({ command: "/opt/ownbot/provider-runtime/claude", args: [], env: { HOME: "/opt/ownbot/provider-home", DISABLE_TELEMETRY: "1" }, keyEnv: "ANTHROPIC_API_KEY" });
+  for (const broken of [{ OWNBOT_AGENT_ENTRY: "/workspace/claude" }, { OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/../bin/sh" }, { OWNBOT_AGENT_ENV: JSON.stringify(["lower=1"]) }, { OWNBOT_AGENT_KEY_ENV: "BAD KEY" }]) {
+    expect(() => agentCatalog(base, { ...settings, ...broken })).toThrow(/invalid agent provider settings/);
+  }
+});
+
+test.each([
+  ["natural exit", process.execPath, "process.stdout.write(JSON.stringify({ argv: process.argv.slice(1), home: process.env.HOME, secret: process.env.DATABASE_URL ?? null, flag: process.env.FAKE_FLAG }))", { code: 0 }],
+  ["nonzero exit", process.execPath, "process.exitCode = 23", { code: 23 }],
+  ["signal", process.execPath, "process.kill(process.pid, 'SIGTERM')", { code: null, signal: 15 }],
+  ["missing executable", "/nonexistent-ownbot-test-cli", "", { code: null, failure: "spawn_failed" }],
+  ["output limit", process.execPath, "process.stdin.resume(); process.stderr.write(Buffer.alloc(33 * 1024 * 1024, 65))", { code: null, failure: "output_limit" }],
+] as const)("agent stdio delivers the terminal frame on %s", async (scenario, command, script, termination) => {
+  const botId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const server = createComputerServer({
+    token,
+    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+    workspace: {
+      openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
+      read: () => { throw new Error("unexpected read"); },
+      write: () => { throw new Error("unexpected write"); },
+      writeRaw: async () => { throw new Error("unexpected raw write"); },
+      list: () => { throw new Error("unexpected list"); },
+      download: () => { throw new Error("unexpected download"); },
+    },
+    agent: {
+      catalog: new Map([["fake", {
+        command, args: ["-e", script, "--"],
+        env: { HOME: "/opt/ownbot/provider-home", FAKE_FLAG: "on" },
+      }]]),
+      retire: () => { throw new Error("unexpected retirement"); },
+    },
+    strays: () => [],
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const endpoint = { host: "127.0.0.1", port: (server.address() as AddressInfo).port };
+  const provider = new DockerSandboxProvider({
+    supervisorUrl: "http://127.0.0.1:4300", supervisorToken: "s".repeat(40),
+    fetch: async (_url, init) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ profile: "agent", agentProvider: "claude" });
+      return Response.json({ providerRef: "computer", generation: 1, endpoint, token, specHash: "a".repeat(64), fresh: true });
+    },
+  });
+  const context: SandboxContext = {
+    botId, userId, signal: new AbortController().signal,
+    authority: { botId, userId, generation: 1, fence: 1, operationId: crypto.randomUUID(), runId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 60_000 },
+  };
+  process.env.DATABASE_URL ??= "postgres://worker-only";
+  try {
+    const ref = await provider.provision({ botId, ownerKey: "e".repeat(64), fence: 1, generation: 1, egress: { revision: 1, hosts: [] }, profile: "agent", agentProvider: "claude" }, permit, context);
+    const session = await provider.openAgentStdio(ref, { profile: "fake", args: ["--resume=abc", "two words"] }, permit, context);
+    let output = "";
+    const exits: unknown[] = [];
+    for await (const event of session.events) {
+      if (event.type === "stdout") output += Buffer.from(event.data, "base64").toString();
+      if (event.type === "exit") exits.push(event);
+    }
+    expect(exits).toMatchObject([{ type: "exit", clean: true, ...termination }]);
+    if (scenario === "natural exit") {
+      expect(JSON.parse(output)).toEqual({ argv: ["--resume=abc", "two words"], home: "/opt/ownbot/provider-home", secret: null, flag: "on" });
+    }
+  } finally {
+    server.close();
+  }
+});

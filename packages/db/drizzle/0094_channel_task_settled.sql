@@ -1,0 +1,1 @@
+ALTER TABLE "channel_tasks" ADD COLUMN "settled_at" timestamp with time zone;

@@ -1,0 +1,217 @@
+import { hasActorAccess, lockActorAccess } from "./actor-access.ts";
+import { cancelRunCliApprovals } from "./cli-approvals.ts";
+import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { INTERRUPTED_RUN_ERROR_MESSAGE, JobReceiptSchema, backgroundJobKey, RunLeaseSchema, RunScopeSchema, type JobReceipt, type RunLease, type RunScope } from "@ownbot/contracts";
+import type { Db, DbTransaction } from "../client.ts";
+import { events, externalEffects, jobOutbox, routineTasks, runInterrupts, runs, threads } from "../schema.ts";
+import { lockThreadForWrite } from "./threads.ts";
+import { expireThreadInterrupts } from "./begin-run.ts";
+import { transitionRun } from "./runs.ts";
+import { insertEvents } from "./events.ts";
+import { logRunEvents, type ProjectRunMessages } from "./run-batch.ts";
+import type { Event } from "../schema.ts";
+import type { ThreadEventInput } from "./events.ts";
+import { cancelBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { checkBotHookRunSource } from "./inbound-authorization.ts";
+import { checkMessagingRunSource } from "./messaging-authorization.ts";
+import { hasRunLease, ownedRun } from "./run-fence.ts";
+import { stageRunOutcome } from "./run-outcome.ts";
+import { hasActiveBotAccess, publishBotChanges, publishThreadBotChange } from "./host-access.ts";
+export { hasRunLease } from "./run-fence.ts";
+
+export const RUN_EVENT_CHANNEL = "ownbot_events";
+export const RUN_STOP_CHANNEL = "ownbot_stop";
+
+/** Claim only a queued run. Expired running runs must go through conservative recovery first. */
+export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt; maxConcurrent?: number }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
+  const parsed = RunScopeSchema.safeParse({ userId: input.userId, threadId: input.threadId, runId: input.runId });
+  if (!parsed.success) return undefined;
+  if (!RunLeaseSchema.shape.owner.safeParse(input.owner).success || !Number.isInteger(input.durationMs) || input.durationMs < 1000 || input.durationMs > 300_000) throw new Error("Invalid run lease options");
+  const scope = parsed.data;
+  const maxConcurrent = input.maxConcurrent ?? 8;
+  if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 1000) throw new Error("Invalid run concurrency limit");
+  const receipt = input.receipt ? JobReceiptSchema.parse(input.receipt) : undefined;
+  if (receipt && (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "run.continue", payload: scope }))) return undefined;
+  return db.transaction(async (tx) => {
+    // A single lock covers the aggregate check and claim across every worker and user.
+    await tx.execute(sql`select pg_advisory_xact_lock(14598108)`);
+    const [owned] = await tx.select({ botId: threads.botId }).from(threads).where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId)));
+    if (!owned) return undefined;
+    const actorAllowed = await lockActorAccess(tx, scope.userId);
+    const sourceAllowed = actorAllowed && await checkBotHookRunSource(tx, scope) && await checkMessagingRunSource(tx, scope);
+    await lockThreadForWrite(tx, scope);
+    if (receipt) {
+      const [current] = await tx.select({ id: jobOutbox.id }).from(jobOutbox).where(and(eq(jobOutbox.userId, receipt.userId), eq(jobOutbox.key, receipt.key), eq(jobOutbox.revision, receipt.revision), eq(jobOutbox.operation, "enqueue"))).for("share");
+      if (!current) return undefined;
+    }
+    const [run] = await tx.select().from(runs).where(ownedRun(scope)).for("update");
+    if (!run) return undefined;
+    if (run.status === "running") return "busy";
+    if (run.status !== "queued") return "finished";
+    if (!sourceAllowed || ((run.initiator === "routine" || run.taskId !== null) && !await hasActiveBotAccess(tx, { ...scope, botId: owned.botId }))) {
+      await tx.update(runs).set({ stopRequestedAt: sql`clock_timestamp()` }).where(ownedRun(scope));
+      return "stopping";
+    }
+    if (run.stopRequestedAt) return "stopping";
+    await expireThreadInterrupts(tx, scope);
+    const [active] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1);
+    const [pending] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.status, "pending"))).limit(1);
+    const [first] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "queued"), isNull(runs.stopRequestedAt)))
+      .orderBy(sql`case when ${runs.executionIntent} -> 'resume' <> 'null'::jsonb then 0 else 1 end`, asc(runs.createdAt), asc(runs.id)).limit(1);
+    if (active || pending || first?.id !== run.id) return "busy";
+    if (run.initiator === "routine" || run.taskId !== null) {
+      const [counts] = await tx.select({
+        total: sql<number>`count(*)::int`,
+        user: sql<number>`count(*) filter (where ${threads.userId} = ${scope.userId})::int`,
+      }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
+        .where(and(eq(runs.status, "running"), or(eq(runs.initiator, "routine"), sql`${runs.taskId} is not null`)));
+      if (counts!.total >= maxConcurrent || counts!.user >= 4) return "busy";
+    }
+    const leased = await transitionRun(tx, { ...scope, from: ["queued"], to: "leased" });
+    if (!leased.ok) return "busy";
+    const started = await transitionRun(tx, { ...scope, from: ["leased"], to: "running" });
+    if (!started.ok) throw new Error("Claimed run could not enter running state");
+    const [claimed] = await tx.update(runs).set({ leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'` }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
+    if (claimed?.taskId) await tx.update(routineTasks).set({ status: "running" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, claimed.taskId)));
+    if (claimed) await publishBotChanges(tx, [owned.botId]);
+    return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : "busy";
+  });
+}
+
+export class RunLeaseLostError extends Error {
+  constructor() { super("Run lease is no longer current"); this.name = "RunLeaseLostError"; }
+}
+
+export class RunStopRequestedError extends Error {
+  constructor() { super("Run stop was requested"); this.name = "RunStopRequestedError"; }
+}
+
+/** Post-run title work retains the winning fence; an expired/recovered owner cannot use it. */
+export async function withCompletedRunFence<T>(db: Db, lease: RunLease, action: (tx: DbTransaction) => Promise<T>, options: { accountForCompletedCall?: boolean } = {}): Promise<T> {
+  return db.transaction(async (tx) => {
+    if (!options.accountForCompletedCall && !await lockActorAccess(tx, lease.userId)) throw new RunStopRequestedError();
+    await lockThreadForWrite(tx, lease);
+    const [run] = await tx.select({ id: runs.id }).from(runs).where(and(ownedRun(lease), eq(runs.status, "completed"), eq(runs.leaseFence, lease.fence), isNull(runs.leaseOwner))).for("update");
+    if (!run) throw new RunLeaseLostError();
+    return action(tx);
+  });
+}
+
+/** Database changes only. An outbound call must never hold this transaction open. */
+export async function withRunLease<T>(db: Db, lease: RunLease, scope: { userId: string; threadId: string | null; runId: string | null }, action: (tx: DbTransaction) => Promise<T>, options: { allowStop?: boolean } = {}): Promise<T> {
+  if (lease.userId !== scope.userId || lease.threadId !== scope.threadId || lease.runId !== scope.runId) throw new RunLeaseLostError();
+  return db.transaction(async (tx) => {
+    await lockThreadForWrite(tx, lease);
+    if (!(await hasRunLease(tx, lease, { allowStop: options.allowStop === true }))) {
+      if (options.allowStop !== true && await hasRunLease(tx, lease)) throw new RunStopRequestedError();
+      throw new RunLeaseLostError();
+    }
+    return action(tx);
+  });
+}
+
+/** An expired lease is never revived by a delayed heartbeat. */
+export async function heartbeatRunLease(db: Db, input: RunLease, durationMs: number): Promise<{ stopRequested: boolean } | undefined> {
+  const lease = RunLeaseSchema.parse(input);
+  if (!Number.isInteger(durationMs) || durationMs < 1000 || durationMs > 300_000) throw new Error("Invalid run lease duration");
+  return db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: runs.id }).from(runs).where(and(ownedRun(lease), eq(runs.leaseOwner, lease.owner), eq(runs.leaseFence, lease.fence))).for("update");
+    if (!locked) return undefined;
+    // Check the database clock after obtaining the row lock, including a delayed heartbeat.
+    const [row] = await tx.update(runs).set({ leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${durationMs} * interval '1 millisecond'` }).where(and(ownedRun(lease), eq(runs.status, "running"), eq(runs.leaseOwner, lease.owner), eq(runs.leaseFence, lease.fence), gt(runs.leaseUntil, sql`clock_timestamp()`))).returning({ stop: runs.stopRequestedAt });
+    return row ? { stopRequested: row.stop !== null || !await hasActorAccess(tx, lease.userId) } : undefined;
+  });
+}
+
+/** Missing, malformed, and foreign ids share one result; HTTP mapping remains in the service. */
+export async function requestRunStop(db: Db, input: RunScope): Promise<"requested" | "finished" | undefined> {
+  const parsed = RunScopeSchema.safeParse(input);
+  if (!parsed.success) return undefined;
+  const scope = parsed.data;
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ status: runs.status }).from(runs).where(ownedRun(scope)).for("update");
+    if (!row) return undefined;
+    if (!(["queued", "leased", "running"] as const).includes(row.status as "queued" | "leased" | "running")) return "finished";
+    await tx.update(runs).set({ stopRequestedAt: sql`coalesce(${runs.stopRequestedAt}, clock_timestamp())` }).where(and(ownedRun(scope), inArray(runs.status, ["queued", "leased", "running"])));
+    await tx.execute(sql`select pg_notify(${RUN_STOP_CHANNEL}, ${scope.threadId + ":" + scope.runId})`);
+    return "requested";
+  });
+}
+
+/** Never sweeps live leases or replays a run which may have reached a runtime or an effect. */
+export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: number; maxClaims?: number; userId?: string; repair?: (events: readonly Event[], now: Date) => ThreadEventInput[]; project?: ProjectRunMessages } = {}): Promise<{ requeued: number; settled: number }> {
+  const batchSize = options.batchSize ?? 100;
+  const maxClaims = options.maxClaims ?? 10;
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 || !Number.isInteger(maxClaims) || maxClaims < 1 || maxClaims > 1000) throw new Error("Invalid lease recovery limits");
+  if (options.userId !== undefined && !RunScopeSchema.shape.userId.safeParse(options.userId).success) throw new Error("Invalid lease recovery scope");
+  const due = await db.select({ userId: threads.userId, threadId: runs.threadId, runId: runs.id, fence: runs.leaseFence }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
+    .where(and(eq(runs.status, "running"), lte(runs.leaseUntil, sql`clock_timestamp()`), options.userId ? eq(threads.userId, options.userId) : undefined)).orderBy(asc(runs.leaseUntil), asc(runs.threadId), asc(runs.id)).limit(batchSize);
+  const result = { requeued: 0, settled: 0 };
+  for (const scope of due) {
+    const outcome = await db.transaction(async (tx) => {
+      const [thread] = await tx.select({ id: threads.id }).from(threads).where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId))).for("update");
+      if (!thread) return;
+      const [run] = await tx.select().from(runs).where(and(ownedRun(scope), eq(runs.status, "running"), eq(runs.leaseFence, scope.fence), lte(runs.leaseUntil, sql`clock_timestamp()`))).for("update");
+      if (!run) return;
+      const [event] = await tx.select({ id: events.id }).from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq).limit(1);
+      const effectScope = and(eq(externalEffects.userId, scope.userId), eq(externalEffects.threadId, scope.threadId), or(eq(externalEffects.runId, scope.runId), eq(externalEffects.executedRunId, scope.runId)));
+      const [effect] = await tx.select({ id: externalEffects.id }).from(externalEffects).where(effectScope).limit(1);
+      const [time] = await tx.execute<{ now: Date }>(sql`select clock_timestamp() as now`);
+      const now = new Date(time!.now);
+      const job = { name: "run.continue" as const, payload: { userId: scope.userId, threadId: scope.threadId, runId: scope.runId } };
+      const actorAllowed = await lockActorAccess(tx, scope.userId);
+      if (actorAllowed && !event && !effect && run.executionIntent !== null && !run.stopRequestedAt && run.leaseFence < maxClaims) {
+        // running -> leased -> queued follows the existing run state machine.
+        await transitionRun(tx, { ...scope, from: ["running"], to: "leased" });
+        await transitionRun(tx, { ...scope, from: ["leased"], to: "queued" });
+        if (run.taskId) await tx.update(routineTasks).set({ status: "queued" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
+        // A new revision also replaces a Graphile job still locked by the dead worker.
+        await stageBackgroundJob(tx, { job, availableAt: now });
+        await publishThreadBotChange(tx, scope);
+        return "requeued" as const;
+      }
+      await tx.update(externalEffects).set({ status: "uncertain", updatedAt: now }).where(and(effectScope, eq(externalEffects.status, "executing")));
+      const cancelled = run.stopRequestedAt !== null || !actorAllowed;
+      const settled = await transitionRun(tx, { ...scope, from: ["running"], to: cancelled ? "cancelled" : "failed", finishedAt: now });
+      if (!settled.ok) return;
+      await cancelRunCliApprovals(tx, scope);
+      if (run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
+      const history = await tx.select().from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq);
+      await logRunEvents(tx, { ...scope, createdAt: now, project: options.project ?? (() => []), events: [
+        ...(!event ? [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId, input: { threadId: scope.threadId, runId: scope.runId, messages: [] } } }] : []),
+        ...(options.repair?.(history, now) ?? []),
+        { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: cancelled ? "cancelled" : "interrupted", message: cancelled ? "The run was cancelled." : INTERRUPTED_RUN_ERROR_MESSAGE } },
+      ] });
+      await cancelBackgroundJob(tx, job);
+      await stageRunOutcome(tx, scope.userId, settled.run);
+      await tx.execute(sql`select pg_notify(${RUN_EVENT_CHANNEL}, ${scope.threadId})`);
+      await publishThreadBotChange(tx, scope);
+      return "settled" as const;
+    });
+    if (outcome) result[outcome]++;
+  }
+  return result;
+}
+
+/** Stop before execution gets a terminal envelope without inserting a routine prompt into a busy thread. */
+export async function settleQueuedRunStop(db: Db, scope: RunScope): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await lockThreadForWrite(tx, scope);
+    const [run] = await tx.select().from(runs).where(and(ownedRun(scope), eq(runs.status, "queued"))).for("update");
+    if (!run?.stopRequestedAt) return false;
+    const [active] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1);
+    if (active) return false;
+    const now = new Date();
+    const settled = await transitionRun(tx, { ...scope, from: ["queued"], to: "cancelled", finishedAt: now });
+    if (!settled.ok) return false;
+    const [started] = await tx.select({ id: events.id }).from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq).limit(1);
+    await insertEvents(tx, { threadId: scope.threadId, createdAt: now, events: [
+      ...(!started ? [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId, input: { threadId: scope.threadId, runId: scope.runId, messages: [] } } }] : []),
+      { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "cancelled", message: "The run was cancelled." } },
+    ] });
+    await stageRunOutcome(tx, scope.userId, settled.run);
+    if (run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
+    await publishThreadBotChange(tx, scope);
+    return true;
+  });
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "paths": {
+      "@ownbot/contracts": ["./packages/contracts/src/index.ts"],
+      "@ownbot/core": ["./packages/core/src/index.ts"],
+      "@ownbot/adapter-kit": ["./packages/adapter-kit/src/index.ts"],
+      "@ownbot/adapters": ["./packages/adapters/src/index.ts"],
+      "@ownbot/runner": ["./packages/runner/src/index.ts"],
+      "@ownbot/runner/*": ["./packages/runner/src/*"],
+      "@ownbot/db": ["./packages/db/src/index.ts"],
+      "@ownbot/db/migration-test-db": ["./packages/db/src/migration-test-db.ts"],
+      "@ownbot/db/test-seed": ["./packages/db/src/test-seed.ts"],
+      "@ownbot/server": ["./apps/server/src/index.ts"],
+      "@ownbot/web": ["./apps/web/src/index.ts"],
+      "@ownbot/testkit": ["./packages/testkit/src/index.ts"],
+      "@ownbot/client-core": ["./packages/client-core/src/index.ts"]
+    },
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true
+  }
+}

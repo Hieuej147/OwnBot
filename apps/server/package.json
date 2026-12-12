@@ -1,0 +1,28 @@
+{
+  "name": "@ownbot/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "NODE_ENV=production node --experimental-transform-types src/index.ts",
+    "dev": "node --import ../../packages/dev-tools/load-host-env.ts --import tsx src/index.ts"
+  },
+  "dependencies": {
+    "@ag-ui/core": "1.0.5",
+    "@better-auth/drizzle-adapter": "1.7.14",
+    "@hono/node-server": "2.1.11",
+    "@ownbot/adapter-kit": "*",
+    "@ownbot/adapters": "*",
+    "@ownbot/contracts": "*",
+    "@ownbot/core": "*",
+    "@ownbot/db": "*",
+    "@ownbot/runner": "*",
+    "better-auth": "1.7.14",
+    "fflate": "0.8.3",
+    "hono": "4.13.23",
+    "zod": "3.25.76"
+  }
+}

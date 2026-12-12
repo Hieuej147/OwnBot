@@ -1,0 +1,17 @@
+# Adapted the host check service pattern from rakazo/infra/systemd/rakazo-host-check.service.
+[Unit]
+Description=Check OwnBot production health and backup freshness
+After=docker.service
+OnFailure=ownbot-alert@%n.service
+
+[Service]
+Type=oneshot
+User=ownbot
+SupplementaryGroups=docker
+WorkingDirectory=/srv/ownbot
+EnvironmentFile=/etc/ownbot/backup.env
+ExecStart=/usr/bin/python3 -B /srv/ownbot/infra/compose/health-check.py
+UMask=0077
+TimeoutStartSec=60s
+PrivateTmp=true
+NoNewPrivileges=true

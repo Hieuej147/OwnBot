@@ -1,0 +1,1 @@
+ALTER TABLE "threads" ADD CONSTRAINT "threads_title_has_source_check" CHECK (("threads"."title" is null) = ("threads"."title_source" is null));

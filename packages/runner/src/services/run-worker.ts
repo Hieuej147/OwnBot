@@ -1,0 +1,167 @@
+import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
+import type { MemoryEmbedder } from "@ownbot/adapters";
+import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
+import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
+import { ACTOR_REVOKED_CHANNEL, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, deferBackgroundJob, getThreadForUser, heartbeatRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { env } from "../env.ts";
+import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
+import { admitRun } from "../executor/admit-run.ts";
+import { RunRefusedError } from "../executor/run-errors.ts";
+import { recoverWorkerLeases } from "../executor/lease-recovery.ts";
+import type { RunRegistry } from "../executor/run-registry.ts";
+import type { ProviderShortCall } from "../executor/provider-short-call.ts";
+import { createThreadTitler } from "../executor/thread-title.ts";
+import { logEvent } from "../logging/logger.ts";
+import { channelTaskMessage } from "./channels.ts";
+import { routeChannelSend } from "./channel-routing.ts";
+import { summarizeChannel } from "./channel-summary.ts";
+import { reviewMemory } from "./memory-review.ts";
+import { createMemorySyncHandler } from "./semantic-memory.ts";
+import type { SubscribeRunEvents } from "./event-tail.ts";
+import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
+
+export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder }) {
+  const owner = deps.owner ?? crypto.randomUUID();
+  const leaseMs = 30_000;
+  const active = new Map<string, { userId: string; check(): Promise<void> }>();
+  const previews = deps.listen ? createRunPreviewPublisher(deps.db) : undefined;
+  let subscription: { unlisten(): Promise<void> } | undefined;
+  let recoveryTimer: ReturnType<typeof setInterval> | undefined;
+  let recovering: Promise<unknown> | undefined;
+  // Recovery settles runs without finishRun; their held memory changes are dropped after it.
+  const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
+  const handlers: BackgroundJobHandlers = {
+    "run.continue": async (scope, receipt) => {
+      const lease = await claimRunLease(deps.db, { ...scope, owner, durationMs: leaseMs, receipt, maxConcurrent: env.routines.maxConcurrent });
+      if (lease === "busy") { await deferBackgroundJob(deps.db, receipt); return; }
+      if (lease === "stopping") {
+        if (await settleQueuedRunStop(deps.db, scope)) await retireBackgroundJob(deps.db, receipt);
+        else await deferBackgroundJob(deps.db, receipt);
+        return;
+      }
+      if (!lease || lease === "finished") { await retireBackgroundJob(deps.db, receipt); return; }
+      const intent = await loadExecutionIntent(deps.db, scope);
+      const thread = await getThreadForUser(deps.db, scope);
+      if (!intent || !thread) throw new Error("Claimed execution intent is missing");
+      await markRoutineExecutionStarted(deps.db, lease);
+      let checking: Promise<void> | undefined;
+      const check = () => checking ??= (async () => {
+        try {
+          const state = await heartbeatRunLease(deps.db, lease, leaseMs);
+          const access = state && await hasActiveBotAccess(deps.db, { ...scope, botId: thread.botId });
+          const hostOwner = access && intent.bot.provider ? await getHostOwnerId(deps.db) : undefined;
+          const sharedCli = !hostOwner || hostOwner === scope.userId || await hasSharedCliAccess(deps.db, { ...scope, botId: thread.botId });
+          if (!state || state.stopRequested || !access || !sharedCli) deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
+        } catch {
+          // An uncertain heartbeat never grants permission to keep calling providers.
+          deps.runs.stop({ ...scope, reason: "shutdown" });
+        }
+      })().finally(() => { checking = undefined; });
+      const key = `${scope.threadId}:${scope.runId}`;
+      active.set(key, { userId: scope.userId, check });
+      const timer = setInterval(() => { void check(); }, 500);
+      const titleThread = createThreadTitler({
+        db: deps.db, runtime: deps.runtime, shortCall: deps.shortCall,
+        verify: () => withCompletedRunFence(deps.db, lease, async () => {}),
+        writeUsage: (record) => withCompletedRunFence(deps.db, lease, (tx) => insertUsageRecord(tx, record), { accountForCompletedCall: true }),
+        writeTitle: (job, title) => withCompletedRunFence(deps.db, lease, (tx) => setGeneratedTitle(tx, { userId: job.userId, threadId: job.threadId, title })),
+      });
+      try {
+        await startClaimedRun({
+          ...deps, lease, titleThread, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
+          ...(previews ? { publishPreview: previews.publish } : {}),
+          eventPipeline: { checkpointMs: 25, batchMaxBytes: 65_536, batchMaxFrames: 512, ...deps.eventPipeline },
+        }, {
+          actorId: scope.userId, thread, runId: scope.runId, bot: intent.bot, userMessages: intent.userMessages,
+          initiator: intent.initiator, botMessage: intent.botMessage, thinkingLevel: intent.thinkingLevel, untrustedPayload: intent.untrustedPayload,
+          continuesRoutine: intent.continuesRoutine, admitted: intent.admitted, resume: intent.resume,
+          compactContext: intent.compactContext, webChat: intent.webChat,
+          surfaceAction: intent.surfaceAction,
+        }, intent.resumed, intent.remote);
+      } finally {
+        clearInterval(timer); active.delete(key); await checking;
+      }
+      await retireBackgroundJob(deps.db, receipt);
+    },
+    "routine.recover": (scope, receipt) => recoverRoutine(deps.db, scope, receipt, nextRoutineRun),
+    "routine.wakeup": async (scope, receipt) => {
+      const input = { ...scope, scheduledFor: new Date(scope.scheduledFor) };
+      if (await deferEarlyRoutineWakeup(deps.db, input)) return;
+      await offerDueSchedule(deps.db, { ...input, durable: true, minIntervalMs: ROUTINE_MIN_INTERVAL_MS, next: nextRoutineRun });
+      await retireBackgroundJob(deps.db, receipt);
+      await recordCoalescedBatch(deps.db, { userId: scope.userId, next: nextRoutineRun });
+    },
+    "messaging.deliver": deps.messagingDeliver ?? (async () => { throw new Error("Messaging delivery is not enabled"); }),
+    "bot.reply": (scope, receipt) => relayBotReply(deps.db, scope, receipt),
+    "chat.queue": (scope, receipt) => dispatchChatQueue(deps.db, scope, receipt, async (tx, { bot, thread, messages }) => {
+      const runId = crypto.randomUUID();
+      try {
+        await admitRun(tx, { actorId: scope.userId, bot, thread, runId, userMessages: messages, webChat: true }, { fromChatQueue: true });
+        return runId;
+      } catch (error) {
+        if (error instanceof ThreadBusyError || error instanceof RunRefusedError) return undefined;
+        throw error;
+      }
+    }),
+    "bot.delivery": (scope, receipt) => dispatchBotDelivery(deps.db, scope, receipt, async (tx, delivery) => {
+      const runId = crypto.randomUUID();
+      const { bot, thread, messages } = delivery;
+      const userMessages = messages.map(({ text, botMessage, attachments }) => ({ id: crypto.randomUUID(), text, botMessage, attachments }));
+      try {
+        // A joined turn is attributed to its first message; each message keeps its own sender.
+        await admitRun(tx, {
+          actorId: scope.userId, bot, thread, runId, initiator: "bot", botMessage: messages[0]!.botMessage, userMessages,
+        });
+      } catch (error) {
+        if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return undefined;
+        throw error;
+      }
+      return { runId, messageIds: userMessages.map(({ id }) => id) };
+    }),
+    // The person asked this bot in the channel: the run is theirs, and its answer goes back to the channel.
+    "channel.task": (scope, receipt) => dispatchChannelTask(deps.db, scope, receipt, async (tx, { bot, thread, context }) => {
+      const runId = crypto.randomUUID();
+      try {
+        await admitRun(tx, {
+          actorId: scope.userId, bot, thread, runId, initiator: context.task.rootInitiator,
+          userMessages: [{ id: crypto.randomUUID(), text: channelTaskMessage(context), attachments: context.request.attachments ?? undefined }],
+        });
+      } catch (error) {
+        if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return undefined;
+        throw error;
+      }
+      return { runId };
+    }),
+    "channel.result": (scope, receipt) => postChannelTaskResult(deps.db, scope, receipt),
+    "channel.route": (scope, receipt) => routeChannelSend(deps, scope, receipt),
+    "channel.summary": (scope, receipt) => summarizeChannel(deps, scope, receipt),
+    "memory.review": (scope, receipt) => reviewMemory({ ...deps, semanticMemoryEnabled: deps.memoryEmbedder !== undefined }, scope, receipt),
+    "memory.sync": createMemorySyncHandler(deps.db, deps.memoryEmbedder),
+    "teach.expire": (scope, receipt) => expireTeachSession(deps.db, scope, receipt),
+  };
+  return {
+    handlers,
+    async start() {
+      const revocations = await deps.listen?.(ACTOR_REVOKED_CHANNEL, (userId) => {
+        deps.abortMessagingForActor?.(userId);
+        for (const run of active.values()) if (run.userId === userId) void run.check();
+      }).catch(() => undefined);
+      const stops = await deps.listen?.("ownbot_stop", (key) => { void active.get(key)?.check(); });
+      const steers = await deps.listen?.(RUN_STEER_CHANNEL, (threadId) => { deps.runs.steer(threadId); });
+      const replay = deps.listen && await previews?.receiveRequests(deps.listen, (scope) => deps.runs.latestPreviews(scope)).catch(() => {
+        logEvent({ event: "run.preview_subscription_failed" });
+      });
+      subscription = { async unlisten() { await Promise.all([stops?.unlisten(), steers?.unlisten(), replay?.unlisten(), revocations?.unlisten()]); } };
+      await recover();
+      if (deps.memoryEmbedder) await stageMissingBotMemoryEmbeddings(deps.db, deps.memoryEmbedder);
+      await deps.host.start(handlers);
+      recoveryTimer = setInterval(() => { void recover().catch(() => logEvent({ event: "queue.reconcile_failed" })); }, 5000);
+    },
+    async stop() {
+      if (recoveryTimer) clearInterval(recoveryTimer);
+      await deps.runs.shutdown(env.runLimits.shutdownGraceMs);
+      try { await deps.host.stop(); }
+      finally { await recovering; await subscription?.unlisten(); }
+    },
+  };
+}

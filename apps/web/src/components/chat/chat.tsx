@@ -1,0 +1,71 @@
+import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
+import type { ReactNode } from "react";
+import type { Bot } from "../../lib/bots/types";
+import { STEERABLE_PROVIDERS } from "@ownbot/contracts";
+import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
+import { cn } from "../../lib/utils";
+import { useChatHistory } from "../../lib/threads/queries";
+import { ThreadReactionsProvider } from "../reactions/thread-reactions";
+import ChatSkeleton from "./chat-skeleton";
+import Composer from "./composer";
+import EmptyChat from "./empty-chat";
+import ContextTimeline from "./context-dividers";
+import RunErrorNotice from "./run-error-notice";
+import ThreadActivity from "./thread-activity";
+import BotMailbox from "./bot-mailbox";
+import AwaitingReplies from "./awaiting-replies";
+import LiveSteered from "./live-steered";
+import { TurnStepsProvider } from "./tool-card";
+import WaitingForYou from "../approvals/waiting";
+import SkillQuestionCard from "./skill-question-card";
+
+const CONTENT_WIDTH = "mx-auto w-full max-w-3xl px-4 md:px-6";
+
+/** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
+export default function Chat({ bot, motion, threadId, overlay, waitingApproval }: {
+  bot: Bot;
+  motion: AvatarMotionId;
+  threadId: string | undefined;
+  overlay?: ReactNode;
+  waitingApproval?: boolean | undefined;
+}) {
+  const { data } = useChatHistory(threadId);
+  const skillLearning = data?.skillLearning;
+  const activityMotion = motion === "hatch" || motion === "waiting" || motion === "failed" || motion === "rate-limited"
+    ? motion : undefined;
+  return (
+    <ThreadReactionsProvider>
+      <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto">
+            <div className={cn(CONTENT_WIDTH, "py-6")}>
+              <AuiIf condition={({ thread }) => thread.isLoading && !thread.isRunning && thread.messages.length === 0}>
+                <ChatSkeleton />
+              </AuiIf>
+              {!data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
+                <EmptyChat bot={bot} motion={motion} />
+              </AuiIf>}
+              <TurnStepsProvider bot={bot} motion={activityMotion} waitingApproval={waitingApproval}>
+                <ContextTimeline threadId={threadId} />
+                {threadId && skillLearning?.questions.map((question) => (
+                  <SkillQuestionCard key={question.id} question={question} canSave={skillLearning.canSave} threadId={threadId} />
+                ))}
+                <LiveSteered />
+                <BotMailbox />
+                <ThreadActivity bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
+              </TurnStepsProvider>
+              <RunErrorNotice />
+            </div>
+          </ThreadPrimitive.Viewport>
+          {overlay}
+        </div>
+        <div className={cn(CONTENT_WIDTH, "pb-4 md:pb-6")}>
+          {/* A remote agent's ask_user waits on the same live interrupt as a CLI bot's question. */}
+          {threadId && <WaitingForYou liveThreadId={threadId} botName={() => bot.name} />}
+          <AwaitingReplies />
+          <Composer busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
+        </div>
+      </ThreadPrimitive.Root>
+    </ThreadReactionsProvider>
+  );
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "bot_memories" ADD CONSTRAINT "bot_memories_scope_id_unique" UNIQUE("user_id","bot_id","id");

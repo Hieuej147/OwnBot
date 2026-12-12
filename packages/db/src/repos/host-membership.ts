@@ -1,0 +1,241 @@
+import { publishBotChanges } from "./host-access.ts";
+import { lockActorAccess } from "./actor-access.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
+import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
+import type { Db, DbTransaction } from "../client.ts";
+import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, schedules, sessions, users, userRoles } from "../schema.ts";
+import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
+import { pauseRoutines } from "./routine-pauses.ts";
+
+const INVITATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const DEVICE_LIFETIME_MS = 90 * INVITATION_LIFETIME_MS;
+const newSecret = () => randomBytes(32).toString("base64url");
+const digest = (secret: string) => createHash("sha256").update(secret).digest("hex");
+
+function invitationFields() {
+  return { id: hostInvitations.id, email: hostInvitations.email, role: hostInvitations.role, expiresAt: hostInvitations.expiresAt };
+}
+
+function openInvitation(at: Date) {
+  return and(isNull(hostInvitations.acceptedAt), isNull(hostInvitations.revokedAt), gt(hostInvitations.expiresAt, at));
+}
+
+function mayManageInvitation(actor: UserRole | undefined, role: "admin" | "member"): boolean {
+  return actor !== undefined && mayManageHostRole(actor, role) && (role === "member" || actor === "owner");
+}
+
+export async function hasInvitation(db: Db, email: string): Promise<boolean> {
+  const [invite] = await db.select({ id: hostInvitations.id }).from(hostInvitations)
+    .where(and(eq(hostInvitations.email, normalizeEmail(email)), openInvitation(new Date()))).limit(1);
+  return invite !== undefined;
+}
+
+export async function listHostInvitations(db: Db) {
+  return db.select(invitationFields()).from(hostInvitations)
+    .where(openInvitation(new Date()))
+    .orderBy(desc(hostInvitations.expiresAt));
+}
+
+export async function createHostInvitation(db: Db, input: { actorId: string; role: "admin" | "member"; email: string }) {
+  const email = normalizeEmail(input.email);
+  const code = newSecret();
+  return db.transaction(async (tx) => {
+    if (!await lockActorAccess(tx, input.actorId)) return undefined;
+    const actorRole = await getUserRole(tx, input.actorId);
+    if (!mayManageInvitation(actorRole, input.role) || !await getHostOwnerId(tx)) return undefined;
+    const [invitation] = await tx.insert(hostInvitations).values({
+      email, role: input.role, codeHash: digest(code), createdBy: input.actorId,
+      expiresAt: new Date(Date.now() + INVITATION_LIFETIME_MS),
+    }).returning(invitationFields());
+    await recordAuthEvent(tx, {
+      type: "person.invitation_created", userId: input.actorId, role: input.role,
+      target: { invitationId: invitation!.id },
+    });
+    return { ...invitation!, code };
+  });
+}
+
+export async function revokeHostInvitation(db: Db, input: { actorId: string; id: string }): Promise<"revoked" | "not_found" | "forbidden"> {
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    const [row] = await tx.select(invitationFields()).from(hostInvitations)
+      .where(and(eq(hostInvitations.id, input.id), openInvitation(now))).for("update");
+    if (!row) return "not_found";
+    const [actor] = await tx.select({ role: userRoles.role }).from(userRoles)
+      .where(eq(userRoles.userId, input.actorId)).for("share");
+    if (!mayManageInvitation(actor?.role, row.role)) return "forbidden";
+    await tx.update(hostInvitations).set({ revokedAt: now }).where(eq(hostInvitations.id, row.id));
+    await recordAuthEvent(tx, { type: "person.invitation_revoked", userId: input.actorId, target: { invitationId: row.id } });
+    return "revoked";
+  });
+}
+
+async function hasBrowserSession(tx: DbTransaction, userId: string, sessionId: string) {
+  const [browser] = await tx.select({ id: sessions.id }).from(sessions).where(and(
+    eq(sessions.id, sessionId), eq(sessions.userId, userId), gt(sessions.expiresAt, new Date()),
+  )).for("key share");
+  return Boolean(browser) && await isCurrentBrowserSession(tx, userId, sessionId);
+}
+
+/** A verified, cookie-authenticated identity consumes a code only for its own email. */
+export async function acceptHostInvitation(db: Db, input: { userId: string; sessionId: string; email: string; code: string }): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [person] = await tx.select({ email: users.email }).from(users).where(eq(users.id, input.userId)).for("update");
+    if (!person || normalizeEmail(person.email) !== normalizeEmail(input.email)
+      || await isEmailRevoked(tx, person.email) || await getUserRole(tx, input.userId)
+      || !await hasBrowserSession(tx, input.userId, input.sessionId)) return false;
+    const now = new Date();
+    const [invite] = await tx.update(hostInvitations).set({ acceptedAt: now }).where(and(
+      eq(hostInvitations.codeHash, digest(input.code)), eq(hostInvitations.email, normalizeEmail(input.email)), openInvitation(now),
+    )).returning({ id: hostInvitations.id, role: hostInvitations.role });
+    if (!invite) return false;
+    await tx.insert(userRoles).values({ userId: input.userId, role: invite.role });
+    await recordAuthEvent(tx, {
+      type: "person.invitation_accepted", userId: input.userId, personId: input.userId, role: invite.role,
+      target: { invitationId: invite.id },
+    });
+    return true;
+  });
+}
+
+export async function listHostAccess(db: Db, userId: string) {
+  const [botGrants, mcpGrants] = await Promise.all([
+    db.select({ botId: hostBotGrants.botId, level: hostBotGrants.level }).from(hostBotGrants).where(eq(hostBotGrants.userId, userId)),
+    db.select({ id: hostMcpGrants.serverId }).from(hostMcpGrants).where(eq(hostMcpGrants.userId, userId)),
+  ]);
+  return { bots: botGrants.map(({ botId }) => botId), botLevels: botGrants, mcpServers: mcpGrants.map(({ id }) => id) };
+}
+
+export type HostAccessChange = { personId: string; resourceId: string } & (
+  | { kind: "bot"; level: BotAccessLevel; termsAccepted: boolean }
+  | { kind: "mcp"; allow: boolean }
+);
+
+export async function updateHostAccess(db: Db, input: HostAccessChange & { actorId: string }): Promise<"changed" | "not_found" | "provider_terms_required" | "unsupported_shared_provider" | "forbidden"> {
+  return db.transaction(async (tx) => {
+    const role = await getUserRole(tx, input.actorId);
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, input.personId)).for("no key update");
+    const targetRole = await getUserRole(tx, input.personId);
+    if (!targetRole || targetRole === "owner" || !await lockActorAccess(tx, input.personId)) return "not_found";
+    if (!await lockActorAccess(tx, input.actorId)) return "forbidden";
+    if (!role || !mayManageHostRole(role, targetRole)) return "forbidden";
+    const person = { userId: input.personId };
+    let target: AuditTarget;
+    if (input.kind === "bot") {
+      const [bot] = await tx.select({ id: bots.id, provider: bots.provider, memberPrivate: bots.memberPrivate }).from(bots)
+        .where(and(eq(bots.id, input.resourceId), isNull(bots.archivedAt))).for("share");
+      if (!bot || bot.memberPrivate) return "not_found";
+      if (input.level !== "none" && bot.provider) {
+        if (role !== "owner") return "forbidden";
+        if (!supportsSharedProvider(bot.provider)) return "unsupported_shared_provider";
+        if (!input.termsAccepted) return "provider_terms_required";
+      }
+      if (input.level !== "none") await tx.insert(hostBotGrants).values({ ...person, botId: bot.id, level: input.level })
+        .onConflictDoUpdate({ target: [hostBotGrants.userId, hostBotGrants.botId], set: { level: input.level } });
+      else {
+        await tx.delete(hostBotGrants).where(and(eq(hostBotGrants.userId, person.userId), eq(hostBotGrants.botId, bot.id)));
+        if (targetRole === "member") {
+          await pauseRoutines(tx, and(eq(schedules.userId, person.userId), eq(schedules.botId, bot.id))!, input.actorId, "access_revoked");
+          await tx.update(botComputers).set({ dirty: true, updatedAt: sql`clock_timestamp()` }).where(and(
+            eq(botComputers.userId, person.userId), eq(botComputers.botId, bot.id),
+            inArray(botComputers.state, ["booting", "running", "suspending", "error"]),
+          ));
+        }
+      }
+      await publishBotChanges(tx, [bot.id], input.level === "none" ? { also: [person.userId] } : undefined);
+      target = { botId: bot.id, outcome: input.level };
+    } else {
+      const [server] = await tx.select({ id: mcpServers.id }).from(mcpServers).where(eq(mcpServers.id, input.resourceId)).for("share");
+      if (!server) return "not_found";
+      if (input.allow) await tx.insert(hostMcpGrants).values({ ...person, serverId: server.id }).onConflictDoNothing();
+      else {
+        await tx.delete(hostMcpGrants).where(and(eq(hostMcpGrants.userId, person.userId), eq(hostMcpGrants.serverId, server.id)));
+        await tx.delete(mcpMemberCredentials).where(and(eq(mcpMemberCredentials.userId, person.userId), eq(mcpMemberCredentials.serverId, server.id)));
+      }
+      target = { serverId: server.id, outcome: input.allow ? "granted" : "revoked" };
+    }
+    await recordAuthEvent(tx, {
+      type: input.kind === "bot" ? "person.bot_access_changed" : "person.mcp_access_changed",
+      userId: input.actorId, personId: input.personId, target,
+    });
+    return "changed";
+  });
+}
+
+export async function listHostMemberProviders(db: Db) {
+  const rows = await db.select().from(hostMemberProviders);
+  return rows.map(({ provider }) => provider).sort();
+}
+
+export async function updateHostMemberProvider(db: Db, input: { actorId: string; provider: ProviderId; allow: boolean; termsAccepted: boolean }) {
+  return db.transaction(async (tx) => {
+    if (await getHostOwnerId(tx) !== input.actorId) return "forbidden" as const;
+    if (!supportsSharedProvider(input.provider)) return "unsupported_shared_provider" as const;
+    if (input.allow && !input.termsAccepted) return "provider_terms_required" as const;
+    if (input.allow) await tx.insert(hostMemberProviders).values({ provider: input.provider }).onConflictDoNothing();
+    else {
+      await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
+      await pauseRoutines(tx, sql`exists (select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`, input.actorId, "access_revoked");
+    }
+    await recordAuthEvent(tx, {
+      type: "person.member_provider_changed", userId: input.actorId,
+      target: { provider: input.provider, outcome: input.allow ? "granted" : "revoked" },
+    });
+    return "changed" as const;
+  });
+}
+
+const browserFields = {
+  id: sessions.id, userId: sessions.userId, name: sessions.userAgent, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt,
+};
+const deviceFields = {
+  id: hostDeviceKeys.id, userId: hostDeviceKeys.userId, name: hostDeviceKeys.name, createdAt: hostDeviceKeys.createdAt, expiresAt: hostDeviceKeys.expiresAt,
+};
+
+export async function listHostSessions(db: Db, userId: string) {
+  const now = new Date();
+  const [browser, devices] = await Promise.all([
+    db.select(browserFields).from(sessions).where(and(eq(sessions.userId, userId), gt(sessions.expiresAt, now))),
+    db.select(deviceFields).from(hostDeviceKeys).where(and(eq(hostDeviceKeys.userId, userId), gt(hostDeviceKeys.expiresAt, now))),
+  ]);
+  return [...browser.map((row) => ({ ...row, kind: "browser" as const })), ...devices.map((row) => ({ ...row, kind: "device" as const }))]
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+}
+
+export async function createHostDeviceKey(db: Db, userId: string, browserSessionId: string, name: string) {
+  const key = "obd_" + newSecret();
+  return db.transaction(async (tx) => {
+    const [user] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).for("update");
+    if (!user || await isEmailRevoked(tx, user.email) || !await getUserRole(tx, userId)) return undefined;
+    if (!await hasBrowserSession(tx, userId, browserSessionId)) return undefined;
+    const [row] = await tx.insert(hostDeviceKeys).values({
+      userId, name, keyHash: digest(key), expiresAt: new Date(Date.now() + DEVICE_LIFETIME_MS),
+    }).returning(deviceFields);
+    await recordAuthEvent(tx, {
+      type: "session.device_key_created", userId, personId: userId, target: { sessionId: row!.id },
+    });
+    return { ...row!, kind: "device" as const, key };
+  });
+}
+
+export async function findDeviceUser(db: Db, key: string) {
+  const [row] = await db.select({ id: users.id, email: users.email, name: users.name }).from(hostDeviceKeys)
+    .innerJoin(users, eq(users.id, hostDeviceKeys.userId))
+    .where(and(eq(hostDeviceKeys.keyHash, digest(key)), gt(hostDeviceKeys.expiresAt, new Date())));
+  return row;
+}
+
+export async function revokeHostSession(db: Db, input: { actorId: string; userId: string; id: string; kind: "browser" | "device" }) {
+  return db.transaction(async (tx) => {
+    const [row] = input.kind === "browser"
+      ? await tx.delete(sessions).where(and(eq(sessions.id, input.id), eq(sessions.userId, input.userId))).returning({ id: sessions.id })
+      : await tx.delete(hostDeviceKeys).where(and(eq(hostDeviceKeys.id, input.id), eq(hostDeviceKeys.userId, input.userId))).returning({ id: hostDeviceKeys.id });
+    if (!row) return false;
+    await recordAuthEvent(tx, {
+      type: "session.revoked", userId: input.actorId, personId: input.userId, target: { sessionId: input.id },
+    });
+    return true;
+  });
+}

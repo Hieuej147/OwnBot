@@ -1,0 +1,52 @@
+# Model providers
+
+Use a provider CLI inside OwnBot’s Docker sandbox, or connect an external AG-UI agent that calls your model API.
+
+## Install and connect a provider CLI
+
+1. Enable [Docker computers](computers.md#enable-computers). Open **Settings → Providers** as the owner.
+2. Open the provider and select **Install**. The supervisor installs a release pinned by OwnBot and verifies its download.
+3. Select **Connect account** when the provider offers sign-in. Follow the link, enter the device code, or paste the provider’s response when prompted. Select **Use API key** if your provider supports that option.
+4. Wait for the provider to become ready. In the bot editor, choose **Provider CLI**, select the provider, and choose a model if you want to override its default.
+
+OpenCode can use its free models once installed. For other providers, follow the connection options shown for the installed release. Provider login is separate from the identity provider used to sign in to OwnBot.
+
+## Look up a pinned CLI
+
+The [supervisor provider lock](../apps/supervisor/src/provider-lock.ts) fixes release versions, supported architectures, hashes, login methods, and provider destinations.
+
+| Provider ID | Pinned release | Connection path in the lock |
+| --- | --- | --- |
+| `claude` | `2.1.263` | Claude account or API key |
+| `codex` | `0.160.1` | Device sign-in |
+| `opencode` | `2.4.4` | Device sign-in or key, optional for free models |
+| `cursor` | `2026.09.28-64d2043` | Sign-in link |
+| `cline` | `3.0.68` | Device sign-in |
+| `kimi` | `1.52.0` | Device sign-in |
+| `devin` | `3000.14.30821` | CLI sign-in |
+| `copilot` | `1.0.105` | Device sign-in |
+| `mistral` | `3.1.0` | API key |
+| `grok` | `1.0.22` | Device sign-in |
+| `antigravity` | `1.5.4` | Paste flow or API key |
+| `pi` | `1.1.0` | Named API key |
+| `inception`, `deepseek`, `openrouter` | Pi `1.1.0` | API key |
+| `hermes` | `0.23.2` | Device sign-in |
+| `muse` | `1.4.4-R5419.1` | API key |
+
+## Keep provider state isolated
+
+The supervisor starts login processes in dedicated Docker operations and exposes only the connection prompt the UI needs. CLI login material lives in the provider home volume. Installed binaries live in versioned runtime volumes. OwnBot does not put provider CLI login tokens in its Postgres chat store.
+
+Provider sessions run in the sandbox. The supervisor gives them a scoped workspace, provider configuration, and the destinations required for their provider. OwnBot configures the pinned CLIs to disable telemetry and automatic updates where they expose supported controls. The host manages runtime updates.
+
+Team use has a narrower credential path. The host currently exposes shared Claude access to members. The owner enables member access and confirms the provider terms in **People**. Shared Claude uses an API key and disables native tools while keeping the governed OwnBot tool bridge. Personal account login and shared API-key access have separate rules and state.
+
+## Change versions
+
+As the owner, open the installed provider in **Settings → Providers** and use the available version or update controls. OwnBot installs approved pins. Upstream update checks can report that a newer release exists before OwnBot includes it in the lock. A running bot is bound to its current runtime. Start a new turn after switching and verify that the provider is ready.
+
+## Use a model API
+
+Run a remote AG-UI endpoint that calls your model service. The [LangGraph example](../apps/agent-langgraph/README.md) reads `AGENT_LLM_BASE_URL`, `AGENT_LLM_MODEL`, and `AGENT_LLM_API_KEY` for an OpenAI-compatible API. Set those values on the agent process. Add its URL to OwnBot as an **External AG-UI agent**.
+
+Keep the agent’s model key separate from the credential OwnBot uses to reach the agent. Follow [Remote agents](remote-agents.md) to support attachments, rich UI, and the host tool loop.

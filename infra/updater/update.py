@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+# Adapted the verified-release and cached rollback workflow from
+# rakazo/infra/updater/src/index.ts for OwnBot's digest manifests and host Compose.
+"""Bootstrap and update the digest-pinned OwnBot production stack."""
+
+from contextlib import contextmanager
+import fcntl
+import json
+from pathlib import Path
+import os
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "infra/compose"))
+
+from deployment import DOCKER, HERE, HOSTNAME, PRODUCTION, UP, Compose, ProofArguments, ProofError, command, execute
+import release
+
+
+ENV = HERE / ".env"
+DOCKER_SOCKET = Path("/var/run/docker.sock")
+MANIFEST = ROOT / release.ASSET
+UPDATE_LOCK = HERE / ".env.update.lock"
+BACKUP_LOCK = HERE / ".env.backup.lock"
+RECOVERY = ROOT / "data/.ownbot-update"
+TOOL_ENV = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+BACKUP_ENV = {key: value for key, value in os.environ.items() if key.startswith("OWNBOT_BACKUP_")}
+APP_SERVICES = ("caddy", "api", "worker")
+EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.-]+\.[A-Za-z0-9-]+")
+ASSIGNMENT = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Z][A-Z0-9_]*)[ \t]*=(.*)")
+GOOGLE_KEYS = ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET")
+
+
+@contextmanager
+def exclusive(path):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "wb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ProofError("Another OwnBot update or backup holds the deployment lock.") from None
+        yield
+
+
+def atomic_write(path, content):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        temp_path = Path(temp.name)
+        try:
+            temp.write(content)
+            temp.flush()
+            os.fsync(temp.fileno())
+            temp_path.replace(path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
+def git(*args):
+    return command(("git", "-C", str(ROOT), *args), "Could not verify or change the release checkout.",
+                   env={**TOOL_ENV, "GIT_TERMINAL_PROMPT": "0"})
+
+
+def verify_checkout(manifest):
+    git("fetch", "--quiet", "--no-tags", "--depth=1", f"{release.ORIGIN}.git", f"refs/tags/{manifest.version}")
+    if git("rev-parse", "FETCH_HEAD^{commit}") != manifest.commit:
+        raise ProofError("The release manifest does not match the fetched tag's commit.")
+    # Recovery and smoke must still be available after switching versions.
+    for path in ("infra/updater/update.py", "infra/compose/production-smoke.py"):
+        git("cat-file", "-e", f"{manifest.commit}:{path}")
+
+
+def docker(*args, failure, timeout=360):
+    return command((*DOCKER, *args), failure, timeout=timeout, env=TOOL_ENV)
+
+
+def has_computers():
+    return bool(docker("container", "ls", "--all", "--quiet", "--filter",
+                       f"label=com.docker.compose.project={PRODUCTION}", "--filter",
+                       "label=com.docker.compose.service=supervisor", failure="Could not inspect the production project."))
+
+
+def stack(computers):
+    return Compose(PRODUCTION, ENV, computers=computers, env=TOOL_ENV)
+
+
+def rendered(target, manifest, computers):
+    config = json.loads(target.run("config", "--format", "json", failure="Invalid production Compose configuration."))
+    services = config["services"]
+    expected = {"api": "app", "worker": "app", "migrate": "app", "caddy": "edge"}
+    if computers:
+        expected["supervisor"] = "supervisor"
+        supervisor = services["supervisor"]["environment"]
+        if (supervisor["SUPERVISOR_IMAGE"] != manifest.image("agent-computer")
+                or supervisor["SUPERVISOR_PROXY_IMAGE"] != manifest.image("egress-proxy")):
+            raise ProofError("Compose computer and proxy image pins differ from the deployment manifest.")
+    if any(services[name]["image"] != manifest.image(image) for name, image in expected.items()):
+        raise ProofError("Compose image pins differ from the deployment manifest.")
+    if not release.DIGEST.fullmatch(services["postgres"]["image"].rpartition("@")[2]):
+        raise ProofError("Compose Postgres image is missing its digest pin.")
+    host = services["caddy"]["environment"]["OWNBOT_HOST"]
+    if not HOSTNAME.fullmatch(host):
+        raise ProofError("Set a lowercase DNS hostname in OWNBOT_HOST.")
+    return host
+
+
+def replace_pins(contents, manifest):
+    remaining = dict(manifest.pins)
+    lines = []
+    for line in contents.splitlines(keepends=True):
+        setting = ASSIGNMENT.fullmatch(line.rstrip("\r\n"))
+        if setting and (key := setting[1]) in manifest.pins:
+            if key not in remaining:
+                raise ProofError("Compose environment contains repeated image pins.")
+            value = setting[2]
+            if value and not (release.DIGEST.fullmatch(value) or value == release.PREFIX):
+                raise ProofError("Use unquoted image pins in the Compose environment.")
+            line = f"{key}={remaining.pop(key)}\n"
+        lines.append(line)
+    result = "".join(lines)
+    if result and not result.endswith("\n"):
+        result += "\n"
+    return result + "".join(f"{key}={value}\n" for key, value in remaining.items())
+
+
+def pull_images(manifest, computers):
+    for service in (release.SERVICES if computers else ("app", "edge")):
+        docker("pull", manifest.image(service), failure=f"Could not pull the pinned {service} image.", timeout=900)
+
+
+def require_cached_release(target, manifest, computers):
+    services = release.SERVICES if computers else ("app", "edge")
+    postgres = target.run("config", "--images", "postgres", failure="Could not resolve the current Postgres pin.")
+    docker("image", "inspect", postgres, *(manifest.image(service) for service in services),
+           failure="A current release image is missing locally. Keep the full cached set for rollback.")
+
+
+def start(manifest, computers):
+    target = stack(computers)
+    host = rendered(target, manifest, computers)
+    # The migrate service is a required dependency of the API and worker.
+    target.run(*UP, "--wait-timeout", "240", "--remove-orphans", failure="Compose migration or startup failed.")
+    options = ("--computers",) if computers else ()
+    command((sys.executable, "-B", str(HERE / "production-smoke.py"), "--live", *options, "--timeout", "60", host),
+            "Live production smoke check failed. Inspect Compose service health and HTTPS.", env=TOOL_ENV, timeout=300)
+
+
+def checkpoint(current, computers):
+    RECOVERY.parent.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=RECOVERY.parent) as stage:
+        directory = Path(stage) / "rollback"
+        directory.mkdir(mode=0o700)
+        atomic_write(directory / ".env", ENV.read_text())
+        atomic_write(directory / release.ASSET, current.text)
+        atomic_write(directory / "computers", "yes" if computers else "no")
+        directory.rename(RECOVERY)
+
+
+def rollback():
+    if not RECOVERY.is_dir():
+        raise ProofError("No interrupted update is available to roll back.")
+    previous = release.Manifest.parse((RECOVERY / release.ASSET).read_text())
+    computers = (RECOVERY / "computers").read_text() == "yes"
+    git("switch", "--quiet", "--detach", "--no-overwrite-ignore", previous.commit)
+    atomic_write(ENV, (RECOVERY / ".env").read_text())
+    atomic_write(MANIFEST, previous.text)
+    start(previous, computers)
+    shutil.rmtree(RECOVERY)
+    print(f"Restored the cached {previous.version} stack. Applied database migrations remain in place.")
+
+
+def apply(current, candidate):
+    if git("rev-parse", "HEAD") != current.commit or git("status", "--porcelain", "--untracked-files=no"):
+        raise ProofError("Use a clean checkout matching the current release manifest.")
+    computers = has_computers()
+    target = stack(computers)
+    rendered(target, current, computers)
+    require_cached_release(target, current, computers)
+    pins = replace_pins(ENV.read_text(), candidate)
+    verify_checkout(candidate)
+    command(("bash", str(ROOT / "apps/server/production/backup.sh"), "--quiesce"),
+            "Pre-update backup failed. Inspect the deployment backup destination and settings.",
+            env={**TOOL_ENV, **BACKUP_ENV, "DOCKER_HOST": DOCKER[2]}, timeout=3600)
+    with exclusive(BACKUP_LOCK):
+        pull_images(candidate, computers)
+        checkpoint(current, computers)
+        try:
+            git("switch", "--quiet", "--detach", "--no-overwrite-ignore", candidate.commit)
+            atomic_write(ENV, pins)
+            target = stack(computers)
+            rendered(target, candidate, computers)
+            target.run("pull", "--policy", "missing", "postgres", failure="Could not pull pinned Postgres.", timeout=900)
+            services = (*APP_SERVICES, "supervisor") if computers else APP_SERVICES
+            target.run("stop", *services, failure="Could not stop the old application services.")
+            start(candidate, computers)
+            atomic_write(MANIFEST, candidate.text)
+        except (ProofError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt) as error:
+            if isinstance(error, ProofError):
+                print(str(error), file=sys.stderr)
+            try:
+                rollback()
+            except (ProofError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt):
+                raise ProofError("Update and rollback failed. The recovery checkpoint and pre-update backup are available.") from None
+            raise ProofError("Update failed. The previous release manifest and stack were restored.") from None
+        shutil.rmtree(RECOVERY)
+    print(f"OwnBot updated to {candidate.version}.")
+
+
+def update(action, version):
+    current = release.Manifest.parse(MANIFEST.read_text())
+    target_version = version or release.latest()
+    if release.stable_version(target_version) <= release.stable_version(current.version):
+        print(f"OwnBot {current.version} is already at or ahead of {target_version}.")
+        return
+    candidate = release.fetch(target_version)
+    release.verify_images(candidate)
+    if action == "apply" or (action == "scheduled" and os.getenv("OWNBOT_UPDATE_AUTO_APPLY") == "1"):
+        apply(current, candidate)
+    elif action == "scheduled":
+        command(("bash", str(ROOT / "infra/systemd/notify.sh"), "ownbot-update.service", candidate.version),
+                "Could not deliver the OwnBot update notification.")
+        print(f"OwnBot {candidate.version} is available.")
+    else:
+        print(f"OwnBot {candidate.version} is available.")
+
+
+def bootstrap(domain, email, version):
+    if not HOSTNAME.fullmatch(domain) or not EMAIL.fullmatch(email):
+        raise ProofError("Set a lowercase DNS hostname and one owner email.")
+    if ENV.exists():
+        raise ProofError("Compose environment already exists. Use the bootstrap start command.")
+    manifest = release.Manifest.parse(MANIFEST.read_text(), version)
+    if git("rev-parse", "HEAD") != manifest.commit:
+        raise ProofError("The bootstrap checkout does not match the release manifest.")
+    release.verify_images(manifest)
+    values = {
+        "OWNBOT_HOST": domain, "INITIAL_ADMIN_EMAILS": email,
+        "OWNBOT_DOCKER_GID": str(DOCKER_SOCKET.stat().st_gid),
+        **{key: secrets.token_hex(32) for key in (
+            "POSTGRES_PASSWORD", "OWNBOT_DB_PASSWORD", "BETTER_AUTH_SECRET", "OWNBOT_SECRETS_KEY",
+            "SANDBOX_SUPERVISOR_TOKEN", "SUPERVISOR_MASTER_KEY", "SANDBOX_SCREEN_KEY",
+        )},
+    }
+    signin = sys.stdin.read(4097)
+    if signin:
+        pairs = [line.partition("=") for line in signin.splitlines()]
+        if (len(pairs) != len(GOOGLE_KEYS) or {key for key, _, _ in pairs} != set(GOOGLE_KEYS)
+                or any(not re.fullmatch(r"[a-zA-Z0-9._-]{1,1024}", value) for _, _, value in pairs)):
+            raise ProofError("The optional bootstrap sign-in file must contain the two Google OAuth settings.")
+        values.update({key: value for key, _, value in pairs})
+    pull_images(manifest, computers=True)
+    atomic_write(ENV, "".join(f"{key}={value}\n" for key, value in (manifest.pins | values).items()))
+    stack(True).run("pull", "--policy", "missing", "postgres", failure="Could not pull pinned Postgres.", timeout=900)
+
+
+def main():
+    os.umask(0o077)
+    parser = ProofArguments(description=__doc__)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("check", "apply"):
+        actions.add_parser(action).add_argument("version", nargs="?", help="stable version (default: latest)")
+    for action in ("scheduled", "rollback", "start"):
+        actions.add_parser(action)
+    setup = actions.add_parser("bootstrap")
+    setup.add_argument("domain")
+    setup.add_argument("email")
+    setup.add_argument("version")
+    args = parser.parse_args()
+    with exclusive(UPDATE_LOCK):
+        if args.action == "rollback":
+            with exclusive(BACKUP_LOCK):
+                rollback()
+        elif RECOVERY.exists():
+            raise ProofError("An interrupted update needs rollback before another deployment operation.")
+        elif args.action == "bootstrap":
+            bootstrap(args.domain, args.email, args.version)
+        elif args.action == "start":
+            manifest = release.Manifest.parse(MANIFEST.read_text())
+            if git("rev-parse", "HEAD") != manifest.commit:
+                raise ProofError("The checkout does not match the initial deployment manifest.")
+            target = stack(True)
+            rendered(target, manifest, True)
+            target.run("pull", "--policy", "missing", "postgres", failure="Could not pull pinned Postgres.", timeout=900)
+            start(manifest, computers=True)
+        else:
+            update(args.action, getattr(args, "version", None))
+
+
+if __name__ == "__main__":
+    execute(main)

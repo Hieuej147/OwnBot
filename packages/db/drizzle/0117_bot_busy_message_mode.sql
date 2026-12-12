@@ -1,0 +1,2 @@
+ALTER TABLE "bots" ADD COLUMN "busy_message_mode" text;--> statement-breakpoint
+ALTER TABLE "bots" ADD CONSTRAINT "bots_busy_message_mode_check" CHECK ("bots"."busy_message_mode" is null or "bots"."busy_message_mode" in ('queue', 'steer'));

@@ -1,0 +1,604 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { EventType } from "@ag-ui/core";
+import type { ProviderEvent } from "@ownbot/adapter-kit";
+import {
+  DEV_USER_ID,
+  type DatabaseHandle,
+  createDb,
+  createBot,
+  createBotMemory,
+  createThread,
+  deleteUsersByIds,
+  getLatestRunForThread,
+  getRunForThreadUser,
+  getThreadForUser,
+  insertPolicyRule,
+  loadMessages,
+  loadThreadEvents,
+  type Thread,
+  users,
+} from "@ownbot/db";
+import { executeRun, startRun } from "./run-executor.ts";
+import { createCliRuntime } from "./cli-runtime.ts";
+import { RunRegistry } from "./run-registry.ts";
+import { MEMORY_REVIEW_GUIDANCE, type AgentRuntime, type RunInput } from "./agent-runtime.ts";
+import { type EventSink, framesOf } from "./internal-runtime.ts";
+import { captureLogs } from "../logging/memory-sink.ts";
+import { seedBot, seedDevUser } from "@ownbot/db/test-seed";
+
+/**
+  * Tests the `run.failed` / `run.cancelled` metadata log (a single JSON line, only
+  * threadId/runId/phase/errorName/statusCode/durationMs). Does NOT leak the conversation
+  * content, URL, headers, key, stack — even when the original error contains a fake key.
+ */
+
+let handle: DatabaseHandle;
+const enabled = process.env.VERIFY_DATABASE === "1";
+
+function fakeRuntime(run: (input: RunInput, events: EventSink) => Promise<void>): AgentRuntime {
+  return framesOf({ run });
+}
+
+/** Drains all executeRun events (content ignored — the tests only care about the log). */
+async function drain(events: AsyncIterable<unknown>): Promise<void> {
+  const iterator = events[Symbol.asyncIterator]();
+  for (;;) {
+    const result = await iterator.next();
+    if (result.done) break;
+  }
+}
+
+async function runWith(
+  runtime: AgentRuntime,
+): Promise<{ threadId: string; runId: string }> {
+  const bot = await seedBot(handle.db, { userId: DEV_USER_ID });
+  const thread = await createThread(handle.db, { userId: DEV_USER_ID, botId: bot.id });
+  const runId = crypto.randomUUID();
+  await drain(
+    executeRun(
+      { db: handle.db, runtime },
+      {
+        actorId: DEV_USER_ID,
+        bot,
+        thread,
+        runId,
+        userMessages: [{ id: crypto.randomUUID(), text: "hello" }],
+      },
+    ),
+  );
+  return { threadId: thread.id, runId };
+}
+
+describe.skipIf(!enabled)("run-executor delivers bot memories", () => {
+  const userId = crypto.randomUUID();
+
+  beforeEach(async () => {
+    handle = createDb();
+    await handle.db.insert(users).values({ id: userId, email: `memory-${userId}@example.com` });
+  });
+
+  afterEach(async () => {
+    await deleteUsersByIds(handle.db, [userId]);
+    await handle.close();
+  });
+
+  test("a CLI turn sends essential memories and settles their checkpoint with its terminal event", async () => {
+    const { db } = handle;
+    const bot = await createBot(db, { userId, name: "Memory", runtimeKind: "cli", provider: "claude" });
+    const scope = { userId, botId: bot.id };
+    const saved = await createBotMemory(db, { ...scope, text: "Prefers short replies", inclusion: "essential" });
+    if (saved.status !== "saved") throw new Error("Could not seed essential memory");
+    await createBotMemory(db, { ...scope, text: "Searchable detail", inclusion: "searchable" });
+    const thread = await createThread(db, scope);
+    const ownedThread = () => getThreadForUser(db, { userId, threadId: thread.id });
+    const prompts: string[] = [];
+    const checkpoints: Array<Thread["memoryDelivered"] | undefined> = [];
+    const sessions: Array<string | undefined> = [];
+    const instructions: string[] = [];
+    const runtime = createCliRuntime({
+      provider: "claude",
+      async start({ sessionId, instructions: started }) {
+        sessions.push(sessionId);
+        instructions.push(started ?? "");
+        return {
+          async *turn({ text }): AsyncGenerator<ProviderEvent> {
+            prompts.push(text);
+            if (prompts.length === 2) throw new Error("The fake provider failed");
+            yield { type: "session", sessionId: "memory-session" };
+            yield { type: "text", delta: "Hello" };
+            yield { type: "done" };
+          },
+          answerPermission: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    const cliRuntime = (): AgentRuntime => ({
+      run: (input, push) => runtime.run(input, async (frame) => {
+        await push(frame);
+        if (frame.type === EventType.RUN_FINISHED || frame.type === EventType.RUN_ERROR) {
+          checkpoints.push((await ownedThread())?.memoryDelivered);
+        }
+      }),
+    });
+    async function turn(text: string) {
+      const current = await ownedThread();
+      expect(current).toBeDefined();
+      const runId = crypto.randomUUID();
+      await drain(executeRun({ db, cliRuntime, cliOwner: async () => true }, {
+        actorId: userId, bot, thread: current!, runId, userMessages: [{ id: crypto.randomUUID(), text }],
+      }));
+      return (await getRunForThreadUser(db, { userId, threadId: thread.id, runId }))?.status;
+    }
+
+    expect(await turn("First message")).toBe("completed");
+    expect(prompts[0]).toMatch(/^<bot-memory>\n[\s\S]*<\/bot-memory>\n\nuser: First message$/);
+    expect(prompts[0]).toContain("Prefers short replies");
+    expect(prompts[0]).not.toContain("Searchable detail");
+    const delivered = { memories: [{ id: saved.memory.id, text: "Prefers short replies" }], storedCount: 2, limit: bot.memoryLimit };
+    expect((await ownedThread())?.memoryDelivered).toEqual(delivered);
+    expect(checkpoints).toEqual([delivered]);
+
+    expect(await turn("Second message")).toBe("failed");
+    expect(sessions).toEqual([undefined, "memory-session"]);
+    expect(prompts[1]).toBe("Second message");
+    // Memory review is on by default: its guidance is part of each session's instructions, never the turn text.
+    expect(instructions).toEqual([expect.stringContaining(MEMORY_REVIEW_GUIDANCE), expect.stringContaining(MEMORY_REVIEW_GUIDANCE)]);
+    expect((await ownedThread())?.memoryDelivered).toBeNull();
+    expect(checkpoints).toEqual([delivered, null]);
+  });
+
+  test("a stateless model receives the memory block only on its last user message", async () => {
+    const { db } = handle;
+    const bot = await createBot(db, { userId, name: "Stateless" });
+    const scope = { userId, botId: bot.id };
+    expect((await createBotMemory(db, { ...scope, text: "Use metric units" })).status).toBe("saved");
+    const thread = await createThread(db, scope);
+    let received: RunInput["messages"] | undefined;
+    const runtime = fakeRuntime(async (input, events) => {
+      received = input.messages;
+      await events({ type: "run.completed", payload: { threadId: input.threadId, runId: input.runId } });
+    });
+    const userMessages = ["Earlier message", "Latest message"].map((text) => ({ id: crypto.randomUUID(), text }));
+    await drain(executeRun({ db, runtime }, { actorId: userId, bot, thread, runId: crypto.randomUUID(), userMessages }));
+
+    expect(received?.filter(({ role }) => role === "user")).toEqual([
+      { ...userMessages[0], role: "user" },
+      { ...userMessages[1], role: "user", text: expect.stringMatching(/^<bot-memory>\n[\s\S]*Use metric units[\s\S]*<\/bot-memory>\n\nLatest message$/) },
+    ]);
+    expect((await loadMessages(db, { userId, threadId: thread.id })).map(({ content }) => content)).toEqual([
+      { text: "Earlier message" }, { text: "Latest message" },
+    ]);
+  });
+});
+
+describe.skipIf(!enabled)("run-executor log metadata run.failed/run.cancelled", () => {
+  beforeEach(async () => {
+    handle = createDb();
+    await seedDevUser(handle.db, { id: DEV_USER_ID });
+  });
+
+  afterEach(async () => {
+    await handle.close();
+  });
+
+  test("original error contains a fake key + URL → run.failed log does NOT leak key/URL/message", async () => {
+    const runtime = fakeRuntime(async () => {
+      throw new Error(
+        "Invalid key sk-test-secret-abc at https://openrouter.ai/api/v1/chat/completions",
+      );
+    });
+    const logs = captureLogs();
+    try {
+      const { threadId, runId } = await runWith(runtime);
+      expect(logs.events).toEqual([
+        { event: "run.failed", threadId, runId, phase: "runtime", errorName: "Error", durationMs: expect.any(Number) },
+        {
+          event: "run.internal_error",
+          threadId,
+          runId,
+          errorName: "Error",
+          // The approved redaction: the key and the URL no longer reach the log.
+          message: "Invalid key [Redacted] at [Redacted]",
+          stack: expect.stringMatching(/^\s+at /),
+        },
+      ]);
+      expect(logs.output()).not.toContain("sk-test-secret");
+      expect(logs.output()).not.toContain("openrouter.ai");
+      expect(JSON.stringify(logs.events[0])).not.toContain("Invalid key");
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("runtime emits run.cancelled after a stop → run.cancelled log, errorName=RunStopped, phase=stop, leaks no message", async () => {
+    const runtime = fakeRuntime(async (input, events) => {
+      await events({ type: "run.started", payload: { threadId: input.threadId, runId: input.runId } });
+      await events({
+        type: "run.cancelled",
+        payload: { threadId: input.threadId, runId: input.runId, message: "cancelled by user" },
+      });
+    });
+    const logs = captureLogs();
+    try {
+      const { threadId, runId } = await runWith(runtime);
+      expect(logs.events).toEqual([
+        { event: "run.cancelled", threadId, runId, phase: "stop", errorName: "RunStopped", durationMs: expect.any(Number) },
+      ]);
+      expect(logs.output()).not.toContain("cancelled by user");
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test.each([
+    ["timeout", "RunTimedOut"],
+    ["shutdown", "RunInterrupted"],
+  ] as const)("stopped by %s → failed, run.failed log errorName=%s, the stored RUN_ERROR has the fixed code", async (reason, errorName) => {
+    const runs = new RunRegistry({ db: handle.db, maxDurationMs: reason === "timeout" ? 50 : 60_000 });
+    // A runtime that ends only when its signal is aborted, as the LLM runtime does.
+    const runtime = fakeRuntime(async (input, events) => {
+      const signal = input.signal!;
+      if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      await events({ type: "run.cancelled", payload: { threadId: input.threadId, runId: input.runId, message: "cancelled by user" } });
+    });
+    const bot = await seedBot(handle.db, { userId: DEV_USER_ID });
+    const thread = await createThread(handle.db, { userId: DEV_USER_ID, botId: bot.id });
+    const runId = crypto.randomUUID();
+    const logs = captureLogs();
+    try {
+      await startRun(
+        { db: handle.db, runtime, runs },
+        { actorId: DEV_USER_ID, bot, thread, runId, userMessages: [{ id: crypto.randomUUID(), text: "hello" }] },
+      );
+      if (reason === "shutdown") await runs.shutdown(5000);
+      else await runs.drain();
+      expect(logs.events).toEqual([
+        { event: "run.failed", threadId: thread.id, runId, phase: reason, errorName, durationMs: expect.any(Number) },
+      ]);
+    } finally {
+      logs.restore();
+    }
+    expect((await getLatestRunForThread(handle.db, { threadId: thread.id }))?.status).toBe("failed");
+    const terminal = (await loadThreadEvents(handle.db, { threadId: thread.id, userId: DEV_USER_ID })).find(
+      (row) => row.type === "RUN_ERROR",
+    );
+    expect(terminal?.payload).toMatchObject({ code: reason === "timeout" ? "timeout" : "interrupted" });
+  });
+
+  test("runtime ends without a terminal event → fallback failed, errorName=UnknownError", async () => {
+    const runtime = fakeRuntime(async (input, events) => {
+      await events({ type: "run.started", payload: { threadId: input.threadId, runId: input.runId } });
+    });
+    const logs = captureLogs();
+    try {
+      const { threadId, runId } = await runWith(runtime);
+      expect(logs.events).toEqual([
+        { event: "run.failed", threadId, runId, phase: "runtime", errorName: "UnknownError", durationMs: expect.any(Number) },
+        { event: "run.internal_error", threadId, runId, errorName: "UnknownError", message: "run ended without a result" },
+      ]);
+    } finally {
+      logs.restore();
+    }
+  });
+});
+
+describe.skipIf(!enabled)("run-executor runs.status transitions", () => {
+  beforeEach(async () => {
+    handle = createDb();
+    await seedDevUser(handle.db, { id: DEV_USER_ID });
+  });
+
+  afterEach(async () => {
+    await handle.close();
+  });
+
+  /** Runs `body` as the runtime and records runs.status as the runtime saw it while running. */
+  async function statusBeforeAndAfter(
+    body: (input: RunInput, events: EventSink) => Promise<void>,
+  ): Promise<{
+    before: string | undefined;
+    after: string | undefined;
+    finishedAt: Date | null | undefined;
+  }> {
+    let before: string | undefined;
+    const runtime = fakeRuntime(async (input, events) => {
+      before = (await getLatestRunForThread(handle.db, { threadId: input.threadId }))?.status;
+      await body(input, events);
+    });
+    const { threadId } = await runWith(runtime);
+    const run = await getLatestRunForThread(handle.db, { threadId });
+    return { before, after: run?.status, finishedAt: run?.finishedAt };
+  }
+
+  const started = (input: RunInput) => ({
+    type: "run.started" as const,
+    payload: { threadId: input.threadId, runId: input.runId },
+  });
+
+  test("completed: running → completed, finished_at set", async () => {
+    const result = await statusBeforeAndAfter(async (input, events) => {
+      await events(started(input));
+      await events({ type: "run.completed", payload: { threadId: input.threadId, runId: input.runId } });
+    });
+    expect(result.before).toBe("running");
+    expect(result.after).toBe("completed");
+    expect(result.finishedAt).toBeInstanceOf(Date);
+  });
+
+  test("runtime throws: running → failed, finished_at set", async () => {
+    const result = await statusBeforeAndAfter(async () => {
+      throw new Error("provider error: 500 upstream");
+    });
+    expect(result.before).toBe("running");
+    expect(result.after).toBe("failed");
+    expect(result.finishedAt).toBeInstanceOf(Date);
+  });
+
+  test("cancelled: running → cancelled, finished_at set", async () => {
+    const result = await statusBeforeAndAfter(async (input, events) => {
+      await events(started(input));
+      await events({ type: "run.cancelled", payload: { threadId: input.threadId, runId: input.runId } });
+    });
+    expect(result.before).toBe("running");
+    expect(result.after).toBe("cancelled");
+    expect(result.finishedAt).toBeInstanceOf(Date);
+  });
+
+  test("no terminal event (fallback): running → failed, finished_at set", async () => {
+    const result = await statusBeforeAndAfter(async (input, events) => {
+      await events(started(input));
+    });
+    expect(result.before).toBe("running");
+    expect(result.after).toBe("failed");
+    expect(result.finishedAt).toBeInstanceOf(Date);
+  });
+
+  test("a second terminal loses the compare-and-set: first writer wins, run.illegal_transition logged", async () => {
+    const logs = captureLogs();
+    try {
+      const result = await statusBeforeAndAfter(async (input, events) => {
+        await events(started(input));
+        await events({ type: "run.completed", payload: { threadId: input.threadId, runId: input.runId } });
+        await events({ type: "run.cancelled", payload: { threadId: input.threadId, runId: input.runId } });
+      });
+      expect(result.after).toBe("completed");
+      const illegal = logs.events.filter((entry) => entry.event === "run.illegal_transition");
+      expect(illegal).toHaveLength(1);
+      expect(Object.keys(illegal[0]!).sort()).toEqual(["event", "from", "runId", "threadId", "to"]);
+      expect(illegal[0]).toMatchObject({ from: "completed", to: "cancelled" });
+    } finally {
+      logs.restore();
+    }
+  });
+});
+
+describe.skipIf(!enabled)("run-executor message tree", () => {
+  beforeEach(async () => {
+    handle = createDb();
+    await seedDevUser(handle.db, { id: DEV_USER_ID });
+  });
+
+  afterEach(async () => {
+    await handle.close();
+  });
+
+  /** Opens one assistant message with `text`, then ends the run with `end`. */
+  function replyRuntime(
+    assistantId: string,
+    text: string,
+    end: "run.completed" | "run.cancelled" | "throw" = "run.completed",
+  ): AgentRuntime {
+    return fakeRuntime(async (input, events) => {
+      const ids = { threadId: input.threadId, runId: input.runId };
+      await events({ type: "run.started", payload: ids });
+      await events({
+        type: "thread.message.created",
+        payload: { ...ids, messageId: assistantId, role: "assistant" },
+      });
+      await events({ type: "thread.progress", payload: { ...ids, messageId: assistantId, delta: text } });
+      if (end === "throw") throw new Error("provider error: 500 upstream");
+      await events({ type: end, payload: ids });
+    });
+  }
+
+  async function newThread(): Promise<Thread> {
+    const bot = await seedBot(handle.db, { userId: DEV_USER_ID });
+    return createThread(handle.db, { userId: DEV_USER_ID, botId: bot.id });
+  }
+
+  /** Runs on the thread as stored now (the route resolves the thread right before each run). */
+  async function runOn(threadId: string, runtime: AgentRuntime, userMessageIds: string[]) {
+    const thread = await getThreadForUser(handle.db, { threadId, userId: DEV_USER_ID });
+    const bot = await seedBot(handle.db, { userId: DEV_USER_ID });
+    await drain(
+      executeRun(
+        { db: handle.db, runtime },
+        {
+          actorId: DEV_USER_ID,
+          bot,
+          thread: thread!,
+          runId: crypto.randomUUID(),
+          userMessages: userMessageIds.map((id) => ({ id, text: `text of ${id}` })),
+        },
+      ),
+    );
+  }
+
+  async function treeOf(threadId: string) {
+    const rows = await loadMessages(handle.db, { threadId, userId: DEV_USER_ID });
+    const thread = await getThreadForUser(handle.db, { threadId, userId: DEV_USER_ID });
+    return {
+      messages: rows.map((row) => ({ id: row.id, parentId: row.parentId, role: row.role })),
+      head: thread?.headMessageId,
+    };
+  }
+
+  test("user → assistant chain across several runs; head follows the last message", async () => {
+    const thread = await newThread();
+
+    await runOn(thread.id, replyRuntime("a1", "one"), ["u1"]);
+    expect((await treeOf(thread.id)).head).toBe("a1");
+    await runOn(thread.id, replyRuntime("a2", "two"), ["u2"]);
+    await runOn(thread.id, replyRuntime("a3", "three"), ["u3", "u4"]);
+
+    expect(await treeOf(thread.id)).toEqual({
+      messages: [
+        { id: "u1", parentId: null, role: "user" },
+        { id: "a1", parentId: "u1", role: "assistant" },
+        { id: "u2", parentId: "a1", role: "user" },
+        { id: "a2", parentId: "u2", role: "assistant" },
+        { id: "u3", parentId: "a2", role: "user" },
+        { id: "u4", parentId: "u3", role: "user" },
+        { id: "a3", parentId: "u4", role: "assistant" },
+      ],
+      head: "a3",
+    });
+  });
+
+  test("a failed run still moves the head: to the partial assistant reply", async () => {
+    const thread = await newThread();
+    await runOn(thread.id, replyRuntime("a1", "one"), ["u1"]);
+
+    await runOn(thread.id, replyRuntime("a2", "partial", "throw"), ["u2"]);
+
+    expect((await getLatestRunForThread(handle.db, { threadId: thread.id }))?.status).toBe("failed");
+    expect(await treeOf(thread.id)).toEqual({
+      messages: [
+        { id: "u1", parentId: null, role: "user" },
+        { id: "a1", parentId: "u1", role: "assistant" },
+        { id: "u2", parentId: "a1", role: "user" },
+        { id: "a2", parentId: "u2", role: "assistant" },
+      ],
+      head: "a2",
+    });
+  });
+
+  test("a run failing before any reply leaves the head on its user message", async () => {
+    const thread = await newThread();
+    await runOn(
+      thread.id,
+      fakeRuntime(async () => {
+        throw new Error("provider error: 500 upstream");
+      }),
+      ["u1"],
+    );
+
+    expect((await getLatestRunForThread(handle.db, { threadId: thread.id }))?.status).toBe("failed");
+    expect(await treeOf(thread.id)).toEqual({
+      messages: [{ id: "u1", parentId: null, role: "user" }],
+      head: "u1",
+    });
+  });
+
+  test("a cancelled run still moves the head: to the partial assistant reply", async () => {
+    const thread = await newThread();
+    await runOn(thread.id, replyRuntime("a1", "partial", "run.cancelled"), ["u1"]);
+
+    expect((await getLatestRunForThread(handle.db, { threadId: thread.id }))?.status).toBe(
+      "cancelled",
+    );
+    expect(await treeOf(thread.id)).toEqual({
+      messages: [
+        { id: "u1", parentId: null, role: "user" },
+        { id: "a1", parentId: "u1", role: "assistant" },
+      ],
+      head: "a1",
+    });
+  });
+
+  test("a replayed user id does not change the tree; the reply hangs off the head", async () => {
+    const thread = await newThread();
+    await runOn(thread.id, replyRuntime("a1", "one"), ["u1"]);
+
+    await runOn(thread.id, replyRuntime("a2", "again"), ["u1"]);
+    await runOn(thread.id, replyRuntime("a3", "three"), ["u1", "u3"]);
+
+    expect(await treeOf(thread.id)).toEqual({
+      messages: [
+        { id: "u1", parentId: null, role: "user" },
+        { id: "a1", parentId: "u1", role: "assistant" },
+        { id: "a2", parentId: "a1", role: "assistant" },
+        { id: "u3", parentId: "a2", role: "user" },
+        { id: "a3", parentId: "u3", role: "assistant" },
+      ],
+      head: "a3",
+    });
+  });
+
+  test("a delta for a message the runtime never opened still opens it under the cursor", async () => {
+    const thread = await newThread();
+    await runOn(
+      thread.id,
+      fakeRuntime(async (input, events) => {
+        const ids = { threadId: input.threadId, runId: input.runId };
+        await events({ type: "run.started", payload: ids });
+        await events({ type: "thread.progress", payload: { ...ids, messageId: "a1", delta: "Hel" } });
+        await events({ type: "thread.progress", payload: { ...ids, messageId: "a1", delta: "lo" } });
+        await events({ type: "run.completed", payload: ids });
+      }),
+      ["u1"],
+    );
+
+    const rows = await loadMessages(handle.db, { threadId: thread.id, userId: DEV_USER_ID });
+    expect(rows.map((row) => [row.id, row.parentId, row.role, row.content])).toEqual([
+      ["u1", null, "user", { text: "text of u1" }],
+      ["a1", "u1", "assistant", { text: "Hello" }],
+    ]);
+  });
+});
+
+describe.skipIf(!enabled)("run-executor offers tools by policy", () => {
+  const userIds: string[] = [];
+
+  beforeEach(() => {
+    handle = createDb();
+  });
+
+  afterEach(async () => {
+    await deleteUsersByIds(handle.db, userIds.splice(0));
+    await handle.close();
+  });
+
+  /** The names of the tools a run of a new user's bot offers the runtime (undefined: none). */
+  async function offeredTools(rules: Array<{ effect: "allow" | "ask" | "deny"; tools?: string[] }>) {
+    const { db } = handle;
+    const userId = crypto.randomUUID();
+    userIds.push(userId);
+    await db.insert(users).values({ id: userId, email: `offered-${userId}@example.com` });
+    const bot = await createBot(db, { userId, name: "Offered" });
+    const thread = await createThread(db, { userId, botId: bot.id });
+    for (const rule of rules) {
+      await insertPolicyRule(db, { userId, effect: rule.effect, match: rule.tools ? { tools: rule.tools } : {} });
+    }
+    let names: string[] | undefined;
+    const runtime = fakeRuntime(async (input, events) => {
+      names = input.tools?.tools.map((entry) => entry.name).sort();
+      await events({ type: "run.started", payload: { threadId: input.threadId, runId: input.runId } });
+      await events({ type: "run.completed", payload: { threadId: input.threadId, runId: input.runId } });
+    });
+    await drain(
+      executeRun(
+        { db, runtime },
+        { actorId: userId, bot, thread, runId: crypto.randomUUID(), userMessages: [{ id: crypto.randomUUID(), text: "hi" }] },
+      ),
+    );
+    return names;
+  }
+
+  test("a tool the policy allows or asks about is offered; the others are not", async () => {
+    expect(await offeredTools([{ effect: "allow", tools: ["get_current_time"] }])).toEqual(["get_current_time"]);
+    expect(await offeredTools([{ effect: "ask", tools: ["rename_thread"] }])).toEqual(["rename_thread"]);
+  });
+
+  test("a denied tool is not offered while an allowed one is", async () => {
+    expect(await offeredTools([{ effect: "allow" }, { effect: "deny", tools: ["rename_thread"] }])).toEqual([
+      "create_skill", "forget_memory", "get_current_time", "remember", "search_memories", "tool_call", "tool_describe", "tool_search", "update_skill",
+    ]);
+  });
+
+  test("no tool is offered when the policy has no rule or denies all", async () => {
+    expect(await offeredTools([])).toBeUndefined();
+    expect(await offeredTools([{ effect: "allow" }, { effect: "deny" }])).toBeUndefined();
+  });
+});

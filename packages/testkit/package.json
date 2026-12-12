@@ -1,0 +1,35 @@
+{
+  "name": "@ownbot/testkit",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ag-ui/client": "1.0.5",
+    "@ag-ui/core": "1.0.5",
+    "@assistant-ui/core": "0.3.37",
+    "@composio/core": "0.26.0",
+    "@ownbot/adapter-kit": "*",
+    "@ownbot/adapters": "*",
+    "jose": "6.1.0",
+    "rxjs": "7.8.1",
+    "@ownbot/contracts": "*",
+    "@ownbot/core": "*",
+    "@ownbot/db": "*",
+    "@ownbot/server": "*",
+    "@ownbot/runner": "*",
+    "@ownbot/web": "*",
+    "@hono/node-server": "2.1.11",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "drizzle-orm": "0.45.3",
+    "hono": "4.13.23",
+    "pg": "8.23.0",
+    "zod": "3.25.76",
+    "@ownbot/client-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

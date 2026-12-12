@@ -1,0 +1,2 @@
+ALTER TABLE "schedule_fires" DROP CONSTRAINT "schedule_fires_kind_check";--> statement-breakpoint
+ALTER TABLE "schedule_fires" ADD CONSTRAINT "schedule_fires_kind_check" CHECK ("schedule_fires"."kind" in ('cron', 'once', 'webhook', 'manual'));

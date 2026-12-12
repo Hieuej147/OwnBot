@@ -1,0 +1,2 @@
+ALTER TABLE "threads" ADD COLUMN "title_source" text;--> statement-breakpoint
+ALTER TABLE "threads" ADD CONSTRAINT "threads_title_source_check" CHECK ("threads"."title_source" in ('first_message', 'ai', 'user'));

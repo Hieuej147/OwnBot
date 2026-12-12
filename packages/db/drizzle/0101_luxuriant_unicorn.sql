@@ -1,0 +1,2 @@
+ALTER TABLE "bots" DROP CONSTRAINT "bots_runtime_kind_check";--> statement-breakpoint
+ALTER TABLE "bots" ADD CONSTRAINT "bots_runtime_kind_check" CHECK ("bots"."runtime_kind" in ('agui_remote', 'cli'));

@@ -1,0 +1,41 @@
+name: Self-host setup
+description: Get help with a source checkout or Compose deployment.
+body:
+  - type: markdown
+    attributes:
+      value: Use **Security → Report a vulnerability** for security issues. Keep `.env` contents and keys out of this form.
+  - type: dropdown
+    id: step
+    attributes:
+      label: Which step fails?
+      options:
+        - Dependencies
+        - Docker Compose or Postgres
+        - Database migration
+        - Build or image pull
+        - Startup or first sign-in
+        - Bot computer
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and error
+      description: Paste the command and relevant output with secrets and private URLs redacted.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OwnBot version, commit, or release tag
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS and Docker/Compose versions. For a source checkout, include Node and pnpm versions.
+    validations:
+      required: true

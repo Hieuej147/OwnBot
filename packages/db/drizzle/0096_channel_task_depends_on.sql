@@ -1,0 +1,1 @@
+ALTER TABLE "channel_tasks" ADD COLUMN "depends_on" uuid[] DEFAULT '{}'::uuid[] NOT NULL;

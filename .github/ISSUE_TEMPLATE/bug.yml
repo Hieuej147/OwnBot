@@ -1,0 +1,37 @@
+name: Bug report
+description: Report something that is broken in OwnBot.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Use **Security → Report a vulnerability** for security issues. Keep this report public-safe.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Include what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a clean setup and sample data where possible.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OwnBot version or commit
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS, browser, runtime, or provider if relevant.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Redact credentials, private URLs, and personal data.

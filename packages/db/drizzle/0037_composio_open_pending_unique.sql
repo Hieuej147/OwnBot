@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "composio_connect_states_open_pending_unique" ON "composio_connect_states" USING btree ("user_id","toolkit") WHERE "composio_connect_states"."state_hash" is null and "composio_connect_states"."used_at" is null;

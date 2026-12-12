@@ -1,0 +1,44 @@
+# OwnBot contracts
+
+This package defines wire schemas shared by the API, web client, and sandbox. Desktop and mobile clients can use the host's HTTP and AG-UI Server-Sent Events endpoints below. Use HTTPS for a deployed host. HTTP is supported for device keys on loopback during local development.
+
+See the [contract rules](AGENTS.md) for compatibility and test requirements.
+
+## Device authentication
+
+1. Sign in through the host's browser UI with the configured identity provider. Complete the invitation if the host requires one.
+2. From that authenticated browser session, send `POST /api/me/devices` with `{"name":"My phone"}`, a trusted `Origin` and the session cookie. The request uses `HostDeviceBodySchema`. The response is `201` with `HostDeviceCreatedSchema` and `Cache-Control: no-store`.
+3. Store the returned `key` in the device's credential store. It is returned only on creation and expires after 90 days. Use `Authorization: Bearer <key>` for JSON requests and SSE connections. For example, validate the key with `GET /api/me` and parse `MeResponseSchema`.
+4. List your device keys with `GET /api/me/devices` and `HostSessionsResponseSchema`. Delete a key with `DELETE /api/me/devices/:id` (204). Host managers can also list and revoke a person's browser sessions or device keys through `/api/admin/people/:personId/sessions`.
+
+The server resolves the key's user and their current role and resource grants on every request. Bearer requests can write without a browser origin. Issuing a key requires an active browser session. If the host receives an Authorization header, it validates that credential directly. Expired or revoked credentials receive 401. Out-of-scope resources return 404.
+
+## Client endpoints and contracts
+
+| Method and path | Contract |
+| --- | --- |
+| `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |
+| `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
+| `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. |
+| `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
+| `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |
+| `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
+| `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
+| `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
+| `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. |
+| `GET /api/routines`, `POST /api/routines/:id/run` | Routine contracts in [schedules.ts](src/schedules.ts). |
+| `POST /api/me/leave` | A signed-in member or administrator leaves the host. A 204 revokes their browser sessions and device keys, stops their automations and retains their data. The owner is protected. |
+| `POST /api/admin/people/:personId/revoke`, `POST /api/admin/people/:personId/restore` | Host management operations return 204. Restore permits a new sign-in. Prior keys, sessions, approvals and automation remain revoked. |
+
+When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the deny has committed. A host manager can retry revoke to finish local cleanup. Restore returns the same response if it cannot complete that cleanup.
+
+## Work on contracts
+
+[src/index.ts](src/index.ts) exports the shared schemas and types. The [events](src/events.ts), [bots](src/bots.ts), [sandbox](src/sandbox.ts), and [policy](src/policy.ts) modules are starting points for their wire surfaces. The package has no runtime configuration or pnpm scripts.
+
+```bash
+pnpm exec vitest run packages/contracts/src apps/server/src/architecture-boundary.test.ts
+pnpm typecheck
+```
+
+Test the producer and consumer when changing a contract. See [Architecture](../../docs/overview.md#read-run-events-and-change-notifications) for the two SSE streams.

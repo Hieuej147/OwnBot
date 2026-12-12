@@ -1,0 +1,328 @@
+import { CODEX_CONFIG_FLAGS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, ownBotToolNamespace, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
+import { createHash } from "node:crypto";
+import { isOwnBotMcpTool } from "../provider-mcp.ts";
+import { RpcError, rpcPeer } from "./json-rpc.ts";
+import { eventQueue, permissionAnswers } from "./queue.ts";
+
+type Params = Record<string, unknown> & { threadId?: string };
+type Item = {
+  type?: string;
+  id?: string;
+  changes?: Array<{ path?: unknown }>;
+  status?: unknown;
+  aggregatedOutput?: unknown;
+  exitCode?: unknown;
+  command?: unknown;
+  query?: unknown;
+  action?: unknown;
+  server?: string;
+  tool?: string;
+  arguments?: unknown;
+  result?: unknown;
+  error?: unknown;
+};
+
+function stepOf(item: Item) {
+  switch (item.type) {
+    case "commandExecution": return { tool: "Bash", input: { command: item.command } };
+    case "fileChange": return { tool: "Edit", input: { paths: item.changes?.map(({ path }) => path) } };
+    case "webSearch": return { tool: "webSearch", input: { query: item.query, action: item.action } };
+    case "mcpToolCall":
+      if (!OWNBOT_TOOL_NAMESPACES.some((name) => item.server === name) && !isOwnBotMcpTool(item.tool ?? "")) return { tool: item.tool ?? item.type, input: item.arguments };
+      break;
+  }
+}
+
+/**
+ * Codex through its app-server (protocol from `codex app-server generate-ts --experimental`):
+ * one thread per bot conversation
+ * (its id is the saved session), one turn per run. Commands and file changes ask OwnBot
+ * (approvalPolicy untrusted); Codex's own sandbox is off because the agent computer is the sandbox.
+ * OwnBot tools are dynamic tools answered over the same stdio.
+ */
+export const codexSession: ProviderSessionFactory = async (start) => {
+  const dynamicTools = OWNBOT_TOOL_NAMESPACES.map((name) => ({
+    type: "namespace",
+    name,
+    description: name === "ownbot_browser" ? "OwnBot browser and desktop tools." : "OwnBot assistant tools and tool catalog.",
+    tools: start.tools.list.filter((tool) => ownBotToolNamespace(tool.name) === name)
+      .map((tool) => ({ type: "function", name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+  })).filter(({ tools }) => tools.length > 0);
+  // Saved with the thread id; a thread is resumed only while the bot has the same tools.
+  const toolsKey = createHash("sha256").update(JSON.stringify(dynamicTools)).digest("hex").slice(0, 16);
+  const [savedThread, savedTools] = start.sessionId?.split(":") ?? [];
+  // thread/resume keeps the tools the thread started with, so a changed tool list needs a new
+  // thread. Decided before launch: killing a launched CLI leaves the computer without a clean exit.
+  if (start.sessionId && (!savedThread || savedTools !== toolsKey)) throw new CliSessionMissingError();
+  const answers = permissionAnswers(false);
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  start.signal.addEventListener("abort", stop, { once: true });
+  const process = await start.launch([
+    ...CODEX_CONFIG_FLAGS,
+    "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
+    "app-server",
+  ], start.signal);
+  let events = eventQueue<ProviderEvent>();
+  const items = new Map<string, Item>();
+  const nativeRequests = new Map<string, string[]>();
+  const active = new Set<string>();
+  const permissionItems = new Set<string>();
+  let threadId: string | undefined;
+  let usage: ProviderUsage | undefined;
+  let sequence = 0;
+  let operation: "manual" | "auto" | undefined;
+  let runningTurn: string | undefined;
+  let interrupt: (() => void) | undefined;
+  const compactionItems = new Set<string>();
+  let legacyCompaction = false;
+  let legacyUsage: Extract<ProviderEvent, { type: "context_usage" }> | undefined;
+
+  const ask = async (itemId: string, tool: string, input: Record<string, unknown>) => {
+    const requestId = `codex-${++sequence}`;
+    const answer = answers.wait(requestId, abort.signal);
+    const requests = nativeRequests.get(itemId) ?? [];
+    requests.push(requestId);
+    nativeRequests.set(itemId, requests);
+    events.push({ type: "permission", request: { requestId, tool, input, activityId: itemId, reportsResult: true } });
+    return answer;
+  };
+  const ours = (params: unknown): params is Params => Boolean(params) && typeof params === "object" && (params as Params).threadId === threadId;
+
+  const peer = rpcPeer(process, {
+    async onRequest(method, params) {
+      if (!ours(params)) throw new RpcError(-32602, "unknown thread");
+      if (method === "item/commandExecution/requestApproval") {
+        permissionItems.add(String(params.itemId));
+        const command = typeof params.command === "string" ? params.command : "";
+        return { decision: command && await ask(String(params.itemId), "Bash", { command }) ? "accept" : "decline" };
+      }
+      if (method === "item/fileChange/requestApproval") {
+        permissionItems.add(String(params.itemId));
+        const paths = (items.get(String(params.itemId))?.changes ?? []).map(({ path }) => path).filter((path): path is string => typeof path === "string");
+        let allowed = paths.length > 0;
+        for (const path of paths) if (allowed) allowed = await ask(String(params.itemId), "Edit", { file_path: path });
+        return { decision: allowed ? "accept" : "decline" };
+      }
+      if (method === "item/tool/call") {
+        const name = typeof params.tool === "string" ? params.tool : "";
+        if (!dynamicTools.some(({ name: namespace, tools }) => namespace === params.namespace && tools.some((tool) => tool.name === name))) {
+          throw new RpcError(-32602, "unknown dynamic tool");
+        }
+        const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments as Record<string, unknown> : {};
+        const outcome = await start.tools.call(name, args);
+        return { contentItems: [
+          { type: "inputText", text: outcome.text },
+          ...(outcome.image ? [{ type: "inputImage", imageUrl: `data:${outcome.image.mimeType};base64,${outcome.image.data}` }] : []),
+        ], success: !outcome.error };
+      }
+      // Questions, elicitations and extra permissions have no OwnBot answer yet: refused.
+      throw new RpcError(-32601, "not supported");
+    },
+    onNotification(method, params) {
+      if (!ours(params) || !operation) return;
+      if (method === "turn/started") {
+        const id = (params.turn as { id?: string } | undefined)?.id;
+        if (id && !runningTurn) {
+          runningTurn = id;
+          interrupt?.();
+        }
+        return;
+      }
+      if (runningTurn && typeof params.turnId === "string" && params.turnId !== runningTurn) return;
+      if (method === "thread/compacted") {
+        legacyCompaction = true;
+        legacyUsage = undefined;
+        return;
+      }
+      if (method === "item/started" || method === "item/completed") {
+        const item = params.item as Item | undefined;
+        if (!item?.id) return;
+        if (item.type === "contextCompaction") {
+          if (method === "item/completed" && !compactionItems.has(item.id)) {
+            compactionItems.add(item.id);
+            events.push(contextCompacted(operation));
+            if (legacyUsage) events.push(legacyUsage);
+            legacyUsage = undefined;
+          }
+        } else if (item.type === "reasoning") {
+          events.push({ type: method === "item/started" ? "reasoning-start" : "reasoning-end" });
+        } else if (method === "item/started") {
+          items.set(item.id, item);
+          // Commands and patches can announce their item before requesting approval.
+          const step = stepOf(item);
+          if (step && item.type !== "commandExecution" && item.type !== "fileChange") {
+            active.add(item.id);
+            events.push({ type: "activity", phase: "started", id: item.id, ...step });
+          }
+        } else {
+          const initial = items.get(item.id);
+          items.delete(item.id);
+          active.delete(item.id);
+          const requests = nativeRequests.get(item.id);
+          nativeRequests.delete(item.id);
+          if (requests) {
+            const failed = item.status !== "completed" || (typeof item.exitCode === "number" && item.exitCode !== 0);
+            const content = (typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "")
+              || (failed ? "The provider did not complete this tool." : "Completed by the provider.");
+            for (const requestId of requests) events.push({ type: "tool-result", requestId, content, failed });
+          } else if (!permissionItems.has(item.id) && item.status !== "declined") {
+            const step = stepOf({ ...initial, ...item });
+            const failed = ["failed", "cancelled"].includes(String(item.status))
+              || (typeof item.exitCode === "number" && item.exitCode !== 0) || Boolean(item.error);
+            if (step) events.push({ type: "activity", phase: failed ? "failed" : "completed", id: item.id, ...step,
+              output: item.aggregatedOutput ?? item.result ?? item.error ?? item.action });
+          }
+        }
+      } else if (method === "item/commandExecution/outputDelta" || method === "item/fileChange/outputDelta") {
+        const id = String(params.itemId ?? "");
+        const item = items.get(id);
+        const step = item && stepOf(item);
+        if (step && !permissionItems.has(id) && !active.has(id)) {
+          active.add(id);
+          events.push({ type: "activity", phase: "started", id, ...step });
+        }
+      } else if (method === "item/agentMessage/delta") {
+        events.push({ type: "text", delta: String(params.delta ?? "") });
+      } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
+        events.push({ type: "reasoning", delta: String(params.delta ?? "") });
+      } else if (method === "thread/tokenUsage/updated") {
+        const tokens = params.tokenUsage as { last?: { inputTokens?: number; outputTokens?: number; totalTokens?: unknown }; modelContextWindow?: unknown } | undefined;
+        const last = tokens?.last;
+        usage = { model: start.model ?? "codex", inputTokens: last?.inputTokens ?? null, outputTokens: last?.outputTokens ?? null, costUsd: null };
+        const sample = contextUsage(last?.totalTokens, tokens?.modelContextWindow);
+        if (sample) {
+          if (legacyCompaction && compactionItems.size === 0) legacyUsage = sample;
+          else events.push(sample);
+        }
+      } else if (method === "turn/completed") {
+        const turn = params.turn as { id?: string; status?: string } | undefined;
+        if (turn?.id !== runningTurn) return;
+        const status = turn?.status;
+        if (usage) events.push({ type: "usage", usage });
+        if (legacyCompaction && compactionItems.size === 0) {
+          events.push(contextCompacted(operation));
+          if (legacyUsage) events.push(legacyUsage);
+        }
+        if (status === "completed" && (operation !== "manual" || legacyCompaction || compactionItems.size > 0)) {
+          events.push({ type: "done" });
+          events.close();
+        } else {
+          events.fail(new Error(`Codex turn ${status ?? "ended"}`));
+        }
+      }
+    },
+  });
+  void peer.closed.then(() => events.fail(new Error("Codex exited")));
+
+  try {
+    await peer.request("initialize", {
+      clientInfo: { name: "ownbot", title: "OwnBot", version: "1" },
+      capabilities: { experimentalApi: true, requestAttestation: false },
+    });
+    await peer.notify("initialized");
+    const settings = {
+      ...(start.model ? { model: start.model } : {}),
+      cwd: "/workspace", approvalPolicy: "untrusted", approvalsReviewer: "user", sandbox: "danger-full-access",
+      ...(start.instructions ? { developerInstructions: start.instructions } : {}),
+      // Memory is OwnBot's (bot_memories): Codex keeps none of its own, on every turn (start and resume).
+      // Codex reports hosted web search as activity. Regular turns follow the provider's search settings.
+      config: {
+        "features.code_mode.direct_only_tool_namespaces": [...OWNBOT_TOOL_NAMESPACES], "features.memories": false, "features.memory_tool": false },
+    };
+    if (savedThread) {
+      try {
+        threadId = (await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: savedThread, ...settings })).thread.id;
+      } catch (error) {
+        if (error instanceof RpcError) throw new CliSessionMissingError();
+        throw error;
+      }
+    } else {
+      const config = start.noTools
+        ? (await peer.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { includeLayers: false })).config
+        : undefined;
+      threadId = (await peer.request<{ thread: { id: string } }>("thread/start", {
+        ...settings,
+        ...(start.noTools ? {
+          ephemeral: true,
+          sandbox: "read-only",
+          approvalPolicy: "never",
+          config: {
+            web_search: "disabled",
+            features: {
+              shell_tool: false, unified_exec: false, apply_patch_freeform: false, web_search: false, standalone_web_search: false,
+              apps: false, plugins: false, hooks: false, image_generation: false, memories: false, memory_tool: false,
+            },
+            agents: { enabled: false },
+            mcp_servers: Object.fromEntries(Object.keys(config?.mcp_servers ?? {}).map((name) => [name, { enabled: false }])),
+          },
+        } : {}),
+        dynamicTools,
+      })).thread.id;
+    }
+  } catch (error) {
+    process.kill();
+    throw error;
+  }
+
+  async function* run(signal: AbortSignal, text?: string): AsyncGenerator<ProviderEvent> {
+    signal.throwIfAborted();
+    events = eventQueue<ProviderEvent>();
+    operation = text === undefined ? "manual" : "auto";
+    compactionItems.clear();
+    legacyCompaction = false;
+    legacyUsage = undefined;
+    usage = undefined;
+    items.clear();
+    nativeRequests.clear();
+    permissionItems.clear();
+    active.clear();
+    events.push({ type: "session", sessionId: `${threadId!}:${toolsKey}` });
+    const cancel = () => {
+      if (runningTurn) void peer.request("turn/interrupt", { threadId, turnId: runningTurn }).catch(() => {});
+      answers.denyAll();
+    };
+    interrupt = () => { if (signal.aborted) cancel(); };
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      if (text === undefined) await peer.request("thread/compact/start", { threadId });
+      else {
+        runningTurn = (await peer.request<{ turn: { id: string } }>("turn/start", {
+          threadId, input: [{ type: "text", text, text_elements: [] }],
+          ...(start.model ? { model: start.model } : {}),
+          ...(start.thinkingLevel ? { effort: start.thinkingLevel } : {}),
+        })).turn.id;
+        interrupt();
+      }
+      yield* events.drain();
+    } finally {
+      operation = undefined;
+      runningTurn = undefined;
+      interrupt = undefined;
+      signal.removeEventListener("abort", cancel);
+    }
+  }
+  return {
+    turn: ({ text, signal }) => run(signal, text),
+    compact: (signal) => run(signal),
+    async steer(text) {
+      const expectedTurnId = runningTurn;
+      if (!expectedTurnId || operation !== "auto") return false;
+      try {
+        await peer.request("turn/steer", { threadId, expectedTurnId, input: [{ type: "text", text, text_elements: [] }] });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async answerPermission(requestId, allowed) {
+      answers.answer(requestId, allowed);
+    },
+    async close() {
+      answers.denyAll();
+      process.kill();
+      stop();
+      await peer.closed;
+    },
+  };
+};

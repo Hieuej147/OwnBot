@@ -1,0 +1,13 @@
+# Adapted the alert unit pattern from rakazo/infra/systemd/rakazo-backup-alert.service.
+[Unit]
+Description=Report OwnBot failure in %i
+
+[Service]
+Type=oneshot
+User=ownbot
+EnvironmentFile=-/etc/ownbot/backup.env
+ExecStart=/usr/bin/bash /srv/ownbot/infra/systemd/notify.sh %i
+UMask=0077
+TimeoutStartSec=30s
+PrivateTmp=true
+NoNewPrivileges=true

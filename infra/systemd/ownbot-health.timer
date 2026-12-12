@@ -1,0 +1,10 @@
+# Adapted the recurring check from rakazo/infra/systemd/rakazo-host-check.timer.
+[Unit]
+Description=Check OwnBot production every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

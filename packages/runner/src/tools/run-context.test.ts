@@ -1,0 +1,269 @@
+import { describe, expect, test, vi } from "vitest";
+import { z } from "zod";
+import { providerMcpToolSchema } from "@ownbot/adapters";
+import { HTML_RENDER_TOOL, UI_SHOW_TOOL, ProviderIdSchema, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, TOOL_RESULT_MAX_BYTES, WriteFileArgsSchema, defaultPolicy } from "@ownbot/contracts";
+import { decideAction } from "@ownbot/core";
+import { defineTool } from "./define-tool.ts";
+import { createToolRegistry, runTools } from "./governed.ts";
+import { cliToolInstructions } from "./cli-instructions.ts";
+import type { ToolRegistry } from "./types.ts";
+
+test("built-in parameter guidance appears in provider JSON Schema with its existing requirements", () => {
+  expect(providerMcpToolSchema(QueueBotMessageSchema)).toMatchObject({
+    required: ["recipientAgentIds", "text"],
+    properties: {
+      recipientAgentIds: { items: { format: "uuid" }, description: expect.stringContaining("list_agents") },
+      replyToMessageId: { description: expect.stringContaining("deliveryId") },
+    },
+  });
+  expect(providerMcpToolSchema(WriteFileArgsSchema)).toMatchObject({
+    required: ["path", "content"],
+    properties: { append: { type: "boolean", description: expect.stringContaining("append") } },
+  });
+});
+
+const entry = (name: string, exposure: "direct" | "deferred" = "direct") => defineTool({
+  name, description: `Perform ${name}`, exposure,
+  guidance: ["Check the result before reporting success."],
+  inputSchema: z.object({ value: z.string() }).strict(), intent: "read", describe: () => ({}),
+  async execute() { throw new Error("discovery must not execute a tool"); },
+});
+const allow = defaultPolicy({ personalRules: [{ id: "allow", effect: "allow", botId: null, label: "allow", match: {} }] });
+
+test.each([UI_SHOW_TOOL, HTML_RENDER_TOOL])("%s bypasses change preferences and still honors explicit rules", async (name) => {
+  const defaults = defaultPolicy();
+  const preferences = { ...defaults.preferences, askBeforeChanges: true, autoReview: true };
+  const at = runTools({ connectors: [], policy: defaultPolicy({ preferences }), mode: "rules", initiator: "person", cli: true, richUi: true });
+  const tool = at.registry.find((entry) => entry.name === name)!;
+  const reviewer = vi.fn(async () => ({ verdict: "needs_approval", reason: "Review requested", safety: "none", preApproved: false, failedClosed: false }) as const);
+  const decide = (effect?: "ask" | "deny") => decideAction({
+    context: { tool: tool.name, intent: tool.intent, botId: "bot", userId: "user", initiator: "person" },
+    policy: defaultPolicy({ preferences, personalRules: effect ? [{ id: effect, effect, botId: null, label: effect, match: { tools: [name] } }] : [] }),
+    args: {}, mode: "rules", reviewer,
+  });
+  expect(await decide()).toMatchObject({ decision: "allow", source: "default" });
+  expect(await decide("ask")).toMatchObject({ decision: "ask", source: "rule" });
+  expect(await decide("deny")).toMatchObject({ decision: "deny", source: "rule" });
+  expect(reviewer).not.toHaveBeenCalled();
+});
+
+test("only eligible CLI runs list ui_show directly and in discovery", async () => {
+  const run = (overrides: Partial<Parameters<typeof runTools>[0]>) => runTools({
+    connectors: [entry("extra_tool", "deferred")], policy: allow, initiator: "person", cli: true, richUi: true,
+    ...overrides,
+  });
+  expect(run({ connectors: [], policy: defaultPolicy(), mode: "rules" }).offered.has("ui_show")).toBe(true);
+  const enabled = run({});
+  expect(enabled.offered.has("ui_show")).toBe(true);
+  expect(enabled.offered.has("html_render")).toBe(true);
+  // ui_update also matches the query; ui_show must rank first.
+  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.ui_show" })).toMatchObject({ tools: [{ id: "ui_show" }, { id: "ui_update" }] });
+  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.html_render" })).toMatchObject({ tools: [{ id: "html_render" }] });
+  for (const overrides of [{ richUi: false }, { cli: false }, { channelTask: true }, { messagingTurn: true }] as const) {
+    const disabled = run(overrides);
+    expect(disabled.registry.some(({ name }) => name === "ui_show")).toBe(false);
+    expect(disabled.registry.some(({ name }) => name === "html_render")).toBe(false);
+    expect(await browse(disabled, TOOL_SEARCH, { query: "ownbot.ui_show" })).toMatchObject({ tools: [] });
+  }
+});
+const context = (base: ToolRegistry, connectors: ToolRegistry = []) => runTools({ base, connectors, policy: allow, initiator: "person" });
+// Catalog handlers are called directly only in these discovery tests: they read a fixed list.
+const browse = async (at: ReturnType<typeof context>, name: string, args: unknown) => at.registry.find((tool) => tool.name === name)!
+  .execute(args, {} as never, { redeem() {} } as never);
+
+test("remote discovery indexes only tools in the remote policy catalog", async () => {
+  const at = runTools({ remote: true, connectors: [], policy: defaultPolicy({
+    personalRules: [{ id: "deny-title", effect: "deny", botId: null, label: "Deny title changes", match: { tools: ["rename_thread"] } }],
+  }), mode: "always_allow", initiator: "person" });
+  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
+  expect(await browse(at, TOOL_SEARCH, { query: "get_current_time" })).toMatchObject({ tools: [{ id: "get_current_time" }] });
+  expect(await browse(at, TOOL_SEARCH, { query: "rename_thread" })).toMatchObject({ tools: [] });
+  expect(await browse(at, TOOL_SEARCH, { query: "run_command" })).toMatchObject({ tools: [] });
+});
+
+test("remote private chat can discover history while group work and external senders cannot", async () => {
+  const privateRun = runTools({ remote: true, connectors: [], policy: allow, mode: "always_allow", initiator: "person" });
+  expect(await browse(privateRun, TOOL_DESCRIBE, { id: "history_read" }))
+    .toMatchObject({ id: "history_read" });
+  for (const overrides of [{ channelTask: true }, { messagingTurn: true }]) {
+    const restricted = runTools({ remote: true, connectors: [], policy: allow, mode: "always_allow", initiator: "person", ...overrides });
+    expect(restricted.registry.some(({ name }) => name === "history_read" || name === "history_search")).toBe(false);
+  }
+});
+
+test("remote routine tools follow service availability and the routine update restriction", () => {
+  const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const };
+  const names = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name);
+  const scheduled = createToolRegistry({ schedules: {} as never });
+  const routineTools = ["schedule_create", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait"];
+  expect(names(runTools({ ...options, initiator: "person" }))).not.toContain("schedule_create");
+  expect(names(runTools({ ...options, initiator: "person", base: scheduled }))).toEqual(
+    expect.arrayContaining([...routineTools, "schedule_update"]),
+  );
+  const routine = names(runTools({ ...options, initiator: "routine", base: scheduled }));
+  expect(routine).toEqual(expect.arrayContaining(routineTools));
+  expect(routine).not.toContain("schedule_update");
+});
+
+test("remote connectors use the policy filtered catalog and expose only discovery tools directly", async () => {
+  const at = runTools({
+    base: [], connectors: [entry("example_public"), entry("example_denied")], remote: true,
+    policy: defaultPolicy({
+      personalRules: [{ id: "deny-connector", effect: "deny", botId: null, label: "Deny connector", match: { tools: ["example_denied"] } }],
+    }), mode: "always_allow", initiator: "person",
+  });
+  expect([...at.offered]).toEqual([TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL]);
+  expect(await browse(at, TOOL_DESCRIBE, { id: "example_public" })).toMatchObject({ id: "example_public" });
+  await expect(browse(at, TOOL_DESCRIBE, { id: "example_denied" })).rejects.toMatchObject({ code: "unknown_tool" });
+});
+
+test("remote HTML is advertised only for an eligible rich UI chat", () => {
+  const options = { base: [], connectors: [], policy: allow, initiator: "person" as const, remote: true };
+  expect(runTools({ ...options, richUi: true }).offered.has(HTML_RENDER_TOOL)).toBe(true);
+  expect(runTools({ ...options, richUi: false }).offered.has(HTML_RENDER_TOOL)).toBe(false);
+  expect(runTools({ ...options, richUi: true, messagingTurn: true }).offered.has(HTML_RENDER_TOOL)).toBe(false);
+});
+
+test("remote questions are offered through the same governed form tools as CLI questions", () => {
+  const remote = runTools({ remote: true, connectors: [], policy: allow, mode: "always_allow", initiator: "person" });
+  expect([...remote.offered]).toEqual(expect.arrayContaining(["ask_user", "ask_ui"]));
+});
+
+test("remote memory tools require the endpoint's owner opt-in and keep external bindings separate", () => {
+  const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
+  const names = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name);
+  const memory = ["remember", "forget_memory", "search_memories"];
+  expect(names(runTools(options))).not.toEqual(expect.arrayContaining(memory));
+  expect(names(runTools({ ...options, remoteData: new Set(["memory"]) }))).toEqual(expect.arrayContaining(memory));
+  expect(names(runTools({ ...options, remoteData: new Set(["memory"]), messagingTurn: true })))
+    .not.toEqual(expect.arrayContaining(memory));
+});
+
+test("remote skill discovery and proposal tools require the endpoint's skill opt-in", async () => {
+  const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
+  const disabled = runTools(options);
+  const enabled = runTools({ ...options, remoteData: new Set(["skills"]) });
+  await expect(browse(disabled, TOOL_DESCRIBE, { id: "read_skill" })).rejects.toMatchObject({ code: "unknown_tool" });
+  expect(await browse(enabled, TOOL_DESCRIBE, { id: "read_skill" })).toMatchObject({ id: "read_skill" });
+  expect([...enabled.offered]).toEqual(expect.arrayContaining(["create_skill", "update_skill"]));
+  expect([...runTools({ ...options, remoteData: new Set(["skills"]), messagingTurn: true }).offered]).not.toContain("create_skill");
+});
+
+test("remote computer tools use the host's configured sandbox and separate screenshot opt-in", () => {
+  const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
+  const built = createToolRegistry({ sandbox: { providerKind: "docker" } as never });
+  const names = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name);
+  expect(names(runTools(options))).not.toContain("run_command");
+  const configured = names(runTools({ ...options, base: built }));
+  expect(configured).toEqual(expect.arrayContaining(["run_command", "read_file", "list_files", "write_file", "browser_snapshot", "browser_navigate", "browser_act", "request_takeover"]));
+  expect(configured).not.toContain("computer_observe");
+  expect(names(runTools({ ...options, base: built, remoteData: new Set(["screenshots"]) })))
+    .toEqual(expect.arrayContaining(["computer_observe", "computer_save_screenshot"]));
+});
+
+test("remote replies can attach workspace files only with storage, a lease, and an eligible surface", () => {
+  const sandbox = { providerKind: "fake" } as never;
+  const base = createToolRegistry({ sandbox, attachments: { store: {} as never, sandbox, maxBytes: 1024 } });
+  const options = { remote: true, base, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
+  expect(runTools({ ...options, hasLease: true }).offered.has("attach_files")).toBe(true);
+  expect(runTools(options).offered.has("attach_files")).toBe(false);
+  expect(runTools({ ...options, hasLease: true, messagingTurn: true }).offered.has("attach_files")).toBe(false);
+});
+
+test("remote mailbox and group tools follow the same run origin and lease rules as CLI", () => {
+  const options = { connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const, hasLease: true };
+  const direct = runTools({ ...options, remote: true, channelTask: false });
+  expect([...direct.offered]).toContain(SEND_BOT_MESSAGE_TOOL);
+  const group = runTools({ ...options, remote: true, channelTask: true });
+  const cli = runTools({ ...options, cli: true, channelTask: true });
+  const collaboration = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name).filter((name) => name.startsWith("channel_") || name === "list_agents");
+  expect(collaboration(group)).toEqual(collaboration(cli));
+  expect([...runTools({ ...options, remote: true, hasLease: false }).offered]).not.toContain(SEND_BOT_MESSAGE_TOOL);
+});
+
+test.each([
+  ["codex", "Call ownbot and ownbot_browser tools directly."],
+  ["opencode", 'tools.ownbot.tool_call with the dotted id'],
+  ["grok", "find ownbot__tool_search and ownbot__tool_call with search_tool"],
+  ["claude", "Claude's ToolSearch does not list the OwnBot catalog."],
+] as const)("%s gets guidance for its tool surface", (provider, guidance) => {
+  const tools = [TOOL_SEARCH, TOOL_CALL, "browser_snapshot"].map((name) => ({ name }));
+  const instructions = cliToolInstructions(provider, tools);
+  expect(instructions).toContain("run tool_search");
+  expect(instructions).toContain(guidance);
+  expect(cliToolInstructions(provider, [])).toBe("");
+  expect(cliToolInstructions(provider, [{ name: "browser_snapshot" }])).not.toContain("tool_call");
+});
+
+test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_show without being asked", (provider) => {
+  const instructions = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
+  expect(instructions).not.toContain("Use text by default");
+  expect(instructions).toContain("even when the person did not ask for a visual");
+  expect(instructions).toContain("Prefer ui_show over html_render");
+  expect(instructions).toContain("standalone text answer");
+});
+
+test.each(ProviderIdSchema.options)("%s gets discovery guidance when both catalog tools are offered", (provider) => {
+  expect(cliToolInstructions(provider, [{ name: TOOL_SEARCH }, { name: TOOL_CALL }])).toContain("run tool_search");
+  expect(cliToolInstructions(provider, [{ name: TOOL_SEARCH }])).not.toContain("tool_call");
+});
+
+describe("run tool context", () => {
+  test("the catalog finds both namespaces and resolves a dotted id to its original tool", async () => {
+    const desktop = entry("request_takeover", "deferred");
+    const at = context([entry("get_current_time"), desktop]);
+    for (const [query, id] of [["ownbot.get_current_time", "get_current_time"], ["ownbot_browser.request_takeover", "request_takeover"]]) {
+      expect(await browse(at, TOOL_SEARCH, { query })).toMatchObject({ tools: [{ id }] });
+    }
+    const call = at.registry.find((tool) => tool.name === TOOL_CALL)!;
+    expect(call.resolveCall!({ id: "ownbot_browser.request_takeover", arguments: {} })).toBe(desktop);
+    expect(() => call.resolveCall!({ id: "ownbot.request_takeover", arguments: {} })).toThrow("unknown");
+  });
+  test("direct tools stay discoverable; deferred schemas and guidance are loaded together", async () => {
+    const at = context([entry("direct"), entry("deferred", "deferred")]);
+    expect([...at.offered]).toEqual(["direct", TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL]);
+    expect(at.instructions).toContain("Check the result");
+    expect(at.instructions).not.toContain("Perform deferred");
+    const description = await browse(at, TOOL_DESCRIBE, { id: "deferred" });
+    expect(description).toMatchObject({ id: "deferred", inputSchema: { required: ["value"] }, guidance: ["Check the result before reporting success."] });
+    expect(await browse(at, TOOL_SEARCH, { query: "deferred" })).toMatchObject({ tools: [{ id: "deferred", inputSchema: { required: ["value"] } }] });
+    expect(at.registry.find((tool) => tool.name === TOOL_CALL)!.resolveCall!({ id: "direct", arguments: {} }).name).toBe("direct");
+  });
+
+  test("the connector threshold uses authorized tools; always-allow exposes tools no rule denies", () => {
+    const connectors = Array.from({ length: 21 }, (_, i) => entry(`remote_${i}`));
+    expect(context([], connectors.slice(0, 20)).offered.size).toBe(20);
+    expect([...context([], connectors).offered]).toEqual([TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL]);
+    const denied = defaultPolicy({ personalRules: [{ id: "deny", effect: "deny", botId: null, label: "deny", match: {} }] });
+    expect(runTools({ base: [entry("hidden")], connectors: [], policy: denied, initiator: "person" }).offered.size).toBe(0);
+    expect(runTools({ base: [entry("hidden")], connectors: [], policy: denied, initiator: "person", mode: "always_allow" }).offered.size).toBe(0);
+    const at = runTools({ base: [entry("hidden", "deferred")], connectors: [], policy: defaultPolicy(), initiator: "person", mode: "always_allow" });
+    expect([...at.offered]).toEqual([TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL]);
+    expect(at.registry.find((tool) => tool.name === TOOL_CALL)!.resolveCall!({ id: "hidden", arguments: {} }).name).toBe("hidden");
+  });
+
+  test("routine restrictions survive always-allow and discovery cannot invoke itself", () => {
+    const at = runTools({ base: [entry("schedule_create", "deferred"), entry("schedule_update", "deferred"), entry("schedule_list", "deferred")], connectors: [], policy: defaultPolicy(), initiator: "routine", mode: "always_allow" });
+    const call = at.registry.find((tool) => tool.name === TOOL_CALL)!;
+    for (const id of ["schedule_update", TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL]) expect(() => call.resolveCall!({ id, arguments: {} })).toThrow("unknown");
+    expect(at.registry.some((tool) => tool.name === "schedule_create")).toBe(true);
+  });
+
+  test("multiple large matches return complete schemas within the result budget", async () => {
+    const tools = ["one", "two", "three"].map((name) => ({ ...entry(`large_${name}`, "deferred"), description: "large one two three", jsonSchema: { type: "object", description: "x".repeat(40_000) } }));
+    const result = await browse(context(tools), TOOL_SEARCH, { query: "large one two three" }) as { tools: Array<{ inputSchema?: unknown }> };
+    expect(result.tools).toHaveLength(3);
+    expect(result.tools.filter((tool) => tool.inputSchema)).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(TOOL_RESULT_MAX_BYTES);
+  });
+
+  test("a run owns its registry snapshot and rejects duplicate or reserved definitions", () => {
+    const base = [entry("first")];
+    const at = context(base);
+    base.push(entry("later"));
+    expect(at.registry.map((tool) => tool.name)).toEqual(["first"]);
+    expect(Object.isFrozen(at.registry)).toBe(true);
+    expect(() => context([entry("same"), entry("same")])).toThrow("duplicate");
+    expect(() => context([entry(TOOL_CALL)])).toThrow("reserved");
+  });
+});

@@ -1,0 +1,195 @@
+# Adapted Caddy resource limits from rakazo/infra/compose/docker-compose.prod.yml.
+# OwnBot retains host networking and drops Caddy's startup privileges in the edge image.
+name: ownbot-production
+
+x-logs: &logs
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "5"
+
+x-db-url: &db-url postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}@127.0.0.1:15432/ownbot
+
+x-app-env: &app-env
+  DATABASE_URL: *db-url
+  OWNBOT_SECRETS_KEY: ${OWNBOT_SECRETS_KEY:?Set OWNBOT_SECRETS_KEY}
+  INITIAL_ADMIN_EMAILS: ${INITIAL_ADMIN_EMAILS:?Set INITIAL_ADMIN_EMAILS}
+  OWNBOT_PUBLIC_URL: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
+  ARTIFACTS_DIR: /data/artifacts
+  ARTIFACT_MAX_BYTES:
+  TOOL_POLICY_MODE:
+  LOG_COLOR: "off"
+  RUN_MAX_DURATION_MS:
+  SHUTDOWN_GRACE_MS:
+  RUN_MAX_MESSAGES:
+  RUN_MAX_TOOL_CALLS:
+  RUN_MAX_SUBAGENTS:
+  APPROVAL_TTL_HOURS:
+  EVENT_CHECKPOINT_MS:
+  EVENT_BATCH_MAX_BYTES:
+  EVENT_BATCH_MAX_FRAMES:
+  ROUTINE_MIN_INTERVAL_MINUTES:
+  ROUTINE_MAX_CONCURRENT:
+  THREAD_TITLES:
+  THREAD_TITLE_MODEL:
+  SEMANTIC_MEMORY_EMBEDDINGS_URL:
+  SEMANTIC_MEMORY_EMBEDDINGS_API_KEY:
+  SEMANTIC_MEMORY_EMBEDDINGS_MODEL:
+  SEMANTIC_MEMORY_EMBEDDINGS_DIMENSION:
+  REMOTE_AGENT_PRIVATE_ORIGINS:
+  REMOTE_AGENT_CREDENTIALS:
+  REMOTE_AGENT_CONNECT_TIMEOUT_MS:
+  REMOTE_AGENT_IDLE_TIMEOUT_MS:
+  REMOTE_AGENT_MAX_EVENT_BYTES:
+  REMOTE_AGENT_MAX_RUN_BYTES:
+  MCP_ORIGINS:
+  MCP_PRIVATE_ORIGINS:
+  COMPOSIO_API_KEY:
+  COMPOSIO_BASE_URL:
+  COMPOSIO_TOOLKITS:
+  COMPOSIO_CONNECT_MODE:
+  COMPOSIO_PUBLIC_ORIGIN:
+  MESSAGING_ENABLED:
+  MESSAGING_SLACK_API_URL:
+  MESSAGING_TEAMS_JWKS_URL:
+  MESSAGING_TEAMS_TOKEN_URL:
+  MESSAGING_TEAMS_SERVICE_URLS:
+  MESSAGING_PRIVATE_ORIGINS:
+  SANDBOX_PROVIDER: none
+
+x-app: &app
+  image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-app@${OWNBOT_APP_DIGEST:?Set OWNBOT_APP_DIGEST}
+  pull_policy: missing
+  network_mode: host
+  logging: *logs
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp]
+
+x-running-app: &running-app
+  <<: *app
+  restart: unless-stopped
+  stop_grace_period: 90s
+  volumes:
+    - artifacts:/data/artifacts
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg16-bookworm@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+    restart: unless-stopped
+    logging: *logs
+    user: postgres
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    pids_limit: 256
+    mem_limit: ${OWNBOT_POSTGRES_MEMORY_LIMIT:-1g}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+      - /var/run/postgresql:uid=999,gid=999,mode=3775,noexec,nosuid,nodev,size=1m
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: ownbot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      OWNBOT_DB_PASSWORD: ${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ../../apps/server/production/init-postgres.sh:/docker-entrypoint-initdb.d/10-ownbot.sh:ro
+    ports:
+      - "127.0.0.1:15432:5432"
+    networks: [database]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, ownbot]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    command: [node, packages/db/src/migrate-production.ts]
+    restart: "no"
+    environment:
+      DATABASE_URL: *db-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *running-app
+    environment:
+      <<: *app-env
+      PORT: "3000"
+      OWNBOT_SINGLE_USER: "false"
+      BETTER_AUTH_URL: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
+      TRUSTED_ORIGINS: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
+      SIGNIN_ALLOWED_EMAIL_DOMAINS:
+      GOOGLE_OAUTH_CLIENT_ID:
+      GOOGLE_OAUTH_CLIENT_SECRET:
+      MICROSOFT_OAUTH_CLIENT_ID:
+      MICROSOFT_OAUTH_CLIENT_SECRET:
+      MICROSOFT_OAUTH_TENANT_ID:
+      OKTA_OAUTH_CLIENT_ID:
+      OKTA_OAUTH_CLIENT_SECRET:
+      OKTA_OAUTH_ISSUER:
+      OIDC_CLIENT_ID:
+      OIDC_CLIENT_SECRET:
+      OIDC_ISSUER:
+      OIDC_NAME:
+      SKILLS_GITHUB_IMPORT:
+      SKILLS_GITHUB_TOKEN:
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *running-app
+    command: [node, apps/worker/src/index.ts]
+    environment:
+      <<: *app-env
+      AUDIT_RETENTION_DAYS:
+    healthcheck:
+      test: [CMD, node, apps/worker/src/healthcheck.ts]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  caddy:
+    image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-edge@${OWNBOT_EDGE_DIGEST:?Set OWNBOT_EDGE_DIGEST}
+    pull_policy: missing
+    network_mode: host
+    restart: unless-stopped
+    logging: *logs
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # The launcher drops SETUID and SETGID before executing Caddy as UID 10001.
+    cap_add: [NET_BIND_SERVICE, SETUID, SETGID]
+    read_only: true
+    pids_limit: 128
+    mem_limit: ${OWNBOT_CADDY_MEMORY_LIMIT:-256m}
+    tmpfs:
+      - /config:uid=10001,gid=10001,mode=700,noexec,nosuid,nodev,size=16m
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m
+    environment:
+      OWNBOT_HOST: ${OWNBOT_HOST:?Set OWNBOT_HOST}
+    volumes:
+      - caddy_data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  database:
+
+volumes:
+  postgres:
+  artifacts:
+  caddy_data:

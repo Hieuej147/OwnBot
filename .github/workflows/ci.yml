@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # No `version` input: pnpm is taken from the packageManager field in package.json.
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm typecheck
+      - run: pnpm check:docs
+      - run: pnpm test
+
+  test-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # Database tests create, migrate and use only this database (packages/testkit/src/test-database.ts).
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/ownbot_test
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # No `version` input: pnpm is taken from the packageManager field in package.json.
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Applies the migrations to the app database with drizzle-kit, the way a deployment does.
+      # The tests do not need it: they migrate their own database.
+      - run: pnpm --filter @ownbot/db db:migrate
+      - run: pnpm test:postgres
+
+  production-images:
+    name: Build production image (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [app, edge, supervisor, agent-computer, egress-proxy]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+        if: matrix.service == 'agent-computer'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        if: matrix.service == 'agent-computer'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install staged computer dependencies
+        if: matrix.service == 'agent-computer'
+        run: pnpm --filter @ownbot/agent-computer... install --frozen-lockfile --ignore-scripts
+      - name: Create BuildKit builder
+        run: docker buildx create --driver docker-container --use
+      - name: Build and load production image
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          image="ownbot-ci-$SERVICE:$GITHUB_SHA"
+          bash apps/server/production/build-image.sh "$SERVICE" --load --provenance=false --tag "$image"
+          docker image inspect --format '{{.Id}}' "$image"
+
+  e2e:
+    name: Playwright E2E (fake providers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413  # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter @ownbot/web exec playwright install chromium
+      # The E2E runner creates its own database and starts API, worker and Vite.
+      - run: pnpm test:e2e

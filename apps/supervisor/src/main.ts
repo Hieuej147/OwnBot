@@ -1,0 +1,72 @@
+import { serve } from "@hono/node-server";
+import Docker from "dockerode";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
+import { createComputerService } from "./computers.ts";
+import { readSupervisorSettings } from "./config.ts";
+import { createDockerEngine } from "./docker-engine.ts";
+import { createSupervisorApp } from "./server.ts";
+import { createDockerProviderStorage } from "./provider-docker.ts";
+import { createProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
+import { createProviderService } from "./providers.ts";
+import { createSupervisorScreens } from "./screens.ts";
+import { createUpdateChecks } from "./provider-update-checks.ts";
+import { createUpdateState } from "./provider-update-state.ts";
+import { createWorkspaceBackups } from "./workspace-backups.ts";
+
+/**
+ * The sandbox supervisor: the only process holding the Docker socket.
+ * Listens on 127.0.0.1 only; refuses to start without its token, master key and a pinned image.
+ */
+function main(): void {
+  const settings = readSupervisorSettings(process.env);
+  const docker = new Docker();
+  const engine = createDockerEngine(docker);
+  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
+  const store = createUpdateState(join(state, "provider-updates.json"));
+  const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));
+  const runtime = createProviderRuntimeCatalog((release): Promise<boolean> => storage.installed(release), undefined, {
+    store, checks, discard: (release) => storage.discard(release),
+  });
+  const computers = createComputerService({
+    config: settings, engine, fetch,
+    backups: createWorkspaceBackups(join(state, "workspace-backups")),
+    resolveProviderRuntime: runtime.resolveInstalled,
+    prepareTeamLogin: (release): Promise<boolean> => storage.prepareTeamLogin(release),
+    revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
+    screenInUse: (_botId, generation, activity, ownerKey): boolean => screens.inUse(ownerKey, generation, activity),
+  });
+  const storage = createDockerProviderStorage(settings, engine, computers, docker);
+  const screens = createSupervisorScreens(settings, engine, settings.screenKey, Date.now, computers.isClosing);
+  const app = createSupervisorApp({
+    token: settings.token,
+    computers,
+    screens,
+    providers: createProviderService(storage, runtime),
+    healthy: async () => {
+      await engine.ping();
+      return (await engine.imageExists(settings.image)) && (await engine.imageExists(settings.proxyImage));
+    },
+  });
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: settings.port }, () => {
+    logEvent({ event: "supervisor.ready", port: settings.port, deployment: settings.deployment });
+  });
+  if (settings.screenKey) server.on("upgrade", screens.upgrade);
+  const maintain = () => {
+    void checks.schedule();
+    void runtime.reap().catch(() => {});
+  };
+  maintain();
+  setInterval(maintain, 60_000).unref();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    main();
+  } catch (error) {
+    logEvent({ event: "supervisor.start_failed", error });
+    process.exit(1);
+  }
+}

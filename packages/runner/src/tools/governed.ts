@@ -1,0 +1,709 @@
+import type { z } from "zod";
+import type { ActionGateway, ActionPermit, ActionScope, ProviderToolResult } from "@ownbot/adapter-kit";
+import {
+  A2UI_TOOLS, HTML_RENDER_TOOL, isRichUiTool,
+  type ActionIntent,
+  type AuditTarget,
+  ASK_USER_TOOL,
+  ASK_UI_TOOL,
+  ATTACH_FILES_TOOL,
+  AuditTargetSchema,
+  CHANNEL_HANDOFF_TOOLS,
+  CLI_NATIVE_TOOLS,
+  type CliInputResult,
+  CHANNEL_TOOLS,
+  DesktopResultSchema,
+  BOT_MEMORY_TOOLS,
+  INTERRUPT_AGENT_TOOL,
+  LIST_BOT_PEERS_TOOL,
+  MESSAGING_MEMORY_TOOLS,
+  RECALL_MEMORY_TOOL,
+  SEND_BOT_MESSAGE_TOOL,
+  SEND_TO_CHANNEL_TOOL,
+  TOOL_DESCRIBE,
+  type InitiatorKind,
+  isConnectorToolName,
+  type Policy,
+  redactCliOutput,
+  type RunLease,
+  type ToolPolicyMode,
+  TOOL_RESULT_MAX_BYTES,
+  type ToolCallErrorCode,
+  storedCallTarget,
+} from "@ownbot/contracts";
+import { canonicalJson } from "@ownbot/core";
+import { type Db, type DbTransaction, RunLeaseLostError, RunStopRequestedError, recordEffect, transitionEffect, withRunLease } from "@ownbot/db";
+import { ActionRefusedError } from "../gateway/gateway.ts";
+import type { RemoteDataKind } from "../env.ts";
+import { logEvent } from "../logging/logger.ts";
+import { argumentsFingerprint } from "./fingerprint.ts";
+import { isQuestionPending, type QuestionPending } from "./builtin/ask-user.ts";
+import { createRunToolContext, type RunToolContext } from "./run-context.ts";
+import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_READ_TOOLS, SKILL_WRITE_TOOLS, type SkillApprovalPreview } from "@ownbot/contracts";
+import type { EnabledSkill } from "@ownbot/db";
+import { visibleToolNames } from "./visibility.ts";
+import type { CommandActivity } from "./activity.ts";
+import type { PreparedToolAction, ToolEffect, ToolPreparationContext } from "./types.ts";
+import { HISTORY_TOOLS, type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedError, type ToolRegistry, toolRegistry, htmlRender, uiClose, uiShow, uiUpdate } from "./registry.ts";
+
+export type { ComposioOperation, ConnectorTools, McpConnectionTest, ToolRegistry } from "./registry.ts";
+export { isQuestionPending, QuestionPending } from "./builtin/ask-user.ts";
+export { ToolCallError, createComposioToolListing, logComposioFailure, createMcpConnectionTest, createToolRegistry, createToolSources } from "./registry.ts";
+
+/**
+ * Collaboration tools need a durable run lease. Group assignments use group tools for coordination.
+ */
+// `channelTask` undefined: the registry was already chosen for the run (runTools), so it is kept.
+const PRIVATE_MESSAGING_TOOLS = [SEND_BOT_MESSAGE_TOOL, LIST_BOT_PEERS_TOOL, INTERRUPT_AGENT_TOOL];
+type RuntimeToolContext = {
+  hasLease?: boolean;
+  channelTask?: boolean;
+  messagingTurn?: boolean;
+  cli?: boolean;
+  richUi?: boolean;
+  remote?: boolean;
+  fixtureFileWrites?: boolean | undefined;
+};
+
+function runtimeRegistry(registry: ToolRegistry, { hasLease, channelTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+  const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
+  const visual = richUi && !channelTask && !messagingTurn;
+  const outside: readonly string[] = [
+    ...(visual && (cli || remote) ? [] : A2UI_TOOLS),
+    ...(visual && (cli || remote) ? [] : [HTML_RENDER_TOOL]),
+    ...(channelTask === undefined ? [] : channelTask
+      ? cli || remote ? [SEND_TO_CHANNEL_TOOL, SEND_BOT_MESSAGE_TOOL, INTERRUPT_AGENT_TOOL] : [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS]
+      : CHANNEL_TOOLS),
+    // Group work reads its history with channel_history, and an outside sender must not read the
+    // bot's private chats: both keep the history tools out of the catalog.
+    ...(channelTask || messagingTurn ? HISTORY_TOOLS : []),
+    ...(channelTask ? [RECALL_MEMORY_TOOL] : []),
+    // An outside sender reaches only the binding's memories: the bot's own memories are private to
+    // its owner.
+    ...(messagingTurn ? BOT_MEMORY_TOOLS : MESSAGING_MEMORY_TOOLS),
+    ...(messagingTurn ? [ATTACH_FILES_TOOL, ...SKILL_WRITE_TOOLS] : []),
+    // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
+    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL]),
+  ];
+  return registry.filter(({ name }) => (hasLease || !leased.includes(name)) && !outside.includes(name))
+    .map((entry) => (cli || remote) && (entry.name === INTERRUPT_AGENT_TOOL || CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name))
+      ? { ...entry, exposure: "deferred" as const } : entry);
+}
+
+/** Public entry into tool preparation; definitions remain behind the governed boundary. */
+export function runTools(input: {
+  base?: ToolRegistry | undefined;
+  connectors: ToolRegistry;
+  policy: Policy;
+  initiator: InitiatorKind;
+  mode?: ToolPolicyMode;
+  hasLease?: boolean;
+  /** The run answers a channel task (its thread is a channel execution thread). */
+  channelTask?: boolean;
+  /** The run has a verified Slack or Teams origin. */
+  messagingTurn?: boolean;
+  /** The bot runs a CLI agent (a provider), not the API loop. */
+  cli?: boolean;
+  /** Lists the rich UI tools; whether a call may run is decided per run (showUi, renderHtml). */
+  richUi?: boolean;
+  remote?: boolean;
+  remoteData?: ReadonlySet<RemoteDataKind> | undefined;
+  /** Fake CLI processes have no native workspace, so tests exercise the governed MCP file tool. */
+  fixtureFileWrites?: boolean;
+}): RunToolContext {
+  const configured = input.base ?? toolRegistry;
+  const remoteTools: readonly string[] = [
+    "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, ...HISTORY_TOOLS,
+    ...(input.remoteData?.has("memory") ? BOT_MEMORY_TOOLS : []),
+    ...(input.remoteData?.has("skills") ? [...SKILL_READ_TOOLS, ...SKILL_WRITE_TOOLS] : []),
+    ...CLI_NATIVE_TOOLS, "browser_navigate", "browser_snapshot", "browser_act", "computer_act", "request_takeover",
+    ATTACH_FILES_TOOL,
+    ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS,
+    ...(input.remoteData?.has("memory") ? MESSAGING_MEMORY_TOOLS : []),
+    ...(input.remoteData?.has("screenshots") ? ["computer_observe", "computer_save_screenshot"] : []),
+    "schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait",
+  ];
+  const base = input.remote ? configured.filter(({ name }) => remoteTools.includes(name)) : configured;
+  return createRunToolContext({
+    ...input, includeCatalog: input.remote, deferConnectors: input.remote,
+    base: runtimeRegistry(input.richUi ? [...base, uiShow, uiUpdate, uiClose, htmlRender] : base, input),
+  });
+}
+
+/**
+ * The tool calls of a run, each one through the gateway. This is the
+ * only module that imports tools/registry.ts and the only one that makes a GovernedToolSet
+ * (architecture test), so a tool the model calls never runs but through govern().
+ */
+
+/**
+ * What a governed tool call returns when the policy says ask: nothing ran. A sentinel, not a
+ * result: the tool loop stops on it (it never reaches the model), and it is neither logged nor
+ * sent as a TOOL_CALL_RESULT.
+ */
+export class ApprovalPending {
+  constructor(
+    readonly toolCallId: string,
+    readonly tool: string,
+    readonly intent: ActionIntent,
+    /** The action.decided row of the "ask" decision. */
+    readonly auditId: string,
+    /** Of the call's stored arguments (argumentsFingerprint): what the approval is about. */
+    readonly argsFingerprint: string,
+    /** A Composio tool's slug: `tool` may be a shortened one. */
+    readonly originalToolName?: string,
+    /** Set when the person does it themselves (a hand-off): why. */
+    readonly handOffReason?: string,
+    readonly skillPreview?: SkillApprovalPreview,
+  ) {}
+}
+
+export function isApprovalPending(value: unknown): value is ApprovalPending {
+  return value instanceof ApprovalPending;
+}
+
+/**
+ * One tool the model may call. `execute` gets the input the model client parsed: it must be the
+ * call's stored arguments; it resolves with the result or an ApprovalPending.
+ */
+export interface GovernedTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: z.ZodTypeAny;
+  /** What the model is told about the input instead of `inputSchema`, which still checks it. */
+  readonly jsonSchema?: Record<string, unknown>;
+  execute(input: unknown, call: { toolCallId: string }): Promise<unknown>;
+}
+
+declare const governedToolSetBrand: unique symbol;
+
+/** The result of a call as stored and sent: the output as JSON text, or a fixed text and why. */
+export interface ToolOutcome {
+  content: string;
+  providerText?: string;
+  error?: ToolCallErrorCode;
+  image?: ProviderToolResult["image"];
+}
+
+/** A call a person approved, as the server stored it; never from the client. */
+export interface ApprovedCall {
+  toolCallId: string;
+  tool: string;
+  /** The stored arguments (JSON text), whose fingerprint was checked against the effect. */
+  arguments: string;
+  argsFingerprint: string;
+  /** Its external_effects row, approved. */
+  effectId: string;
+  /** Its action.approved row. */
+  approvedAuditId: string;
+  /** What the person was asked about (the ask row's target); it must be what runs now. */
+  approvedTarget: AuditTarget;
+  answerQuestion?(pending: QuestionPending): Promise<CliInputResult>;
+}
+
+/** The CLI is still running, so its original call arguments are available from this run. */
+type CliApprovedCall = Omit<ApprovedCall, "arguments"> & {
+  offeredTool: string;
+  answerQuestion(pending: QuestionPending): Promise<CliInputResult>;
+};
+
+/** The tools of one run, every call governed. Opaque: only governedTools makes one. */
+export interface GovernedToolSet {
+  readonly [governedToolSetBrand]: true;
+  readonly tools: readonly GovernedTool[];
+  /** Audits a call naming none of `tools` (decision source unknown_tool); nothing runs. */
+  refuseUnknownTool(toolName: string, toolCallId: string): Promise<void>;
+  /**
+   * Runs a call a person approved, through the gateway with that approval (a deny still wins),
+   * moving its effect approved -> executing -> completed | failed, or denied when it may not run.
+   */
+  runApproved(call: ApprovedCall | CliApprovedCall): Promise<ToolOutcome>;
+}
+
+/**
+ * The ledger of the run's calls with side effects (external_effects): an allowed
+ * "write" call is recorded before it runs, an approved call moves on from "approved"; a call whose
+ * key (thread, run, tool call) is already recorded never runs again.
+ */
+export interface EffectLedger {
+  /** Records an allowed call as executing; refuses a key recorded before (a replay or other arguments). */
+  start(call: {
+    toolCallId: string;
+    tool: string;
+    intent: ActionIntent;
+    argsFingerprint: string;
+    decidedAuditId: string;
+  }): Promise<{ ok: true; effectId: string } | { ok: false; reason: "replayed" | "fingerprint_mismatch"; effectId?: string }>;
+  /** approved -> executing, only with the approved arguments; false when the effect may not run. */
+  resume(call: { effectId: string; argsFingerprint: string }): Promise<boolean>;
+  /** Where a call ends: completed or failed once it ran (executing); denied when it may not run, approved or found so while executing. */
+  end(effectId: string, to: "completed" | "failed" | "denied"): Promise<void>;
+}
+
+/** The effect ledger on external_effects, for the run's own thread. */
+export function createDbEffectLedger(db: Db, scope: RunActionScope, lease?: RunLease): EffectLedger {
+  const where = { userId: scope.userId, threadId: scope.threadId };
+  const write = <T>(action: (target: Db | DbTransaction) => Promise<T>, allowStop = false) => lease ? withRunLease(db, lease, scope, action, { allowStop }) : action(db);
+  return {
+    async start(call) {
+      const recorded = await write((target) => recordEffect(target, { ...where, botId: scope.botId, runId: scope.runId, ...call, status: "executing" }));
+      if (recorded.status === "created") return { ok: true, effectId: recorded.effect.id };
+      return recorded.status === "existing" && recorded.effect.tool === call.tool
+        ? { ok: false, reason: "replayed", effectId: recorded.effect.id }
+        : { ok: false, reason: "fingerprint_mismatch" };
+    },
+    async resume(call) {
+      const moved = await write((target) => transitionEffect(target, { ...where, ...call, to: "executing", executedRunId: scope.runId }));
+      return moved.ok;
+    },
+    async end(effectId, to) {
+      await write((target) => transitionEffect(target, { ...where, effectId, from: to === "denied" ? ["approved", "executing"] : ["executing"], to }), true);
+    },
+  };
+}
+
+/** The run a tool set belongs to: a chat run always has its thread and run. */
+export type RunActionScope = ActionScope & { threadId: string; runId: string };
+
+export interface GovernedToolsOptions {
+  lease?: RunLease;
+  cli?: boolean;
+  richUi?: boolean;
+  remote?: boolean;
+  remoteData?: ReadonlySet<RemoteDataKind> | undefined;
+  messagingTurn?: boolean;
+  skills?: readonly EnabledSkill[];
+  fixtureFileWrites?: boolean;
+  gateway: ActionGateway;
+  scope: RunActionScope;
+  db: Db;
+  /**
+   * The complete arguments of a call of the run, as the run stored them (JSON text): resolves once
+   * the call's TOOL_CALL_END is durable, rejects when it never will be (the run stopped), or with
+   * a ToolCallError when they could not all be stored (too large). A tool runs on these, never on
+   * anything else.
+   */
+  storedArguments(toolCallId: string): Promise<string>;
+  /** The clock tools read. Default: the system clock. */
+  now?: () => Date;
+  /** The tools known to the run. Default: the server's registry (tests pass a spied copy). */
+  registry?: ToolRegistry;
+  /** The names of the tools offered to the model (permittedToolNames). Default: all of the registry. */
+  offered?: ReadonlySet<string>;
+  /** Hears each call the policy asks about, once its "ask" row is committed; nothing ran. */
+  onApprovalPending?(pending: ApprovalPending): void;
+  /** Where calls with side effects are recorded. Default: external_effects on `db`. */
+  effects?: EffectLedger;
+  /** Stops the tools that are running. Default: never. */
+  signal?: AbortSignal;
+  /** Opens the live output of a command of call `toolCallId` (ToolCallContext.reportCommand). Default: none. */
+  showUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["showUi"]>>;
+  updateUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["updateUi"]>>;
+  closeUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["closeUi"]>>;
+  renderHtml?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["renderHtml"]>>;
+  reportCommand?(toolCallId: string, options: { secrets: readonly string[] }): Promise<CommandActivity>;
+}
+
+const invalidArguments = (): ToolCallError => new ToolCallError("invalid_arguments", "invalid arguments");
+
+/** Audit target keys a tool's observedTarget adds: recorded with decisions, never part of what is approved. */
+const OBSERVED_TARGET_KEYS: ReadonlySet<string> = new Set(["computerGeneration"]);
+
+const withoutObserved = (target: AuditTarget): AuditTarget =>
+  Object.fromEntries(Object.entries(target).filter(([key]) => !OBSERVED_TARGET_KEYS.has(key))) as AuditTarget;
+/** Fixed: what a remote's schema says about the arguments is never repeated here. */
+const CATALOG_INVALID_ARGUMENTS = `invalid arguments: call ${TOOL_DESCRIBE} to see the schema`;
+
+/** `text` cut to at most `maxBytes` of UTF-8, at a code point boundary. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    bytes += Buffer.byteLength(char, "utf8");
+    if (bytes > maxBytes) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * A tool's result as it is stored, sent and given to the model: its JSON text, cut to
+ * TOOL_RESULT_MAX_BYTES (then marked "truncated").
+ */
+export function toolOutcome(result: unknown): ToolOutcome {
+  const content = JSON.stringify(result) ?? "";
+  const kept = truncateUtf8(content, TOOL_RESULT_MAX_BYTES);
+  return kept.length === content.length ? { content } : { content: kept, error: "truncated" };
+}
+
+/** Fixed text and reason for a governed call that did not complete; never another error's message. */
+export function toolFailure(error: unknown): ToolOutcome {
+  if (error instanceof ToolCallError) return { content: error.message, error: error.code };
+  return { content: "tool failed", error: "failed" };
+}
+
+export function safeCliJson(value: unknown): string {
+  return JSON.stringify(value, (key, entry: unknown) => {
+    if (/(?:^|[-_])(?:[\w-]*(?:token|password|secret|api[_-]?key|authorization))$/i.test(key)) return "[redacted]";
+    if (typeof entry === "string") return redactCliOutput(entry.replaceAll("\0", ""));
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      return Object.fromEntries(Object.entries(entry).map(([name, field]) => [redactCliOutput(name), field]));
+    }
+    return entry;
+  }) ?? "null";
+}
+
+function cliJsonOutcome(result: unknown, error?: ToolCallErrorCode): ToolOutcome {
+  const content = safeCliJson(result);
+  if (Buffer.byteLength(content) <= TOOL_RESULT_MAX_BYTES) return { content, ...(error ? { error } : {}) };
+  return {
+    content: JSON.stringify({ truncated: true, ...(error ? { error: "[Output truncated]" } : { message: "[Output truncated]" }) }),
+    error: error ?? "truncated",
+  };
+}
+
+/** CLI transports receive images separately from the text that goes into chat and run history. */
+export function cliToolResult(tool: string, result: unknown): ToolOutcome {
+  if (tool === READ_SKILL_TOOL || tool === LIST_SKILLS_TOOL || tool === READ_SKILL_FILE_TOOL) {
+    const text = safeCliJson(result).replaceAll("<", "\\u003c");
+    if (Buffer.byteLength(text) <= TOOL_RESULT_MAX_BYTES) return { content: text };
+    return { content: "The skill result exceeds the chat display limit.", providerText: text };
+  }
+  if (tool === "computer_observe") {
+    const screen = DesktopResultSchema.safeParse(result);
+    if (screen.success && "image" in screen.data) {
+      const { image: data, mimeType, width, height } = screen.data;
+      return { content: `Desktop screenshot (${width} × ${height} pixels).`, image: { data, mimeType } };
+    }
+  }
+  if (isRichUiTool(tool) && result && typeof result === "object" && "retriesLeft" in result) {
+    return cliJsonOutcome(result, "invalid_arguments");
+  }
+  const domainError = result && typeof result === "object" && "error" in result && typeof result.error === "string";
+  return cliJsonOutcome(result, domainError ? "failed" : undefined);
+}
+
+export function cliToolFailure(error: unknown): ToolOutcome {
+  const failure = toolFailure(error);
+  return cliJsonOutcome({ error: failure.content }, failure.error);
+}
+
+export function cliQuestionToolResult(tool: string, { prompt }: QuestionPending, result: CliInputResult): ToolOutcome {
+  const outcome = cliToolResult(tool, result);
+  // Select keys are identifiers supplied with the card. Their values were checked against its options.
+  if ("values" in result) return { ...outcome, providerText: JSON.stringify(result) };
+  if (!("question" in prompt) || !("answers" in result)) return outcome;
+  const privateIds = new Set(prompt.question.filter(({ isSecret }) => isSecret).map(({ id }) => id));
+  if (privateIds.size === 0) return outcome;
+  const answers = result.answers.map((entry) => privateIds.has(entry.questionId) ? { ...entry, answer: "••••••" } : entry);
+  return { ...cliToolResult(tool, { ...result, answers }), providerText: outcome.providerText ?? outcome.content };
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  try {
+    return canonicalJson(a) === canonicalJson(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether "Always allow" may name `name` as a whole: a tool of the registry (default: the server's)
+ * that does not reach out to the network. A rule with no host on a fetch tool would open every host
+ * at once. Fetch tools require host-scoped rules.
+ */
+export function canAlwaysAllowTool(name: string, registry: ToolRegistry = toolRegistry): boolean {
+  return isRichUiTool(name) || registry.some((entry) => entry.name === name && entry.intent !== "fetch");
+}
+
+/**
+ * The names of the registry's tools (default: the server's) the policy allows or asks about: the
+ * only ones the model is offered. A denied tool is never offered; each call is still decided by
+ * the gateway when it comes.
+ */
+export function permittedToolNames(
+  policy: Policy,
+  initiator: InitiatorKind,
+  registry: ToolRegistry = toolRegistry,
+): ReadonlySet<string> {
+  return visibleToolNames(policy, initiator, registry.filter(({ name }) => !MESSAGING_MEMORY_TOOLS.includes(name)));
+}
+
+export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
+  const { gateway, scope } = options;
+  // The run already chose its collaboration tools in runTools for its channel context.
+  const registry = runtimeRegistry(options.registry ?? toolRegistry, {
+    ...options, hasLease: !!options.lease,
+  });
+  const effects = options.effects ?? createDbEffectLedger(options.db, scope, options.lease);
+  const logFailure = (tool: string, toolCallId: string, error: unknown): void =>
+    logEvent({
+      event: "tool.failed",
+      threadId: scope.threadId,
+      runId: scope.runId,
+      tool,
+      toolCallId,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+  const context = {
+    db: options.db,
+    userId: scope.userId,
+    threadId: scope.threadId,
+    botId: scope.botId,
+    runId: scope.runId,
+    skills: options.skills,
+    ...(options.remote && !options.remoteData?.has("memory") ? { omitSiteMemories: true as const } : {}),
+    now: options.now ?? (() => new Date()),
+    redeem: gateway.redeem.bind(gateway),
+  };
+  const signal = options.signal ?? new AbortController().signal;
+  const preparationContext = (toolCallId: string): ToolPreparationContext => ({
+    ...context, signal,
+    async readWorkspace(path, read) {
+      const outcome = await gateway.govern(scope, {
+        tool: "read_file", intent: "read", toolCallId, target: { path }, args: { path },
+        execute: (_args, permit) => read(permit),
+      });
+      if (outcome.status !== "completed") throw new ToolCallError("refused", "The workspace read requires permission.");
+      return outcome.result;
+    },
+  });
+
+  /** The context of one running call. */
+  const { reportCommand } = options;
+  const callContext = (toolCallId: string, effect?: ToolEffect): ToolCallContext => ({
+    ...context,
+    toolCallId,
+    initiator: scope.initiator,
+    signal,
+    ...(effect ? { effect } : {}),
+    ...(options.showUi ? { showUi: (input: unknown) => options.showUi!(toolCallId, input) } : {}),
+    ...(options.updateUi ? { updateUi: (input: unknown) => options.updateUi!(toolCallId, input) } : {}),
+    ...(options.closeUi ? { closeUi: (input: unknown) => options.closeUi!(toolCallId, input) } : {}),
+    ...(options.renderHtml ? { renderHtml: (input: unknown) => options.renderHtml!(toolCallId, input) } : {}),
+    ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[] }) => reportCommand(toolCallId, report) } : {}),
+  });
+  const failed =(tool: string): ToolCallError => new ToolCallError("failed", `tool ${tool} failed`);
+
+  /** Runs an effect, recording how it ended; an error is rethrown as is. */
+  const toolEffect = (id: string, argsFingerprint: string): ToolEffect => ({
+    id, argsFingerprint, ...(options.lease ? { lease: options.lease } : {}),
+  });
+  const runEffect = async (entry: RegisteredTool, effect: ToolEffect, run: () => Promise<unknown>): Promise<unknown> => {
+    let result: unknown;
+    try {
+      result = await run();
+    } catch (error) {
+      const receipt = await entry.recoverCommitted?.(context, effect);
+      if (receipt !== undefined) return receipt;
+      await effects.end(effect.id, error instanceof ToolRefusedError ? "denied" : "failed");
+      throw error;
+    }
+    await effects.end(effect.id, "completed");
+    return result;
+  };
+
+  /** The stored arguments as the tool's input: parsed and checked against its schema. */
+  const parseArguments = (entry: RegisteredTool, text: string, refusal = "invalid arguments", explainBuiltin = false, approved = false): { stored: unknown; args: unknown } => {
+    let stored: unknown;
+    try {
+      stored = JSON.parse(text);
+    } catch {
+      throw new ToolCallError("invalid_arguments", refusal);
+    }
+    const parsed = entry.inputSchema.safeParse(stored);
+    if (!parsed.success) {
+      const legacy = approved ? entry.legacyApprovedInputSchema?.safeParse(stored) : undefined;
+      if (legacy?.success) return { stored, args: legacy.data };
+      // Only the host's schemas supply corrective messages. Connector validators may echo secrets.
+      const detail = explainBuiltin && !entry.connector ? parsed.error.issues.map((issue) => issue.message).join("; ") : "";
+      throw new ToolCallError("invalid_arguments", detail ? `invalid arguments: ${detail.slice(0, 1000)}` : refusal);
+    }
+    return { stored, args: parsed.data };
+  };
+
+  // A tool not offered is absent from `tools`: a call naming it is an unknown tool, refused and
+  // audited. `registry` still resolves the calls a person approved.
+  const offeredEntries = registry.filter((entry) => options.offered?.has(entry.name) ?? true);
+  const tools = offeredEntries.map(
+    (offeredEntry): GovernedTool => ({
+      name: offeredEntry.name,
+      description: offeredEntry.description,
+      inputSchema: offeredEntry.inputSchema,
+      ...(offeredEntry.jsonSchema ? { jsonSchema: offeredEntry.jsonSchema } : {}),
+      async execute(input, { toolCallId }) {
+        let storedText: string;
+        try {
+          storedText = await options.storedArguments(toolCallId);
+        } catch (error) {
+          // Arguments too large to store were never complete: refused as such.
+          if (error instanceof ToolCallError) throw error;
+          logFailure(offeredEntry.name, toolCallId, error);
+          throw failed(offeredEntry.name);
+        }
+        const offeredCall = parseArguments(offeredEntry, storedText);
+        // A provider may hand over other input than the arguments it streamed (one replaces
+        // unparsable arguments with {}): the stored arguments are what the user sees and what an
+        // approval is about, so any difference refuses the call.
+        if (!sameJson(offeredCall.stored, input)) throw invalidArguments();
+        // From here a catalog call is the tool it names: everything below decides, audits, asks and
+        // records that tool, on the arguments checked against that tool's own schema.
+        let entry = offeredEntry;
+        let text = storedText;
+        if (offeredEntry.resolveCall) {
+          try {
+            entry = offeredEntry.resolveCall(offeredCall.args);
+          } catch (error) {
+            if (error instanceof ToolCallError && error.code === "unknown_tool") {
+              await refuseUnknownTool(offeredEntry.name, toolCallId);
+            }
+            throw error;
+          }
+          text = storedCallTarget({ name: offeredEntry.name, arguments: storedText }).arguments;
+        }
+        const { args } = parseArguments(entry, text, offeredEntry.resolveCall ? CATALOG_INVALID_ARGUMENTS : undefined, !!offeredEntry.resolveCall);
+        // The stored text parsed, so it has a fingerprint.
+        const fingerprint = argumentsFingerprint(text)!;
+        let outcome;
+        let prepared: PreparedToolAction | undefined;
+        try {
+          const observed = await entry.observedTarget?.(context);
+          const execute = (governed: unknown, permit: ActionPermit, effect?: ToolEffect) => prepared
+            ? prepared.execute(permit, callContext(toolCallId, effect))
+            : entry.execute(governed, permit, callContext(toolCallId, effect));
+          outcome = await gateway.govern(scope, {
+            tool: entry.name,
+            intent: entry.intent,
+            toolCallId,
+            target: { ...entry.describe(args, context), ...observed },
+            ...(entry.prepare ? { prepareTarget: async () => {
+              prepared = await entry.prepare!(args, preparationContext(toolCallId));
+              return { ...prepared.target, ...observed };
+            } } : {}),
+            args,
+            ...(entry.commandLine ? { command: entry.commandLine(args) } : {}),
+            execute: async (governed, permit: ActionPermit) => {
+              if (!entry.recordsEffect) return execute(governed, permit);
+              const started = await effects.start({
+                toolCallId,
+                tool: entry.name,
+                intent: entry.intent,
+                argsFingerprint: fingerprint,
+                decidedAuditId: permit.auditId,
+              });
+              // The same call again: whatever happened the first time, it never runs twice.
+              if (!started.ok) {
+                if (started.reason === "replayed" && started.effectId) {
+                  const receipt = await entry.recoverCommitted?.(context, toolEffect(started.effectId, fingerprint));
+                  if (receipt !== undefined) return receipt;
+                }
+                throw started.reason === "replayed"
+                  ? new ToolCallError("refused", `tool ${entry.name} already ran for this call`)
+                  : invalidArguments();
+              }
+              const effect = toolEffect(started.effectId, fingerprint);
+              return runEffect(entry, effect, () => execute(governed, permit, effect));
+            },
+          });
+        } catch (error) {
+          if (error instanceof RunLeaseLostError || error instanceof RunStopRequestedError) throw error;
+          if (error instanceof ActionRefusedError) throw new ToolCallError("refused", error.message);
+          if (error instanceof ToolCallError) throw error;
+          logFailure(entry.name, toolCallId, error);
+          throw failed(entry.name);
+        }
+        if (outcome.status === "approval_required" || outcome.status === "hand_off_required") {
+          const pending = new ApprovalPending(toolCallId, entry.name, entry.intent, outcome.auditId, fingerprint, entry.connector?.shortensNames ? entry.connector.remoteName : undefined, outcome.status === "hand_off_required" ? outcome.reason : undefined, prepared?.skillPreview);
+          options.onApprovalPending?.(pending);
+          return pending;
+        }
+        return outcome.result;
+      },
+    }),
+  );
+
+  const refuseUnknownTool = async (toolName: string, toolCallId: string): Promise<void> => {
+    await gateway.refuseUnknownTool(scope, { tool: toolName, toolCallId });
+  };
+
+  const runApproved: GovernedToolSet["runApproved"] = async (call) => {
+    const entry = registry.find((candidate) => candidate.name === call.tool);
+    let ran = false;
+    /** The approved action no longer exists as it was asked about: audited, and nothing runs. */
+    const noLongerAvailable = async (): Promise<ToolCallError> => {
+      await gateway.refuseUnknownTool(scope, { tool: call.tool, toolCallId: call.toolCallId });
+      return new ToolCallError("refused", `tool ${call.tool} is no longer available`);
+    };
+    try {
+      // A person's approval never outlives what it was about: a connector tool is here only while its
+      // server or connection is usable, granted to this bot, allows the tool and answers.
+      if (!entry && (options.remote || isConnectorToolName(call.tool))) throw await noLongerAvailable();
+      if (!entry) throw new ToolCallError("unknown_tool", "unknown tool");
+      let text: string;
+      if ("offeredTool" in call) {
+        const target = storedCallTarget({ name: call.offeredTool, arguments: await options.storedArguments(call.toolCallId) });
+        if (target.name !== call.tool) throw invalidArguments();
+        text = target.arguments;
+      } else {
+        text = call.arguments;
+      }
+      const { args } = parseArguments(entry, text, undefined, false, true);
+      if (argumentsFingerprint(text) !== call.argsFingerprint) throw invalidArguments();
+      let prepared: PreparedToolAction | undefined;
+      const target = entry.describe(args, context);
+      const matchesApproval = (proposed: AuditTarget) => sameJson(AuditTargetSchema.parse(proposed), withoutObserved(call.approvedTarget));
+      // A connector tool's target holds its server's or connection's revision: a changed one asks again.
+      // Observed facts (the computer generation) were never what the person approved: not compared.
+      if (!entry.prepare && !matchesApproval(target)) throw await noLongerAvailable();
+      const observed = await entry.observedTarget?.(context);
+      const outcome = await gateway.govern(scope, {
+        tool: entry.name,
+        intent: entry.intent,
+        toolCallId: call.toolCallId,
+        target: { ...target, ...observed },
+        ...(entry.prepare ? { prepareTarget: async () => {
+          prepared = await entry.prepare!(args, preparationContext(call.toolCallId));
+          if (!matchesApproval(prepared.target)) throw new ToolCallError("refused", "The skill proposal changed after approval. Submit it again.");
+          return { ...prepared.target, ...observed };
+        } } : {}),
+        args,
+        approval: { auditId: call.approvedAuditId },
+        ...(entry.commandLine ? { command: entry.commandLine(args) } : {}),
+        execute: async (governed, permit: ActionPermit) => {
+          const effect = toolEffect(call.effectId, call.argsFingerprint);
+          if (!(await effects.resume({ effectId: call.effectId, argsFingerprint: call.argsFingerprint }))) {
+            const receipt = await entry.recoverCommitted?.(context, effect);
+            if (receipt !== undefined) return receipt;
+            throw new ToolCallError("refused", `tool ${entry.name} already ran for this call`);
+          }
+          ran = true;
+          const execution = callContext(call.toolCallId, effect);
+          return runEffect(entry, effect, () => prepared ? prepared.execute(permit, execution) : entry.execute(governed, permit, execution));
+        },
+      });
+      // An approval turns the policy's "ask" into "allow": the gateway never asks again here.
+      if (outcome.status === "approval_required") throw failed(entry.name);
+      // A hand-off decided since the approval (a new rule, the reviewer): the person does it.
+      if (outcome.status === "hand_off_required") throw new ToolCallError("refused", `This is for the person to do: ${outcome.reason}`);
+      if (isQuestionPending(outcome.result) && call.answerQuestion) {
+        return cliQuestionToolResult(entry.name, outcome.result, await call.answerQuestion(outcome.result));
+      }
+      if ("offeredTool" in call || options.remote) {
+        return cliToolResult(entry.name, outcome.result);
+      }
+      return toolOutcome(outcome.result);
+    } catch (error) {
+      if (error instanceof RunLeaseLostError || error instanceof RunStopRequestedError) throw error;
+      // Approved but never run: its effect ends denied. One that ran has ended (completed or
+      // failed); one no longer approved stays as it is (the compare-and-set misses).
+      if (!ran) await effects.end(call.effectId, "denied");
+      const failure = "offeredTool" in call || options.remote ? cliToolFailure : toolFailure;
+      if (error instanceof ActionRefusedError) return failure(new ToolCallError("refused", error.message));
+      if (!(error instanceof ToolCallError)) logFailure(call.tool, call.toolCallId, error);
+      return failure(error);
+    }
+  };
+
+  return { tools, refuseUnknownTool, runApproved } as unknown as GovernedToolSet;
+}

@@ -1,0 +1,76 @@
+# agent tooling
+.agents/
+.claude/
+skills-lock.json
+CLAUDE.local.md
+
+# local notes and docs (not committed)
+/knowledge/
+# Public guides are listed one by one; any other file in docs/ stays private.
+/docs/*
+!/docs/README.md
+!/docs/approvals-and-boundaries.md
+!/docs/computers.md
+!/docs/configuration.md
+!/docs/deploy-coolify-dokploy.md
+!/docs/development.md
+!/docs/groups.md
+!/docs/images/
+/docs/images/*
+!/docs/images/approvals.png
+!/docs/images/chat.png
+!/docs/images/computer.png
+!/docs/images/groups.png
+!/docs/images/hero.png
+!/docs/images/rich-ui.png
+!/docs/integrations.md
+!/docs/members.md
+!/docs/memory-and-skills.md
+!/docs/messaging.md
+!/docs/overview.md
+!/docs/providers.md
+!/docs/releasing.md
+!/docs/remote-agents.md
+!/docs/routines.md
+!/docs/self-hosting.md
+!/docs/troubleshooting.md
+
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+.venv/
+__pycache__/
+*.log
+# agent gate logs and summaries (.agent-logs/*.txt, *.out); never committed
+.agent-logs/
+.DS_Store
+
+# env files (secrets)
+.env
+.env.*
+!.env.example
+/release-manifest.txt
+.codex/
+.aws/
+
+# local UI check scripts (browser checks, never committed)
+.ui-check/
+.playwright-mcp/
+apps/web/test-results/
+
+# git worktrees for measuring other commits (never committed)
+.worktrees/
+
+# local agent debug captures (conversation content, never committed)
+.debug/
+
+# Staged build context of apps/agent-computer/build-image.sh
+apps/agent-computer/.context/
+
+# egress proxy build inputs (verified tarballs, staged context)
+apps/egress-proxy/.downloads/
+apps/egress-proxy/.context/
+
+data/
+AGENTS.override.md

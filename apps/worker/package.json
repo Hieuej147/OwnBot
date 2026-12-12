@@ -1,0 +1,17 @@
+{
+  "name": "@ownbot/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "NODE_ENV=production node --experimental-transform-types src/index.ts",
+    "dev": "node --import ../../packages/dev-tools/load-host-env.ts --import tsx src/index.ts"
+  },
+  "dependencies": {
+    "@ownbot/adapter-kit": "*",
+    "@ownbot/adapters": "*",
+    "@ownbot/contracts": "*",
+    "@ownbot/db": "*",
+    "@ownbot/runner": "*"
+  }
+}

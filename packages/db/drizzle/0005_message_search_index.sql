@@ -1,0 +1,1 @@
+CREATE INDEX "messages_search_idx" ON "messages" USING gin (to_tsvector('simple'::regconfig, normalize(coalesce(case jsonb_typeof("content") when 'string' then "content" #>> '{}' else "content" ->> 'text' end, ''), NFC)));

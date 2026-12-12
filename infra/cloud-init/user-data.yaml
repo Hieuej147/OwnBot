@@ -1,0 +1,132 @@
+#cloud-config
+# Adapted the first-boot setup from rakazo/infra/cloud-init/user-data.yaml and
+# rakazo/infra/cloud-init/setup-server.sh for Ubuntu 24.04 and pinned OwnBot releases.
+# Replace the domain, owner email and release tag at the bottom.
+write_files:
+  # Optionally provision the two Google OAuth settings here for unattended startup.
+  # User data can be retained by the VPS provider. See the self-hosting guide.
+  # - path: /etc/ownbot/sign-in.env
+  #   permissions: "0600"
+  #   content: |
+  #     GOOGLE_OAUTH_CLIENT_ID=replace-me.apps.googleusercontent.com
+  #     GOOGLE_OAUTH_CLIENT_SECRET=replace-me
+  - path: /usr/local/sbin/ownbot-bootstrap
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set +x
+      set -Eeuo pipefail
+      umask 077
+      trap 'printf "%s\n" "OwnBot bootstrap failed. Inspect the preceding diagnostic." >&2' ERR
+      root=/srv/ownbot
+      signer=/etc/ownbot/sign-in.env
+      origin=https://github.com/Hieuej147/OwnBot
+      fingerprint=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+      die() { printf '%s\n' "$1" >&2; exit 1; }
+      as_ownbot() { runuser -u ownbot -- "$@"; }
+      updater() { as_ownbot /usr/bin/python3 -B "$root/infra/updater/update.py" "$@"; }
+
+      start_stack() {
+        updater start
+        systemctl daemon-reload
+        systemctl start ownbot-backup.service
+        systemctl enable --now ownbot-backup.timer ownbot-health.timer
+      }
+
+      [[ "$(id -u)" == 0 ]] || die 'Run OwnBot bootstrap as root.'
+      if [[ "$#" == 1 && "$1" == --start ]]; then
+        start_stack
+        exit
+      fi
+      [[ "$#" == 3 ]] || die 'Supply DOMAIN OWNER_EMAIL RELEASE_VERSION.'
+      domain=$1
+      email=$2
+      version=$3
+      [[ "$domain" =~ ^[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+$ &&
+         "$email" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z0-9-]+$ &&
+         "$version" =~ ^v[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,126}$ ]] ||
+        die 'Set a lowercase DNS name, owner email and release tag.'
+      source /etc/os-release
+      [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(dpkg --print-architecture)" == amd64 ]] ||
+        die 'OwnBot cloud-init requires Ubuntu 24.04 on amd64.'
+      [[ ! -e "$root" || -d "$root/.git" ]] || die 'The deployment path is occupied by another directory.'
+
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y --no-install-recommends ca-certificates curl git gnupg python3 ufw
+      ufw default deny incoming
+      ufw default allow outgoing
+      ufw allow 22/tcp
+      ufw allow 80/tcp
+      ufw allow 443/tcp
+      ufw --force enable
+
+      work=$(mktemp -d /run/ownbot-bootstrap.XXXXXXXX)
+      trap 'rm -rf -- "$work"' EXIT
+      download() {
+        curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --max-time 60 "$@"
+      }
+      download --max-filesize 32768 -o "$work/docker.asc" https://download.docker.com/linux/ubuntu/gpg
+      install -d -m 0700 "$work/gnupg"
+      actual=$(gpg --homedir "$work/gnupg" --batch --with-colons --show-keys "$work/docker.asc" |
+        awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
+      [[ "$actual" == "$fingerprint" ]] || die 'Docker apt signing key fingerprint mismatch.'
+      install -d -m 0755 /etc/apt/keyrings
+      install -m 0644 "$work/docker.asc" /etc/apt/keyrings/docker.asc
+      printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/ubuntu' \
+        'Suites: noble' 'Components: stable' 'Architectures: amd64' \
+        'Signed-By: /etc/apt/keyrings/docker.asc' > /etc/apt/sources.list.d/docker.sources
+      chmod 0644 /etc/apt/sources.list.d/docker.sources
+      apt-get update
+      apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      systemctl enable --now docker.service
+
+      download --max-filesize 4096 -o "$work/manifest" "$origin/releases/download/$version/release-manifest.txt"
+      mapfile -t manifest < "$work/manifest"
+      [[ "${manifest[0]:-}" == "# Release $version" && "${manifest[1]:-}" =~ ^'# Commit '([0-9a-f]{40})$ ]] ||
+        die 'Invalid public release manifest headers.'
+      commit=${BASH_REMATCH[1]}
+      if ! id ownbot >/dev/null 2>&1; then
+        useradd --system --user-group --create-home --home-dir /var/lib/ownbot --shell /usr/sbin/nologin ownbot
+      fi
+      usermod -aG docker ownbot
+      install -d -o ownbot -g ownbot -m 0750 "$root" /srv/ownbot-backups
+      if [[ ! -d "$root/.git" ]]; then
+        as_ownbot git -C "$root" init --quiet
+      fi
+      if head=$(as_ownbot git -C "$root" rev-parse --verify HEAD 2>/dev/null); then
+        [[ "$head" == "$commit" ]] || die 'The existing checkout is at a different release. Use the host updater.'
+      fi
+      as_ownbot git -C "$root" fetch --quiet --no-tags --depth=1 "$origin.git" "refs/tags/$version"
+      [[ "$(as_ownbot git -C "$root" rev-parse 'FETCH_HEAD^{commit}')" == "$commit" ]] ||
+        die 'The public release manifest does not match the release tag.'
+      as_ownbot git -C "$root" switch --quiet --detach --no-overwrite-ignore "$commit"
+      if [[ -e "$root/release-manifest.txt" ]]; then
+        cmp -s "$work/manifest" "$root/release-manifest.txt" || die 'The existing release manifest differs from the public asset.'
+      else
+        install -m 0600 -o ownbot -g ownbot "$work/manifest" "$root/release-manifest.txt"
+      fi
+
+      install -d -m 0750 /etc/ownbot
+      if [[ ! -e /etc/ownbot/backup.env ]]; then
+        install -m 0600 "$root/infra/systemd/backup.env.example" /etc/ownbot/backup.env
+      fi
+      install -m 0644 "$root"/infra/systemd/ownbot-{backup,health}.{service,timer} \
+        "$root/infra/systemd/ownbot-alert@.service" \
+        "$root"/infra/updater/ownbot-update.{service,timer} /etc/systemd/system/
+      settings=/dev/null
+      if [[ ! -e "$root/infra/compose/.env" ]]; then
+        [[ ! -s "$signer" ]] || settings=$signer
+        updater bootstrap "$domain" "$email" "$version" < "$settings"
+      fi
+      if [[ "$settings" == "$signer" ]]; then
+        rm -f -- "$signer"
+        start_stack
+      else
+        printf '%s\n' 'OwnBot is prepared. Set sign-in in /srv/ownbot/infra/compose/.env, then run sudo ownbot-bootstrap --start.'
+      fi
+
+runcmd:
+  - [/usr/local/sbin/ownbot-bootstrap, bot.example.com, owner@example.com, v0.0.0]

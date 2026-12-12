@@ -1,0 +1,2 @@
+# Supply a key file explicitly so Fluxbox never loads the packaged bindings.
+OnDesktop Mouse3 :RootMenu

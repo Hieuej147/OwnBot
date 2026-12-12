@@ -1,0 +1,463 @@
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { FakeSandboxProvider } from "@ownbot/adapters";
+import {
+  ApprovalInboxSchema, BotResponseSchema, BotsResponseSchema, HostDeviceCreatedSchema, HostInviteCreatedSchema, HostSessionsResponseSchema,
+  McpServersResponseSchema, ThreadResponseSchema, type BotAccessLevel,
+} from "@ownbot/contracts";
+import {
+  auditEvents, claimBotComputer, claimHostOwner, claimIdleBotComputers, createBot, createCliApproval, createMcpServer, createRun, createThread, getBotComputer,
+  getThreadForUser, hasSharedCliAccess, hostDeviceKeys, hostInvitations, insertAuditEvent, insertPolicyRule, listGrantedMcpServers,
+  markBotComputerWorkspacePending, mcpMemberCredentials, messages, putBotMcpGrant, recordBotComputer, releaseBotComputer, sessions, users,
+} from "@ownbot/db";
+import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
+import { computerOwnerKey, createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { asUser, createAgentHarness, postRun, readSseEvents, runBody, scriptedRuntime, signInAs, type AgentHarness } from "./harness.ts";
+
+describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () => {
+  const runtime = scriptedRuntime();
+  let scratch: ScratchDatabase;
+  let harness: AgentHarness;
+  let owner: string;
+  let admin: string;
+  let member: string;
+  let botId: string;
+  let hiddenId: string;
+  let ownThread: string;
+  let serverId: string;
+
+  const memberEmail = "member@example.test";
+  const call = (actor: string, method: string, path: string, body?: unknown) => harness.app.request(path, {
+    method, headers: { ...asUser(actor), "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const personPath = () => `/api/admin/people/${member}`;
+  const botGrant = (id = botId) => `${personPath()}/access/bots/${id}`;
+  const mcpGrant = () => `${personPath()}/access/mcp-servers/${serverId}`;
+
+  beforeAll(async () => {
+    scratch = await createScratchDatabase();
+    const db = scratch.handle.db;
+    await migrate(db, { migrationsFolder });
+    harness = createAgentHarness({ database: scratch.handle, runtime: runtime.runtime });
+    const candidates = await db.insert(users).values([{ email: "first@example.test" }, { email: "second@example.test" }]).returning();
+    const claims = await Promise.all(candidates.map(({ id }) => claimHostOwner(db, id)));
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    owner = candidates[claims.indexOf(true)]!.id;
+    await signInAs(db, owner, "owner");
+    const [manager, candidate] = await db.insert(users).values([
+      { email: "admin@example.test" }, { email: memberEmail, emailVerified: true },
+    ]).returning();
+    admin = manager!.id;
+    member = candidate!.id;
+    await signInAs(db, admin, "admin");
+    await signInAs(db, member, null);
+    botId = (await createBot(db, { userId: owner, name: "Shared" })).id;
+    hiddenId = (await createBot(db, { userId: admin, name: "Hidden" })).id;
+    ownThread = (await createThread(db, { userId: owner, botId })).id;
+    const server = await createMcpServer(db, {
+      userId: admin, name: "Shared MCP", slug: "shared", transport: "streamable_http",
+      endpoint: "https://mcp.example.test/", enabled: true, secretId: null, secretHeader: null,
+    });
+    if (server.status !== "created") throw new Error("Cannot create MCP test fixture");
+    serverId = server.server.id;
+    expect((await putBotMcpGrant(db, { actorId: owner, userId: owner, botId, serverId, allowAllTools: true, allowedTools: [] })).status).toBe("ok");
+  });
+
+  afterAll(async () => {
+    await harness?.close();
+    await scratch?.drop();
+  });
+
+  test("requires a fresh, single-use invitation for a verified identity", async () => {
+    expect((await call(member, "GET", "/api/me")).status).toBe(403);
+    const issue = async () => {
+      const response = await call(owner, "POST", "/api/admin/invitations", { email: memberEmail, role: "member" });
+      expect(response.status).toBe(201);
+      return HostInviteCreatedSchema.parse(await response.json());
+    };
+    const expired = await issue();
+    await harness.db.update(hostInvitations).set({ expiresAt: new Date(0) }).where(eq(hostInvitations.id, expired.id));
+    expect((await call(member, "POST", "/api/invitations/accept", { code: expired.code })).status).toBe(404);
+    const revoked = await issue();
+    expect((await call(owner, "DELETE", `/api/admin/invitations/${revoked.id}`)).status).toBe(204);
+    expect((await call(member, "POST", "/api/invitations/accept", { code: revoked.code })).status).toBe(404);
+    const valid = await issue();
+    const row = await harness.db.query.hostInvitations.findFirst({ where: eq(hostInvitations.id, valid.id) });
+    expect(row?.codeHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row)).not.toContain(valid.code);
+    expect((await call(member, "POST", "/api/invitations/accept", { code: valid.code })).status).toBe(204);
+    expect((await call(member, "POST", "/api/invitations/accept", { code: valid.code })).status).toBe(404);
+    expect(await (await call(member, "GET", "/api/me")).json()).toMatchObject({ user: { id: member, role: "member" } });
+  });
+
+  test("only the owner can create or revoke an admin invitation", async () => {
+    const body = { email: "next-admin@example.test", role: "admin" };
+    const path = "/api/admin/invitations";
+    const created = await call(owner, "POST", path, body);
+    expect(created.status).toBe(201);
+    const invite = HostInviteCreatedSchema.parse(await created.json());
+    expect((await call(admin, "DELETE", `${path}/${invite.id}`)).status).toBe(403);
+    const pending = await harness.db.query.hostInvitations.findFirst({ where: eq(hostInvitations.id, invite.id) });
+    expect(pending?.revokedAt).toBeNull();
+    expect((await call(admin, "POST", path, body)).status).toBe(403);
+    expect((await call(owner, "DELETE", `${path}/${invite.id}`)).status).toBe(204);
+
+    const memberInvite = await call(admin, "POST", path, { ...body, role: "member" });
+    expect(memberInvite.status).toBe(201);
+    const invitedMember = HostInviteCreatedSchema.parse(await memberInvite.json());
+    expect((await call(admin, "DELETE", `${path}/${invitedMember.id}`)).status).toBe(204);
+  });
+
+  test("members are refused on every administrative route", async () => {
+    const id = crypto.randomUUID();
+    const endpoints = [
+      ["GET", "/api/admin/people"], ["GET", "/api/admin/sign-in-activity"],
+      ["PUT", `${personPath()}/role`], ["POST", `${personPath()}/revoke`], ["POST", `${personPath()}/restore`],
+      ["GET", "/api/admin/invitations"], ["POST", "/api/admin/invitations"], ["DELETE", `/api/admin/invitations/${id}`],
+      ["GET", `${personPath()}/access`], ["PUT", botGrant()], ["DELETE", botGrant()],
+      ["PUT", mcpGrant()], ["DELETE", mcpGrant()], ["GET", `${personPath()}/sessions`],
+      ["DELETE", `${personPath()}/sessions/browser/${id}`],
+      ["GET", "/api/admin/boundaries"], ["PUT", "/api/admin/boundaries/mode"],
+      ["POST", "/api/admin/boundaries/rules"], ["DELETE", `/api/admin/boundaries/rules/${id}`],
+      ["POST", "/api/admin/boundaries/dry-run"],
+      ["GET", "/api/admin/approvals"], ["PATCH", "/api/admin/approvals/settings"], ["POST", "/api/admin/approvals/rules"],
+      ["PATCH", `/api/admin/approvals/rules/${id}`], ["DELETE", `/api/admin/approvals/rules/${id}`],
+      ["GET", "/api/admin/audit"], ["GET", "/api/admin/audit/export"],
+      ["GET", "/api/provider-settings"], ["GET", "/api/provider-settings/claude/models"], ["POST", "/api/provider-settings/claude"],
+    ] as const;
+    for (const [method, path] of endpoints) {
+      const response = await call(member, method, path);
+      expect(response.status, `${method} ${path}`).toBe(404);
+    }
+  });
+
+  test("requires both grants for MCP and preserves each actor's private chat history", async () => {
+    const db = harness.db;
+    const listBots = async () => BotsResponseSchema.parse(await (await call(member, "GET", "/api/bots")).json()).bots;
+    expect(await listBots()).toEqual([]);
+    expect((await call(member, "GET", `/api/bots/${botId}`)).status).toBe(404);
+    expect((await call(member, "GET", `/api/mcp-servers/${serverId}`)).status).toBe(404);
+    expect((await call(admin, "PUT", botGrant(), {})).status).toBe(204);
+    expect((await listBots()).map(({ id }) => id)).toEqual([botId]);
+    expect((await call(member, "GET", `/api/bots/${hiddenId}`)).status).toBe(404);
+    expect((await call(member, "PATCH", `/api/bots/${botId}`, { name: "Unauthorized" })).status).toBe(403);
+    expect((await call(member, "GET", `/api/threads/${ownThread}/messages`)).status).toBe(404);
+    expect(await listGrantedMcpServers(db, { userId: member, botId })).toEqual([]);
+
+    expect((await call(admin, "PUT", mcpGrant(), {})).status).toBe(204);
+    const visible = McpServersResponseSchema.parse(await (await call(member, "GET", "/api/mcp-servers")).json());
+    expect(visible.servers).toMatchObject([{ id: serverId, endpoint: "", secretId: null }]);
+    expect((await listGrantedMcpServers(db, { userId: member, botId })).map(({ id }) => id)).toEqual([serverId]);
+    expect((await call(member, "POST", `/api/mcp-servers/${serverId}/test`)).status).toBe(404);
+    expect((await call(admin, "DELETE", mcpGrant())).status).toBe(204);
+    expect(await listGrantedMcpServers(db, { userId: member, botId })).toEqual([]);
+
+    const created = await call(member, "POST", `/api/bots/${botId}/threads`, { title: "Member thread" });
+    expect(created.status).toBe(201);
+    const { thread } = ThreadResponseSchema.parse(await created.json());
+    await insertPolicyRule(db, { userId: member, effect: "allow", match: { tools: ["get_current_time"] } });
+    runtime.next(async (input, emit) => {
+      const scope = { runId: input.runId, threadId: input.threadId };
+      await emit({ type: "run.started", payload: scope });
+      await input.tools!.refuseUnknownTool("unavailable_tool", "member-tool-call");
+      await emit({ type: "run.completed", payload: scope });
+    });
+    const run = await postRun(harness.app, {
+      userId: member, botId, body: runBody({ threadId: thread.id, messages: [{ id: "msg", role: "user", content: "Hello" }] }),
+    });
+    expect((await readSseEvents(run)).some(({ type }) => type === "RUN_FINISHED")).toBe(true);
+    expect((await call(owner, "GET", `/api/threads/${thread.id}/messages`)).status).toBe(404);
+    expect((await call(member, "GET", `/api/threads/${thread.id}/messages`)).status).toBe(200);
+
+    expect((await call(owner, "DELETE", botGrant())).status).toBe(204);
+    expect(await listBots()).toEqual([]);
+    expect((await call(member, "GET", `/api/threads/${thread.id}/messages`)).status).toBe(404);
+    const trail = await db.select().from(auditEvents).where(eq(auditEvents.userId, member));
+    expect(trail).toEqual(expect.arrayContaining([expect.objectContaining({
+      eventType: "person.invitation_accepted", userId: member, target: expect.objectContaining({ personId: member }),
+    }), expect.objectContaining({
+      eventType: "action.decided", userId: member, botId, threadId: thread.id, toolCallId: "member-tool-call",
+    })]));
+  });
+
+  const matrix = (["owner", "admin", "member"] as const).flatMap((role) =>
+    (["none", "chat", "manage"] satisfies BotAccessLevel[]).map((level) => ({ role, level })));
+
+  test.each(matrix)("$role with a member grant of $level has the expected bot permissions", async ({ role, level }) => {
+    const actor = { owner, admin, member }[role];
+    const bot = await createBot(harness.db, { userId: owner, name: "Matrix", instructions: "Configuration" });
+    const path = `/api/bots/${bot.id}`;
+    if (level !== "none") expect((await call(owner, "PUT", botGrant(bot.id), { level })).status).toBe(204);
+
+    const visible = role !== "member" || level !== "none";
+    const editable = role !== "member" || level === "manage";
+    const read = await call(actor, "GET", path);
+    expect(read.status).toBe(visible ? 200 : 404);
+    if (visible) {
+      expect(BotResponseSchema.parse(await read.json()).bot).toMatchObject({
+        accessLevel: editable ? "manage" : "chat", instructions: editable ? bot.instructions : "",
+      });
+    } else {
+      expect(await read.json()).toEqual({ error: "not_found" });
+    }
+    const roster = BotsResponseSchema.parse(await (await call(actor, "GET", "/api/bots")).json()).bots;
+    expect(roster.some(({ id }) => id === bot.id)).toBe(visible);
+    const thread = await call(actor, "POST", `${path}/threads`, { title: "Matrix thread" });
+    expect(thread.status).toBe(visible ? 201 : 404);
+    const threadId = visible ? ThreadResponseSchema.parse(await thread.json()).thread.id : crypto.randomUUID();
+    if (visible) runtime.next(async (input, emit) => {
+      const scope = { runId: input.runId, threadId: input.threadId };
+      await emit({ type: "run.started", payload: scope });
+      await emit({ type: "run.completed", payload: scope });
+    });
+    const run = await postRun(harness.app, { userId: actor, botId: bot.id, body: runBody({ threadId, messages: [{ id: "matrix-message", role: "user", content: "Hello" }] }) });
+    expect(run.status).toBe(visible ? 200 : 404);
+    if (visible) expect((await readSseEvents(run)).at(-1)?.type).toBe("RUN_FINISHED");
+    const edited = await call(actor, "PATCH", path, { instructions: "Revised" });
+    expect(edited.status).toBe(editable ? 200 : visible ? 403 : 404);
+    if (editable) expect(BotResponseSchema.parse(await edited.json()).bot.instructions).toBe("Revised");
+    expect((await call(actor, "DELETE", path)).status).toBe(role !== "member" ? 204 : visible ? 403 : 404);
+  });
+
+  test("private bots use owner-approved providers and cannot be granted to another member", async () => {
+    const other = crypto.randomUUID();
+    await harness.db.insert(users).values({ id: other, email: "other-member@example.test" });
+    await signInAs(harness.db, other, "member");
+    const providers = "/api/admin/member-providers";
+    const claude = { name: "My private bot", runtime: { kind: "cli", provider: "claude" } };
+    const terms = { acknowledgeProviderTerms: true };
+    expect(await (await call(member, "GET", "/api/providers")).json()).toEqual({ providers: [] });
+    expect((await call(member, "POST", "/api/bots", claude)).status).toBe(403);
+    expect((await call(admin, "PUT", `${providers}/claude`, terms)).status).toBe(403);
+    expect((await call(owner, "PUT", `${providers}/claude`, {})).status).toBe(409);
+    expect((await call(owner, "PUT", `${providers}/codex`, terms)).status).toBe(409);
+    expect((await call(owner, "PUT", `${providers}/claude`, terms)).status).toBe(204);
+    expect(await (await call(member, "GET", "/api/providers")).json()).toMatchObject({ providers: [{ id: "claude" }] });
+    for (const runtime of [undefined, { kind: "cli", provider: "codex" }, { kind: "agui_remote", endpointUrl: "https://example.test" }]) {
+      expect((await call(member, "POST", "/api/bots", { name: "Disallowed", runtime })).status).toBe(403);
+    }
+    const created = await call(member, "POST", "/api/bots", claude);
+    expect(created.status).toBe(201);
+    const { bot } = BotResponseSchema.parse(await created.json());
+    const path = `/api/bots/${bot.id}`;
+    expect(bot).toMatchObject({ accessLevel: "manage", memberPrivate: true });
+    for (const actor of [member, owner, admin, other]) {
+      const roster = BotsResponseSchema.parse(await (await call(actor, "GET", "/api/bots")).json()).bots;
+      expect(roster.some(({ id }) => id === bot.id)).toBe(actor !== other);
+      expect((await call(actor, "GET", path)).status).toBe(actor !== other ? 200 : 404);
+    }
+    expect((await call(owner, "PUT", `/api/admin/people/${other}/access/bots/${bot.id}`, { level: "manage", ...terms })).status).toBe(404);
+    expect((await call(other, "POST", `${path}/threads`, {})).status).toBe(404);
+    expect((await call(member, "PATCH", path, { instructions: "A private prompt" })).status).toBe(200);
+    expect((await call(member, "PATCH", path, { runtime: { kind: "cli", provider: "codex" } })).status).toBe(403);
+    expect((await call(member, "DELETE", path)).status).toBe(403);
+    expect(await hasSharedCliAccess(harness.db, { userId: member, botId: bot.id })).toBe(true);
+    expect((await call(owner, "DELETE", `${providers}/claude`)).status).toBe(204);
+    expect(await hasSharedCliAccess(harness.db, { userId: member, botId: bot.id })).toBe(false);
+    expect((await call(admin, "DELETE", path)).status).toBe(204);
+  });
+
+  test("a shared bot keeps approvals, events and workspaces scoped to each actor", async () => {
+    const db = harness.db;
+    const bot = await createBot(db, { userId: owner, name: "Shared approvals" });
+    expect((await call(owner, "PUT", botGrant(bot.id), { level: "chat" })).status).toBe(204);
+    async function pending(userId: string) {
+      const thread = await createThread(db, { userId, botId: bot.id });
+      const run = await createRun(db, { threadId: thread.id, status: "running" });
+      const scope = { userId, botId: bot.id, threadId: thread.id, runId: run.id, toolCallId: "rename" };
+      const anchor = await db.insert(messages).values({ id: "anchor", threadId: thread.id, role: "assistant", content: { text: "Approve?" } }).returning();
+      const decided = await insertAuditEvent(db, {
+        ...scope, eventType: "action.decided", initiatorKind: "person", action: "rename_thread", intent: "write",
+        target: {}, decision: "ask", decisionSource: "rule", carriedOut: false,
+      });
+      return db.transaction((tx) => createCliApproval(tx, {
+        ...scope, tool: "rename_thread", intent: "write", anchorMessageId: anchor[0]!.id,
+        decidedAuditId: decided.id, argsFingerprint: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000),
+      }));
+    }
+    const memberItem = await pending(member);
+    const ownerItem = await pending(owner);
+    const inbox = async (actor: string) => ApprovalInboxSchema.parse(await (await call(actor, "GET", "/api/approvals/inbox")).json()).items;
+    const answer = (actor: string, id: string) => call(actor, "POST", `/api/approvals/inbox/${id}/answer`, { approved: true });
+    expect((await inbox(member)).map(({ interruptId }) => interruptId)).toEqual([memberItem.id]);
+    expect((await answer(member, ownerItem.id)).status).toBe(404);
+    expect((await answer(owner, memberItem.id)).status).toBe(404);
+    expect((await call(owner, "GET", `/api/threads/${memberItem.threadId}/events`)).status).toBe(404);
+    expect((await postRun(harness.app, { userId: member, botId: bot.id, body: runBody({ threadId: ownerItem.threadId, messages: [] }) })).status).toBe(404);
+    expect((await call(member, "POST", `/api/threads/${ownerItem.threadId}/runs/${ownerItem.runId}/stop`)).status).toBe(404);
+    expect((await call(owner, "DELETE", botGrant(bot.id))).status).toBe(204);
+    expect(await inbox(member)).toEqual([]);
+    expect((await answer(member, memberItem.id)).status).toBe(404);
+    expect((await call(owner, "PUT", botGrant(bot.id), { level: "chat" })).status).toBe(204);
+    expect((await answer(member, memberItem.id)).status).toBe(202);
+    expect((await inbox(owner)).map(({ interruptId }) => interruptId)).toEqual([ownerItem.id]);
+
+    const scopes = [owner, member].map((userId) => ({ userId, botId: bot.id }));
+    for (const scope of scopes) {
+      expect(await claimBotComputer(db, { ...scope, owner: crypto.randomUUID(), providerKind: "fake", leaseMs: 60_000 }))
+        .toMatchObject({ row: { ...scope, generation: 1 } });
+    }
+    const [ownerComputer, memberComputer] = await Promise.all(scopes.map((scope) => getBotComputer(db, scope)));
+    expect(ownerComputer!.id).not.toBe(memberComputer!.id);
+    expect(computerOwnerKey("test", owner, bot.id)).not.toBe(computerOwnerKey("test", member, bot.id));
+  });
+
+  test("requires owner acknowledgement for a shareable provider", async () => {
+    const bot = await createBot(harness.db, { userId: owner, name: "CLI", provider: "claude" });
+    const access = { userId: member, botId: bot.id };
+    expect(await hasSharedCliAccess(harness.db, access)).toBe(false);
+    expect((await call(admin, "PUT", botGrant(bot.id), { acknowledgeProviderTerms: true })).status).toBe(403);
+    const missing = await call(owner, "PUT", botGrant(bot.id), {});
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toEqual({ error: "provider_terms_required" });
+    expect((await call(owner, "PUT", botGrant(bot.id), { acknowledgeProviderTerms: true })).status).toBe(204);
+    expect(await hasSharedCliAccess(harness.db, access)).toBe(true);
+    expect((await call(owner, "PATCH", `/api/bots/${bot.id}`, { runtime: { kind: "cli", provider: "codex" } })).status).toBe(200);
+    expect(await hasSharedCliAccess(harness.db, access)).toBe(false);
+    expect((await call(member, "GET", `/api/bots/${bot.id}`)).status).toBe(404);
+  });
+
+  test("Team provisioning requires a live grant and revocation invalidates the member's warm generation", async () => {
+    const db = harness.db;
+    const bot = await createBot(db, { userId: owner, name: "Team computer grant" });
+    const scope = { userId: member, botId: bot.id };
+    const ownerScope = { userId: owner, botId: bot.id };
+    const provider = new FakeSandboxProvider();
+    const provision = vi.spyOn(provider, "provision");
+    const lifecycle = createSandboxLifecycle({ db, provider, deployment: "test", egressCeiling: new Set(), computerMode: "team" });
+    await expect(lifecycle.start(scope, "start")).rejects.toThrow("the bot is gone");
+    expect(await getBotComputer(db, scope)).toBeUndefined();
+    expect((await call(owner, "PUT", botGrant(bot.id), { level: "chat" })).status).toBe(204);
+    await lifecycle.start(ownerScope, "start");
+    await lifecycle.start(scope, "start");
+    const [ownerRequest, memberRequest] = provision.mock.calls.map(([request]) => request);
+    expect(ownerRequest).toMatchObject({ teamKey: expect.any(String), teamShared: true });
+    expect(memberRequest).toMatchObject({ teamKey: ownerRequest?.teamKey, teamShared: true, sharedWorkspace: true });
+    const ownerRuntime = await getBotComputer(db, ownerScope);
+    const memberRuntime = await getBotComputer(db, scope);
+    expect(memberRuntime).toMatchObject({ ...scope, state: "running", generation: 1, dirty: false });
+    expect(memberRuntime?.providerRef).not.toBe(ownerRuntime?.providerRef);
+
+    expect((await call(owner, "DELETE", botGrant(bot.id))).status).toBe(204);
+    await expect(lifecycle.start(scope, "wake")).rejects.toThrow("the bot is gone");
+    expect(provision).toHaveBeenCalledTimes(2);
+    expect(await getBotComputer(db, scope)).toMatchObject({ generation: 1, dirty: true });
+    expect(await getBotComputer(db, ownerScope)).toEqual(ownerRuntime);
+
+    expect((await call(owner, "PUT", botGrant(bot.id), { level: "chat" })).status).toBe(204);
+    await lifecycle.start(scope, "wake");
+    expect(provision.mock.calls[2]?.[0]).toMatchObject({ generation: 2, teamKey: ownerRequest?.teamKey, teamShared: true });
+    await lifecycle.stop(scope);
+    await lifecycle.stop(ownerScope);
+  });
+
+  test("an exit report claims only the matching actor runtime and respects a live lease", async () => {
+    const db = harness.db;
+    const bot = await createBot(db, { userId: owner, name: "Team crash fence" });
+    expect((await call(owner, "PUT", botGrant(bot.id), { level: "chat" })).status).toBe(204);
+    const timestamp = new Date();
+    const provision = async (userId: string, providerRef: string) => {
+      const scope = { userId, botId: bot.id, owner: crypto.randomUUID(), providerKind: "docker" as const, leaseMs: 60_000, now: timestamp, teamAccess: true as const };
+      const claim = await claimBotComputer(db, scope);
+      if (typeof claim === "string") throw new Error("Actor must have a claim");
+      await recordBotComputer(db, { ...scope, fence: claim.fence, state: "running", providerRef, now: timestamp, used: true });
+      return { ...scope, fence: claim.fence, generation: claim.row.generation, providerRef };
+    };
+    const a = await provision(owner, "owner-computer");
+    const b = await provision(member, "member-computer");
+    const sweep = (generation: number) => claimIdleBotComputers(db, {
+      owner: crypto.randomUUID(), idleBefore: new Date(0), now: timestamp, leaseMs: 60_000, limit: 50,
+      exited: [{ botId: bot.id, providerRef: b.providerRef, generation }],
+    });
+    expect((await sweep(b.generation)).some(({ row }) => row.botId === bot.id)).toBe(false);
+    await releaseBotComputer(db, b);
+    expect((await sweep(b.generation + 1)).some(({ row }) => row.botId === bot.id)).toBe(false);
+    const [cleanup] = (await sweep(b.generation)).filter(({ row }) => row.botId === bot.id);
+    expect(cleanup).toMatchObject({ fence: b.fence + 1, row: { userId: member, providerRef: b.providerRef } });
+    expect(await recordBotComputer(db, { ...b, state: "stopped" })).toBe(false);
+    expect(await getBotComputer(db, a)).toMatchObject({ userId: owner, fence: a.fence, state: "running" });
+    await releaseBotComputer(db, { ...a, stopped: true });
+    await releaseBotComputer(db, { userId: member, botId: bot.id, owner: cleanup!.owner, fence: cleanup!.fence, stopped: true });
+  });
+
+  test("authenticates by device key without a cookie and revokes browser and device sessions independently", async () => {
+    const issued = await call(member, "POST", "/api/me/devices", { name: "Test phone" });
+    expect(issued.status).toBe(201);
+    const device = HostDeviceCreatedSchema.parse(await issued.json());
+    expect(issued.headers.get("cache-control")).toBe("no-store");
+    const row = await harness.db.query.hostDeviceKeys.findFirst({ where: eq(hostDeviceKeys.id, device.id) });
+    expect(row?.keyHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row)).not.toContain(device.key);
+    const bearer = { Authorization: `Bearer ${device.key}`, "content-type": "application/json" };
+    const request = (method: string, path: string, body?: unknown) => harness.app.request(path, {
+      method, headers: bearer, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    expect((await request("GET", "/api/me")).status).toBe(200);
+    expect((await request("PUT", "/api/me/timezone", { timezone: "UTC" })).status).toBe(200);
+    const privateBot = await createBot(harness.db, { userId: member, name: "Native client fixture", memberPrivate: true });
+    const personalThread = await createThread(harness.db, { userId: member, botId: privateBot.id });
+    const stream = await request("GET", `/api/threads/${personalThread.id}/events`);
+    expect(stream.status).toBe(200);
+    expect(stream.headers.get("content-type")).toContain("text/event-stream");
+    expect(await stream.text()).toContain("MESSAGES_SNAPSHOT");
+    expect((await request("POST", "/api/me/devices", { name: "Other" })).status).toBe(403);
+    const listed = await call(owner, "GET", `${personPath()}/sessions`);
+    const { sessions } = HostSessionsResponseSchema.parse(await listed.json());
+    expect(sessions.map(({ kind }) => kind).sort()).toEqual(["browser", "device"]);
+    expect((await call(owner, "DELETE", `${personPath()}/sessions/device/${device.id}`)).status).toBe(204);
+    expect((await request("GET", "/api/me")).status).toBe(401);
+    expect((await call(member, "GET", "/api/me")).status).toBe(200);
+    const browser = sessions.find(({ kind }) => kind === "browser")!;
+    expect((await call(owner, "DELETE", `${personPath()}/sessions/browser/${browser.id}`)).status).toBe(204);
+    expect((await call(member, "GET", "/api/me")).status).toBe(401);
+  });
+
+  test("leaving revokes sessions, MCP credentials and Team computer access while preserving history", async () => {
+    const db = harness.db;
+    await signInAs(db, member);
+    const grant = await call(owner, "PUT", botGrant(), { level: "chat" });
+    expect(grant.status).toBe(204);
+    expect((await call(owner, "PUT", mcpGrant(), {})).status).toBe(204);
+    const retained = await createThread(db, { userId: member, botId, title: "Retained history" });
+    const credentials = [member, owner].map((userId) => ({ userId, serverId, id: crypto.randomUUID(), ciphertext: "test-ciphertext" }));
+    await db.insert(mcpMemberCredentials).values(credentials);
+    const scope = { userId: member, botId };
+    const privateBot = await createBot(db, { userId: member, name: "Offboarding computer fixture", memberPrivate: true });
+    const privateScope = { userId: member, botId: privateBot.id };
+    const now = new Date();
+    const claim = (target: typeof scope, teamAccess?: true) => claimBotComputer(db, {
+      ...target, owner: crypto.randomUUID(), leaseMs: 60_000, providerKind: "docker", ownerStart: true, teamAccess, now,
+    });
+    const memberClaim = await claim(scope, true);
+    if (typeof memberClaim === "string") throw new Error("Member must have a Team claim");
+    const held = { ...scope, owner: memberClaim.owner, fence: memberClaim.fence, generation: memberClaim.row.generation, now };
+    expect(await recordBotComputer(db, { ...held, state: "running", providerRef: "offboarded-member-container" })).toBe(true);
+    const device = HostDeviceCreatedSchema.parse(await (await call(member, "POST", "/api/me/devices", { name: "Phone" })).json());
+    const bearer = { Authorization: `Bearer ${device.key}` };
+    expect((await call(owner, "POST", "/api/me/leave")).status).toBe(403);
+    expect((await harness.app.request("/api/me/leave", { method: "POST", headers: bearer })).status).toBe(204);
+    expect((await harness.app.request("/api/me", { headers: bearer })).status).toBe(401);
+    expect((await call(member, "GET", "/api/me")).status).toBe(401);
+    expect((await call(owner, "GET", "/api/me")).status).toBe(200);
+    expect(await db.select().from(mcpMemberCredentials).where(eq(mcpMemberCredentials.serverId, serverId))).toEqual([credentials[1]]);
+    expect(await claim(scope, true)).toBe("not_found");
+    expect(await getBotComputer(db, scope)).toMatchObject({ dirty: true, fence: held.fence, leaseOwner: held.owner });
+    expect(await markBotComputerWorkspacePending(db, held)).toBe(false);
+    expect(await claim(privateScope)).toBe("not_found");
+    expect(await getBotComputer(db, privateScope)).toBeUndefined();
+    expect((await call(owner, "POST", `${personPath()}/restore`)).status).toBe(204);
+    expect((await call(member, "GET", "/api/me")).status).toBe(401);
+    expect((await harness.app.request("/api/me", { headers: bearer })).status).toBe(401);
+    await signInAs(harness.db, member);
+    await harness.db.update(sessions).set({ authEpoch: 0 }).where(eq(sessions.userId, member));
+    expect((await call(member, "GET", "/api/me")).status).toBe(401);
+    await signInAs(harness.db, member);
+    expect((await call(member, "GET", `/api/bots/${botId}`)).status).toBe(404);
+    expect((await call(member, "GET", `/api/mcp-servers/${serverId}`)).status).toBe(404);
+    expect(await claim(scope, true)).toBe("not_found");
+    expect(await getThreadForUser(harness.db, { userId: member, threadId: retained.id })).toMatchObject({ title: "Retained history" });
+    expect((await call(owner, "GET", `/api/threads/${retained.id}`)).status).toBe(404);
+  });
+});

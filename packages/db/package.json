@@ -1,0 +1,24 @@
+{
+  "name": "@ownbot/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./migration-test-db": "./src/migration-test-db.ts",
+    "./test-seed": "./src/test-seed.ts"
+  },
+  "scripts": {
+    "db:migrate:production": "NODE_ENV=production node --experimental-transform-types src/migrate-production.ts",
+    "db:generate": "node --import ../dev-tools/load-host-env.ts ./node_modules/drizzle-kit/bin.cjs generate --config=drizzle.config.ts",
+    "db:migrate": "node --import ../dev-tools/load-host-env.ts ./node_modules/drizzle-kit/bin.cjs migrate --config=drizzle.config.ts"
+  },
+  "dependencies": {
+    "@ownbot/contracts": "*",
+    "drizzle-orm": "0.45.3",
+    "postgres": "3.4.9"
+  },
+  "devDependencies": {
+    "drizzle-kit": "0.31.11"
+  }
+}

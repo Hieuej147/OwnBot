@@ -1,0 +1,164 @@
+# Production Compose runbook
+
+Deploy a pinned image set on a Linux Docker host. Use the [self-hosting guide](../../docs/self-hosting.md) for DNS, identity providers, backups, and upgrades.
+
+For a fresh amd64 Ubuntu 24.04 VPS, start with [cloud-init](../../docs/self-hosting.md#quick-start-with-cloud-init). For a panel-managed deployment, follow [Coolify and Dokploy](../../docs/deploy-coolify-dokploy.md).
+
+## Prepare the files
+
+1. Check out the release that matches the version and commit in `release-manifest.txt`. Get the manifest from the successful [publish workflow](../../docs/releasing.md).
+2. Copy [this directory’s environment template](.env.example) to `infra/compose/.env` and set mode `0600`. Set the hostname, database passwords, app keys, bootstrap email, and identity provider credentials. Copy the image prefix and digests from the manifest.
+3. For the computer overlay, set `OWNBOT_DOCKER_GID` to the Docker socket group ID and configure the supervisor token, master key, and screen key. Pull the computer and egress proxy images before starting the supervisor.
+
+Run this command on a host with the standard socket path to get its numeric group ID.
+
+```bash
+stat -c '%g' /var/run/docker.sock
+```
+
+## Pull and start
+
+From the checkout root, define the Compose command for the stack you will deploy.
+
+```bash
+c() {
+  docker compose --env-file infra/compose/.env \
+    -f infra/compose/docker-compose.prod.yml \
+    -f infra/compose/docker-compose.computers.yml "$@"
+}
+```
+
+For a deployment with remote agents and computers off, define `c` with only `-f infra/compose/docker-compose.prod.yml` and keep `"$@"` at the end. Skip the runtime image pulls and omit `supervisor` from the service list below.
+
+For the computer overlay, pull both runtime images into Docker’s local cache. Load only a manifest obtained from the trusted release run.
+
+```bash
+(
+  set -eu
+  source ./release-manifest.txt
+  docker pull "${OWNBOT_IMAGE_PREFIX}-agent-computer@${OWNBOT_AGENT_COMPUTER_DIGEST}"
+  docker pull "${OWNBOT_IMAGE_PREFIX}-egress-proxy@${OWNBOT_EGRESS_PROXY_DIGEST}"
+)
+```
+
+Validate and pull the Compose services. The app image is shared by `api`, `worker`, and `migrate`.
+
+```bash
+c config --quiet
+c pull --policy always postgres api caddy supervisor
+c up -d
+c ps -a
+curl -fsS https://bot.example.com/health
+```
+
+Substitute your configured hostname in the health request. Check the successful migration exit and service health in Compose. Watch startup with `c logs --tail 100 postgres migrate api worker caddy`. For the overlay, also inspect `c logs --tail 100 supervisor`.
+
+Install the [host firewall rules](../../docs/computers.md#install-the-host-firewall) before enabling Web access on a computer.
+
+## Service and port map
+
+| Service | Image and listener |
+| --- | --- |
+| `postgres` | Pinned pgvector Postgres 16 image. Port `5432` in the service, mapped to `127.0.0.1:15432` on the host. |
+| `migrate` | App image, one-shot migration process. Waits for healthy Postgres. |
+| `api` | App image, loopback port `3000`. With computers, the same process starts the screen relay on loopback port `4301`. |
+| `worker` | App image, background jobs and routines. Its health check reads worker status. |
+| `caddy` | Edge image. Serves HTTP and HTTPS on ports `80` and `443`. |
+| `supervisor` | Supervisor image, loopback port `4300`. Present with the computer overlay. |
+
+The [Caddyfile](Caddyfile) serves the built frontend and routes API traffic and screen traffic to their loopback ports. The Docker socket is mounted only in the supervisor. App services and Caddy use bounded Docker log rotation.
+
+## Postgres and Caddy limits
+
+Both containers use `no-new-privileges`, read-only root filesystems, and dedicated tmpfs mounts. Postgres uses the image's `postgres` user and drops all capabilities. Caddy starts through a launcher that changes to UID and GID 10001 and runs Caddy with only `NET_BIND_SERVICE`. The launcher uses `SETUID` and `SETGID` during the identity change.
+
+| Service | PID limit | Memory limit | Writable paths |
+| --- | --- | --- | --- |
+| Postgres | 256 | 1 GiB, overridden by `OWNBOT_POSTGRES_MEMORY_LIMIT` | Named volume at `/var/lib/postgresql/data`, tmpfs at `/var/run/postgresql` and `/tmp` |
+| Caddy | 128 | 256 MiB, overridden by `OWNBOT_CADDY_MEMORY_LIMIT` | Named volume at `/data`, tmpfs at `/config` and `/tmp` |
+
+### Prepare an existing Caddy volume
+
+When upgrading from a root-running edge release, back up the volume first. Pull the new edge image, stop Caddy, and change ownership of the existing volume before starting the new release. Run from the checkout root with the `c` function defined above.
+
+```bash
+c stop caddy
+docker run --rm --pull=never --network none --read-only \
+  --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
+  --security-opt no-new-privileges \
+  --mount type=volume,source=ownbot-production_caddy_data,target=/data \
+  --entrypoint chown "$(c config --images caddy)" -Rh 10001:10001 /data
+```
+
+Fresh volumes get the correct ownership from the edge image. For a restored volume from a root-running release, substitute the restored project's Caddy volume name.
+
+## Keep volumes and release settings
+
+| Volume | Contents |
+| --- | --- |
+| `postgres` | Host database. |
+| `artifacts` | File bytes shared by API and worker. |
+| `caddy_data` | Caddy’s persisted data. |
+| `supervisor_state` | Supervisor state for the computer overlay. |
+
+The supervisor manages additional Docker volumes for workspaces, browser profiles, and providers. Keep those in the [backup and recovery workflow](../../docs/self-hosting.md#back-up-data). Store release metadata and deployment keys with your recovery material.
+
+The worker keeps audit events indefinitely unless you set `AUDIT_RETENTION_DAYS` in the Compose environment. See [audit retention](../../docs/self-hosting.md#retain-audit-events) for batch behavior.
+
+Use `c stop` to stop services and keep their volumes. For a release update, replace the matching checkout and digest set together and use the [upgrade steps](../../docs/self-hosting.md#upgrade). See [restore.py](restore.py), [backup-drill.sh](backup-drill.sh), and [production-smoke.py](production-smoke.py) for recovery and deployment verification entry points.
+
+## Install backup and health timers
+
+The units expect a deployment checkout at `/srv/ownbot` and a service account named `ownbot` with access to the checkout, the backup destination, and Docker. Adjust the unit paths if you use a different checkout location. Run from the checkout root. Edit the environment file to set the backup destination and any notification command. Start the first backup during a maintenance window because it stops and restarts the app.
+
+```bash
+sudo install -d -m 0750 /etc/ownbot
+sudo test -e /etc/ownbot/backup.env ||
+  sudo install -m 0600 infra/systemd/backup.env.example /etc/ownbot/backup.env
+sudoedit /etc/ownbot/backup.env
+sudo install -m 0644 infra/systemd/ownbot-{backup,health}.{service,timer} \
+  infra/systemd/ownbot-alert@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start ownbot-backup.service
+sudo systemctl enable --now ownbot-backup.timer ownbot-health.timer
+```
+
+Validate the timers and check the journal.
+
+```bash
+systemctl list-timers 'ownbot-*'
+sudo journalctl -u ownbot-backup.service -u ownbot-health.service -u 'ownbot-alert@*'
+```
+
+The health check defaults to a 36-hour backup freshness window. Set an executable path in `OWNBOT_ALERT_COMMAND` to use your notification integration. The executable receives the unit name and a short message. Its output is discarded, and a non-zero exit is recorded as an alert delivery failure. See [host alert settings](../../docs/configuration.md#configure-host-alerts).
+
+## Update with the host command
+
+The updater supports the standard `ownbot-production` Compose project on the local Docker daemon. It expects a clean matching checkout at `/srv/ownbot`, a running deployment, the current `release-manifest.txt` at the checkout root, and backup settings in `/etc/ownbot/backup.env`. Keep the full set of cached images available for rollback. Cloud-init prepares these paths and installs the service and timer.
+
+Check for the highest stable release with a public manifest, then read its migration notes before applying. Plan a maintenance window for the quiesced backup and migration.
+
+```bash
+sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py check
+sudo systemd-run --wait --pipe --collect -p User=ownbot -p SupplementaryGroups=docker \
+  -p EnvironmentFile=/etc/ownbot/backup.env \
+  /usr/bin/python3 -B /srv/ownbot/infra/updater/update.py apply
+```
+
+Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest and checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
+
+```bash
+sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py rollback
+```
+
+Rollback leaves database migrations in place. If the previous release cannot run against the migrated schema, follow the [restore procedure](../../docs/self-hosting.md#test-a-restore) with the pre-update snapshot.
+
+To enable the optional daily check, install the units from the checkout if needed and start the timer.
+
+```bash
+sudo install -m 0644 /srv/ownbot/infra/updater/ownbot-update.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ownbot-update.timer
+```
+
+The timer reports verified releases through the existing alert command and journal. To let it apply updates, set `OWNBOT_UPDATE_AUTO_APPLY=1` in `/etc/ownbot/backup.env`. Use notification mode when upgrades require advance migration review. View results with `sudo journalctl -u ownbot-update.service`.

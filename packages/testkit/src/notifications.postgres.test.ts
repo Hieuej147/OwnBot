@@ -1,0 +1,84 @@
+import { and, eq } from "drizzle-orm";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { NotificationListSchema, WorkerStatusSchema } from "@ownbot/contracts";
+import { createRun, createSchedule, heartbeatWorker, reconcileRoutineNotifications, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
+import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
+import { createApp } from "@ownbot/server";
+import { asUser, seedActor } from "./harness.ts";
+import { seedBot } from "@ownbot/db/test-seed";
+
+describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine notifications and owned worker queue status", () => {
+  let scratch: ScratchDatabase;
+  const userId = crypto.randomUUID(); const otherId = crypto.randomUUID();
+  beforeAll(async () => { scratch = await createScratchDatabase(); await migrate(scratch.handle.db, { migrationsFolder }); for (const id of [userId, otherId]) await seedActor(scratch.handle.db, id); });
+  afterAll(async () => { await scratch?.drop(); });
+  const db = () => scratch.handle.db;
+  async function routine(owner = userId, notify = true) {
+    const bot = await seedBot(db(), { userId: owner });
+    const row = await createSchedule(db(), { userId: owner, botId: bot.id, prompt: "Notify", cron: "0 9 * * *", timezone: "UTC", nextRunAt: new Date(Date.now() + 86_400_000), notify });
+    if (typeof row === "string") throw new Error(row); return row;
+  }
+  async function fire(row: Awaited<ReturnType<typeof routine>>, status: "completed" | "failed" | "cancelled" | "waiting_input" = "completed") {
+    const run = await createRun(db(), { threadId: row.threadId, initiator: "routine", status });
+    await db().insert(scheduleFires).values({ userId: row.userId, scheduleId: row.id, runId: run.id, scheduledFor: new Date(), kind: "cron", status: "started" }); return run;
+  }
+  test("notifications survive reload, deduplicate concurrent workers, and expose owned read/unread cursor pages", async () => {
+    const row = await routine(); const other = await routine(otherId); await fire(other);
+    for (let n = 0; n < 3; n++) await fire(row);
+    await Promise.all([reconcileRoutineNotifications(db()), reconcileRoutineNotifications(db())]);
+    const app = createApp({ db: db() }); const headers = { ...asUser(userId), "content-type": "application/json" };
+    const first = NotificationListSchema.parse(await (await app.request(`/api/bots/${row.botId}/notifications?limit=2`, { headers })).json());
+    expect(first.notifications).toHaveLength(2); expect(first.unread).toBe(3); expect(first.nextCursor).toBeTruthy();
+    const last = NotificationListSchema.parse(await (await app.request(`/api/bots/${row.botId}/notifications?limit=2&cursor=${first.nextCursor}`, { headers })).json());
+    expect(last.notifications).toHaveLength(1); expect(new Set([...first.notifications, ...last.notifications].map((item) => item.id)).size).toBe(3);
+    const id = first.notifications[0]!.id;
+    expect((await app.request(`/api/notifications/${id}`, { method: "PATCH", headers, body: JSON.stringify({ read: true }) })).status).toBe(204);
+    const reload = NotificationListSchema.parse(await (await createApp({ db: db() }).request(`/api/bots/${row.botId}/notifications`, { headers })).json()); expect(reload.unread).toBe(2);
+    expect(reload.notifications.find((item) => item.id === id)?.read).toBe(true);
+    for (const target of [other.botId, "nope"]) expect((await app.request(`/api/bots/${target}/notifications`, { headers })).status).toBe(404);
+    const [foreign] = await db().select().from(routineNotifications).where(eq(routineNotifications.userId, otherId));
+    for (const target of [foreign!.id, crypto.randomUUID(), "nope"]) expect((await app.request(`/api/notifications/${target}`, { method: "PATCH", headers, body: JSON.stringify({ read: true }) })).status).toBe(404);
+  });
+  test("notify false suppresses outcomes while disabled one-shot routines still notify on completion", async () => {
+    const silent = await routine(userId, false); await fire(silent);
+    const once = await routine(); const run = await fire(once, "failed");
+    await db().update(schedules).set({ enabled: false, nextRunAt: null }).where(and(eq(schedules.userId, userId), eq(schedules.id, once.id)));
+    await reconcileRoutineNotifications(db());
+    expect(await db().select().from(routineNotifications).where(and(eq(routineNotifications.userId, userId), eq(routineNotifications.threadId, silent.threadId)))).toHaveLength(0);
+    expect(await db().select().from(routineNotifications).where(and(eq(routineNotifications.userId, userId), eq(routineNotifications.runId, run.id)))).toHaveLength(1);
+  });
+  test("worker liveness expires using database time and queue counts exclude other owners", async () => {
+    const row = await routine(); const other = await routine(otherId);
+    await createRun(db(), { threadId: row.threadId }); await createRun(db(), { threadId: other.threadId }); await createRun(db(), { threadId: other.threadId });
+    const worker = crypto.randomUUID(); await heartbeatWorker(db(), worker, true);
+    const app = createApp({ db: db() }); const headers = { ...asUser(userId) };
+    const read = async () => WorkerStatusSchema.parse(await (await app.request("/api/worker-status", { headers })).json());
+    expect(await read()).toMatchObject({ ready: true, workers: 1, queued: 1 });
+    await db().update(workerHeartbeats).set({ heartbeatAt: new Date(0) }).where(eq(workerHeartbeats.id, worker));
+    expect(await read()).toMatchObject({ ready: false, workers: 0, queued: 1 });
+    await heartbeatWorker(db(), worker, true); await heartbeatWorker(db(), worker, false); expect((await read()).ready).toBe(false);
+    expect(await db().select().from(runs).where(eq(runs.threadId, other.threadId))).toHaveLength(2);
+  });
+  test("an approval continuation notifies completion through its original routine task", async () => {
+    const row = await routine();
+    const [task] = await db().insert(routineTasks).values({ userId, botId: row.botId, threadId: row.threadId, scheduleId: row.id, prompt: row.prompt }).returning();
+    const first = await createRun(db(), { threadId: row.threadId, taskId: task!.id, status: "waiting_input", initiator: "routine" });
+    await db().insert(scheduleFires).values({ userId, scheduleId: row.id, runId: first.id, scheduledFor: new Date(), kind: "cron", status: "started" });
+    await reconcileRoutineNotifications(db());
+    const next = await createRun(db(), { threadId: row.threadId, taskId: task!.id, status: "completed", initiator: "routine" });
+    await reconcileRoutineNotifications(db());
+    const rows = await db().select().from(routineNotifications).where(and(eq(routineNotifications.userId, userId), eq(routineNotifications.threadId, row.threadId)));
+    expect(rows.map((item) => item.runId).sort()).toEqual([first.id, next.id].sort());
+  });
+  test("enabling notifications does not replay historical outcomes but an older run finishing later still notifies", async () => {
+    const row = await routine(); const run = await fire(row);
+    await db().update(runs).set({ createdAt: new Date(0), finishedAt: new Date(1000) }).where(and(eq(runs.threadId, row.threadId), eq(runs.id, run.id)));
+    await db().update(schedules).set({ notifyAfter: new Date(2000) }).where(eq(schedules.id, row.id));
+    await reconcileRoutineNotifications(db());
+    expect(await db().select().from(routineNotifications).where(eq(routineNotifications.runId, run.id))).toHaveLength(0);
+    await db().update(runs).set({ finishedAt: new Date(3000) }).where(and(eq(runs.threadId, row.threadId), eq(runs.id, run.id)));
+    await reconcileRoutineNotifications(db());
+    expect(await db().select().from(routineNotifications).where(eq(routineNotifications.runId, run.id))).toHaveLength(1);
+  });
+});

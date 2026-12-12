@@ -1,0 +1,1 @@
+ALTER TABLE "bots" ADD CONSTRAINT "bots_id_user_id_unique" UNIQUE("id","user_id");

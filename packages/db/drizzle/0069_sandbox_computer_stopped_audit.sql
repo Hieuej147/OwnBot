@@ -1,0 +1,8 @@
+ALTER TABLE "audit_events" DROP CONSTRAINT "audit_events_initiator_kind_check";--> statement-breakpoint
+ALTER TABLE "audit_events" DROP CONSTRAINT "audit_events_event_type_check";--> statement-breakpoint
+ALTER TABLE "audit_events" DROP CONSTRAINT "audit_events_decision_source_check";--> statement-breakpoint
+ALTER TABLE "audit_events" DROP CONSTRAINT "audit_events_decided_event_check";--> statement-breakpoint
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_initiator_kind_check" CHECK ("audit_events"."initiator_kind" in ('person', 'routine', 'bot', 'system'));--> statement-breakpoint
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_event_type_check" CHECK ("audit_events"."event_type" in ('action.decided', 'action.failed', 'action.approved', 'action.rejected', 'secret.changed', 'mcp.connection_tested', 'composio.connection_changed', 'routine.webhook_received', 'sandbox.egress_changed', 'sandbox.computer_stopped'));--> statement-breakpoint
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_decision_source_check" CHECK ("audit_events"."decision_source" in ('deny', 'ask', 'allow', 'default', 'no_policy', 'unknown_tool', 'approval', 'user_request', 'lifecycle'));--> statement-breakpoint
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_decided_event_check" CHECK (("audit_events"."event_type" in ('action.decided', 'secret.changed', 'mcp.connection_tested', 'composio.connection_changed', 'routine.webhook_received', 'sandbox.egress_changed', 'sandbox.computer_stopped')) = ("audit_events"."decided_event_id" is null));

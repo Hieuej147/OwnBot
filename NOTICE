@@ -1,0 +1,24 @@
+OwnBot third-party notice index
+
+Rakazo (Apache License, Version 2.0)
+  Copyright 2026 Rakazo contributors
+  Additional source attribution and upstream NOTICE: THIRD_PARTY_NOTICES
+  Apache License, Version 2.0: apps/supervisor/scripts/LICENSE.rakazo
+  Component attributions: apps/supervisor/NOTICE, apps/web/NOTICE, packages/runner/NOTICE
+
+OpenBot (MIT License)
+  Copyright (c) 2026 CopilotKit
+  Source attributions and full permission notice: THIRD_PARTY_NOTICES
+
+CopilotKit (MIT License)
+  Copyright (c) Atai Barkai
+  Source attributions and full permission notice: THIRD_PARTY_NOTICES
+
+Built-in skills (see also THIRD_PARTY_NOTICES)
+  pstack by Lauren Tan (MIT): packages/db/builtin-catalog/third-party/pstack/NOTICE.md
+  OpenAI skills (Apache-2.0): packages/db/builtin-catalog/third-party/openai/NOTICE.md
+  Anthropic skills (Apache-2.0): packages/db/builtin-catalog/third-party/anthropic/NOTICE.md
+  Each catalog directory includes its license text and upstream attribution.
+
+Web styles
+  shadcn Tailwind state variants (MIT): apps/web/src/styles/index.css

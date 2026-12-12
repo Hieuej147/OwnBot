@@ -1,0 +1,92 @@
+import { z } from "zod";
+
+export const ProviderIdSchema = z.enum([
+  "claude", "codex", "opencode", "antigravity", "cursor", "cline", "kimi", "devin",
+  "copilot", "mistral", "hermes", "grok", "acp", "pi", "inception", "deepseek", "openrouter", "muse",
+]);
+export type ProviderId = z.infer<typeof ProviderIdSchema>;
+
+/** These adapters can run with native tools disabled while keeping OwnBot's governed MCP bridge. */
+export const SHARED_CLI_PROVIDERS: readonly ProviderId[] = ["claude"];
+
+export function supportsSharedProvider(provider: ProviderId): boolean {
+  return SHARED_CLI_PROVIDERS.includes(provider);
+}
+
+/** Whether OwnBot can enforce approval for every native tool of the managed CLI. */
+export const PROVIDER_NATIVE_APPROVALS: Readonly<Record<ProviderId, "enforced" | "cli-controlled">> = {
+  // Claude calls PreToolUse before every native tool, also inside subagents, and reads no settings files.
+  claude: "enforced", codex: "cli-controlled", opencode: "cli-controlled",
+  antigravity: "cli-controlled", cursor: "cli-controlled", cline: "cli-controlled",
+  kimi: "cli-controlled", devin: "cli-controlled", copilot: "cli-controlled",
+  mistral: "cli-controlled", hermes: "cli-controlled", grok: "cli-controlled",
+  acp: "cli-controlled", pi: "cli-controlled", inception: "cli-controlled",
+  deepseek: "cli-controlled", openrouter: "cli-controlled", muse: "cli-controlled",
+};
+
+export const CLI_APPROVAL_LIMIT = "This CLI decides which actions to ask about; OwnBot cannot review the others.";
+
+/** These adapters report account usage through the provider process's stdout. */
+export function reportsProviderUsage(provider: string): provider is "claude" | "codex" {
+  return provider === "claude" || provider === "codex";
+}
+
+/** Keep in sync with the provider sessions that implement ProviderSession.steer. */
+export const STEERABLE_PROVIDERS: readonly ProviderId[] = ["claude", "codex", "muse", "pi"];
+
+export const PROVIDER_SKILLS_MODE = {
+  claude: "plugin", codex: "workspace",
+  opencode: "instructions", antigravity: "instructions", cursor: "instructions", cline: "instructions",
+  kimi: "instructions", devin: "instructions", copilot: "instructions", mistral: "instructions",
+  hermes: "instructions", grok: "instructions", acp: "instructions", pi: "instructions",
+  inception: "instructions", deepseek: "instructions", openrouter: "instructions", muse: "instructions",
+} as const satisfies Record<ProviderId, "plugin" | "workspace" | "instructions">;
+
+export const PROVIDER_NAMES: Readonly<Record<ProviderId, string>> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  antigravity: "Gemini (Antigravity)",
+  cursor: "Cursor",
+  cline: "Cline",
+  kimi: "Kimi",
+  devin: "Devin",
+  copilot: "GitHub Copilot",
+  mistral: "Mistral",
+  hermes: "Hermes",
+  grok: "Grok",
+  acp: "Custom ACP agent",
+  pi: "Pi",
+  inception: "Inception",
+  deepseek: "DeepSeek",
+  openrouter: "OpenRouter",
+  muse: "Muse",
+};
+
+export const ProvidersResponseSchema = z.object({
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
+});
+
+/** Codex config the locked CLI always gets (sign-in and runs): no analytics, telemetry or update check, file credentials. */
+export const CODEX_CONFIG_FLAGS: readonly string[] = [
+  "-c", "analytics.enabled=false", "-c", 'otel.metrics_exporter="none"',
+  "-c", 'otel.trace_exporter="none"', "-c", 'otel.exporter="none"',
+  "-c", "check_for_update_on_startup=false", "-c", 'cli_auth_credentials_store="file"',
+  // Ask Codex for reasoning summaries when the selected model supports them.
+  "-c", 'model_reasoning_summary="auto"',
+];
+
+/** Arguments shared by the ACP run adapters and account model discovery. */
+export const ACP_PROVIDER_ARGS = {
+  opencode: ["acp"],
+  cursor: ["acp"],
+  // ACP uses only the explicit auto-approve override in Cline CLI 3.0.68.
+  cline: ["--acp", "--auto-approve", "false"],
+  kimi: ["acp"],
+  devin: ["acp"],
+  copilot: ["--acp", "--no-auto-update"],
+  mistral: [],
+  hermes: ["acp"],
+  grok: ["--no-auto-update", "--permission-mode", "default", "agent", "stdio"],
+  antigravity: ["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp"],
+} as const satisfies Partial<Record<ProviderId, readonly string[]>>;

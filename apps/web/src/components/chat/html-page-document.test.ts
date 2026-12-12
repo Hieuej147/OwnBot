@@ -1,0 +1,88 @@
+import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
+import { expect, test, vi } from "vitest";
+import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readHtmlPageMessage } from "./html-page-document";
+
+const viewer = readFileSync(new URL("../../../public/html-page-viewer.html", import.meta.url), "utf8");
+
+test.each([true, false])("places CSP before scripts in the bot page with remote files = %s", (remote) => {
+  const policy = htmlPageCsp(remote);
+  expect(HTML_PAGE_SANDBOX).toBe("allow-scripts");
+  for (const directive of ["default-src", "connect-src", "form-action", "base-uri", "frame-src", "object-src", "worker-src"]) {
+    expect(policy.split("; ")).toContain(`${directive} 'none'`);
+  }
+  const source = "<!doctype html><script>document.body.dataset.rendered = 'yes';</script>";
+  const page = htmlPageDocument(source, remote, ":root{color-scheme:dark}");
+  expect(policy.split("; ")).toContain("webrtc 'block'");
+  for (const directive of ["img-src", "font-src", "media-src"]) expect(policy).toContain(`${directive} data: blob:`);
+  const head = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">`;
+  expect(page.startsWith(head)).toBe(true);
+  expect(page).toContain("document.body.dataset.rendered");
+  expect(page).toContain(":root{color-scheme:dark}");
+  for (const directive of ["script-src", "style-src", "font-src", "img-src", "media-src"]) {
+    const sourceList = policy.split("; ").find((entry) => entry.startsWith(directive));
+    expect(sourceList?.includes("https:")).toBe(remote);
+    expect(sourceList).not.toContain("http:");
+  }
+});
+
+test("the HTTP viewer bounds inherited CSP and keeps bot HTML in an isolated child", () => {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(true)}">`;
+  expect(viewer).toContain(meta);
+  expect(viewer.indexOf(meta)).toBeLessThan(viewer.indexOf("<script>"));
+  expect(viewer).toContain('event.source === parent && event.origin === location.origin');
+  expect(viewer).toContain('page.setAttribute("sandbox", "allow-scripts")');
+  expect(viewer).toContain('page.referrerPolicy = "no-referrer"');
+  expect(viewer).toContain("page.srcdoc = data.html");
+  expect(viewer).toContain("data.key === media.key && event.ports.length === 1");
+  expect(viewer).toContain("event.ports[0].postMessage(media.files)");
+});
+
+test("binds approved media from the document's own message port", () => {
+  const id = crypto.randomUUID();
+  const foreign = crypto.randomUUID();
+  const markup = `<video poster="artifact:${id.toUpperCase()}"></video><img src="artifact:${id}"><img src="artifact:${foreign}">`;
+  const { window } = new JSDOM(htmlPageDocument(markup, false, "", "media-key"), { runScripts: "outside-only" });
+  try {
+    const createObjectURL = vi.fn(() => "blob:null/media");
+    const postMessage = vi.fn();
+    const receivePort: { onmessage?: (event: { data: Record<string, Blob> }) => void; close: () => void } = { close: vi.fn() };
+    const sendPort = {};
+    Object.assign(window, { postMessage, MessageChannel: class { port1 = receivePort; port2 = sendPort; },
+      ResizeObserver: class { observe() {} } });
+    Object.assign(window.URL, { createObjectURL });
+    window.eval(window.document.querySelector("script")!.textContent!);
+    expect(postMessage).toHaveBeenCalledWith({ type: "page-media", key: "media-key" }, "*", [sendPort]);
+    const files = { [id]: new window.Blob(["bytes"], { type: "image/png" }) };
+    window.dispatchEvent(new window.MessageEvent("message", { data: files, origin: "null" }));
+    expect(createObjectURL).not.toHaveBeenCalled();
+    receivePort.onmessage?.({ data: files });
+    window.document.dispatchEvent(new window.Event("DOMContentLoaded"));
+    expect(receivePort.close).toHaveBeenCalledOnce();
+    expect(createObjectURL).toHaveBeenCalledExactlyOnceWith(files[id]);
+    expect(window.document.querySelector("video")?.getAttribute("poster")).toBe("blob:null/media");
+    expect([...window.document.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
+      "blob:null/media", `artifact:${foreign}`,
+    ]);
+  } finally { window.close(); }
+});
+
+test.each(["<!DOCTYPE html>", " &lt;!doctype html&gt;"])("drops the page's own leading doctype (%s)", (doctype) => {
+  const page = htmlPageDocument(`${doctype}<main>Weather</main>`, false, "");
+  expect(page).toMatch(/<\/script><main>Weather<\/main>$/);
+});
+
+test("accepts only strict height and link messages from the exact opaque frame", () => {
+  const frame = {} as Window;
+  const other = {} as Window;
+  const read = (data: unknown, source = frame, origin = "null") => readHtmlPageMessage({ data, source, origin } as MessageEvent, frame);
+  expect(read({ type: "height", height: 1e10 })).toEqual({ type: "height", height: 2000 });
+  expect(read({ type: "height", height: -5 })).toEqual({ type: "height", height: 80 });
+  expect(read({ type: "height", height: 101.2 })).toEqual({ type: "height", height: 102 });
+  expect(read({ type: "height", height: 90 }, other)).toBeUndefined();
+  expect(read({ type: "height", height: 90 }, frame, "https://example.test")).toBeUndefined();
+  for (const data of [{ type: "height", height: Infinity }, { type: "height", height: "180" }, { type: "close" },
+    { type: "height", height: 180, url: "https://example.test" }, { type: "link", url: "javascript:alert(1)" },
+    { type: "link", url: "https://username:password@example.test" }]) expect(read(data)).toBeUndefined();
+  expect(read({ type: "link", url: "https://example.test/guide" })).toEqual({ type: "link", url: "https://example.test/guide" });
+});

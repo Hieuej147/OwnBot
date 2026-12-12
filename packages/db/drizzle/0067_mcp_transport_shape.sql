@@ -1,0 +1,1 @@
+ALTER TABLE "mcp_servers" ADD CONSTRAINT "mcp_servers_transport_shape_check" CHECK (case when "mcp_servers"."transport" = 'stdio' then "mcp_servers"."endpoint" is null and "mcp_servers"."stdio_profile" is not null and "mcp_servers"."secret_id" is null else "mcp_servers"."endpoint" is not null and "mcp_servers"."stdio_profile" is null end);

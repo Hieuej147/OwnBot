@@ -1,0 +1,931 @@
+import { z } from "zod";
+import { ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
+import { ownBotCatalogId, TOOL_CALL } from "./tool-catalog.ts";
+import { redactCliOutput } from "./step-label.ts";
+
+export const UI_SHOW_TOOL = "ui_show";
+export const UI_UPDATE_TOOL = "ui_update";
+export const UI_CLOSE_TOOL = "ui_close";
+export const HTML_RENDER_TOOL = "html_render";
+export const A2UI_ACTIVITY = "a2ui-surface";
+export const A2UI_PREVIEW_ACTIVITY = "ownbot.surface-preview";
+export const A2UI_DISPLAY_ACTIVITY = "ownbot.surface";
+export const A2UI_PART_NAME = `agui-activity/${A2UI_DISPLAY_ACTIVITY}`;
+export const A2UI_CATALOG = "urn:ownbot:a2ui:chat";
+export const A2UI_MAX_BYTES = 256 * 1024;
+export const UI_SHOW_ARGUMENT_MAX_BYTES = A2UI_MAX_BYTES + 8 * 1024;
+export const HTML_RENDER_MAX_CHARS = 512_000;
+export const HTML_RENDER_MAX_BYTES = 3 * HTML_RENDER_MAX_CHARS;
+// JSON escapes can take six bytes per UTF-16 code unit. Leave room for the tool envelope.
+export const HTML_RENDER_ARGUMENT_MAX_BYTES = 6 * HTML_RENDER_MAX_CHARS + 8 * 1024;
+export const HTML_PAGE_OPERATION_PREFIX = "html-page:";
+export const HTML_PAGE_MIN_HEIGHT = 80;
+export const HTML_PAGE_MAX_HEIGHT = 2000;
+export const A2UI_MAX_ATTEMPTS = 3;
+export const A2UI_MAX_SURFACES = 8;
+const MAX_ROWS = 1000;
+const MAX_POINTS = 5000;
+const MAX_SERIES = 12;
+const MAX_COLUMNS = 12;
+
+const invalidText = /[\u0000\p{Surrogate}]/u;
+const text = (max: number) => z.string().trim().min(1).max(max)
+  .refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
+const title = text(160);
+const detail = text(1000);
+const summary = text(1000);
+const uuid = z.string().uuid();
+
+export function htmlPageArtifactIds(html: string): string[] {
+  const ids = new Set<string>();
+  for (const [, id] of html.matchAll(/\bartifact:([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?![\w-])/gi)) {
+    if (id && uuid.safeParse(id).success) ids.add(id.toLowerCase());
+    if (ids.size === ATTACHMENTS_MAX_COUNT) break;
+  }
+  return [...ids];
+}
+export const RichUiLinkUrlSchema = z.string().max(2048).refine((value) => {
+  if (!/^https?:\/\//i.test(value) || /[\s\\\p{Cc}\p{Surrogate}]/u.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !!url.hostname && !url.username && !url.password && !value.slice(value.indexOf("//") + 2).split(/[/?#]/, 1)[0]?.includes("@");
+  } catch {
+    return false;
+  }
+}, "Use an HTTP(S) URL without credentials.");
+
+export const HtmlPageMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("height"), height: z.number().finite() }).strict(),
+  z.object({ type: z.literal("link"), url: RichUiLinkUrlSchema }).strict(),
+]);
+
+const link = z.object({ label: title, url: RichUiLinkUrlSchema }).strict();
+const image = z.union([
+  z.object({ alt: title, artifactId: uuid }).strict(),
+  z.object({ alt: title, url: RichUiLinkUrlSchema }).strict(),
+]);
+const media = { image: image.optional(), link: link.optional() };
+const comparison = z.object({
+  title,
+  columns: z.array(title).min(1).max(MAX_COLUMNS),
+  items: z.array(z.object({ label: title, values: z.array(detail).min(1).max(MAX_COLUMNS), ...media }).strict()).min(1).max(MAX_ROWS),
+}).strict();
+const number = z.number().finite();
+const chart = z.discriminatedUnion("kind", [
+  z.object({
+    title, kind: z.enum(["bar", "stackedBar", "horizontalBar", "line", "area", "stackedArea"]), unit: title.optional(),
+    series: z.array(title).min(1).max(MAX_SERIES),
+    points: z.array(z.object({ label: title, values: z.array(number).min(1).max(MAX_SERIES) }).strict()).min(1).max(MAX_POINTS),
+  }).strict(),
+  z.object({
+    title, kind: z.literal("pie"), unit: title.optional(),
+    slices: z.array(z.object({ label: title, value: number.nonnegative() }).strict()).min(1).max(MAX_POINTS),
+  }).strict(),
+  z.object({
+    title, kind: z.literal("scatter"), xLabel: title.optional(), yLabel: title.optional(),
+    series: z.array(z.object({ label: title, points: z.array(z.object({ x: number, y: number }).strict()).min(1).max(MAX_POINTS) }).strict()).min(1).max(MAX_SERIES),
+  }).strict(),
+]);
+const stats = z.object({
+  title,
+  ...media,
+  items: z.array(z.object({ label: title, value: title, detail: detail.optional() }).strict()).min(1).max(24),
+}).strict();
+const itinerary = z.object({
+  title,
+  stops: z.array(z.object({ time: title, label: title, detail: detail.optional(), ...media }).strict()).min(1).max(200),
+}).strict();
+
+export const a2uiCatalog = {
+  comparison: { component: "OwnBotComparison", data: comparison },
+  chart: { component: "OwnBotChart", data: chart },
+  stats: { component: "OwnBotStats", data: stats },
+  itinerary: { component: "OwnBotItinerary", data: itinerary },
+} as const;
+
+function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(name: T, data: D) {
+  return z.object({ template: z.literal(name), data, summary }).strict();
+}
+
+const uiShowInput = z.discriminatedUnion("template", [
+  template("comparison", comparison), template("chart", chart),
+  template("stats", stats), template("itinerary", itinerary),
+]);
+
+function checkComparisonDimensions({ columns, items }: z.infer<typeof comparison>, context: z.RefinementCtx) {
+  items.forEach((item, index) => {
+    if (item.values.length !== columns.length) context.addIssue({
+      code: "custom", path: ["items", index, "values"], message: "Provide one value per column.",
+    });
+  });
+}
+
+function checkChartDimensions(data: z.infer<typeof chart>, context: z.RefinementCtx) {
+  if (data.kind === "scatter" && data.series.reduce((total, entry) => total + entry.points.length, 0) > MAX_POINTS) {
+    context.addIssue({ code: "custom", path: ["series"], message: "Provide at most 5,000 points across all series." });
+  }
+  if ("points" in data) data.points.forEach((point, index) => {
+    if (point.values.length !== data.series.length) context.addIssue({
+      code: "custom", path: ["points", index, "values"], message: "Provide one value per series.",
+    });
+  });
+}
+
+function checkDimensions(input: z.infer<typeof uiShowInput>, context: z.RefinementCtx) {
+  const nested = { path: context.path, addIssue: (issue: z.IssueData) => context.addIssue({ ...issue, path: ["data", ...(issue.path ?? [])] }) };
+  if (input.template === "comparison") checkComparisonDimensions(input.data, nested);
+  if (input.template === "chart") checkChartDimensions(input.data, nested);
+}
+
+export const UiShowTemplateInputSchema = uiShowInput.superRefine(checkDimensions);
+const [cartesian, pie, scatter] = chart.options;
+const previewChart = z.discriminatedUnion("kind", [
+  cartesian.extend({ points: cartesian.shape.points.min(0) }),
+  pie.extend({ slices: pie.shape.slices.min(0) }),
+  scatter.extend({ series: scatter.shape.series.min(0) }),
+]);
+export const UiShowPreviewInputSchema = z.discriminatedUnion("template", [
+  template("comparison", comparison.extend({ items: comparison.shape.items.min(0) })),
+  template("chart", previewChart),
+  template("stats", stats.extend({ items: stats.shape.items.min(0) })),
+  template("itinerary", itinerary.extend({ stops: itinerary.shape.stops.min(0) })),
+]).superRefine(checkDimensions);
+
+export type UiShowTemplateInput = z.infer<typeof UiShowTemplateInputSchema>;
+
+const MAX_COMPONENTS = 300;
+const MAX_DEPTH = 12;
+const unsafeKey = (key: string) => key === "__proto__" || key === "constructor" || key === "prototype";
+const pointerSegments = (path: string) => path.replace(/^\//, "").split("/").map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"));
+const invalidIdentifier = /[\p{Cc}\p{Surrogate}]/u;
+const pointer = z.string().max(512).refine(
+  (path) => !invalidIdentifier.test(path) && !/~(?![01])/.test(path) && !pointerSegments(path).some(unsafeKey),
+  "Use a safe JSON Pointer.",
+);
+const binding = z.object({ path: pointer }).strict();
+const componentId = z.string().min(1).refine((value) => !invalidIdentifier.test(value), "Use a component ID without control characters.");
+const childList = z.union([
+  z.array(componentId).max(MAX_COMPONENTS),
+  z.object({ componentId, path: pointer }).strict(),
+]);
+const layout = {
+  justify: z.enum(["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly"]).optional(),
+  align: z.enum(["start", "center", "end", "stretch"]).optional(),
+};
+const tab = z.object({ title, child: componentId }).strict();
+const tabs = z.array(tab).min(1).max(MAX_COMPONENTS);
+const dynamic = <Schema extends z.ZodTypeAny>(schema: Schema) => z.union([schema, binding]);
+const tableData = comparison.superRefine(checkComparisonDimensions);
+const chartData = chart.superRefine(checkChartDimensions);
+const nodeText = text(4_000);
+const progressValue = number.min(0).max(100);
+const actionName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, "Use a named action with letters, digits, underscores, or hyphens.");
+const formPath = pointer.refine((value) => value.startsWith("/"), "Use an absolute data model path.");
+const formBinding = z.object({ path: formPath }).strict();
+const formText = z.string().max(4000).refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
+const choiceValue = z.array(text(160)).max(50);
+const formScalar = z.union([formText, number, z.boolean(), z.null()]);
+const actionValue = z.union([formScalar, z.array(formScalar).max(50)]);
+const actionKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/).refine((key) => !unsafeKey(key));
+const actionContext = <Value extends z.ZodTypeAny>(value: Value) => z.record(actionKey, value)
+  .refine((entries) => Object.keys(entries).length <= 24, "Use at most 24 context entries.");
+const buttonAction = z.object({ event: z.object({ name: actionName, context: actionContext(dynamic(actionValue)).optional() }).strict() }).strict();
+const resolvedAction = z.object({ event: z.object({ name: actionName, context: actionContext(actionValue).optional() }).strict() }).strict();
+const formLabel = { label: title };
+const boundForm = { label: dynamic(title), value: formBinding };
+const optionalFormLabel = { label: title.optional() };
+const boundOptionalForm = { label: dynamic(title).optional(), value: formBinding };
+const options = z.array(z.object({ label: title, value: text(160) }).strict()).min(1).max(50);
+export const A2UI_ACTION_MAX_BYTES = 32 * 1024;
+const actionComponentId = componentId.refine((id) => id.length <= 160, "Use a component ID of at most 160 characters.");
+export const A2uiActionRequestSchema = z.object({
+  revision: z.number().int().positive().safe(),
+  componentId: actionComponentId,
+  actionId: actionName,
+  values: actionContext(actionValue),
+  idempotencyKey: uuid,
+}).strict().refine((value) => a2uiBytes(value) <= A2UI_ACTION_MAX_BYTES, "The form submission exceeds 32 KiB.");
+export const A2uiActionResponseSchema = z.object({ runId: uuid }).strict();
+export type A2uiActionRequest = z.infer<typeof A2uiActionRequestSchema>;
+
+const a2uiActionMessage = z.object({
+  type: z.literal("a2ui_action"),
+  surfaceId: uuid,
+  revision: z.number().int().positive().safe(),
+  componentId: actionComponentId,
+  action: actionName,
+  label: nodeText,
+  context: actionContext(actionValue),
+}).strict();
+
+export const A2UI_ACTION_MESSAGE_PREFIX = '{"type":"a2ui_action",';
+
+/** Read the label from the serialized user turn written when an A2UI action is submitted. */
+export function readA2uiActionLabel(text: string): string | null {
+  if (!text.startsWith(A2UI_ACTION_MESSAGE_PREFIX)) return null;
+  try {
+    const message = a2uiActionMessage.safeParse(JSON.parse(text));
+    return message.success ? message.data.label : null;
+  } catch {
+    return null;
+  }
+}
+
+export const A2uiWireSurfaceIdSchema = z.string().min(1).max(256).regex(/^[^\p{Cc}\p{Surrogate}]+$/u)
+  .refine((id) => redactCliOutput(id) === id, "Use an opaque surface ID without sensitive values.");
+export const A2uiUserActionSchema = z.object({
+  name: actionName,
+  surfaceId: A2uiWireSurfaceIdSchema,
+  sourceComponentId: actionComponentId,
+  context: actionContext(actionValue),
+  timestamp: z.string().datetime(),
+}).strict();
+export type A2uiUserAction = z.infer<typeof A2uiUserActionSchema>;
+
+// Derive the wire declaration from the same literal prop schemas used after binding resolution.
+function declareComponent<Name extends string, Props extends z.ZodRawShape, Wire extends z.ZodRawShape>(
+  name: Name, props: Props, bindings: Wire,
+) {
+  const fields = { id: componentId, component: z.literal(name), ...props };
+  const resolved = z.object(fields).strict();
+  return { resolved, wire: resolved.extend(bindings) };
+}
+
+const mediaSource = { url: RichUiLinkUrlSchema.optional(), artifactId: uuid.optional() };
+const mediaSourceBindings = { url: dynamic(RichUiLinkUrlSchema).optional(), artifactId: dynamic(uuid).optional() };
+
+export const a2uiCompositionCatalog = {
+  Column: declareComponent("Column", { children: childList, ...layout }, {}),
+  Row: declareComponent("Row", { children: childList, ...layout }, {}),
+  Card: declareComponent("Card", { child: componentId }, {}),
+  List: declareComponent("List", { children: childList, direction: z.enum(["vertical", "horizontal"]).optional() }, {}),
+  Text: declareComponent("Text", { text: nodeText, variant: z.enum(["h1", "h2", "h3", "h4", "h5", "body", "caption"]).optional() },
+    { text: dynamic(nodeText) }),
+  Divider: declareComponent("Divider", { axis: z.enum(["horizontal", "vertical"]).optional() }, {}),
+  Image: declareComponent("Image", { alt: title, ...mediaSource }, { alt: dynamic(title), ...mediaSourceBindings }),
+  Video: declareComponent("Video", mediaSource, mediaSourceBindings),
+  AudioPlayer: declareComponent("AudioPlayer", { ...mediaSource, description: detail.optional() },
+    { ...mediaSourceBindings, description: dynamic(detail).optional() }),
+  Icon: declareComponent("Icon", { name: z.enum(["info", "star", "calendar", "chart", "map", "clock"]) }, {}),
+  Tabs: declareComponent("Tabs", { tabs }, { tabs: tabs.element.extend({ title: dynamic(title) }).array().min(1).max(MAX_COMPONENTS) }),
+  Link: declareComponent("Link", link.shape, { label: dynamic(title), url: dynamic(RichUiLinkUrlSchema) }),
+  Table: declareComponent("Table", { data: tableData }, { data: dynamic(tableData) }),
+  Chart: declareComponent("Chart", { data: chartData }, { data: dynamic(chartData) }),
+  Stats: declareComponent("Stats", { data: stats }, { data: dynamic(stats) }),
+  Progress: declareComponent("Progress", { label: title, value: progressValue },
+    { label: dynamic(title), value: dynamic(progressValue) }),
+  Badge: declareComponent("Badge", { label: title }, { label: dynamic(title) }),
+  Itinerary: declareComponent("Itinerary", { data: itinerary }, { data: dynamic(itinerary) }),
+  TextField: declareComponent("TextField", {
+    ...formLabel, value: formText, variant: z.enum(["shortText", "longText", "number"]).optional(),
+  }, boundForm),
+  ChoicePicker: declareComponent("ChoicePicker", {
+    ...optionalFormLabel, value: choiceValue, options, variant: z.enum(["mutuallyExclusive", "multipleSelection"]).optional(),
+    displayStyle: z.enum(["checkbox", "chips"]).optional(), filterable: z.boolean().optional(),
+  }, { ...boundOptionalForm, options: options.element.extend({ label: dynamic(title) }).array().min(1).max(50) }),
+  CheckBox: declareComponent("CheckBox", { ...formLabel, value: z.boolean() }, boundForm),
+  Slider: declareComponent("Slider", { ...optionalFormLabel, value: number, min: number.optional(), max: number }, boundOptionalForm),
+  DateTimeInput: declareComponent("DateTimeInput", {
+    ...optionalFormLabel, value: formText, enableDate: z.boolean().optional(), enableTime: z.boolean().optional(),
+    min: formText.optional(), max: formText.optional(),
+  }, { ...boundOptionalForm, min: dynamic(formText).optional(), max: dynamic(formText).optional() }),
+  Button: declareComponent("Button", {
+    child: componentId, variant: z.enum(["primary", "default", "borderless"]).optional(), action: resolvedAction,
+  }, { action: buttonAction }),
+} as const;
+
+const [firstComponent, ...otherComponents] = Object.values(a2uiCompositionCatalog).map(({ wire }) => wire);
+const componentSchema = z.discriminatedUnion("component", [firstComponent!, ...otherComponents]);
+type WireComponent = z.infer<typeof componentSchema>;
+export type A2uiRenderComponent = z.infer<(typeof a2uiCompositionCatalog)[keyof typeof a2uiCompositionCatalog]["resolved"]>;
+export type A2uiRenderNode = { component: A2uiRenderComponent; children: A2uiRenderNode[]; valuePath?: string };
+type FormInput = Extract<A2uiRenderComponent, { component: "TextField" | "ChoicePicker" | "CheckBox" | "Slider" | "DateTimeInput" }>;
+export type A2uiActionValue = z.infer<typeof actionValue>;
+
+function isFormInput<Component extends A2uiRenderComponent | WireComponent>(component: Component): component is Extract<Component, { component: FormInput["component"] }> {
+  return component.component === "TextField" || component.component === "ChoicePicker" || component.component === "CheckBox" ||
+    component.component === "Slider" || component.component === "DateTimeInput";
+}
+
+const sensitivePurpose = (value: string) => /\b(?:passwords?|passcodes?|passphrases?|credentials?|secrets?|(?:access|auth|refresh|bearer|session|security|enter) token|api key|private key|(?:credit |debit |payment )?card number|credit card|debit card|cvv|cvc|otp|one time (?:code|password)|(?:sign|log) ?in)\b/i
+  .test(value.normalize("NFKC").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[^a-z0-9]+/gi, " "));
+
+export function a2uiDateInputType({ enableDate, enableTime }: Pick<Extract<FormInput, { component: "DateTimeInput" }>, "enableDate" | "enableTime">) {
+  if (enableDate && !enableTime) return "date";
+  if (enableTime && !enableDate) return "time";
+  return "datetime-local";
+}
+
+const minuteTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+const dateValue = z.string().date();
+
+function validDateInput(component: Extract<FormInput, { component: "DateTimeInput" }>, value: string) {
+  const type = a2uiDateInputType(component);
+  const valid = (entry: string) => {
+    if (type === "date") return dateValue.safeParse(entry).success;
+    if (type === "time") return minuteTime.safeParse(entry).success;
+    return entry.length === 16 && entry[10] === "T" && dateValue.safeParse(entry.slice(0, 10)).success && minuteTime.safeParse(entry.slice(11)).success;
+  };
+  const { min, max } = component;
+  return (min === undefined || valid(min)) && (max === undefined || valid(max)) && (min === undefined || max === undefined || min <= max) &&
+    (value === "" || (valid(value) && (min === undefined || min <= value) && (max === undefined || value <= max)));
+}
+
+function validFormValue(component: FormInput, value: unknown): value is FormInput["value"] {
+  switch (component.component) {
+    case "TextField":
+      return typeof value === "string" && formText.safeParse(value).success &&
+        (component.variant !== "number" || value === "" || (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value))));
+    case "ChoicePicker": {
+      const allowed = new Set(component.options.map((option) => option.value));
+      return Array.isArray(value) && allowed.size === component.options.length && new Set(value).size === value.length &&
+        (component.variant === "multipleSelection" || value.length <= 1) && value.every((entry: unknown) => typeof entry === "string" && allowed.has(entry));
+    }
+    case "CheckBox": return typeof value === "boolean";
+    case "Slider": return typeof value === "number" && Number.isFinite(value) && value >= (component.min ?? 0) && value <= component.max;
+    case "DateTimeInput": return typeof value === "string" && validDateInput(component, value);
+  }
+}
+
+function safeModelValue(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return !invalidText.test(value);
+  if (typeof value === "number") return Number.isFinite(value);
+  if (value === null || typeof value === "boolean") return true;
+  if (depth >= 12 || !value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.every((item) => safeModelValue(item, depth + 1));
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return (prototype === Object.prototype || prototype === null) && Object.entries(value)
+    .every(([key, entry]) => !unsafeKey(key) && !invalidText.test(key) && safeModelValue(entry, depth + 1));
+}
+
+const dataModel = z.record(z.string().refine((key) => !unsafeKey(key) && !invalidText.test(key)), z.unknown())
+  .refine(safeModelValue, "Use JSON data with safe keys and at most 12 nested containers.");
+const composition = z.object({ components: z.array(componentSchema).min(1).max(MAX_COMPONENTS), data: dataModel, summary }).strict();
+export type A2uiComposition = z.infer<typeof composition>;
+
+function childIds(component: WireComponent | A2uiRenderComponent) {
+  if ("child" in component) return [component.child];
+  if ("tabs" in component) return component.tabs.map(({ child }) => child);
+  if ("children" in component) return Array.isArray(component.children) ? component.children : [component.children.componentId];
+  return [];
+}
+
+function mediaSourceIssue(component: WireComponent | A2uiRenderComponent) {
+  if (component.component !== "Image" && component.component !== "Video" && component.component !== "AudioPlayer") return;
+  if ((component.url === undefined) === (component.artifactId === undefined)) {
+    return `Provide exactly one ${component.component === "Image" ? "image" : "media"} source, url or artifactId.`;
+  }
+}
+
+function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
+  const ids = new Map<string, { component: WireComponent; index: number }>();
+  const heights = new Map<string, number>();
+  const active = new Set<string>();
+  const fail = (path: (string | number)[], message: string) =>
+    context.addIssue({ code: "custom", path: ["components", ...path], message });
+  for (const [index, component] of components.entries()) {
+    if (ids.has(component.id)) fail([index, "id"], "Use a unique component ID.");
+    const issue = mediaSourceIssue(component);
+    if (issue) fail([index], issue);
+    ids.set(component.id, { component, index });
+  }
+  if (!ids.has("root")) fail([], "Provide a component with ID root.");
+  function height(id: string): number {
+    const cached = heights.get(id);
+    if (cached !== undefined) return cached;
+    const entry = ids.get(id)!;
+    if (active.has(id)) {
+      fail([entry.index], "Remove the child reference cycle.");
+      return 0;
+    }
+    active.add(id);
+    let maxChild = 0;
+    for (const child of childIds(entry.component)) {
+      if (!ids.has(child)) fail([entry.index], "Every child ID must match a component.");
+      else maxChild = Math.max(maxChild, height(child));
+    }
+    active.delete(id);
+    heights.set(id, maxChild + 1);
+    return maxChild + 1;
+  }
+  if (ids.has("root")) height("root");
+  for (const [id, { index }] of ids) {
+    if (!heights.has(id)) fail([index], "Connect every component to root.");
+    height(id);
+  }
+  if ([...heights.values()].some((depth) => depth > MAX_DEPTH)) fail([], "Use at most 12 component levels.");
+}
+
+function readPointer(path: string, model: unknown, scope: unknown, nested: boolean) {
+  if (path === "") return scope;
+  if (!nested && !path.startsWith("/")) return undefined;
+  let current = path.startsWith("/") ? model : scope;
+  for (const part of pointerSegments(path)) {
+    if (!current || typeof current !== "object" || !Object.hasOwn(current, part) ||
+      (Array.isArray(current) && !/^(0|[1-9]\d*)$/.test(part))) return undefined;
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+function materialize(input: A2uiComposition, partial: boolean, context?: z.RefinementCtx): A2uiRenderNode | null {
+  const entries = new Map(input.components.map((component, index) => [component.id, { component, index }]));
+  const formPaths = new Map<string, string>();
+  let remaining = MAX_COMPONENTS;
+  let bytes = 0;
+  function visit(id: string, scope: unknown, nested: boolean, depth: number): A2uiRenderNode | null {
+    const entry = entries.get(id);
+    if (!entry) return null;
+    const { component, index } = entry;
+    const path = ["components", index];
+    const interactive = isFormInput(component) || component.component === "Button";
+    if (interactive && (partial || nested)) {
+      if (nested) context?.addIssue({ code: "custom", path, message: "Place form controls outside repeated collections." });
+      return null;
+    }
+    if (--remaining < 0 || depth > MAX_DEPTH || bytes > A2UI_MAX_BYTES) {
+      context?.addIssue({ code: "custom", path, message: "Reduce the size or depth of the expanded surface." });
+      return null;
+    }
+    const resolve = (value: unknown, field: (string | number)[]) => {
+      const bound = binding.safeParse(value);
+      if (!bound.success) return value;
+      const result = readPointer(bound.data.path, input.data, scope, nested);
+      if (result === undefined) context?.addIssue({ code: "custom", path: [...path, ...field], message: "The binding must resolve to a value in the data model." });
+      return result;
+    };
+    const values = Object.fromEntries(Object.entries(component).map(([key, value]) => [key, resolve(value, [key])]));
+    if (component.component === "Tabs") values.tabs = component.tabs.map((entry, index) => ({
+      ...entry, title: resolve(entry.title, ["tabs", index, "title"]),
+    })).filter((entry) => !partial || title.safeParse(entry.title).success);
+    if (component.component === "ChoicePicker") values.options = component.options.map((option, optionIndex) => ({
+      ...option, label: resolve(option.label, ["options", optionIndex, "label"]),
+    }));
+    if (component.component === "Button") {
+      const { name, context: eventContext = {} } = component.action.event;
+      if (Object.values(eventContext).some((value) => {
+        const bound = binding.safeParse(value);
+        return bound.success && pointerSegments(bound.data.path).some(sensitivePurpose);
+      })) {
+        context?.addIssue({ code: "custom", path, message: "Use non-sensitive action bindings." });
+        return null;
+      }
+      values.action = { event: { name, context: Object.fromEntries(Object.entries(eventContext).map(([key, value]) => [
+        key, resolve(value, ["action", "event", "context", key]),
+      ])) } };
+    }
+    const parsed = a2uiCompositionCatalog[component.component].resolved.safeParse(values);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues.slice(0, 8)) context?.addIssue({ ...issue, path: [...path, ...issue.path] });
+      return null;
+    }
+    const resolved = parsed.data;
+    let valuePath: string | undefined;
+    if (isFormInput(component) && isFormInput(resolved)) {
+      const fieldPath = component.value.path;
+      const overlaps = [...formPaths].some(([other, id]) => id !== component.id &&
+        (other === fieldPath || other.startsWith(`${fieldPath}/`) || fieldPath.startsWith(`${other}/`)));
+      if (overlaps || sensitivePurpose(resolved.label ?? "") || pointerSegments(fieldPath).some(sensitivePurpose) || !validFormValue(resolved, resolved.value)) {
+        context?.addIssue({ code: "custom", path, message: "Use a distinct, non-sensitive field with a valid initial value and bounds." });
+        return null;
+      }
+      formPaths.set(fieldPath, component.id);
+      valuePath = fieldPath;
+    }
+    if (resolved.component === "Button") {
+      const { name, context: eventContext = {} } = resolved.action.event;
+      if (resolved.id.length > 160 || sensitivePurpose(name) || Object.keys(eventContext).some(sensitivePurpose) ||
+        a2uiBytes(eventContext) > A2UI_ACTION_MAX_BYTES) {
+        context?.addIssue({ code: "custom", path, message: "Use a non-sensitive action with a bounded context." });
+        return null;
+      }
+    }
+    const issue = mediaSourceIssue(resolved);
+    if (issue) {
+      context?.addIssue({ code: "custom", path, message: issue });
+      return null;
+    }
+    if (partial && "artifactId" in resolved && resolved.artifactId) return null;
+    bytes += a2uiBytes(resolved);
+    if (bytes > A2UI_MAX_BYTES) {
+      context?.addIssue({ code: "custom", path, message: "The expanded surface exceeds 256 KiB." });
+      return null;
+    }
+    const descend = (child: string) => visit(child, scope, nested, depth + 1);
+    const children: A2uiRenderNode[] = [];
+    if (resolved.component === "Tabs") {
+      resolved.tabs = resolved.tabs.filter((tab) => {
+        const child = descend(tab.child);
+        if (child) children.push(child);
+        return child !== null;
+      });
+      if (!children.length) return null;
+    } else if ("children" in resolved && !Array.isArray(resolved.children)) {
+      const template = resolved.children;
+      const collection = readPointer(template.path, input.data, scope, nested);
+      if (!Array.isArray(collection)) {
+        context?.addIssue({ code: "custom", path: [...path, "children", "path"], message: "The collection path must resolve to an array." });
+        return null;
+      }
+      for (const item of collection) {
+        const child = visit(template.componentId, item, true, depth + 1);
+        if (child) children.push(child);
+        if (remaining < 0 || bytes > A2UI_MAX_BYTES) break;
+      }
+    } else {
+      for (const childId of childIds(resolved)) {
+        const child = descend(childId);
+        if (child) children.push(child);
+      }
+      if (resolved.component === "Card" && !children.length) return null;
+    }
+    if (resolved.component === "Button") {
+      const label = children[0]?.component;
+      if (label?.component !== "Text" || sensitivePurpose(label.text)) {
+        context?.addIssue({ code: "custom", path, message: "Use a Text child with a non-sensitive action label." });
+        return null;
+      }
+    }
+    if (component.component === "Text" && !nested && typeof component.text !== "string" && component.text.path.startsWith("/")) {
+      valuePath = component.text.path;
+    }
+    return { component: resolved, children, ...(valuePath !== undefined ? { valuePath } : {}) };
+  }
+  return visit("root", input.data, false, 1);
+}
+
+export const UiShowCompositionInputSchema = composition.superRefine((input, context) => {
+  if (a2uiBytes(input) > A2UI_MAX_BYTES) {
+    context.addIssue({ code: "custom", message: "The surface exceeds 256 KiB." });
+    return;
+  }
+  let valid = true;
+  let issues = 0;
+  const bounded = { path: context.path, addIssue: (issue: z.IssueData) => {
+    valid = false;
+    if (issues++ < 8) context.addIssue(issue);
+  } };
+  checkGraph(input.components, bounded);
+  if (valid) materialize(input, false, bounded);
+});
+
+export const UiShowInputSchema = z.union([UiShowTemplateInputSchema, UiShowCompositionInputSchema]);
+export type UiShowInput = z.infer<typeof UiShowInputSchema>;
+
+export function resolveA2uiComposition(input: A2uiComposition): A2uiRenderNode | null {
+  return materialize(input, false);
+}
+
+export function a2uiActionBindings(input: A2uiComposition, componentId: string) {
+  const component = input.components.find((entry) => entry.id === componentId);
+  if (component?.component !== "Button") return [];
+  return Object.entries(component.action.event.context ?? {}).flatMap(([key, value]) =>
+    value && typeof value === "object" && "path" in value ? [{ key, path: value.path }] : []);
+}
+
+/** Resolve the event against the committed model, accepting edits only for selected input bindings. */
+export function resolveA2uiAction(input: A2uiComposition, request: Pick<A2uiActionRequest, "componentId" | "actionId" | "values">) {
+  const root = resolveA2uiComposition(input);
+  const nodes = root ? [root] : [];
+  const fields = new Map<string, FormInput>();
+  let button: A2uiRenderNode | undefined;
+  for (const node of nodes) {
+    nodes.push(...node.children);
+    if (node.valuePath && isFormInput(node.component)) fields.set(node.valuePath, node.component);
+    if (node.component.id === request.componentId) button = node;
+  }
+  const label = button?.children[0]?.component;
+  if (button?.component.component !== "Button" || button.component.action.event.name !== request.actionId || label?.component !== "Text") {
+    return { error: "unknown_action" } as const;
+  }
+  const { name, context: defaults } = button.component.action.event;
+  const context = { ...defaults };
+  const editable = new Map(a2uiActionBindings(input, request.componentId).map(({ key, path }) => [key, fields.get(path)]));
+  const byPath = new Map<FormInput, A2uiActionValue>();
+  for (const [key, value] of Object.entries(request.values)) {
+    const field = editable.get(key);
+    if (!field || !validFormValue(field, value)) return { error: "invalid_action_values" } as const;
+    const previous = byPath.get(field);
+    if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(value)) return { error: "invalid_action_values" } as const;
+    byPath.set(field, value);
+  }
+  for (const [key, field] of editable) {
+    if (field && byPath.has(field)) context[key] = byPath.get(field)!;
+  }
+  const json = JSON.stringify(context);
+  if (a2uiBytes(context) > A2UI_ACTION_MAX_BYTES || redactCliOutput(json) !== json || Object.values(context).flat().some(
+    (value) => typeof value === "string" && redactCliOutput(value) !== value,
+  )) return { error: "invalid_action_values" } as const;
+  return { name, label: label.text, context };
+}
+
+export function buildA2uiCompositionPreview(
+  rawComponents: unknown[], rawData: unknown, rawSummary: unknown,
+): A2uiComposition | null {
+  if (rawComponents.length > MAX_COMPONENTS) return null;
+  const data = dataModel.safeParse(rawData ?? {});
+  const description = summary.safeParse(rawSummary ?? "Building visual");
+  if (!data.success || !description.success) return null;
+  const components = rawComponents.flatMap((node) => {
+    const parsed = componentSchema.safeParse(node);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const tree = materialize({ components, data: data.data, summary: description.data }, true);
+  if (!tree) return null;
+
+  // Close the preview over the parts we can render. Raw model values and unavailable
+  // artifact references stay on the tool side until final validation and authorization.
+  const flattened: WireComponent[] = [];
+  function emit(node: A2uiRenderNode, id: string) {
+    if (isFormInput(node.component) || node.component.component === "Button") return;
+    const component = { ...node.component, id };
+    flattened.push(component);
+    const children = node.children.map((child) => {
+      const childId = `preview-${flattened.length}`;
+      emit(child, childId);
+      return childId;
+    });
+    if ("children" in component) component.children = children;
+    if (component.component === "Card") component.child = children[0]!;
+    if (component.component === "Tabs") component.tabs = component.tabs.map((tab, index) => ({ ...tab, child: children[index]! }));
+    if (component.component === "Stats" && component.data.image && "artifactId" in component.data.image) delete component.data.image;
+    if (component.component === "Table" || component.component === "Itinerary") {
+      const items = component.component === "Table" ? component.data.items : component.data.stops;
+      for (const item of items) if (item.image && "artifactId" in item.image) delete item.image;
+    }
+  }
+  emit(tree, "root");
+  return { components: flattened, data: {}, summary: description.data };
+}
+export const UiShowHelpSchema = z.object({ help: z.literal(true) }).strict();
+const surfaceTarget = { surfaceId: uuid, expectedRevision: z.number().int().positive().safe() };
+const dataUpdate = z.object({
+  path: formPath.refine((path) => path !== "/", "Use data to replace the root model."),
+  value: z.unknown().refine((value) => safeModelValue(value), "Use safe JSON data."),
+}).strict();
+const dataUpdates = z.array(dataUpdate).min(1).max(MAX_COMPONENTS);
+export const UiUpdateInputSchema = z.object({
+  ...surfaceTarget,
+  components: composition.shape.components.optional(),
+  data: dataModel.optional(),
+  dataUpdates: dataUpdates.optional(),
+  summary: summary.optional(),
+}).strict().refine(({ components, data, dataUpdates }) => components !== undefined || data !== undefined || dataUpdates !== undefined,
+  "Provide components, data, or dataUpdates.");
+export const UiCloseInputSchema = z.object(surfaceTarget).strict();
+
+/** Apply ordered sub-path writes to a fresh model. Array writes address existing indices. */
+export function applyA2uiDataUpdates(model: unknown, updates: z.infer<typeof dataUpdates>): Record<string, unknown> | null {
+  const parsed = dataModel.safeParse(model);
+  if (!parsed.success) return null;
+  const next = structuredClone(parsed.data);
+  for (const { path, value } of updates) {
+    const segments = pointerSegments(path);
+    const key = segments.pop()!;
+    let parent = next;
+    for (const segment of segments) {
+      const child = Object.hasOwn(parent, segment) ? parent[segment] : undefined;
+      if (!child || typeof child !== "object") return null;
+      parent = child as Record<string, unknown>;
+    }
+    if (Array.isArray(parent) && (!/^(0|[1-9]\d*)$/.test(key) || !Object.hasOwn(parent, key))) return null;
+    parent[key] = structuredClone(value);
+  }
+  return next;
+}
+const pageFields = { title, height: z.number().int().min(HTML_PAGE_MIN_HEIGHT).max(HTML_PAGE_MAX_HEIGHT).optional() };
+const pageSource = z.string().min(1).max(HTML_RENDER_MAX_CHARS).refine((value) => !invalidText.test(value), "Use valid Unicode HTML without null characters.");
+export const HtmlRenderInputSchema = z.object({
+  ...pageFields, summary,
+  html: pageSource,
+}).strict();
+export type A2uiImage = z.infer<typeof image>;
+
+/** Tells the model the surface is already on screen, so it answers instead of drawing it again. */
+export const UI_SHOWN_NOTE = "The person sees this now. Do not call the tool again unless they ask for a change; answer in text." as const;
+export const UiShowResultSchema = z.object({
+  surfaceId: uuid,
+  revision: z.number().int().positive().safe(),
+  // Optional: receipts stored before these fields carry only the id and revision.
+  status: z.enum(["shown", "closed"]).optional(),
+  note: z.literal(UI_SHOWN_NOTE).optional(),
+}).strict();
+export type UiShowResult = z.infer<typeof UiShowResultSchema>;
+export type UiShowFailure = {
+  code: "invalid_arguments" | "surface_limit" | "attempt_limit" | "run_unavailable" | "storage_unavailable" | "not_found" | "revision_conflict";
+  issues: Array<{ path: Array<string | number>; code: string; message: string }>;
+  retriesLeft: number;
+};
+
+const surfaceHeader = z.object({
+  surfaceId: uuid,
+  revision: z.number().int().positive().safe(),
+  // Remote AG-UI message and call IDs are opaque strings, for an A2UI surface and an HTML page alike.
+  anchorMessageId: componentId,
+  toolCallId: componentId,
+  botName: z.string().min(1).max(160),
+  summary,
+});
+
+const a2uiCatalogHeader = surfaceHeader.extend({
+  catalogId: z.string().min(1).max(160),
+  catalogRevision: z.number().int().positive(),
+  schemaVersion: z.string().min(1).max(24),
+});
+// The header is readable even when a newer catalog needs a renderer this client does not have.
+export const A2uiSurfaceSchema = a2uiCatalogHeader.extend({
+  a2ui_operations: z.array(z.unknown()),
+  closed: z.literal(true).optional(),
+  mutationToolCallId: a2uiCatalogHeader.shape.toolCallId.optional(),
+}).strict();
+export type A2uiSurface = z.infer<typeof A2uiSurfaceSchema>;
+const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallId: true, closed: true, mutationToolCallId: true });
+export type A2uiPreviewSurface = z.infer<typeof previewSurface>;
+const previewHeader = z.object({ surfaceId: uuid, runId: uuid });
+const previewTool = z.enum([UI_SHOW_TOOL, HTML_RENDER_TOOL]);
+export const RichUiPreviewSchema = z.discriminatedUnion("status", [
+  previewHeader.extend({
+    status: z.literal("building"), tool: previewTool, progressTokens: z.number().int().nonnegative(),
+    surface: previewSurface.optional(),
+  }).strict(),
+  previewHeader.extend({ status: z.literal("retrying"), tool: previewTool }).strict(),
+  previewHeader.extend({ status: z.literal("failed"), tool: previewTool }).strict(),
+  previewHeader.extend({ status: z.literal("removed") }).strict(),
+]);
+export type RichUiPreview = z.infer<typeof RichUiPreviewSchema>;
+export const HtmlPageSurfaceSchema = surfaceHeader.extend({ htmlPage: z.object(pageFields).strict() }).strict();
+export type HtmlPageSurface = z.infer<typeof HtmlPageSurfaceSchema>;
+export const RichUiSurfaceSchema = z.union([HtmlPageSurfaceSchema, A2uiSurfaceSchema]);
+export type RichUiSurface = z.infer<typeof RichUiSurfaceSchema>;
+
+const a2uiSurfaceHeader = a2uiCatalogHeader.extend({
+  closed: z.literal(true).optional(),
+  template: z.enum(["comparison", "chart", "stats", "itinerary"]).optional(),
+  title: title.optional(),
+});
+export type A2uiSurfaceHeader = z.infer<typeof a2uiSurfaceHeader>;
+export const RichUiSurfaceHeaderSchema = z.union([HtmlPageSurfaceSchema, a2uiSurfaceHeader]);
+export const ThreadSurfaceBodySchema = z.union([
+  HtmlPageSurfaceSchema.extend({ html: pageSource, mediaArtifactIds: z.array(uuid).max(ATTACHMENTS_MAX_COUNT).optional() }),
+  A2uiSurfaceSchema,
+]);
+
+const a2uiHeaderFields = z.tuple([
+  z.unknown(),
+  z.object({ updateComponents: z.object({ components: z.tuple([z.object({ component: z.string() })]) }) }),
+  z.object({ updateDataModel: z.object({ value: z.object({ data: z.object({ title }) }) }) }),
+]);
+
+export function richUiSurfaceHeader(surface: RichUiSurface): z.infer<typeof RichUiSurfaceHeaderSchema> {
+  if ("htmlPage" in surface) return surface;
+  if (surface.a2ui_operations.length > 3) {
+    const updated = readA2uiTemplate(surface);
+    return a2uiSurfaceHeader.parse(updated ? { ...surface, template: updated.template, title: updated.data.title } : surface);
+  }
+  const fields = a2uiHeaderFields.safeParse(surface.a2ui_operations);
+  if (!fields.success) return a2uiSurfaceHeader.parse(surface);
+  const [, { updateComponents }, { updateDataModel }] = fields.data;
+  const template = Object.entries(a2uiCatalog).find(([, entry]) => entry.component === updateComponents.components[0].component)?.[0];
+  if (!template) return a2uiSurfaceHeader.parse(surface);
+  return a2uiSurfaceHeader.parse({ ...surface, template, title: updateDataModel.value.data.title });
+}
+
+const wireVersion = z.enum(["v0.9", "v0.9.1"]);
+const rootBinding = z.object({ path: z.literal("/data") }).strict();
+const wireCreate = z.object({ version: wireVersion, createSurface: z.object({ surfaceId: uuid, catalogId: z.literal(A2UI_CATALOG) }).strict() }).strict();
+const wireDataUpdate = z.object({ version: wireVersion, updateDataModel: dataUpdate.extend({ surfaceId: uuid }) }).strict();
+const wireDelete = z.tuple([z.object({ version: z.literal("v0.9"), deleteSurface: z.object({ surfaceId: uuid }).strict() }).strict()]);
+const wireOperations = z.tuple([
+  wireCreate,
+  z.object({ version: wireVersion, updateComponents: z.object({
+    surfaceId: uuid,
+    components: z.tuple([z.object({ id: z.literal("root"), component: z.enum([
+      a2uiCatalog.comparison.component, a2uiCatalog.chart.component, a2uiCatalog.stats.component, a2uiCatalog.itinerary.component,
+    ]), data: rootBinding }).strict()]),
+  }).strict() }).strict(),
+  z.object({ version: wireVersion, updateDataModel: z.object({
+    surfaceId: uuid, path: z.literal("/"), value: z.object({ data: z.unknown() }).strict(),
+  }).strict() }).strict(),
+]).rest(wireDataUpdate);
+const compositionOperations = z.tuple([
+  wireCreate,
+  z.object({ version: wireVersion, updateComponents: z.object({
+    surfaceId: uuid, components: z.array(z.unknown()).min(1).max(MAX_COMPONENTS),
+  }).strict() }).strict(),
+  z.object({ version: wireVersion, updateDataModel: z.object({
+    surfaceId: uuid, path: z.literal("/"), value: z.unknown(),
+  }).strict() }).strict(),
+]).rest(wireDataUpdate);
+
+export function a2uiBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
+export function readA2uiTemplate(surface: A2uiSurface): UiShowTemplateInput | null {
+  return readTemplate(surface, UiShowTemplateInputSchema);
+}
+
+export function readA2uiPreviewTemplate(surface: A2uiPreviewSurface): UiShowTemplateInput | null {
+  return readTemplate(surface, UiShowPreviewInputSchema);
+}
+
+function supportedSurface(surface: A2uiPreviewSurface) {
+  return surface.catalogId === A2UI_CATALOG && surface.catalogRevision === 1 && surface.schemaVersion === "0.9.1" &&
+    a2uiBytes(surface) <= A2UI_MAX_BYTES;
+}
+
+function readTemplate(surface: A2uiPreviewSurface, schema: typeof UiShowTemplateInputSchema | typeof UiShowPreviewInputSchema): UiShowTemplateInput | null {
+  if (!supportedSurface(surface)) return null;
+  // The four templates each emit a single root, at depth one, with a fixed binding.
+  const ops = wireOperations.safeParse(surface.a2ui_operations);
+  if (!ops.success) return null;
+  const [create, components, model, ...updates] = ops.data;
+  if ([create.createSurface, components.updateComponents, model.updateDataModel, ...updates.map((op) => op.updateDataModel)]
+    .some(({ surfaceId }) => surfaceId !== surface.surfaceId) || updates.length > MAX_COMPONENTS) return null;
+  if (updates.some(({ updateDataModel: { path } }) => path !== "/data" && !path.startsWith("/data/"))) return null;
+  const data = updates.length ? applyA2uiDataUpdates(model.updateDataModel.value, updates.map((op) => op.updateDataModel)) : model.updateDataModel.value;
+  const component = components.updateComponents.components[0].component;
+  const name = Object.entries(a2uiCatalog).find(([, entry]) => entry.component === component)?.[0];
+  const parsed = schema.safeParse({ template: name, summary: surface.summary, data: data?.data });
+  return parsed.success ? parsed.data : null;
+}
+
+function readComposition(surface: A2uiPreviewSurface): A2uiComposition | null {
+  if (!supportedSurface(surface)) return null;
+  const ops = compositionOperations.safeParse(surface.a2ui_operations);
+  if (!ops.success) return null;
+  const [{ createSurface }, { updateComponents }, { updateDataModel }, ...updates] = ops.data;
+  if ([createSurface, updateComponents, updateDataModel, ...updates.map((op) => op.updateDataModel)]
+    .some(({ surfaceId }) => surfaceId !== surface.surfaceId) || updates.length > MAX_COMPONENTS) return null;
+  const data = updates.length ? applyA2uiDataUpdates(updateDataModel.value, updates.map((op) => op.updateDataModel)) : updateDataModel.value;
+  const parsed = UiShowCompositionInputSchema.safeParse({
+    components: updateComponents.components, data, summary: surface.summary,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+export function readA2uiSurfaceInput(surface: A2uiSurface): UiShowInput | null {
+  if (surface.closed) return null;
+  return readA2uiTemplate(surface) ?? readComposition(surface);
+}
+
+export function isA2uiTombstone(surface: A2uiSurface): boolean {
+  const ops = wireDelete.safeParse(surface.a2ui_operations);
+  return surface.closed === true && supportedSurface(surface) && ops.success && ops.data[0].deleteSurface.surfaceId === surface.surfaceId;
+}
+
+export function canReplaceA2uiSurface(previous: RichUiSurface, next: RichUiSurface): boolean {
+  return "a2ui_operations" in previous && "a2ui_operations" in next && !previous.closed &&
+    previous.surfaceId === next.surfaceId && previous.anchorMessageId === next.anchorMessageId &&
+    previous.toolCallId === next.toolCallId && previous.revision + 1 === next.revision;
+}
+
+export function readA2uiPreviewInput(surface: A2uiPreviewSurface): UiShowInput | null {
+  return surface.revision === 1 ? readA2uiPreviewTemplate(surface) ?? readComposition(surface) : null;
+}
+
+export function readRichUiPreview(frame: {
+  type?: unknown; messageId?: unknown; activityType?: unknown; content?: unknown; replace?: unknown; patch?: unknown;
+}): RichUiPreview | null {
+  if (frame.activityType !== A2UI_PREVIEW_ACTIVITY || (frame.type !== "ACTIVITY_SNAPSHOT" && frame.type !== "ACTIVITY_DELTA")) return null;
+  const delta = frame.type === "ACTIVITY_DELTA";
+  const patch = delta && Array.isArray(frame.patch) && frame.patch.length === 1 ? frame.patch[0] : undefined;
+  if (delta ? patch?.op !== "replace" || patch?.path !== "" : frame.replace !== true) return null;
+  const parsed = RichUiPreviewSchema.safeParse(delta ? patch.value : frame.content);
+  if (!parsed.success || parsed.data.surfaceId !== frame.messageId) return null;
+  const preview = parsed.data;
+  if (delta && preview.status === "building") return null;
+  if (preview.status === "building" && preview.surface &&
+    (preview.tool !== UI_SHOW_TOOL || preview.surface.surfaceId !== preview.surfaceId || !readA2uiPreviewInput(preview.surface))) return null;
+  return preview;
+}
+
+export function readA2uiActivity(frame: {
+  messageId?: unknown; activityType?: unknown; content?: unknown; replace?: unknown;
+}): RichUiSurface | null {
+  if (frame.activityType !== A2UI_ACTIVITY || frame.replace !== true) return null;
+  const parsed = RichUiSurfaceSchema.safeParse(frame.content);
+  if (!parsed.success || parsed.data.surfaceId !== frame.messageId || a2uiBytes(parsed.data) > A2UI_MAX_BYTES) return null;
+  if ("closed" in parsed.data && parsed.data.closed && !isA2uiTombstone(parsed.data)) return null;
+  return parsed.data;
+}
+
+export const A2UI_TOOLS = [UI_SHOW_TOOL, UI_UPDATE_TOOL, UI_CLOSE_TOOL] as const;
+export function isA2uiTool(name: string): name is typeof A2UI_TOOLS[number] {
+  return A2UI_TOOLS.some((tool) => tool === name);
+}
+
+export function isRichUiTool(name: string): name is typeof A2UI_TOOLS[number] | typeof HTML_RENDER_TOOL {
+  return isA2uiTool(name) || name === HTML_RENDER_TOOL;
+}
+
+export function safeRichUiArguments(offeredTool: string, args: Record<string, unknown>): string | null {
+  const id = offeredTool === TOOL_CALL && typeof args.id === "string" ? args.id : null;
+  const tool = id === null ? offeredTool : ownBotCatalogId(id);
+  if (!isRichUiTool(tool)) return null;
+  const input = id === null ? args : args.arguments;
+  const name = input && typeof input === "object" && "template" in input ? input.template : null;
+  const metadata = tool === UI_SHOW_TOOL && typeof name === "string" && Object.hasOwn(a2uiCatalog, name) ? { template: name } : {};
+  return JSON.stringify(id === null ? metadata : { id: `ownbot.${tool}`, arguments: metadata });
+}
+

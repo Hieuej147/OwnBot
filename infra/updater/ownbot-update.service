@@ -1,0 +1,17 @@
+[Unit]
+Description=Check for a verified OwnBot release
+Wants=network-online.target
+After=docker.service network-online.target
+OnFailure=ownbot-alert@%n.service
+
+[Service]
+Type=oneshot
+User=ownbot
+SupplementaryGroups=docker
+WorkingDirectory=/srv/ownbot
+EnvironmentFile=/etc/ownbot/backup.env
+ExecStart=/usr/bin/python3 -B /srv/ownbot/infra/updater/update.py scheduled
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=3h

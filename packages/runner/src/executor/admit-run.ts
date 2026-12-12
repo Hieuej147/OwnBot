@@ -1,0 +1,88 @@
+import { EventType } from "@ag-ui/core";
+import { ExecutionIntentSchema, shortThreadTitle } from "@ownbot/contracts";
+import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
+import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
+import { argumentsFingerprint } from "../tools/fingerprint.ts";
+import type { ExecuteRunInput } from "./run-executor.ts";
+import { RunRefusedError } from "./run-errors.ts";
+
+export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContext | null, answers: { resumed: unknown[]; remote: unknown[] }) {
+  return ExecutionIntentSchema.parse({
+    version: 1,
+    bot: {
+      id: input.bot.id, instructions: input.bot.instructions, modelId: routine?.modelId ?? input.bot.modelId,
+      runtimeKind: input.bot.runtimeKind, runtimeEndpointUrl: input.bot.runtimeEndpointUrl,
+      remoteSurfaceEpoch: input.bot.remoteSurfaceEpoch,
+      ...(input.bot.runtimeKind === "cli" ? { provider: input.bot.provider } : {}),
+      thinkingLevel: input.bot.thinkingLevel, reasoningDisplay: input.bot.reasoningDisplay,
+      name: input.bot.name, richUi: input.bot.richUi,
+      memberEdited: input.bot.memberEdited,
+    },
+    initiator: input.initiator ?? "person",
+    botMessage: input.botMessage,
+    thinkingLevel: routine?.thinkingLevel ?? input.thinkingLevel,
+    untrustedPayload: routine?.untrustedPayload ?? input.untrustedPayload,
+    compactContext: input.compactContext,
+    webChat: input.webChat,
+    surfaceAction: input.surfaceAction,
+    continuesRoutine: routine !== null || input.continuesRoutine === true,
+    userMessages: input.userMessages,
+    resume: input.resume ?? null,
+    resumed: answers.resumed,
+    remote: answers.remote,
+    admitted: false,
+  });
+}
+
+/** Admission never invokes a runtime, tool catalog, or external provider. */
+export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { fromChatQueue?: true; surfaceActionFingerprint?: string }): Promise<void> {
+  const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
+  const begun = await beginRun(db, {
+    ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
+    admission: async (tx, admitted) => {
+      const intent = executionSnapshot({ ...input, initiator: admitted.run.initiator, botMessage: admitted.run.botMessage ?? undefined }, admitted.routine, admitted);
+      if (options?.surfaceActionFingerprint) intent.surfaceActionFingerprint = options.surfaceActionFingerprint;
+      if (!options?.fromChatQueue && intent.userMessages.length > 0) {
+        const pending = await pendingChatMessageIds(tx, scope);
+        intent.userMessages = intent.userMessages.filter(({ id }) => !pending.has(id));
+      }
+      const thread = await getThreadForUser(tx, scope);
+      if (!thread) throw new Error("Admitted thread disappeared");
+      // Only the dispatch call provides new bot messages, each under its own sender (a joined reply
+      // turn has several). Human messages on resume remain human.
+      const attribution = new Map(intent.userMessages.map((message) => {
+        const botMessage = message.botMessage ?? input.botMessage;
+        return [message.id, { ...(botMessage ? { botMessage } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}), ...(message.setup ? { setup: true as const } : {}) }];
+      }));
+      const text = new Map(intent.userMessages.map((message) => [message.id, message.text]));
+      const linked = await appendMessages(tx, {
+        ...scope, parentId: thread.headMessageId, createdAt: new Date(),
+        messages: intent.userMessages.map(({ id, text }) => ({ id, role: "user", content: { text, ...attribution.get(id) } })),
+        events: (inserted) => [
+          loggedRunStarted({ type: EventType.RUN_STARTED, threadId: scope.threadId, runId: scope.runId }, {
+            threadId: scope.threadId, runId: scope.runId,
+            messages: inserted.map(({ id }) => ({ id, role: "user", content: text.get(id)!, ...attribution.get(id) })),
+            ...(intent.resume ? { resume: intent.resume.map((answer) => answer.entry) } : {}),
+          }),
+          ...inserted.map((message) => loggedMessageLinked(scope.runId, message)),
+        ],
+      });
+      // Retain only newly accepted ids, exactly as RUN_STARTED.input does on the legacy path.
+      const ids = new Set(linked.inserted.map((message) => message.id));
+      if (input.botMessage && ids.size !== input.userMessages.length) throw new Error("Bot dispatch did not insert every message");
+      intent.userMessages = intent.userMessages.filter((message) => ids.has(message.id));
+      intent.admitted = true;
+      // A setup message is never seen, so it never names the chat.
+      if (thread.title === null && thread.headMessageId === null && intent.userMessages.length > 0 && !intent.userMessages[0]!.setup) {
+        const title = shortThreadTitle(intent.userMessages[0]!.text);
+        if (title !== undefined) await setFirstMessageTitle(tx, { ...scope, title });
+      }
+      await storeExecutionIntent(tx, scope, intent);
+      await inheritMessagingRunOrigin(tx, scope, [...admitted.resumed.map((call) => call.interruptedRunId), ...admitted.remote.map((call) => call.interruptedRunId)]);
+    },
+  });
+  if (!begun.ok) {
+    if (begun.reason === "thread_busy") throw new ThreadBusyError(scope.threadId);
+    throw new RunRefusedError(begun.reason);
+  }
+}

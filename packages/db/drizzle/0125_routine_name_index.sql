@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "schedules_bot_name_unique" ON "schedules" USING btree ("bot_id",lower(btrim("name")));

@@ -1,0 +1,1 @@
+ALTER TABLE "run_interrupts" ADD COLUMN "skill_preview" jsonb;

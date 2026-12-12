@@ -1,0 +1,16 @@
+{
+  "name": "@ownbot/client-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ownbot/contracts": "workspace:*",
+    "@ag-ui/client": "1.0.5",
+    "@assistant-ui/core": "0.3.37",
+    "@assistant-ui/react-ag-ui": "0.1.11",
+    "react": "19.3.0"
+  }
+}

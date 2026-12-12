@@ -1,0 +1,1 @@
+Routine interval calculations are adapted from Rakazo packages/core/src/cron.ts, distributed under the Apache License, Version 2.0. OwnBot integrates these calculations with its existing cron validation and occurrence ledger.

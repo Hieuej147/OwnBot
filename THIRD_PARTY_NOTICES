@@ -1,0 +1,295 @@
+OwnBot built-in skill catalog
+
+pstack — MIT License, Copyright (c) 2026 Lauren Tan.
+Source: https://github.com/cursor/plugins/tree/1b6d44ff26d4e242f4e8f68c391e6d2f7ca16def/pstack
+License and original notice: packages/db/builtin-catalog/third-party/pstack/
+OwnBot ships the 52 skill directories. At load time it namespaces the names and removes unsupported pstack frontmatter (`disable-model-invocation`, `mode`, `icon`, `color`, `reminder`, `paths`). Scripts are shipped as text without executable permissions.
+OwnBot's loaded TypeScript best practices skill spells out one non-null assertion to comply with the skill parser's shell interpolation rule.
+
+OpenAI skills — Apache License, Version 2.0.
+Source: https://github.com/openai/skills/tree/49f948faa9258a0c61caceaf225e179651397431
+Skills: secure-code-guidance, repository-threat-model.
+License and per-skill attribution: packages/db/builtin-catalog/third-party/openai/
+
+Anthropic skills — Apache License, Version 2.0.
+Source: https://github.com/anthropics/skills/tree/3b3fad96af16a10759d930941b4520ba0c40edae
+Skills: distinctive-frontend-design, internal-communications, decision-quality-check.
+License and per-skill attribution: packages/db/builtin-catalog/third-party/anthropic/
+
+Rakazo — Apache License, Version 2.0
+Copyright 2026 Rakazo contributors
+License text: apps/supervisor/scripts/LICENSE.rakazo
+Component notices: apps/supervisor/NOTICE, apps/web/NOTICE, packages/runner/NOTICE
+The computer image and original computer panel adaptations use revision
+12df02ee5989067a11396fa19f65b1cb340bc994. Other origins are listed by path.
+
+  apps/agent-computer/Dockerfile
+    from infra/sandboxes/computer/Dockerfile
+  apps/agent-computer/desktop/browser-keyring.sh
+    from infra/sandboxes/computer/Dockerfile
+  apps/agent-computer/desktop/install-browser.sh
+    from infra/sandboxes/computer/Dockerfile
+  apps/agent-computer/desktop/mimeapps.list
+    Existing attribution: apps/supervisor/NOTICE; exact source revision unresolved.
+  apps/agent-computer/desktop/apt-security.sh
+    from infra/sandboxes/computer/apt-security.sh
+  apps/agent-computer/desktop/install-agent-browser.sh
+    from infra/sandboxes/computer/install-agent-browser.sh
+  apps/agent-computer/desktop/browser-policy.json
+    from infra/sandboxes/computer/browser-policy.json
+  apps/agent-computer/desktop/start.sh
+    from infra/sandboxes/computer/start.sh, packages/core/src/node/desktop-runtime.ts
+  apps/agent-computer/desktop/fluxbox.init
+    from infra/sandboxes/computer/fluxbox.init
+  apps/agent-computer/desktop/fluxbox.apps
+    from infra/sandboxes/computer/fluxbox.apps
+  apps/agent-computer/desktop/fluxbox.menu
+    from infra/sandboxes/computer/fluxbox.menu
+  apps/agent-computer/desktop/ownbot-browser
+    from infra/sandboxes/computer/rakazo-browser
+  apps/agent-computer/desktop/open-live-browser.py
+    from infra/sandboxes/computer/rakazo-browser
+  apps/agent-computer/desktop/ownbot-browser.desktop
+    from infra/sandboxes/computer/rakazo-browser.desktop
+  apps/agent-computer/desktop/ownbot-focus-or-launch
+    from infra/sandboxes/computer/rakazo-focus-or-launch
+  apps/agent-computer/desktop/ownbot-page-browser
+    from infra/sandboxes/computer/rakazo-page-browser
+  apps/agent-computer/desktop/page_secrets.py
+    from infra/sandboxes/computer/page_secrets.py
+  apps/agent-computer/desktop/control.py
+    from infra/sandboxes/computer/control.py
+  apps/agent-computer/desktop/xcapture.c
+    from infra/sandboxes/computer/xcapture.c
+  apps/agent-computer/desktop/embed.html
+    from infra/sandboxes/computer/embed.html
+  apps/agent-computer/desktop/clipboard-bridge.js
+    from infra/sandboxes/computer/clipboard-bridge.js
+  apps/agent-computer/desktop/mobile-keyboard.js
+    from infra/sandboxes/computer/mobile-keyboard.js
+  apps/agent-computer/desktop/test_focus_or_launch.py
+    from infra/sandboxes/computer/test_focus_or_launch.py
+  apps/agent-computer/desktop/test_page_browser.py
+    from infra/sandboxes/computer/test_page_browser.py
+  apps/agent-computer/desktop/desktop-ready.py
+    from infra/sandboxes/supervisor/src/readiness.ts
+  apps/supervisor/scripts/restrict-computer-egress.sh
+    from infra/compose/restrict-computer-egress.sh
+  apps/supervisor/src/egress-probe.ts
+    from infra/sandboxes/supervisor/src/egress-probe.ts
+  apps/supervisor/src/server.ts
+    from infra/sandboxes/supervisor/src/routes.ts
+  apps/supervisor/src/screens.ts
+    from infra/sandboxes/supervisor/src/screens.ts
+  apps/server/src/http/screen-proxy.ts
+    from apps/api/src/screen-proxy.ts, apps/web/src/screen-proxy.ts, packages/core/src/node/screen-proxy-response.ts
+  packages/contracts/src/screen-relay.node.ts
+    from apps/api/src/screen-proxy.ts, apps/web/src/screen-proxy.ts, packages/core/src/node/screen-proxy-response.ts
+  apps/web/src/components/panel/computer-panel.tsx
+    from apps/web/src/pages/shell/computer-panel.tsx, apps/web/src/components/ComputersUnavailableHint.tsx, apps/web/src/pages/shell/bot-panel.tsx
+  apps/web/src/components/panel/computer-overlay.tsx
+    from apps/web/src/pages/shell/computer-overlay.tsx, apps/web/src/pages/shell/bot-panel.tsx
+  apps/web/src/components/panel/computer-view.tsx
+    from apps/web/src/pages/shell/computer-view.tsx, apps/web/src/lib/computer-screen.ts
+  apps/web/src/components/panel/computer-release-actions.tsx
+    from apps/web/src/pages/shell/computer-release-actions.tsx
+  apps/web/src/lib/panel/use-computer.ts
+    from apps/web/src/pages/shell/use-computer.tsx, apps/web/src/lib/computer-screen.ts
+  apps/web/src/lib/panel/side-panel-state.ts
+    from apps/web/src/lib/right-panel-state.ts, apps/web/src/pages/shell/use-right-panel.ts
+  apps/web/src/components/panel/right-panel.tsx
+    from apps/web/src/pages/shell/bot-panel.tsx
+  packages/runner/src/services/schedule-timing.ts
+    from packages/core/src/cron.ts, packages/core/src/routines/schedule.ts
+  packages/adapters/src/secrets.ts
+    from packages/adapters/src/secrets/secrets.ts
+  packages/adapters/src/lazy-tool-catalog.ts
+    from packages/adapters/src/tools/lazy-tool-catalog.ts, packages/adapters/src/tools/lazy-tool-catalog.tool-definition.ts
+  packages/core/src/run-state.ts
+    from packages/core/src/runs/run-state.ts
+  packages/adapter-kit/src/sandbox.ts
+    from packages/adapter-kit/src/interfaces.ts
+  packages/contracts/src/logging/redact.ts
+    from packages/logging/src/redaction.ts, packages/logging/src/serialize-error.ts
+  apps/server/src/http/client-ip.ts
+    from apps/api/src/http/client-ip.ts, apps/api/src/http/socket-peer.ts
+  apps/agent-computer/src/desktop-operations.ts
+    from packages/adapters/src/browser/page-browser-session.ts
+  packages/adapters/src/background-jobs.ts
+    from packages/adapters/src/runs/wakeups/wakeup.ts
+  apps/web/src/lib/routines/cron-preset.ts
+    from packages/core/src/cron.ts, packages/core/src/routines/schedule.ts
+  apps/web/src/lib/routines/presentation.ts
+    from packages/core/src/routines/schedule.ts, packages/core/src/cron.ts
+  packages/runner/src/tools/builtin/schedule.ts
+    from packages/adapters/src/tools/schedule-tools.ts
+  packages/testkit/src/schedule-tools.postgres.test.ts
+    from packages/adapters/src/tools/schedule-tools.test.ts, packages/adapters/src/routine-scheduling.test.ts
+  apps/server/src/routes/connections.ts
+    from apps/api/src/routes/connections.ts
+  packages/adapters/src/none-sandbox.ts
+    from packages/adapters/src/providers/computer/none/none-sandbox.ts
+  packages/adapters/src/fake-sandbox.ts
+    from packages/adapters/src/providers/computer/fake/fake-sandbox.ts
+  packages/adapter-kit/src/interfaces.ts
+    from packages/adapter-kit/src/interfaces.ts
+
+  packages/db/src/client.ts
+    from packages/db/src/client.ts (earlier path), now packages/db/src/database/client.ts
+
+Rakazo upstream NOTICE (as shipped at d5cbb7d8efdd61e7c5db2291b551b314f2bc0f2f)
+The following text is reproduced from the upstream distribution. Its
+Grok import attributions describe upstream Rakazo.
+
+Rakazo includes third-party code under the notices below.
+
+Importing a Grok Bot (packages/core/src/agent-import/grok-bot.ts) adapts the
+export prompt, reply repairs and export reading of
+OpenMausBot's shared/grok-import.ts, https://github.com/milind-soni/OpenMausBot,
+Copyright 2026 Milind Soni and OpenMausBot contributors, used under the Apache
+License, Version 2.0.
+
+That code in turn adapts the agent-importers plugin in hermes-official-plugins,
+https://github.com/NousResearch/hermes-official-plugins, Copyright (c) 2026
+Nous Research, used under the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+OpenBot — MIT
+Source: OpenBot, compared with bb62c6530ea019409f7e94417df9482e83581d1b.
+OpenBot portions are included in the following files:
+
+  apps/web/src/styles/index.css
+    from app/src/styles.css
+  apps/web/src/components/ui/button.tsx
+    from app/src/components/ui/button.tsx
+  apps/web/src/components/ui/dialog.tsx
+    from app/src/components/ui/dialog.tsx
+  apps/web/src/components/ui/dropdown-menu.tsx
+    from app/src/components/ui/dropdown-menu.tsx
+  apps/web/src/components/ui/input.tsx
+    from app/src/components/ui/input.tsx
+  apps/web/src/components/ui/popover.tsx
+    from app/src/components/ui/dropdown-menu.tsx
+  apps/web/src/components/ui/sheet.tsx
+    from app/src/components/ui/sheet.tsx
+  apps/web/src/components/ui/textarea.tsx
+    from app/src/components/ui/textarea.tsx
+  apps/web/src/components/ui/tooltip.tsx
+    from app/src/components/ui/tooltip.tsx
+  apps/web/src/components/ui/skeleton.tsx
+    from app/src/components/ui/skeleton.tsx
+  apps/web/src/components/ui/switch.tsx
+    from app/src/components/ui/switch.tsx
+  apps/web/src/components/layout/page-shell.tsx
+    from app/src/components/layout/page-shell.tsx
+  apps/web/src/components/layout/section-sidebar.tsx
+    from app/src/components/settings/settings-sidebar.tsx, app/src/components/admin/admin-sidebar.tsx
+  apps/web/src/components/layout/sidebar-shell.tsx
+    from app/src/components/layout/sidebar-shell.tsx
+  apps/web/src/components/layout/user-menu.tsx
+    from app/src/components/app-sidebar/app-sidebar.tsx
+  apps/web/src/components/bots/bot-profile.tsx
+    from app/src/components/bot-profile/profile.tsx
+  apps/web/src/components/bots/bot-roster.tsx
+    from app/src/components/bots/bot-roster.tsx
+  apps/web/src/components/threads/chat-row.tsx
+    from app/src/components/app-sidebar/channel.tsx, app/src/components/app-sidebar/channel-item-content.tsx
+  apps/server/src/auth/email-domain.ts
+    from server/src/auth/email-domain.ts
+  apps/server/src/auth/settings.ts
+    from server/src/config.ts, server/src/auth/dev-actor.ts
+  apps/server/src/auth/better-auth.ts
+    from server/src/auth/email-domain.ts, server/src/auth/index.ts
+  packages/db/src/schema.ts
+    from server/src/db/schema/core.ts
+  packages/db/drizzle/0070_auth_tables.sql
+    from server/drizzle/0000_schema.sql
+  packages/core/src/policy/cel.ts
+    from server/src/computer/policy.ts
+  packages/core/src/policy/review.ts
+    from server/src/approvals/policy.ts
+  packages/core/src/policy/safety.ts
+    from server/src/approvals/policy.ts
+  packages/core/src/policy/rules.ts
+    from server/src/approvals/policy.ts
+  packages/contracts/src/approvals.ts
+    from server/src/approvals/policy.ts
+  packages/contracts/src/boundaries.ts
+    from app/src/routes/_authed/admin/boundaries.tsx, server/src/computer/policy.ts
+  packages/contracts/src/audit.ts
+    from app/src/routes/_authed/admin/audit.tsx, server/src/audit.ts
+  apps/server/src/services/audit.ts
+    from server/src/audit.ts
+  packages/runner/src/executor/remote-connection-test.ts
+    from server/src/agents/connection-test.ts
+  apps/egress-proxy/wrapper/resolver.go
+    from agent-computer/src/egress.ts
+
+MIT License
+
+Copyright (c) 2026 CopilotKit
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+CopilotKit — MIT
+Source: CopilotKit, compared with 9129e4d77ffcfbe88f756f2250cda3b4eee97be8.
+CopilotKit portions are included in the following files:
+  apps/web/src/components/chat/a2ui-surface.tsx
+    from packages/react-core/src/v2/a2ui/A2UIMessageRenderer.tsx and A2UIRecoveryStates.tsx
+  packages/testkit/src/agui-remote-fixtures.ts
+    from examples/integrations/antigravity/agent/main.py (get_weather fixture data)
+
+The MIT License
+
+Copyright (c) Atai Barkai
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

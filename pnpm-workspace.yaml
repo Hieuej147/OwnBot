@@ -1,0 +1,26 @@
+packages:
+  - apps/*
+  - packages/*
+
+# OwnBot stays on Zod 3.25. The advisory is memory exhaustion on oversized collections; the
+# server caps request bodies before parsing, so the risk is accepted.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-mrhx-c7xc-m3w5
+
+overrides:
+  '@ag-ui/client': 1.0.5
+  '@assistant-ui/core': 0.3.37
+  '@assistant-ui/generative-ui': 0.0.12
+  '@assistant-ui/store': 0.3.24
+  '@assistant-ui/tap': 0.9.26
+  assistant-stream: 0.3.58
+  fast-json-patch: 3.1.1
+  'dockerode>@grpc/grpc-js': 1.14.6
+  'react-router>set-cookie-parser': 2.7.2
+  'react-router>cookie': 1.1.1
+  '@types/dockerode>@types/node': 24.13.3
+  '@types/docker-modem>@types/node': 24.13.3
+  cross-spawn: 7.1.2
+  lodash-es: 4.18.1
+  'undici@7': 7.30.2

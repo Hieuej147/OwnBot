@@ -1,0 +1,299 @@
+import { EventType, type ActivitySnapshotEvent } from "@ag-ui/core";
+import { updateDataModel, validateA2UIComponents } from "@ag-ui/a2ui-toolkit";
+import type { ArtifactStore } from "@ownbot/adapter-kit";
+import {
+  A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_ATTEMPTS, A2UI_MAX_BYTES, A2UI_MAX_SURFACES,
+  HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, HtmlRenderInputSchema, UI_SHOW_ARGUMENT_MAX_BYTES,
+  a2uiBytes, a2uiCompositionCatalog, applyA2uiDataUpdates, A2uiSurfaceSchema, isInlineArtifactMedia, holdsCredential, readA2uiSurfaceInput, redactCliOutput, resolveA2uiComposition,
+  UI_SHOWN_NOTE, UiCloseInputSchema, UiShowCompositionInputSchema, UiShowHelpSchema, UiShowInputSchema, UiShowTemplateInputSchema, UiUpdateInputSchema,
+  type A2uiImage, type A2uiSurface, type RichUiSurface, type UiShowFailure, type UiShowInput, type UiShowTemplateInput,
+} from "@ownbot/contracts";
+import { ArtifactError, getArtifacts, getArtifactByOperation, getThreadSurface, type ArtifactVersionInput, type Db } from "@ownbot/db";
+import type { ZodError } from "zod";
+import { discardStagedArtifacts, stageArtifactVersion } from "../services/artifacts.ts";
+import { uiShowHelp } from "./ui-show-help.ts";
+import { a2uiPayload, makeA2uiOperations } from "./rich-ui-preview.ts";
+
+function failure(code: UiShowFailure["code"], retriesLeft: number, message: string): UiShowFailure {
+  return { code, retriesLeft, issues: [{ path: [], code, message }] };
+}
+
+function templateImages(input: UiShowTemplateInput) {
+  switch (input.template) {
+    case "comparison": return input.data.items.map(({ image }, index) => ({ image, path: ["data", "items", index, "image"] }));
+    case "itinerary": return input.data.stops.map(({ image }, index) => ({ image, path: ["data", "stops", index, "image"] }));
+    case "stats": return [{ image: input.data.image, path: ["data", "image"] }];
+    case "chart": return [];
+  }
+}
+
+type ArtifactField = { id: string; kind: "image" | "audio" | "video"; path: (string | number)[] };
+
+function artifactFields(input: UiShowInput): ArtifactField[] {
+  const fields: ArtifactField[] = [];
+  const add = (id: string | undefined, kind: ArtifactField["kind"], path: ArtifactField["path"]) => {
+    if (id) fields.push({ id: id.toLowerCase(), kind, path });
+  };
+  const addImage = (image: A2uiImage | undefined, path: ArtifactField["path"]) => {
+    if (image && "artifactId" in image) add(image.artifactId, "image", path);
+  };
+  if ("template" in input) {
+    for (const { image, path } of templateImages(input)) addImage(image, path);
+    return fields;
+  }
+  const indices = new Map(input.components.map(({ id }, index) => [id, index]));
+  const root = resolveA2uiComposition(input);
+  const pending = root ? [root] : [];
+  for (const { component, children } of pending) {
+    pending.push(...children);
+    const path = ["components", indices.get(component.id)!];
+    switch (component.component) {
+      case "Image":
+        add(component.artifactId, "image", path);
+        break;
+      case "Video":
+        add(component.artifactId, "video", path);
+        break;
+      case "AudioPlayer":
+        add(component.artifactId, "audio", path);
+        break;
+      case "Table":
+        component.data.items.forEach(({ image }, index) => addImage(image, [...path, "data", "items", index, "image"]));
+        break;
+      case "Itinerary":
+        component.data.stops.forEach(({ image }, index) => addImage(image, [...path, "data", "stops", index, "image"]));
+        break;
+      case "Stats":
+        addImage(component.data.image, [...path, "data", "image"]);
+    }
+  }
+  return fields;
+}
+
+const compositionCatalog = { components: Object.fromEntries(Object.keys(a2uiCompositionCatalog).map((name) => [
+  name, name === "Tabs" ? { properties: { tabs: { type: "array", items: { properties: { child: { format: "componentRef" } } } } } } : {},
+])) };
+const nativeUpdateInput = UiCloseInputSchema.extend({ input: UiShowInputSchema });
+
+export function createUiShowRun({ db, userId, threadId, botName, pages }: {
+  db: Db; userId: string; threadId: string; botName: string;
+  pages?: { store: ArtifactStore; botId: string; threadId: string; runId: string; signal: AbortSignal; maxBytes: number };
+}) {
+  let failures = 0;
+  let opened = 0;
+  const active = new Map<string, string | undefined>();
+  const staged = new Map<string, { surface: RichUiSurface; artifact?: ArtifactVersionInput; created: boolean }>();
+  const retriesLeft = () => A2UI_MAX_ATTEMPTS - failures - 1;
+
+  function begin(toolCallId: string, raw: string | null, maxBytes = UI_SHOW_ARGUMENT_MAX_BYTES, surfaceId?: string): UiShowFailure | undefined {
+    if (failures >= A2UI_MAX_ATTEMPTS) return failure("attempt_limit", 0, "Answer in text. Three consecutive rich UI calls failed.");
+    if (raw === null || Buffer.byteLength(raw) > maxBytes) {
+      return failure("invalid_arguments", A2UI_MAX_ATTEMPTS - ++failures, `Tool arguments exceed ${maxBytes} UTF-8 bytes.`);
+    }
+    active.set(toolCallId, surfaceId);
+  }
+
+  function invalid(error: ZodError): UiShowFailure {
+    return {
+      code: "invalid_arguments", retriesLeft: retriesLeft(),
+      issues: error.issues.slice(0, 8).map((issue) => ({
+        path: issue.path.slice(0, 16).map((part) => typeof part === "string" ? redactCliOutput(part).slice(0, 80) : part),
+        code: issue.code,
+        message: issue.code === "unrecognized_keys" ? "Remove unknown fields."
+          : issue.code === "invalid_union" ? "Use one of the documented shapes."
+          : issue.code === "invalid_enum_value" || issue.code === "invalid_literal" || issue.code === "invalid_union_discriminator" ? "Use one of the documented values."
+          : issue.message.slice(0, 200),
+      })),
+    };
+  }
+
+  function stage(toolCallId: string, surface: RichUiSurface, artifact?: ArtifactVersionInput) {
+    const created = surface.revision === 1;
+    if (created) opened++;
+    staged.set(toolCallId, { surface, artifact, created });
+    return "closed" in surface && surface.closed
+      ? { surfaceId: surface.surfaceId, revision: surface.revision, status: "closed" as const }
+      : { surfaceId: surface.surfaceId, revision: surface.revision, status: "shown" as const, note: UI_SHOWN_NOTE };
+  }
+
+  function unavailable(toolCallId: string) {
+    if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
+    if (opened >= A2UI_MAX_SURFACES) return failure("surface_limit", 0, "Answer in text. This run already has eight surfaces.");
+  }
+
+  async function show(toolCallId: string, anchorMessageId: string, input: unknown) {
+    if (active.has(toolCallId) && UiShowHelpSchema.safeParse(input).success) return uiShowHelp;
+    const refused = unavailable(toolCallId);
+    if (refused) return refused;
+
+    const composing = input !== null && typeof input === "object" && Object.hasOwn(input, "components");
+    const parsed = (composing ? UiShowCompositionInputSchema : UiShowTemplateInputSchema).safeParse(input);
+    if (!parsed.success) return invalid(parsed.error);
+    const surfaceId = active.get(toolCallId) ?? crypto.randomUUID();
+    return validateAndStage(toolCallId, parsed.data, { surfaceId, anchorMessageId, toolCallId, revision: 1, botName,
+      catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1" });
+  }
+
+  async function validateAndStage(toolCallId: string, input: UiShowInput, fields: Omit<A2uiSurface, "summary" | "a2ui_operations">,
+    modelUpdate?: { base: unknown; changes: Array<{ path: string; value?: unknown }> }) {
+    const composing = "components" in input;
+    const { surfaceId } = fields;
+    const a2ui_operations = makeA2uiOperations(surfaceId, input);
+    if (modelUpdate) {
+      a2ui_operations.splice(2, 1, updateDataModel(surfaceId, modelUpdate.base),
+        ...modelUpdate.changes.map(({ path, value }) => updateDataModel(surfaceId, value, path)));
+    }
+    let sensitive = false;
+    JSON.stringify(a2ui_operations, (key, value: unknown) => {
+      if (!sensitive && ((typeof value === "string" && value !== redactCliOutput(value)) ||
+        (composing && key !== redactCliOutput(key)))) sensitive = true;
+      return value;
+    });
+    if (sensitive || input.summary !== redactCliOutput(input.summary)) {
+      return failure("invalid_arguments", retriesLeft(), "Remove sensitive values from the surface.");
+    }
+    const attachments = artifactFields(input);
+    if (attachments.length) {
+      const ids = [...new Set(attachments.map(({ id }) => id))];
+      const owned = new Map((await getArtifacts(db, userId, ids)).map(({ id, mediaType }) => [id, mediaType]));
+      const missing = attachments.find(({ id, kind }) => !isInlineArtifactMedia(owned.get(id) ?? "", kind));
+      if (missing) return {
+        code: "invalid_arguments" as const, retriesLeft: retriesLeft(),
+        issues: [{ path: missing.path, code: `${missing.kind}_unavailable`, message: `Choose ${missing.kind === "video" ? "a" : "an"} ${missing.kind} attachment the person can read.` }],
+      };
+    }
+
+    const payload = a2uiPayload(input);
+    // The strict contract resolves relative and escaped pointers against their render scopes.
+    const checked = validateA2UIComponents(composing ? { ...payload, catalog: compositionCatalog, validateBindings: false } : payload);
+    if (!checked.valid) {
+      if (!composing) throw new Error("The built-in rich UI template is invalid.");
+      return {
+        code: "invalid_arguments" as const, retriesLeft: retriesLeft(),
+        issues: checked.errors.slice(0, 8).map(({ code, path }) => ({
+          code, path: [path.slice(0, 160)], message: "Check the component catalog and child references.",
+        })),
+      };
+    }
+    const surface = { ...fields, a2ui_operations, summary: input.summary };
+    if (a2uiBytes(surface) > A2UI_MAX_BYTES) return failure("invalid_arguments", retriesLeft(), "The surface exceeds 256 KiB.");
+    if (!readA2uiSurfaceInput(surface)) return failure("invalid_arguments", retriesLeft(), "Check the resulting surface data and component bindings.");
+    return stage(toolCallId, surface);
+  }
+
+  async function target({ surfaceId, expectedRevision }: { surfaceId: string; expectedRevision: number }) {
+    const row = await getThreadSurface(db, { userId, threadId, surfaceId: surfaceId.toLowerCase() });
+    const parsed = A2uiSurfaceSchema.safeParse(row?.surface);
+    if (!row?.currentContext || !parsed.success || parsed.data.anchorMessageId !== row.anchorMessageId) {
+      return failure("not_found", retriesLeft(), "Surface not found in this thread.");
+    }
+    const surface = parsed.data;
+    if (surface.closed) return failure("not_found", retriesLeft(), "Surface is closed.");
+    if (surface.revision !== expectedRevision) {
+      return failure("revision_conflict", retriesLeft(), `The current surface revision is ${surface.revision}.`);
+    }
+    return surface;
+  }
+
+  async function update(toolCallId: string, raw: unknown, native = false) {
+    if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
+    const request = (native ? nativeUpdateInput : UiUpdateInputSchema).safeParse(raw);
+    if (!request.success) return invalid(request.error);
+    const surface = await target(request.data);
+    if ("code" in surface) return surface;
+    const previous = readA2uiSurfaceInput(surface);
+    if (!previous) return failure("not_found", retriesLeft(), "Surface not found in this thread.");
+    const fields = { ...surface, revision: surface.revision + 1, mutationToolCallId: toolCallId };
+    if ("input" in request.data) return validateAndStage(toolCallId, request.data.input, fields);
+    const { components, data, dataUpdates: changes, summary = previous.summary } = request.data;
+    const composing = components !== undefined || "components" in previous;
+    if (!composing && changes?.some(({ path }) => path !== "/data" && !path.startsWith("/data/"))) {
+      return failure("invalid_arguments", retriesLeft(), "Template data paths must start at /data.");
+    }
+    const previousModel = a2uiPayload(previous).data;
+    const base = data === undefined ? previousModel : composing ? data : { data };
+    const model = changes ? applyA2uiDataUpdates(base, changes) : base;
+    if (!model) return failure("invalid_arguments", retriesLeft(), "Data paths must address existing containers and array indices.");
+    const parsed = composing ? UiShowCompositionInputSchema.safeParse({ components: components ?? ("components" in previous ? previous.components : undefined), data: model, summary })
+      : UiShowTemplateInputSchema.safeParse({ ...previous, data: (model as Record<string, unknown>).data, summary });
+    if (!parsed.success) return invalid(parsed.error);
+    return validateAndStage(toolCallId, parsed.data, fields, changes ? { base, changes } : undefined);
+  }
+
+  async function closeSurface(toolCallId: string, raw: unknown) {
+    if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
+    const request = UiCloseInputSchema.safeParse(raw);
+    if (!request.success) return invalid(request.error);
+    const surface = await target(request.data);
+    if ("code" in surface) return surface;
+    if (!readA2uiSurfaceInput(surface)) return failure("not_found", retriesLeft(), "Surface not found in this thread.");
+    return stage(toolCallId, { ...surface, revision: surface.revision + 1, mutationToolCallId: toolCallId, closed: true,
+      a2ui_operations: [{ version: "v0.9", deleteSurface: { surfaceId: surface.surfaceId } }] });
+  }
+
+  async function renderHtml(toolCallId: string, anchorMessageId: string, input: unknown) {
+    const refused = unavailable(toolCallId);
+    if (refused) return refused;
+    const parsed = HtmlRenderInputSchema.safeParse(input);
+    if (!parsed.success) return invalid(parsed.error);
+    const { html, summary, ...htmlPage } = parsed.data;
+    if (holdsCredential(html) || holdsCredential(summary) || holdsCredential(htmlPage.title)) {
+      const line = html.split("\n").findIndex(holdsCredential) + 1;
+      return failure("invalid_arguments", retriesLeft(), line
+        ? `Line ${line} of the page looks like it holds a credential. Remove or rename it.` : "Remove sensitive values from the page.");
+    }
+    if (!pages) return failure("storage_unavailable", retriesLeft(), "Page storage is unavailable.");
+    const { store, botId, threadId, runId, signal } = pages;
+    signal.throwIfAborted();
+    const surfaceId = active.get(toolCallId) ?? crypto.randomUUID();
+    const bytes = Buffer.from(html);
+    const maxBytes = Math.min(HTML_RENDER_MAX_BYTES, pages.maxBytes);
+    if (bytes.length > maxBytes) return failure("invalid_arguments", retriesLeft(), `The page exceeds the ${maxBytes}-byte storage limit.`);
+    try {
+      const { input: artifact } = await stageArtifactVersion(store, {
+        id: surfaceId, userId, botId, channelId: null, operationKey: HTML_PAGE_OPERATION_PREFIX + toolCallId,
+        name: `page-${surfaceId}.html`, source: { threadId, runId, toolCallId }, signal,
+        bytes: (async function* () { yield bytes; })(),
+      }, maxBytes);
+      return stage(toolCallId, { surfaceId, toolCallId, anchorMessageId, botName, summary, htmlPage, revision: 1 }, artifact);
+    } catch (error) {
+      if (!(error instanceof ArtifactError)) throw error;
+      return failure("storage_unavailable", retriesLeft(), "Page storage is unavailable.");
+    }
+  }
+
+  function take(toolCallId: string, success: boolean) {
+    if (active.delete(toolCallId)) failures = success ? 0 : failures + 1;
+    const entry = staged.get(toolCallId);
+    staged.delete(toolCallId);
+    if (!entry) return;
+    if (!success && entry.created) opened--;
+    const { surface, artifact } = entry;
+    const frame: ActivitySnapshotEvent = {
+      type: EventType.ACTIVITY_SNAPSHOT, activityType: A2UI_ACTIVITY, messageId: surface.surfaceId, content: surface, replace: true,
+    };
+    return { frame, artifact };
+  }
+
+  async function discard(artifact: ArtifactVersionInput, checkCommit: boolean) {
+    if (!pages) return;
+    if (checkCommit) {
+      // A connection may drop after COMMIT. Keep the blob if the row exists or the outcome is unknown.
+      try {
+        const saved = await getArtifactByOperation(db, userId, artifact.operationKey);
+        if (saved?.storageKey === artifact.storageKey) return;
+      }
+      catch { return; }
+    }
+    await discardStagedArtifacts(pages.store, [{ input: artifact }]);
+  }
+
+  async function close() {
+    await Promise.all([...staged.values()].map(({ artifact }) => artifact && discard(artifact, false)));
+    staged.clear();
+  }
+
+  const canPreview = () => failures < A2UI_MAX_ATTEMPTS && opened < A2UI_MAX_SURFACES;
+  return { begin, show, update, closeSurface, renderHtml, take, discard, close, canPreview };
+}
+

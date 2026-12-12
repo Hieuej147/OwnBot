@@ -1,0 +1,253 @@
+import { expect, test } from "vitest";
+import {
+  A2UI_CATALOG, A2UI_MAX_BYTES, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, UiShowCompositionInputSchema,
+  UiShowHelpSchema, UiShowInputSchema, buildA2uiCompositionPreview, readA2uiTemplate, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
+  type A2uiActionRequest,
+} from "./a2ui.ts";
+
+const stats = {
+  template: "stats", summary: "An answer.", data: { title: "Totals", items: [{ label: "Count", value: "12" }] },
+};
+const comparison = {
+  template: "comparison", summary: "B is cheaper.",
+  data: { title: "Plans", columns: ["Cost"], items: [{ label: "B", values: ["$12"] }] },
+};
+
+test("resolves escaped JSON pointers and nested collection scopes with shared template data schemas", () => {
+  const input = {
+    components: [
+      { id: "root", component: "Column", children: ["heading.title", "list", "table"] },
+      { id: "heading.title", component: "Text", text: { path: "/week~1name~0" }, variant: "h2" },
+      { id: "list", component: "List", children: { componentId: "group", path: "/groups" } },
+      { id: "group", component: "Column", children: { componentId: "entry", path: "entries" } },
+      { id: "entry", component: "Text", text: { path: "" } },
+      { id: "table", component: "Table", data: { path: "/table" } },
+    ],
+    data: { "week/name~": "This week", groups: [{ entries: ["Monday", "Tuesday"] }], table: comparison.data },
+    summary: "This week's plans.",
+  };
+  expect(UiShowInputSchema.parse(input)).toEqual(input);
+  const tree = resolveA2uiComposition(UiShowCompositionInputSchema.parse(input));
+  expect(tree?.children[0]?.component).toMatchObject({ text: "This week", variant: "h2" });
+  expect(tree?.children[1]?.children[0]?.children.map(({ component }) => component)).toMatchObject([{ text: "Monday" }, { text: "Tuesday" }]);
+  expect(tree?.children[2]?.component).toMatchObject({ data: comparison.data });
+  const bad = { ...input, data: { ...input.data, table: { ...comparison.data, columns: ["One", "Two"] } } };
+  expect(UiShowCompositionInputSchema.safeParse(bad)).toMatchObject({
+    success: false, error: { issues: [{ path: ["components", 5, "data", "items", 0, "values"] }] },
+  });
+});
+
+const compose = (components: unknown[], data: unknown = {}) => ({ components, data, summary: "Display only." });
+
+const formComponents = [
+  { id: "root", component: "Column", children: ["topic", "limit", "send"] },
+  { id: "topic", component: "TextField", label: "Topic", value: { path: "/query/topic" } },
+  { id: "limit", component: "Slider", label: "Number of suggestions", value: { path: "/limit" }, min: 1, max: 5 },
+  { id: "send", component: "Button", child: "label", action: { event: { name: "suggest", context: {
+    topic: { path: "/query/topic" }, term: { path: "/query/topic" }, limit: { path: "/limit" }, category: { path: "/category" }, source: "library",
+  } } } },
+  { id: "label", component: "Text", text: "Get suggestions" },
+];
+const formData = { query: { topic: "Travel" }, limit: 2, category: "Fiction", unrelated: "Private draft" };
+
+test.each([
+  ["literal input value", { value: "Travel" }],
+  ["relative writable pointer", { value: { path: "query/topic" } }],
+  ["missing target", { value: { path: "/missing" } }],
+  ["prototype traversal", { value: { path: "/constructor/name" } }],
+  ["incompatible initial value", { value: { path: "/limit" } }],
+  ["obscured field", { variant: "obscured" }],
+  ["credential label", { label: "API key" }],
+])("rejects a form with %s", (_name, props) => {
+  const components = formComponents.map((component) => component.id === "topic" ? { ...component, ...props } : component);
+  expect(UiShowCompositionInputSchema.safeParse(compose(components, formData)).success).toBe(false);
+});
+
+test("only a named Button can resolve its declared context with validated edits", () => {
+  const input = UiShowCompositionInputSchema.parse(compose(formComponents, formData));
+  const body = A2uiActionRequestSchema.parse({ revision: 1, componentId: "send", actionId: "suggest", values: { topic: "History" }, idempotencyKey: crypto.randomUUID() });
+  expect(resolveA2uiAction(input, body)).toEqual({ name: "suggest", label: "Get suggestions", context: {
+    topic: "History", term: "History", limit: 2, category: "Fiction", source: "library",
+  } });
+  expect(resolveA2uiAction(input, { ...body, actionId: "forged" })).toEqual({ error: "unknown_action" });
+  expect(resolveA2uiAction(input, { ...body, componentId: "topic" })).toEqual({ error: "unknown_action" });
+  const invalidValues: A2uiActionRequest["values"][] = [{ category: "Override" }, { source: "Override" }, { unrelated: "Sent anyway" }, { limit: 10 },
+    { limit: "2" }, { topic: "History", term: "Travel" }, { topic: "password=unsafe" }];
+  for (const values of invalidValues) {
+    expect(resolveA2uiAction(input, { ...body, values })).toEqual({ error: "invalid_action_values" });
+  }
+  expect(A2uiActionRequestSchema.safeParse({ ...body, runId: crypto.randomUUID() }).success).toBe(false);
+  expect(buildA2uiCompositionPreview(formComponents, formData, "Preparing suggestions")?.components).toEqual([
+    { id: "root", component: "Column", children: [] },
+  ]);
+});
+
+test.each([
+  ["unknown component", [{ id: "root", component: "Panel" }]],
+  ["overlay", [{ id: "root", component: "Modal" }]],
+  ["input", [{ id: "root", component: "TextField", label: "Name" }]],
+  ["HTML component", [{ id: "root", component: "HTML", html: "<script />" }]],
+  ["extra prop", [{ id: "root", component: "Text", text: "Hi", style: "position:fixed" }]],
+  ["cycle", [{ id: "root", component: "Tabs", tabs: [{ title: "Loop", child: "root" }] }]],
+  ["missing child", [{ id: "root", component: "Card", child: "absent" }]],
+  ["duplicate ID", [{ id: "root", component: "Divider" }, { id: "root", component: "Divider" }]],
+  ["missing root", [{ id: "leaf", component: "Divider" }]],
+  ["prototype pointer", [{ id: "root", component: "Text", text: { path: "/__proto__/name" } }]],
+  ["bad pointer escape", [{ id: "root", component: "Text", text: { path: "/bad~2name" } }]],
+  ["relative root pointer", [{ id: "root", component: "Text", text: { path: "name" } }]],
+  ["action link", [{ id: "root", component: "Link", label: "Sign in", url: "javascript:alert(1)" }]],
+  ["ambiguous image source", [{ id: "root", component: "Image", alt: "A photo", url: "https://example.test/photo.jpg", artifactId: crypto.randomUUID() }]],
+])("rejects a composed tree with %s", (_name, components) => {
+  expect(UiShowInputSchema.safeParse(compose(components)).success).toBe(false);
+});
+
+test("enforces depth, definition count, expanded count, and the UTF-8 byte budget", () => {
+  const deep = Array.from({ length: 12 }, (_, index) => ({ id: index ? String(index) : "root", component: "Card", child: String(index + 1) }));
+  expect(UiShowCompositionInputSchema.safeParse(compose([...deep.slice(0, -1), { id: "11", component: "Divider" }])).success).toBe(true);
+  expect(UiShowCompositionInputSchema.safeParse(compose([...deep, { id: "12", component: "Divider" }])).success).toBe(false);
+  const leaves = Array.from({ length: 300 }, (_, index) => ({ id: String(index), component: "Divider" }));
+  expect(UiShowCompositionInputSchema.safeParse(compose([{ id: "root", component: "Column", children: leaves.map(({ id }) => id) }, ...leaves])).success).toBe(false);
+  const list = [{ id: "root", component: "List", children: { componentId: "entry", path: "/items" } },
+    { id: "entry", component: "Text", text: { path: "" } }];
+  expect(UiShowCompositionInputSchema.safeParse(compose(list, { items: Array(299).fill("x") })).success).toBe(true);
+  expect(UiShowCompositionInputSchema.safeParse(compose(list, { items: Array(300).fill("x") })).success).toBe(false);
+  expect(UiShowCompositionInputSchema.safeParse(compose([{ id: "root", component: "Divider" }], { big: "界".repeat(A2UI_MAX_BYTES / 3) })).success).toBe(false);
+});
+
+test("rejects mixed branches, unsafe model keys, invalid bound types, and unsafe bound media", () => {
+  const node = { id: "root", component: "Text", text: { path: "/name" } };
+  const input = compose([node], { name: "Valid" });
+  expect(UiShowInputSchema.safeParse({ ...input, template: "stats" }).success).toBe(false);
+  expect(UiShowInputSchema.safeParse({ ...input, help: true }).success).toBe(false);
+  expect(UiShowInputSchema.safeParse(compose([node], JSON.parse('{"name":"Valid","__proto__":{}}'))).success).toBe(false);
+  expect(UiShowInputSchema.safeParse(compose([node], { name: { path: "/backup" }, backup: "Valid" })).success).toBe(false);
+  expect(UiShowInputSchema.safeParse(compose([node], { name: false })).success).toBe(false);
+  expect(UiShowInputSchema.safeParse(compose([{ id: "root", component: "Image", alt: "A photo", url: { path: "/url" } }], {
+    url: "data:image/png,hi",
+  })).success).toBe(false);
+});
+
+test.each(["Video", "AudioPlayer"])("validates %s URLs and bindings through the shared media limit", (component) => {
+  const node = { id: "root", component, url: { path: "/media" } };
+  const url = "https://media.example.test/clip";
+  const input = UiShowCompositionInputSchema.parse(compose([node], { media: url }));
+  expect(resolveA2uiComposition(input)?.component).toMatchObject({ component, url });
+  for (const media of ["data:video/mp4;base64,test", "https://user:password@media.example.test/clip", `${url}?${"x".repeat(2048)}`]) {
+    expect(UiShowCompositionInputSchema.safeParse(compose([node], { media })).success).toBe(false);
+  }
+  expect(UiShowCompositionInputSchema.safeParse(compose([{ ...node, url, autoplay: true }])).success).toBe(false);
+});
+
+test("validates each template and enforces its row shape", () => {
+  const chart = { template: "chart", summary: "March peaks.", data: {
+    title: "Traffic", kind: "line", series: ["Visits"], points: [{ label: "March", values: [12] }],
+  } };
+  const itinerary = { template: "itinerary", summary: "Start at the station.", data: {
+    title: "Saturday", stops: [{ time: "09:00", label: "Train station" }],
+  } };
+  for (const input of [stats, comparison, chart, itinerary]) expect(UiShowInputSchema.parse(input)).toEqual(input);
+  expect(UiShowInputSchema.safeParse({ ...chart, data: { ...chart.data, series: ["Visits", "Sales"] } })).toMatchObject({
+    success: false, error: { issues: [{ path: ["data", "points", 0, "values"], message: "Provide one value per series." }] },
+  });
+  for (const input of [
+    { ...stats, template: "form" }, { ...stats, data: { ...stats.data, className: "fixed" } },
+    { ...stats, summary: "Bad\u0000text" }, { ...stats, data: { ...stats.data, title: "\ud800" } },
+    { ...chart, data: { ...chart.data, points: Array(5001).fill(chart.data.points[0]) } },
+    { ...chart, data: { ...chart.data, points: [{ label: "March", values: [Infinity] }] } },
+    { ...comparison, data: { ...comparison.data, items: Array(1001).fill(comparison.data.items[0]) } },
+  ]) expect(UiShowInputSchema.safeParse(input).success).toBe(false);
+});
+
+test("allows image attachments and credential-free HTTP(S) links and images", () => {
+  const input = (image: unknown, url: string) => ({
+    ...stats, data: { ...stats.data, image, link: { label: "Details", url } },
+  });
+  const https = "https://example.test/photo.jpg";
+  expect(UiShowInputSchema.safeParse(input({ alt: "A photo", artifactId: crypto.randomUUID() }, https)).success).toBe(true);
+  expect(UiShowInputSchema.safeParse(input({ alt: "A photo", url: https }, "http://example.test")).success).toBe(true);
+  expect(UiShowInputSchema.safeParse(input({ url: https }, https)).success).toBe(false);
+  for (const url of ["data:image/png,hi", "file:///test", "javascript:alert(1)", "//example.test/a", "https://user:pass@example.test", "https://@example.test"]) {
+    expect(UiShowInputSchema.safeParse(input({ alt: "A photo", url }, https)).success).toBe(false);
+    expect(UiShowInputSchema.safeParse(input({ alt: "A photo", url: https }, url)).success).toBe(false);
+  }
+});
+
+test.each(["Video", "AudioPlayer"])("%s accepts exactly one URL or artifact source, including bindings", (component) => {
+  const artifactId = crypto.randomUUID();
+  const url = "https://example.test/clip.mp4";
+  const input = (source: object, data = {}) => compose([{ id: "root", component, ...source }], data);
+  for (const valid of [input({ url }), input({ artifactId }), input({ artifactId: { path: "/clip" } }, { clip: artifactId })]) {
+    expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(valid))?.component).toMatchObject({ component });
+  }
+  for (const invalid of [input({}), input({ url, artifactId }), input({ artifactId: "invalid" }),
+    input({ artifactId: { path: "/clip" } }, { clip: "invalid" }), input({ url: "javascript:alert(1)" })]) {
+    expect(UiShowCompositionInputSchema.safeParse(invalid).success).toBe(false);
+  }
+  const preview = input({ artifactId });
+  expect(buildA2uiCompositionPreview(preview.components, preview.data, preview.summary)).toBeNull();
+});
+
+test("validates the expanded chart catalog and independent row, series, point and template caps", () => {
+  const template = "chart";
+  const summary = "Sample chart.";
+  const category = { title: "Daily totals", series: Array(12).fill("Orders"), points: Array(5000).fill({ label: "Day", values: Array(12).fill(0) }) };
+  for (const kind of ["bar", "stackedBar", "horizontalBar", "line", "area", "stackedArea"]) {
+    expect(UiShowInputSchema.safeParse({ template, summary, data: { ...category, kind } }).success).toBe(true);
+  }
+  expect(UiShowInputSchema.safeParse({ template, summary, data: { ...category, kind: "line", series: Array(13).fill("Orders") } }).success).toBe(false);
+  const series = { label: "Measurements", points: Array(2500).fill({ x: 12, y: 23 }) };
+  const scatter = { title: "Observations", kind: "scatter", series: [series, series] };
+  expect(UiShowInputSchema.safeParse({ template, summary, data: scatter }).success).toBe(true);
+  expect(UiShowInputSchema.safeParse({ template, summary, data: { ...scatter, series: [series, series, { ...series, points: [{ x: 1, y: 1 }] }] } }).success).toBe(false);
+  const pie = { title: "Breakdown", kind: "pie", slices: [{ label: "Direct", value: 5 }] };
+  expect(UiShowInputSchema.safeParse({ template, summary, data: pie }).success).toBe(true);
+  expect(UiShowInputSchema.safeParse({ template, summary, data: { ...pie, series: category.series } }).success).toBe(false);
+  for (const [name, key, limit, row] of [
+    ["comparison", "items", 1000, comparison.data.items[0]], ["stats", "items", 24, stats.data.items[0]],
+    ["itinerary", "stops", 200, { time: "10AM", label: "Station" }],
+  ] as const) {
+    const input = { template: name, summary, data: { title: "List", ...(name === "comparison" ? { columns: ["Price"] } : {}), [key]: Array(limit).fill(row) } };
+    expect(UiShowInputSchema.safeParse(input).success).toBe(true);
+    expect(UiShowInputSchema.safeParse({ ...input, data: { ...input.data, [key]: Array(limit + 1).fill(row) } }).success).toBe(false);
+  }
+  expect(UiShowHelpSchema.safeParse({ help: true }).success).toBe(true);
+  expect(UiShowHelpSchema.safeParse({ help: true, template }).success).toBe(false);
+});
+
+test("HTML input bounds Unicode text and height and refuses extra fields", () => {
+  const input = { title: "Calculator", summary: "Adds two values.", html: "界".repeat(HTML_RENDER_MAX_CHARS), height: 80 };
+  expect(HtmlRenderInputSchema.safeParse(input).success).toBe(true);
+  for (const change of [{ html: input.html + "!" }, { html: "\0" }, { html: "\ud800" }, { height: 2001 }, { label: "extra" }]) {
+    expect(HtmlRenderInputSchema.safeParse({ ...input, ...change }).success).toBe(false);
+  }
+  expect(safeRichUiArguments("html_render", input)).toBe("{}");
+  expect(safeRichUiArguments("tool_call", { id: "ownbot.html_render", arguments: input })).toBe('{"id":"ownbot.html_render","arguments":{}}');
+});
+
+test("stores only allowlisted metadata for direct and catalog UI calls", () => {
+  expect(safeRichUiArguments("ui_show", stats)).toBe('{"template":"stats"}');
+  expect(safeRichUiArguments("tool_call", { id: "ownbot.ui_show", arguments: stats })).toBe(
+    '{"id":"ownbot.ui_show","arguments":{"template":"stats"}}',
+  );
+  expect(safeRichUiArguments("ui_show", { template: "private-data", data: stats })).toBe("{}");
+  expect(safeRichUiArguments("tool_call", { id: "ownbot.get_current_time", arguments: stats })).toBeNull();
+});
+
+test.each(["v0.9", "v0.9.1"] as const)("reads the %s wire profile with updateDataModel.value", (version) => {
+  const surfaceId = crypto.randomUUID();
+  const surface = {
+    surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1",
+    revision: 1, botName: "Scout", summary: stats.summary, anchorMessageId: crypto.randomUUID(), toolCallId: crypto.randomUUID(),
+    a2ui_operations: [
+      { version, createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
+      { version, updateComponents: { surfaceId, components: [{ id: "root", component: "OwnBotStats", data: { path: "/data" } }] } },
+      { version, updateDataModel: { surfaceId, path: "/", value: { data: stats.data } } },
+    ],
+  };
+  expect(readA2uiTemplate(surface)).toEqual(stats);
+  expect(readA2uiTemplate({ ...surface, catalogRevision: 2 })).toBeNull();
+  expect(readA2uiTemplate({ ...surface, a2ui_operations: [surface.a2ui_operations[0], {
+    version, updateComponents: { surfaceId, components: Array(51).fill({ id: "root", component: "OwnBotStats" }) },
+  }, surface.a2ui_operations[2]] })).toBeNull();
+});
+

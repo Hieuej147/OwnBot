@@ -1,0 +1,1 @@
+ALTER TABLE "bot_deliveries" ADD CONSTRAINT "bot_delivery_reply_scope_fk" FOREIGN KEY ("user_id","reply_to_message_id") REFERENCES "public"."bot_deliveries"("user_id","id") ON DELETE cascade ON UPDATE no action;

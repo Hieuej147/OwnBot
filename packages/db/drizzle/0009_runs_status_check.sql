@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD CONSTRAINT "runs_status_check" CHECK ("runs"."status" in ('queued', 'leased', 'running', 'waiting_input', 'waiting_takeover', 'completed', 'failed', 'cancelled'));

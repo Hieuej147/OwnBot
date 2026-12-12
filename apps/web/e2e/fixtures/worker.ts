@@ -1,0 +1,109 @@
+import { startWorker } from "../../../worker/src/index.ts";
+import { FakeSandboxProvider, PROVIDER_SESSIONS } from "../../../../packages/adapters/src/index.ts";
+import { fakeClaude } from "../../../../packages/testkit/src/fixtures/provider-fakes/claude.mjs";
+import { fakeAcp } from "../../../../packages/testkit/src/fixtures/provider-fakes/acp.mjs";
+import { fakeCodexAppServer } from "../../../../packages/testkit/src/fixtures/provider-fakes/codex.mjs";
+import { memoryProviderProcess } from "../../../../packages/testkit/src/provider-fakes.ts";
+import { createSandboxLifecycle } from "../../../../packages/runner/src/sandbox/lifecycle.ts";
+import { CLAUDE_SKILLS_PATH } from "@ownbot/contracts";
+import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./html-page.ts";
+import {
+  APPROVAL_PROMPT, ASK_PROMPT, ATTACH_FILES_PROMPT, ATTACHMENT_NOTES, ATTACHMENT_PNG, CONFIRM_PROMPT, FAIL_AFTER_ATTACH_PROMPT, FAIL_WELCOME_DESCRIPTION,
+  FILE_PROMPT, GREEN_MEMORY, HOLD_CHAT_QUEUE_TURN, HOLD_NATIVE_ANSWER_PROMPT, NATIVE_ASK_PROMPT, NO_COLOUR_MEMORY_REPLY,
+  RECALL_COLOUR_TURN, RECALL_GREEN_REPLY, RELEASE_CHAT_QUEUE_TURN, REMEMBER_GREEN_REPLY, REMEMBER_GREEN_TURN,
+  REPORT_CONTENT, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT, WELCOME_SETUP,
+  CHECK_SKILL_PLUGIN_TURN, SKILL_PLUGIN_ABSENT, SKILL_PLUGIN_LOADED,
+} from "../environment.ts";
+
+/** Seeds the files the attach e2e shares. Runs of one bot can provision at once, so each bot is seeded once. */
+class AttachmentFixtureSandbox extends FakeSandboxProvider {
+  private readonly seeded = new Map<string, Promise<void>>();
+
+  override async provision(request: Parameters<FakeSandboxProvider["provision"]>[0]) {
+    const computer = await super.provision(request);
+    let seeding = this.seeded.get(computer.botId);
+    if (!seeding) {
+      const png = Buffer.from(ATTACHMENT_PNG, "base64");
+      seeding = (async () => {
+        await this.writeFileBytes(computer, { path: "screenshot.png", sizeBytes: png.length, bytes: (async function* () { yield png; })() });
+        await this.writeFile(computer, { path: "notes.txt", content: ATTACHMENT_NOTES, append: false });
+      })();
+      this.seeded.set(computer.botId, seeding);
+    }
+    await seeding;
+    return computer;
+  }
+}
+
+export function startFakeWorker() {
+  const claude = PROVIDER_SESSIONS.claude;
+  const codex = PROVIDER_SESSIONS.codex;
+  const opencode = PROVIDER_SESSIONS.opencode;
+  if (!claude || !codex || !opencode) throw new Error("The Claude, Codex and OpenCode adapters are required for OwnBot E2E");
+  return startWorker(undefined, {
+    claude: (start) => claude({
+      ...start,
+      launch: async (args) => memoryProviderProcess((send) => fakeClaude(send, () => {}, args, {
+        holdTurn: (text: string) => text.endsWith(HOLD_CHAT_QUEUE_TURN) || text.endsWith(HOLD_NATIVE_ANSWER_PROMPT),
+        releaseTurn: (text: string) => text === RELEASE_CHAT_QUEUE_TURN,
+        askQuestion: (text: string) => text.endsWith(ASK_PROMPT),
+        nativeQuestion: (text: string) => text.endsWith(NATIVE_ASK_PROMPT),
+        confirmCard: (text: string) => text.endsWith(CONFIRM_PROMPT),
+        attachReply: (text: string) => [ATTACH_FILES_PROMPT, FAIL_AFTER_ATTACH_PROMPT].some((prompt) => text.endsWith(prompt))
+          ? ["/workspace/screenshot.png", "notes.txt"] : undefined,
+        sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
+        scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
+          if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };
+          if (text.endsWith(STREAM_RICH_UI_PROMPT)) return {
+            reply: RICH_UI_TEXT, pauseArgsAfter: '{"label":"Basic","values":["$10"]}', richUi: [{
+              template: "comparison", summary: "The Basic plan costs less.",
+              data: { title: "Plan pricing", columns: ["Price"], items: [
+                { label: "Basic", values: ["$10"] }, { label: "Pro", values: ["$20"] },
+              ] },
+            }],
+          };
+          if (text.endsWith(RICH_UI_PROMPT)) return {
+            reply: RICH_UI_TEXT, holdAfterUi: true, richUi: [{
+              template: "comparison", summary: "The Basic plan costs less.",
+              data: { title: "Plan pricing", columns: ["Price"], items: [
+                { label: "Basic", values: ["$10"] }, { label: "Pro", values: ["$20"] },
+              ] },
+            }, {
+              template: "chart", summary: "Tuesday had the most signups.",
+              data: { title: "Daily signups", kind: "bar", series: ["Signups"], points: [
+                { label: "Monday", values: [7] }, { label: "Tuesday", values: [12] },
+                ...Array.from({ length: 4998 }, (_, index) => ({ label: `Day ${index + 3}`, values: [index % 7] })),
+              ] },
+            }],
+          };
+          if (text.endsWith(CHECK_SKILL_PLUGIN_TURN)) {
+            const plugin = pluginDirs.includes(CLAUDE_SKILLS_PATH) ? SKILL_PLUGIN_LOADED : SKILL_PLUGIN_ABSENT;
+            const allowlist = skillAllowlist === undefined ? "omitted" : skillAllowlist.join(", ") || "empty";
+            return { reply: `${plugin} Skill allowlist: ${allowlist}.` };
+          }
+          if (text.endsWith(REMEMBER_GREEN_TURN)) return { remember: GREEN_MEMORY, reply: REMEMBER_GREEN_REPLY };
+          if (!text.endsWith(RECALL_COLOUR_TURN)) return;
+          const block = text.match(/^<bot-memory>\n([\s\S]*?)\n<\/bot-memory>/)?.[1];
+          if (block === undefined) return { reply: "I received no saved-memory block." };
+          return { reply: block.includes(GREEN_MEMORY) ? RECALL_GREEN_REPLY : NO_COLOUR_MEMORY_REPLY };
+        },
+        replyOnly: (text) => !text.split("\n").at(-1)?.endsWith(APPROVAL_PROMPT),
+        welcomeTurn: (text: string) => text.includes(WELCOME_SETUP),
+        failTurn: (text: string) => text.endsWith(FAIL_AFTER_ATTACH_PROMPT)
+          || (text.includes(WELCOME_SETUP) && text.includes(FAIL_WELCOME_DESCRIPTION)),
+      })),
+    }),
+    codex: (start) => codex({
+      ...start,
+      launch: async () => memoryProviderProcess((send) => fakeCodexAppServer((message) => send({ ...message }), () => {})),
+    }),
+    opencode: (start) => opencode({
+      ...start,
+      launch: async (args) => memoryProviderProcess((send) => fakeAcp(
+        (message) => send({ jsonrpc: "2.0", ...message }), () => {}, args,
+      )),
+    }),
+  }, (db, settings) => createSandboxLifecycle({
+    db, provider: new AttachmentFixtureSandbox(), deployment: settings.deployment, egressCeiling: settings.egressCeiling,
+  }));
+}

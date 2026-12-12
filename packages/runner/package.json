@@ -1,0 +1,26 @@
+{
+  "name": "@ownbot/runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@ag-ui/a2ui-toolkit": "0.0.5",
+    "@ag-ui/client": "1.0.5",
+    "@ag-ui/core": "1.0.5",
+    "@ag-ui/encoder": "1.0.5",
+    "@ownbot/adapter-kit": "*",
+    "@ownbot/adapters": "*",
+    "@ownbot/contracts": "*",
+    "@ownbot/core": "*",
+    "@ownbot/db": "*",
+    "ajv": "8.20.0",
+    "croner": "10.0.1",
+    "rxjs": "7.8.1",
+    "zod": "3.25.76",
+    "@ag-ui/a2ui-middleware": "0.0.16"
+  }
+}

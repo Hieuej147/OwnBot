@@ -1,0 +1,4 @@
+# Adapted from Rakazo (infra/sandboxes/computer/fluxbox.menu), Apache-2.0. Modified by OwnBot contributors.
+[begin] (OwnBot)
+  [exec] (Browser) {/usr/local/bin/ownbot-focus-or-launch /usr/local/bin/ownbot-browser}
+[end]

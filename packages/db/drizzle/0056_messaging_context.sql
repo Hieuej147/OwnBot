@@ -1,0 +1,4 @@
+ALTER TABLE "bot_integrations" DROP CONSTRAINT "bot_integrations_provider_check";--> statement-breakpoint
+ALTER TABLE "bot_integrations" ADD CONSTRAINT "bot_integrations_id_user_bot_unique" UNIQUE("id","user_id","bot_id");--> statement-breakpoint
+ALTER TABLE "bot_integrations" ADD CONSTRAINT "bot_integrations_provider_check" CHECK ("bot_integrations"."provider" in ('webhook', 'github', 'slack', 'teams'));--> statement-breakpoint
+ALTER TABLE "schedules" ADD CONSTRAINT "schedules_message_provider_check" CHECK ("schedules"."message_provider" is null or "schedules"."message_provider" in ('slack','teams'));

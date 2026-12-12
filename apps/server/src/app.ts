@@ -1,0 +1,353 @@
+import { createArtifactService } from "./services/artifacts.ts";
+import { artifactRoutes } from "./routes/artifacts.ts";
+import { createBotThreadService, createThreadService } from "./services/threads.ts";
+import { createAuditService } from "./services/audit.ts";
+import { auditRoutes } from "./routes/audit.ts";
+import { adminGovernanceRoutes } from "./routes/admin-governance.ts";
+import { approvalRoutes } from "./routes/approvals.ts";
+import { createApprovalService } from "./services/approvals.ts";
+import { createBoundaryService } from "./services/boundaries.ts";
+import { createBotService } from "./services/bots.ts";
+import { createProviderSettings, ProviderSettingsError } from "./services/provider-settings.ts";
+import { providerSettingsRoutes } from "./routes/provider-settings.ts";
+import { createPolicyRuleService } from "./services/policy-rules.ts";
+import { createSearchService } from "./services/search.ts";
+import { createUsageService } from "./services/usage.ts";
+import { createHealthService } from "./services/health.ts";
+import { createNotificationService } from "./services/notifications.ts";
+import { botNotificationRoutes, notificationRoutes, workerStatusRoutes } from "./routes/notifications.ts";
+import { createMessagingService } from "./services/messaging.ts";
+import { messagingIngressRoutes, messagingRoutes } from "./routes/messaging.ts";
+import { Hono } from "hono";
+import type { ArtifactStore, MessagingSurface, SecretStore } from "@ownbot/adapter-kit";
+import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore } from "@ownbot/adapters";
+import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
+import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
+import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
+import { PROVIDER_NAMES, ProviderIdSchema } from "@ownbot/contracts";
+import { type AppAuth, actorRoutes, createAppAuth, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
+import { parseAuthSettings } from "./auth/settings.ts";
+import { deviceRoutes, hostMembershipRoutes } from "./routes/host-membership.ts";
+import { guardHostResources } from "./auth/host-resources.ts";
+import { createHostMembershipService } from "./services/host-membership.ts";
+import { memberExitRoutes, peopleRoutes } from "./routes/people.ts";
+import { createPeopleService } from "./services/people.ts";
+import { type RemoteAgentSettings, env, remoteDataAt } from "@ownbot/runner/env.ts";
+import type { EventPipelineConfig } from "@ownbot/runner/executor/event-pipeline.ts";
+import type { AgentRuntime } from "@ownbot/runner/executor/agent-runtime.ts";
+import { startRun, type RunExecutorDeps } from "@ownbot/runner/executor/run-executor.ts";
+import { createProviderShortCall } from "@ownbot/runner/executor/provider-short-call.ts";
+import { createUsageRecorder } from "@ownbot/runner/executor/usage-recorder.ts";
+import { createActionGateway, createDbAuditStore, createDbPolicySource } from "@ownbot/runner/gateway/gateway.ts";
+import { toolPolicyMode } from "@ownbot/runner/gateway/mode.ts";
+import { createRemoteAgUiRuntime } from "@ownbot/runner/executor/remote-runtime.ts";
+import { completeRemoteShortCall } from "@ownbot/runner/executor/remote-short-call.ts";
+import { createRemoteCredentialLoader } from "@ownbot/runner/executor/remote-credential.ts";
+import type { RuntimeFactory } from "@ownbot/runner/executor/runtime-registry.ts";
+import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { type ThreadTitleJob, createThreadTitler } from "@ownbot/runner/executor/thread-title.ts";
+import { logRequestRefused, mapHttpError } from "./http/errors.ts";
+import { clientIpMiddleware } from "./http/client-ip.ts";
+import { apiRequestBodyLimit } from "./http/request-body-limit.ts";
+import { createRequestLimits } from "./http/request-limits.ts";
+import { createRunStream } from "./http/stream-limits.ts";
+import { requestCorrelation } from "./logging/context.ts";
+import { createRunRequestService } from "./services/run-requests.ts";
+import type { SubscribeRunEvents } from "@ownbot/runner/services/event-tail.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
+import { sandboxLifecycle } from "@ownbot/runner/sandbox/from-env.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { agentRoutes } from "./routes/agents.ts";
+import { botRoutes } from "./routes/bots.ts";
+import { botTemplateRoutes } from "./routes/bot-templates.ts";
+import { createBotTemplateService } from "./services/bot-templates.ts";
+import { botMemoryRoutes } from "./routes/bot-memories.ts";
+import { botSkillRoutes, skillRoutes } from "./routes/skills.ts";
+import { skillLearningSettingsRoutes, skillQuestionRoutes } from "./routes/skill-learning.ts";
+import { createSkillLearningService } from "./services/skill-learning.ts";
+import { createSkillService } from "./services/skills.ts";
+import { createBotMemoryService } from "./services/bot-memories.ts";
+import { healthRoutes } from "./routes/health.ts";
+import { botConnectionRoutes, connectionRoutes } from "./routes/connections.ts";
+import { botMcpServerRoutes, mcpServerRoutes } from "./routes/mcp-servers.ts";
+import { sandboxEgressRoutes } from "./routes/sandbox-egress.ts";
+import { type SandboxEgressServiceDeps, createSandboxEgressService } from "./services/sandbox-egress.ts";
+import { sandboxOwnerRoutes, sandboxScreenRoutes, sandboxTakeoverRoutes } from "./routes/sandbox-screen.ts";
+import { createSandboxScreenService, sandboxScreenForDb, type SandboxScreenService } from "./services/sandbox-screen.ts";
+import { createTeachTaskService, postTeachDraft, TeachTaskError } from "./services/teach-task.ts";
+import { teachTaskRoutes } from "./routes/teach-task.ts";
+import { policyRuleRoutes } from "./routes/policy-rules.ts";
+import { runRoutes } from "./routes/runs.ts";
+import { searchRoutes } from "./routes/search.ts";
+import { secretRoutes } from "./routes/secrets.ts";
+import { remoteAgentRoutes } from "./routes/remote-agents.ts";
+import { createRemoteAgentTestService } from "./services/remote-agent-test.ts";
+import { websiteLoginRoutes } from "./routes/website-logins.ts";
+import { createMcpMemberCredentialStore, type McpMemberCredentialStore } from "@ownbot/runner/services/mcp-member-credentials.ts";
+import { createWebsiteLoginStore, type WebsiteLoginStore } from "@ownbot/runner/services/website-logins.ts";
+import { botThreadRoutes, threadRoutes } from "./routes/threads.ts";
+import { eventRoutes } from "./routes/events.ts";
+import { createChangeFeed } from "./services/change-feed.ts";
+import { channelRoutes } from "./routes/channels.ts";
+import { createChannelService } from "@ownbot/runner/services/channels.ts";
+import { usageRoutes } from "./routes/usage.ts";
+import { scheduleRoutes } from "./routes/schedules.ts";
+import { botHookDeliveryRoutes, botHookRoutes } from "./routes/routine-hooks.ts";
+import { createScheduleService } from "@ownbot/runner/services/schedules.ts";
+import { createBotHookService } from "./services/routine-hooks.ts";
+import { createConnectionService } from "./services/connections.ts";
+import { composioManagedConnector } from "./services/composio-connector.ts";
+import { createMcpServerService } from "./services/mcp-servers.ts";
+import { createDbSecretRecords, createSecretService } from "@ownbot/runner/services/secrets.ts";
+import { type ToolRegistry, createMcpConnectionTest, createToolSources } from "@ownbot/runner/tools/governed.ts";
+
+export interface AppDeps {
+  db: Db;
+  /** Defaults to durable admission. Only legacy characterization harnesses set false. */
+  durable?: boolean;
+  listen?: SubscribeRunEvents;
+  runtime?: AgentRuntime;
+  /** Event log batching; default from env (EVENT_*). */
+  eventPipeline?: EventPipelineConfig;
+  /** Titles a thread after a completed run; default createThreadTitler (THREAD_TITLES, THREAD_TITLE_MODEL). */
+  titleThread?: (job: ThreadTitleJob) => Promise<void>;
+  /** Where runs play; default a new registry. Passed in to stop or drain the runs from outside (SIGTERM, tests). */
+  runs?: RunRegistry;
+  /** Where bots' remote agent endpoints may be and how they are dialled; default env (REMOTE_AGENT_*). */
+  remoteAgents?: RemoteAgentSettings;
+  /** The runtime of agui_remote bots; default a RemoteAgUiRuntime on `remoteAgents`. */
+  remoteRuntime?: RuntimeFactory;
+  /** The tools of built-in bots; default the server's registry (tests pass their own). */
+  toolRegistry?: ToolRegistry;
+  memoryEmbedder?: MemoryEmbedder;
+  /** Where MCP servers may be; default env (MCP_*). */
+  mcp?: McpSettings;
+  /** Composio; default env (COMPOSIO_*), which leaves it off. */
+  composio?: ComposioSettings;
+  /** Users' secrets; index.ts passes the store it checked at start. Default: one with no key, which refuses every value. */
+  secrets?: SecretStore;
+  websiteLogins?: WebsiteLoginStore;
+  mcpMemberCredentials?: McpMemberCredentialStore;
+  onRunExecutorReady?: (deps: RunExecutorDeps & { runs: RunRegistry }) => void;
+  messagingSurface?: MessagingSurface;
+  /** The sandbox network ceiling and availability; default env (SANDBOX_EGRESS_ALLOWED_HOSTS, SANDBOX_PROVIDER). */
+  sandboxEgress?: Omit<SandboxEgressServiceDeps, "db">;
+  sandboxScreen?: SandboxScreenService;
+  /** The sandbox lifecycle; default env (SANDBOX_PROVIDER). Tests pass one on the fake provider. */
+  sandbox?: SandboxLifecycle;
+  artifactStore?: ArtifactStore;
+  routineNow?: () => Date;
+  /** How requests are authenticated; default the sign-in configuration of the environment (refuses to start without one). */
+  auth?: AppAuth;
+  cliRuntime?: RuntimeFactory;
+  readyTemplateProviders?: Parameters<typeof createBotTemplateService>[0]["readyProviders"];
+}
+
+export function createApp(deps: AppDeps): Hono {
+  const app = new Hono();
+  const durable = deps.durable ?? true;
+  const mcp = deps.mcp ?? env.mcp;
+  const secrets = deps.secrets ?? createSecretStore({ records: createDbSecretRecords(deps.db), encryptionKey: undefined });
+  const mcpMemberCredentials = deps.mcpMemberCredentials ?? createMcpMemberCredentialStore(deps.db, env.secretsKey);
+  const websiteLogins = deps.websiteLogins ?? createWebsiteLoginStore(deps.db, env.secretsKey);
+  const schedules = createScheduleService(deps.db, { now: deps.routineNow });
+  // The same sandbox tools as the workers offer (Always allow names them). The API never runs or reaps
+  // computers; it only removes an idle one when its owner changes its network policy.
+  const sandbox = deps.sandbox ?? sandboxLifecycle(deps.db, env.sandbox);
+  const attachmentStorage = { sandbox, store: deps.artifactStore, maxBytes: env.artifacts.artifactMaxBytes };
+  const composio = deps.composio ?? env.composio;
+  const composioClient = composio ? createComposioClient(composio) : undefined;
+  const memoryEmbedder = deps.memoryEmbedder ?? (env.memoryEmbeddings ? createMemoryEmbedder(env.memoryEmbeddings) : undefined);
+  const semanticMemoryEnabled = memoryEmbedder !== undefined;
+  const toolSources = createToolSources({
+    db: deps.db, secrets, mcp, schedules, sandbox, websiteLogins, loadMemberCredential: mcpMemberCredentials.load,
+    attachments: attachmentStorage,
+    memoryEmbedder,
+    toolRegistry: deps.toolRegistry,
+    composio: composio && composioClient ? { settings: composio, client: composioClient } : undefined,
+  });
+  const mcpServers = createMcpServerService({
+    db: deps.db, settings: mcp, memberCredentials: mcpMemberCredentials,
+    testConnection: createMcpConnectionTest({ settings: mcp, secrets, loadMemberCredential: mcpMemberCredentials.load }),
+  });
+
+  app.use(requestCorrelation());
+  app.use(clientIpMiddleware());
+  app.route("/health", healthRoutes(createHealthService({ db: deps.db })));
+  // Public ingress trusts only the bot integration's verified signature.
+  const botHooks = createBotHookService({ db: deps.db, secrets, now: deps.routineNow });
+  app.route("/api/bots/:botId/webhook", botHookDeliveryRoutes(botHooks, "webhook"));
+  app.route("/api/bots/:botId/github", botHookDeliveryRoutes(botHooks, "github"));
+  const messaging = createMessagingService({ db: deps.db, secrets, surface: deps.messagingSurface ?? createMessagingSurface(env.messaging), now: deps.routineNow });
+  app.route("/api/messaging", messagingIngressRoutes(messaging));
+  // Public sign-in and invitation acceptance come before membership enforcement.
+  // Browser writes require a trusted origin; device credentials are authenticated first.
+  const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
+  const checkRequestBudget = createRequestLimits();
+  app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
+  app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget));
+  app.use("/api/*", trustedOriginOnly(auth));
+  const guard = guardHostResources(deps.db);
+  app.use("/api/*", (c, next) => guard(c, async () => {
+    checkRequestBudget(c, c.get("actorId"));
+    await apiRequestBodyLimit(c, next);
+  }));
+  app.route("/api", actorRoutes(deps.db));
+  const hostMembership = createHostMembershipService(deps.db);
+  app.route("/api/admin", hostMembershipRoutes(hostMembership));
+  app.route("/api/me/devices", deviceRoutes(hostMembership));
+  const people = createPeopleService({ db: deps.db });
+  app.route("/api/admin", peopleRoutes(people));
+  app.route("/api/me", memberExitRoutes(people));
+
+  const remoteAgents = deps.remoteAgents ?? env.remoteAgents;
+  const remoteCredential = createRemoteCredentialLoader(deps.db, secrets);
+  app.get("/api/providers", async (c) => {
+    const providers = c.get("hostMember") ? (await hostMembership.memberProviders()).providers : ProviderIdSchema.options;
+    return c.json({ providers: providers.map((id) => ({ id, name: PROVIDER_NAMES[id] })) });
+  });
+  const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
+    url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
+  } : undefined);
+  app.route("/api/provider-settings", providerSettingsRoutes(providerSettings));
+  const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
+    try {
+      return (await providerSettings.list()).providers.filter(({ status }) => status === "ready").map(({ id }) => id);
+    } catch (error) {
+      if (error instanceof ProviderSettingsError) return [];
+      throw error;
+    }
+  }) });
+  app.route("/api/bot-templates", botTemplateRoutes(templates));
+  const botService = createBotService({ db: deps.db, remoteAgentPrivateOrigins: remoteAgents.privateOrigins, semanticMemoryEnabled });
+  app.route("/api/remote-agents", remoteAgentRoutes(createRemoteAgentTestService({ db: deps.db, secrets, bots: botService, settings: remoteAgents })));
+  app.route("/api/bots", botRoutes(botService, templates));
+  app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
+  app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
+  app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
+  const artifacts = createArtifactService(deps.db, deps.artifactStore);
+  app.route("/api/artifacts", artifactRoutes(artifacts));
+  app.route("/api/bots/:botId/policy-rules", policyRuleRoutes(createPolicyRuleService({ db: deps.db, registry: toolSources.toolRegistry, connectorTools: toolSources.connectorTools })));
+  app.route("/api/bots/:botId/memories", botMemoryRoutes(createBotMemoryService({ db: deps.db, semanticMemoryEnabled })));
+  const skills = createSkillService(deps.db);
+  app.route("/api/skills", skillRoutes(skills));
+  app.route("/api/bots/:botId/skills", botSkillRoutes(skills));
+  const skillLearning = createSkillLearningService(deps.db);
+  app.route("/api/admin/host/skill-learning", skillLearningSettingsRoutes(skillLearning));
+  app.route("/api/threads", skillQuestionRoutes(skillLearning));
+  app.route("/api/bots/:botId/mcp-servers", botMcpServerRoutes(mcpServers));
+  const sandboxEgress = deps.sandboxEgress ?? { ceiling: env.sandbox.egressCeiling, available: env.sandbox.provider !== "none" };
+  app.route("/api/bots/:botId/sandbox/egress", sandboxEgressRoutes(createSandboxEgressService({ db: deps.db, ...sandboxEgress, ...(sandbox ? { sandbox } : {}) })));
+  const sandboxScreen = deps.sandboxScreen ?? createSandboxScreenService(sandboxScreenForDb(deps.db));
+  app.route("/api/bots/:botId/sandbox/screen", sandboxScreenRoutes(sandboxScreen));
+  app.route("/api/bots/:botId/sandbox", sandboxOwnerRoutes(sandboxScreen));
+  app.route("/api/sandbox/takeovers", sandboxTakeoverRoutes(sandboxScreen));
+  app.route("/api/bots/:botId/sandbox/website-logins", websiteLoginRoutes(websiteLogins));
+  app.route("/api/mcp-servers", mcpServerRoutes(mcpServers));
+  app.route("/api/schedules", scheduleRoutes(schedules));
+  app.route("/api/routines", scheduleRoutes(schedules));
+  app.route("/api/bots/:botId/integrations", botHookRoutes(botHooks));
+  app.route("/api/bots/:botId/messaging", messagingRoutes(messaging));
+  const notifications = createNotificationService(deps.db);
+  app.route("/api/bots/:botId/notifications", botNotificationRoutes(notifications));
+  app.route("/api/notifications", notificationRoutes(notifications));
+  app.route("/api/worker-status", workerStatusRoutes(notifications));
+  app.route("/api/secrets", secretRoutes(createSecretService(secrets)));
+  // One entry per managed connector that is on (rakazo integration providers); off: no route, no tool, no SDK.
+  const connectors = { ...(composio && composioClient ? { composio: composioManagedConnector(composio, composioClient) } : {}) };
+  const connections = createConnectionService({ db: deps.db, connectors });
+  app.get("/api/config", (c) => c.json({ enabled: connections.enabled() }));
+  if (connections.enabled()) {
+    app.route("/api/connections", connectionRoutes(connections));
+    app.route("/api/bots/:botId/connection-grants", botConnectionRoutes(connections));
+  }
+  app.route("/api/search", searchRoutes(createSearchService(deps.db)));
+  app.route("/api/usage", usageRoutes(createUsageService(deps.db)));
+  const audit = createAuditService(deps.db);
+  const approvals = createApprovalService(deps.db);
+  app.route("/api/audit", auditRoutes(audit));
+  app.route("/api/admin", adminGovernanceRoutes({ boundaries: createBoundaryService(deps.db), approvals, audit }));
+  const cli = {
+    db: deps.db,
+    cliSandbox: sandbox,
+    cliOwner: createHostOwnerCheck(deps.db, auth.mode === "single_user"
+      ? { singleUser: true, ownerEmail: undefined }
+      : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] }),
+  };
+  const shortCall = createProviderShortCall(cli, PROVIDER_SESSIONS);
+  function createInProcessExecutor(): RunExecutorDeps & { runs: RunRegistry } {
+    return {
+      ...cli,
+      attachmentStorage,
+      runtime: deps.runtime,
+      remoteAgents,
+      remoteRuntime: deps.remoteRuntime ?? ((bot) => createRemoteAgUiRuntime({ bot, settings: remoteAgents, credential: remoteCredential })),
+      cliRuntime: deps.cliRuntime ?? createProviderRuntimes(PROVIDER_SESSIONS),
+      eventPipeline: deps.eventPipeline,
+      titleThread: deps.titleThread ?? createThreadTitler({ db: deps.db, runtime: deps.runtime, shortCall }),
+      ...toolSources,
+      semanticMemoryEnabled,
+      runs: deps.runs ?? new RunRegistry({ db: deps.db }),
+    };
+  }
+  const executor = durable ? undefined : createInProcessExecutor();
+  const runRequests = createRunRequestService(executor
+    ? { mode: "in_process", db: deps.db, runs: executor.runs, start: (input) => startRun(executor, input) }
+    : { mode: "durable", db: deps.db, listen: deps.listen });
+  const skillAudit = createDbAuditStore(deps.db);
+  async function teachingBot(scope: { userId: string; botId: string }) {
+    const bot = await getBotForUser(deps.db, scope);
+    return bot && !bot.archivedAt ? bot : null;
+  }
+  app.route("/api/bots/:botId/sandbox/teaching", teachTaskRoutes(createTeachTaskService({
+    sessions: createTeachSessionRepo(deps.db),
+    ownedBot: teachingBot,
+    canUseProvider: async (userId) => Boolean(sandbox && await cli.cliOwner(userId)),
+    canUseRemoteDraft: async ({ userId }, endpoint) => Boolean(sandbox && remoteDataAt(remoteAgents, endpoint)?.has("teach") && await cli.cliOwner(userId)),
+    teachingLease: sandboxScreen.teachingLease,
+    capture: sandboxScreen.captureTeaching,
+    protectedInput: sandboxScreen.protectedTeachInput,
+    draft: (input) => shortCall({ ...input, recordLlmCall: createUsageRecorder({
+      write: (record) => insertUsageRecord(deps.db, record),
+      run: { userId: input.userId, botId: input.botId, threadId: input.threadId, runId: input.runId },
+    }) }),
+    async remoteDraft(endpoint, input) {
+      const bot = { id: input.botId, runtimeKind: "agui_remote" as const, runtimeEndpointUrl: endpoint };
+      const runtime = deps.remoteRuntime?.(bot) ?? createRemoteAgUiRuntime({ bot, settings: remoteAgents, credential: remoteCredential });
+      return completeRemoteShortCall(deps.db, bot, runtime, { ...input, verify: async () => {
+        await input.verify?.();
+        if (!remoteDataAt(remoteAgents, endpoint)?.has("teach") || !await cli.cliOwner(input.userId)) throw new TeachTaskError("teach_unavailable");
+      },
+      });
+    },
+    audit: skillAudit,
+    gateway: createActionGateway({ mode: toolPolicyMode(), audit: skillAudit, policies: createDbPolicySource(deps.db) }),
+    install: ({ userId, botId }, slug, content, tx) => skills.installForBot(userId, botId, slug, content, tx),
+    publish: postTeachDraft,
+    test: async (scope, text) => {
+      const bot = await teachingBot(scope);
+      if (!bot) throw new TeachTaskError("not_found");
+      return runRequests.startOnce(bot, scope.userId, text);
+    },
+  })));
+  app.route("/api/threads", threadRoutes(createThreadService({ db: deps.db, runRequests, artifacts })));
+  const runStream = createRunStream();
+  app.route("/api/threads", runRoutes(runRequests, runStream));
+  app.route("/api/approvals", approvalRoutes({ approvals, runRequests }));
+  deps.onRunExecutorReady?.(executor ?? createInProcessExecutor());
+  app.route(
+    "/api/agents",
+    agentRoutes(runRequests, runStream),
+  );
+
+  app.onError((error, c) => {
+    const mapped = mapHttpError(error);
+    if (mapped) logRequestRefused(c, mapped);
+    if (mapped?.kind === "response") return mapped.response;
+    if (mapped) return c.json(mapped.body, mapped.status);
+    logEvent({ event: "http.internal_error", error });
+    return c.json({ error: "internal_error" }, 500);
+  });
+
+  return app;
+}

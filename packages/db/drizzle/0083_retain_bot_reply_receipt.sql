@@ -1,0 +1,2 @@
+ALTER TABLE "bot_deliveries" ADD COLUMN "redirected_from_thread_id" uuid;--> statement-breakpoint
+ALTER TABLE "bot_deliveries" ADD CONSTRAINT "bot_delivery_redirected_thread_scope_fk" FOREIGN KEY ("redirected_from_thread_id","user_id","recipient_bot_id") REFERENCES "public"."threads"("id","user_id","bot_id") ON DELETE cascade ON UPDATE no action;

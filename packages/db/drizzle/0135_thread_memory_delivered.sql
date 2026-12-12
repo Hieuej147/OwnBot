@@ -1,0 +1,1 @@
+ALTER TABLE "threads" ADD COLUMN "memory_delivered" jsonb;

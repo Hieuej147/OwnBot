@@ -1,0 +1,17 @@
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryKeys } from "@ownbot/client-core";
+import { listBots } from "../../api/bots";
+import { listNotifications, markNotification, workerStatus } from "../../api/notifications";
+
+export function useNotifications(botId?: string) {
+  const client = useQueryClient();
+  const page = useInfiniteQuery({ queryKey: ["notifications", botId ?? "all"],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => listNotifications(botId, pageParam),
+    getNextPageParam: (data) => data.nextCursor ?? undefined,
+  });
+  const health = useQuery({ queryKey: ["worker-status"], queryFn: workerStatus, refetchInterval: 10_000 });
+  const bots = useQuery({ queryKey: queryKeys.bots, queryFn: listBots, enabled: botId === undefined });
+  const mark = useMutation({ mutationFn: ({ id, read }: { id: string; read: boolean }) => markNotification(id, read), onSuccess: () => client.invalidateQueries({ queryKey: ["notifications"] }) });
+  return { page, health, bots: bots.data ?? [], mark, refresh: () => { void page.refetch(); void health.refetch(); } };
+}

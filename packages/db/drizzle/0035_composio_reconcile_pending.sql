@@ -1,0 +1,1 @@
+ALTER TABLE "composio_connect_states" ALTER COLUMN "state_hash" DROP NOT NULL;

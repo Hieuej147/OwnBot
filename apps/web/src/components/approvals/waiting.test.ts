@@ -1,0 +1,140 @@
+import { createElement } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { expect, test, vi } from "vitest";
+import type { ApprovalInboxItem, UserRole } from "@ownbot/contracts";
+import { button, click, mount, submit, type } from "../bots/connectors/test-dom";
+import WaitingForYou from "./waiting";
+
+const mocks = vi.hoisted(() => ({
+  items: [] as ApprovalInboxItem[], takeovers: [] as { botId: string; takeoverId: string }[],
+  role: "owner" as UserRole, pollTakeovers: vi.fn(), save: vi.fn(), answer: vi.fn(),
+}));
+vi.mock("../../lib/auth/queries", () => ({ useMe: () => ({ data: { role: mocks.role } }) }));
+vi.mock("../../lib/governance/queries", () => ({
+  useApprovalInbox: () => ({ inbox: { data: mocks.items }, answer: { mutate: mocks.answer, mutateAsync: mocks.answer }, allowTool: mocks.save }),
+}));
+vi.mock("../../lib/panel/computer-queries", () => ({
+  usePendingTakeovers: (enabled: boolean) => {
+    mocks.pollTakeovers(enabled);
+    return { data: { items: mocks.takeovers } };
+  },
+}));
+
+test.each([
+  ["run_command", "approval_required", undefined, "Always allow"],
+  ["fetch_url", "approval_required", '{"url":"https://example.com/page"}', "Always allow example.com"],
+  ["fetch_url", "approval_required", '{"url":"invalid"}', undefined],
+  ["run_agent_tool", "approval_required", undefined, undefined],
+  ["web_search", "approval_required", undefined, "Always allow"],
+  ["run_command", "hand_off", undefined, undefined],
+] as const)("the inbox offers a persistent rule for %s (%s) only when eligible", async (toolName, kind, args, label) => {
+  mocks.save.mockReset().mockResolvedValue(undefined);
+  mocks.answer.mockReset().mockResolvedValue(undefined);
+  mocks.items = [{ interruptId: "interrupt", botId: "bot", threadId: "thread", toolName, kind, arguments: args,
+    message: "Approve?", live: true, answerInChat: false, createdAt: new Date(0).toISOString(), expiresAt: new Date(0).toISOString() }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    if (!label) {
+      expect(mounted.container.textContent).not.toContain("Always allow");
+      return;
+    }
+    await click(button(mounted.container, label));
+    expect(mocks.save).toHaveBeenCalledWith({ botId: "bot", tool: toolName,
+      ...(toolName === "fetch_url" || toolName === "web_search" ? { interruptId: "interrupt" } : {}) });
+    expect(mocks.answer).toHaveBeenCalledWith({ interruptId: "interrupt", approved: true });
+    expect(mocks.save.mock.invocationCallOrder[0]).toBeLessThan(mocks.answer.mock.invocationCallOrder[0]!);
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("the global inbox opens the computer panel for a pending takeover", async () => {
+  mocks.pollTakeovers.mockClear();
+  mocks.items = [];
+  mocks.takeovers = [{ botId: "requesting-bot", takeoverId: "takeover" }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    expect(mocks.pollTakeovers).toHaveBeenCalledWith(true);
+    expect(mounted.container.textContent).toContain("Bot asks you to take over its computer.");
+    expect(mounted.container.querySelector("a")?.getAttribute("href")).toBe("/b/requesting-bot?panel=computer");
+  } finally {
+    mocks.takeovers = [];
+    mounted.unmount();
+  }
+});
+
+test("a member's inbox does not poll for computer takeovers or show a cached takeover", async () => {
+  mocks.pollTakeovers.mockClear();
+  mocks.role = "member";
+  mocks.items = [];
+  mocks.takeovers = [{ botId: "requesting-bot", takeoverId: "takeover" }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    expect(mocks.pollTakeovers).toHaveBeenLastCalledWith(false);
+    expect(mounted.container.textContent).toBe("");
+  } finally {
+    mocks.role = "owner";
+    mocks.takeovers = [];
+    mounted.unmount();
+  }
+});
+
+test("the inbox steps through questions, masks private text and supports skipping", async () => {
+  mocks.answer.mockReset();
+  mocks.items = [{
+    interruptId: "interrupt", botId: "bot", threadId: "thread", toolName: "ask_user", kind: "question",
+    message: "Which colour?", live: true, answerInChat: false, createdAt: new Date(0).toISOString(), expiresAt: new Date(0).toISOString(),
+    question: [
+      { id: "q1", header: "Colour", question: "Which colour?", detail: "Choose a shade", options: [{ label: "Blue" }] },
+      { id: "q2", question: "What is your one-time code?", isSecret: true },
+    ],
+  }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    const card = mounted.container.querySelector<HTMLElement>('section[aria-label="Question from Bot"]')!;
+    expect(card.textContent).toContain("Choose a shade");
+    expect(button(card, "Next").disabled).toBe(true);
+    expect(card.querySelector('[aria-label="Question 1 of 2"]')).not.toBeNull();
+    await click(button(card, "Blue"));
+    expect(card.querySelector('[aria-label="Question 2 of 2"]')).not.toBeNull();
+    expect(button(card, "Submit answers").disabled).toBe(true);
+    const input = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    await type(input, "123456");
+    expect(button(card, "Submit answers").disabled).toBe(false);
+    await submit(card);
+    await click(button(card, "Skip question"));
+    await click(button(card, "Skip all questions"));
+    expect(mocks.answer.mock.calls).toEqual([
+      [{ interruptId: "interrupt", questionAnswer: { answers: [{ questionId: "q1", answer: "Blue" }, { questionId: "q2", answer: "123456" }] } }],
+      [{ interruptId: "interrupt", questionAnswer: { answers: [{ questionId: "q1", answer: "Blue" }, { questionId: "q2", answer: null }] } }],
+      [{ interruptId: "interrupt", questionAnswer: { skipped: true } }],
+    ]);
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("the inbox asks again for a danger action and sends the select value", async () => {
+  mocks.answer.mockReset();
+  mocks.items = [{
+    interruptId: "confirm", botId: "bot", threadId: "thread", toolName: "ask_ui", kind: "question",
+    live: true, answerInChat: false, message: "Remove drafts?", createdAt: new Date(0).toISOString(), expiresAt: new Date(0).toISOString(),
+    confirmBlock: {
+      type: "confirm", title: "Remove drafts?", preview: "Old drafts will be deleted.",
+      fields: [{ label: "Folder", select: "folder", options: ["Personal", "Shared"] }],
+      actions: [{ id: "remove", label: "Remove", style: "danger" }],
+    },
+  }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    const card = mounted.container.querySelector<HTMLElement>('section[aria-label="Remove drafts?"]')!;
+    expect(card.textContent).toContain("Old drafts will be deleted.");
+    await type(card.querySelector("select")!, "Shared");
+    await click(button(card, "Remove"));
+    expect(mocks.answer).not.toHaveBeenCalled();
+    await click(button(card, "Confirm"));
+    expect(mocks.answer).toHaveBeenCalledExactlyOnceWith({ interruptId: "confirm", questionAnswer: { actionId: "remove", values: { folder: "Shared" } } });
+  } finally {
+    mounted.unmount();
+  }
+});

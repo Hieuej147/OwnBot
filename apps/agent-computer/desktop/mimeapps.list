@@ -1,0 +1,4 @@
+[Default Applications]
+x-scheme-handler/http=ownbot-browser.desktop;
+x-scheme-handler/https=ownbot-browser.desktop;
+text/html=ownbot-browser.desktop;

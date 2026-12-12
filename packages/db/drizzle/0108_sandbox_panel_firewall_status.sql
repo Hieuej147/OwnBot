@@ -1,0 +1,1 @@
+ALTER TABLE "bot_computers" ADD COLUMN "firewall_required" boolean DEFAULT false NOT NULL;

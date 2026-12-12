@@ -1,0 +1,57 @@
+import { describe, expect, test } from "vitest";
+import { EventType, type BaseEvent } from "@ag-ui/client";
+import { foldResumeEvents } from "./resume-fold.js";
+
+describe("foldResumeEvents", () => {
+  test("folds streamed text into one assistant result", () => {
+    const result = foldResumeEvents([
+      { type: EventType.TEXT_MESSAGE_START, messageId: "assistant-1", role: "assistant" },
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "assistant-1", delta: "Hello" },
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "assistant-1", delta: " world" },
+      { type: EventType.RUN_FINISHED, threadId: "thread-1", runId: "run-1", outcome: { type: "success" } },
+    ] as BaseEvent[]);
+
+    expect(result).toMatchObject({
+      content: [{ type: "text", text: "Hello world" }],
+      status: { type: "complete", reason: "unknown" },
+    });
+  });
+
+  test("folds tool arguments and results into a tool-call part", () => {
+    const result = foldResumeEvents([
+      { type: EventType.TOOL_CALL_START, toolCallId: "call-1", toolCallName: "lookup" },
+      { type: EventType.TOOL_CALL_ARGS, toolCallId: "call-1", delta: '{"q":"weather"}' },
+      { type: EventType.TOOL_CALL_END, toolCallId: "call-1" },
+      { type: EventType.TOOL_CALL_RESULT, messageId: "tool-1", toolCallId: "call-1", content: "sunny" },
+      { type: EventType.RUN_FINISHED, threadId: "thread-1", runId: "run-1", outcome: { type: "success" } },
+    ] as BaseEvent[]);
+
+    expect(result.content).toEqual([
+      {
+        type: "tool-call",
+        toolCallId: "call-1",
+        toolName: "lookup",
+        args: { q: "weather" },
+        argsText: '{"q":"weather"}',
+        result: "sunny",
+      },
+    ]);
+    expect(result.status).toEqual({ type: "complete", reason: "unknown" });
+  });
+
+  test("marks a cancelled run incomplete and cancelled", () => {
+    expect(foldResumeEvents([{ type: EventType.RUN_ERROR, threadId: "thread-1", runId: "run-1", code: "cancelled", message: "Cancelled" } as BaseEvent]).status)
+      .toEqual({ type: "incomplete", reason: "cancelled" });
+  });
+
+  test("marks other run errors incomplete with a fixed error", () => {
+    expect(foldResumeEvents([{ type: EventType.RUN_ERROR, threadId: "thread-1", runId: "run-1", code: "timeout", message: "server detail" } as BaseEvent]).status)
+      .toEqual({ type: "incomplete", reason: "error", error: "The run failed." });
+  });
+
+  test("completes an interrupted run before the history reload restores its approval", () => {
+    expect(foldResumeEvents([
+      { type: EventType.RUN_FINISHED, threadId: "thread-1", runId: "run-1", outcome: { type: "interrupt", interrupts: [{ id: "i", reason: "approved" }] } },
+    ] as BaseEvent[]).status).toEqual({ type: "complete", reason: "unknown" });
+  });
+});

@@ -1,0 +1,5 @@
+ALTER TABLE "mcp_servers" DROP CONSTRAINT "mcp_servers_transport_check";--> statement-breakpoint
+ALTER TABLE "mcp_servers" DROP CONSTRAINT "mcp_servers_transport_shape_check";--> statement-breakpoint
+ALTER TABLE "bots" ADD COLUMN "web_access" boolean DEFAULT true NOT NULL;--> statement-breakpoint
+ALTER TABLE "mcp_servers" ADD CONSTRAINT "mcp_servers_transport_check" CHECK ("mcp_servers"."transport" in ('streamable_http', 'sse', 'retired_stdio'));--> statement-breakpoint
+ALTER TABLE "mcp_servers" ADD CONSTRAINT "mcp_servers_transport_shape_check" CHECK (case when "mcp_servers"."transport" = 'retired_stdio' then not "mcp_servers"."enabled" and "mcp_servers"."endpoint" is null and "mcp_servers"."stdio_profile" is not null and "mcp_servers"."secret_id" is null else "mcp_servers"."endpoint" is not null and "mcp_servers"."stdio_profile" is null end);

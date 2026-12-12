@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ALTER COLUMN "lease_fence" SET DATA TYPE bigint;

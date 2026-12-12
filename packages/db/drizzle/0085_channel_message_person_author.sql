@@ -1,0 +1,4 @@
+ALTER TABLE "channel_messages" DROP CONSTRAINT "channel_messages_author_check";--> statement-breakpoint
+ALTER TABLE "channel_messages" ADD CONSTRAINT "channel_messages_author_check" CHECK (
+    ("channel_messages"."author_kind" = 'person' and "channel_messages"."author_user_id" is not null and "channel_messages"."author_user_id" = "channel_messages"."user_id" and "channel_messages"."author_bot_id" is null) or
+    ("channel_messages"."author_kind" = 'bot' and "channel_messages"."author_bot_id" is not null and "channel_messages"."author_user_id" is null and "channel_messages"."author_name" is not null));

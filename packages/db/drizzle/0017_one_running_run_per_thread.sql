@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "runs_one_running_per_thread" ON "runs" USING btree ("thread_id") WHERE "runs"."status" = 'running';

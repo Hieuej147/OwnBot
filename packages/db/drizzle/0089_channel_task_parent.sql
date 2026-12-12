@@ -1,0 +1,1 @@
+ALTER TABLE "channel_tasks" ADD CONSTRAINT "channel_tasks_parent_scope_fk" FOREIGN KEY ("parent_task_id","channel_id","user_id") REFERENCES "public"."channel_tasks"("id","channel_id","user_id") ON DELETE cascade ON UPDATE no action;

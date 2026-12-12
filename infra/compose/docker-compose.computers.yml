@@ -1,0 +1,65 @@
+x-sandbox-env: &sandbox-env
+  SANDBOX_PROVIDER: docker
+  SANDBOX_DEPLOYMENT: production
+  SANDBOX_SUPERVISOR_URL: http://127.0.0.1:4300
+  SANDBOX_SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN}
+  SANDBOX_EGRESS_ALLOWED_HOSTS:
+  SANDBOX_COMPUTER_MODE:
+
+services:
+  supervisor:
+    image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-supervisor@${OWNBOT_SUPERVISOR_DIGEST:?Set OWNBOT_SUPERVISOR_DIGEST}
+    pull_policy: missing
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "5"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    group_add: ["${OWNBOT_DOCKER_GID:?Set OWNBOT_DOCKER_GID}"]
+    environment:
+      SUPERVISOR_DEPLOYMENT: production
+      SUPERVISOR_PORT: "4300"
+      SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN}
+      SUPERVISOR_MASTER_KEY: ${SUPERVISOR_MASTER_KEY:?Set SUPERVISOR_MASTER_KEY}
+      SUPERVISOR_IMAGE: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-agent-computer@${OWNBOT_AGENT_COMPUTER_DIGEST:?Set OWNBOT_AGENT_COMPUTER_DIGEST}
+      SUPERVISOR_PROXY_IMAGE: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-egress-proxy@${OWNBOT_EGRESS_PROXY_DIGEST:?Set OWNBOT_EGRESS_PROXY_DIGEST}
+      SUPERVISOR_MEMORY_MB:
+      SUPERVISOR_CPUS:
+      SUPERVISOR_PIDS:
+      SUPERVISOR_EGRESS_DNS:
+      SANDBOX_SCREEN_KEY: ${SANDBOX_SCREEN_KEY:?Set SANDBOX_SCREEN_KEY}
+      XDG_STATE_HOME: /data/supervisor
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - supervisor_state:/data/supervisor
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4300/health').then(r=>r.json()).then(s=>process.exit(s.ready===true?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  api:
+    environment:
+      <<: *sandbox-env
+      SANDBOX_SCREEN_ORIGIN: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
+      SANDBOX_SCREEN_KEY: ${SANDBOX_SCREEN_KEY:?Set SANDBOX_SCREEN_KEY}
+      SANDBOX_SCREEN_PORT: "4301"
+    depends_on:
+      supervisor:
+        condition: service_healthy
+
+  worker:
+    environment: *sandbox-env
+    depends_on:
+      supervisor:
+        condition: service_healthy
+
+volumes:
+  supervisor_state:

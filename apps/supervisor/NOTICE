@@ -1,0 +1,40 @@
+Rakazo
+Copyright 2026 Rakazo contributors
+Licensed under Apache-2.0. See scripts/LICENSE.rakazo.
+
+The host firewall rules and installation flow in scripts/restrict-computer-egress.sh adapt
+Rakazo infra/compose/restrict-computer-egress.sh. The gateway and metadata checks in
+src/egress-probe.ts adapt Rakazo infra/sandboxes/supervisor/src/egress-probe.ts.
+OwnBot changes the bridge names, restricts the proxy exception, adds a forwarding canary,
+and verifies the actual bot network before each Web access ensure.
+
+The S2 computer image adapts the following files from Rakazo infra/sandboxes/computer/
+at revision 12df02ee5, all under Apache-2.0:
+
+  Dockerfile -> ../agent-computer/Dockerfile and desktop/{browser-keyring.sh,install-browser.sh,mimeapps.list}
+  apt-security.sh, install-agent-browser.sh, browser-policy.json -> ../agent-computer/desktop/
+  start.sh -> ../agent-computer/desktop/start.sh
+  fluxbox.init, fluxbox.apps, fluxbox.menu -> ../agent-computer/desktop/
+  rakazo-browser -> ../agent-computer/desktop/{ownbot-browser,open-live-browser.py}
+  rakazo-browser.desktop -> ../agent-computer/desktop/ownbot-browser.desktop
+  rakazo-focus-or-launch -> ../agent-computer/desktop/ownbot-focus-or-launch
+  rakazo-page-browser -> ../agent-computer/desktop/ownbot-page-browser
+  page_secrets.py, control.py, xcapture.c -> ../agent-computer/desktop/
+  embed.html, clipboard-bridge.js, mobile-keyboard.js -> ../agent-computer/desktop/
+  test_focus_or_launch.py, test_page_browser.py -> ../agent-computer/desktop/
+
+The image-side desktop-ready.py adapts the HTTP readiness check in Rakazo
+infra/sandboxes/supervisor/src/readiness.ts at the same revision, under Apache-2.0.
+OwnBot changes the paths, process lifecycle, startup and listener boundaries, browser
+policy, key verification and tests for its pinned, per-bot, read-only computer image.
+
+The S3 screen routes in src/server.ts and src/screens.ts adapt the route split,
+screen identity checks and control lifecycle in Rakazo
+infra/sandboxes/supervisor/src/{routes,screens}.ts. The desktop's managed RFB socket
+and websockify routing setup in ../agent-computer/desktop/start.sh adapts
+Rakazo packages/core/src/node/desktop-runtime.ts. The isolation and response
+handling in ../server/src/http/screen-proxy.ts and
+../../packages/contracts/src/screen-relay.node.ts adapt Rakazo
+apps/{api,web}/src/screen-proxy.ts and packages/core/src/node/screen-proxy-response.ts.
+OwnBot uses a single display per container, its existing bot bridge and owner
+labels, and generation-scoped HMAC capabilities with a separate screen listener.

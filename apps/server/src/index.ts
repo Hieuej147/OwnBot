@@ -1,0 +1,94 @@
+import { pathToFileURL } from "node:url";
+import { serve } from "@hono/node-server";
+import { createSecretStore, openArtifactStore } from "@ownbot/adapters";
+import { createDb, ensureSingleUser, expireInterruptedTeachSessions, prepareLocalOwnerSignIn } from "@ownbot/db";
+import { createApp, type AppDeps } from "./app.ts";
+import { createAppAuth } from "./auth/app-auth.ts";
+import { parseAuthSettings } from "./auth/settings.ts";
+import { env } from "@ownbot/runner/env.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
+import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
+import { shutdownServer } from "./shutdown.ts";
+import { createScreenProxy, readScreenListener } from "./http/screen-proxy.ts";
+import { createSandboxScreenService, sandboxScreenForDb } from "./services/sandbox-screen.ts";
+import { sandboxLifecycle } from "@ownbot/runner/sandbox/from-env.ts";
+import { createHostOwnerCheck, hostOwnerSettings } from "@ownbot/runner/executor/host-owner.ts";
+
+export { createApp, type AppDeps } from "./app.ts";
+export { shutdownServer } from "./shutdown.ts";
+export { type AppAuth, createAppAuth } from "./auth/app-auth.ts";
+export { type AuthSettings, parseAuthSettings } from "./auth/settings.ts";
+export { oidcAccountSubject } from "./auth/better-auth.ts";
+export { BOT_NAME_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH } from "@ownbot/contracts";
+export { SEARCH_QUERY_MAX_LENGTH } from "./routes/search.ts";
+export { USAGE_DEFAULT_RANGE_DAYS, USAGE_MAX_RANGE_DAYS } from "./routes/usage.ts";
+
+export async function startServer(hostname?: string, overrides: Pick<AppDeps, "readyTemplateProviders"> = {}): Promise<void> {
+  const handle = createDb();
+  // Before anything else: a key that cannot serve this database stops the start.
+  const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
+  await secrets.start();
+  // No identity provider and no OWNBOT_SINGLE_USER (or the flag on a public address) stops the start here.
+  const authSettings = parseAuthSettings(process.env, logEvent);
+  if (authSettings.mode === "single_user") {
+    await ensureSingleUser(handle.db);
+    logEvent({ event: "auth.single_user" });
+  } else {
+    await prepareLocalOwnerSignIn(handle.db, authSettings.initialAdminEmails[0]!);
+  }
+  const listener = readScreenListener(process.env, env.sandbox);
+  const screenDb = sandboxScreenForDb(handle.db, env.sandbox.computerMode);
+  const sandbox = sandboxLifecycle(handle.db, env.sandbox, createHostOwnerCheck(handle.db, hostOwnerSettings()));
+  const screen = listener && createScreenProxy(listener.settings, async (scope) =>
+    await (scope.purpose === "terminal" ? screenDb.canUseTerminal ?? screenDb.ownsBot : screenDb.canUseComputer ?? screenDb.ownsBot)(scope) &&
+    await screenDb.generation(scope) === scope.generation,
+    {
+      origins: authSettings.trustedOrigins,
+      audit: screenDb.auditTerminal,
+      auditFailed: () => logEvent({ event: "server.sandbox_terminal_audit_failed" }),
+    },
+  );
+  const artifactStore = await openArtifactStore(env.artifacts);
+  if (!artifactStore) logEvent({ event: "artifact.storage_unavailable" });
+  const sandboxScreen = listener && createSandboxScreenService(screenDb, listener.settings, sandbox);
+  const interrupted = await expireInterruptedTeachSessions(handle.db);
+  if (sandboxScreen) {
+    await Promise.allSettled(interrupted.map(({ id, userId, botId, leaseId, generation, instance }) =>
+      leaseId && generation !== null && instance
+        ? sandboxScreen.captureTeaching({ userId, botId }, { leaseId, generation, instance }, { id, action: "discard" })
+        : undefined));
+  }
+  const app = createApp({
+    db: handle.db, secrets, durable: true, listen: handle.listen, auth: createAppAuth(handle.db, authSettings),
+    artifactStore,
+    sandbox,
+    ...overrides,
+    ...(sandboxScreen ? { sandboxScreen } : {}),
+  });
+  if (screen && listener) screen.server.listen(listener.port, "127.0.0.1", () => logEvent({ event: "server.screen_listening", port: listener.port }));
+
+  const bindAddress = hostname ?? (process.env.NODE_ENV === "production" ? "127.0.0.1" : undefined);
+  const server = serve({ fetch: app.fetch, port: env.port, hostname: bindAddress }, (info) => {
+    logEvent({ event: "server.listening", port: info.port });
+  });
+
+  let stopping = false;
+  const shutdown = (): void => {
+    if (stopping) return;
+    stopping = true;
+    void Promise.all([screen?.close(), shutdownServer({ server })])
+      .then(() => handle.close())
+      .finally(() => process.exit(0));
+  };
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+const isDirectRun = process.argv[1]
+  ? import.meta.url === pathToFileURL(process.argv[1]).href
+  : false;
+
+if (isDirectRun) {
+  void startServer();
+}

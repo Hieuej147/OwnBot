@@ -1,0 +1,19 @@
+name: Feature request
+description: Propose a change to OwnBot.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Use **Security → Report a vulnerability** for security issues.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe what you are trying to do and what gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the smallest change that would help.

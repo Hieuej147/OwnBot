@@ -1,0 +1,168 @@
+# Configuration
+
+Copy the [development template](../.env.example) to `.env` at the checkout root. Exported environment variables take precedence. The API, worker, and Drizzle fall back to `apps/server/.env` when the root file is absent. Vite reads `PORT` to find the API. The supervisor reads `SUPERVISOR_*` and `SANDBOX_SCREEN_KEY` from the root, then fills missing settings from `apps/supervisor/.env`.
+
+The tables distinguish values supplied by the template from fallbacks in code. Restart affected processes after making changes. Keep `.env` private. Use the [Compose template](../infra/compose/.env.example) for production and check which optional settings the Compose files forward to each service.
+
+## Connect Postgres and store files
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `DATABASE_URL` | Required. Development template uses `postgres://postgres:postgres@localhost:5432/ownbot_dev`. | Postgres connection URL. Give the API, worker, and migration command the same database. See [development setup](development.md#start-the-stack) for database creation. |
+| `PORT` | `3000` | API listener port. Vite uses the same value to proxy `/api`. |
+| `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Artifact bytes live here. The API and worker need the same writable directory. Compose mounts a shared volume. |
+| `ARTIFACT_MAX_BYTES` | `26214400` | Integer from `1` to `26214400`. Caps each stored artifact at up to 25 MiB. |
+| `OWNBOT_SECRETS_KEY` | Unset | Stable passphrase with at least 32 characters after trimming. Protects stored secrets. Generate with `openssl rand -base64 32`. Keep the original with your backups. A missing or different key can prevent startup once secrets have been stored. |
+| `AUDIT_RETENTION_DAYS` | Unset or blank keeps audit events indefinitely. | Set a whole number from 1 to 36500 in the worker environment. Each day is 24 hours. The worker removes expired events in bounded batches. See [Audit retention](self-hosting.md#retain-audit-events). |
+| `LOG_COLOR` | Auto | `on` forces colored level names and `off` disables colors. Otherwise colors depend on whether stdout is a terminal. Compose sets `off`. |
+
+## Configure sign-in
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `OWNBOT_SINGLE_USER` | Unset. Development template sets `true`. | Exact `true` allows one fixed development user when no identity provider is configured. Public origins and production reject it as a sign-in mode. |
+| `BETTER_AUTH_SECRET` | Unset | Secret of at least 32 characters, required with provider sign-in. Signs sessions and protects provider tokens. |
+| `BETTER_AUTH_URL` | Unset | Browser-facing HTTP(S) URL for sign-in. Production requires an HTTPS origin. |
+| `INITIAL_ADMIN_EMAILS` | Unset | Comma-separated list. The first address bootstraps the owner after verified sign-in. Other entries do not replace invitations. |
+| `SIGNIN_ALLOWED_EMAIL_DOMAINS` | Unset | Optional comma-separated list of exact email domains. With Microsoft sign-in, use a tenant tied to your directory when this restriction is enabled. |
+| `TRUSTED_ORIGINS` | Derived | Comma-separated HTTP(S) origins. Overrides the default for browser writes. Provider mode defaults to the auth origin and adds the Vite origins for local development. Single-user mode defaults to the Vite origins and the public app origin when set. |
+| `OWNBOT_PUBLIC_URL` | Unset. Development template sets `http://localhost:5173/`. | Browser-facing HTTP(S) URL for notification links and single-user origin checks. Omit credentials, query, and fragment. |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Google sign-in. |
+| `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Microsoft sign-in. |
+| `MICROSOFT_OAUTH_TENANT_ID` | `common` | Microsoft tenant identifier. Use your organization’s directory GUID to restrict sign-in to that directory. |
+| `OKTA_OAUTH_CLIENT_ID`, `OKTA_OAUTH_CLIENT_SECRET` | Unset | Set both with the Okta issuer to enable Okta sign-in. |
+| `OKTA_OAUTH_ISSUER` | Unset | HTTP(S) issuer URL, such as `https://identity.example.com/oauth2/default`. |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Unset | Set both with the issuer to enable generic OpenID Connect. |
+| `OIDC_ISSUER` | Unset | HTTP(S) issuer URL used for discovery. |
+| `OIDC_NAME` | `Single sign-on` | Display label for the generic OpenID Connect provider. |
+
+See [identity provider setup](self-hosting.md#configure-sign-in) for callback paths and [Members](members.md) for invitations.
+
+## Set run and routine limits
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `TOOL_POLICY_MODE` | `always_allow` | `always_allow` allows calls that reach the final fallback. `rules` denies them. Both modes apply [boundaries and approval checks](approvals-and-boundaries.md). |
+| `APPROVAL_TTL_HOURS` | `24` | Integer ≥ `1`. A waiting approval expires on a later answer or message in its thread once this age is reached. |
+| `EVENT_CHECKPOINT_MS` | Template `25`. Parser fallback `2000`. | Integer ≥ `0`. The worker caps the effective checkpoint at 25 ms and treats `0` as 25 ms. |
+| `EVENT_BATCH_MAX_BYTES` | `65536` | Integer ≥ `1`. Flush pending event deltas at this byte threshold. |
+| `EVENT_BATCH_MAX_FRAMES` | `512` | Integer ≥ `1`. Flush pending event deltas at this frame threshold. |
+| `RUN_MAX_DURATION_MS` | `600000` | Integer ≥ `1000`. A run that exceeds this duration is stopped with a timeout error. |
+| `SHUTDOWN_GRACE_MS` | `10000` | Integer ≥ `0`. Grace period for interrupted runs to persist their terminal events during shutdown. |
+| `RUN_MAX_MESSAGES` | `2000` | Integer ≥ `1`. Caps messages emitted by one run. |
+| `RUN_MAX_TOOL_CALLS` | `1000` | Integer ≥ `1`. Caps tool calls emitted by one run. |
+| `RUN_MAX_SUBAGENTS` | `64` | Integer ≥ `1`. Caps subagents opened by one run. |
+| `ROUTINE_MIN_INTERVAL_MINUTES` | `1` | Integer ≥ `1`. Minimum interval for recurring schedules. |
+| `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap. |
+| `THREAD_TITLES` | `on` | `on` or `off`. Generate a title after the first run when supported. `off` keeps the first-message title. |
+| `THREAD_TITLE_MODEL` | Bot model | Optional model ID override for title generation. |
+
+## Enable semantic memory and skill imports
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `SEMANTIC_MEMORY_EMBEDDINGS_URL` | Unset | HTTP(S) base URL. OwnBot appends `/embeddings`. Supply a model and dimension to enable embedding jobs and recall. The service receives memory text and recall queries. |
+| `SEMANTIC_MEMORY_EMBEDDINGS_API_KEY` | Unset | Optional bearer token for the embeddings endpoint. |
+| `SEMANTIC_MEMORY_EMBEDDINGS_MODEL` | Unset | Model ID at the configured endpoint. |
+| `SEMANTIC_MEMORY_EMBEDDINGS_DIMENSION` | Unset | Integer from `1` to `2000`. Must match the returned vector size. |
+| `SKILLS_GITHUB_IMPORT` | `0` in the template | Exact `1` enables skill import from public GitHub repositories. |
+| `SKILLS_GITHUB_TOKEN` | Unset | Optional GitHub token for the skill import API calls. |
+
+Use matching semantic memory settings on the API and worker. See [Memory and skills](memory-and-skills.md).
+
+## Connect remote AG-UI agents
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `REMOTE_AGENT_PRIVATE_ORIGINS` | Empty | Comma-separated exact origins allowed to use HTTP or resolve to private or loopback addresses. Public HTTPS endpoints work without an entry. Some address classes remain blocked for all origins. |
+| `REMOTE_AGENT_CREDENTIALS` | Empty | JSON map from exact origin to `{ "header": "Authorization", "value": "Bearer …" }`. Use a header OwnBot does not reserve. A bot’s saved credential for that origin takes precedence. |
+| `REMOTE_AGENT_CONNECT_TIMEOUT_MS` | `10000` | Integer ≥ `1`. Time to connect and receive response headers. |
+| `REMOTE_AGENT_IDLE_TIMEOUT_MS` | `120000` | Integer ≥ `1`. Maximum response silence. |
+| `REMOTE_AGENT_MAX_EVENT_BYTES` | `1048576` | Integer ≥ `1024`. Maximum bytes per SSE event. |
+| `REMOTE_AGENT_MAX_RUN_BYTES` | `16777216` | Integer ≥ `REMOTE_AGENT_MAX_EVENT_BYTES`. Response byte budget across a run’s dials. |
+
+See [Remote agents](remote-agents.md) for the data sent and how to implement the endpoint.
+
+## Allow integrations
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `MCP_ORIGINS` | Empty | Comma-separated exact HTTP(S) origins. An empty list permits no MCP endpoints. |
+| `MCP_PRIVATE_ORIGINS` | Empty | Subset of `MCP_ORIGINS` permitted to use plain HTTP or resolve to private or loopback addresses. |
+| `COMPOSIO_API_KEY` | Unset | Project API key without whitespace. Enables Composio and requires a toolkit list. |
+| `COMPOSIO_BASE_URL` | `https://backend.composio.dev` | One service origin. HTTPS, or HTTP on loopback for local testing. |
+| `COMPOSIO_TOOLKITS` | Unset | Comma-separated toolkit slugs, such as `gmail,github`. Requires the API key. |
+| `COMPOSIO_CONNECT_MODE` | `reconcile` without a public origin, `verifier` with one | `reconcile` links a new active account after **Check connection**. `verifier` uses a callback for the signed-in user. |
+| `COMPOSIO_PUBLIC_ORIGIN` | Unset | One public HTTPS origin. Required in `verifier` mode and rejected in explicit `reconcile` mode. |
+
+See [Integrations](integrations.md) for connection scope, tool grants, and credentials.
+
+## Enable Slack or Microsoft Teams
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `MESSAGING_ENABLED` | `0` | `0` or `1`. `1` requires a configured provider. |
+| `MESSAGING_SLACK_API_URL` | Unset | Exact full HTTP(S) Slack `chat.postMessage` endpoint. Enables Slack when messaging is on. |
+| `MESSAGING_TEAMS_JWKS_URL` | Unset | Exact Bot Connector JWKS URL. Required with Teams. |
+| `MESSAGING_TEAMS_TOKEN_URL` | Unset | Exact app-specific Microsoft OAuth token URL. Required with Teams. |
+| `MESSAGING_TEAMS_SERVICE_URLS` | Empty | Comma-separated exact service base URLs, including any regional paths. Required with Teams. |
+| `MESSAGING_PRIVATE_ORIGINS` | Empty | Comma-separated explicit origins among configured endpoints allowed to use HTTP or resolve to private or loopback addresses. |
+
+Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging**. The API and worker share the messaging settings and `OWNBOT_SECRETS_KEY`. See [Messaging](messaging.md).
+
+## Enable bot computers
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `fake` is for tests and startup rejects it in production. |
+| `SANDBOX_SUPERVISOR_URL` | `http://127.0.0.1:4300` | Loopback HTTP URL for the Docker supervisor. |
+| `SANDBOX_SUPERVISOR_TOKEN` | Unset | At least 32 characters for `docker`. Must match the supervisor’s `SUPERVISOR_TOKEN`. |
+| `SANDBOX_DEPLOYMENT` | `dev` | `[a-z0-9-]{1,24}`. Stable namespace matching `SUPERVISOR_DEPLOYMENT`. The Compose overlay sets `production`. |
+| `SANDBOX_EGRESS_ALLOWED_HOSTS` | Empty | Comma-separated exact hosts. Upper bound for additional destinations a bot can allow with Web access off. |
+| `SANDBOX_SCREEN_KEY` | Unset | Shared screen key of at least 32 characters. Set on API and supervisor. Use a value distinct from the supervisor credentials. Enables the relay with Docker and a loopback supervisor. |
+| `SANDBOX_SCREEN_ORIGIN` | `http://127.0.0.1:4301` with the default port | API-only screen origin. HTTPS or loopback HTTP. In production it must be the HTTPS app origin. |
+| `SANDBOX_SCREEN_PORT` | `4301` | API-only loopback relay port from `1024` to `65535`. Proxy `/screen/` including WebSockets. |
+| `SANDBOX_COMPUTER_MODE` | `private` | `private` or `team`. Optional setting forwarded by the production overlay. See [Computer ownership](computers.md#choose-who-uses-the-computer). |
+
+### Configure the supervisor
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `SUPERVISOR_TOKEN` | Required | At least 32 characters. Matches `SANDBOX_SUPERVISOR_TOKEN`. |
+| `SUPERVISOR_MASTER_KEY` | Required | At least 32 characters, distinct from the token. Keep stable to preserve derived computer credentials. |
+| `SUPERVISOR_DEPLOYMENT` | `dev` | Stable Docker namespace matching `[a-z0-9-]{1,24}` and `SANDBOX_DEPLOYMENT`. |
+| `SUPERVISOR_IMAGE` | Required | Computer image `name@sha256:<digest>` or local `sha256:<image-id>`. |
+| `SUPERVISOR_PROXY_IMAGE` | Required | Egress proxy image in the same pinned format. |
+| `SUPERVISOR_PORT` | `4300` | Loopback HTTP port, `1024`–`65535`. |
+| `SUPERVISOR_MEMORY_MB` | `2048` | Integer from `64` to `8192`. Memory ceiling per computer in MiB. |
+| `SUPERVISOR_CPUS` | `2` | Integer from `1` to `8`. CPU ceiling per computer. |
+| `SUPERVISOR_PIDS` | `2048` | Integer from `32` to `4096`. Process ceiling per computer. |
+| `SUPERVISOR_EGRESS_DNS` | Unset | Up to three IPv4 resolvers separated by commas or whitespace. Used by proxies and Web access computers. Unset uses Docker DNS defaults. |
+
+Build or pull both pinned images before startup. See [Computers](computers.md) for host firewall setup.
+
+## Set production-only values
+
+| Compose setting | Required value |
+| --- | --- |
+| `OWNBOT_IMAGE_PREFIX` and `OWNBOT_APP_DIGEST`, `OWNBOT_EDGE_DIGEST`, `OWNBOT_SUPERVISOR_DIGEST`, `OWNBOT_AGENT_COMPUTER_DIGEST`, `OWNBOT_EGRESS_PROXY_DIGEST` | One complete set from the release manifest. Each digest starts with `sha256:`. The last three are for the computer overlay. |
+| `OWNBOT_HOST` | Public hostname served by Caddy, such as `bot.example.com`. Compose uses it for the auth, app, and screen origins. |
+| `POSTGRES_PASSWORD`, `OWNBOT_DB_PASSWORD` | Separate passwords for the bootstrap and application database roles. Generate hex values with `openssl rand -hex 32` for use in the Compose database URL. |
+| `OWNBOT_POSTGRES_MEMORY_LIMIT` | Optional container memory limit. Defaults to `1g`. |
+| `OWNBOT_CADDY_MEMORY_LIMIT` | Optional container memory limit. Defaults to `256m`. |
+| `BETTER_AUTH_SECRET`, `OWNBOT_SECRETS_KEY`, `INITIAL_ADMIN_EMAILS` | Required. Configure at least one identity provider. Production rejects development single-user mode. |
+| `OWNBOT_DOCKER_GID` | Numeric group ID of the Docker socket when using the computer overlay. |
+| `SANDBOX_SUPERVISOR_TOKEN`, `SUPERVISOR_MASTER_KEY`, `SANDBOX_SCREEN_KEY` | Independent, stable values of at least 32 characters for the computer overlay. |
+
+Use [Self-hosting](self-hosting.md) for the deployment sequence. See the [Compose files and runbook](../infra/compose/README.md) for the service environment and port map.
+
+## Configure host alerts
+
+Set these in `/etc/ownbot/backup.env` when using the [systemd units](../infra/compose/README.md#install-backup-and-health-timers).
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `OWNBOT_BACKUP_DIR` | Required | Absolute directory where the backup script writes snapshots and the health check looks for a successful backup. |
+| `OWNBOT_BACKUP_MAX_AGE_HOURS` | `36` | Report a health failure if no successful backup completed within this many hours. Set a whole number from 1 to 9999. |
+| `OWNBOT_ALERT_COMMAND` | Unset logs to the system journal. | Absolute path to an executable invoked as the `ownbot` user with the unit name and a short failure or release-availability message as two arguments. Use a wrapper script for commands that need options. |
+| `OWNBOT_UPDATE_AUTO_APPLY` | Unset | Set to `1` to let the optional `ownbot-update.timer` take backups and deploy verified stable releases. With any other value the timer reports available updates. |

@@ -1,0 +1,418 @@
+import { randomUUID } from "node:crypto";
+import { closeSync } from "node:fs";
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { pipeline } from "node:stream/promises";
+import {
+  type ComputerError,
+  type ComputerHealth,
+  AGENT_STDIO_PROTOCOL,
+  CommandJobControlSchema,
+  CommandJobStartSchema,
+  ExecRequestSchema,
+  ListRequestSchema,
+  ReadRequestSchema,
+  ReadRawRequestSchema,
+  SANDBOX_BODY_MAX_BYTES,
+  type SandboxAuthority,
+  WriteRequestSchema,
+  WriteRawRequestSchema,
+} from "../../../packages/contracts/src/sandbox.ts";
+import { ARTIFACT_MAX_BYTES, ARTIFACT_TRANSFER_TIMEOUT_MS } from "../../../packages/contracts/src/artifacts.ts";
+import type { z } from "zod";
+import { sameSecret } from "./authority.ts";
+import { type AgentProfile, serveAgentStdio } from "./agent-stdio.ts";
+import { createShellJobs, runCommand, strayProcesses } from "./shell.ts";
+import { computerScreenAsset, computerScreenSocket } from "./screen.ts";
+import { SCREEN_TTL_MS, type ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
+import { OWNER_FILE_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { DESKTOP_BODY_LIMIT, DESKTOP_ROUTES, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
+import { desktopRequest, protectedTeachingRequest, requestDesktopScreenshot, teachingRequest } from "./desktop.ts";
+import { desktopKey, verifyDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
+import { withBrowserWorkspace } from "./browser-workspace.ts";
+import { CaptureCommandSchema, DesktopTeachInputSchema, TEACH_PROTECTED_INPUT_BYTES } from "../../../packages/contracts/src/teach-task.ts";
+import { type Workspace, WorkspaceError } from "./workspace.ts";
+import { serveTerminal } from "./terminal.ts";
+
+/** Longest the API waits for a request body. */
+const BODY_TIMEOUT_MS = 5_000;
+const HEADERS_MAX_BYTES = 8 * 1024;
+
+const STATUS: Readonly<Record<ComputerError, number>> = {
+  unauthorized: 401,
+  authority_refused: 403,
+  invalid_request: 400,
+  busy: 409,
+  already_exists: 409,
+  path_refused: 403,
+  not_found: 404,
+  not_a_file: 409,
+  not_a_directory: 409,
+  binary_unsupported: 415,
+  too_large: 413,
+  unavailable: 503,
+  unknown_profile: 404,
+  failed: 500,
+};
+
+export interface ComputerApiOptions {
+  token: string;
+  workspace: Workspace;
+  checkAuthority(authority: SandboxAuthority, signature: string, existingJob?: boolean): boolean;
+  /** May probe (the egress proxy): answered fresh on each request. */
+  health(): ComputerHealth | Promise<ComputerHealth>;
+  /** Who lists the stray processes after a command (tests replace it). */
+  strays?: () => number[];
+  /** Where the owner terminal starts (default /workspace; tests use a temporary folder). */
+  terminalCwd?: string;
+  screen?: Record<ScreenMode, string>;
+  agent?: { catalog: ReadonlyMap<string, AgentProfile>; retire(): void };
+}
+
+class RequestError extends Error {
+  // A plain field: Node runs this file by type stripping, which has no parameter properties.
+  readonly code: ComputerError;
+  constructor(code: ComputerError) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  if (response.headersSent) return;
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+const refuse = (response: ServerResponse, code: ComputerError) => send(response, STATUS[code], { error: code });
+
+/** The body as JSON, refusing a declared or actual size past the bound and a slow sender. */
+export function readBody(request: IncomingMessage, max: number = SANDBOX_BODY_MAX_BYTES): Promise<unknown> {
+  const declared = Number(request.headers["content-length"] ?? "0");
+  if (Number.isFinite(declared) && declared > max) return Promise.reject(new RequestError("too_large"));
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const timer = setTimeout(() => {
+      request.destroy();
+      reject(new RequestError("invalid_request"));
+    }, BODY_TIMEOUT_MS);
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > max) {
+        clearTimeout(timer);
+        request.destroy();
+        reject(new RequestError("too_large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      clearTimeout(timer);
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new RequestError("invalid_request"));
+      }
+    });
+    request.on("error", () => {
+      clearTimeout(timer);
+      reject(new RequestError("invalid_request"));
+    });
+  });
+}
+
+/**
+ * /health reports readiness booleans. Private routes check COMPUTER_TOKEN before reading input.
+ * Tool requests also need signed authority and a bounded body. The terminal runs concurrently
+ * with the bot; agent and tool operations share one execution slot. A tool command stops when its
+ * deadline or authority expires or when the caller disconnects. Errors are fixed codes.
+ */
+export function createComputerServer(options: ComputerApiOptions): Server {
+  let active = false;
+  let agentActive = false;
+  let agentAuthority: SandboxAuthority | undefined;
+  let terminalActive = false;
+  const strays = options.strays ?? strayProcesses;
+  const jobs = createShellJobs(strays);
+  const hasToken = (request: IncomingMessage) => {
+    const header = request.headers.authorization ?? "";
+    return header.startsWith("Bearer ") && sameSecret(header.slice(7), options.token);
+  };
+
+  const authorized = <T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> => {
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) throw new RequestError("invalid_request");
+    if (!options.checkAuthority(parsed.data.authority, parsed.data.signature)) throw new RequestError("authority_refused");
+    return parsed.data;
+  };
+
+  const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    const path = request.url ?? "";
+    if (request.method === "GET" && path === "/health") return send(response, 200, await options.health());
+    if (!hasToken(request)) return refuse(response, "unauthorized");
+    if (request.method === "GET" && path === "/jobs/activity") return send(response, 200, { active: jobs.active });
+    if (request.method === "POST" && (path === "/jobs/status" || path === "/jobs/cancel")) {
+      try {
+        const { authority, jobId } = authorized(CommandJobControlSchema, await readBody(request, SANDBOX_BODY_MAX_BYTES));
+        if (!jobId.startsWith(`${authority.generation}.`)) return refuse(response, "not_found");
+        const job = path === "/jobs/status" ? jobs.status(jobId) : await jobs.cancel(jobId);
+        return job ? send(response, 200, job) : refuse(response, "not_found");
+      } catch (error) {
+        return refuse(response, error instanceof RequestError ? error.code : "failed");
+      }
+    }
+    if (options.screen && path.startsWith("/v1/screen/")) return computerScreenAsset(request, response);
+    if (options.screen && request.method === "POST" && path === "/v1/screenshot") {
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(5_000)]);
+      try {
+        const frame = await requestDesktopScreenshot(options.token, signal);
+        const size = ownerUploadSize(frame.headers["content-length"]);
+        if (frame.statusCode !== 200 || frame.headers["content-type"] !== "image/jpeg" || !size || size > SCREENSHOT_MAX_BYTES) {
+          frame.destroy();
+          return refuse(response, "unavailable");
+        }
+        response.writeHead(200, { "content-type": "image/jpeg", "content-length": size, "cache-control": "no-store" });
+        response.strictContentLength = true;
+        await pipeline(frame, response, { signal });
+      } catch {
+        if (response.headersSent) response.destroy();
+        else refuse(response, "unavailable");
+      }
+      return;
+    }
+    if (request.method === "POST" && path === "/v1/owner-files/upload") {
+      const size = ownerUploadSize(request.headers[OWNER_UPLOAD_SIZE_HEADER]);
+      const expiresAt = Number(request.headers["x-ownbot-expires-at"]);
+      const remaining = expiresAt - Date.now();
+      try {
+        if (size === null) return refuse(response, "invalid_request");
+        if (size > OWNER_FILE_MAX_BYTES) return refuse(response, "too_large");
+        if (!Number.isSafeInteger(expiresAt) || remaining <= 0 || remaining > SCREEN_TTL_MS) return refuse(response, "authority_refused");
+        const encodedPath = Buffer.from(String(request.headers["x-ownbot-path"] ?? ""), "base64url");
+        const parsed = OwnerUploadPathSchema.safeParse(encodedPath.toString("utf8"));
+        if (!parsed.success) return refuse(response, "path_refused");
+        const disconnected = new AbortController();
+        response.once("close", () => disconnected.abort());
+        const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(remaining)]);
+        const abort = () => request.destroy();
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          const result = await options.workspace.writeRaw(parsed.data, request.iterator({ destroyOnReturn: false }), size, signal, {
+            createAttachmentFolders: false, expiresAt,
+          });
+          send(response, 200, result);
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      } catch (error) {
+        refuse(response, error instanceof WorkspaceError ? error.code : "failed");
+      } finally {
+        if (!request.complete) request.resume();
+      }
+      return;
+    }
+    if (request.method === "POST" && (path === "/v1/owner-files/list" || path === "/v1/owner-files/download")) {
+      try {
+        const body = OwnerFilePathSchema.safeParse(await readBody(request, 8_192));
+        if (!body.success) return refuse(response, "path_refused");
+        if (path.endsWith("/list")) return send(response, 200, options.workspace.list(body.data.path, false));
+        const { size, stream } = options.workspace.download(body.data.path);
+        response.writeHead(200, { "content-type": "application/octet-stream", "content-length": size, "cache-control": "no-store" });
+        response.strictContentLength = true;
+        if (stream) await pipeline(stream, response);
+        else response.end();
+      } catch (error) {
+        if (response.headersSent) response.destroy();
+        else refuse(response, error instanceof WorkspaceError || error instanceof RequestError ? error.code : "failed");
+      }
+      return;
+    }
+    if (options.screen && request.method === "POST" && path === "/teach") {
+      const body = CaptureCommandSchema.safeParse(await readBody(request, 512).catch(() => null));
+      if (!body.success) return refuse(response, "invalid_request");
+      const result = await teachingRequest(options.token, body.data).catch(() => ({ status: "unavailable" }));
+      return send(response, 200, result);
+    }
+    if (options.screen && request.method === "POST" && path === "/teach/protected-input") {
+      const body = DesktopTeachInputSchema.safeParse(await readBody(request, TEACH_PROTECTED_INPUT_BYTES).catch(() => null));
+      if (!body.success) return refuse(response, "invalid_request");
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      if (response.destroyed) disconnected.abort();
+      const result = await protectedTeachingRequest(options.token, body.data, disconnected.signal).catch(() => ({ status: "unavailable" }));
+      return send(response, 200, result);
+    }
+    if (options.screen && request.method === "POST" && DESKTOP_ROUTES.some((route) => path === `/${route}`)) {
+      const body = DesktopEnvelopeSchema.safeParse(await readBody(request, DESKTOP_BODY_LIMIT).catch(() => null));
+      if (!body.success || `/${desktopRoute(body.data.operation)}` !== path) return refuse(response, "invalid_request");
+      const key = desktopKey(options.token);
+      if (!verifyDesktopOperation(key, body.data)) return refuse(response, "authority_refused");
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      if (response.destroyed) disconnected.abort();
+      const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(Math.max(0, body.data.authority.expiresAt - Date.now()))]);
+      try {
+        const result = await withBrowserWorkspace(options.workspace, key, body.data, signal,
+          () => desktopRequest(options.token, path, body.data, signal));
+        if (body.data.operation.command === "observe" && body.data.operation.save && "image" in result) {
+          const remaining = body.data.authority.expiresAt - Date.now();
+          if (remaining <= 0 || response.destroyed) return refuse(response, "authority_refused");
+          const name = `screenshot-${randomUUID()}.jpg`;
+          const bytes = Buffer.from(result.image, "base64");
+          await options.workspace.writeRaw(name, (async function* () { yield bytes; })(), bytes.length, AbortSignal.timeout(remaining));
+          return send(response, 200, { ok: true, path: name });
+        }
+        return send(response, 200, result);
+      } catch {
+        return refuse(response, "unavailable");
+      }
+    }
+    const readRaw = path === "/files/read-raw";
+    const writeRaw = path === "/files/write-raw";
+    if (request.method !== "POST" || !["/exec", "/jobs/start", "/files/list", "/files/read", "/files/write", "/files/read-raw", "/files/write-raw"].includes(path)) return refuse(response, "not_found");
+    if (active || (agentActive && !readRaw) || (path === "/exec" && (jobs.active || jobs.dirty))) {
+      request.resume();
+      return refuse(response, "busy");
+    }
+    active = true;
+    try {
+      if (writeRaw) {
+        const header = request.headers["content-length"];
+        if (typeof header !== "string" || !/^\d+$/.test(header)) return refuse(response, "invalid_request");
+        const sizeBytes = Number(header);
+        if (sizeBytes > ARTIFACT_MAX_BYTES) return refuse(response, "too_large");
+        let authority: unknown;
+        let target: string;
+        try {
+          authority = JSON.parse(Buffer.from(String(request.headers["x-ownbot-authority"] ?? ""), "base64url").toString("utf8"));
+          // The path header uses percent-encoded UTF-8, including literal percent signs.
+          target = decodeURIComponent(String(request.headers["x-ownbot-path"] ?? ""));
+        } catch {
+          return refuse(response, "invalid_request");
+        }
+        const write = authorized(WriteRawRequestSchema, { authority, signature: request.headers["x-ownbot-signature"], path: target });
+        const signal = AbortSignal.timeout(Math.max(1, Math.min(ARTIFACT_TRANSFER_TIMEOUT_MS, write.authority.expiresAt - Date.now())));
+        const abort = () => request.destroy();
+        signal.addEventListener("abort", abort, { once: true });
+        try {
+          return send(response, 200, await options.workspace.writeRaw(write.path, request.iterator({ destroyOnReturn: false }), sizeBytes, signal));
+        } finally {
+          signal.removeEventListener("abort", abort);
+        }
+      }
+      const body = await readBody(request, SANDBOX_BODY_MAX_BYTES);
+      if (readRaw) {
+        const read = authorized(ReadRawRequestSchema, body);
+        if (agentActive && (!agentAuthority || read.authority.runId !== agentAuthority.runId ||
+          read.authority.userId !== agentAuthority.userId || read.authority.fence !== agentAuthority.fence)) {
+          return refuse(response, "busy");
+        }
+        const { size, stream } = options.workspace.download(read.path, read.maxBytes);
+        response.writeHead(200, { "content-type": "application/octet-stream", "content-length": size, "cache-control": "no-store" });
+        response.strictContentLength = true;
+        if (stream) await pipeline(stream, response, { signal: AbortSignal.timeout(Math.max(1, Math.min(ARTIFACT_TRANSFER_TIMEOUT_MS, read.authority.expiresAt - Date.now()))) });
+        else response.end();
+        return;
+      }
+      if (path === "/exec") return await exec(authorized(ExecRequestSchema, body), response);
+      if (path === "/jobs/start") {
+        const parsed = CommandJobStartSchema.safeParse(body);
+        if (!parsed.success) return refuse(response, "invalid_request");
+        const spec = parsed.data;
+        const id = `${spec.authority.generation}.${spec.authority.operationId}`;
+        const existing = jobs.status(id);
+        if (!options.checkAuthority(spec.authority, spec.signature, existing !== undefined)) return refuse(response, "authority_refused");
+        if (existing) return send(response, 200, existing);
+        if (jobs.active || jobs.dirty) return refuse(response, "busy");
+        if (response.destroyed || spec.authority.expiresAt <= Date.now()) return refuse(response, "authority_refused");
+        const cwd = options.workspace.openDirectory(spec.cwd ?? ".");
+        try {
+          const job = jobs.start(id, {
+            command: spec.command, cwd: `/proc/self/fd/${cwd}`, timeoutMs: spec.timeoutMs,
+          });
+          return job ? send(response, 200, job) : refuse(response, "busy");
+        } finally { closeSync(cwd); }
+      }
+      if (path === "/files/list") {
+        const { path: target } = authorized(ListRequestSchema, body);
+        return send(response, 200, options.workspace.list(target));
+      }
+      if (path === "/files/read") {
+        const read = authorized(ReadRequestSchema, body);
+        return send(response, 200, options.workspace.read(read.path, read.maxBytes));
+      }
+      const write = authorized(WriteRequestSchema, body);
+      return send(response, 200, options.workspace.write(write.path, write.content, write.append));
+    } catch (error) {
+      if (response.headersSent) { response.destroy(); return; }
+      if (error instanceof RequestError || error instanceof WorkspaceError) return refuse(response, error.code);
+      return refuse(response, "failed");
+    } finally {
+      if (writeRaw && !request.complete) request.resume();
+      active = false;
+    }
+  };
+
+  const exec = async (request: z.output<typeof ExecRequestSchema>, response: ServerResponse): Promise<void> => {
+    const cwdFd = options.workspace.openDirectory(request.cwd ?? ".");
+    const abort = new AbortController();
+    // The caller left: the command stops.
+    response.on("close", () => abort.abort());
+    const timeoutMs = Math.max(1, Math.min(request.timeoutMs, request.authority.expiresAt - Date.now()));
+    response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
+    try {
+      await runCommand({
+        command: request.command,
+        cwd: `/proc/self/fd/${cwdFd}`,
+        timeoutMs,
+        signal: abort.signal,
+        strays,
+        onFrame: (frame) => void response.write(`${JSON.stringify(frame)}\n`),
+      });
+    } finally {
+      closeSync(cwdFd);
+      response.end();
+    }
+  };
+
+  const server = createServer({ maxHeaderSize: HEADERS_MAX_BYTES, requestTimeout: ARTIFACT_TRANSFER_TIMEOUT_MS, headersTimeout: BODY_TIMEOUT_MS },
+    (request, response) => handle(request, response).catch(() => refuse(response, "failed")));
+  server.on("upgrade", (request, socket, head) => {
+    if (request.url === "/v1/terminal") {
+      if (terminalActive || !hasToken(request)) {
+        socket.on("error", () => socket.destroy());
+        socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      terminalActive = true;
+      void serveTerminal(request, socket, head, options.terminalCwd).catch(() => socket.destroy()).finally(() => { terminalActive = false; });
+      return;
+    }
+    if (options.screen && request.url?.startsWith("/v1/screen/")) {
+      if (hasToken(request)) computerScreenSocket(request, socket, head, options.screen);
+      else socket.destroy();
+      return;
+    }
+    socket.on("error", () => socket.destroy());
+    if (request.method !== "GET" || request.url !== "/agent/stdio" || request.headers.upgrade !== AGENT_STDIO_PROTOCOL || head.length) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    if (!hasToken(request)) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    if (!options.agent || active || agentActive || jobs.active || jobs.dirty) {
+      socket.end("HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    agentActive = true;
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n\r\n`);
+    void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace, strays,
+      onAuthorized: (authority) => { agentAuthority = authority; },
+    }).finally(() => { agentAuthority = undefined; agentActive = false; });
+  });
+  return server;
+}

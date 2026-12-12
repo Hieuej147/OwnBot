@@ -1,0 +1,75 @@
+import { providerMcpToolSchema } from "@ownbot/adapters";
+import { HTML_RENDER_TOOL, HtmlRenderInputSchema, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, UiCloseInputSchema, UiShowHelpSchema, UiShowInputSchema, UiUpdateInputSchema } from "@ownbot/contracts";
+import { z } from "zod";
+import { defineTool } from "../define-tool.ts";
+import { ToolRefusedError } from "../types.ts";
+
+export const uiShow = {
+  ...defineTool({
+    name: UI_SHOW_TOOL,
+    description: 'Show a comparison, chart, key statistics, itinerary, or composed visual with optional form controls. Image, Video, and AudioPlayer take exactly one url or artifactId from attach_files. Button clicks arrive as structured user messages. Call with {"help":true} for examples.',
+    // The governed execution checks the strict schema and returns bounded repair feedback.
+    inputSchema: z.unknown(),
+    intent: "read",
+    describe: () => ({}),
+    async execute(input, permit, context) {
+      context.redeem(permit);
+      if (!context.showUi) throw new ToolRefusedError("Rich UI is unavailable in this run.");
+      return context.showUi(input);
+    },
+  }),
+  // The visual still has a durable result and an exact argument fingerprint.
+  recordsEffect: true,
+  jsonSchema: providerMcpToolSchema(z.union([UiShowHelpSchema, UiShowInputSchema])),
+};
+
+export const htmlRender = {
+  ...defineTool({
+    name: HTML_RENDER_TOOL,
+    description: 'Show an HTML page above your answer with a title and short plain-text summary. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for files from attach_files in this bot thread. The page can load up to 10 such files totaling 25 MiB. Remote files in pages enables HTTPS images, media, fonts, styles and scripts. Iframe embeds and network fetches are blocked.',
+    inputSchema: z.unknown(),
+    intent: "read",
+    describe: () => ({}),
+    async execute(input, permit, context) {
+      context.redeem(permit);
+      if (!context.renderHtml) throw new ToolRefusedError("Rich UI is unavailable in this run.");
+      return context.renderHtml(input);
+    },
+  }),
+  recordsEffect: true,
+  jsonSchema: providerMcpToolSchema(HtmlRenderInputSchema),
+};
+
+export const uiUpdate = {
+  ...defineTool({
+    name: UI_UPDATE_TOOL,
+    description: "Update an open visual in this thread using its surfaceId and expectedRevision. Replace components or data, or set data values at absolute JSON Pointer paths. Use ui_show help for examples.",
+    inputSchema: z.unknown(),
+    intent: "read",
+    describe: () => ({}),
+    async execute(input, permit, context) {
+      context.redeem(permit);
+      if (!context.updateUi) throw new ToolRefusedError("Rich UI is unavailable in this run.");
+      return context.updateUi(input);
+    },
+  }),
+  recordsEffect: true,
+  jsonSchema: providerMcpToolSchema(UiUpdateInputSchema),
+};
+
+export const uiClose = {
+  ...defineTool({
+    name: UI_CLOSE_TOOL,
+    description: "Close an open visual in this thread using its surfaceId and expectedRevision. Its summary stays in the conversation.",
+    inputSchema: z.unknown(),
+    intent: "read",
+    describe: () => ({}),
+    async execute(input, permit, context) {
+      context.redeem(permit);
+      if (!context.closeUi) throw new ToolRefusedError("Rich UI is unavailable in this run.");
+      return context.closeUi(input);
+    },
+  }),
+  recordsEffect: true,
+  jsonSchema: providerMcpToolSchema(UiCloseInputSchema),
+};

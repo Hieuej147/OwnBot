@@ -1,0 +1,263 @@
+"""Validate cloud-init and exercise the host updater without a registry or Docker daemon."""
+
+import configparser
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import Mock, patch
+
+import yaml
+
+from deployment import HERE, ProofError
+
+UPDATER = HERE.parent / "updater"
+sys.path.insert(0, str(UPDATER))
+import release
+import update
+
+
+def manifest(version, commit_character):
+    values = {"OWNBOT_IMAGE_PREFIX": release.PREFIX}
+    for service, key in release.KEYS.items():
+        values[key] = f"sha256:{sha256((service + commit_character).encode()).hexdigest()}"
+    text = f"# Release {version}\n# Commit {commit_character * 40}\n"
+    return release.Manifest.parse(text + "".join(f"{key}={value}\n" for key, value in values.items()))
+
+
+class CloudInitTests(unittest.TestCase):
+    def test_cloud_init_schema_and_embedded_bash(self):
+        source = (HERE.parent / "cloud-init/user-data.yaml").read_text()
+        self.assertTrue(source.startswith("#cloud-config\n"))
+        config = yaml.safe_load(source)
+        self.assertEqual(set(config), {"write_files", "runcmd"})
+        self.assertEqual(len(config["write_files"]), 1)
+        entry = config["write_files"][0]
+        self.assertEqual(entry["permissions"], "0755")
+        self.assertEqual(entry["owner"], "root:root")
+        self.assertEqual(config["runcmd"], [[entry["path"], "bot.example.com", "owner@example.com", "v0.0.0"]])
+        script = entry["content"]
+        checked = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True, check=False)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual([line.strip() for line in script.splitlines() if "ufw allow" in line],
+                         ["ufw allow 22/tcp", "ufw allow 80/tcp", "ufw allow 443/tcp"])
+        self.assertIn("9DC858229FC7DD38854AE2D88D81803C0EBFCD88", script)
+        self.assertLess(script.index('[[ "$actual" == "$fingerprint" ]]'), script.index("apt-get install -y --no-install-recommends docker-ce"))
+        self.assertNotIn("set -x", script)
+
+    def test_timer_calls_scheduled_mode_as_the_service_user(self):
+        units = configparser.ConfigParser(interpolation=None)
+        units.read([UPDATER / "ownbot-update.service", UPDATER / "ownbot-update.timer"])
+        self.assertEqual(units["Service"]["User"], "ownbot")
+        self.assertEqual(units["Service"]["EnvironmentFile"], "/etc/ownbot/backup.env")
+        self.assertTrue(units["Service"]["ExecStart"].endswith("update.py scheduled"))
+        self.assertEqual(units["Unit"]["OnFailure"], "ownbot-alert@%n.service")
+        self.assertEqual(units["Timer"]["Persistent"], "true")
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_manifest_rejects_injection_wrong_release_and_partial_pins(self):
+        valid = manifest("v1.2.3", "a")
+        self.assertEqual(release.Manifest.parse(valid.text, "v1.2.3"), valid)
+        for unsafe in (
+            valid.text + "OWNBOT_APP_DIGEST=duplicate\n", valid.text.rsplit("OWNBOT_EGRESS_PROXY_DIGEST", 1)[0],
+            valid.text.replace(release.PREFIX, "ghcr.io/someone/else"), valid.text.replace("sha256:", "$(echo):", 1),
+        ):
+            with self.subTest(unsafe=unsafe), self.assertRaises(ProofError):
+                release.Manifest.parse(unsafe)
+        with self.assertRaises(ProofError):
+            release.Manifest.parse(valid.text, "v1.2.4")
+
+    def test_latest_selects_highest_stable_release_with_an_uploaded_manifest(self):
+        def row(tag, *, attached=True, draft=False, prerelease=False):
+            return {"tag_name": tag, "assets": [{"name": release.ASSET, "state": "uploaded"}] if attached else [],
+                    "draft": draft, "prerelease": prerelease}
+
+        first_page = [row("v1.9.0")] * 96 + [
+            row("v9.0.0", attached=False), row("v8.0.0", draft=True),
+            row("v7.0.0", prerelease=True), row("v6.0.0-rc1")]
+        with patch.object(release, "download", side_effect=[json.dumps(first_page), json.dumps([row("v1.10.0")])]):
+            self.assertEqual(release.latest(), "v1.10.0")
+
+    def test_verifies_every_image_reference_against_registry_manifest_bytes(self):
+        selected = manifest("v1.2.3", "a")
+
+        def response(path, headers, _limit):
+            if path.startswith("/token?"):
+                return b'{"token":"fixture-token"}'
+            self.assertEqual(headers["Authorization"], "Bearer fixture-token")
+            package = path.split("/manifests/")[0]
+            return next((service + "a").encode() for service in release.SERVICES if package.endswith(f"-{service}"))
+
+        with patch.object(release, "registry_get", side_effect=response) as request:
+            release.verify_images(selected)
+        self.assertEqual(request.call_count, 3 * len(release.SERVICES))
+        for service in release.SERVICES:
+            package = f"/v2/{release.REPO.lower()}-{service}/manifests"
+            for reference in (selected.version, selected.pins[release.KEYS[service]]):
+                self.assertIn(f"{package}/{reference}", [call.args[0] for call in request.call_args_list])
+        with patch.object(release, "registry_get", side_effect=[b'{"token":"fixture-token"}', b"wrong digest"]):
+            with self.assertRaisesRegex(ProofError, "Could not verify the app image"):
+                release.verify_images(selected)
+
+
+class UpdateTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(dir=HERE)
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        self.old = manifest("v1.9.0", "a")
+        self.new = manifest("v1.10.0", "b")
+        self.env = root / ".env"
+        self.manifest_path = root / release.ASSET
+        self.recovery = root / "data/rollback"
+        self.previous_env = "BETTER_AUTH_SECRET=synthetic-private-value\nOWNBOT_APP_DIGEST=" + self.old.pins["OWNBOT_APP_DIGEST"] + "\n"
+        self.env.write_text(self.previous_env)
+        self.manifest_path.write_text(self.old.text)
+        paths = patch.multiple(update, ENV=self.env, MANIFEST=self.manifest_path,
+                               RECOVERY=self.recovery, BACKUP_LOCK=root / ".lock")
+        paths.start()
+        self.addCleanup(paths.stop)
+
+    def test_only_a_newer_semver_triggers_an_update(self):
+        for target in ("v1.9.0", "v1.8.99"):
+            with self.subTest(target=target), patch.object(release, "fetch") as fetch:
+                update.update("apply", target)
+                fetch.assert_not_called()
+        with patch.object(release, "fetch", return_value=self.new), patch.object(release, "verify_images") as verify:
+            with patch.object(update, "apply") as apply:
+                update.update("apply", "v1.10.0")
+                verify.assert_called_once_with(self.new)
+                apply.assert_called_once_with(self.old, self.new)
+
+    def test_failed_image_verification_never_attempts_backup_or_apply(self):
+        with patch.object(release, "fetch", return_value=self.new), patch.object(
+                release, "verify_images", side_effect=ProofError("Bad digest")), patch.object(update, "apply") as apply:
+            with self.assertRaisesRegex(ProofError, "Bad digest"):
+                update.update("apply", self.new.version)
+            apply.assert_not_called()
+        self.assertEqual(self.manifest_path.read_text(), self.old.text)
+
+    def test_schedule_notifies_by_default_and_requires_an_explicit_auto_apply_value(self):
+        with patch.object(release, "latest", return_value=self.new.version), patch.object(
+                release, "fetch", return_value=self.new), patch.object(release, "verify_images"):
+            with patch.object(update, "command") as command, patch.object(update, "apply") as apply:
+                with patch.dict(update.os.environ, {}, clear=True):
+                    update.update("scheduled", None)
+                apply.assert_not_called()
+                self.assertEqual(command.call_args.args[0][-2:], ("ownbot-update.service", self.new.version))
+                command.reset_mock()
+                with patch.dict(update.os.environ, {"OWNBOT_UPDATE_AUTO_APPLY": "1"}):
+                    update.update("scheduled", None)
+                apply.assert_called_once_with(self.old, self.new)
+                command.assert_not_called()
+
+    def run_apply(self, *, fail_smoke=False, fail_backup=False, fail_rollback=False):
+        events = []
+
+        def git(*args):
+            if args[0] == "rev-parse":
+                return self.old.commit
+            if args[0] == "switch":
+                events.append(("switch", args[-1]))
+            return ""
+
+        def command(args, *_options, **_kwargs):
+            if args[-1] == "--quiesce":
+                events.append(("backup",))
+                if fail_backup:
+                    raise ProofError("Pre-update backup failed.")
+            elif "--live" in args:
+                events.append(("smoke",))
+                if fail_smoke and (events.count(("smoke",)) == 1 or fail_rollback):
+                    raise ProofError("Live production smoke check failed.")
+
+        target = Mock()
+        target.run.side_effect = lambda *args, **_kwargs: events.append(args)
+        with patch.multiple(update, git=Mock(side_effect=git), rendered=Mock(return_value="bot.example.com"),
+                            require_cached_release=Mock(), stack=Mock(return_value=target),
+                            has_computers=Mock(return_value=True), verify_checkout=Mock(),
+                            command=Mock(side_effect=command), pull_images=Mock(side_effect=lambda *_: events.append(("pull",)))):
+            try:
+                update.apply(self.old, self.new)
+            except ProofError as error:
+                return events, str(error)
+        return events, ""
+
+    def test_failed_backup_leaves_the_running_release_untouched(self):
+        events, error = self.run_apply(fail_backup=True)
+        self.assertEqual(error, "Pre-update backup failed.")
+        self.assertEqual(events, [("backup",)])
+        self.assertFalse(self.recovery.exists())
+
+    def test_compose_configuration_must_resolve_to_the_verified_image_set(self):
+        config = {
+            "api": {"image": self.old.image("app")},
+            "worker": {"image": self.old.image("app")},
+            "migrate": {"image": self.old.image("app")},
+            "caddy": {"image": self.old.image("edge"), "environment": {"OWNBOT_HOST": "bot.example.test"}},
+            "postgres": {"image": f"postgres@sha256:{'a' * 64}"},
+        }
+        target = Mock()
+        target.run.return_value = json.dumps({"services": config})
+        self.assertEqual(update.rendered(target, self.old, False), "bot.example.test")
+        config["api"]["image"] = "example.test/app:latest"
+        target.run.return_value = json.dumps({"services": config})
+        with self.assertRaisesRegex(ProofError, "image pins differ"):
+            update.rendered(target, self.old, False)
+
+    def test_bootstrap_generates_independent_secrets_in_a_private_file(self):
+        self.env.unlink()
+        socket = self.env.with_name("socket")
+        socket.touch()
+        stdin = io.StringIO("GOOGLE_OAUTH_CLIENT_ID=test.apps.googleusercontent.com\n"
+                            "GOOGLE_OAUTH_CLIENT_SECRET=synthetic-credential\n")
+        output = io.StringIO()
+        with patch.multiple(update, DOCKER_SOCKET=socket, git=Mock(return_value=self.old.commit),
+                            pull_images=Mock(), stack=Mock()), patch.object(
+                release, "verify_images") as verify, patch.object(sys, "stdin", stdin), redirect_stdout(output):
+            update.bootstrap("bot.example.test", "owner@example.test", self.old.version)
+            verify.assert_called_once_with(self.old)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
+        values = dict(line.split("=", 1) for line in self.env.read_text().splitlines())
+        self.assertEqual(values["GOOGLE_OAUTH_CLIENT_SECRET"], "synthetic-credential")
+        secrets = [values[key] for key in (
+            "POSTGRES_PASSWORD", "OWNBOT_DB_PASSWORD", "BETTER_AUTH_SECRET", "OWNBOT_SECRETS_KEY",
+            "SANDBOX_SUPERVISOR_TOKEN", "SUPERVISOR_MASTER_KEY", "SANDBOX_SCREEN_KEY",
+        )]
+        self.assertEqual(len(set(secrets)), len(secrets))
+        self.assertTrue(all(len(value) == 64 for value in secrets))
+
+    def test_failed_smoke_restores_the_previous_manifest_and_environment_then_restarts(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            events, error = self.run_apply(fail_smoke=True)
+        self.assertIn("previous release manifest and stack were restored", error)
+        self.assertEqual(events[:3], [("backup",), ("pull",), ("switch", self.new.commit)])
+        self.assertEqual(events[-3:][0], ("switch", self.old.commit))
+        self.assertEqual(events[-2][:7], ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout"))
+        self.assertEqual(events[-1], ("smoke",))
+        self.assertEqual(self.env.read_text(), self.previous_env)
+        self.assertEqual(self.manifest_path.read_text(), self.old.text)
+        self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.recovery.exists())
+
+    def test_rollback_failure_retains_the_recovery_checkpoint(self):
+        with redirect_stderr(io.StringIO()):
+            _, error = self.run_apply(fail_smoke=True, fail_rollback=True)
+        self.assertIn("Update and rollback failed", error)
+        self.assertEqual((self.recovery / release.ASSET).read_text(), self.old.text)
+
+    def test_accepts_a_release_only_after_smoke_and_preserves_other_env_values(self):
+        events, error = self.run_apply()
+        self.assertEqual(error, "")
+        self.assertEqual(events[-1], ("smoke",))
+        self.assertEqual(self.manifest_path.read_text(), self.new.text)
+        self.assertIn("BETTER_AUTH_SECRET=synthetic-private-value\n", self.env.read_text())
+        self.assertIn(f"OWNBOT_APP_DIGEST={self.new.pins['OWNBOT_APP_DIGEST']}\n", self.env.read_text())
+        self.assertFalse(self.recovery.exists())

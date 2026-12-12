@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "execution_intent" jsonb;

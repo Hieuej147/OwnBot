@@ -1,0 +1,14 @@
+[project]
+name = "ownbot-mcp"
+version = "0.1.0"
+description = "Sample MCP server for trying OwnBot's MCP connectors."
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+dependencies = [
+    "mcp==2.3.0",
+]
+
+[tool.uv]
+package = false
+# Wheels only: no package's build script ever runs (the uv side of `pnpm install --ignore-scripts`).
+no-build = true

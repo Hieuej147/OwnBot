@@ -1,0 +1,120 @@
+import {
+  INTERRUPTED_RUN_ERROR_MESSAGE,
+  PROVIDER_RUN_ERROR_MESSAGES,
+  REFUSED_RUN_ERROR_MESSAGE,
+  REMOTE_RUN_ERROR_MESSAGE,
+  TIMEOUT_RUN_ERROR_MESSAGE,
+} from "@ownbot/contracts";
+
+/** What went wrong, coarsely; the avatar shows a rate limit differently from any other failure. */
+export type RunErrorKind = "rate-limit" | "unauthorized" | "forbidden" | "timeout" | "unavailable" | "network" | "unknown";
+
+export interface RunErrorDescription {
+  kind: RunErrorKind;
+  title: string;
+  /** One sentence on what the user can do. */
+  hint: string;
+}
+
+const RULES: readonly { test: RegExp; description: RunErrorDescription }[] = [
+  {
+    test: /\b429\b|rate.?limit|too many requests/i,
+    description: {
+      kind: "rate-limit",
+      title: "Rate limited",
+      hint: "The model provider is receiving too many requests. Wait a moment, then try again.",
+    },
+  },
+  {
+    test: /\b401\b|unauthori[sz]ed/i,
+    description: {
+      kind: "unauthorized",
+      title: "Not authorised",
+      hint: "The provider or the server rejected the credentials. Check the configuration, then try again.",
+    },
+  },
+  {
+    test: /\b403\b|forbidden/i,
+    description: { kind: "forbidden", title: "Access denied", hint: "The provider refused this request." },
+  },
+  {
+    test: /timeout|timed out/i,
+    description: { kind: "timeout", title: "Timed out", hint: "The bot took too long to answer. Try again." },
+  },
+  {
+    test: /\b5\d\d\b|server error|unavailable/i,
+    description: { kind: "unavailable", title: "Provider unavailable", hint: "The model provider had a problem. Try again shortly." },
+  },
+  {
+    test: /failed to fetch|network|load failed|econnrefused/i,
+    description: { kind: "network", title: "Connection problem", hint: "The server could not be reached. Check your connection." },
+  },
+];
+
+/** RUN_ERROR {code: "interrupted"} always carries this fixed message (@ownbot/contracts). */
+const INTERRUPTED: RunErrorDescription = {
+  kind: "unknown",
+  title: "Interrupted",
+  hint: "The server restarted before the bot finished. Try again.",
+};
+
+const TIMED_OUT: RunErrorDescription = {
+  kind: "timeout",
+  title: "Run timed out",
+  hint: "The run reached its time limit. Try again.",
+};
+
+/** RUN_ERROR {code: "remote"}: the bot's external agent failed, or sent what OwnBot refuses. */
+const REMOTE: RunErrorDescription = {
+  kind: "unavailable",
+  title: "External agent failed",
+  hint: "The bot's external agent failed or sent a response that could not be used. Try again, or check the agent.",
+};
+
+/** RUN_ERROR {code: "refused"}: calling the bot's external agent is not allowed. */
+const REFUSED: RunErrorDescription = {
+  kind: "forbidden",
+  title: "External agent not allowed",
+  hint: "A policy or the server's settings do not allow calling this bot's external agent. Ask the server's operator.",
+};
+
+/** RUN_ERROR {code: "provider"} of a CLI bot: fixed messages, by what the provider reported. */
+const PROVIDER: ReadonlyMap<string, RunErrorDescription> = new Map([
+  [PROVIDER_RUN_ERROR_MESSAGES.limit, {
+    kind: "rate-limit", title: "Usage limit reached",
+    hint: "The provider account has no usage left. Pick another model, add a key or plan in Settings → Providers, or try later.",
+  }],
+  [PROVIDER_RUN_ERROR_MESSAGES.signIn, {
+    kind: "unauthorized", title: "Provider signed out",
+    hint: "Connect the provider again in Settings → Providers, then try again.",
+  }],
+  [PROVIDER_RUN_ERROR_MESSAGES.model, {
+    kind: "unavailable", title: "Model not available",
+    hint: "The provider does not offer this bot's model. Pick another model in the bot's settings.",
+  }],
+  [PROVIDER_RUN_ERROR_MESSAGES.notInstalled, {
+    kind: "unavailable", title: "Provider not installed",
+    hint: "The bot's provider CLI is not installed, or its version was replaced by an app update. Install it in Settings → Providers.",
+  }],
+  [PROVIDER_RUN_ERROR_MESSAGES.other, {
+    kind: "unavailable", title: "Provider failed",
+    hint: "The bot's CLI provider could not finish. Try again; details are in the server log.",
+  }],
+] satisfies [string, RunErrorDescription][]);
+
+const FALLBACK: RunErrorDescription = { kind: "unknown", title: "Something went wrong", hint: "The run failed. Try again." };
+
+/**
+ * A short, fixed description of a failed run. The raw message is only matched, never shown: it
+ * comes from the network or a provider and may carry text that does not belong on screen.
+ */
+export function describeRunError(message: string | undefined): RunErrorDescription {
+  if (!message) return FALLBACK;
+  if (message === INTERRUPTED_RUN_ERROR_MESSAGE) return INTERRUPTED;
+  if (message === TIMEOUT_RUN_ERROR_MESSAGE) return TIMED_OUT;
+  if (message === REMOTE_RUN_ERROR_MESSAGE) return REMOTE;
+  if (message === REFUSED_RUN_ERROR_MESSAGE) return REFUSED;
+  const provider = PROVIDER.get(message);
+  if (provider) return provider;
+  return RULES.find((rule) => rule.test.test(message))?.description ?? FALLBACK;
+}

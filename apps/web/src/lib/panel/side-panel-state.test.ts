@@ -1,0 +1,114 @@
+import { JSDOM } from "jsdom";
+import { createElement, useEffect } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  readSidePanelState,
+  sidePanelStorageKey,
+  useSidePanelState,
+  writeSidePanelState,
+  availablePanelFaces,
+} from "./side-panel-state";
+
+const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/" });
+Object.assign(globalThis, {
+  window: dom.window,
+  document: dom.window.document,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+test("remembers open faces per (user, bot) in localStorage and migrates legacy computer state", () => {
+  const keyA = sidePanelStorageKey("user-1", "bot-a")!;
+  const keyB = sidePanelStorageKey("user-1", "bot-b")!;
+  const keyOtherUser = sidePanelStorageKey("user-2", "bot-a")!;
+
+  expect(readSidePanelState(keyA)).toEqual({ open: false, tabs: [], active: null });
+
+  window.localStorage.setItem(keyA, "computer");
+  expect(readSidePanelState(keyA)).toEqual({ open: true, tabs: ["computer"], active: "computer" });
+
+  writeSidePanelState(keyA, { open: true, tabs: ["computer", "settings"], active: "settings" });
+  writeSidePanelState(keyB, { open: true, tabs: ["routines"], active: "routines" });
+
+  expect(readSidePanelState(keyA)).toEqual({ open: true, tabs: ["computer", "settings"], active: "settings" });
+  expect(readSidePanelState(keyB)).toEqual({ open: true, tabs: ["routines"], active: "routines" });
+  expect(readSidePanelState(keyOtherUser)).toEqual({ open: false, tabs: [], active: null });
+});
+
+test("handles localStorage failures gracefully with try/catch", () => {
+  const key = sidePanelStorageKey("user-1", "bot-a")!;
+  const proto = Object.getPrototypeOf(window.localStorage) as Storage;
+  vi.spyOn(proto, "getItem").mockImplementation(() => {
+    throw new Error("storage blocked");
+  });
+  vi.spyOn(proto, "setItem").mockImplementation(() => {
+    throw new Error("quota exceeded");
+  });
+  vi.spyOn(proto, "removeItem").mockImplementation(() => {
+    throw new Error("storage blocked");
+  });
+
+  expect(readSidePanelState(key)).toEqual({ open: false, tabs: [], active: null });
+  expect(() => writeSidePanelState(key, { open: true, tabs: ["files"], active: "files" })).not.toThrow();
+  expect(() => writeSidePanelState(key, { open: false, tabs: [], active: null })).not.toThrow();
+});
+
+test("useSidePanelState isolates remembered faces when switching bots", async () => {
+  const keyA = sidePanelStorageKey("user-1", "bot-a")!;
+  const keyB = sidePanelStorageKey("user-1", "bot-b")!;
+  writeSidePanelState(keyA, { open: true, tabs: ["settings"], active: "settings" });
+  writeSidePanelState(keyB, { open: true, tabs: ["files"], active: "files" });
+
+  let latest!: ReturnType<typeof useSidePanelState>;
+  function Harness({ botId }: { botId: string }) {
+    const state = useSidePanelState("user-1", botId, false);
+    useEffect(() => {
+      latest = state;
+    });
+    return null;
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(createElement(Harness, { botId: "bot-a" }));
+    });
+    expect(latest.open).toBe(true);
+    expect(latest.active).toBe("settings");
+
+    await act(async () => {
+      root.render(createElement(Harness, { botId: "bot-b" }));
+    });
+    expect(latest.open).toBe(true);
+    expect(latest.active).toBe("files");
+    expect(readSidePanelState(keyA).active).toBe("settings");
+
+    await act(async () => {
+      latest.openFace("routines");
+    });
+    expect(latest.tabs).toEqual(["files", "routines"]);
+    expect(latest.active).toBe("routines");
+    expect(readSidePanelState(keyB)).toEqual({ open: true, tabs: ["files", "routines"], active: "routines" });
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+test("a bot's panel offers its computer, files and routines whatever runs it; a group chat has no bot computer", () => {
+  expect(availablePanelFaces({ threadId: undefined, groupChat: undefined })).toEqual(["computer", "files", "routines", "settings"]);
+  expect(availablePanelFaces({ threadId: "t", groupChat: false })).toEqual(["computer", "files", "routines", "settings"]);
+  expect(availablePanelFaces({ threadId: "t", groupChat: true })).toEqual(["routines", "settings"]);
+  expect(availablePanelFaces({ threadId: "t", groupChat: undefined })).toEqual(["routines", "settings"]);
+});

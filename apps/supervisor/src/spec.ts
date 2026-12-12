@@ -1,0 +1,322 @@
+import { createHash, createHmac } from "node:crypto";
+import { type EgressPolicy, type SandboxProfile, SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_EGRESS_PROXY_URL, TEAM_CLI_LOGIN, TEAM_COMPUTER_BOTS, TEAM_COMPUTER_SHARED } from "../../../packages/contracts/src/sandbox.ts";
+import { PROVIDER_HOME, PROVIDER_RUNTIME, TEAM_LOGIN_SUBPATH, type inspectProviderRelease, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
+import { planProviderConfigMounts } from "./provider-config.ts";
+import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./read-only-volumes.ts";
+
+/**
+ * Names, labels, tokens and the container spec of a bot's computer. Pure: the
+ * supervisor derives everything from validated ids and its own configuration, never from a
+ * request (no Docker option, image, mount, env or name comes from a caller).
+ */
+
+export interface SupervisorConfig {
+  /** Namespace of this deployment's resources: [a-z0-9-]{1,24}. */
+  deployment: string;
+  /** Pinned image reference (name@sha256:...): never pulled, never built here. */
+  image: string;
+  /** The egress proxy image (apps/egress-proxy), pinned the same way. */
+  proxyImage: string;
+  /** The operator's resolvers the proxies use (IPv4); empty: Docker's default. */
+  egressDns: string[];
+  /** HMAC key the per-generation computer tokens derive from; never leaves the supervisor. */
+  masterKey: string;
+  limits: ComputerLimits;
+}
+
+export interface ComputerLimits {
+  memoryBytes: number;
+  nanoCpus: number;
+  pids: number;
+}
+
+/**
+ * Defaults and ceilings of an operator override: never 0 or unlimited. Defaults
+ * follow rakazo (computer-spec.ts): a desktop with Chromium and a CLI agent use thousands of threads.
+ */
+export const DEFAULT_LIMITS: ComputerLimits = { memoryBytes: 2 * 1024 ** 3, nanoCpus: 2_000_000_000, pids: 2048 };
+export const LIMIT_CEILINGS: ComputerLimits = { memoryBytes: 8 * 1024 ** 3, nanoCpus: 8_000_000_000, pids: 4096 };
+
+export const COMPUTER_PORT = 4100;
+export const COMPUTER_UID = "1000:1000";
+export const DESKTOP_UID = "1001:1001";
+
+export const LABEL = {
+  managed: "ownbot.managed",
+  deployment: "ownbot.deployment",
+  owner: "ownbot.owner",
+  bot: "ownbot.bot",
+  team: "ownbot.team",
+  generation: "ownbot.generation",
+  fence: "ownbot.fence",
+  boot: "ownbot.boot",
+  spec: "ownbot.spec",
+  kind: "ownbot.kind",
+  /** A proxy's policy: its revision, and the hash of what it enforces. */
+  egressRevision: "ownbot.egress-revision",
+  egress: "ownbot.egress",
+} as const;
+
+export type ResourceKind = "computer" | "network" | "workspace" | "browser-profile" | "proxy" | "outbound" | "skills" | "provider-config" | "cli-state";
+
+export interface TeamWorkspace {
+  key: string;
+  sharedVolume?: string;
+}
+
+const compactId = (botId: string): string => botId.replaceAll("-", "").toLowerCase();
+
+/**
+ * Docker names of a bot's resources: derived from its validated UUID and the deployment. Bridge names fit Linux's 15-byte limit and
+ * encode the network role so the host firewall can match a family of bridges.
+ */
+export function resourceNames(config: Pick<SupervisorConfig, "deployment">, botId: string, ownerKey?: string) {
+  const id = ownerKey
+    ? createHash("sha256").update(`${botId}|${ownerKey}`).digest("hex").slice(0, 32)
+    : compactId(botId);
+  const bridge = createHash("sha256").update(`ownbot.bridge.v1|${config.deployment}|${id}`).digest();
+  const computerBridge = bridge.toString("base64url").slice(0, 6);
+  return {
+    container: `ownbot-${config.deployment}-c-${id}`,
+    network: `ownbot-${config.deployment}-n-${id}`,
+    volume: `ownbot-${config.deployment}-w-${id}`,
+    browserProfile: `ownbot-${config.deployment}-b-${id}`,
+    cliState: `ownbot-${config.deployment}-cli-${id}`,
+    proxy: `ownbot-${config.deployment}-p-${id}`,
+    outbound: `ownbot-${config.deployment}-o-${id}`,
+    internalBridge: `ownbot-ci${computerBridge}`,
+    routedBridge: `ownbot-cr${computerBridge}`,
+    outboundBridge: `obo${bridge.toString("hex").slice(0, 12)}`,
+  };
+}
+
+/** The labels every resource of a bot carries; checked in full before it is used, adopted or removed. */
+export function ownerLabels(config: Pick<SupervisorConfig, "deployment">, ownerKey: string, botId: string, kind: ResourceKind): Record<string, string> {
+  return {
+    [LABEL.managed]: "true",
+    [LABEL.deployment]: config.deployment,
+    [LABEL.owner]: ownerKey,
+    [LABEL.bot]: botId.toLowerCase(),
+    [LABEL.kind]: kind,
+  };
+}
+
+/** Whether `labels` carry every one of `expected` exactly. */
+export function labelsMatch(labels: Record<string, string> | undefined, expected: Record<string, string>): boolean {
+  return labels !== undefined && Object.entries(expected).every(([key, value]) => labels[key] === value);
+}
+
+/** The 256-bit token of one computer generation: HMAC of the master key, never a global token. */
+export function computerToken(config: Pick<SupervisorConfig, "masterKey" | "deployment">, ownerKey: string, botId: string, generation: number, boot?: string): string {
+  const scope = `ownbot.computer.v1|${config.deployment}|${ownerKey}|${botId.toLowerCase()}|${generation}`;
+  return createHmac("sha256", config.masterKey).update(boot ? `${scope}|${boot}` : scope).digest("hex");
+}
+
+export const cliStateVolume = (names: ReturnType<typeof resourceNames>, provider: string) => `${names.cliState}-${provider}`;
+
+/** The container create options of a computer (a Docker Engine API ContainerCreate body). */
+export interface ComputerSpec {
+  name: string;
+  body: {
+    Image: string;
+    User: string;
+    Env: string[];
+    OpenStdin: true;
+    StdinOnce: true;
+    AttachStdin: true;
+    Tty: false;
+    Labels: Record<string, string>;
+    ExposedPorts: Record<string, Record<string, never>>;
+    HostConfig: {
+      NetworkMode: string;
+      Dns?: string[];
+      Mounts: Array<{ Type: "volume"; Source: string; Target: string; ReadOnly: boolean; VolumeOptions?: { NoCopy: true } } | ReadOnlyMount>;
+      ReadonlyRootfs: true;
+      CapDrop: ["ALL"];
+      CapAdd: [];
+      SecurityOpt: ["no-new-privileges:true"];
+      Privileged: false;
+      Init: true;
+      Tmpfs: Record<string, string>;
+      ShmSize: number;
+      Memory: number;
+      MemorySwap: number;
+      NanoCpus: number;
+      PidsLimit: number;
+      LogConfig: { Type: "json-file"; Config: { "max-size": string; "max-file": string } };
+      RestartPolicy: { Name: "no" };
+      PortBindings: Record<string, never>;
+      PublishAllPorts: false;
+      IpcMode: "private";
+      PidMode: "";
+      UsernsMode: "";
+      Devices: [];
+    };
+  };
+}
+
+/**
+ * The computer of `botId` at `generation`: UID 1000, no capability, no new privileges, default
+ * seccomp, read-only rootfs, scoped workspace and desktop volumes, noexec tmpfs, bounded memory/CPU/pids
+ * and log, only its own bot network, nothing published, no host mount, device or namespace.
+ * The token is the only secret it gets, on stdin (the API makes itself undumpable before reading it).
+ */
+export function computerSpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, profile: SandboxProfile = "tool", release?: ReturnType<typeof inspectProviderRelease>, webAccess = false, skillMounts: readonly ReadOnlyMount[] = [], names = resourceNames(config, botId), team?: TeamWorkspace): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
+  const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
+  const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
+    { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },
+    { Type: "volume", Source: names.browserProfile, Target: "/var/lib/ownbot-desktop", ReadOnly: false },
+  ];
+  if (team) mounts.push({ Type: "volume", Source: names.volume, Target: `${TEAM_COMPUTER_BOTS}/${botId.toLowerCase()}`, ReadOnly: false, VolumeOptions: { NoCopy: true } });
+  if (team?.sharedVolume) mounts.push({ Type: "volume", Source: team.sharedVolume, Target: TEAM_COMPUTER_SHARED, ReadOnly: false });
+  let credentialMount: ReadOnlyMount | undefined;
+  if (release) {
+    const volumes = providerVolumeNames(config.deployment, release);
+    if (team && !supportsTeamLogin(release)) throw new Error("Provider is Private-only");
+    mounts.push(
+      { Type: "volume", Source: volumes.runtime, Target: PROVIDER_RUNTIME, ReadOnly: true },
+      { Type: "volume", Source: team ? cliStateVolume(names, release.id) : volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
+    );
+    if (team) {
+      credentialMount = readOnlyMount(volumes.home, TEAM_CLI_LOGIN, TEAM_LOGIN_SUBPATH);
+      mounts.push(credentialMount);
+    }
+  }
+  mounts.push(...skillMounts);
+  const providerConfig = release && planProviderConfigMounts(config, ownerKey, botId, release);
+  if (providerConfig) mounts.push(...providerConfig.mounts);
+  const base = {
+    Image: config.image,
+    User: COMPUTER_UID,
+    ExposedPorts: { [`${COMPUTER_PORT}/tcp`]: {} },
+    HostConfig: {
+      NetworkMode: names.network,
+      ...(webAccess && config.egressDns.length > 0 ? { Dns: [...config.egressDns] } : {}),
+      Mounts: mounts,
+      ReadonlyRootfs: true as const,
+      CapDrop: ["ALL"] as ["ALL"],
+      CapAdd: [] as [],
+      SecurityOpt: ["no-new-privileges:true"] as ["no-new-privileges:true"],
+      Privileged: false as const,
+      // docker-init (tini) at PID 1 reaps orphans a command leaves (they would fill PidsLimit). It holds
+      // no secret: the token comes on stdin (startContainer), never in an environment.
+      Init: true as const,
+      Tmpfs: {
+        "/tmp": "rw,nosuid,nodev,noexec,size=256m",
+        "/run": "rw,nosuid,nodev,noexec,size=16m",
+        "/opt/ownbot/desktop-run": "rw,nosuid,nodev,noexec,size=16m,uid=1001,gid=1001,mode=0711",
+      },
+      ShmSize: 256 * 1024 * 1024,
+      Memory: memory,
+      MemorySwap: memory,
+      NanoCpus: profile === "agent" ? Math.max(config.limits.nanoCpus, 2_000_000_000) : config.limits.nanoCpus,
+      PidsLimit: config.limits.pids,
+      LogConfig: { Type: "json-file" as const, Config: { "max-size": "10m", "max-file": "3" } },
+      RestartPolicy: { Name: "no" as const },
+      PortBindings: {},
+      PublishAllPorts: false as const,
+      IpcMode: "private" as const,
+      PidMode: "" as const,
+      UsernsMode: "" as const,
+      Devices: [] as [],
+    },
+  };
+  // The hash covers the spec without the secret or the generation: a changed spec replaces the computer.
+  const desktopEnv = ["OWNBOT_MANAGED_DESKTOP=1", `HTTPS_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, `HTTP_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, "NO_PROXY="];
+  const webEnv = webAccess ? ["OWNBOT_WEB_ACCESS=true"] : [];
+  const signedInFile = team ? undefined : release?.signedInFile;
+  const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
+  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv })).digest("hex");
+  return {
+    name: names.container,
+    specHash,
+    providerConfig,
+    credentialMount,
+    body: {
+      ...base,
+      Env: [
+        ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
+        ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
+        `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),
+        // How the computer starts the provider CLI: no secret, the sign-in stays in the home volume.
+        ...(release ? [
+          `OWNBOT_AGENT_PROVIDER=${release.id}`, `OWNBOT_AGENT_ENTRY=${PROVIDER_RUNTIME}/${release.entry}`,
+          `OWNBOT_AGENT_ENV=${JSON.stringify(agentEnv)}`,
+          ...(release.key ? [`OWNBOT_AGENT_KEY_ENV=${release.key}`] : []),
+          ...(credentialMount ? ["OWNBOT_AGENT_TEAM_KEY=1"] : []),
+          ...(signedInFile ? [`OWNBOT_AGENT_SIGNED_IN_FILE=${signedInFile}`] : []),
+        ] : []),
+      ],
+      // The token is written once on stdin at start and closed: it is in no environ (/proc of any
+      // process, docker inspect) and only in the memory of the API, undumpable before it reads it.
+      OpenStdin: true as const,
+      StdinOnce: true as const,
+      AttachStdin: true as const,
+      Tty: false as const,
+      Labels: { ...ownerLabels(config, ownerKey, botId, "computer"), [LABEL.generation]: String(generation), [LABEL.spec]: specHash, ...(team ? { [LABEL.team]: team.key } : {}) },
+    },
+  };
+}
+
+/** Any container this supervisor creates (a Docker Engine API ContainerCreate body with labels). */
+export interface ContainerSpec {
+  name: string;
+  body: { Labels: Record<string, string>; [field: string]: unknown };
+}
+
+/** A proxy's limits: a small Go process; fixed, not operator-tunable. */
+export const PROXY_LIMITS = { memoryBytes: 64 * 1024 * 1024, nanoCpus: 500_000_000, pids: 64 } as const;
+export const PROXY_UID = "65534:65534";
+
+/** The hash of what a proxy enforces: a changed revision or host list replaces the proxy. */
+export function egressPolicyHash(policy: EgressPolicy): string {
+  return createHash("sha256").update(JSON.stringify(["ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist"])).digest("hex");
+}
+
+/**
+ * The egress proxy of `botId` at `generation`: the proxy image as 65534, no
+ * capability, no new privileges, read-only rootfs, small limits, no mount, nothing published, no
+ * forwarding between its interfaces. On the bot's network under the alias the computer
+ * dials. Allowlist mode also connects the bot's outbound network before start. Its only input
+ * is the policy JSON rendered here from validated data (never raw configuration from a caller).
+ */
+export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: EgressPolicy, names = resourceNames(config, botId)): ContainerSpec & { policyHash: string } {
+  const policyHash = egressPolicyHash(policy);
+  return {
+    name: names.proxy,
+    policyHash,
+    body: {
+      Image: config.proxyImage,
+      User: PROXY_UID,
+      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({ revision: policy.revision, hosts: policy.hosts, ...(policy.mode === "open" ? { mode: "open" } : {}) })}`],
+      ExposedPorts: { [`${SANDBOX_EGRESS_PROXY_PORT}/tcp`]: {} },
+      Labels: {
+        ...ownerLabels(config, ownerKey, botId, "proxy"),
+        [LABEL.generation]: String(generation),
+        [LABEL.egressRevision]: String(policy.revision),
+        [LABEL.egress]: policyHash,
+      },
+      HostConfig: {
+        NetworkMode: names.network,
+        ReadonlyRootfs: true,
+        CapDrop: ["ALL"],
+        CapAdd: [],
+        SecurityOpt: ["no-new-privileges:true"],
+        Privileged: false,
+        Memory: PROXY_LIMITS.memoryBytes,
+        MemorySwap: PROXY_LIMITS.memoryBytes,
+        NanoCpus: PROXY_LIMITS.nanoCpus,
+        PidsLimit: PROXY_LIMITS.pids,
+        Sysctls: { "net.ipv4.ip_forward": "0" },
+        ...(config.egressDns.length > 0 ? { Dns: [...config.egressDns] } : {}),
+        LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } },
+        RestartPolicy: { Name: "no" },
+        PortBindings: {},
+        PublishAllPorts: false,
+        IpcMode: "private",
+        Devices: [],
+      },
+      NetworkingConfig: { EndpointsConfig: { [names.network]: { Aliases: [SANDBOX_EGRESS_PROXY_HOST] } } },
+    },
+  };
+}

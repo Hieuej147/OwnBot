@@ -1,0 +1,61 @@
+{
+	admin off
+	persist_config off
+	log {
+		exclude http.log.error
+	}
+}
+
+{$OWNBOT_HOST} {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			request>headers>Authorization delete
+			request>headers>Proxy-Authorization delete
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			resp_headers>Set-Cookie delete
+			resp_headers>Location delete
+			# Screen and terminal capabilities are path segments. OAuth codes can appear in the query.
+			request>uri regexp "(^/screen/)[^/?#]+|([?]).*" "${1}${2}REDACTED"
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+	}
+
+	@api path /health /api /api/*
+	handle @api {
+		# Caddy flushes SSE immediately and cancels a disconnected client's upstream request.
+		reverse_proxy 127.0.0.1:3000 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
+	handle /screen/* {
+		reverse_proxy 127.0.0.1:4301
+	}
+
+	# The opaque page viewer supplies its own policy for the bot's HTML.
+	handle /html-page-viewer.html {
+		header Content-Security-Policy "sandbox allow-scripts; frame-ancestors https://{$OWNBOT_HOST}"
+		root * /srv
+		file_server
+	}
+
+	handle /assets/* {
+		root * /srv
+		file_server
+	}
+
+	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' wss://{$OWNBOT_HOST}; frame-src 'self' data: blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'none'; form-action 'self'"
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

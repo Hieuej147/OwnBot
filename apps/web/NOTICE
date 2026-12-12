@@ -1,0 +1,26 @@
+Rakazo
+Copyright 2026 Rakazo contributors
+Licensed under Apache-2.0. See ../supervisor/scripts/LICENSE.rakazo.
+
+The S5 Computer panel adapts these files from Rakazo revision 12df02ee5:
+
+  apps/web/src/pages/shell/computer-{panel,overlay,view,release-actions}.tsx
+    -> src/components/panel/computer-{panel,overlay,view,release-actions}.tsx
+  apps/web/src/pages/shell/use-computer.tsx and apps/web/src/lib/computer-screen.ts
+    -> src/lib/panel/use-computer.ts and src/components/panel/computer-view.tsx
+  apps/web/src/components/ComputersUnavailableHint.tsx
+    -> the unavailable state in src/components/panel/computer-panel.tsx
+  apps/web/src/lib/right-panel-state.ts -> src/lib/panel/side-panel-state.ts
+
+The unified right panel and Computer preview/overlay adapt these files from Rakazo:
+
+  apps/web/src/pages/shell/bot-panel.tsx
+    -> src/components/panel/computer-panel.tsx and src/components/panel/right-panel.tsx
+  apps/web/src/pages/shell/computer-{panel,overlay}.tsx
+    -> src/components/panel/computer-{panel,overlay}.tsx
+  apps/web/src/pages/shell/use-right-panel.ts and apps/web/src/lib/right-panel-state.ts
+    -> src/lib/panel/side-panel-state.ts
+
+OwnBot uses its own shadcn-style components, private bot computers, the S3
+isolated relay and short-lived owner capabilities. The iframe connection status
+pattern also informs ../agent-computer/desktop/embed.html.

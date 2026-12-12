@@ -1,0 +1,13 @@
+{
+  "name": "@ownbot/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ownbot/contracts": "*",
+    "cel-js": "0.8.2"
+  }
+}

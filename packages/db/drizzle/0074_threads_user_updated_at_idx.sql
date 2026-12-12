@@ -1,0 +1,1 @@
+CREATE INDEX "threads_user_id_updated_at_idx" ON "threads" USING btree ("user_id","updated_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "threads"."archived_at" is null;

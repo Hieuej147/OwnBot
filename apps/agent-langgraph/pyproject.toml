@@ -1,0 +1,20 @@
+[project]
+name = "ownbot-agent-langgraph"
+version = "0.1.0"
+description = "Sample external AG-UI agent for OwnBot using LangGraph."
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+dependencies = ["ownbot-agent-kit[a2ui,langgraph,serve,test]", "langchain-openai==1.7.0"]
+
+[tool.uv.sources]
+ownbot-agent-kit = { path = "../../packages/agent-kit", editable = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+
+[tool.uv]
+# Every package in uv.lock was published at least 14 days before it was locked (last: 2026-12-06).
+exclude-newer = "2026-11-21T00:00:00Z"
+package = false
+# Wheels only: no package's build script ever runs (the uv side of `pnpm install --ignore-scripts`).
+no-build = true

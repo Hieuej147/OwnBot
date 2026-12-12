@@ -1,0 +1,1 @@
+CREATE INDEX "events_thread_id_run_id_idx" ON "events" USING btree ("thread_id","run_id");

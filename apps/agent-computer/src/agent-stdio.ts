@@ -1,0 +1,256 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { constants as osConstants } from "node:os";
+import { join } from "node:path";
+import type { Duplex } from "node:stream";
+import {
+  AGENT_STDIO_MAX_BYTES,
+  AGENT_STDIO_MAX_CHUNK,
+  AgentStdioInputSchema,
+  AgentStdioRequestSchema,
+  agentKeyEnvironment,
+  readAgentStdioLines,
+  AGENT_STDIO_INPUT_MAX_LINE,
+  AGENT_STDIO_MAX_LINE,
+  TEAM_CLI_LOGIN,
+  type AgentStdioFailure,
+  type SandboxAuthority,
+} from "../../../packages/contracts/src/sandbox.ts";
+import { openMcpRelay } from "./mcp-relay.ts";
+import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
+import { COMMAND_ENV, KILL_GRACE_MS, killSession } from "./shell.ts";
+import type { Workspace } from "./workspace.ts";
+
+/** Where the provider's sign-in lives (the home volume) and the file its pasted API key is in. */
+const PROVIDER_HOME = "/opt/ownbot/provider-home";
+const PROVIDER_KEY_FILE = `${PROVIDER_HOME}/.ownbot-api-key`;
+
+export interface AgentProfile {
+  command: string;
+  args: string[];
+  /** Replaces COMMAND_ENV's HOME and adds the provider's own settings (telemetry and updates off). */
+  env?: Readonly<Record<string, string>>;
+  /** The variable the pasted API key goes in, read from the home volume when the CLI starts. */
+  keyEnv?: string;
+  signedInFile?: string;
+  teamKey?: true;
+}
+
+/**
+ * The catalog `{profiles: {key: {command, args}}}`: absolute executables outside the workspace and
+ * the temporary directories only, never a script the bot could have written. Missing file: no profile.
+ */
+export function loadAgentCatalog(path: string): ReadonlyMap<string, AgentProfile> {
+  if (!existsSync(path)) return new Map();
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as { profiles?: Record<string, { command?: unknown; args?: unknown }> };
+  const profiles = new Map<string, AgentProfile>();
+  for (const [key, entry] of Object.entries(parsed.profiles ?? {})) {
+    const { command, args = [] } = entry;
+    const valid =
+      /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/.test(key) &&
+      typeof command === "string" &&
+      command.startsWith("/") &&
+      !/^\/(workspace|tmp|run|proc|dev)(\/|$)/.test(command) &&
+      Array.isArray(args) &&
+      args.every((arg) => typeof arg === "string" && !/^\/(workspace|tmp|run)(\/|$)/.test(arg));
+    if (!valid) throw new Error(`invalid agent catalog entry ${JSON.stringify(key)}`);
+    profiles.set(key, { command: command as string, args: args as string[] });
+  }
+  return profiles;
+}
+
+/**
+ * The image's catalog plus, in a provider's agent computer, that provider's locked CLI under its
+ * id (the supervisor's OWNBOT_AGENT_* settings). Anything malformed fails startup.
+ */
+export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJS.ProcessEnv): ReadonlyMap<string, AgentProfile> {
+  const provider = env.OWNBOT_AGENT_PROVIDER;
+  if (!provider) return base;
+  const entry = env.OWNBOT_AGENT_ENTRY ?? "";
+  const pairs = JSON.parse(env.OWNBOT_AGENT_ENV ?? "[]") as unknown;
+  const keyEnv = env.OWNBOT_AGENT_KEY_ENV;
+  const teamKey = env.OWNBOT_AGENT_TEAM_KEY === "1";
+  const signedInFile = env.OWNBOT_AGENT_SIGNED_IN_FILE;
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(provider) || !entry.startsWith("/opt/ownbot/provider-runtime/") || entry.includes("..")
+    || !Array.isArray(pairs) || !pairs.every((pair) => typeof pair === "string" && /^[A-Z_][A-Z0-9_]*=/.test(pair))
+    || (keyEnv !== undefined && !/^[A-Z_][A-Z0-9_]*$/.test(keyEnv)) || (teamKey && !keyEnv)
+    || (signedInFile !== undefined && (!signedInFile.startsWith(`${PROVIDER_HOME}/`) || signedInFile.includes("..")))) {
+    throw new Error("invalid agent provider settings");
+  }
+  const settings = Object.fromEntries((pairs as string[]).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+  return new Map<string, AgentProfile>([...base, [provider, { command: entry, args: [], env: settings, keyEnv, signedInFile, ...(teamKey ? { teamKey: true } : {}) }]]);
+}
+
+export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-api-key`): Record<string, string> {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const file = fstatSync(fd);
+    if (!file.isFile() || file.size < 1 || file.size > 4096) throw new Error("Invalid Team provider key");
+    const key = agentKeyEnvironment(keyEnv, readFileSync(fd, "utf8"));
+    if (!Object.keys(key).length) throw new Error("Invalid Team provider key");
+    return key;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function profileEnv(profile: AgentProfile): Record<string, string> {
+  const env: Record<string, string> = { ...COMMAND_ENV, ...profile.env };
+  if (profile.keyEnv && profile.teamKey) Object.assign(env, readTeamKey(profile.keyEnv));
+  else if (profile.keyEnv && existsSync(PROVIDER_KEY_FILE)) Object.assign(env, agentKeyEnvironment(profile.keyEnv, readFileSync(PROVIDER_KEY_FILE, "utf8")));
+  return env;
+}
+
+export interface AgentStdioOptions {
+  catalog: ReadonlyMap<string, AgentProfile>;
+  workspace: Workspace;
+  checkAuthority(authority: SandboxAuthority, signature: string): boolean;
+  onAuthorized?(authority: SandboxAuthority): void;
+  strays(): number[];
+  retire(): void;
+}
+
+function write(stream: NodeJS.WritableStream, data: string | Buffer): Promise<void> {
+  return new Promise((resolve, reject) => stream.write(data, (error) => error ? reject(error) : resolve()));
+}
+
+const frame = (value: unknown): string => `${JSON.stringify(value)}\n`;
+const finish = (socket: Duplex, value: unknown): void => {
+  if (!socket.destroyed) socket.end(frame(value), () => socket.destroy());
+};
+
+export async function serveAgentStdio(socket: Duplex, options: AgentStdioOptions): Promise<void> {
+  const handshake = setTimeout(() => socket.destroy(), 5_000);
+  const lines = readAgentStdioLines(socket.iterator({ destroyOnReturn: false }), AGENT_STDIO_INPUT_MAX_LINE, AGENT_STDIO_MAX_LINE);
+  try {
+    const first = await lines.next();
+    clearTimeout(handshake);
+    const request = AgentStdioRequestSchema.safeParse(first.value);
+    if (!request.success) { finish(socket, { type: "error", code: "invalid_request" }); return; }
+    const { authority, signature, profile, cwd, args = [], relay = false } = request.data;
+    if (!options.checkAuthority(authority, signature)) { finish(socket, { type: "error", code: "authority_refused" }); return; }
+    const executable = options.catalog.get(profile);
+    if (!executable) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
+    const fd = options.workspace.openDirectory(cwd ?? ".");
+    try {
+      options.onAuthorized?.(authority);
+      if (profile === "cursor" && relay && executable.env?.HOME === PROVIDER_HOME) {
+        await enableCursorOwnBotMcp(join(PROVIDER_HOME, ".cursor")).catch(() => {});
+      }
+      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority.expiresAt, relay, options);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    finish(socket, { type: "error", code: "failed" });
+  } finally {
+    clearTimeout(handshake);
+  }
+}
+
+function killGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try { process.kill(-child.pid, signal); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, expiresAt: number, relayed: boolean, options: AgentStdioOptions): Promise<void> {
+  if (socket.destroyed) return;
+  if (expiresAt <= Date.now()) { finish(socket, { type: "exit", code: null, clean: true, failure: "authority_expired" }); return; }
+  if (executable.signedInFile) {
+    const status = await stat(executable.signedInFile).catch(() => undefined);
+    await write(socket, frame({ type: "auth_status", hasSignInFile: Boolean(status?.isFile() && status.size > 0) }));
+  }
+  // The relay is announced before the CLI starts, so the worker can hand its address to the CLI.
+  const relay = relayed ? await openMcpRelay((request) => write(socket, frame(request))) : undefined;
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    if (relay) await write(socket, frame({ type: "relay", port: relay.port, token: relay.token }));
+    // The CLI also finds the relay in its environment (Pi reads it in OwnBot's extension, pi-extension.ts).
+    const env = relay ? { ...profileEnv(executable), OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token } : profileEnv(executable);
+    child = spawn(executable.command, executable.args, { cwd, env, stdio: "pipe", detached: true });
+  } catch {
+    relay?.close();
+    finish(socket, { type: "exit", code: null, clean: true, failure: "spawn_failed" });
+    return;
+  }
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingOutput = 0;
+  let failure: AgentStdioFailure | undefined;
+  const stop = () => {
+    if (killTimer) return;
+    killGroup(child, "SIGTERM");
+    killTimer = setTimeout(() => {
+      killGroup(child, "SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (pendingOutput) socket.destroy();
+    }, KILL_GRACE_MS);
+  };
+  const fail = (reason: AgentStdioFailure) => { failure ??= reason; stop(); };
+  const deadline = setTimeout(() => fail("authority_expired"), Math.max(1, expiresAt - Date.now()));
+  socket.once("close", stop);
+  child.stdin.on("error", () => { if (!killTimer) fail("stdin_failed"); });
+  const exit = new Promise<{ code: number | null; signal?: number }>((resolve) => {
+    child.once("error", () => { fail("spawn_failed"); resolve({ code: null }); });
+    child.once("exit", (code, signal) => {
+      stop();
+      resolve({ code, ...(signal ? { signal: osConstants.signals[signal] } : {}) });
+    });
+  });
+
+  const readInput = async () => {
+    let bytes = 0;
+    let ended = false;
+    for (;;) {
+      const next = await lines.next();
+      if (next.done) { stop(); return; }
+      const parsed = AgentStdioInputSchema.parse(next.value);
+      if (parsed.type === "mcp_response") {
+        relay?.answer(parsed);
+        continue;
+      }
+      if (ended) throw new Error("stdin already closed");
+      if (parsed.type === "eof") {
+        ended = true;
+        child.stdin.end();
+        continue;
+      }
+      const data = Buffer.from(parsed.data, "base64");
+      bytes += data.length;
+      if (data.length > AGENT_STDIO_MAX_CHUNK || bytes > AGENT_STDIO_MAX_BYTES) throw new Error("stdin limit exceeded");
+      try { await write(child.stdin, data); } catch { if (!killTimer) fail("stdin_failed"); return; }
+    }
+  };
+  let outputBytes = 0;
+  const pump = async (type: "stdout" | "stderr") => {
+    for await (const value of child[type]) {
+      const chunk = value as Buffer;
+      outputBytes += chunk.length;
+      if (outputBytes > AGENT_STDIO_MAX_BYTES) { fail("output_limit"); return; }
+      for (let offset = 0; offset < chunk.length; offset += AGENT_STDIO_MAX_CHUNK) {
+        pendingOutput += 1;
+        try {
+          await write(socket, frame({ type, data: chunk.subarray(offset, offset + AGENT_STDIO_MAX_CHUNK).toString("base64") }));
+        } finally {
+          pendingOutput -= 1;
+        }
+      }
+    }
+  };
+
+  void readInput().catch(() => { if (!killTimer) fail("invalid_input"); });
+  const outputFailed = () => fail("output_failed");
+  const [termination] = await Promise.all([exit, pump("stdout").catch(outputFailed), pump("stderr").catch(outputFailed)]);
+  clearTimeout(deadline);
+  clearTimeout(killTimer);
+  socket.removeListener("close", stop);
+  relay?.close();
+  killGroup(child, "SIGKILL");
+  await killSession(child.pid);
+  const clean = options.strays().length === 0;
+  finish(socket, { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) });
+  if (!clean) options.retire();
+}

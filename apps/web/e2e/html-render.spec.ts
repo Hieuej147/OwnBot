@@ -1,0 +1,123 @@
+import { expect, test } from "@playwright/test";
+import { RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
+import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./fixtures/html-page.ts";
+import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
+
+test("contains bot pages and keeps them across reconnect, reload and clear context", async ({ page }, testInfo) => {
+  await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
+    contentType: "application/javascript", body: "document.querySelector('#cdn').textContent = 'CDN loaded';",
+  }));
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  const bot = await openSeededBot(page);
+  const conversation = chat(page);
+  const card = conversation.getByRole("region", { name: `Page made by ${bot.name}`, exact: true });
+  const outer = card.locator("iframe");
+  const content = card.frameLocator("iframe").frameLocator("iframe");
+  await sendMessage(page, HTML_PAGE_PROMPT);
+  await expect(card.getByRole("heading")).toHaveText(HTML_PAGE.title);
+  await expect(outer).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(outer).toHaveAttribute("referrerpolicy", "no-referrer");
+  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, popup blocked, fetch blocked");
+  await expect(content.locator("#cdn")).toHaveText("CDN loaded");
+  const fillsColumn = () => card.evaluate((element) => element.getBoundingClientRect().width
+    === element.closest("[class~='group/message']")!.getBoundingClientRect().width);
+  await expect.poll(fillsColumn).toBe(true);
+  expect(requests.some((path) => path.includes("/api/page-fixture"))).toBe(false);
+  expect(page.context().pages()).toHaveLength(1);
+
+  await content.getByRole("button", { name: "Report height" }).click();
+  await expect.poll(() => outer.evaluate((frame) => frame.getBoundingClientRect().height)).toBe(2000);
+  await page.evaluate(() => {
+    const other = document.createElement("iframe");
+    other.sandbox.add("allow-scripts");
+    other.srcdoc = '<script>parent.postMessage({type:"height",height:80},"*"); parent.postMessage({type:"link",url:"https://forged.test/"},"*"); parent.postMessage("sibling-sent","*")</script>';
+    return new Promise<void>((resolve) => {
+      window.addEventListener("message", function sent(event) {
+        if (event.source !== other.contentWindow || event.data !== "sibling-sent") return;
+        window.removeEventListener("message", sent);
+        other.remove();
+        resolve();
+      });
+      document.body.append(other);
+    });
+  });
+  await expect.poll(() => outer.evaluate((frame) => frame.getBoundingClientRect().height)).toBe(2000);
+  await expect(card.getByRole("link", { name: "Open forged.test" })).toHaveCount(0);
+  await content.getByRole("link", { name: "Read the guide" }).click();
+  await expect(card.getByRole("link", { name: "Open guide.example.test" })).toHaveAttribute("rel", "noopener noreferrer");
+  await card.getByRole("button", { name: "Dismiss link" }).click();
+
+  await page.evaluate(() => {
+    let previous = performance.now();
+    let max = 0;
+    const interval = window.setInterval(() => {
+      const now = performance.now();
+      max = Math.max(max, now - previous);
+      previous = now;
+    }, 20);
+    Object.assign(window, { loopGap: () => { window.clearInterval(interval); return max; } });
+  });
+  await content.getByRole("button", { name: "Run a bounded loop" }).click();
+  await expect(content.getByRole("button", { name: "Loop finished" })).toBeVisible();
+  const gap = await page.evaluate(() => (window as unknown as { loopGap: () => number }).loopGap());
+  testInfo.annotations.push({ type: "main-thread gap", description: `${Math.round(gap)} ms while the frame spun for 700 ms` });
+
+  await Promise.all([
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.ok() && /^\/api\/threads\/[^/]+\/events$/.test(url.pathname) && url.searchParams.has("runId");
+    }),
+    page.reload({ waitUntil: "commit" }),
+  ]);
+  await expect(card).toHaveCount(1);
+  const composer = conversation.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill(RELEASE_CHAT_QUEUE_TURN);
+  await composer.press("Enter");
+  const answer = conversation.getByText(HTML_PAGE_REPLY, { exact: true });
+  await expect(answer).toBeVisible();
+  const answerElement = await answer.elementHandle();
+  expect(await card.evaluate((element, following) => Boolean(element.compareDocumentPosition(following!) & Node.DOCUMENT_POSITION_FOLLOWING), answerElement)).toBe(true);
+  await expectReady(page);
+  await conversation.getByRole("button", { name: "Bot settings", exact: true }).click();
+  const panel = page.getByRole("complementary", { name: "Right panel" });
+  await panel.getByRole("button", { name: /^Model & runtime/ }).click();
+  const remoteFiles = panel.getByRole("checkbox", { name: "Remote files in pages" });
+  await expect(remoteFiles).toBeChecked();
+  await remoteFiles.uncheck();
+  await panel.getByRole("combobox", { name: "Rich UI", exact: true }).selectOption("off");
+  const saved = page.waitForResponse((response) => response.request().method() === "PATCH" && /\/api\/bots\/[^/]+$/.test(new URL(response.url()).pathname));
+  const save = panel.getByRole("button", { name: "Save changes" });
+  await save.click();
+  expect((await saved).ok()).toBe(true);
+  await expect(save).toBeDisabled();
+  await panel.getByRole("button", { name: "Close panel", exact: true }).click();
+
+  await page.reload({ waitUntil: "commit" });
+  // Stored pages mount their iframes when the card is near the viewport.
+  await card.scrollIntoViewIfNeeded();
+  await expect(content.locator("#checks")).toContainText("fetch blocked");
+  await expect(content.locator("#cdn")).toHaveText("CDN absent");
+  await expect(card).toHaveCount(1);
+  const desktop = page.viewportSize();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(content.locator("html")).toHaveCSS("color-scheme", "dark");
+  const bounds = await card.boundingBox();
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  await card.getByRole("button", { name: "Full screen", exact: true }).click();
+  await card.getByRole("button", { name: "Exit full screen", exact: true }).click();
+  if (desktop) await page.setViewportSize(desktop);
+
+  await sendMessage(page, HTML_PAGE_PROMPT);
+  await expect(answer).toHaveCount(2);
+  await expectReady(page);
+  await expect(card).toHaveCount(1);
+
+  await conversation.getByRole("button", { name: "Clear context", exact: true }).click();
+  await page.getByRole("alertdialog", { name: "Clear context?" }).getByRole("button", { name: "Clear context", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await conversation.getByRole("button", { name: "Show earlier messages" }).click();
+  await expect(card).toHaveCount(1);
+});

@@ -1,0 +1,22 @@
+# Adapted failure notification wiring from rakazo/infra/systemd/rakazo-backup-alerts.conf.example.
+[Unit]
+Description=Back up OwnBot production
+Wants=docker.service network-online.target
+After=docker.service network-online.target
+OnFailure=ownbot-alert@%n.service
+
+[Service]
+Type=oneshot
+User=ownbot
+SupplementaryGroups=docker
+WorkingDirectory=/srv/ownbot
+EnvironmentFile=/etc/ownbot/backup.env
+ExecStart=/usr/bin/bash /srv/ownbot/apps/server/production/backup.sh --quiesce
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=true
+NoNewPrivileges=true
+KillMode=mixed
+TimeoutStopSec=5min

@@ -1,0 +1,1 @@
+ALTER TABLE "channel_messages" ADD CONSTRAINT "channel_messages_scope_unique" UNIQUE("id","channel_id","user_id");

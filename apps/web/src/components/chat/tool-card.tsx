@@ -1,0 +1,702 @@
+import { A2UI_PART_NAME, ASK_USER_TOOL, isRichUiTool } from "@ownbot/contracts";
+import { A2uiSurfacePart } from "./a2ui-surface";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { MessageByIndexProvider } from "@assistant-ui/core/react";
+import {
+  MessagePartPrimitive,
+  MessagePrimitive,
+  useAui,
+  useAuiState,
+  type TextMessagePartComponent,
+  type ThreadAssistantMessagePart,
+  type ThreadMessage,
+  type ToolCallMessagePartComponent,
+  type ToolCallMessagePartProps,
+} from "@assistant-ui/react";
+import { type AgUiInterrupt, type AgUiResumeEntry, useAgUiInterrupts, useAgUiSubmitInterruptResponses } from "@assistant-ui/react-ag-ui";
+import { IconAlertCircle, IconBan, IconCheck, IconCircleOff, IconClock, IconLoader2, IconShieldQuestion, IconX } from "@tabler/icons-react";
+import { allowToolForBot } from "../../api/policy-rules";
+import { type BatchOutcome, approvalBatch, asksFromSubagent, isAgentApproval, isHandOff } from "../../lib/chat/approval-batch";
+import { Button } from "../ui/button";
+import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
+import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
+import { ACTIVITY_PART_NAME, reasoningFlags } from "@ownbot/client-core";
+import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
+import { useNow } from "../../hooks/use-now";
+import { liveToolError } from "../../lib/chat/live-tool-errors";
+import { useChatBotId } from "../../lib/chat/chat-bot";
+import { threadActivityParts } from "../../lib/chat/thread-activity";
+import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
+import type { BotRecord } from "../../lib/bots/types";
+import { Avatar } from "../bots/bot-avatar";
+import MarkdownText from "./markdown-text";
+import { Reasoning, reasoningTitle, TurnStepsDisclosure } from "./reasoning";
+import { SkillPackageDetails } from "../skills/skill-package-details";
+
+/** Where react-ag-ui keeps its fields on a message: metadata.custom[AG_UI_METADATA_NAMESPACE]. */
+const AG_UI_NAMESPACE = "agui";
+
+const STATE_ICONS: Record<ToolCardState, ReactNode> = {
+  // The spin stops under reduced motion (styles/index.css): the icon still reads as "in progress".
+  running: <IconLoader2 className="animate-spin" />,
+  waiting: <IconShieldQuestion />,
+  done: <IconCheck />,
+  failed: <IconAlertCircle />,
+  rejected: <IconX />,
+  cancelled: <IconBan />,
+  expired: <IconClock />,
+  stopped: <IconCircleOff />,
+};
+
+const traceStatus = (state: ToolCardState): "running" | "error" | "pending" | undefined =>
+  state === "running" ? "running" : state === "waiting" ? "pending" : state === "done" ? undefined : "error";
+
+interface ToolCardProps {
+  part: ToolCallMessagePartProps;
+  /** What the tool does, in words. */
+  title: string;
+  /** What this call does with its arguments, in words; absent shows nothing. */
+  summary?: ReactNode;
+  showState?: boolean;
+}
+
+const FAILURE_MESSAGES = {
+  not_sent: "Your answer was not sent. Try again.",
+  not_saved: "Always allow was not saved, and nothing was approved. Try again.",
+  saved_not_sent: "Always allow was saved, but this call was not approved. Approve it to run it now.",
+} as const;
+
+/**
+ * The thread a subagent's messages belong to. assistant-ui renders those messages in a readonly
+ * thread (MessagePartPrimitive.Messages) where a card's own respondToApproval does nothing
+ * (ReadonlyThreadRuntimeCore.respondToToolApproval is empty) and react-ag-ui's hooks see no run,
+ * so the outermost card, in the real thread, hands down what answering needs. Null outside.
+ */
+interface ParentThread {
+  interrupts: readonly AgUiInterrupt[];
+  submit: (entries: readonly AgUiResumeEntry[]) => Promise<void>;
+  running: boolean;
+}
+
+const ParentThreadContext = createContext<ParentThread | null>(null);
+
+type Step = Extract<ThreadAssistantMessagePart, { type: "tool-call" }>;
+
+const supersededStep = (part: Pick<Step, "toolName" | "artifact">, error: string | undefined) =>
+  part.toolName === PROVIDER_ACTIVITY_TOOL && (storedToolError(part.artifact) ?? error) === "provider_permission_requested";
+
+function isInlinePart(part: ThreadAssistantMessagePart): boolean {
+  if (part.type === "reasoning") return false;
+  if (part.type === "text") return !!part.text.trim();
+  if (part.type === "data") return part.name !== ACTIVITY_PART_NAME;
+  if (part.type !== "tool-call") return true;
+  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
+  return !!(part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL || isRichUiTool(target)
+    || part.messages?.some((message) => message.status?.type === "requires-action" ||
+      (message.role === "assistant" && message.content.some((child) =>
+        (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
+}
+
+type TurnStep = { messageId: string; messageIndex: number; partIndex: number };
+type TurnSteps = {
+  id: string;
+  running: boolean;
+  waiting: boolean;
+  startedAt: number;
+  endedAt: number;
+  steps: TurnStep[];
+  toolCallIds: Set<string>;
+  reasoningIds: Set<string>;
+  anonymousReasoningCount: number;
+  interrupted: boolean;
+  title?: string | undefined;
+  anchor?: string;
+  finalTextMessageId?: string | undefined;
+};
+type MessageSteps = { turn: TurnSteps; inline: number[] };
+const TurnStepsContext = createContext<{
+  byMessage: ReadonlyMap<string, MessageSteps>;
+  hasActiveSteps: boolean;
+  activityAvatar: ReactNode;
+} | null>(null);
+
+function newTurn(message: ThreadMessage): TurnSteps {
+  const at = message.createdAt.getTime();
+  return {
+    id: message.id, running: false, waiting: false, startedAt: at, endedAt: at, steps: [],
+    toolCallIds: new Set(), reasoningIds: new Set(), anonymousReasoningCount: 0, interrupted: false,
+  };
+}
+
+function collectMessageSteps(
+  turn: TurnSteps, message: ThreadMessage & { role: "assistant" }, messageIndex: number, threadId: string | undefined,
+): MessageSteps {
+  const inline: number[] = [];
+  for (const [partIndex, part] of message.content.entries()) {
+    if (part.type === "tool-call") {
+      turn.finalTextMessageId = undefined;
+      if (supersededStep(part, liveToolError(threadId, part.toolCallId))) continue;
+      // A call still counts when its approval or visual is rendered inline.
+      turn.toolCallIds.add(part.toolCallId);
+    }
+    if (part.type === "text" && part.text.trim()) turn.finalTextMessageId = message.id;
+    const inlinePart = isInlinePart(part);
+    if (!inlinePart && part.type !== "reasoning" && part.type !== "tool-call") continue;
+    turn.anchor ??= message.id;
+    // Only steps extend the turn: a card posted later (a Teach draft) must not stretch "Thought for".
+    if (!inlinePart) turn.endedAt = Math.max(turn.endedAt, message.createdAt.getTime());
+    if (part.type === "reasoning" || part.type === "tool-call") {
+      const timing = part.timing;
+      if (timing) {
+        turn.startedAt = Math.min(turn.startedAt, timing.startedAt);
+        turn.endedAt = Math.max(turn.endedAt, timing.completedAt ?? timing.startedAt);
+      }
+    }
+    if (inlinePart) {
+      inline.push(partIndex);
+      continue;
+    }
+    turn.steps.push({ messageId: message.id, messageIndex, partIndex });
+    if (part.type === "reasoning") {
+      const id = part.providerMetadata?.agui?.reasoningId;
+      if (typeof id === "string") turn.reasoningIds.add(id);
+      else turn.anonymousReasoningCount++;
+      turn.title = reasoningTitle(part.text) ?? turn.title;
+      turn.interrupted ||= reasoningFlags(part, threadId).interrupted;
+    }
+  }
+  return { turn, inline };
+}
+
+/** One disclosure holds the ordered steps across the assistant messages of each user turn. */
+export function TurnStepsProvider({ bot, motion, waitingApproval, children }: {
+  bot?: Pick<BotRecord, "id" | "avatar" | "color">;
+  motion?: AvatarMotionId | undefined;
+  waitingApproval?: boolean | undefined;
+  children: ReactNode;
+}) {
+  const messages = useAuiState((state) => state.thread.messages);
+  const running = useAuiState((state) => state.thread.isRunning);
+  const threadId = useAuiState((state) => state.threadListItem.remoteId);
+  const byMessage = new Map<string, MessageSteps>();
+  let turn: TurnSteps | undefined;
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "system") continue;
+    if (!turn || message.role === "user") turn = newTurn(message);
+    if (message.role === "assistant") byMessage.set(message.id, collectMessageSteps(turn, message, index, threadId));
+  }
+  const activity = threadActivityParts(messages, running, waitingApproval);
+  if (turn) {
+    turn.waiting = activity.waiting;
+    turn.running = running && !activity.waiting && messages.at(-1)?.status?.type !== "requires-action";
+  }
+  const hasActiveSteps = !!turn && (turn.running || turn.waiting) && turn.steps.length > 0;
+  const avatarMotion = activity.waiting ? "waiting" : motion ?? activity.motion;
+  const activityAvatar = bot && hasActiveSteps
+    ? <Avatar bot={bot} size="sm" className="size-6" motion={avatarMotion} aria-hidden="true" />
+    : null;
+  return <TurnStepsContext.Provider value={{ byMessage, hasActiveSteps, activityAvatar }}>{children}</TurnStepsContext.Provider>;
+}
+
+export function useHasActiveTurnSteps(): boolean {
+  return useContext(TurnStepsContext)?.hasActiveSteps ?? false;
+}
+
+export function useMessageActions(): boolean {
+  const disclosure = useContext(TurnStepsContext);
+  const id = useAuiState((state) => state.message.id);
+  const role = useAuiState((state) => state.message.role);
+  const turn = disclosure?.byMessage.get(id)?.turn;
+  return role !== "assistant" || !turn || (!turn.running && !turn.waiting && turn.finalTextMessageId === id);
+}
+
+/** A message whose parts were moved into another message's steps row uses no transcript space. */
+export function useStepOnlyMessage(): boolean {
+  const disclosure = useContext(TurnStepsContext);
+  const id = useAuiState((state) => state.message.id);
+  const message = disclosure?.byMessage.get(id);
+  return !!message && message.inline.length === 0 && message.turn.anchor !== id;
+}
+
+/** The run's open interrupts and whether it runs, as the real thread sees them. */
+function useRunState(): Omit<ParentThread, "submit"> {
+  const parent = useContext(ParentThreadContext);
+  const interrupts = useAgUiInterrupts();
+  const running = useAuiState((state) => state.thread.isRunning);
+  return parent ?? { interrupts, running };
+}
+
+/**
+ * How a card answers its approval. Outside a subagent, and while no open interrupt was asked from
+ * one, the card uses the part's respondToApproval. Otherwise it answers through the batch
+ * (lib/approval-batch): react-ag-ui's public submitInterruptResponses, once every open interrupt
+ * has an answer.
+ */
+function useApprovalAnswer(part: ToolCallMessagePartProps) {
+  const parent = useContext(ParentThreadContext);
+  const submit = useAgUiSubmitInterruptResponses();
+  const { interrupts, running } = useRunState();
+  const viaBatch = parent !== null || interrupts.some(asksFromSubagent);
+  const interrupt = interrupts.find((entry) => entry.id === part.approval?.id);
+  const answer = async (approved: boolean): Promise<BatchOutcome> => {
+    if (!viaBatch) {
+      await part.respondToApproval({ approved });
+      return "sent";
+    }
+    return approvalBatch.answer({ open: interrupts, interruptId: part.approval!.id, approved, submit: parent?.submit ?? submit });
+  };
+  const handOff = interrupt !== undefined && isHandOff(interrupt);
+  return { answer, running, handOff, remoteApproval: interrupt !== undefined && isAgentApproval(interrupt) };
+}
+
+/**
+ * Approve / Always allow / Reject of a call waiting for approval. Always allow first saves an allow
+ * rule for this tool on this bot, then approves this call; an external agent's own approval does
+ * not offer it (an OwnBot rule would not stop the agent asking). A failed send leaves every button
+ * enabled to try again; an answer waiting for the run's other approvals says so.
+ */
+function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps; onAnswered: () => void }) {
+  const botId = useChatBotId();
+  const { answer: respond, running, handOff, remoteApproval } = useApprovalAnswer(part);
+  const [sending, setSending] = useState(false);
+  const [failure, setFailure] = useState<keyof typeof FAILURE_MESSAGES | null>(null);
+  const [noted, setNoted] = useState(() => (part.approval ? approvalBatch.noted(part.approval.id) !== undefined : false));
+  const noteId = useId();
+  const rule = alwaysAllowRule({ name: part.toolName, arguments: part.argsText }, { handOff, remoteApproval });
+  const fetchHost = rule?.host;
+
+  async function answer(approved: boolean) {
+    setSending(true);
+    setFailure(null);
+    try {
+      setNoted((await respond(approved)) === "waiting");
+      onAnswered();
+    } catch {
+      setFailure("not_sent");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function answerAlwaysAllow() {
+    if (!rule) return;
+    setSending(true);
+    setFailure(null);
+    const outcome = await alwaysAllow({
+      // A call through the catalog was asked about the tool it names: the rule is for that tool. fetch_url
+      // and MCP tools send the interrupt: the server takes the host, or checks the exact tool, from it.
+      saveRule: () => allowToolForBot(botId, rule.tool, rule.withInterrupt ? part.approval?.id : undefined),
+      approve: async () => setNoted((await respond(true)) === "waiting"),
+    });
+    if (outcome === "not_saved") setFailure("not_saved");
+    if (outcome === "not_sent") setFailure("saved_not_sent");
+    if (outcome === "done") onAnswered();
+    setSending(false);
+  }
+
+  const disabled = sending || running || noted;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      {/* An approval row: the question on the left, the answers on the right. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        {part.approval?.prompt && <p className="min-w-0 grow basis-40 break-words">{part.approval.prompt}</p>}
+        <div className="ml-auto flex flex-wrap gap-2">
+          <Button size="sm" disabled={disabled} onClick={() => void answer(true)}>
+            {handOff ? "I did it myself" : "Approve"}
+          </Button>
+          {rule && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              aria-describedby={noteId}
+              onClick={() => void answerAlwaysAllow()}
+            >
+              {fetchHost ? `Always allow ${fetchHost}` : "Always allow"}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" disabled={disabled} onClick={() => void answer(false)}>
+            {handOff ? "Don't do it" : "Reject"}
+          </Button>
+        </div>
+      </div>
+      {rule && (
+        <p id={noteId} className="text-xs text-muted-foreground">
+          Always allow runs {fetchHost ? `fetch_url for ${fetchHost}` : "this tool"} for this bot without asking from now on. A deny rule still wins.
+        </p>
+      )}
+      {noted && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Your answer is noted. It is sent once every approval the agent is waiting for has an answer.
+        </p>
+      )}
+      {failure && (
+        <p role="alert" className="text-xs text-muted-foreground">
+          {FAILURE_MESSAGES[failure]}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const SUBAGENT_STATE: Record<string, { state: ToolCardState; label: string }> = {
+  running: { state: "running", label: "Working" },
+  "requires-action": { state: "waiting", label: "Waiting for your approval" },
+  complete: { state: "done", label: "Done" },
+  incomplete: { state: "failed", label: "Failed" },
+};
+
+/** A subagent's text: its working notes, as markdown, without a bubble. */
+const SubagentText: TextMessagePartComponent = ({ text }) =>
+  text.trim() === "" ? null : (
+    <div className="text-sm leading-relaxed break-words text-muted-foreground">
+      <MarkdownText />
+    </div>
+  );
+
+/**
+ * One subagent a call started (its nested message, as react-ag-ui builds it live and the history
+ * adapter on reload): its name and how it is doing, and what it did — open while it works, folded
+ * away once it ended; the person can open or close it either way.
+ */
+function SubagentRun({ message }: { message: ThreadMessage }) {
+  const name = (message.metadata.custom[AG_UI_NAMESPACE] as { name?: unknown } | undefined)?.name;
+  const { state, label } = SUBAGENT_STATE[message.status?.type ?? "complete"] ?? SUBAGENT_STATE.complete!;
+  const ended = state === "done" || state === "failed";
+  const [open, setOpen] = useState(!ended);
+  const wasEnded = useRef(ended);
+  const wasWaiting = useRef(state === "waiting");
+  useEffect(() => {
+    if (ended && !wasEnded.current) setOpen(false);
+    if (state === "waiting" && !wasWaiting.current) setOpen(true);
+    wasEnded.current = ended;
+    wasWaiting.current = state === "waiting";
+  }, [ended, state]);
+  const title = typeof name === "string" && name !== "" ? name : "Subagent";
+
+  return (
+    <TraceCollapsible
+      open={open}
+      onOpenChange={setOpen}
+      data-subagent={title}
+      data-state={state}
+      className="mt-1"
+    >
+      <TraceCollapsibleTrigger className="w-full text-xs">
+        <TraceLine status={traceStatus(state)} className="w-full">
+          <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
+          <TraceTitle>{title}</TraceTitle>
+          {state === "failed" && <TraceDescription>{label}</TraceDescription>}
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent keepMounted className="ml-2 mt-1 border-l border-border pl-3">
+        <ToolParts Text={SubagentText} />
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+/** The subagents a call started, nested under it, with the real thread handed down (ParentThread). */
+function SubagentRuns() {
+  const parent = useContext(ParentThreadContext);
+  const submit = useAgUiSubmitInterruptResponses();
+  const { interrupts, running } = useRunState();
+  return (
+    <ParentThreadContext.Provider value={parent ?? { interrupts, running, submit }}>
+      <MessagePartPrimitive.Messages>{({ message }) => <SubagentRun message={message} />}</MessagePartPrimitive.Messages>
+    </ParentThreadContext.Provider>
+  );
+}
+
+/** The error code the agent noted for this call's result while the run was on screen. */
+function useLiveToolError(part: ToolCallMessagePartProps): string | undefined {
+  const threadId = useAuiState((state) => state.threadListItem.remoteId);
+  return liveToolError(threadId, part.toolCallId);
+}
+
+/**
+ * The command output this call showed while it ran: the sandbox.command data part react-ag-ui
+ * keeps live (and the history adapter and resume fold rebuild) for this call, checked against the
+ * contract; undefined when there is none.
+ */
+function useCommandActivity(toolCallId: string): SandboxCommandActivity | undefined {
+  const data = useAuiState((state) => {
+    for (const entry of state.message.content) {
+      if (entry.type !== "data" || entry.name !== ACTIVITY_PART_NAME) continue;
+      const value = entry.data as { toolCallId?: unknown } | null;
+      if (value?.toolCallId === toolCallId) return entry.data;
+    }
+    return undefined;
+  });
+  const parsed = data === undefined ? undefined : SandboxCommandActivitySchema.safeParse(data);
+  return parsed?.success ? parsed.data : undefined;
+}
+
+/**
+ * Command output as plain text in a scrollable monospace block, stderr marked; it follows the end
+ * while the command runs (an instant jump, so reduced motion is respected), unless the person
+ * scrolled up to read.
+ */
+function CommandOutput({ activity }: { activity: SandboxCommandActivity }) {
+  const log = useRef<HTMLPreElement>(null);
+  const pinned = useRef(true);
+  const running = activity.status === "running";
+  useEffect(() => {
+    const element = log.current;
+    if (element && running && pinned.current) element.scrollTop = element.scrollHeight;
+  }, [activity, running]);
+  const ended = running ? "Running…" : activity.exitCode !== undefined && activity.exitCode !== null ? `Exit code ${activity.exitCode}` : COMMAND_STATUS_LABELS[activity.status];
+  return (
+    <>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Output · {ended}
+        {activity.truncated ? " · output cut" : ""}
+      </p>
+      <pre
+        ref={log}
+        role="log"
+        aria-label="Command output"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 8;
+        }}
+        className="mt-1 max-h-60 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap"
+      >
+        {activity.chunks.length === 0 ? <span className="text-muted-foreground">No output yet.</span> : activity.chunks.map((chunk, index) => (
+          <span key={index} data-stream={chunk.stream} className={chunk.stream === "stderr" ? "text-muted-foreground" : undefined}>
+            {chunk.text}
+          </span>
+        ))}
+      </pre>
+    </>
+  );
+}
+
+const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = {
+  running: "Running…",
+  completed: "Done",
+  failed: "Failed",
+  cancelled: "Stopped",
+};
+
+/**
+ * One tool call of the bot, drawn outside the text bubbles: what it does, its state, Approve /
+ * Reject while it waits for approval, its command output while it runs, and its result folded away.
+ * The result is shown as text only, never as markup.
+ */
+function ToolCard({ part, title, summary, showState }: ToolCardProps) {
+  const now = useNow();
+  const activity = useCommandActivity(part.toolCallId);
+  const outputRunning = activity?.status === "running";
+  const liveError = useLiveToolError(part);
+  const { interrupts } = useRunState();
+  const interrupt = part.approval ? interrupts.find((item) => item.id === part.approval?.id) : undefined;
+  const expiresAt = interrupt?.expiresAt;
+  const metadata = InterruptOriginSchema.safeParse((interrupt?.metadata as { ownbot?: unknown } | undefined)?.ownbot);
+  const skillPreview = metadata.success ? metadata.data.skillPreview : undefined;
+  const state = toolCardState({ ...part, liveError, expiresAt, now });
+  const label = TOOL_CARD_STATE_LABELS[state];
+  const canAnswer = state === "waiting" && part.approval !== undefined && part.approval.approved === undefined;
+  const needsAttention = canAnswer || (part.messages?.some((message) => message.status?.type === "requires-action") ?? false);
+  const [open, setOpen] = useState(needsAttention);
+  const wasAnswerable = useRef(needsAttention);
+  useEffect(() => {
+    if (needsAttention && !wasAnswerable.current) setOpen(true);
+    if (!needsAttention && wasAnswerable.current) setOpen(false);
+    wasAnswerable.current = needsAttention;
+  }, [needsAttention]);
+  // A command that starts showing output opens its card; the person may close it.
+  const wasRunning = useRef(outputRunning);
+  useEffect(() => {
+    if (outputRunning && !wasRunning.current) setOpen(true);
+    wasRunning.current = outputRunning;
+  }, [outputRunning]);
+  const failed = state === "failed";
+  const isWebSearch = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name === "web_search";
+  const search = isWebSearch ? searchResult(part.result) : undefined;
+  if (supersededStep(part, liveError)) return null;
+
+  return (
+    <TraceCollapsible
+      open={open}
+      onOpenChange={setOpen}
+      role="group"
+      aria-label={`${title}: ${label}`}
+      data-tool={part.toolName}
+      data-state={state}
+      className="min-w-0 max-w-full text-sm"
+    >
+      <TraceCollapsibleTrigger aria-label={showState ? title : undefined} className="py-1">
+        <TraceLine status={traceStatus(state)}>
+          <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
+          <TraceTitle className="font-normal">{title}</TraceTitle>
+          {(showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      {failed && part.result !== undefined && <p className="ml-6 truncate text-xs text-muted-foreground">{toolResultText(part.result).replace(/\s+/g, " ")}</p>}
+      <TraceCollapsibleContent keepMounted className="ml-6 min-w-0 max-w-[42rem] pb-2">
+      {skillPreview && <SkillPackageDetails {...skillPreview} />}
+      {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}
+      {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns />}
+      {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
+      {!skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
+      {activity && <CommandOutput activity={activity} />}
+      {part.result !== undefined && <>
+          <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>
+          {search ? (
+            <>
+            {search.answer && <p className="mt-1 whitespace-pre-wrap break-words text-xs">{search.answer}</p>}
+            <ul className="mt-1 max-h-40 space-y-2 overflow-auto rounded-md bg-accent p-2 text-xs">
+              {search.sources.map((hit, index) => <li key={`${hit.url}-${index}`} className="break-words">
+                <a href={hit.url} target="_blank" rel="noopener noreferrer" className="font-medium underline">{hit.title}</a>
+                <span className="block text-muted-foreground">{new URL(hit.url).hostname}{hit.snippet ? ` · ${hit.snippet}` : ""}</span>
+              </li>)}
+            </ul>
+            </>
+          ) : <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">
+            {toolResultText(part.result)}
+          </pre>}
+      </>}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+const textArg = (args: unknown, key: string): string | undefined => {
+  const value = typeof args === "object" && args !== null ? (args as Record<string, unknown>)[key] : undefined;
+  return typeof value === "string" && value !== "" ? value : undefined;
+};
+
+function searchResult(value: unknown) {
+  let parsed = value;
+  if (typeof parsed === "string") {
+    try { parsed = JSON.parse(parsed); } catch { return undefined; }
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const answer = "answer" in parsed && typeof parsed.answer === "string" ? parsed.answer : undefined;
+  const list = "sources" in parsed ? parsed.sources : "results" in parsed ? parsed.results : undefined;
+  if (!Array.isArray(list)) return undefined;
+  const sources = list.filter((hit): hit is { title: string; url: string; snippet?: string } =>
+    hit && typeof hit.title === "string" && typeof hit.url === "string" && hostOf(hit.url) !== undefined &&
+    (hit.snippet === undefined || typeof hit.snippet === "string"));
+  return { answer, sources };
+}
+
+const FetchUrlCard: ToolCallMessagePartComponent = (part) => {
+  const url = textArg(part.args, "url");
+  return <ToolCard part={part} title={stepLabel(part.toolName, part.args)} summary={url ?? "Invalid URL"} showState />;
+};
+
+const StepCard: ToolCallMessagePartComponent = (part) => <ToolCard part={part} title={stepLabel(part.toolName, part.args)} showState />;
+
+const CurrentTimeCard: ToolCallMessagePartComponent = (part) => {
+  const timeZone = textArg(part.args, "timeZone");
+  return <ToolCard part={part} title="Checked the time" summary={`Time zone: ${timeZone ?? "UTC"}`} />;
+};
+
+const RenameThreadCard: ToolCallMessagePartComponent = (part) => {
+  const aui = useAui();
+  const title = textArg(part.args, "title");
+  const liveError = useLiveToolError(part);
+  const done = toolCardState({ ...part, liveError, now: 0 }) === "done";
+  // The chat list shows the new title once the rename ran while this card was on screen; a card
+  // restored from history already has it.
+  const wasDone = useRef(done);
+  useEffect(() => {
+    if (done && !wasDone.current) void aui.threads().reload();
+    wasDone.current = done;
+  }, [done, aui]);
+  return <ToolCard part={part} title="Rename chat" summary={title ? `New title: “${title}”` : undefined} />;
+};
+
+const argsSummary = (argsText: string | undefined): string | undefined => (argsText && argsText !== "{}" ? argsText : undefined);
+
+const FallbackCard: ToolCallMessagePartComponent = (part) => {
+  // A call through the catalog shows as the tool it runs, like a direct call of that tool.
+  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText });
+  const { interrupts } = useRunState();
+  const composio = composioToolLabel(target.name, {
+    approvalMetadata: interrupts.find((interrupt) => interrupt.id === part.approval?.id)?.metadata,
+    result: part.result,
+  });
+  const mcp = mcpToolLabel(target.name);
+  const args = argsSummary(target.arguments);
+  if (STEP_LABEL_TOOLS.has(target.name)) return <ToolCard part={part} title={stepLabel(target.name, target.name === part.toolName ? part.args : part.args.arguments)} showState />;
+  if (composio) return <ToolCard part={part} title={`${composio.toolkit} · ${composio.tool}`} summary={args} />;
+  if (!mcp) return <ToolCard part={part} title={target.name} summary={args} />;
+  return <ToolCard part={part} title={`${mcp.server} · ${mcp.tool}`} summary={args} />;
+};
+
+const ConnectorSearchCard: ToolCallMessagePartComponent = (part) => {
+  const query = textArg(part.args, "query") ?? textArg(part.args, "group");
+  return <ToolCard part={part} title="Search connector tools" summary={query} />;
+};
+
+const ConnectorLoadCard: ToolCallMessagePartComponent = (part) => {
+  const id = textArg(part.args, "id");
+  const mcp = id ? mcpToolLabel(id) : undefined;
+  return <ToolCard part={part} title="Read tool details" summary={mcp ? `${mcp.server} · ${mcp.tool}` : id} />;
+};
+
+/** The tool-call renderers of MessagePrimitive.Parts: a labelled card per known tool, a plain one otherwise. */
+export const toolCards = {
+  by_name: {
+    get_current_time: CurrentTimeCard,
+    rename_thread: RenameThreadCard,
+    fetch_url: FetchUrlCard,
+    web_search: StepCard,
+    run_command: StepCard,
+    read_file: StepCard,
+    list_files: StepCard,
+    write_file: StepCard,
+    [RUN_AGENT_TOOL]: StepCard,
+    [PROVIDER_ACTIVITY_TOOL]: StepCard,
+    [CONNECTORS_SEARCH_TOOL]: ConnectorSearchCard,
+    [CONNECTORS_LOAD_TOOL]: ConnectorLoadCard,
+  },
+  Fallback: FallbackCard,
+};
+
+function ThreadVisual({ data }: { data: unknown }) {
+  const threadId = useAuiState((state) => state.threadListItem.remoteId);
+  return <A2uiSurfacePart data={data} threadId={threadId} />;
+}
+
+const visualParts = { by_name: { [A2UI_PART_NAME]: ThreadVisual } };
+
+export function ToolParts({ Text }: { Text: TextMessagePartComponent }) {
+  const layouts = useContext(TurnStepsContext);
+  const message = useAuiState((state) => state.message);
+  const threadId = useAuiState((state) => state.threadListItem.remoteId);
+  if (message.role !== "assistant") return null;
+
+  // Subagents render in their own message scope, inside the parent tool card.
+  const shared = layouts?.byMessage.get(message.id);
+  const { turn, inline } = shared ?? collectMessageSteps(newTurn(message), message, -1, threadId);
+  if (!shared) turn.running = message.status.type === "running";
+  const components = { Text, Reasoning, tools: toolCards, data: visualParts };
+  const toolCount = turn.toolCallIds.size;
+  return <>
+    {turn.anchor === message.id && turn.steps.length > 0 && <TurnStepsDisclosure
+      key={turn.id}
+      id={turn.id}
+      running={turn.running}
+      waiting={turn.waiting}
+      activityAvatar={shared && (turn.running || turn.waiting) ? layouts?.activityAvatar : undefined}
+      startedAt={turn.startedAt}
+      endedAt={turn.endedAt}
+      title={turn.title}
+      interrupted={turn.interrupted}
+      stepCount={toolCount > 0 ? toolCount + turn.reasoningIds.size + turn.anonymousReasoningCount : undefined}
+    >
+      {turn.steps.map(({ messageId, messageIndex, partIndex }) =>
+        messageId === message.id
+          ? <MessagePrimitive.PartByIndex key={partIndex} index={partIndex} components={components} />
+          : <MessageByIndexProvider key={`${messageId}:${partIndex}`} index={messageIndex}>
+              <MessagePrimitive.PartByIndex index={partIndex} components={components} />
+            </MessageByIndexProvider>,
+      )}
+    </TurnStepsDisclosure>}
+    {inline.map((index) => <MessagePrimitive.PartByIndex key={index} index={index} components={components} />)}
+  </>;
+}

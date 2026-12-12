@@ -1,0 +1,292 @@
+import { isDeepStrictEqual } from "node:util";
+import { EventType, type ActivityDeltaEvent, type ActivitySnapshotEvent } from "@ag-ui/core";
+import { assembleOps, updateDataModel } from "@ag-ui/a2ui-toolkit";
+import {
+  A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_ARGUMENT_MAX_BYTES,
+  HTML_RENDER_TOOL, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, UiShowHelpSchema, UiShowPreviewInputSchema,
+  a2uiBytes, a2uiCatalog, buildA2uiCompositionPreview, ownBotCatalogId, redactCliOutput,
+  type RichUiPreview, type UiShowInput,
+} from "@ownbot/contracts";
+import { PartialToolJson } from "./partial-tool-json.ts";
+
+const MAX_OPEN_CALLS = 4;
+const MAX_CALL_KEYS = 64;
+const SNAPSHOT_INTERVAL_MS = 100;
+const TOKEN_STEP = 20;
+// URLs are the longest display strings the template schemas accept.
+const MAX_DISPLAY_STRING = 2_048;
+type Tool = typeof UI_SHOW_TOOL | typeof HTML_RENDER_TOOL;
+const isPreviewTool = (name: string): name is Tool => name === UI_SHOW_TOOL || name === HTML_RENDER_TOOL;
+type Call = {
+  offered: string;
+  args: PartialToolJson;
+  bytes: number;
+  target?: Tool;
+  surfaceId?: string;
+  pending: boolean;
+  lastContent?: string;
+  tokens: number;
+};
+
+function inspectString(value: string): void {
+  if (value.includes("\0") || (value.length <= MAX_DISPLAY_STRING && redactCliOutput(value) !== value)) {
+    throw new Error("Sensitive preview input");
+  }
+}
+
+export function a2uiPayload(input: UiShowInput) {
+  return "components" in input ? { components: input.components, data: input.data } : {
+    components: [{ id: "root", component: a2uiCatalog[input.template].component, data: { path: "/data" } }],
+    data: { data: input.data },
+  };
+}
+
+export function makeA2uiOperations(surfaceId: string, input: UiShowInput) {
+  const { components, data } = a2uiPayload(input);
+  const operations = assembleOps({ intent: "create", surfaceId, catalogId: A2UI_CATALOG, components, data });
+  // The toolkit omits the data operation for an empty object.
+  if (!Object.keys(data).length) operations.push(updateDataModel(surfaceId, data));
+  return operations;
+}
+
+export function richUiPreviewFrame(content: RichUiPreview): ActivitySnapshotEvent | ActivityDeltaEvent {
+  const fields = { activityType: A2UI_PREVIEW_ACTIVITY, messageId: content.surfaceId };
+  return content.status === "building" ? { ...fields, type: EventType.ACTIVITY_SNAPSHOT, content, replace: true }
+    : { ...fields, type: EventType.ACTIVITY_DELTA, patch: [{ op: "replace", path: "", value: content }] };
+}
+
+function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | undefined {
+  const prefix = wrapped ? ["arguments"] : [];
+  const template = args.field([...prefix, "template"]);
+  const components = args.field([...prefix, "components"], true);
+  if (Array.isArray(components)) {
+    if (template !== undefined || args.field([...prefix, "help"]) !== undefined) return;
+    const input = buildA2uiCompositionPreview(components, args.partial([...prefix, "data"]), args.field([...prefix, "summary"]));
+    if (!input) return;
+    JSON.stringify(input, (_key, value: unknown) => {
+      if (typeof value === "string" && (value.includes("\0") || redactCliOutput(value) !== value)) throw new Error("Sensitive preview input");
+      return value;
+    });
+    return input;
+  }
+  const title = args.field([...prefix, "data", "title"]);
+  if (typeof title !== "string") return;
+  const field = (key: string, open = false) => args.field([...prefix, "data", key], open);
+  const list = (key: string) => field(key, true) ?? [];
+  // The shape and headings are atomic, while the data arrays contribute only closed members.
+  let data: unknown;
+  switch (template) {
+    case "comparison":
+      if (field("columns") === undefined) return;
+      data = { title, columns: field("columns"), items: list("items") };
+      break;
+    case "chart": {
+      const kind = field("kind");
+      if (kind === undefined) return;
+      if (kind === "pie") data = { title, kind, unit: field("unit"), slices: list("slices") };
+      else if (kind === "scatter") {
+        const complete = list("series");
+        const series = Array.isArray(complete) ? [...complete] : complete;
+        if (Array.isArray(series)) {
+          const path = [...prefix, "data", "series", series.length];
+          const label = args.field([...path, "label"]);
+          const points = args.field([...path, "points"], true);
+          if (label !== undefined && Array.isArray(points) && points.length > 0) series.push({ label, points });
+        }
+        data = { title, kind, xLabel: field("xLabel"), yLabel: field("yLabel"), series };
+      }
+      else {
+        if (field("series") === undefined) return;
+        data = { title, kind, unit: field("unit"), series: field("series"), points: list("points") };
+      }
+      break;
+    }
+    case "itinerary":
+      data = { title, stops: list("stops") };
+      break;
+    case "stats":
+      data = { title, image: field("image"), link: field("link"), items: list("items") };
+      break;
+    default:
+      return;
+  }
+  const result = UiShowPreviewInputSchema.parse({ template, data, summary: args.field([...prefix, "summary"]) ?? title });
+  // Schema normalization can trim an overlong raw value into a valid display string.
+  JSON.stringify(result, (_key, value: unknown) => {
+    if (typeof value === "string") inspectString(value);
+    return value;
+  });
+  // Zod returns a copy. Artifact IDs require an ownership check during final execution.
+  if (result.template === "stats" && result.data.image && "artifactId" in result.data.image) delete result.data.image;
+  if (result.template === "comparison" || result.template === "itinerary") {
+    const items = result.template === "comparison" ? result.data.items : result.data.stops;
+    for (const item of items) if (item.image && "artifactId" in item.image) delete item.image;
+  }
+  return result;
+}
+
+/** A run-scoped consumer of untrusted tool argument deltas. IDs and operations originate here. */
+export function createRichUiPreview({ runId, botName, allowed, publish, now = () => performance.now() }: {
+  runId: string;
+  botName: string;
+  allowed: (target: Tool, offered: string) => boolean;
+  publish: (content: RichUiPreview) => void;
+  now?: () => number;
+}) {
+  const calls = new Map<string, Call>();
+  const seen = new Set<string>();
+  const claimed = new Map<string, Tool>();
+  let retry: { surfaceId: string; tool: Tool } | undefined;
+  let surfaces = 0;
+  let lastSnapshot = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  const send = publish;
+  const remove = (surfaceId: string) => send({ surfaceId, runId, status: "removed" });
+
+  function identity(tool: Tool): string | undefined {
+    if (retry?.tool === tool) {
+      const { surfaceId } = retry;
+      retry = undefined;
+      return surfaceId;
+    }
+    if (retry) { remove(retry.surfaceId); retry = undefined; }
+    if (surfaces >= A2UI_MAX_SURFACES) return;
+    surfaces++;
+    return crypto.randomUUID();
+  }
+
+  function flush() {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    if (closed) return;
+    for (const [key, call] of [...calls]) {
+      if (!call.pending || !call.target || !call.surfaceId) continue;
+      const delay = lastSnapshot + SNAPSHOT_INTERVAL_MS - now();
+      if (delay > 0) {
+        timer = setTimeout(flush, Math.ceil(delay));
+        return;
+      }
+      call.pending = false;
+      const tokens = Math.floor(call.bytes / (4 * TOKEN_STEP)) * TOKEN_STEP;
+      try {
+        // Always show a building snapshot before handing the slot to the visual renderer.
+        const input = call.target === UI_SHOW_TOOL && call.lastContent !== undefined
+          ? previewInput(call.args, call.offered === TOOL_CALL) : undefined;
+        const surface = input ? {
+          surfaceId: call.surfaceId, summary: input.summary, botName, catalogId: A2UI_CATALOG,
+          catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
+          a2ui_operations: makeA2uiOperations(call.surfaceId, input),
+        } : undefined;
+        if (surface && a2uiBytes(surface) > A2UI_MAX_BYTES) throw new RangeError("Preview too large");
+        const serialized = JSON.stringify(surface ?? null);
+        if (serialized === call.lastContent && tokens === call.tokens) continue;
+        const first = call.lastContent === undefined;
+        call.lastContent = serialized;
+        call.tokens = tokens;
+        lastSnapshot = now();
+        send({ status: "building", surfaceId: call.surfaceId, runId, tool: call.target, progressTokens: tokens, ...(surface ? { surface } : {}) });
+        if (first && call.target === UI_SHOW_TOOL && call.bytes > 0) call.pending = true;
+        // Rotate after a send so another open call can publish at the next interval.
+        calls.delete(key);
+        calls.set(key, call);
+      } catch {
+        discard(key);
+      }
+    }
+    if ([...calls.values()].some((call) => call.pending && call.surfaceId)) {
+      timer = setTimeout(flush, SNAPSHOT_INTERVAL_MS);
+    }
+  }
+
+  function discard(key: string) {
+    const call = calls.get(key);
+    calls.delete(key);
+    if (call?.surfaceId) remove(call.surfaceId);
+  }
+
+  function ingest(callKey: string, offered: string, delta: string) {
+    if (closed || !callKey || callKey.length > 256 || (!isPreviewTool(offered) && offered !== TOOL_CALL)) return;
+    let call = calls.get(callKey);
+    if (!call) {
+      if (seen.size >= MAX_CALL_KEYS || seen.has(callKey)) return;
+      seen.add(callKey);
+      if (calls.size >= MAX_OPEN_CALLS || (isPreviewTool(offered) && !allowed(offered, offered))) return;
+      call = { offered, bytes: 0, pending: false, tokens: 0, args: new PartialToolJson(inspectString) };
+      calls.set(callKey, call);
+    }
+    if (call.offered !== offered) return discard(callKey);
+    const max = (call.target ?? offered) === UI_SHOW_TOOL ? UI_SHOW_ARGUMENT_MAX_BYTES : HTML_RENDER_ARGUMENT_MAX_BYTES;
+    if (delta.length > max || (call.bytes += Buffer.byteLength(delta)) > max) return discard(callKey);
+    try {
+      call.args.append(delta);
+    } catch {
+      return discard(callKey);
+    }
+    if (!call.target) {
+      const id = offered === TOOL_CALL ? call.args.field(["id"]) : offered;
+      if (id === undefined) return;
+      if (typeof id !== "string") return discard(callKey);
+      const target = ownBotCatalogId(id);
+      if (!isPreviewTool(target) || !allowed(target, offered) || (target === UI_SHOW_TOOL && call.bytes > UI_SHOW_ARGUMENT_MAX_BYTES)) return discard(callKey);
+      call.target = target;
+      const surfaceId = identity(target);
+      if (!surfaceId) return discard(callKey);
+      call.surfaceId = surfaceId;
+    }
+    call.pending = true;
+    flush();
+  }
+
+  function claim(offered: string, target: Tool, args: Record<string, unknown>, enabled: boolean): string | undefined {
+    if (closed) return;
+    // MCP requests have no provider call key. Match the whole input and tool, never FIFO by name.
+    const matches = [...calls].filter(([, call]) =>
+      call.offered === offered && call.target === target && isDeepStrictEqual(call.args.complete, args));
+    // A help request returns instructions, not a visual: it never holds a slot.
+    const input = offered === TOOL_CALL ? args.arguments : args;
+    const help = UiShowHelpSchema.safeParse(input).success;
+    if (help || !enabled || !allowed(target, offered) || matches.length > 1) {
+      for (const [key] of matches) discard(key);
+      return;
+    }
+    const [key, prior] = matches[0] ?? [];
+    if (key) calls.delete(key);
+    const surfaceId = prior?.surfaceId ?? identity(target);
+    if (!surfaceId) return;
+    claimed.set(surfaceId, target);
+    if (prior?.lastContent === undefined && now() - lastSnapshot >= SNAPSHOT_INTERVAL_MS) {
+      lastSnapshot = now();
+      send({ status: "building", surfaceId, runId, tool: target, progressTokens: Math.floor(a2uiBytes(args) / 4) });
+    }
+    return surfaceId;
+  }
+
+  function finish(surfaceId: string, outcome: "retrying" | "failed" | "removed") {
+    const tool = claimed.get(surfaceId);
+    if (!tool) return;
+    claimed.delete(surfaceId);
+    if (closed) return;
+    if (outcome === "retrying") {
+      if (retry) remove(retry.surfaceId);
+      retry = { surfaceId, tool };
+      send({ surfaceId, runId, tool, status: "retrying" });
+    } else {
+      if (outcome === "failed") send({ surfaceId, runId, tool, status: "failed" });
+      remove(surfaceId);
+    }
+  }
+
+  function close() {
+    closed = true;
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    for (const key of calls.keys()) discard(key);
+    for (const surfaceId of claimed.keys()) remove(surfaceId);
+    if (retry) remove(retry.surfaceId);
+    retry = undefined;
+    claimed.clear();
+  }
+
+  return { ingest, claim, finish, close, discard };
+}

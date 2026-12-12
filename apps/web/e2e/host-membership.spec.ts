@@ -1,0 +1,105 @@
+import { expect, test, type BrowserContext } from "@playwright/test";
+import { createBot, createDb, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
+import { asUser, createAgentHarness, signInAs } from "../../../packages/testkit/src/harness.ts";
+import { TEST_AUTH_SECRET } from "../../../packages/testkit/src/test-auth-env.ts";
+import { createAppAuth } from "../../server/src/index.ts";
+import { assertE2eDatabaseUrl } from "./environment.ts";
+
+test("an invited member signs in and sees only the granted bot", async ({ browser, baseURL }) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  assertE2eDatabaseUrl(databaseUrl);
+  if (!baseURL) throw new Error("E2E browser origin required");
+  const db = createDb(databaseUrl);
+  const actor = crypto.randomUUID();
+  const email = `member-${actor}@example.test`;
+  const harness = createAgentHarness({
+    database: db,
+    auth: (database) => createAppAuth(database, {
+      mode: "providers",
+      baseUrl: baseURL,
+      trustedOrigins: [baseURL],
+      secret: TEST_AUTH_SECRET,
+      initialAdminEmails: ["dev@ownbot.local"],
+      allowedEmailDomains: [],
+      google: { clientId: "e2e-google-client", clientSecret: "e2e-google-secret" },
+    }),
+  });
+  const contexts: BrowserContext[] = [];
+
+  // The isolated E2E fixture stands in for the IdP callback and issues a signed database session.
+  async function browserAs(id?: string) {
+    const context = await browser.newContext({ baseURL });
+    contexts.push(context);
+    await context.route(/^https?:\/\/[^/]+\/api\//, async (route) => {
+      const request = route.request();
+      const response = await harness.app.request(new Request(request.url(), {
+        method: request.method(), headers: await request.allHeaders(), body: request.postData(),
+      }));
+      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+    });
+    if (id) {
+      await context.addCookies([{
+        name: "ownbot.session_token", value: asUser(id).cookie!.slice("ownbot.session_token=".length), url: baseURL, httpOnly: true,
+      }]);
+    }
+    return context.newPage();
+  }
+
+  try {
+    const visitor = await browserAs();
+    await visitor.setViewportSize({ width: 390, height: 844 });
+    await visitor.goto("/");
+    await expect(visitor.getByRole("heading", { name: "Sign in to OwnBot" })).toBeVisible();
+    await expect(visitor.getByRole("button", { name: "Continue with Google" })).toBeInViewport();
+
+    await db.db.insert(users).values({ id: actor, email, emailVerified: true });
+    await signInAs(db.db, DEV_USER_ID, "owner");
+    await signInAs(db.db, actor, null);
+    const suffix = actor.slice(0, 8);
+    const shared = await createBot(db.db, { userId: DEV_USER_ID, name: `Granted ${suffix}` });
+    const hidden = await createBot(db.db, { userId: DEV_USER_ID, name: `Hidden ${suffix}` });
+    const owner = await browserAs(DEV_USER_ID);
+    await owner.goto("/admin/people");
+    await owner.getByLabel("Email", { exact: true }).fill(email);
+    await owner.getByRole("button", { name: "Create invitation" }).click();
+    const link = await owner.getByLabel("Invitation link", { exact: false }).inputValue();
+    const pendingInvite = owner.getByText(`${email} · member`, { exact: true });
+    await expect(pendingInvite).toBeVisible();
+    const memberRow = owner.getByRole("list", { name: "People", exact: true }).getByRole("listitem").filter({ hasText: email });
+    await expect(memberRow).toBeVisible();
+    const memberAccess = memberRow.getByRole("button", { name: "Access and sessions" });
+    await expect(memberAccess).toHaveCount(0);
+
+    await visitor.goto(link);
+    await expect(visitor.getByRole("heading", { name: "Join this OwnBot host" })).toBeVisible();
+
+    const member = await browserAs(actor);
+    await member.goto(link);
+    await expect(member.getByRole("heading", { name: "Accept invitation" })).toBeVisible();
+    await member.getByRole("button", { name: "Join host" }).click();
+    await expect(member.getByRole("navigation", { name: "Bots", exact: true })).toBeVisible();
+    await expect(member.getByRole("link", { name: shared.name })).toHaveCount(0);
+
+    await expect(owner.getByLabel("Invitation link", { exact: false })).toHaveCount(0);
+    await expect(pendingInvite).toHaveCount(0);
+    await expect(memberRow.getByText("Member", { exact: true })).toBeVisible();
+    await memberAccess.click();
+    const access = memberRow.getByRole("combobox", { name: `${shared.name} access`, exact: true });
+    await expect(access).toHaveValue("none");
+    const [granted] = await Promise.all([
+      owner.waitForResponse((response) => response.request().method() === "PUT"
+        && new URL(response.url()).pathname === `/api/admin/people/${actor}/access/bots/${shared.id}`),
+      access.selectOption("chat"),
+    ]);
+    expect(granted.status()).toBe(204);
+    await expect(access).toHaveValue("chat");
+
+    await member.reload();
+    await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toHaveCount(1);
+    await expect(member.getByRole("link", { name: hidden.name })).toHaveCount(0);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+    await harness.close();
+    await db.close();
+  }
+});

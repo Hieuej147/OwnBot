@@ -1,0 +1,18 @@
+{
+  "name": "@ownbot/supervisor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "dockerode": "5.0.1",
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "@types/dockerode": "4.0.1"
+  },
+  "scripts": {
+    "start": "NODE_ENV=production node --experimental-transform-types src/main.ts",
+    "dev": "node --import ../../packages/dev-tools/load-supervisor-env.ts --import tsx src/main.ts"
+  }
+}

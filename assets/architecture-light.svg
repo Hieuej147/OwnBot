@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820" role="img" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title>OwnBot architecture</title>
+<desc>People use the web app, which talks to the server over HTTP and server-sent events. The server queues each turn for the worker, whose runner drives the bot through a provider CLI running in the bot's computer or an AG-UI agent, which can be your own endpoint or a bundled model agent. Every tool call any bot makes passes through govern(): policy, approval by the owner when needed, and an audit record, before it reaches the bot's computer, an MCP or Composio connector, or a built-in tool. Postgres stores history, events, audit and memory.</desc>
+<defs><marker id="head-5468c4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5468c4"/></marker><marker id="head-3aa3c4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3aa3c4"/></marker><marker id="head-c98a14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c98a14"/></marker><marker id="head-566573" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#566573"/></marker></defs>
+<rect width="1200" height="820" fill="#ffffff"/>
+<rect x="60" y="40" width="250" height="92" rx="12" fill="#f4f8fa" stroke="#c5d3db" stroke-width="1.5"/>
+<text x="185.0" y="70" text-anchor="middle" font-size="17" font-weight="600" fill="#16212b">Web app</text>
+<text x="185.0" y="91" text-anchor="middle" font-size="13.5" fill="#566573">owner and invited members</text>
+<text x="185.0" y="112" text-anchor="middle" font-size="13.5" fill="#566573">chat, approvals, computer view</text>
+<rect x="470" y="40" width="300" height="92" rx="12" fill="#e3f3f8" stroke="#3aa3c4" stroke-width="1.5"/>
+<text x="620.0" y="70" text-anchor="middle" font-size="17" font-weight="600" fill="#3aa3c4">Server</text>
+<text x="620.0" y="91" text-anchor="middle" font-size="13.5" fill="#566573">auth, HTTP API</text>
+<text x="620.0" y="112" text-anchor="middle" font-size="13.5" fill="#566573">live updates over SSE</text>
+<line x1="310" y1="76" x2="468" y2="76" stroke="#566573" stroke-width="1.8" marker-end="url(#head-566573)"/>
+<text x="389" y="68" text-anchor="middle" font-size="12.5" fill="#566573">HTTP</text>
+<line x1="468" y1="100" x2="312" y2="100" stroke="#566573" stroke-width="1.8" marker-end="url(#head-566573)"/>
+<text x="389" y="120" text-anchor="middle" font-size="12.5" fill="#566573">SSE events</text>
+<rect x="930" y="40" width="210" height="280" rx="12" fill="#eef1fb" stroke="#5468c4" stroke-width="1.5"/>
+<text x="1035.0" y="70" text-anchor="middle" font-size="17" font-weight="600" fill="#5468c4">Postgres</text>
+<text x="1035.0" y="91" text-anchor="middle" font-size="13.5" fill="#566573">threads and messages</text>
+<text x="1035.0" y="112" text-anchor="middle" font-size="13.5" fill="#566573">run events by seq</text>
+<text x="1035.0" y="133" text-anchor="middle" font-size="13.5" fill="#566573">audit and approvals</text>
+<text x="1035.0" y="154" text-anchor="middle" font-size="13.5" fill="#566573">bot memory and skills</text>
+<text x="1035.0" y="175" text-anchor="middle" font-size="13.5" fill="#566573">routines, groups,</text>
+<text x="1035.0" y="196" text-anchor="middle" font-size="13.5" fill="#566573">members</text>
+<rect x="470" y="190" width="300" height="92" rx="12" fill="#e3f3f8" stroke="#3aa3c4" stroke-width="1.5"/>
+<text x="620.0" y="220" text-anchor="middle" font-size="17" font-weight="600" fill="#3aa3c4">Worker and runner</text>
+<text x="620.0" y="241" text-anchor="middle" font-size="13.5" fill="#566573">one run per turn</text>
+<text x="620.0" y="262" text-anchor="middle" font-size="13.5" fill="#566573">streams AG-UI events back</text>
+<line x1="620" y1="132" x2="620" y2="188" stroke="#566573" stroke-width="1.8" marker-end="url(#head-566573)"/>
+<text x="628.0" y="164.0" text-anchor="start" font-size="12.5" fill="#566573">queues the turn</text>
+<line x1="770" y1="86" x2="928" y2="120" stroke="#5468c4" stroke-width="1.8" marker-end="url(#head-5468c4)"/>
+<line x1="770" y1="236" x2="928" y2="236" stroke="#5468c4" stroke-width="1.8" marker-end="url(#head-5468c4)"/>
+<text x="849" y="228" text-anchor="middle" font-size="12.5" fill="#566573">stores</text>
+<rect x="170" y="350" width="380" height="92" rx="12" fill="#f4f8fa" stroke="#c5d3db" stroke-width="1.5"/>
+<text x="360.0" y="380" text-anchor="middle" font-size="17" font-weight="600" fill="#16212b">Provider CLI bot</text>
+<text x="360.0" y="401" text-anchor="middle" font-size="13.5" fill="#566573">Claude Code, Codex and others</text>
+<text x="360.0" y="422" text-anchor="middle" font-size="13.5" fill="#566573">run inside the bot&#x27;s computer</text>
+<rect x="650" y="350" width="380" height="92" rx="12" fill="#f4f8fa" stroke="#c5d3db" stroke-width="1.5"/>
+<text x="840.0" y="380" text-anchor="middle" font-size="17" font-weight="600" fill="#16212b">AG-UI agent bot</text>
+<text x="840.0" y="401" text-anchor="middle" font-size="13.5" fill="#566573">your endpoint, or the bundled model agents</text>
+<text x="840.0" y="422" text-anchor="middle" font-size="13.5" fill="#566573">host tools come back as calls</text>
+<line x1="620" y1="282" x2="360" y2="348" stroke="#566573" stroke-width="1.8" marker-end="url(#head-566573)"/>
+<line x1="620" y1="282" x2="840" y2="348" stroke="#566573" stroke-width="1.8" marker-end="url(#head-566573)"/>
+<rect x="60" y="500" width="1080" height="96" rx="14" fill="#fff6e5" stroke="#c98a14" stroke-width="2"/>
+<text x="150" y="532" text-anchor="start" font-size="18" font-weight="700" fill="#c98a14">govern() — every tool call, from every runtime</text>
+<rect x="150" y="548" width="200" height="32" rx="16" fill="#ffffff" stroke="#c98a14" stroke-width="1.2"/>
+<text x="250" y="569" text-anchor="middle" font-size="13.5" fill="#16212b">policy and boundaries</text>
+<line x1="352" y1="564" x2="408" y2="564" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<rect x="410" y="548" width="200" height="32" rx="16" fill="#ffffff" stroke="#c98a14" stroke-width="1.2"/>
+<text x="510" y="569" text-anchor="middle" font-size="13.5" fill="#16212b">ask the owner when required</text>
+<line x1="612" y1="564" x2="668" y2="564" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<rect x="670" y="548" width="200" height="32" rx="16" fill="#ffffff" stroke="#c98a14" stroke-width="1.2"/>
+<text x="770" y="569" text-anchor="middle" font-size="13.5" fill="#16212b">audit record</text>
+<line x1="872" y1="564" x2="928" y2="564" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<rect x="930" y="548" width="200" height="32" rx="16" fill="#ffffff" stroke="#c98a14" stroke-width="1.2"/>
+<text x="1030" y="569" text-anchor="middle" font-size="13.5" fill="#16212b">effect runs once</text>
+<line x1="360" y1="442" x2="360" y2="498" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<line x1="840" y1="442" x2="840" y2="498" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<line x1="1140" y1="520" x2="1140" y2="322" stroke="#5468c4" stroke-width="1.8" marker-end="url(#head-5468c4)"/>
+<text x="1130" y="420" text-anchor="end" font-size="12.5" fill="#566573">audit</text>
+<rect x="60" y="660" width="330" height="120" rx="12" fill="#f4f8fa" stroke="#c5d3db" stroke-width="1.5"/>
+<text x="225.0" y="690" text-anchor="middle" font-size="17" font-weight="600" fill="#16212b">Bot&#x27;s computer</text>
+<text x="225.0" y="711" text-anchor="middle" font-size="13.5" fill="#566573">one container per bot</text>
+<text x="225.0" y="732" text-anchor="middle" font-size="13.5" fill="#566573">browser, shell, desktop, files</text>
+<text x="225.0" y="753" text-anchor="middle" font-size="13.5" fill="#566573">egress proxy, started by the supervisor</text>
+<rect x="435" y="660" width="330" height="120" rx="12" fill="#f4f8fa" stroke="#c5d3db" stroke-width="1.5"/>
+<text x="600.0" y="690" text-anchor="middle" font-size="17" font-weight="600" fill="#16212b">Connectors</text>
+<text x="600.0" y="711" text-anchor="middle" font-size="13.5" fill="#566573">MCP servers</text>
+<text x="600.0" y="732" text-anchor="middle" font-size="13.5" fill="#566573">Composio apps</text>
+<rect x="810" y="660" width="330" height="120" rx="12" fill="#f4f8fa" stroke="#c5d3db" stroke-width="1.5"/>
+<text x="975.0" y="690" text-anchor="middle" font-size="17" font-weight="600" fill="#16212b">Built-in tools</text>
+<text x="975.0" y="711" text-anchor="middle" font-size="13.5" fill="#566573">memory, skills, routines</text>
+<text x="975.0" y="732" text-anchor="middle" font-size="13.5" fill="#566573">groups, pages, history</text>
+<line x1="225" y1="596" x2="225" y2="658" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<line x1="600" y1="596" x2="600" y2="658" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<line x1="975" y1="596" x2="975" y2="658" stroke="#c98a14" stroke-width="1.8" marker-end="url(#head-c98a14)"/>
+<path d="M590,548 L590,480 L30,480 L30,86 L56,86" fill="none" stroke="#c98a14" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#head-c98a14)"/>
+<text x="40" y="472" font-size="12.5" fill="#c98a14">approval request to the owner</text>
+</svg>

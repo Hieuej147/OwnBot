@@ -1,0 +1,149 @@
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { eq } from "drizzle-orm";
+import { ThreadPageSchema, ThreadResponseSchema } from "@ownbot/contracts";
+import { deleteUsersByIds, threads } from "@ownbot/db";
+import { type AgentHarness, asUser, createAgentHarness, seedActor } from "@ownbot/testkit";
+
+const enabled = process.env.VERIFY_DATABASE === "1";
+
+/** The chat sidebar's list of every bot's chats, and one chat by id. */
+describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
+  let harness: AgentHarness;
+  const actors: string[] = [];
+
+  beforeAll(() => {
+    harness = createAgentHarness();
+  });
+
+  afterAll(async () => {
+    if (!harness) return;
+    await deleteUsersByIds(harness.db, actors);
+    await harness.handle.close();
+  });
+
+  async function makeActor(): Promise<string> {
+    const id = await seedActor(harness.db);
+    actors.push(id);
+    return id;
+  }
+
+  function api(userId: string, method: string, path: string, body?: unknown): Promise<Response> {
+    return Promise.resolve(
+      harness.app.request(path, {
+        method,
+        headers: { "content-type": "application/json", ...asUser(userId) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+    );
+  }
+
+  async function bot(userId: string, name: string): Promise<string> {
+    const response = await api(userId, "POST", "/api/bots", { name });
+    expect(response.status).toBe(201);
+    return ((await response.json()) as { bot: { id: string } }).bot.id;
+  }
+
+  /** A titled thread whose last activity is `minutesAgo` minutes back (set directly, so the order is exact). */
+  async function thread(userId: string, botId: string, title: string, minutesAgo: number): Promise<string> {
+    const response = await api(userId, "POST", `/api/bots/${botId}/threads`, { title });
+    expect(response.status).toBe(201);
+    const id = ThreadResponseSchema.parse(await response.json()).thread.id;
+    await harness.db.update(threads).set({ updatedAt: new Date(Date.UTC(2030, 0, 1) - minutesAgo * 60_000) }).where(eq(threads.id, id));
+    return id;
+  }
+
+  async function page(userId: string, query = ""): Promise<{ titles: string[]; nextCursor: string | null; ids: string[] }> {
+    const response = await api(userId, "GET", `/api/threads${query}`);
+    expect(response.status).toBe(200);
+    const body = ThreadPageSchema.parse(await response.json());
+    return { titles: body.threads.map((row) => row.title ?? ""), ids: body.threads.map((row) => row.id), nextCursor: body.nextCursor };
+  }
+
+  test("lists the actor's chats of every bot, newest activity first, and never another user's", async () => {
+    const owner = await makeActor();
+    const other = await makeActor();
+    const research = await bot(owner, "Research");
+    const writer = await bot(owner, "Writer");
+    await thread(owner, research, "old research", 30);
+    await thread(owner, writer, "new draft", 1);
+    await thread(owner, research, "mid research", 10);
+    await thread(other, await bot(other, "Theirs"), "not yours", 0);
+
+    expect((await page(owner)).titles).toEqual(["new draft", "mid research", "old research"]);
+    const listed = ThreadPageSchema.parse(await (await api(owner, "GET", "/api/threads")).json()).threads;
+    expect(listed.map((row) => row.botId)).toEqual([writer, research, research]);
+    expect((await page(other)).titles).toEqual(["not yours"]);
+  });
+
+  test("pages by keyset: no row is repeated or skipped and the last page has no cursor", async () => {
+    const owner = await makeActor();
+    const botId = await bot(owner, "Pager");
+    for (let index = 0; index < 5; index += 1) await thread(owner, botId, `chat ${index}`, index);
+    // Two chats with the same activity time are still ordered, by id.
+    await thread(owner, botId, "tie a", 7);
+    await thread(owner, botId, "tie b", 7);
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const result = await page(owner, `?limit=3${cursor ? `&cursor=${cursor}` : ""}`);
+      expect(result.ids.length).toBeLessThanOrEqual(3);
+      seen.push(...result.ids);
+      cursor = result.nextCursor;
+      pages += 1;
+    } while (cursor !== null);
+    expect(pages).toBe(3);
+    expect(new Set(seen).size).toBe(7);
+    expect(seen).toEqual((await page(owner, "?limit=100")).ids);
+  });
+
+  test("leaves out archived chats and every chat of an archived bot", async () => {
+    const owner = await makeActor();
+    const kept = await bot(owner, "Kept");
+    const gone = await bot(owner, "Gone");
+    await thread(owner, kept, "kept chat", 2);
+    const archived = await thread(owner, kept, "archived chat", 1);
+    await thread(owner, gone, "chat of an archived bot", 0);
+    expect((await api(owner, "DELETE", `/api/threads/${archived}`)).status).toBe(204);
+    expect((await api(owner, "DELETE", `/api/bots/${gone}`)).status).toBe(204);
+    expect((await page(owner)).titles).toEqual(["kept chat"]);
+  });
+
+  test("another user's cursor gives that user nothing of the owner's", async () => {
+    const owner = await makeActor();
+    const other = await makeActor();
+    const botId = await bot(owner, "Mine");
+    await thread(owner, botId, "first", 1);
+    const second = await thread(owner, botId, "second", 2);
+    await thread(other, await bot(other, "Theirs"), "theirs", 3);
+    // The owner's thread id as a cursor resolves within the other user's threads only: no rows.
+    expect((await page(other, `?cursor=${second}`)).ids).toEqual([]);
+  });
+
+  test("rejects unknown or malformed query parameters with 400, including a userId", async () => {
+    const owner = await makeActor();
+    for (const query of ["?userId=00000000-0000-4000-8000-000000000000", "?limit=0", "?limit=101", "?limit=abc", "?cursor=not-a-uuid"]) {
+      const response = await api(owner, "GET", `/api/threads${query}`);
+      expect(response.status, query).toBe(400);
+      expect(await response.json()).toEqual({ error: "invalid_query" });
+    }
+  });
+
+  test("GET /api/threads/:id returns the chat with its bot; malformed, missing and foreign ids are the same 404", async () => {
+    const owner = await makeActor();
+    const other = await makeActor();
+    const botId = await bot(owner, "Mine");
+    const id = await thread(owner, botId, "mine", 0);
+
+    const response = await api(owner, "GET", `/api/threads/${id.toUpperCase()}`);
+    expect(response.status).toBe(200);
+    expect(ThreadResponseSchema.parse(await response.json()).thread).toMatchObject({ id, botId, title: "mine", archivedAt: null });
+
+    for (const [userId, path] of [[owner, "/api/threads/not-a-uuid"], [owner, `/api/threads/${crypto.randomUUID()}`], [other, `/api/threads/${id}`]] as const) {
+      const hidden = await api(userId, "GET", path);
+      expect(hidden.status, path).toBe(404);
+      expect(await hidden.json()).toEqual({ error: "not_found" });
+    }
+  });
+});

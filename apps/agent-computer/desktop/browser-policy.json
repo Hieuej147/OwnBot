@@ -1,0 +1,31 @@
+{
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "DefaultPopupsSetting": 1,
+  "MetricsReportingEnabled": false,
+  "BackgroundModeEnabled": false,
+  "ComponentUpdatesEnabled": false,
+  "BrowserSignin": 0,
+  "AllowFileSelectionDialogs": false,
+  "DownloadDirectory": "/tmp/ownbot/untracked-downloads",
+  "PromptForDownloadLocation": false,
+  "AlwaysOpenPdfExternally": true,
+  "ExtensionInstallBlocklist": [
+    "*"
+  ],
+  "NativeMessagingBlocklist": [
+    "*"
+  ],
+  "PrintingEnabled": false,
+  "ExternalProtocolDialogShowAlwaysOpenCheckbox": false,
+  "URLBlocklist": [
+    "file://*",
+    "chrome://*",
+    "chrome-untrusted://*",
+    "javascript://*",
+    "devtools://*",
+    "chrome-devtools://*",
+    "view-source:*"
+  ]
+}

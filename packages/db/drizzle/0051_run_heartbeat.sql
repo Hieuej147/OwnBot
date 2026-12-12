@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "lease_heartbeat_at" timestamp with time zone;

@@ -1,0 +1,3 @@
+ALTER TABLE "channel_tasks" ADD COLUMN "resources" text[] DEFAULT '{}'::text[] NOT NULL;--> statement-breakpoint
+ALTER TABLE "channel_tasks" ADD COLUMN "resource_wait_started_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "channel_tasks_resource_wait_idx" ON "channel_tasks" USING btree ("user_id","resource_wait_started_at","id") WHERE "channel_tasks"."status" = 'queued' and "channel_tasks"."resource_wait_started_at" is not null;

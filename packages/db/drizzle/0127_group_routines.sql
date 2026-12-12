@@ -1,0 +1,2 @@
+ALTER TABLE "schedules" ADD COLUMN "channel_id" uuid;--> statement-breakpoint
+ALTER TABLE "schedules" ADD CONSTRAINT "schedules_channel_user_fk" FOREIGN KEY ("channel_id","user_id") REFERENCES "public"."channels"("id","user_id") ON DELETE cascade ON UPDATE no action;

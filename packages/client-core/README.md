@@ -1,0 +1,20 @@
+# OwnBot Client Core
+
+The web app uses this package to normalize history and fold live and resumed events into conversation state. It depends on [Contracts](../contracts/README.md) and stays independent of the server and browser-specific components.
+
+| Entry point | Responsibility |
+| --- | --- |
+| [src/index.ts](src/index.ts) | Public exports. |
+| [src/history-messages.ts](src/history-messages.ts) | Turn persisted history into client message data. |
+| [src/resume-fold.ts](src/resume-fold.ts) | Fold resumed events into the current view. |
+| [src/normalize-snapshots.ts](src/normalize-snapshots.ts) | Normalize snapshots before rendering. |
+| [src/query-keys.ts](src/query-keys.ts) | Shared query cache keys. |
+
+This library has no runtime settings or package scripts. Verify changes from the root.
+
+```bash
+pnpm exec vitest run packages/client-core/src apps/web/src/web-boundary.test.ts
+pnpm typecheck
+```
+
+Use the [client API guide](../contracts/README.md) when changing history or reconnect behavior.

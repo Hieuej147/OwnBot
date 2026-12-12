@@ -1,0 +1,32 @@
+{
+  "name": "ownbot",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.4",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check:docs": "node packages/dev-tools/check-docs.mjs",
+    "check:overlap": "node packages/dev-tools/check-overlap.mjs",
+    "test": "vitest run",
+    "test:e2e": "pnpm --filter @ownbot/web e2e",
+    "test:unit": "vitest run --exclude '**/*.postgres.test.ts' --exclude '**/*.docker.test.ts'",
+    "test:postgres": "VERIFY_DATABASE=1 vitest run postgres.test.ts",
+    "test:coverage": "vitest run --coverage",
+    "build:production": "pnpm --filter @ownbot/web build && NODE_ENV=production node --experimental-transform-types apps/server/production/check-build.mjs",
+    "setup:worktree": "node packages/dev-tools/setup-worktree.mjs",
+    "dev:all": "docker compose up -d --wait postgres && pnpm --filter @ownbot/db db:migrate && pnpm --parallel --filter @ownbot/server --filter @ownbot/worker --filter @ownbot/supervisor --filter @ownbot/web run dev",
+    "typecheck": "tsc -p packages/contracts/tsconfig.json && tsc -p packages/client-core/tsconfig.json && tsc -p packages/core/tsconfig.json && tsc -p packages/adapter-kit/tsconfig.json && tsc -p packages/adapters/tsconfig.json && tsc -p packages/db/tsconfig.json && tsc -p packages/runner/tsconfig.json && tsc -p apps/server/tsconfig.json && tsc -p apps/worker/tsconfig.json && tsc -p apps/supervisor/tsconfig.json && tsc -p apps/agent-computer/tsconfig.json && tsc -p packages/testkit/tsconfig.json && tsc -p apps/web/tsconfig.json"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "12.1.0",
+    "@types/node": "24.13.3",
+    "@vitest/coverage-v8": "4.1.12",
+    "fast-check": "4.10.0",
+    "tsx": "4.23.13",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  }
+}

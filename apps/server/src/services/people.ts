@@ -1,0 +1,83 @@
+import { type AuthEventsResponse, type PeopleResponse, type UserRole, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
+import { type Db, changePersonRole, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
+import { AuthRequestError } from "../auth/errors.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
+
+/**
+ * not_found: no such person (or a malformed id); self: an administrator acting on themselves
+ * would end their own administrative access. The host owner's membership is protected.
+ */
+type PeopleErrorCode = "not_found" | "self";
+
+export class PeopleError extends Error {
+  constructor(readonly code: PeopleErrorCode) {
+    super(code);
+    this.name = "PeopleError";
+  }
+}
+
+export interface PeopleService {
+  list(): Promise<PeopleResponse>;
+  setRole(actorId: string, personId: string, role: Exclude<UserRole, "owner">): Promise<void>;
+  revoke(actorId: string, personId: string): Promise<void>;
+  leave(actorId: string): Promise<void>;
+  restore(actorId: string, personId: string): Promise<void>;
+  activity(limit: number): Promise<AuthEventsResponse>;
+}
+
+/**
+ * An administrator's view of everybody, and the
+ * changes they may make. Every change and its audit row are one transaction (packages/db auth.ts).
+ * The caller checked that the actor is an administrator.
+ */
+export function createPeopleService(deps: { db: Db }): PeopleService {
+  async function changeable(actorId: string, personId: string): Promise<void> {
+    const [actor, target] = await Promise.all([getUserRole(deps.db, actorId), getUserRole(deps.db, personId)]);
+    if (!target) throw new PeopleError("not_found");
+    if (personId === actorId) throw new PeopleError("self");
+    if (!actor || !mayManageHostRole(actor, target)) {
+      throw new AuthRequestError("forbidden");
+    }
+  }
+
+  return {
+    async list() {
+      const people = await listPeople(deps.db);
+      return PeopleResponseSchema.parse({
+        people: people.map((person) => ({
+          ...person,
+          configuredAdmin: person.role === "owner",
+          lastSignedInAt: person.lastSignedInAt?.toISOString() ?? null,
+          createdAt: person.createdAt.toISOString(),
+        })),
+      });
+    },
+
+    async setRole(actorId, personId, role) {
+      await changeable(actorId, personId);
+      if (!(await changePersonRole(deps.db, { actorId, personId, role }))) throw new PeopleError("not_found");
+    },
+
+    async revoke(actorId, personId) {
+      await changeable(actorId, personId);
+      if (!(await revokeUserAccess(deps.db, { userId: personId, revokedBy: actorId }))) throw new PeopleError("not_found");
+      logEvent({ event: "auth.access_revoked", userId: personId, revokedBy: actorId });
+    },
+
+    async leave(actorId) {
+      const role = await getUserRole(deps.db, actorId);
+      if (!role || role === "owner") throw new AuthRequestError("forbidden");
+      if (!await revokeUserAccess(deps.db, { userId: actorId, revokedBy: actorId })) throw new PeopleError("not_found");
+    },
+
+    async restore(actorId, personId) {
+      await changeable(actorId, personId);
+      if (!(await restoreUserAccess(deps.db, { userId: personId, restoredBy: actorId }))) throw new PeopleError("not_found");
+    },
+
+    async activity(limit) {
+      const events = await listAuthEvents(deps.db, { limit });
+      return AuthEventsResponseSchema.parse({ events: events.map((event) => ({ ...event, at: event.at.toISOString() })) });
+    },
+  };
+}
