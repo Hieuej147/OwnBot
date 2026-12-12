@@ -11,7 +11,7 @@ function interrupt(id: string, anchorMessageId: string, toolCallId: string | nul
     id, anchorMessageId, toolCallId, userId: "user", botId: "bot", threadId: "thread", runId: "run",
     kind: "approval_required", origin: null, remoteInterruptId: null, subagentRunId: null,
     parentSubagentRunId: null, parentToolCallId: null, originalToolName: null, reason: "tool_call",
-    effectId: null, handOffReason: null, skillPreview: null, status: "pending", decision: null, resolvedByRunId: null, question: null, confirmBlock: null, answer: null,
+    effectId: null, handOffReason: null, skillPreview: null, status: "pending", decision: null, resolvedByRunId: null, question: null, confirmBlock: null, secretPrompt: null, answer: null,
     expiresAt: at, createdAt: at, resolvedAt: null,
   };
 }

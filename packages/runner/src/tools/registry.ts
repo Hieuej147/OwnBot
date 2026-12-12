@@ -1,5 +1,5 @@
 import type { SecretStore } from "@ownbot/adapter-kit";
-import type { ComposioClient, ComposioSettings, McpSettings, MemoryEmbedder } from "@ownbot/adapters";
+import type { ComposioClient, ComposioSettings, GuardedFetch, McpSettings, MemoryEmbedder } from "@ownbot/adapters";
 import type { Db } from "@ownbot/db";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import type { ScheduleService } from "../services/schedules.ts";
@@ -8,6 +8,7 @@ import type { WebsiteLoginStore } from "../services/website-logins.ts";
 import { interruptAgent, listAgents, createSendBotMessage } from "./builtin/bot-messaging.ts";
 import { askUser } from "./builtin/ask-user.ts";
 import { askUi } from "./builtin/ask-ui.ts";
+import { createVaultTools } from "./builtin/vault.ts";
 import { forgetMemory, remember, searchMemories } from "./builtin/memory.ts";
 import { historyRead, historySearch } from "./builtin/history.ts";
 import { createRecallMemoryTool } from "./builtin/recall-memory.ts";
@@ -47,10 +48,12 @@ export { type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedEr
  * The built-in tools; with `schedules`, the schedule tools on that service (the app passes its own);
  * with `sandbox` (SANDBOX_PROVIDER is not "none"), the sandbox tools on the bots' computers.
  */
-export function createToolRegistry({ schedules, sandbox, websiteLogins, attachments, semanticMemory }: {
+export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsKey, vaultFetch, attachments, semanticMemory }: {
   schedules?: ScheduleService;
   sandbox?: SandboxLifecycle;
   websiteLogins?: WebsiteLoginStore;
+  secretsKey?: string | undefined;
+  vaultFetch?: GuardedFetch | undefined;
   attachments?: AttachmentStorage;
   semanticMemory?: { db: Db; embedder: MemoryEmbedder };
 } = {}): ToolRegistry {
@@ -58,6 +61,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, attachme
     getCurrentTime,
     askUser,
     askUi,
+    ...(secretsKey ? createVaultTools(secretsKey, vaultFetch) : []),
     renameCurrentThread,
     remember,
     forgetMemory,
@@ -111,12 +115,14 @@ export function createToolSources(options: {
   sandbox?: SandboxLifecycle;
   attachments?: AttachmentStorage;
   websiteLogins?: WebsiteLoginStore;
+  secretsKey?: string | undefined;
+  vaultFetch?: GuardedFetch | undefined;
   composio?: { settings: ComposioSettings; client: ComposioClient };
   toolRegistry?: ToolRegistry;
 }): { toolRegistry: ToolRegistry; connectorTools: ConnectorTools; restrictedConnectorTools: ConnectorTools } {
   const { db, secrets, mcp, schedules, sandbox, composio, memoryEmbedder } = options;
   const semanticMemory = memoryEmbedder ? { db, embedder: memoryEmbedder } : undefined;
-  const registry = options.toolRegistry ?? createToolRegistry({ schedules, sandbox, websiteLogins: options.websiteLogins, attachments: options.attachments, semanticMemory });
+  const registry = options.toolRegistry ?? createToolRegistry({ schedules, sandbox, websiteLogins: options.websiteLogins, secretsKey: options.secretsKey, vaultFetch: options.vaultFetch, attachments: options.attachments, semanticMemory });
   const mcpTools = createMcpTools({ db, settings: mcp, secrets, loadMemberCredential: options.loadMemberCredential });
   const connectorTools = combineConnectorTools([
     { id: "mcp", tools: mcpTools },

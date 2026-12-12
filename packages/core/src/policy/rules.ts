@@ -1,5 +1,7 @@
 import {
   POLICY_EFFECTS,
+  FORGET_SECRET_TOOL,
+  SECRET_REQUEST_TOOL,
   PolicyRuleMatchSchema,
   policyEffectRank,
   type PolicyContext,
@@ -31,7 +33,7 @@ function parseMatch(value: unknown): PolicyRuleMatch | null {
 }
 
 /** The fields of an action a rule can match on; host, server and toolkit only when it has them. */
-export type RuleTarget = Pick<PolicyContext, "tool" | "intent" | "initiator" | "host" | "server" | "composioToolkit">;
+export type RuleTarget = Pick<PolicyContext, "tool" | "intent" | "initiator" | "host" | "server" | "composioToolkit" | "apiKey">;
 
 function matchesAction(match: PolicyRuleMatch, context: RuleTarget): boolean {
   if (match.tools && !match.tools.includes(context.tool)) return false;
@@ -40,6 +42,7 @@ function matchesAction(match: PolicyRuleMatch, context: RuleTarget): boolean {
   if (match.hosts && (context.host === undefined || !match.hosts.includes(context.host))) return false;
   if (match.servers && (context.server === undefined || !match.servers.includes(context.server))) return false;
   if (match.composioToolkits && (context.composioToolkit === undefined || !match.composioToolkits.includes(context.composioToolkit))) return false;
+  if (match.apiKey && (match.apiKey.name !== context.apiKey?.name || match.apiKey.origin !== context.apiKey.origin)) return false;
   return true;
 }
 
@@ -58,6 +61,8 @@ function ruleEffect(rule: PolicyRule, context: RuleTarget): PolicyEffect | null 
     // pre_approved can still allow (through the reviewer): broken, it only asks.
     return failClosed === "pre_approved" ? "ask" : failClosed;
   }
+  if ((effect === "allow" || effect === "pre_approved") &&
+    (context.tool === FORGET_SECRET_TOOL || (context.tool === SECRET_REQUEST_TOOL && !match.apiKey))) return null;
   return matchesAction(match, context) ? effect : null;
 }
 

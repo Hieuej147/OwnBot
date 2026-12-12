@@ -4,7 +4,7 @@ import { GuardedHttpError, type GuardedRequestInput, guardedRequest } from "./gu
 export type GuardedFetchOptions = Pick<
   GuardedRequestInput,
   "allowPrivate" | "connectTimeoutMs" | "idleTimeoutMs" | "maxBodyBytes" | "resolve" | "onRequestSent"
->;
+> & { methods?: readonly GuardedRequestInput["method"][] };
 
 export type GuardedFetchInit = RequestInit & {
   /** For this call, in place of the configured one: what is left of a longer deadline. */
@@ -14,7 +14,7 @@ export type GuardedFetchInit = RequestInit & {
 /** Called with a plain RequestInit, it is a WHATWG fetch. */
 export type GuardedFetch = (input: Parameters<typeof fetch>[0], init?: GuardedFetchInit) => Promise<Response>;
 
-const METHODS = new Set(["GET", "POST", "DELETE"]);
+const METHODS = ["GET", "POST", "DELETE"] as const;
 /** Statuses a Response may not have a body with. */
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
@@ -24,11 +24,12 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
  * another method, and following a redirect (only `redirect: "manual"` lets a 3xx through). The
  * caller applies the static rules of the URL first; the address checks and the pinning always run.
  */
-export function createGuardedFetch(options: GuardedFetchOptions): GuardedFetch {
+export function createGuardedFetch({ methods = METHODS, ...options }: GuardedFetchOptions): GuardedFetch {
+  const allowed = new Set<string>(methods);
   return async (input, init) => {
     if (input instanceof Request) throw new TypeError("guarded fetch takes a URL, not a Request");
     const method = init?.method ?? "GET";
-    if (!METHODS.has(method)) throw new TypeError(`guarded fetch does not send ${method}`);
+    if (!allowed.has(method)) throw new TypeError(`guarded fetch does not send ${method}`);
     const body = init?.body ?? undefined;
     if (body !== undefined && typeof body !== "string") throw new TypeError("guarded fetch only sends a string body");
     const redirect = init?.redirect;

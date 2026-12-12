@@ -1,21 +1,23 @@
 import { botAccessCondition, publishThreadBotChange } from "./host-access.ts";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
-import type { ConfirmBlock, InterruptDecision, InterruptKind, InterruptOriginKind, InterruptQuestionAnswer, InterruptQuestions, SkillApprovalPreview } from "@ownbot/contracts";
+import type { ConfirmBlock, InterruptDecision, InterruptKind, InterruptOriginKind, InterruptQuestionAnswer, InterruptQuestions, ProtectedSecretPrompt, SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { type RunInterrupt, bots, externalEffects, runInterrupts, runs, threads, messages } from "../schema.ts";
+import { type RunInterrupt, auditEvents, bots, externalEffects, runInterrupts, runs, threads, messages } from "../schema.ts";
 
 /** The pending OwnBot approval's tool call, resolved from the server's stored assistant message. */
-export async function pendingToolCallForRule(db: Db, input: { userId: string; botId: string; interruptId: string }): Promise<{ name: string; arguments: string } | null> {
-  const [row] = await db.select({ interrupt: runInterrupts, content: messages.content })
+export async function pendingToolCallForRule(db: Db, input: { userId: string; botId: string; interruptId: string }) {
+  const [row] = await db.select({ interrupt: runInterrupts, content: messages.content, target: auditEvents.target })
     .from(runInterrupts)
     .innerJoin(messages, and(eq(messages.threadId, runInterrupts.threadId), eq(messages.id, runInterrupts.anchorMessageId)))
+    .leftJoin(externalEffects, and(eq(externalEffects.id, runInterrupts.effectId), eq(externalEffects.userId, input.userId)))
+    .leftJoin(auditEvents, and(eq(auditEvents.id, externalEffects.decidedAuditId), eq(auditEvents.userId, input.userId)))
     .where(and(eq(runInterrupts.id, input.interruptId), eq(runInterrupts.userId, input.userId), eq(runInterrupts.botId, input.botId), eq(runInterrupts.kind, "approval_required"), eq(runInterrupts.status, "pending"), gt(runInterrupts.expiresAt, sql`now()`)))
     .limit(1);
   const calls = (row?.content as { toolCalls?: unknown } | null | undefined)?.toolCalls;
   if (!Array.isArray(calls)) return null;
   const call = calls.find((entry) => entry && typeof entry === "object" && entry.id === row?.interrupt.toolCallId) as { function?: { name?: unknown; arguments?: unknown } } | undefined;
   return typeof call?.function?.name === "string" && typeof call.function.arguments === "string"
-    ? { name: call.function.name, arguments: call.function.arguments } : null;
+    ? { name: call.function.name, arguments: call.function.arguments, target: row?.target } : null;
 }
 import { IsolationError, requireMembership } from "../scope.ts";
 
@@ -42,6 +44,7 @@ export interface InsertInterruptInput {
   skillPreview?: SkillApprovalPreview;
   question?: InterruptQuestions;
   confirmBlock?: ConfirmBlock;
+  secretPrompt?: ProtectedSecretPrompt;
   anchorMessageId: string;
   /** The effect waiting for this answer: same user, thread, run and tool call. */
   effectId: string | null;
@@ -107,6 +110,14 @@ export async function listPendingInterrupts(db: Db, input: { userId: string }): 
     )
     .orderBy(desc(runInterrupts.createdAt), desc(runInterrupts.id));
   return rows.map((row) => row.interrupt);
+}
+
+export async function pendingRunSecretRequest(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
+  const [row] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(
+    eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.runId, scope.runId),
+    eq(runInterrupts.status, "pending"), isNotNull(runInterrupts.secretPrompt), gt(runInterrupts.expiresAt, sql`clock_timestamp()`),
+  )).limit(1);
+  return row;
 }
 
 /**

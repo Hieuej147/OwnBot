@@ -15,6 +15,7 @@ export function describeMatch(match: PolicyRuleMatch, botName?: string): { title
     match.hosts ? `on ${match.hosts.join(", ")}` : "",
     match.servers ? `MCP ${match.servers.join(", ")}` : "",
     match.composioToolkits ? `${match.composioToolkits.join(", ")}` : "",
+    match.apiKey ? `${match.apiKey.name} at ${match.apiKey.origin}` : "",
     match.initiators ? `started by ${match.initiators.join(" or ")}` : "",
     botName ? `for ${botName}` : "every bot",
   ].filter(Boolean).join(" · ");

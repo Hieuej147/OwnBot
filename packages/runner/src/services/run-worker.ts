@@ -76,6 +76,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           initiator: intent.initiator, botMessage: intent.botMessage, thinkingLevel: intent.thinkingLevel, untrustedPayload: intent.untrustedPayload,
           continuesRoutine: intent.continuesRoutine, admitted: intent.admitted, resume: intent.resume,
           compactContext: intent.compactContext, webChat: intent.webChat,
+          vaultResult: intent.vaultResult,
           surfaceAction: intent.surfaceAction,
         }, intent.resumed, intent.remote);
       } finally {

@@ -49,6 +49,7 @@ export interface ToolContext {
 /** What one running call adds to its ToolContext. */
 export interface ToolCallContext extends ToolContext {
   toolCallId: string;
+  canRequestSecret?: boolean;
   initiator: InitiatorKind;
   /** Server-owned authority and identity of a write already reserved by the ledger. */
   effect?: ToolEffect;
@@ -73,7 +74,7 @@ export interface ToolEffect {
 
 export interface PreparedToolAction {
   target: AuditTarget;
-  skillPreview: SkillApprovalPreview;
+  skillPreview?: SkillApprovalPreview;
   execute(permit: ActionPermit, context: ToolCallContext): Promise<unknown>;
 }
 

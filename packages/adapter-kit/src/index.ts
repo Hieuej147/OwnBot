@@ -1,4 +1,5 @@
 export * from "./interfaces.ts";
+export type { ApiKeyAuth } from "@ownbot/contracts";
 export * from "./background-jobs.ts";
 export * from "./messaging.ts";
 export * from "./sandbox.ts";

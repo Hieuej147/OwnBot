@@ -5,6 +5,9 @@ import {
   DesktopBrowserActSchema,
   DesktopFillOnlySchema,
   FETCH_URL_TOOL,
+  FORGET_SECRET_TOOL,
+  SECRET_REQUEST_TOOL,
+  SecretRequestArgsSchema,
   PROVIDER_SESSION_TOOL,
   RECALL_MEMORY_TOOL,
   REMOTE_AGENT_TOOL,
@@ -113,7 +116,9 @@ export async function decideAction(input: DecideInput): Promise<PolicyDecision> 
 
   // Dialling the bot's own remote agent carries the whole conversation: never a safety match or a review.
   const ownAgent = context.tool === REMOTE_AGENT_TOOL || context.tool === PROVIDER_SESSION_TOOL;
-  const safety = ownAgent ? null : safetyRequirement(context, input.args);
+  const savedApiRequest = context.tool === SECRET_REQUEST_TOOL ? SecretRequestArgsSchema.safeParse(input.args) : undefined;
+  const safetyArgs = savedApiRequest?.success ? { ...savedApiRequest.data, name: undefined } : input.args;
+  const safety = ownAgent ? null : safetyRequirement(context, safetyArgs);
   if (safety) return decided("hand_off", "safety", safety.reason);
 
   let matched = strictestRule(context, team, personal);
@@ -175,6 +180,9 @@ export async function decideAction(input: DecideInput): Promise<PolicyDecision> 
   if (context.tool === RECALL_MEMORY_TOOL) {
     return decided("ask", "default", "Review the query before it is sent to the embeddings service.");
   }
+  if (context.tool === SECRET_REQUEST_TOOL || context.tool === FORGET_SECRET_TOOL) {
+    return decided("ask", "default", "Review this use of the vault.", null, review);
+  }
   if (SKILL_WRITE_TOOLS.includes(context.tool)) {
     if (input.allowAutomaticSkillLearning && context.initiator === "bot" && !policy.preferences.askBeforeChanges) {
       return decided("allow", "default", "The host enabled automatic skill learning.");
@@ -209,6 +217,7 @@ export function offeredToModel(policy: Policy, context: RuleTarget, mode: ToolPo
   const matched = strictestRule(context, team, personal);
   if (matched) return matched.effect !== "deny";
   // "Ask every time" asks whatever the default, as decideAction does.
-  return isRichUiTool(context.tool) || context.tool === ATTACH_FILES_TOOL || context.tool === "browser_act" || context.tool === RECALL_MEMORY_TOOL || commands === "ask" || mode !== "rules" ||
+  return isRichUiTool(context.tool) || context.tool === ATTACH_FILES_TOOL || context.tool === "browser_act" || context.tool === RECALL_MEMORY_TOOL ||
+    context.tool === SECRET_REQUEST_TOOL || context.tool === FORGET_SECRET_TOOL || commands === "ask" || mode !== "rules" ||
     (policy.preferences.askBeforeChanges && context.intent !== "read");
 }

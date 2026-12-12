@@ -8,6 +8,7 @@ import { hasBotMemoryEmbeddings, stageBotMemorySync } from "./bot-memory-embeddi
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { archiveBotApiKeys } from "./api-keys.ts";
 
 export interface BotFields {
   name: string;
@@ -290,6 +291,7 @@ export async function archiveBot(
       .returning();
     // Archiving pauses the bot's routines (rakazo wakeRoutine); a person re-enables them.
     if (bot) {
+      await archiveBotApiKeys(tx, input);
       await publishBotChanges(tx, [bot.id], { includeArchived: true });
       await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
       await pauseRoutines(tx, and(eq(schedules.botId, bot.id), eq(schedules.enabled, true))!, input.actorId ?? input.userId, "bot_archived");

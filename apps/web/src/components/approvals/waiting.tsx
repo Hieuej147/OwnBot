@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { isHostManager, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
+import { isHostManager, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
 import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
-import { alwaysAllow, alwaysAllowRule } from "../../lib/chat/tool-card";
+import { alwaysAllow, alwaysAllowRule, secretRequestSummary } from "../../lib/chat/tool-card";
 import { useApprovalInbox } from "../../lib/governance/queries";
 import { usePendingTakeovers } from "../../lib/panel/computer-queries";
 import { Button } from "../ui/button";
@@ -16,6 +16,7 @@ type AllowTool = ReturnType<typeof useApprovalInbox>["allowTool"];
 
 function ApprovalArguments({ toolName, raw }: { toolName: string; raw: string }) {
   const codeStyle = "mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs";
+  if (toolName === SECRET_REQUEST_TOOL) return <pre className={codeStyle}>{secretRequestSummary(raw)}</pre>;
   if (toolName === "run_command") {
     let args: unknown;
     try { args = JSON.parse(raw); } catch { /* Show the stored text below. */ }
@@ -39,7 +40,8 @@ function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
   onAnswer: (approved: boolean) => Promise<void>; allowTool: AllowTool;
 }) {
   const handOff = item.kind === "hand_off";
-  const title = STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, {}) : item.toolName;
+  const title = item.toolName === SECRET_REQUEST_TOOL ? "Call an API with a saved key"
+    : STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, {}) : item.toolName;
   const rule = alwaysAllowRule({ name: item.toolName, arguments: item.arguments ?? "" }, { handOff });
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<"not_saved" | "not_sent" | null>(null);
@@ -69,7 +71,7 @@ function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
         {title !== item.toolName && <code className="break-words text-xs text-muted-foreground">{item.toolName}</code>}
         <p className="break-words text-xs text-muted-foreground">{handOff ? item.message : `Waiting since ${new Date(item.createdAt).toLocaleString()}`}</p>
         {item.skillPreview && <div className="mt-2"><SkillPackageDetails {...item.skillPreview} /></div>}
-        {(item.live || item.toolName === "run_command") && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
+        {(item.live || item.toolName === "run_command" || item.toolName === SECRET_REQUEST_TOOL) && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
         {failure && <p role="alert" className="mt-2 text-xs">{failure === "not_saved"
           ? "Always allow could not be saved. Try again."
           : "Always allow was saved. Try sending your answer again."}</p>}
@@ -86,7 +88,7 @@ function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
           <>
             <Button size="sm" disabled={disabled} onClick={() => answerOnce(true)}>Allow once</Button>
             {rule && <Button size="sm" variant="outline" disabled={disabled} onClick={() => void answerAlwaysAllow()}>
-              {rule.host ? `Always allow ${rule.host}` : "Always allow"}
+              {rule.host ? `Always allow ${rule.host}` : rule.tool === SECRET_REQUEST_TOOL ? "Always allow this key" : "Always allow"}
             </Button>}
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => answerOnce(false)}>Deny</Button>
           </>

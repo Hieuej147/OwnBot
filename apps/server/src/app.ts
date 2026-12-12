@@ -85,6 +85,8 @@ import { secretRoutes } from "./routes/secrets.ts";
 import { remoteAgentRoutes } from "./routes/remote-agents.ts";
 import { createRemoteAgentTestService } from "./services/remote-agent-test.ts";
 import { websiteLoginRoutes } from "./routes/website-logins.ts";
+import { vaultRoutes } from "./routes/vault.ts";
+import { createVaultService } from "./services/vault.ts";
 import { createMcpMemberCredentialStore, type McpMemberCredentialStore } from "@ownbot/runner/services/mcp-member-credentials.ts";
 import { createWebsiteLoginStore, type WebsiteLoginStore } from "@ownbot/runner/services/website-logins.ts";
 import { botThreadRoutes, threadRoutes } from "./routes/threads.ts";
@@ -129,6 +131,7 @@ export interface AppDeps {
   /** Users' secrets; index.ts passes the store it checked at start. Default: one with no key, which refuses every value. */
   secrets?: SecretStore;
   websiteLogins?: WebsiteLoginStore;
+  secretsKey?: string;
   mcpMemberCredentials?: McpMemberCredentialStore;
   onRunExecutorReady?: (deps: RunExecutorDeps & { runs: RunRegistry }) => void;
   messagingSurface?: MessagingSurface;
@@ -149,9 +152,10 @@ export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   const durable = deps.durable ?? true;
   const mcp = deps.mcp ?? env.mcp;
+  const secretsKey = deps.secretsKey ?? env.secretsKey;
   const secrets = deps.secrets ?? createSecretStore({ records: createDbSecretRecords(deps.db), encryptionKey: undefined });
-  const mcpMemberCredentials = deps.mcpMemberCredentials ?? createMcpMemberCredentialStore(deps.db, env.secretsKey);
-  const websiteLogins = deps.websiteLogins ?? createWebsiteLoginStore(deps.db, env.secretsKey);
+  const mcpMemberCredentials = deps.mcpMemberCredentials ?? createMcpMemberCredentialStore(deps.db, secretsKey);
+  const websiteLogins = deps.websiteLogins ?? createWebsiteLoginStore(deps.db, secretsKey);
   const schedules = createScheduleService(deps.db, { now: deps.routineNow });
   // The same sandbox tools as the workers offer (Always allow names them). The API never runs or reaps
   // computers; it only removes an idle one when its owner changes its network policy.
@@ -162,7 +166,7 @@ export function createApp(deps: AppDeps): Hono {
   const memoryEmbedder = deps.memoryEmbedder ?? (env.memoryEmbeddings ? createMemoryEmbedder(env.memoryEmbeddings) : undefined);
   const semanticMemoryEnabled = memoryEmbedder !== undefined;
   const toolSources = createToolSources({
-    db: deps.db, secrets, mcp, schedules, sandbox, websiteLogins, loadMemberCredential: mcpMemberCredentials.load,
+    db: deps.db, secrets, mcp, schedules, sandbox, websiteLogins, secretsKey, loadMemberCredential: mcpMemberCredentials.load,
     attachments: attachmentStorage,
     memoryEmbedder,
     toolRegistry: deps.toolRegistry,
@@ -170,7 +174,7 @@ export function createApp(deps: AppDeps): Hono {
   });
   const mcpServers = createMcpServerService({
     db: deps.db, settings: mcp, memberCredentials: mcpMemberCredentials,
-    testConnection: createMcpConnectionTest({ settings: mcp, secrets, loadMemberCredential: mcpMemberCredentials.load }),
+    testConnection: createMcpConnectionTest({ db: deps.db, settings: mcp, secrets, loadMemberCredential: mcpMemberCredentials.load }),
   });
 
   app.use(requestCorrelation());
@@ -261,6 +265,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/notifications", notificationRoutes(notifications));
   app.route("/api/worker-status", workerStatusRoutes(notifications));
   app.route("/api/secrets", secretRoutes(createSecretService(secrets)));
+  app.route("/api/vault", vaultRoutes(createVaultService(deps.db, secretsKey)));
   // One entry per managed connector that is on (rakazo integration providers); off: no route, no tool, no SDK.
   const connectors = { ...(composio && composioClient ? { composio: composioManagedConnector(composio, composioClient) } : {}) };
   const connections = createConnectionService({ db: deps.db, connectors });

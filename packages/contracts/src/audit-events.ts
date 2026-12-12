@@ -179,6 +179,7 @@ export const AuditTargetSchema = z
     /** secret.changed: which secret; never its value. */
     secretId: auditTargetValue.optional(),
     secretName: auditTargetValue.optional(),
+    secretOrigin: auditTargetValue.optional(),
     /**
      * mcp.connection_tested (with serverId): "true" once a request carrying the secret's header was
      * sent, else "false", and "ok" or a fixed failure code.

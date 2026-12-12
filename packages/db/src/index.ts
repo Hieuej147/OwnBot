@@ -32,6 +32,8 @@ export * from "./repos/connections.ts";
 export * from "./repos/mcp-servers.ts";
 export * from "./repos/secrets.ts";
 export * from "./repos/website-logins.ts";
+export * from "./repos/api-keys.ts";
+export * from "./repos/vault.ts";
 export * from "./repos/schedules.ts";
 export * from "./repos/routine-jobs.ts";
 export * from "./repos/job-outbox.ts";

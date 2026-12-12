@@ -1191,6 +1191,20 @@
       "when": 1797061036839,
       "tag": "0169_voice",
       "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "7",
+      "when": 1797076272559,
+      "tag": "0170_api_key_vault",
+      "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "7",
+      "when": 1797077086732,
+      "tag": "0171_vault_usage",
+      "breakpoints": true
     }
   ]
 }

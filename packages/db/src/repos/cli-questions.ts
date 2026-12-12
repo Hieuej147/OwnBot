@@ -1,6 +1,6 @@
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition } from "./host-access.ts";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { ASK_UI_TOOL, ASK_USER_TOOL, confirmAnswer, redactCliOutput, type AnswerQuestionBody, type CliInputPrompt, type CliInputResult, type InterruptQuestionAnswer } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { bots, runInterrupts, runs, threads } from "../schema.ts";
@@ -21,6 +21,13 @@ export async function createCliQuestion(tx: DbTransaction, input: RunScope & Cli
     isNull(runs.stopRequestedAt),
   )).for("update");
   if (!run) throw new Error("CLI run is no longer accepting questions");
+  if ("secretPrompt" in input) {
+    const [pending] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(
+      eq(runInterrupts.userId, input.userId), eq(runInterrupts.threadId, input.threadId), eq(runInterrupts.runId, input.runId),
+      eq(runInterrupts.status, "pending"), isNotNull(runInterrupts.secretPrompt),
+    )).limit(1);
+    if (pending) throw new Error("A protected request is already pending in this run");
+  }
   return insertInterruptInTransaction(tx, { ...input, kind: "question", reason: "input", effectId: null });
 }
 
@@ -92,7 +99,7 @@ export async function cliQuestionAnswer(db: Db, scope: RunScope, interruptId: st
   }).from(runInterrupts)
     .where(and(questionScope({ ...scope, interruptId }), eq(runInterrupts.runId, scope.runId)));
   if (row?.status === "pending" && !row.due) return undefined;
-  if (row?.answer?.status === "skipped" || (row?.answer && "actionId" in row.answer)) return row.answer;
+  if (row?.answer?.status === "saved" || row?.answer?.status === "skipped" || (row?.answer && "actionId" in row.answer)) return row.answer;
   if (row?.answer && "answers" in row.answer && row.question) {
     return {
       status: "answered",

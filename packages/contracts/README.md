@@ -27,6 +27,8 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner at durable history changes. Refresh that thread's history and the chat list. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. |
+| `GET /api/vault/requests`, `POST /api/vault/requests/:interruptId/answer` | `SecretRequestsResponseSchema` lists protected chat requests. Send `AnswerSecretBodySchema` in a dedicated HTTPS request. A successful answer returns 204. An unavailable request returns 404. Clients without protected input can omit these endpoints. |
+| `GET /api/vault`, `PATCH /api/vault/keys/:id`, `DELETE /api/vault/keys/:id` | `VaultResponseSchema` contains credential metadata only. `VaultApiKeyUpdateSchema` replaces a key value or changes its bot grants. Updates and deletion return 204. |
 | `GET /api/usage` | `UsageQuerySchema` and `UsageResponseSchema`. Pass `provider` to limit the authenticated user's summary to calls recorded for that CLI. |
 | `GET /api/bots/:botId/sandbox/activity` | `ComputerActivitySchema`. Each recent shell activity includes the command when recorded, its status and the end of its recorded output. |
 | `GET /api/routines`, `POST /api/routines/:id/run` | Routine contracts in [schedules.ts](src/schedules.ts). |
@@ -34,6 +36,12 @@ The server resolves the key's user and their current role and resource grants on
 | `POST /api/admin/people/:personId/revoke`, `POST /api/admin/people/:personId/restore` | Host management operations return 204. Restore permits a new sign-in. Prior keys, sessions, approvals and automation remain revoked. |
 
 When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the deny has committed. A host manager can retry revoke to finish local cleanup. Restore returns the same response if it cannot complete that cleanup.
+
+## Protected API keys
+
+With `OWNBOT_SECRETS_KEY` configured, ask a bot to connect an API. The chat card names the HTTPS origin and stores the supplied key for that bot. In **Settings → Vault**, replace the value, grant other bots access, or delete it. Saved values are never returned. Origin strings use canonical host spelling with the non-default port when present.
+
+The bot calls `secret_request` by reference name with an HTTPS URL at the saved origin. Every method asks for approval by default. **Always allow this key** applies to that bot, name, and origin. Replacing a key or changing its bots invalidates pending approvals. Requests reject redirects and private network destinations. The destination receives the key in the configured authentication header. OwnBot masks supported echoes in the response before returning it to the bot.
 
 ## Rich UI
 

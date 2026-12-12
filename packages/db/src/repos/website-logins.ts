@@ -39,7 +39,12 @@ export async function findWebsiteLogin(db: Db, scope: Scope, name: string) {
   return row;
 }
 
-export async function createWebsiteLogin(db: Db, row: Omit<Login, "updatedAt" | "createdAt">) {
+export async function recordWebsiteLoginUse(db: Db, scope: Scope & { id: string }) {
+  await db.update(websiteLogins).set({ lastUsedAt: new Date() })
+    .where(and(scoped(scope), eq(websiteLogins.id, scope.id)));
+}
+
+export async function createWebsiteLogin(db: Db, row: Omit<Login, "updatedAt" | "createdAt" | "lastUsedAt">) {
   return db.transaction(async (tx) => {
     const [bot] = await tx.select({ id: bots.id }).from(bots).where(owns(row)).for("update");
     if (!bot) return { status: "not_found" } as const;

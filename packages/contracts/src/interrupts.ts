@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SkillApprovalPreviewSchema } from "./skills.ts";
 import { AnswerConfirmBodySchema, type ConfirmAnswer, type ConfirmBlock } from "./confirm-card.ts";
+import type { ProtectedSecretPrompt } from "./api-keys.ts";
 
 /**
  * run_interrupts.kind: what OwnBot waits for. "approval_required" = the policy said ask about a
@@ -72,6 +73,7 @@ export type AnswerQuestionBody = z.infer<typeof AnswerQuestionBodySchema>;
 export type InterruptQuestionAnswer =
   | { status: "answered"; answers: z.infer<typeof QuestionAnswersSchema> }
   | ConfirmAnswer
+  | { status: "saved" }
   | { status: "skipped" };
 
 export type CliQuestionResult =
@@ -79,9 +81,9 @@ export type CliQuestionResult =
   | { status: "skipped" }
   | { status: "expired" };
 
-export type CliInputResult = CliQuestionResult | ConfirmAnswer;
+export type CliInputResult = CliQuestionResult | ConfirmAnswer | { status: "saved" };
 
-export type CliInputPrompt = { question: InterruptQuestions } | { confirmBlock: ConfirmBlock };
+export type CliInputPrompt = { question: InterruptQuestions } | { confirmBlock: ConfirmBlock } | { secretPrompt: ProtectedSecretPrompt };
 
 /**
  * What OwnBot puts in AG-UI Interrupt.metadata.ownbot: the meaning and origin of an interrupt.

@@ -18,6 +18,8 @@ import LiveSteered from "./live-steered";
 import { TurnStepsProvider } from "./tool-card";
 import WaitingForYou from "../approvals/waiting";
 import SkillQuestionCard from "./skill-question-card";
+import { SecretRequestCard } from "../approvals/secret-request-card";
+import { useSecretRequests } from "../../lib/governance/vault-queries";
 import { PageReplyContext, type SuggestPageReply } from "./page-reply";
 
 const CONTENT_WIDTH = "mx-auto w-full max-w-3xl px-4 md:px-6";
@@ -31,6 +33,7 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
   waitingApproval?: boolean | undefined;
 }) {
   const { data } = useChatHistory(threadId);
+  const secretRequests = useSecretRequests();
   const pageReply = useRef<SuggestPageReply | null>(null);
   // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
   const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
@@ -67,6 +70,9 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
         <div className={cn(CONTENT_WIDTH, "pb-4 md:pb-6")}>
           {/* A remote agent's ask_user waits on the same live interrupt as a CLI bot's question. */}
           {threadId && <WaitingForYou liveThreadId={threadId} botName={() => bot.name} />}
+          {secretRequests.requests.filter((request) => request.threadId === threadId).map((request) => (
+            <SecretRequestCard key={request.id} request={request} answer={secretRequests.answer} />
+          ))}
           <AwaitingReplies />
           <Composer opening={opening} busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
         </div>
