@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { isHostManager } from "@ownbot/contracts";
 import { Navigate, Outlet } from "react-router-dom";
-import { IconBell, IconBook, IconHandStop, IconHistory, IconKey, IconListDetails, IconMicrophone, IconPlug, IconRobot, IconSettings, IconShieldLock, IconUsers } from "@tabler/icons-react";
+import { IconBell, IconBook, IconDevices, IconHandStop, IconHistory, IconKey, IconListDetails, IconMicrophone, IconPlug, IconRobot, IconSettings, IconShieldLock, IconUsers } from "@tabler/icons-react";
 import { adminPath, paths, settingsPath, type AdminSection, type SettingsSection } from "../../app/routes";
 import type { PageSidebar } from "../../app/use-page-sidebar";
 import { useShellNavigation } from "../../app/use-shell-navigation";
@@ -18,6 +18,7 @@ const ITEMS: readonly { section: SettingsSection; title: string; icon: typeof Ic
   { section: "voice", title: "Voice", icon: IconMicrophone },
   { section: "skills", title: "Skills", icon: IconBook },
   { section: "connections", title: "Connections", icon: IconPlug },
+  { section: "devices", title: "Devices", icon: IconDevices },
   { section: "vault", title: "Vault", icon: IconKey },
   { section: "secrets", title: "Secrets", icon: IconKey },
   { section: "notifications", title: "Notifications", icon: IconBell },

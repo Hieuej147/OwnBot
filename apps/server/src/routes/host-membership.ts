@@ -1,10 +1,12 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   HostAccessBodySchema, HostAccessResponseSchema, HostDeviceBodySchema, HostDeviceCreatedSchema,
   HostInviteBodySchema, HostInviteCreatedSchema, HostInvitesResponseSchema, HostSessionSchema, HostSessionsResponseSchema,
   HostBotAccessBodySchema, HostMemberProvidersSchema, ProviderIdSchema,
+  MobilePushBodySchema, MobilePushRegistrationSchema, MobilePushStatusSchema,
 } from "@ownbot/contracts";
 import { AuthRequestError } from "../auth/errors.ts";
+import { limitRequestBody } from "../http/request-body-limit.ts";
 import { HostMembershipError, type HostMembershipService } from "../services/host-membership.ts";
 import { requireAdmin } from "./admin-guard.ts";
 import { parseBody, parseBotId } from "./bots.ts";
@@ -100,10 +102,36 @@ export function deviceRoutes(service: HostMembershipService): Hono {
     c.header("Cache-Control", "no-store");
     return c.json(HostDeviceCreatedSchema.parse(await service.createDeviceKey(c.get("actor"), sessionId, name)), 201);
   });
+  app.delete("/current", async (c) => {
+    const actor = c.get("actor");
+    await service.revokeSession(actor, actor.id, currentDevice(c), "device");
+    return c.body(null, 204);
+  });
+  app.get("/current/push-token", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(MobilePushStatusSchema.parse(await service.pushStatus(c.get("actorId"), currentDevice(c))));
+  });
+  app.put("/current/push-token", async (c) => {
+    const deviceId = currentDevice(c);
+    c.req.raw = await limitRequestBody(c.req.raw, 1024);
+    const { token } = await parseBody(c, MobilePushBodySchema);
+    c.header("Cache-Control", "no-store");
+    return c.json(MobilePushRegistrationSchema.parse(await service.registerPush(c.get("actorId"), deviceId, token)));
+  });
+  app.delete("/current/push-token", async (c) => {
+    await service.unregisterPush(c.get("actorId"), currentDevice(c));
+    return c.body(null, 204);
+  });
   app.delete("/:id", async (c) => {
     const actor = c.get("actor");
     await service.revokeSession(actor, actor.id, id(c.req.param("id")), "device");
     return c.body(null, 204);
   });
   return app;
+}
+
+function currentDevice(c: Context): string {
+  const deviceId = c.get("deviceId");
+  if (c.get("credential") !== "device" || !deviceId) throw new HostMembershipError("not_found");
+  return deviceId;
 }

@@ -16,6 +16,7 @@ x-app-env: &app-env
   VOICE_PRIVATE_ORIGINS: ${VOICE_PRIVATE_ORIGINS:-}
   INITIAL_ADMIN_EMAILS: ${INITIAL_ADMIN_EMAILS:?Set INITIAL_ADMIN_EMAILS}
   OWNBOT_PUBLIC_URL: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
+  OWNBOT_MOBILE_PUSH_ENABLED: ${OWNBOT_MOBILE_PUSH_ENABLED:-false}
   ARTIFACTS_DIR: /data/artifacts
   ARTIFACT_MAX_BYTES:
   TOOL_POLICY_MODE:
@@ -156,6 +157,7 @@ services:
     environment:
       <<: *app-env
       AUDIT_RETENTION_DAYS:
+      OWNBOT_EXPO_ACCESS_TOKEN:
     healthcheck:
       test: [CMD, node, apps/worker/src/healthcheck.ts]
       interval: 10s

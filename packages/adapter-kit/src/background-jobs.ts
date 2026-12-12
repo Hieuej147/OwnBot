@@ -8,9 +8,11 @@ export interface JobPublisher {
   close(): Promise<void>;
 }
 
-export type BackgroundJobHandlers = {
+type JobHandlers = {
   [Name in BackgroundJobName]: (payload: Extract<BackgroundJob, { name: Name }>["payload"], receipt: JobReceipt) => Promise<void>;
 };
+type OptionalJob = "push.send" | "push.receipt";
+export type BackgroundJobHandlers = Omit<JobHandlers, OptionalJob> & Partial<Pick<JobHandlers, OptionalJob>>;
 
 export interface JobWorkerHost {
   start(handlers: BackgroundJobHandlers): Promise<void>;

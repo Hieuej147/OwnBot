@@ -26,7 +26,7 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `INITIAL_ADMIN_EMAILS` | Unset | Comma-separated list. The first address bootstraps the owner after verified sign-in. Other entries do not replace invitations. |
 | `SIGNIN_ALLOWED_EMAIL_DOMAINS` | Unset | Optional comma-separated list of exact email domains. With Microsoft sign-in, use a tenant tied to your directory when this restriction is enabled. |
 | `TRUSTED_ORIGINS` | Derived | Comma-separated HTTP(S) origins. Overrides the default for browser writes. Provider mode defaults to the auth origin and adds the Vite origins for local development. Single-user mode defaults to the Vite origins and the public app origin when set. |
-| `OWNBOT_PUBLIC_URL` | Unset. Development template sets `http://localhost:5173/`. | Browser-facing HTTP(S) URL for notification links and single-user origin checks. Omit credentials, query, and fragment. |
+| `OWNBOT_PUBLIC_URL` | Unset. Development template sets `http://localhost:5173/`. | Browser-facing HTTP(S) URL for notification links, device transport checks, and single-user origin checks. Device transport falls back to `BETTER_AUTH_URL`. Omit credentials, query, and fragment. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Google sign-in. |
 | `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Microsoft sign-in. |
 | `MICROSOFT_OAUTH_TENANT_ID` | `common` | Microsoft tenant identifier. Use your organization’s directory GUID to restrict sign-in to that directory. |
@@ -37,6 +37,15 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `OIDC_NAME` | `Single sign-on` | Display label for the generic OpenID Connect provider. |
 
 See [identity provider setup](self-hosting.md#configure-sign-in) for callback paths and [Members](members.md) for invitations.
+
+## Enable mobile push
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `OWNBOT_MOBILE_PUSH_ENABLED` | `false` | Set to `true` in the API and worker environment to enable device registration and delivery through Expo Push. |
+| `OWNBOT_EXPO_ACCESS_TOKEN` | Unset | Set in the worker environment if the Expo project requires enhanced push security. |
+
+Each person turns on push from the mobile app. Expo receives the installation push token, a generic alert, and a thread ID. The app loads the chat using its signed-in device key. Disabling a device in **Settings → Devices** removes its registration. Follow the [mobile build and push setup](../apps/mobile/README.md) to configure your Expo project and Firebase credentials.
 
 ## Set run and routine limits
 

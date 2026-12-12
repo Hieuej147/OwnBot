@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from
 import type { ConfirmBlock, InterruptDecision, InterruptKind, InterruptOriginKind, InterruptQuestionAnswer, InterruptQuestions, ProtectedSecretPrompt, SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { type RunInterrupt, auditEvents, bots, externalEffects, runInterrupts, runs, threads, messages } from "../schema.ts";
+import { stageMobilePush } from "./mobile-push.ts";
 
 /** The pending OwnBot approval's tool call, resolved from the server's stored assistant message. */
 export async function pendingToolCallForRule(db: Db, input: { userId: string; botId: string; interruptId: string }) {
@@ -85,6 +86,7 @@ export async function insertInterruptInTransaction(tx: DbTransaction, input: Ins
     .values({ ...input, origin: input.origin ?? "ownbot", status: "pending" })
     .returning();
   await publishThreadBotChange(tx, row!);
+  await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: row!.id, kind: "waiting" });
   return row!;
 }
 

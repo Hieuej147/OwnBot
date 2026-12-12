@@ -9,7 +9,7 @@ import {
 import {
   auditEvents, claimBotComputer, claimHostOwner, claimIdleBotComputers, createBot, createCliApproval, createMcpServer, createRun, createThread, getBotComputer,
   getThreadForUser, hasSharedCliAccess, hostDeviceKeys, hostInvitations, insertAuditEvent, insertPolicyRule, listGrantedMcpServers,
-  markBotComputerWorkspacePending, mcpMemberCredentials, messages, putBotMcpGrant, recordBotComputer, releaseBotComputer, sessions, users,
+  markBotComputerWorkspacePending, mcpMemberCredentials, messages, mobilePushTokens, putBotMcpGrant, recordBotComputer, releaseBotComputer, sessions, users,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { computerOwnerKey, createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -403,10 +403,26 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect(stream.headers.get("content-type")).toContain("text/event-stream");
     expect(await stream.text()).toContain("MESSAGES_SNAPSHOT");
     expect((await request("POST", "/api/me/devices", { name: "Other" })).status).toBe(403);
+    const pushPath = "/api/me/devices/current/push-token";
+    const push = { token: "ExponentPushToken[membership-fixture]" };
+    expect(await (await request("GET", pushPath)).json()).toEqual({ enabled: false, registrationId: null });
+    expect((await request("PUT", pushPath, push)).status).toBe(404);
+    vi.stubEnv("OWNBOT_MOBILE_PUSH_ENABLED", "true");
+    try {
+      expect((await call(member, "PUT", pushPath, push)).status).toBe(404);
+      expect((await request("PUT", pushPath, { token: "not-a-token" })).status).toBe(400);
+      const registered = await request("PUT", pushPath, push);
+      expect(registered.status).toBe(200);
+      const { registrationId } = await registered.json() as { registrationId: string };
+      expect(await (await request("GET", pushPath)).json()).toEqual({ enabled: true, registrationId });
+    } finally {
+      vi.unstubAllEnvs();
+    }
     const listed = await call(owner, "GET", `${personPath()}/sessions`);
     const { sessions } = HostSessionsResponseSchema.parse(await listed.json());
     expect(sessions.map(({ kind }) => kind).sort()).toEqual(["browser", "device"]);
     expect((await call(owner, "DELETE", `${personPath()}/sessions/device/${device.id}`)).status).toBe(204);
+    expect(await harness.db.select().from(mobilePushTokens)).toEqual([]);
     expect((await request("GET", "/api/me")).status).toBe(401);
     expect((await call(member, "GET", "/api/me")).status).toBe(200);
     const browser = sessions.find(({ kind }) => kind === "browser")!;

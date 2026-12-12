@@ -22,6 +22,7 @@ import { createWebsiteLoginStore } from "@ownbot/runner/services/website-logins.
 import { createMessagingDeliveryService } from "@ownbot/runner/services/messaging-delivery.ts";
 import { createWorkerLifecycle, readAuditRetentionDays } from "./lifecycle.ts";
 import type { GuardedFetch } from "@ownbot/adapters";
+import { createMobilePushJobs } from "./mobile-push.ts";
 
 export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle, vaultFetch?: GuardedFetch): Promise<void> {
   const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);
@@ -53,6 +54,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   const messaging = createMessagingDeliveryService({ db: handle.db, secrets, surface: createMessagingSurface(env.messaging), publicUrl: env.publicUrl });
   const cli = { db: handle.db, cliSandbox: sandbox, cliOwner: createHostOwnerCheck(handle.db, hostOwnerSettings()) };
   const memoryEmbedder = env.memoryEmbeddings ? createMemoryEmbedder(env.memoryEmbeddings) : undefined;
+  const pushJobs = createMobilePushJobs(handle.db);
   const worker = createRunWorker({
     ...cli,
     attachmentStorage,
@@ -60,7 +62,12 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     messagingDeliver: messaging.deliver,
     abortMessagingForActor: messaging.abortActor,
     memoryEmbedder,
-    host, runs, listen: handle.listen,
+    host: {
+      start: (handlers) => host.start({ ...handlers, ...pushJobs }),
+      stop: () => host.stop(),
+      get completion() { return host.completion; },
+    },
+    runs, listen: handle.listen,
     shortCall: createProviderShortCall(cli, sessions),
     eventPipeline: { ...env.eventPipeline, checkpointMs: Math.min(25, env.eventPipeline.checkpointMs || 25) },
     remoteRuntime: (bot) => createRemoteAgUiRuntime({ bot, settings: env.remoteAgents, credential: remoteCredential }),

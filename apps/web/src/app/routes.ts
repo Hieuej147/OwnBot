@@ -22,7 +22,7 @@ export function auditUrl(filters: AuditFilters, scope: "mine" | "everyone" = "mi
   return (scope === "mine" ? settingsPath("audit") : adminPath("audit")) + queryString(params);
 }
 /** The account settings pages, in sidebar order (OpenBot `settings/*`). */
-export const settingsSections = ["general", "providers", "voice", "skills", "connections", "vault", "secrets", "notifications", "approvals", "audit"] as const;
+export const settingsSections = ["general", "providers", "voice", "skills", "connections", "devices", "vault", "secrets", "notifications", "approvals", "audit"] as const;
 export const adminSections = ["people", "sign-in-activity", "boundaries", "approvals", "audit"] as const;
 export const botSections = ["general", "instructions", "runtime", "connections", "memory", "skills", "permissions", "routines", "messaging", "sandbox", "notifications"] as const;
 export type SettingsSection = typeof settingsSections[number];

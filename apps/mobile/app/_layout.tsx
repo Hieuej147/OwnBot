@@ -2,11 +2,14 @@ import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-r
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useSyncExternalStore } from "react";
 import { useTheme } from "../lib/appearance/theme";
-import { pendingChatLink } from "../lib/inbox/chat-link";
+import { parseChatLink, pendingChatLink, redirectChatLink } from "../lib/inbox/chat-link";
+import { MobilePushProvider } from "../lib/notifications/push";
 import { SessionRoot, useAuth } from "../lib/session/session-root";
 import { useReducedMotion } from "../lib/avatar/use-reduced-motion";
 
 export const unstable_settings = { initialRouteName: "index" };
+
+const openChat = (threadId: string) => { redirectChatLink({ path: `/chat/${threadId}`, initial: false }); };
 
 function Routes() {
   const theme = useTheme();
@@ -29,7 +32,7 @@ function Routes() {
   }, [navigation, path, pending, router, signedIn]);
 
   return (
-    <>
+    <MobilePushProvider session={signedIn ? state.session : undefined} openThreadId={parseChatLink(path)} onOpen={openChat}>
       <StatusBar style="auto" />
       <Stack screenOptions={{ headerShown: false, animation: reducedMotion ? "none" : "default", contentStyle: { backgroundColor: theme.background } }}>
         <Stack.Protected guard={state.status !== "signed-out"}><Stack.Screen name="index" /></Stack.Protected>
@@ -40,7 +43,7 @@ function Routes() {
           <Stack.Screen name="settings" />
         </Stack.Protected>
       </Stack>
-    </>
+    </MobilePushProvider>
   );
 }
 

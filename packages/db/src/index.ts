@@ -37,6 +37,7 @@ export * from "./repos/vault.ts";
 export * from "./repos/schedules.ts";
 export * from "./repos/routine-jobs.ts";
 export * from "./repos/job-outbox.ts";
+export * from "./repos/mobile-push.ts";
 export * from "./repos/bot-hooks.ts";
 export * from "./repos/messaging.ts";
 export { checkMessagingRunSource, getMessagingRunSource } from "./repos/messaging-authorization.ts";
