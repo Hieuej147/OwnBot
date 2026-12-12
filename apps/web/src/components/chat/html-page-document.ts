@@ -1,4 +1,4 @@
-import { HTML_PAGE_MAX_HEIGHT, HTML_PAGE_MIN_HEIGHT, HtmlPageMessageSchema } from "@ownbot/contracts";
+import { CUSTOM_VALUE_MAX_BYTES, CustomValueSchema, HTML_PAGE_MAX_HEIGHT, HTML_PAGE_MIN_HEIGHT, HtmlPageMessageSchema } from "@ownbot/contracts";
 
 export const HTML_PAGE_SANDBOX = "allow-scripts";
 
@@ -50,10 +50,64 @@ function pageMediaBootstrap(key: string) {
     parent.postMessage({ type: 'page-media', key: ${JSON.stringify(key).replace(/</g, "\\u003c")} }, '*', [channel.port2]);`;
 }
 
-function pageBootstrap(mediaKey: string | undefined) {
+export function readCustomPageValue(message: unknown) {
+  if (typeof message !== "string" || message.length > CUSTOM_VALUE_MAX_BYTES ||
+    new TextEncoder().encode(message).length > CUSTOM_VALUE_MAX_BYTES) return;
+  try {
+    const value = CustomValueSchema.safeParse(JSON.parse(message));
+    if (value.success) return value.data;
+  } catch {
+    return;
+  }
+}
+
+function customBootstrap(key: string) {
+  return `
+    const customChannel = new MessageChannel();
+    const port = customChannel.port1;
+    let state = {};
+    const listeners = new Set();
+    const valid = (value, depth = 0) => {
+      if (value === null || typeof value === 'boolean') return true;
+      if (typeof value === 'number') return Number.isFinite(value);
+      if (typeof value === 'string') return !/[\\u0000\\p{Surrogate}]/u.test(value);
+      if (!value || typeof value !== 'object' || depth >= 12) return false;
+      if (Array.isArray(value)) return Array.from(value).every((entry) => valid(entry, depth + 1));
+      const prototype = Object.getPrototypeOf(value);
+      return (prototype === Object.prototype || prototype === null) && Object.entries(value).every(([key, entry]) =>
+        !['__proto__', 'constructor', 'prototype'].includes(key) && valid(key) && valid(entry, depth + 1));
+    };
+    port.onmessage = ({ data }) => {
+      state = JSON.parse(data);
+      for (const listener of listeners) listener(state.data, state.value, state.editable);
+    };
+    window.ownbot = Object.freeze({
+      getData: () => state.data,
+      getValue: () => state.value,
+      onChange: (listener) => {
+        listeners.add(listener);
+        if (state.editable !== undefined) listener(state.data, state.value, state.editable);
+        return () => listeners.delete(listener);
+      },
+      setValue: (value) => {
+        if (!state.editable) return false;
+        try {
+          if (!valid(value)) return false;
+          const json = JSON.stringify(value);
+          if (new TextEncoder().encode(json).length > ${CUSTOM_VALUE_MAX_BYTES}) return false;
+          port.postMessage(json);
+          return true;
+        } catch { return false; }
+      },
+    });
+    parent.postMessage({ type: 'custom-port', key: ${JSON.stringify(key).replace(/</g, "\\u003c")} }, '*', [customChannel.port2]);`;
+}
+
+function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefined) {
   return `
   (() => {
     ${mediaKey ? pageMediaBootstrap(mediaKey) : ""}
+    ${bridgeKey ? customBootstrap(bridgeKey) : ""}
     const report = () => {
       const body = document.body;
       parent.postMessage({ type: 'height', height: Math.max(body.scrollHeight, body.getBoundingClientRect().height) }, '*');
@@ -79,7 +133,7 @@ function pageBootstrap(mediaKey: string | undefined) {
   })();`;
 }
 
-export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string): string {
+export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string, bridgeKey?: string): string {
   const head = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(remoteFiles)}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">`;
-  return `${head}<style>${themeCss}body{margin:0;display:flow-root;overflow-wrap:anywhere}</style><script>${pageBootstrap(mediaKey)}</script>${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
+  return `${head}<style>${themeCss}body{margin:0;display:flow-root;overflow-wrap:anywhere}</style><script>${pageBootstrap(mediaKey, bridgeKey)}</script>${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
 }

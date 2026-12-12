@@ -1,5 +1,6 @@
 import { MarkdownTextPrimitive, type MarkdownTextPrimitiveProps } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
+import { CodePre } from "./code-block";
 
 // react-markdown passes the hast `node` to every override; it must not reach the DOM element.
 // Raw HTML in model output is not parsed (no rehype-raw): react-markdown renders it as text, and
@@ -37,12 +38,7 @@ const components: NonNullable<MarkdownTextPrimitiveProps["components"]> = {
     <th {...props} className="border border-bubble-bot-line bg-bubble-bot-muted px-2 py-1 text-left font-semibold" />
   ),
   td: ({ node, ...props }) => <td {...props} className="border border-bubble-bot-line px-2 py-1" />,
-  pre: ({ node, ...props }) => (
-    <pre
-      {...props}
-      className="my-2 overflow-x-auto rounded-md bg-bubble-bot-muted p-3 text-sm [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-inherit"
-    />
-  ),
+  pre: ({ node, ...props }) => <CodePre {...props} />,
   // Also used inside <pre> (a fenced block); the pre rule above resets the inline look there.
   code: ({ node, ...props }) => (
     <code {...props} className="rounded-sm bg-bubble-bot-muted px-1 py-0.5 font-mono text-[0.9em]" />

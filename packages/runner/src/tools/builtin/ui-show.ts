@@ -7,7 +7,7 @@ import { ToolRefusedError } from "../types.ts";
 export const uiShow = {
   ...defineTool({
     name: UI_SHOW_TOOL,
-    description: 'Show a comparison, chart, key statistics, itinerary, or composed visual with optional form controls. Image, Video, and AudioPlayer take exactly one url or artifactId from attach_files. Button clicks arrive as structured user messages. Call with {"help":true} for examples.',
+    description: 'Show a sortable comparison, chart (including combo), stats with trends, itinerary, or composed visual. Mix catalog layouts, alerts, steps, collapsibles, code and sandboxed Custom HTML blocks. Button clicks submit bound form values as structured user messages. Call with {"help":true} for fields and examples.',
     // The governed execution checks the strict schema and returns bounded repair feedback.
     inputSchema: z.unknown(),
     intent: "read",
@@ -43,7 +43,7 @@ export const htmlRender = {
 export const uiUpdate = {
   ...defineTool({
     name: UI_UPDATE_TOOL,
-    description: "Update an open visual in this thread using its surfaceId and expectedRevision. Replace components or data, or set data values at absolute JSON Pointer paths. Use ui_show help for examples.",
+    description: "Update an open visual using its surfaceId and expectedRevision. Replace components or data, set or remove components by ID with componentUpdates, or set, append, or remove values at absolute JSON Pointers with dataUpdates. Use ui_show help for examples.",
     inputSchema: z.unknown(),
     intent: "read",
     describe: () => ({}),

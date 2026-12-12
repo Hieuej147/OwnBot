@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
 import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./fixtures/html-page.ts";
-import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
+import { CUSTOM_ACTION_REPLY, CUSTOM_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
 
 test("contains bot pages and keeps them across reconnect, reload and clear context", async ({ page }, testInfo) => {
   await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
@@ -121,4 +122,29 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await expect(card).toHaveCount(0);
   await conversation.getByRole("button", { name: "Show earlier messages" }).click();
   await expect(card).toHaveCount(1);
+});
+
+test("isolates a Custom block as a page and submits its value only through a catalog Button", async ({ page }) => {
+  await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
+    contentType: "application/javascript", body: "document.querySelector('#cdn').textContent = 'CDN loaded';",
+  }));
+  const bot = await openSeededBot(page);
+  const conversation = chat(page);
+  await sendMessage(page, CUSTOM_PROMPT);
+  await expectReady(page);
+  const visual = conversation.getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  await expect(visual.locator('iframe[title="Seat map"]')).toHaveAttribute("sandbox", "allow-scripts");
+  const content = visual.frameLocator('iframe[title="Seat map"]').frameLocator("iframe");
+  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, popup blocked, fetch blocked");
+  await expect(content.locator("#cdn")).toHaveText("CDN loaded");
+  await content.getByRole("button", { name: "Choose A1" }).click();
+  await expect(content.locator("#selection")).toHaveText("Selected A1");
+  await content.locator("#selection").evaluate((element) => { element.setAttribute("data-selected-before-update", "true"); });
+  await updateShownVisual(page, bot.id, "seat map");
+  await expect(content.getByRole("button", { name: "Choose A2" })).toBeEnabled();
+  await expect(content.locator("#selection")).toHaveText("Selected A1");
+  await expect(content.locator("#selection")).toHaveAttribute("data-selected-before-update", "true");
+  await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toHaveCount(0);
+  await visual.getByRole("button", { name: "Confirm seat" }).click();
+  await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toBeVisible();
 });

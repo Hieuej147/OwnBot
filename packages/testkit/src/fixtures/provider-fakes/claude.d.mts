@@ -12,7 +12,8 @@ export function fakeClaude(
     attachReply?: (text: string) => string[] | undefined;
     sendFile?: (text: string) => string | undefined;
     scriptedTurn?: (text: string, session: { pluginDirs: readonly string[]; skillAllowlist: readonly string[] | undefined }) => {
-      reply: string; remember?: string; richUi?: readonly Record<string, unknown>[]; htmlPage?: Record<string, unknown>; holdAfterUi?: boolean; pauseArgsAfter?: string;
+      reply: string; remember?: string; richUi?: readonly Record<string, unknown>[]; htmlPage?: Record<string, unknown>;
+      uiUpdate?: Record<string, unknown>; holdAfterUi?: boolean; pauseArgsAfter?: string;
     } | undefined;
     welcomeTurn?: (text: string) => boolean;
     failTurn?: (text: string) => boolean;

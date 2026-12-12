@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { expect, test, vi } from "vitest";
-import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readHtmlPageMessage } from "./html-page-document";
+import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readCustomPageValue, readHtmlPageMessage } from "./html-page-document";
 
 const viewer = readFileSync(new URL("../../../public/html-page-viewer.html", import.meta.url), "utf8");
 
@@ -64,6 +64,50 @@ test("binds approved media from the document's own message port", () => {
     expect([...window.document.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
       "blob:null/media", `artifact:${foreign}`,
     ]);
+  } finally { window.close(); }
+});
+
+test("exposes the Custom helper only in a Custom document through its own port", () => {
+  const markup = "<canvas></canvas>";
+  expect(htmlPageDocument(markup, false, "")).not.toContain("window.ownbot");
+  const source = htmlPageDocument(markup, false, "", "media-key", "block-key");
+  const { window } = new JSDOM(source, { runScripts: "outside-only" });
+  type State = { data: unknown; value: unknown; editable: boolean };
+  try {
+    const postMessage = vi.fn();
+    const ports: { onmessage?: (event: { data: string }) => void; postMessage: ReturnType<typeof vi.fn> }[] = [];
+    Object.assign(window, { postMessage, TextEncoder, ResizeObserver: class { observe() {} }, MessageChannel: class {
+      port1 = { postMessage: vi.fn() };
+      port2 = {};
+      constructor() { ports.push(this.port1); }
+    } });
+    window.eval(window.document.querySelector("script")!.textContent!);
+    expect(postMessage).toHaveBeenCalledWith({ type: "custom-port", key: "block-key" }, "*", [{}]);
+    expect(viewer).toContain('data.key === bridgeKey && event.ports.length === 1');
+    const helper = window.ownbot as {
+      getData(): unknown; getValue(): unknown; setValue(value: unknown): boolean;
+      onChange(listener: (data: unknown, value: unknown, editable: boolean) => void): () => void;
+    };
+    const connection = ports[1]!;
+    const notify = vi.fn();
+    const stop = helper.onChange(notify);
+    const state = (data: State) => connection.onmessage?.({ data: JSON.stringify(data) });
+    expect(helper.setValue("early")).toBe(false);
+    state({ data: [1, 2], value: null, editable: true });
+    expect(notify).toHaveBeenCalledWith([1, 2], null, true);
+    expect(helper.getData()).toEqual([1, 2]);
+    expect(helper.getValue()).toBeNull();
+    for (const value of [undefined, NaN, "界".repeat(3000), window.JSON.parse('{"constructor":true}')]) {
+      expect(helper.setValue(value)).toBe(false);
+    }
+    expect(connection.postMessage).not.toHaveBeenCalled();
+    expect(helper.setValue(window.JSON.parse('{"row":1,"seat":"A1"}'))).toBe(true);
+    expect(readCustomPageValue(connection.postMessage.mock.lastCall![0])).toEqual({ row: 1, seat: "A1" });
+    stop();
+    state({ data: [3], value: true, editable: false });
+    expect(notify).toHaveBeenCalledOnce();
+    expect(helper.getValue()).toBe(true);
+    expect(helper.setValue(false)).toBe(false);
   } finally { window.close(); }
 });
 
