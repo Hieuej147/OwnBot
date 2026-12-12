@@ -1,107 +1,124 @@
-import { BotIdSchema, HostDeviceCreatedSchema, ThreadIdSchema, ThreadResponseSchema, type ThreadRecord } from "@ownbot/contracts";
-import { fetch as expoFetch } from "expo/fetch";
-import { useEffect, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { getStringAsync } from "expo-clipboard";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ActivityIndicator, BackHandler, KeyboardAvoidingView, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { createHostRequest, foregroundRequest, hostOrigin, type HostRequest } from "../../lib/api/host";
-import { useForeground } from "../../lib/api/use-foreground";
+import { hostOrigin } from "../../lib/api/host";
 import { useTheme } from "../../lib/appearance/theme";
-import { ChatScreen } from "../chat/chat-screen";
+import { useAuth } from "../../lib/session/session-root";
+import { IconButton } from "../inbox/screen-header";
+import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
+
+const logo = { name: "OwnBot", color: "#487965", avatar: { seed: null, shape: "bun", face: "bar", accessory: "leaf" } } as const;
 
 export function SessionScreen() {
   const theme = useTheme();
-  const foreground = useForeground();
+  const { state, foreground, connect } = useAuth();
   const [address, setAddress] = useState("");
+  const [origin, setOrigin] = useState<string>();
   const [deviceKey, setDeviceKey] = useState("");
-  const [request, setRequest] = useState<HostRequest>();
-  const [id, setId] = useState("");
-  const [selected, setSelected] = useState<string>();
-  const [thread, setThread] = useState<ThreadRecord>();
   const [error, setError] = useState<string>();
+  const [working, setWorking] = useState(false);
+  const attempt = useRef<AbortController | undefined>(undefined);
+  const pasteVersion = useRef(0);
+  const back = useCallback(() => {
+    attempt.current?.abort();
+    pasteVersion.current++;
+    setDeviceKey("");
+    setError(undefined);
+    setOrigin(undefined);
+  }, []);
 
-  function connect() {
+  useFocusEffect(useCallback(() => {
+    if (!origin) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
+    return () => listener.remove();
+  }, [back, origin]));
+  useEffect(() => () => { attempt.current?.abort(); pasteVersion.current++; }, []);
+
+  function proceed() {
+    try { setOrigin(hostOrigin(address, __DEV__)); setError(undefined); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Check the host address."); }
+  }
+
+  async function openDevices() {
+    if (!origin) return;
+    try { await Linking.openURL(`${origin}/settings/devices`); }
+    catch { setError("Could not open the browser. Visit your host’s Devices settings to make a key."); }
+  }
+
+  async function paste() {
+    const version = ++pasteVersion.current;
     try {
-      const origin = hostOrigin(address, __DEV__);
-      const parsed = HostDeviceCreatedSchema.shape.key.safeParse(deviceKey.trim());
-      if (!parsed.success) throw new Error("Enter a valid OwnBot device key.");
-      setRequest(() => createHostRequest(origin, parsed.data, expoFetch));
-      setDeviceKey("");
-      setError(undefined);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Check the host address and device key.");
+      const value = (await getStringAsync()).trim();
+      if (version !== pasteVersion.current) return;
+      if (value) { setDeviceKey(value); setError(undefined); }
+      else setError("Copy a device key from OwnBot settings first.");
+    } catch { if (version === pasteVersion.current) setError("Could not read the clipboard. Paste into the device key field."); }
+  }
+
+  async function submit() {
+    if (!origin || !foreground || foreground.aborted || attempt.current) return;
+    const current = new AbortController();
+    attempt.current = current;
+    pasteVersion.current++;
+    setWorking(true);
+    setError(undefined);
+    try {
+      await connect(origin, deviceKey, current.signal);
+      if (!current.signal.aborted) setDeviceKey("");
+    } catch (failure) {
+      if (!current.signal.aborted) setError(foreground.aborted ? "Connection paused. Tap Connect to try again." :
+        failure instanceof Error ? failure.message : "Could not sign in. Try again.");
+    } finally {
+      if (attempt.current === current) { attempt.current = undefined; setWorking(false); }
     }
   }
 
-  function openChat() {
-    const parsed = ThreadIdSchema.safeParse(id.trim());
-    setError(parsed.success ? undefined : "Enter an existing chat ID.");
-    if (parsed.success) setSelected(parsed.data.toLowerCase());
-  }
-
-  function back() {
-    setError(undefined);
-    setSelected(undefined);
-    setThread(undefined);
-  }
-
-  useEffect(() => {
-    if (!request || !selected || thread || !foreground) return;
-    const closed = new AbortController();
-    const signal = AbortSignal.any([foreground, closed.signal]);
-    void (async () => {
-      try {
-        const response = await foregroundRequest(request, signal)(`/api/threads/${selected}`);
-        if (!response.ok) {
-          const message = response.status === 404 ? "Chat not found." : response.status === 401 || response.status === 403
-            ? "Access denied. Check your OwnBot device key." : "Could not open the chat.";
-          if (!signal.aborted) { setSelected(undefined); setError(message); }
-          return;
-        }
-        const { thread: record } = ThreadResponseSchema.parse(await response.json());
-        if (record.id !== selected || !BotIdSchema.safeParse(record.botId).success) throw new Error("Invalid chat response.");
-        if (!signal.aborted) setThread(record);
-      } catch {
-        if (!signal.aborted) { setSelected(undefined); setError("Could not open the chat. Check your connection and try again."); }
-      }
-    })();
-    return () => closed.abort();
-  }, [foreground, request, selected, thread]);
-
-  const fieldStyle = [styles.field, { backgroundColor: theme.card, color: theme.text, borderColor: theme.border }];
+  const fieldStyle = [styles.field, { color: theme.text, backgroundColor: theme.card, borderColor: theme.border }];
+  const notice = error ?? (state.status === "signed-out" ? state.notice : undefined);
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: theme.background }]}>
       <KeyboardAvoidingView style={styles.page} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        {request && thread ? <ChatScreen thread={thread} request={request} foreground={foreground} onBack={back} /> : (
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
-            <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>{request ? "Open a chat" : "Connect to OwnBot"}</Text>
-            {request ? <>
-              <Text style={{ color: theme.secondary }}>Chat ID</Text>
-              <TextInput value={id} onChangeText={setId} style={fieldStyle} autoCapitalize="none" autoCorrect={false}
-                accessibilityLabel="Chat ID" testID="chat-id" enterKeyHint="go" onSubmitEditing={openChat} />
-              <Button label="Open chat" testID="open-chat" onPress={openChat} disabled={!!selected} />
-              <Button label="Change host" onPress={() => { back(); setRequest(undefined); }} secondary />
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.scroll}>
+          <View style={styles.form}>
+            {origin && <View style={styles.back}><IconButton icon="back" label="Back to host address" onPress={back} /></View>}
+            <View style={styles.brand}>
+              <BotAvatar bot={logo} size={96} animated />
+              <Text accessibilityRole="header" style={[styles.title, { color: theme.text }]}>Connect to OwnBot</Text>
+              <Text style={[styles.info, { color: theme.secondary }]}>{origin ?? "Enter the address of your OwnBot host."}</Text>
+            </View>
+            {origin ? <>
+              <Button label="Open device settings" secondary onPress={() => { void openDevices(); }} />
+              <Text style={[styles.help, { color: theme.secondary }]}>Create a device key on your host, then paste it here.</Text>
+              <Text style={[styles.label, { color: theme.text }]}>Device key</Text>
+              <TextInput value={deviceKey} onChangeText={setDeviceKey} style={fieldStyle}
+                autoCapitalize="none" autoCorrect={false} secureTextEntry autoComplete="off" importantForAutofill="no"
+                accessibilityLabel="Device key" testID="device-key" enterKeyHint="go" onSubmitEditing={() => { void submit(); }} />
+              <Button label="Paste device key" secondary onPress={() => { void paste(); }} disabled={working} />
+              <Button label={working ? "Connecting…" : "Connect"} testID="connect" onPress={() => { void submit(); }} disabled={working || !foreground} />
             </> : <>
-              <Text style={{ color: theme.secondary }}>Host address</Text>
+              <Text style={[styles.label, { color: theme.text }]}>Host address</Text>
               <TextInput value={address} onChangeText={setAddress} style={fieldStyle} autoCapitalize="none" autoCorrect={false}
-                keyboardType="url" accessibilityLabel="Host address" testID="host-address" />
-              <Text style={{ color: theme.secondary }}>Device key</Text>
-              <TextInput value={deviceKey} onChangeText={setDeviceKey} style={fieldStyle} autoCapitalize="none" autoCorrect={false}
-                secureTextEntry autoComplete="off" importantForAutofill="no" accessibilityLabel="Device key" testID="device-key" />
-              <Button label="Connect" testID="connect" onPress={connect} />
+                keyboardType="url" accessibilityLabel="Host address" testID="host-address" placeholder="https://ownbot.example"
+                placeholderTextColor={theme.secondary} enterKeyHint="next" onSubmitEditing={proceed} />
+              <Button label="Continue" testID="host-continue" onPress={proceed} />
             </>}
-            {selected && <ActivityIndicator accessibilityLabel="Opening chat" color={theme.secondary} />}
-            {error && <View accessibilityRole="alert"><Text style={{ color: theme.error }}>{error}</Text></View>}
-          </ScrollView>
-        )}
+            {working && <ActivityIndicator accessibilityLabel="Verifying device key" color={theme.secondary} />}
+            {notice && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={{ color: theme.error }}>{notice}</Text>}
+          </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1 },
-  form: { gap: 12, padding: 24, paddingTop: 48, width: "100%", maxWidth: 480, alignSelf: "center" },
-  title: { fontSize: 26, fontWeight: "600", marginBottom: 8 },
-  field: { borderWidth: 1, borderRadius: 9, minHeight: 48, paddingHorizontal: 12, fontSize: 16 },
+  page: { flex: 1 }, scroll: { flexGrow: 1, justifyContent: "center", padding: 24 },
+  form: { width: "100%", maxWidth: 420, alignSelf: "center", gap: 12 },
+  brand: { alignItems: "center", gap: 8, paddingBottom: 16 }, back: { alignSelf: "flex-start" },
+  title: { fontSize: 29, fontWeight: "700", textAlign: "center" }, info: { fontSize: 16, textAlign: "center" },
+  help: { fontSize: 15, paddingVertical: 4 }, label: { fontSize: 15, fontWeight: "600" },
+  field: { borderWidth: 1, borderRadius: 10, minHeight: 48, paddingHorizontal: 12, fontSize: 16 },
 });
