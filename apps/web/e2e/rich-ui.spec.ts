@@ -1,7 +1,26 @@
 import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
 import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
-import { DASHBOARD_PROMPT, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { CUSTOM_PROMPT, CUSTOM_REPLY_TEXT, DASHBOARD_PROMPT, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { HTML_PAGE_CDN } from "./fixtures/html-page.ts";
+
+test("a Custom block's suggested reply stays in the chat composer until sent", async ({ page }) => {
+  await page.route(HTML_PAGE_CDN, (route) => route.fulfill({ contentType: "application/javascript", body: "" }));
+  const bot = await openSeededBot(page);
+  const conversation = chat(page);
+  const visual = conversation.getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  const content = visual.frameLocator('iframe[title="Seat map"]').frameLocator("iframe");
+  const composer = conversation.getByRole("textbox", { name: "Message", exact: true });
+  await sendMessage(page, CUSTOM_PROMPT);
+  await expect(conversation.getByText("The seat map is ready.", { exact: true })).toBeVisible();
+  await expectReady(page);
+  await content.getByRole("button", { name: "Ask about accessible seats" }).click();
+  await expect(composer).toHaveValue(CUSTOM_REPLY_TEXT);
+  await expect(composer).toBeFocused();
+  await expect(conversation.getByText(CUSTOM_REPLY_TEXT, { exact: true })).toHaveCount(0);
+  await composer.press("Enter");
+  await expect(conversation.getByText(CUSTOM_REPLY_TEXT, { exact: true })).toBeVisible();
+});
 
 test("renders two Claude visuals across reconnect and reload and hides the tool when Off", async ({ page }) => {
   const bot = await openSeededBot(page);

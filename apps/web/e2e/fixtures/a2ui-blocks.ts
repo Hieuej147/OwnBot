@@ -4,6 +4,7 @@ import { HTML_PAGE } from "./html-page.ts";
 export const DASHBOARD_PROMPT = "Show the dashboard layout fixture.";
 export const CUSTOM_PROMPT = "Show the seat selection fixture.";
 export const CUSTOM_ACTION_REPLY = "Seat A1 was selected.";
+export const CUSTOM_REPLY_TEXT = "Which seats are accessible?";
 export const UPDATE_FORM_PROMPT = "Show the editable plans fixture.";
 
 export const UPDATE_FORM = {
@@ -51,6 +52,7 @@ export const CUSTOM = {
     { id: "root", component: "Column", children: ["seat", "submit"] },
     { id: "seat", component: "Custom", title: "Seat map", data: { path: "/layout" }, value: { path: "/selection" },
       html: `${HTML_PAGE.html}<button id="seat">Choose seat</button><p id="selection"></p>
+      <button type="button" onclick="ownbot.suggestReply('${CUSTOM_REPLY_TEXT}')">Ask about accessible seats</button>
       <script>
         const seat = document.querySelector('#seat');
         ownbot.onChange((data, value, editable) => {

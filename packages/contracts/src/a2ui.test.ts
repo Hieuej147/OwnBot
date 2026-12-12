@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, UiShowCompositionInputSchema,
-  CustomValueSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
-  applyA2uiDataUpdates, buildA2uiCompositionPreview,
+  CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, HtmlPageSurfaceSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
+  applyA2uiDataUpdates, buildA2uiCompositionPreview, canReplaceA2uiSurface,
   readA2uiTemplate, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
   type A2uiActionRequest,
 } from "./a2ui.ts";
@@ -353,6 +353,34 @@ test("HTML input bounds Unicode text and height and refuses extra fields", () =>
   }
   expect(safeRichUiArguments("html_render", input)).toBe("{}");
   expect(safeRichUiArguments("tool_call", { id: "ownbot.html_render", arguments: input })).toBe('{"id":"ownbot.html_render","arguments":{}}');
+});
+
+test("HTML pages accept strict replacement targets and keep legacy references readable", () => {
+  const input = { title: "Calculator", summary: "Adds two values.", html: "<p>2</p>" };
+  expect(HtmlRenderInputSchema.parse({ ...input, replace: updateTarget }).replace).toEqual(updateTarget);
+  for (const replace of [{ surfaceId: updateTarget.surfaceId }, { ...updateTarget, expectedRevision: 0 }, { ...updateTarget, html: "extra" }]) {
+    expect(HtmlRenderInputSchema.safeParse({ ...input, replace }).success).toBe(false);
+  }
+  const stored = { surfaceId: updateTarget.surfaceId, revision: 1, toolCallId: "original", anchorMessageId: "anchor",
+    botName: "Scout", htmlPage: { title: input.title }, summary: input.summary };
+  expect(HtmlPageSurfaceSchema.parse(stored)).toEqual(stored);
+  const replacement = HtmlPageSurfaceSchema.parse({ ...stored, revision: 2, mutationToolCallId: "replace", htmlPage: {
+    title: "Updated calculator", artifactId: crypto.randomUUID(),
+  } });
+  expect(canReplaceA2uiSurface(stored, replacement)).toBe(true);
+  expect(canReplaceA2uiSurface(stored, { ...replacement, anchorMessageId: "other" })).toBe(false);
+  expect(canReplaceA2uiSurface(stored, { ...replacement, revision: 3 })).toBe(false);
+  expect(canReplaceA2uiSurface(stored, { ...replacement, htmlPage: stored.htmlPage })).toBe(false);
+});
+
+test("HTML reply messages preserve plain text and refuse invalid or extra fields", () => {
+  for (const text of ["a", " <b>Details</b>\nNext line ", "x".repeat(HTML_PAGE_REPLY_MAX_CHARS)]) {
+    expect(HtmlPageMessageSchema.parse({ type: "suggest-reply", text })).toEqual({ type: "suggest-reply", text });
+  }
+  for (const text of ["", "  ", "x".repeat(HTML_PAGE_REPLY_MAX_CHARS + 1), "\ud800", "abc\0def", 12]) {
+    expect(HtmlPageMessageSchema.safeParse({ type: "suggest-reply", text }).success).toBe(false);
+  }
+  expect(HtmlPageMessageSchema.safeParse({ type: "suggest-reply", text: "Hi", send: true }).success).toBe(false);
 });
 
 test("stores only allowlisted metadata for direct and catalog UI calls", () => {

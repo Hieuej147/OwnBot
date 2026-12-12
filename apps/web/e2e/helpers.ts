@@ -59,7 +59,7 @@ export async function expectReady(page: Page) {
   await expect(chat(page).getByRole("button", { name: "Send message", exact: true })).toBeVisible();
 }
 
-export async function updateShownVisual(page: Page, botId: string, fixture: "plans" | "seat map") {
+export async function updateShownVisual(page: Page, botId: string, fixture: "plans" | "seat map" | "page") {
   const { threads } = ThreadsResponseSchema.parse(await (await page.request.get(`/api/bots/${botId}/threads`)).json());
   const { messages } = ThreadHistoryResponseSchema.parse(await (await page.request.get(`/api/threads/${threads[0]!.id}/messages`)).json());
   const surfaces = messages.flatMap((message) => message.surfaces ?? []);

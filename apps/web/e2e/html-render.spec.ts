@@ -1,8 +1,46 @@
 import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
-import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./fixtures/html-page.ts";
+import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT, UPDATED_HTML_REPLY } from "./fixtures/html-page.ts";
 import { CUSTOM_ACTION_REPLY, CUSTOM_PROMPT } from "./fixtures/a2ui-blocks.ts";
 import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
+
+test("themes a page in place, offers an editable reply, and replaces the original page", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  const bot = await openSeededBot(page);
+  const conversation = chat(page);
+  const card = conversation.getByRole("region", { name: `Page made by ${bot.name}`, exact: true });
+  const content = card.frameLocator("iframe").frameLocator("iframe");
+  const composer = conversation.getByRole("textbox", { name: "Message", exact: true });
+  const suggest = content.getByRole("button", { name: "Suggest a reply", exact: true });
+  await sendMessage(page, HTML_REPLY_PROMPT);
+  await expect(conversation.getByText(HTML_PAGE_REPLY, { exact: true })).toBeVisible();
+  await expectReady(page);
+  await expect(content.locator("html")).toHaveCSS("color-scheme", "light");
+  await expect(suggest).toHaveCSS("color", "rgb(0, 128, 0)");
+  await suggest.evaluate((element) => { element.setAttribute("data-initial", "true"); });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(content.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(suggest).toHaveAttribute("data-initial", "true");
+  await content.getByRole("button", { name: "Suggest a long reply" }).click();
+  await expect(content.locator("#posted")).toHaveText("false");
+  await expect(composer).toHaveValue("");
+  await suggest.press("Enter");
+  await expect(composer).toHaveValue(HTML_REPLY_TEXT);
+  await expect(composer).toBeFocused();
+  await expect(conversation.getByText(HTML_REPLY_TEXT, { exact: true })).toHaveCount(0);
+
+  await updateShownVisual(page, bot.id, "page");
+  await expect(content.getByRole("heading", { name: "Updated reply page" })).toBeVisible();
+  await expect(card).toHaveCount(1);
+  await expectReady(page);
+  await page.reload({ waitUntil: "commit" });
+  await card.scrollIntoViewIfNeeded();
+  await expect(content.getByRole("heading", { name: "Updated reply page" })).toBeVisible();
+  await expectReady(page);
+  await suggest.click();
+  await expect(composer).toHaveValue(UPDATED_HTML_REPLY);
+  await expect(card).toHaveCount(1);
+});
 
 test("contains bot pages and keeps them across reconnect, reload and clear context", async ({ page }, testInfo) => {
   await page.route(HTML_PAGE_CDN, (route) => route.fulfill({

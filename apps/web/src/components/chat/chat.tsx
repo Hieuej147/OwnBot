@@ -1,5 +1,5 @@
 import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { Bot } from "../../lib/bots/types";
 import { STEERABLE_PROVIDERS } from "@ownbot/contracts";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
@@ -20,6 +20,7 @@ import WaitingForYou from "../approvals/waiting";
 import SkillQuestionCard from "./skill-question-card";
 import { SecretRequestCard } from "../approvals/secret-request-card";
 import { useSecretRequests } from "../../lib/governance/vault-queries";
+import { PageReplyContext, type SuggestPageReply } from "./page-reply";
 
 const CONTENT_WIDTH = "mx-auto w-full max-w-3xl px-4 md:px-6";
 
@@ -33,11 +34,12 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
 }) {
   const { data } = useChatHistory(threadId);
   const secretRequests = useSecretRequests();
+  const pageReply = useRef<SuggestPageReply | null>(null);
   const skillLearning = data?.skillLearning;
   const activityMotion = motion === "hatch" || motion === "waiting" || motion === "failed" || motion === "rate-limited"
     ? motion : undefined;
   return (
-    <ThreadReactionsProvider>
+    <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
         {overlay}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -72,6 +74,6 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
           <Composer busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
         </div>
       </ThreadPrimitive.Root>
-    </ThreadReactionsProvider>
+    </PageReplyContext.Provider></ThreadReactionsProvider>
   );
 }

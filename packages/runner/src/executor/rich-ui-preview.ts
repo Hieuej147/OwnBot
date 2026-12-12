@@ -235,7 +235,13 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
       const target = ownBotCatalogId(id);
       if (!isPreviewTool(target) || !allowed(target, offered) || (target === UI_SHOW_TOOL && call.bytes > UI_SHOW_ARGUMENT_MAX_BYTES)) return discard(callKey);
       call.target = target;
-      const surfaceId = identity(target);
+    }
+    if (call.target === HTML_RENDER_TOOL && call.args.field(offered === TOOL_CALL ? ["arguments", "replace"] : ["replace"], true) !== undefined) {
+      if (call.surfaceId) surfaces--;
+      return discard(callKey);
+    }
+    if (!call.surfaceId) {
+      const surfaceId = identity(call.target);
       if (!surfaceId) return discard(callKey);
       call.surfaceId = surfaceId;
     }
@@ -251,7 +257,8 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
     // A help request returns instructions, not a visual: it never holds a slot.
     const input = offered === TOOL_CALL ? args.arguments : args;
     const help = UiShowHelpSchema.safeParse(input).success;
-    if (help || !enabled || !allowed(target, offered) || matches.length > 1) {
+    const replacing = target === HTML_RENDER_TOOL && input !== null && typeof input === "object" && Object.hasOwn(input, "replace");
+    if (help || replacing || !enabled || !allowed(target, offered) || matches.length > 1) {
       for (const [key] of matches) discard(key);
       return;
     }
