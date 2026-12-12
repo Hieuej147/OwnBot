@@ -16,7 +16,7 @@ import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
-import { hasActiveBotAccess, publishBotChanges, publishThreadBotChange } from "./host-access.ts";
+import { hasActiveBotAccess, publishThreadBotChange } from "./host-access.ts";
 export { hasRunLease } from "./run-fence.ts";
 
 export const RUN_EVENT_CHANNEL = "ownbot_events";
@@ -73,7 +73,7 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     if (!started.ok) throw new Error("Claimed run could not enter running state");
     const [claimed] = await tx.update(runs).set({ leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'` }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
     if (claimed?.taskId) await tx.update(routineTasks).set({ status: "running" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, claimed.taskId)));
-    if (claimed) await publishBotChanges(tx, [owned.botId]);
+    if (claimed) await publishThreadBotChange(tx, scope);
     return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : "busy";
   });
 }

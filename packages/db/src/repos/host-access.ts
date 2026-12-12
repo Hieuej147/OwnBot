@@ -3,6 +3,7 @@ import { and, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import { SHARED_CLI_PROVIDERS, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { bots, hostBotGrants, hostMcpGrants, hostMemberProviders, mcpServers, revokedAccess, threads, userRoles, users } from "../schema.ts";
+import { threadChange } from "./thread-changes.ts";
 
 function hasOwner() {
   return sql`exists (select 1 from ${userRoles} where ${userRoles.role} = 'owner')`;
@@ -88,9 +89,12 @@ export async function publishBotChanges(
 }
 
 export async function publishThreadBotChange(tx: DbTransaction, scope: { userId: string; threadId: string }): Promise<void> {
-  const [thread] = await tx.select({ botId: threads.botId }).from(threads)
+  const [thread] = await tx.select({ id: threads.id, userId: threads.userId, botId: threads.botId }).from(threads)
     .where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId)));
-  if (thread) await publishBotChanges(tx, [thread.botId]);
+  if (thread) {
+    await publishBotChanges(tx, [thread.botId]);
+    await publishChanges(tx, [threadChange(thread)]);
+  }
 }
 
 export function visibleBotLevel(userId: string) {

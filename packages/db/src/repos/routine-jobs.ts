@@ -4,6 +4,7 @@ import type { Db } from "../client.ts";
 import { backgroundJobs, events, externalEffects, routineTasks, runs, scheduleFires, threads, users } from "../schema.ts";
 import { transitionRun } from "./runs.ts";
 import { lockThreadForWrite } from "./threads.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 import type { RoutineHookPayload, ThinkingLevel } from "@ownbot/contracts";
 
 /** Restore missing continuation jobs before the startup orphan sweep. */
@@ -28,6 +29,7 @@ export async function reconcileRoutineJobs(db: Db, owner?: string): Promise<void
         if (!queued.ok) throw new Error("Unable to restore an unstarted routine run");
         await tx.update(routineTasks).set({ status: "queued" }).where(and(eq(routineTasks.id, run.taskId!), eq(routineTasks.userId, userId)));
         await tx.update(scheduleFires).set({ status: "pending", reason: null, leaseUntil: null, leaseToken: null }).where(and(eq(scheduleFires.id, fire.id), eq(scheduleFires.userId, userId)));
+        await publishThreadChanges(tx, [run.threadId]);
       });
     }
     const queued = await db.select({ runId: runs.id, threadId: runs.threadId }).from(runs)
@@ -67,6 +69,7 @@ export async function claimRoutineJob(db: Db, input: { userId: string; now?: Dat
           if (cancelled.ok) {
             await step.update(scheduleFires).set({ status: "failed", reason: "attempts_exhausted", leaseUntil: null, leaseToken: null }).where(and(eq(scheduleFires.userId, input.userId), eq(scheduleFires.runId, job.runId), eq(scheduleFires.status, "pending")));
             if (cancelled.run.taskId) await step.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, input.userId), eq(routineTasks.id, cancelled.run.taskId)));
+            await publishThreadChanges(step, [job.threadId]);
           }
           await step.update(backgroundJobs).set({ finishedAt: clock, leaseUntil: null, leaseToken: null }).where(scope);
           return { state: "exhausted" };

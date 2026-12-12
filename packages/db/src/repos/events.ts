@@ -1,7 +1,8 @@
 import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { events, threads, type Event } from "../schema.ts";
-import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, SANDBOX_COMMAND_ACTIVITY } from "@ownbot/contracts";
+import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, SANDBOX_COMMAND_ACTIVITY, type ChangeEvent } from "@ownbot/contracts";
+import { threadChange } from "./thread-changes.ts";
 
 export interface ThreadEventInput {
   runId?: string | null;
@@ -13,7 +14,7 @@ export interface ThreadEventInput {
  * Inserts events in order with the next seqs of their thread, in one statement: the thread's max
  * seq is read once and the rows numbered from it. The caller must hold the thread row lock
  * (lockThreadForWrite) in `tx`: two unlocked inserts in one thread can read the same max(seq).
- * Every write that logs events goes through appendMessages, appendRunBatch or finishRun. Returns the stored rows in seq order.
+ * Returns the stored rows in seq order.
  */
 export async function insertEvents(
   tx: DbTransaction,
@@ -40,11 +41,25 @@ export async function insertEvents(
     .returning();
   // Transactional hint only: listeners always re-read seqs from the durable log.
   await tx.execute(sql`select pg_notify('ownbot_events', ${input.threadId})`);
-  if (inserted.some(({ type, payload }) => (type === "ACTIVITY_SNAPSHOT" || type === "ACTIVITY_DELTA") &&
-      (payload as { activityType?: string } | null)?.activityType === SANDBOX_COMMAND_ACTIVITY)) {
-    const [thread] = await tx.select({ userId: threads.userId, botId: threads.botId })
+  const computerActivity = inserted.some(({ type, payload }) => (type === "ACTIVITY_SNAPSHOT" || type === "ACTIVITY_DELTA") &&
+      (payload as { activityType?: string } | null)?.activityType === SANDBOX_COMMAND_ACTIVITY);
+  // Ordinary stream checkpoints only wake the run tail. These frames mark durable history boundaries.
+  const historyChanged = inserted.some(({ type, runId, payload }) => {
+    if (type === "RUN_STARTED" || type === "ownbot.context_cleared") return true;
+    if (type !== "CUSTOM") return false;
+    const name = (payload as { name?: string } | null)?.name;
+    return name === CONTEXT_COMPACTED_EVENT || (runId === null &&
+      (name === BOT_MEMORY_CHANGED_EVENT || name === "routine.created" || name === "routine.updated" || name === "routine.fired"));
+  });
+  if (computerActivity || historyChanged) {
+    const [thread] = await tx.select({ id: threads.id, userId: threads.userId, botId: threads.botId })
       .from(threads).where(eq(threads.id, input.threadId));
-    if (thread) await publishChanges(tx, [{ userIds: [thread.userId], change: { topic: "computer-activity", id: thread.botId } }]);
+    if (thread) {
+      const changes: { userIds: string[]; change: ChangeEvent }[] = [];
+      if (computerActivity) changes.push({ userIds: [thread.userId], change: { topic: "computer-activity", id: thread.botId } });
+      if (historyChanged) changes.push(threadChange(thread));
+      await publishChanges(tx, changes);
+    }
   }
   return inserted.sort((a, b) => a.seq - b.seq);
 }

@@ -1,12 +1,13 @@
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { AUTH_AUDIT_EVENT_TYPES, type AuthAuditEventType, type AuditTarget, type ChangeEvent, type UserRole } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
-import { accounts, auditEvents, bots, channels, hostDeviceKeys, revokedAccess, schedules, sessions, userRoles, users } from "../schema.ts";
+import { accounts, auditEvents, bots, channels, hostDeviceKeys, revokedAccess, schedules, sessions, threads, userRoles, users } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { activeBotAccessCondition } from "./host-access.ts";
 import { ACTOR_REVOKED_CHANNEL, actorAccessCondition, lockActorRevocation } from "./actor-access.ts";
 import { cleanUpActorAccess } from "./offboarding.ts";
+import { publishThreadChangesWhere } from "./thread-changes.ts";
 
 /** One spelling of an address for every comparison (revoked list, configured admins). */
 export function normalizeEmail(email: string): string {
@@ -89,7 +90,8 @@ export async function changePersonRole(db: Db, input: { actorId: string; personI
   return db.transaction(async (tx) => {
     const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, input.personId)).for("no key update");
     if (!user) return false;
-    const losesChannelAccess = input.role === "member" && await getUserRole(tx, input.personId) === "admin" && await getHostOwnerId(tx) !== undefined;
+    const previous = await getUserRole(tx, input.personId);
+    const losesChannelAccess = input.role === "member" && previous === "admin" && await getHostOwnerId(tx) !== undefined;
     await setUserRole(tx, input.personId, input.role);
     if (input.role === "member") await pauseRoutines(tx, sql`${schedules.userId} = ${input.personId} and (
       ${schedules.webhookEnabled} or ${schedules.githubEnabled} or not exists (
@@ -102,6 +104,7 @@ export async function changePersonRole(db: Db, input: { actorId: string; personI
       for (const { id } of ownedChannels) changes.push({ topic: "channel", id });
     }
     await publishChanges(tx, changes.map((change) => ({ userIds: [input.personId], change })));
+    if (previous !== input.role) await publishThreadChangesWhere(tx, eq(threads.userId, input.personId));
     return true;
   });
 }

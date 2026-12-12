@@ -24,6 +24,7 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
+| `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner at durable history changes. Refresh that thread's history and the chat list. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. |
 | `GET /api/routines`, `POST /api/routines/:id/run` | Routine contracts in [schedules.ts](src/schedules.ts). |

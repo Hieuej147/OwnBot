@@ -1,6 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../client.ts";
 import { messageReactions, messages, threads } from "../schema.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -41,7 +42,7 @@ export async function addReaction(db: Db, input: ReactionTarget): Promise<Reacti
   return db.transaction(async (tx) => {
     const target = await lockTarget(tx, input);
     if (target !== "ok") return target;
-    await tx
+    const [row] = await tx
       .insert(messageReactions)
       .values({
         threadId: input.threadId,
@@ -49,7 +50,8 @@ export async function addReaction(db: Db, input: ReactionTarget): Promise<Reacti
         userId: input.userId,
         emoji: input.emoji,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing().returning({ messageId: messageReactions.messageId });
+    if (row) await publishThreadChanges(tx, [input.threadId]);
     return "ok";
   });
 }
@@ -59,7 +61,7 @@ export async function removeReaction(db: Db, input: ReactionTarget): Promise<Rea
   return db.transaction(async (tx) => {
     const target = await lockTarget(tx, input);
     if (target !== "ok") return target;
-    await tx
+    const [row] = await tx
       .delete(messageReactions)
       .where(
         and(
@@ -68,7 +70,8 @@ export async function removeReaction(db: Db, input: ReactionTarget): Promise<Rea
           eq(messageReactions.userId, input.userId),
           eq(messageReactions.emoji, input.emoji),
         ),
-      );
+      ).returning({ messageId: messageReactions.messageId });
+    if (row) await publishThreadChanges(tx, [input.threadId]);
     return "ok";
   });
 }

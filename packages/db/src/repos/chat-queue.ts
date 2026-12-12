@@ -9,6 +9,7 @@ import type { Db, DbTransaction } from "../client.ts";
 import { bots, chatQueue, messages, runs, threads, type Bot, type Thread } from "../schema.ts";
 import { RUN_STEER_CHANNEL } from "./bot-deliveries.ts";
 import { deferBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 
 type ThreadScope = Omit<RunScope, "runId">;
 type MessageScope = ThreadScope & { id: string };
@@ -92,6 +93,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     }).onConflictDoNothing().returning({ id: chatQueue.id });
     if (!inserted) return (await existing()) ?? "message_conflict";
     if (autoSteer) await notifySteer(tx, thread.id);
+    await publishThreadChanges(tx, [thread.id]);
     return status;
   });
 }
@@ -134,6 +136,7 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
       }
     }
     await tx.update(chatQueue).set({ ...fields, updatedAt: sql`clock_timestamp()` }).where(key);
+    await publishThreadChanges(tx, [thread.id]);
     return fields.status ?? "queued";
   });
 }
@@ -166,11 +169,15 @@ export async function markChatMessageSteered(tx: DbTransaction, scope: RunScope 
   const [row] = await tx.update(chatQueue).set({ status: "steered", updatedAt: sql`clock_timestamp()` })
     .where(and(steering(scope), eq(chatQueue.id, scope.id))).returning({ id: chatQueue.id });
   if (!row) throw new Error("The chat message is no longer steering");
+  await publishThreadChanges(tx, [scope.threadId]);
 }
 
-export async function releaseChatSteers(tx: Db | DbTransaction, scope: RunScope, id?: string): Promise<void> {
-  await tx.update(chatQueue).set({ status: "queued", reason: "steer_failed", runId: null, updatedAt: sql`clock_timestamp()` })
-    .where(and(steering(scope), id === undefined ? undefined : eq(chatQueue.id, id)));
+export async function releaseChatSteers(db: Db | DbTransaction, scope: RunScope, id?: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const rows = await tx.update(chatQueue).set({ status: "queued", reason: "steer_failed", runId: null, updatedAt: sql`clock_timestamp()` })
+      .where(and(steering(scope), id === undefined ? undefined : eq(chatQueue.id, id))).returning({ id: chatQueue.id });
+    if (rows.length) await publishThreadChanges(tx, [scope.threadId]);
+  });
 }
 
 export async function stageChatQueue(tx: DbTransaction, scope: RunScope): Promise<void> {
@@ -204,6 +211,7 @@ export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: Job
       }
       await tx.update(chatQueue).set({ status: "sent", reason: null, runId, updatedAt: sql`clock_timestamp()` })
         .where(and(queued, inArray(chatQueue.id, items.map(({ id }) => id))));
+      await publishThreadChanges(tx, [thread.id]);
     }
     if (!(await retireBackgroundJob(tx, receipt))) throw new Error("Chat queue job was replaced during dispatch");
   });

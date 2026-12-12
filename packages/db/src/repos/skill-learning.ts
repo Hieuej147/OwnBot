@@ -10,6 +10,7 @@ import { getHostOwnerId, getUserRole } from "./auth.ts";
 import { botAccessCondition, getAccessibleBot } from "./host-access.ts";
 import { isBuiltinSlug } from "./builtin-skills.ts";
 import { createSkill, getSkillBySlug, listBotSkills, reviseSkill } from "./skills.ts";
+import { publishThreadChanges, publishThreadChangesWhere } from "./thread-changes.ts";
 
 type Database = Db | DbTransaction;
 type ThreadScope = { userId: string; threadId: string };
@@ -39,7 +40,11 @@ export async function lockSkillLearningMode(tx: DbTransaction) {
 export function setSkillLearningMode(db: Db, mode: SkillLearningMode) {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('ownbot.skill-learning', 0))`);
+    const previous = await getSkillLearningMode(tx);
     await tx.insert(skillLearningSettings).values({ mode }).onConflictDoUpdate({ target: skillLearningSettings.singleton, set: { mode } });
+    if ((mode === "off") !== (previous === "off")) {
+      await publishThreadChangesWhere(tx, sql`exists (select 1 from ${skillQuestions} where ${skillQuestions.threadId} = ${threads.id})`);
+    }
     return mode;
   });
 }
@@ -84,8 +89,10 @@ export async function stageSkillQuestion(tx: DbTransaction, scope: ThreadScope &
     targetSkillId: target?.skillId, targetRevisionId: target?.revisionId,
   }).onConflictDoNothing({ target: [skillQuestions.userId, skillQuestions.botId, skillQuestions.key] }).returning();
   if (row) {
-    const old = await tx.select({ id: skillQuestions.id }).from(skillQuestions).where(byBot(scope)).orderBy(...questionOrder).offset(QUESTION_LIMIT);
+    const old = await tx.select({ id: skillQuestions.id, threadId: skillQuestions.threadId }).from(skillQuestions)
+      .where(byBot(scope)).orderBy(...questionOrder).offset(QUESTION_LIMIT);
     if (old.length) await tx.delete(skillQuestions).where(and(byBot(scope), inArray(skillQuestions.id, old.map(({ id }) => id))));
+    await publishThreadChanges(tx, [row.threadId, ...old.map(({ threadId }) => threadId)]);
   }
   return row;
 }
@@ -105,9 +112,12 @@ export async function getSkillQuestion(db: Database, scope: QuestionScope) {
 }
 
 export async function dismissSkillQuestion(db: Db, scope: QuestionScope) {
-  const [row] = await db.update(skillQuestions).set({ status: "dismissed" })
-    .where(and(byQuestion(scope), eq(skillQuestions.status, "pending"))).returning();
-  return row ?? getSkillQuestion(db, scope);
+  return db.transaction(async (tx) => {
+    const [row] = await tx.update(skillQuestions).set({ status: "dismissed" })
+      .where(and(byQuestion(scope), eq(skillQuestions.status, "pending"))).returning();
+    if (row) await publishThreadChanges(tx, [row.threadId]);
+    return row ?? getSkillQuestion(tx, scope);
+  });
 }
 
 export async function installSkillQuestion(db: Db, scope: QuestionScope, input: { description: string; content: string }, automatic: boolean) {
@@ -131,6 +141,7 @@ export async function installSkillQuestion(db: Db, scope: QuestionScope, input: 
       : (await createSkill(tx, { ...revision, userId: bot.userId, botId: bot.id, slug: row.draft.name })).status;
     if (result === "saved" || result === "unchanged") {
       await tx.update(skillQuestions).set({ status: "saved" }).where(byQuestion(scope));
+      await publishThreadChanges(tx, [row.threadId]);
       return "saved";
     }
     return result;

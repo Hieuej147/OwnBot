@@ -8,6 +8,7 @@ import {
 import { publishBotChanges } from "./host-access.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelActorAutomationJobs, cancelBackgroundJob } from "./job-outbox.ts";
+import { publishThreadChanges } from "./thread-changes.ts";
 
 /** Called with the deny row locked. History and independent secrets survive local revocation. */
 export async function cleanUpActorAccess(tx: DbTransaction, userId: string, actorId: string, email: string) {
@@ -18,14 +19,16 @@ export async function cleanUpActorAccess(tx: DbTransaction, userId: string, acto
     sql`exists (select 1 from ${threads} where ${threads.id} = ${runs.threadId} and ${threads.userId} = ${userId})`,
   ));
   const interrupts = await tx.update(runInterrupts).set({ status: "cancelled", resolvedAt: sql`clock_timestamp()` })
-    .where(and(eq(runInterrupts.userId, userId), eq(runInterrupts.status, "pending"))).returning({ botId: runInterrupts.botId });
-  await tx.update(skillQuestions).set({ status: "dismissed" })
-    .where(and(eq(skillQuestions.userId, userId), eq(skillQuestions.status, "pending")));
+    .where(and(eq(runInterrupts.userId, userId), eq(runInterrupts.status, "pending")))
+    .returning({ botId: runInterrupts.botId, threadId: runInterrupts.threadId });
+  const questions = await tx.update(skillQuestions).set({ status: "dismissed" })
+    .where(and(eq(skillQuestions.userId, userId), eq(skillQuestions.status, "pending"))).returning({ threadId: skillQuestions.threadId });
   await tx.update(externalEffects).set({ status: "denied", updatedAt: sql`clock_timestamp()` })
     .where(and(eq(externalEffects.userId, userId), inArray(externalEffects.status, ["intended", "approved"])));
-  await tx.update(chatQueue).set({ status: "cancelled", runId: null, reason: null, updatedAt: sql`clock_timestamp()` })
-    .where(and(eq(chatQueue.userId, userId), inArray(chatQueue.status, ["queued", "steering"])));
-  const endpoints = { sender: botDeliveries.senderBotId, recipient: botDeliveries.recipientBotId };
+  const queue = await tx.update(chatQueue).set({ status: "cancelled", runId: null, reason: null, updatedAt: sql`clock_timestamp()` })
+    .where(and(eq(chatQueue.userId, userId), inArray(chatQueue.status, ["queued", "steering"]))).returning({ threadId: chatQueue.threadId });
+  const endpoints = { sender: botDeliveries.senderBotId, recipient: botDeliveries.recipientBotId,
+    sourceThreadId: botDeliveries.sourceThreadId, recipientThreadId: botDeliveries.recipientThreadId };
   const discarded = await tx.update(botDeliveries).set({ status: "discarded", discardReason: "cancelled" })
     .where(and(eq(botDeliveries.userId, userId), eq(botDeliveries.status, "queued"))).returning(endpoints);
   const interrupted = await tx.update(botDeliveries).set({ interruptedAt: sql`clock_timestamp()` })
@@ -33,6 +36,10 @@ export async function cleanUpActorAccess(tx: DbTransaction, userId: string, acto
   await publishBotChanges(tx, [
     ...interrupts.map(({ botId }) => botId),
     ...[...discarded, ...interrupted].flatMap(({ sender, recipient }) => [sender, recipient]),
+  ]);
+  await publishThreadChanges(tx, [
+    ...[...interrupts, ...questions, ...queue].map(({ threadId }) => threadId),
+    ...[...discarded, ...interrupted].flatMap(({ sourceThreadId, recipientThreadId }) => [sourceThreadId, recipientThreadId]),
   ]);
   await tx.update(channelTasks).set({ status: "discarded", discardReason: "stopped", resourceWaitStartedAt: null, updatedAt: sql`clock_timestamp()` })
     .where(and(eq(channelTasks.userId, userId), eq(channelTasks.status, "queued")));
