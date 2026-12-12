@@ -17,7 +17,7 @@ test("a Custom block's suggested reply stays in the chat composer until sent", a
   await content.getByRole("button", { name: "Ask about accessible seats" }).click();
   await expect(composer).toHaveValue(CUSTOM_REPLY_TEXT);
   await expect(composer).toBeFocused();
-  await expect(conversation.getByText(CUSTOM_REPLY_TEXT, { exact: true })).toHaveCount(0);
+  await expect(conversation.getByText(CUSTOM_REPLY_TEXT, { exact: true }).and(page.locator(":not(textarea)"))).toHaveCount(0);
   await composer.press("Enter");
   await expect(conversation.getByText(CUSTOM_REPLY_TEXT, { exact: true })).toBeVisible();
 });

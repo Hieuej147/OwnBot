@@ -27,7 +27,7 @@ test("themes a page in place, offers an editable reply, and replaces the origina
   await suggest.press("Enter");
   await expect(composer).toHaveValue(HTML_REPLY_TEXT);
   await expect(composer).toBeFocused();
-  await expect(conversation.getByText(HTML_REPLY_TEXT, { exact: true })).toHaveCount(0);
+  await expect(conversation.getByText(HTML_REPLY_TEXT, { exact: true }).and(page.locator(":not(textarea)"))).toHaveCount(0);
 
   await updateShownVisual(page, bot.id, "page");
   await expect(content.getByRole("heading", { name: "Updated reply page" })).toBeVisible();
@@ -116,8 +116,9 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await composer.press("Enter");
   const answer = conversation.getByText(HTML_PAGE_REPLY, { exact: true });
   await expect(answer).toBeVisible();
-  const answerElement = await answer.elementHandle();
-  expect(await card.evaluate((element, following) => Boolean(element.compareDocumentPosition(following!) & Node.DOCUMENT_POSITION_FOLLOWING), answerElement)).toBe(true);
+  // The end of the run replaces the live message with the stored one, so each attempt finds the answer again.
+  await expect.poll(async () => card.evaluate((element, following) => Boolean(element.compareDocumentPosition(following!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    await answer.elementHandle())).toBe(true);
   await expectReady(page);
   await conversation.getByRole("button", { name: "Bot settings", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "Right panel" });
