@@ -37,6 +37,7 @@ import { logEvent } from "@ownbot/runner/logging/logger.ts";
 const REQUEST_ERROR_STATUS = {
   invalid_json: 400,
   invalid_body: 400,
+  protected_transport_required: 400,
   invalid_endpoint_url: 400,
   invalid_after: 400,
   invalid_format: 400,

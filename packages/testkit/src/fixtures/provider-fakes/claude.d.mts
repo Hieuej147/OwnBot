@@ -13,6 +13,7 @@ export function fakeClaude(
     sendFile?: (text: string) => string | undefined;
     scriptedTurn?: (text: string, session: { pluginDirs: readonly string[]; skillAllowlist: readonly string[] | undefined }) => {
       reply: string; remember?: string; richUi?: readonly Record<string, unknown>[]; htmlPage?: Record<string, unknown>; holdAfterUi?: boolean; pauseArgsAfter?: string;
+      vault?: { name: string; origin: string; url: string };
     } | undefined;
     welcomeTurn?: (text: string) => boolean;
     failTurn?: (text: string) => boolean;

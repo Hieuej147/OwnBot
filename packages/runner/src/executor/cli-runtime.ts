@@ -529,7 +529,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
             try {
               const pending = new QuestionPending(toolCallId, { question: event.questions }, CLAUDE_QUESTION_TOOL);
               const answer = await access.ask(pending, anchorMessageId, event.signal);
-              event.respond("actionId" in answer ? undefined : answer);
+              event.respond("actionId" in answer || answer.status === "saved" ? undefined : answer);
               await push(toolResultFrame({ messageId: crypto.randomUUID(), toolCallId, content: safeCliJson(answer) }));
             } catch (error) {
               event.respond(undefined);

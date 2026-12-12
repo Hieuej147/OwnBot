@@ -110,7 +110,7 @@ export function createRunPersistence(options: {
     to: "completed" | "failed" | "cancelled" | "waiting_input",
     frames: BaseEvent[],
     onWon: () => void,
-    options: { dropPending?: boolean; approvals?: readonly PendingApproval[]; remoteApprovals?: readonly PendingRemoteApproval[] } = {},
+    options: { dropPending?: boolean; preserveSecretRequest?: boolean; approvals?: readonly PendingApproval[]; remoteApprovals?: readonly PendingRemoteApproval[] } = {},
   ): Promise<void> => {
     let current: RunStatus | null = null;
     let committedStatus: RunStatus | undefined;
@@ -127,6 +127,7 @@ export function createRunPersistence(options: {
         contextCompaction: context?.state,
         semanticMemoryEnabled,
         remoteMemoryReview: remoteMemoryReview?.(),
+        preserveSecretRequest: options.preserveSecretRequest,
         batch: batchOf(pending),
         ...(memory === undefined ? {} : { memoryDelivered: to === "completed" || to === "waiting_input" ? memory : null }),
         ...(options.approvals || options.remoteApprovals

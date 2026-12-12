@@ -18,6 +18,7 @@ const ITEMS: readonly { section: SettingsSection; title: string; icon: typeof Ic
   { section: "voice", title: "Voice", icon: IconMicrophone },
   { section: "skills", title: "Skills", icon: IconBook },
   { section: "connections", title: "Connections", icon: IconPlug },
+  { section: "vault", title: "Vault", icon: IconKey },
   { section: "secrets", title: "Secrets", icon: IconKey },
   { section: "notifications", title: "Notifications", icon: IconBell },
   { section: "approvals", title: "Approvals", icon: IconHandStop },

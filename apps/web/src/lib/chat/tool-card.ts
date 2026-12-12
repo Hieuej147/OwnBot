@@ -1,4 +1,4 @@
-import { COMPOSIO_TOOL_PREFIX, MCP_TOOL_PREFIX, RUN_AGENT_TOOL, storedCallTarget } from "@ownbot/contracts";
+import { COMPOSIO_TOOL_PREFIX, FORGET_SECRET_TOOL, MCP_TOOL_PREFIX, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, storedCallTarget } from "@ownbot/contracts";
 
 /**
  * What a tool card shows, from the tool-call part (assistant-ui) and the open interrupt behind its
@@ -116,7 +116,7 @@ export function hostOf(value: string | undefined): string | undefined {
 
 export function alwaysAllowRule(call: { name: string; arguments: string }, options: { handOff?: boolean; remoteApproval?: boolean }) {
   const { name: tool, arguments: args } = storedCallTarget(call);
-  if (options.handOff || options.remoteApproval || tool === RUN_AGENT_TOOL) return;
+  if (options.handOff || options.remoteApproval || tool === RUN_AGENT_TOOL || tool === FORGET_SECRET_TOOL) return;
   let host: string | undefined;
   if (tool === "fetch_url") {
     try {
@@ -125,7 +125,19 @@ export function alwaysAllowRule(call: { name: string; arguments: string }, optio
     } catch { return; }
     if (!host) return;
   }
-  return { tool, host, withInterrupt: tool === "fetch_url" || tool === "web_search" || tool.startsWith(MCP_TOOL_PREFIX) };
+  return { tool, host, withInterrupt: tool === SECRET_REQUEST_TOOL || tool === "fetch_url" || tool === "web_search" || tool.startsWith(MCP_TOOL_PREFIX) };
+}
+
+/** Everything the bot will send with the key, so the person approves the content too. */
+export function secretRequestSummary(args: string) {
+  try {
+    const { name, method, url, headers, body } = JSON.parse(args);
+    if (typeof name !== "string" || typeof method !== "string" || typeof url !== "string") return;
+    const sent = body?.type === "text" ? body.value : body?.value === undefined ? undefined : JSON.stringify(body.value, null, 2);
+    return [name, `${method} ${url}`,
+      ...Object.entries(headers ?? {}).map(([header, value]) => `${header}: ${String(value)}`),
+      ...(sent === undefined ? [] : ["", sent])].join("\n");
+  } catch { return; }
 }
 
 /** How "Always allow" ended: the rule could not be saved (nothing was answered), or it was saved but the answer was not sent. */

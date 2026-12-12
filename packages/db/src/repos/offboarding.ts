@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { DbTransaction } from "../client.ts";
 import {
-  botComputers, botConnectionGrants, botDeliveries, botIntegrations, botMcpServers, channelTasks, chatQueue, connectionConnectStates, connections,
+  apiKeys, botComputers, botConnectionGrants, botDeliveries, botIntegrations, botMcpServers, channelTasks, chatQueue, connectionConnectStates, connections,
   externalEffects, hostBotGrants, hostInvitations, hostMcpGrants, mcpMemberCredentials, messagingBindings, messagingDeliveries,
   policyRules, runInterrupts, runs, schedules, skillQuestions, threads,
 } from "../schema.ts";
@@ -10,7 +10,7 @@ import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelActorAutomationJobs, cancelBackgroundJob } from "./job-outbox.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
-/** Called with the deny row locked. History and independent secrets survive local revocation. */
+/** Called with the deny row locked. History and general-purpose secrets survive local revocation. */
 export async function cleanUpActorAccess(tx: DbTransaction, userId: string, actorId: string, email: string) {
   await pauseRoutines(tx, and(eq(schedules.userId, userId),
     or(eq(schedules.enabled, true), sql`${schedules.pauseReason} is distinct from 'access_revoked'`))!, actorId, "access_revoked");
@@ -50,6 +50,7 @@ export async function cleanUpActorAccess(tx: DbTransaction, userId: string, acto
   await tx.delete(hostBotGrants).where(eq(hostBotGrants.userId, userId));
   await tx.delete(hostMcpGrants).where(eq(hostMcpGrants.userId, userId));
   await tx.delete(mcpMemberCredentials).where(eq(mcpMemberCredentials.userId, userId));
+  await tx.delete(apiKeys).where(eq(apiKeys.userId, userId));
   await tx.delete(botMcpServers).where(eq(botMcpServers.userId, userId));
   await tx.delete(botConnectionGrants).where(eq(botConnectionGrants.userId, userId));
   await tx.delete(policyRules).where(and(eq(policyRules.userId, userId), eq(policyRules.effect, "allow")));

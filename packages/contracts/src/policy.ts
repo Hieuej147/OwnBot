@@ -3,6 +3,7 @@ import type { ApprovalPreferences, ReviewVerdict, TeamApprovalSettings } from ".
 import type { BoundaryPolicy } from "./boundaries.ts";
 import { ComposioToolkitSlugSchema } from "./composio.ts";
 import { McpServerSlugSchema } from "./mcp.ts";
+import { ApiKeyNameSchema, ApiKeyOriginSchema } from "./api-keys.ts";
 
 /**
  * What an approval rule does when it matches (OpenBot "behaviours", plus OwnBot's "deny"), from the
@@ -91,6 +92,7 @@ export const PolicyRuleMatchSchema = z
     servers: matchList(McpServerSlugSchema),
     /** Composio toolkit slugs, apart from servers: an MCP server may have the slug of a toolkit. */
     composioToolkits: matchList(ComposioToolkitSlugSchema),
+    apiKey: z.object({ name: ApiKeyNameSchema, origin: ApiKeyOriginSchema }).strict().optional(),
   })
   .strict();
 
@@ -136,6 +138,7 @@ export interface PolicyContext {
   server?: string;
   /** The action's audit target Composio toolkit, when it has one. */
   composioToolkit?: string;
+  apiKey?: { name: string; origin: string };
   /** A sandbox file tool's workspace-relative path. */
   path?: string;
   /** Shell command or structured execute input. Never recorded in the audit trail. */

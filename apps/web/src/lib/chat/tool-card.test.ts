@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { alwaysAllow, alwaysAllowRule, composioToolLabel, mcpToolLabel, storedToolError, toolCardState, toolResultText, type ToolCardInput } from "./tool-card";
+import { alwaysAllow, alwaysAllowRule, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardInput } from "./tool-card";
 
 const NOW = Date.parse("2026-10-19T12:00:00.000Z");
 const LATER = "2026-10-20T12:00:00.000Z";
@@ -142,4 +142,13 @@ describe("mcpToolLabel", () => {
   test.each(["get_current_time", "mcp__docs", "mcp____x", "mcp__docs__", "connectors_execute_tool"])("%s is not an MCP tool name", (name) => {
     expect(mcpToolLabel(name)).toBeUndefined();
   });
+});
+
+test("the approval for a saved key shows everything the bot will send", () => {
+  const call = { name: "inventory", method: "POST", url: "https://api.example.test/items" };
+  expect(secretRequestSummary(JSON.stringify(call))).toBe("inventory\nPOST https://api.example.test/items");
+  expect(secretRequestSummary(JSON.stringify({ ...call, headers: { "x-team": "north" }, body: { type: "json", value: { count: 2 } } })))
+    .toBe('inventory\nPOST https://api.example.test/items\nx-team: north\n\n{\n  "count": 2\n}');
+  expect(secretRequestSummary(JSON.stringify({ ...call, body: { type: "text", value: "Remove item 4" } }))).toContain("Remove item 4");
+  expect(secretRequestSummary("{")).toBeUndefined();
 });

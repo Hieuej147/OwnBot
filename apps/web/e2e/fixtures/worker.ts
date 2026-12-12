@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { startWorker } from "../../../worker/src/index.ts";
 import { FakeSandboxProvider, PROVIDER_SESSIONS } from "../../../../packages/adapters/src/index.ts";
 import { fakeClaude } from "../../../../packages/testkit/src/fixtures/provider-fakes/claude.mjs";
@@ -13,6 +16,7 @@ import {
   RECALL_COLOUR_TURN, RECALL_GREEN_REPLY, RELEASE_CHAT_QUEUE_TURN, REMEMBER_GREEN_REPLY, REMEMBER_GREEN_TURN,
   REPORT_CONTENT, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT, WELCOME_SETUP,
   CHECK_SKILL_PLUGIN_TURN, SKILL_PLUGIN_ABSENT, SKILL_PLUGIN_LOADED,
+  LOOPBACK, VAULT_ORIGIN, VAULT_PATH, VAULT_PROMPT, VAULT_REPLY, VAULT_VALUE,
 } from "../environment.ts";
 
 /** Seeds the files the attach e2e shares. Runs of one bot can provision at once, so each bot is seeded once. */
@@ -35,11 +39,23 @@ class AttachmentFixtureSandbox extends FakeSandboxProvider {
   }
 }
 
-export function startFakeWorker() {
+export async function startFakeWorker() {
   const claude = PROVIDER_SESSIONS.claude;
   const codex = PROVIDER_SESSIONS.codex;
   const opencode = PROVIDER_SESSIONS.opencode;
   if (!claude || !codex || !opencode) throw new Error("The Claude, Codex and OpenCode adapters are required for OwnBot E2E");
+  const api = createServer((request, response) => {
+    if (request.method !== "GET" || request.url !== VAULT_PATH || request.headers.authorization !== `Bearer ${VAULT_VALUE}`) {
+      response.writeHead(401).end("Denied");
+      return;
+    }
+    response.writeHead(200, { "content-type": "text/plain" }).write(VAULT_VALUE.slice(0, 10));
+    response.end(`${VAULT_VALUE.slice(10)}\nInventory found`);
+  });
+  api.listen(0, LOOPBACK);
+  await once(api, "listening");
+  api.unref();
+  const { port } = api.address() as AddressInfo;
   return startWorker(undefined, {
     claude: (start) => claude({
       ...start,
@@ -53,6 +69,8 @@ export function startFakeWorker() {
           ? ["/workspace/screenshot.png", "notes.txt"] : undefined,
         sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
         scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
+          if (text.endsWith(VAULT_PROMPT)) return { reply: VAULT_REPLY,
+            vault: { name: "inventory", origin: VAULT_ORIGIN, url: `${VAULT_ORIGIN}${VAULT_PATH}` } };
           if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };
           if (text.endsWith(STREAM_RICH_UI_PROMPT)) return {
             reply: RICH_UI_TEXT, pauseArgsAfter: '{"label":"Basic","values":["$10"]}', richUi: [{
@@ -105,5 +123,8 @@ export function startFakeWorker() {
     }),
   }, (db, settings) => createSandboxLifecycle({
     db, provider: new AttachmentFixtureSandbox(), deployment: settings.deployment, egressCeiling: settings.egressCeiling,
-  }));
+  }), (input, init) => {
+    if (String(input) !== `${VAULT_ORIGIN}${VAULT_PATH}`) throw new Error("Unknown vault fixture URL");
+    return fetch(`http://${LOOPBACK}:${port}${VAULT_PATH}`, init);
+  });
 }

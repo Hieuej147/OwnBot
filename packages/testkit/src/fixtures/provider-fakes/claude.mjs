@@ -183,6 +183,19 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
     const script = scriptedTurn?.(text, { pluginDirs, skillAllowlist });
     if (script) {
       let reply = script.reply;
+      if (script.vault) {
+        const call = async (name, args, id) => {
+          toolStart(`mcp__ownbot__${name}`, `toolu_${name}`);
+          const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
+            jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args },
+          } });
+          return JSON.parse(mcp_response.result.content[0].text);
+        };
+        const { name, origin, url } = script.vault;
+        const collected = await call("request_secret", { name, origin, label: "Inventory API key", auth: { type: "bearer" } }, 82);
+        const result = collected.status === "saved" ? await call("secret_request", { name, url, method: "GET" }, 83) : null;
+        if (result?.status !== 200 || !result.body?.includes("Inventory found")) reply = "Inventory could not be checked.";
+      }
       if (script.richUi || script.htmlPage) {
         const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
           jsonrpc: "2.0", id: 56, method: "tools/list",

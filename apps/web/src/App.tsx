@@ -19,6 +19,7 @@ const SkillsPage = lazy(() => import("./pages/settings/skills"));
 const ApprovalsPage = lazy(() => import("./pages/settings/governance").then((page) => ({ default: page.ApprovalsPage })));
 const AuditPage = lazy(() => import("./pages/settings/governance").then((page) => ({ default: page.AuditPage })));
 const NotificationsPage = lazy(() => import("./pages/settings/notifications"));
+const VaultPage = lazy(() => import("./pages/settings/vault"));
 
 /** Old links redirect once. */
 function Root() {
@@ -52,6 +53,7 @@ function SettingsRoute() {
     case "voice": return <VoiceSettingsPage />;
     case "skills": return <SkillsPage />;
     case "notifications": return <NotificationsPage />;
+    case "vault": return <VaultPage />;
     case "approvals": return <ApprovalsPage />;
     case "audit": return <AuditPage />;
     default: return <NotFoundPage />;

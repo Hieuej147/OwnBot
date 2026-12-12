@@ -5,6 +5,10 @@ import {
   type ActionIntent,
   type AuditTarget,
   ASK_USER_TOOL,
+  REQUEST_SECRET_TOOL,
+  SECRET_REQUEST_TOOL,
+  FORGET_SECRET_TOOL,
+  LIST_SECRETS_TOOL,
   ASK_UI_TOOL,
   ATTACH_FILES_TOOL,
   AuditTargetSchema,
@@ -83,7 +87,7 @@ function runtimeRegistry(registry: ToolRegistry, { hasLease, channelTask, messag
     ...(messagingTurn ? BOT_MEMORY_TOOLS : MESSAGING_MEMORY_TOOLS),
     ...(messagingTurn ? [ATTACH_FILES_TOOL, ...SKILL_WRITE_TOOLS] : []),
     // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
-    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL]),
+    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL]),
   ];
   return registry.filter(({ name }) => (hasLease || !leased.includes(name)) && !outside.includes(name))
     .map((entry) => (cli || remote) && (entry.name === INTERRUPT_AGENT_TOOL || CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name))
@@ -113,7 +117,7 @@ export function runTools(input: {
 }): RunToolContext {
   const configured = input.base ?? toolRegistry;
   const remoteTools: readonly string[] = [
-    "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, ...HISTORY_TOOLS,
+    "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, ...HISTORY_TOOLS,
     ...(input.remoteData?.has("memory") ? BOT_MEMORY_TOOLS : []),
     ...(input.remoteData?.has("skills") ? [...SKILL_READ_TOOLS, ...SKILL_WRITE_TOOLS] : []),
     ...CLI_NATIVE_TOOLS, "browser_navigate", "browser_snapshot", "browser_act", "computer_act", "request_takeover",
@@ -266,6 +270,7 @@ export function createDbEffectLedger(db: Db, scope: RunActionScope, lease?: RunL
 export type RunActionScope = ActionScope & { threadId: string; runId: string };
 
 export interface GovernedToolsOptions {
+  canRequestSecret?: boolean;
   lease?: RunLease;
   cli?: boolean;
   richUi?: boolean;
@@ -390,6 +395,10 @@ export function cliToolFailure(error: unknown): ToolOutcome {
 }
 
 export function cliQuestionToolResult(tool: string, { prompt }: QuestionPending, result: CliInputResult): ToolOutcome {
+  if ("secretPrompt" in prompt) {
+    const status = result.status === "saved" || result.status === "expired" ? result.status : "skipped";
+    return cliToolResult(tool, { status, name: prompt.secretPrompt.name });
+  }
   const outcome = cliToolResult(tool, result);
   // Select keys are identifiers supplied with the card. Their values were checked against its options.
   if ("values" in result) return { ...outcome, providerText: JSON.stringify(result) };
@@ -414,7 +423,7 @@ function sameJson(a: unknown, b: unknown): boolean {
  * at once. Fetch tools require host-scoped rules.
  */
 export function canAlwaysAllowTool(name: string, registry: ToolRegistry = toolRegistry): boolean {
-  return isRichUiTool(name) || registry.some((entry) => entry.name === name && entry.intent !== "fetch");
+  return isRichUiTool(name) || registry.some((entry) => entry.name === name && entry.intent !== "fetch" && name !== FORGET_SECRET_TOOL);
 }
 
 /**
@@ -475,6 +484,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
   const callContext = (toolCallId: string, effect?: ToolEffect): ToolCallContext => ({
     ...context,
     toolCallId,
+    canRequestSecret: options.canRequestSecret ?? false,
     initiator: scope.initiator,
     signal,
     ...(effect ? { effect } : {}),
@@ -664,7 +674,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
         target: { ...target, ...observed },
         ...(entry.prepare ? { prepareTarget: async () => {
           prepared = await entry.prepare!(args, preparationContext(call.toolCallId));
-          if (!matchesApproval(prepared.target)) throw new ToolCallError("refused", "The skill proposal changed after approval. Submit it again.");
+          if (!matchesApproval(prepared.target)) throw new ToolCallError("refused", "The proposal changed after approval. Submit it again.");
           return { ...prepared.target, ...observed };
         } } : {}),
         args,

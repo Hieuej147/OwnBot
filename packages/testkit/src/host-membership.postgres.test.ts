@@ -421,7 +421,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect(grant.status).toBe(204);
     expect((await call(owner, "PUT", mcpGrant(), {})).status).toBe(204);
     const retained = await createThread(db, { userId: member, botId, title: "Retained history" });
-    const credentials = [member, owner].map((userId) => ({ userId, serverId, id: crypto.randomUUID(), ciphertext: "test-ciphertext" }));
+    const credentials = [member, owner].map((userId) => ({
+      userId, serverId, id: crypto.randomUUID(), ciphertext: "test-ciphertext", createdAt: null, lastUsedAt: null,
+    }));
     await db.insert(mcpMemberCredentials).values(credentials);
     const scope = { userId: member, botId };
     const privateBot = await createBot(db, { userId: member, name: "Offboarding computer fixture", memberPrivate: true });

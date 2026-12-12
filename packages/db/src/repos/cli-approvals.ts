@@ -63,13 +63,14 @@ export async function cancelCliApproval(tx: DbTransaction, interrupt: RunInterru
 }
 
 /** Live approvals and questions cannot be replayed after their waiting worker is lost. */
-export async function cancelRunCliApprovals(tx: DbTransaction, scope: Omit<Scope, "botId">) {
+export async function cancelRunCliApprovals(tx: DbTransaction, scope: Omit<Scope, "botId">, keepInterruptId?: string) {
   const pending = await tx.select({ interrupt: runInterrupts }).from(runInterrupts)
     .innerJoin(bots, and(eq(bots.id, runInterrupts.botId), botAccessCondition(scope.userId)))
     .where(and(eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId),
       eq(runInterrupts.runId, scope.runId), eq(runInterrupts.status, "pending"),
       inArray(runInterrupts.kind, ["approval_required", "hand_off", "question"])));
   for (const { interrupt } of pending) {
+    if (interrupt.id === keepInterruptId) continue;
     if (interrupt.kind === "question") {
       await settleInterruptInTransaction(tx, { ...scope, interruptId: interrupt.id, to: "cancelled", resolvedByRunId: null });
     } else {

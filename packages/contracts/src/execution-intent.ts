@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { A2uiUserActionSchema } from "./a2ui.ts";
+import { ApiKeyNameSchema } from "./api-keys.ts";
 import { RichUiModeSchema } from "./bots.ts";
 import { AttachmentsSchema } from "./artifacts.ts";
 import { BotMessageOriginSchema } from "./bot-messaging.ts";
@@ -30,6 +31,10 @@ export const ExecutionIntentSchema = z.object({
   compactContext: z.literal(true).optional(),
   continuesRoutine: z.boolean(),
   webChat: z.boolean().optional(),
+  vaultResult: z.object({
+    name: ApiKeyNameSchema,
+    status: z.enum(["saved", "skipped"]),
+  }).strict().optional(),
   surfaceActionFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   surfaceAction: A2uiUserActionSchema.optional(),
   // A joined bot turn carries each teammate message with its own sender.

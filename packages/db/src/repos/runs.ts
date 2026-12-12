@@ -6,7 +6,7 @@ import type { Db, DbTransaction } from "../client.ts";
 import { RUNS_ONE_RUNNING_PER_THREAD, events, externalEffects, routineTasks, runs, threads, type Event, type Run } from "../schema.ts";
 import { recordEffect } from "./effects.ts";
 import { type ThreadEventInput, insertEvents } from "./events.ts";
-import { insertInterruptInTransaction } from "./interrupts.ts";
+import { insertInterruptInTransaction, pendingRunSecretRequest } from "./interrupts.ts";
 import { type RunBatch, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
@@ -153,6 +153,7 @@ export async function finishRun(
     contextCompaction?: ContextCompactionState | null;
     semanticMemoryEnabled?: boolean;
     remoteMemoryReview?: boolean;
+    preserveSecretRequest?: boolean;
     /** to = waiting_input: what the run waits for, recorded with the terminal. */
     approvals?: { botId: string; pending: readonly PendingApproval[]; remote?: readonly PendingRemoteApproval[] };
   },
@@ -166,11 +167,22 @@ export async function finishRun(
         ...input,
         to: "cancelled",
         approvals: undefined,
+        preserveSecretRequest: false,
         memoryDelivered: undefined,
         contextCompaction: undefined,
         batch: input.batch && { ...input.batch, pending: input.batch.pending.filter((event) => event.type === "RUN_STARTED") },
         events: [{ runId: input.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "cancelled", message: "The run was cancelled." } }],
       };
+    }
+    const protectedRequest = input.preserveSecretRequest && input.batch?.lease && await pendingRunSecretRequest(tx, input);
+    if (protectedRequest) {
+      const events = input.events.map((event) => event.type === "RUN_ERROR" ? { runId: input.runId, type: "RUN_FINISHED",
+        payload: { type: "RUN_FINISHED", threadId: input.threadId, runId: input.runId } } : event);
+      input = { ...input, to: "waiting_input", events };
+      await cancelRunCliApprovals(tx, input, protectedRequest.id);
+      await tx.update(externalEffects).set({ status: "uncertain", updatedAt: input.finishedAt }).where(and(eq(externalEffects.userId, input.userId),
+        eq(externalEffects.threadId, input.threadId), or(eq(externalEffects.runId, input.runId), eq(externalEffects.executedRunId, input.runId)),
+        eq(externalEffects.status, "executing")));
     }
     const result = await transitionRun(tx, input);
     if (!result.ok) return result;

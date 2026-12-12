@@ -45,6 +45,8 @@ export * from "./sandbox-screen.ts";
 export * from "./sandbox-owner.ts";
 export * from "./sandbox-desktop.ts";
 export * from "./website-logins.ts";
+export * from "./api-keys.ts";
+export * from "./vault.ts";
 export * from "./sandbox-egress.ts";
 export * from "./notifications.ts";
 
