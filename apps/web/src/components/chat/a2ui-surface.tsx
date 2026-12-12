@@ -14,7 +14,7 @@ import { Skeleton } from "../ui/skeleton";
 
 const SurfaceContent = lazy(() => import("./a2ui-content"));
 const HtmlPage = lazy(() => import("./html-page"));
-const visualClass = "my-2 w-full min-w-0 max-w-2xl overflow-hidden rounded-xl border border-border bg-card text-card-foreground";
+const visualClass = "my-2 w-full min-w-0 max-w-2xl";
 
 export function A2uiSurfacePart({ data, threadId }: { data: unknown; threadId?: string | undefined }) {
   const activeRun = useSyncExternalStore(subscribeActiveRuns, () => threadId ? getActiveRun(threadId) : undefined);
@@ -59,7 +59,7 @@ function PreviewStatus({ preview }: { preview: Preview }) {
   const noun = preview.tool === HTML_RENDER_TOOL ? "page" : "visual";
   const tokens = preview.status === "building" ? preview.progressTokens : 0;
   const drawing = preview.status === "building" && preview.surface !== undefined;
-  return <div className="p-3 text-sm text-muted-foreground">
+  return <div className="py-2 text-sm text-muted-foreground">
     {preview.status !== "failed" && !drawing && <Sketch tokens={tokens} />}
     <p className="flex items-center gap-2">
       {preview.status !== "failed" && <IconLoader2 aria-hidden="true" className="size-4 shrink-0 animate-spin" />}
@@ -138,10 +138,7 @@ function Visual({ surface, body, region, loading, submitAction }: {
   const fallback = loading ?? (summary && <SurfaceSummary summary={summary} />);
   const drawing = body !== undefined && surface === undefined;
   return <section ref={region} aria-label={botName ? `Visual from ${botName}` : undefined} className={visualClass}>
-    {botName && <header className="border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground sm:px-4">
-      Visual from {botName}
-    </header>}
-    <div className="min-w-0 space-y-3 p-3 sm:p-4" data-drawing={drawing || undefined}>
+    <div className="min-w-0 space-y-3" data-drawing={drawing || undefined}>
       {closed ? <><p className="text-sm font-medium">Visual closed</p>{summary && <SurfaceSummary summary={summary} />}</>
         : <Suspense fallback={fallback}>
           {body ? <SurfaceContent surface={body} submitAction={submitAction} /> : fallback}

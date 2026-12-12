@@ -1,3 +1,4 @@
+import { IconMaximize, IconMinimize } from "@tabler/icons-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HtmlPageSurface } from "@ownbot/contracts";
 import { useBotList } from "../../lib/bots/queries";
@@ -91,27 +92,23 @@ export default function HtmlPage({ surface, threadId, onReady }: {
     } else setExpanded(true);
   };
 
+  const large = fullscreen || expanded;
   return <section ref={section} aria-label={`Page made by ${botName}`} className={expanded
-    ? "fixed inset-0 z-50 flex flex-col bg-card text-card-foreground"
-    : "my-2 flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground"}>
-    <header className="flex min-w-0 items-center justify-between gap-3 border-b border-border px-3 py-2 sm:px-4">
-      <div className="min-w-0 break-words">
-        <h3 className="text-sm font-semibold">{htmlPage.title}</h3>
-        <p className="text-xs text-muted-foreground">Page made by {botName}</p>
-      </div>
-      <button type="button" className="shrink-0 rounded-md px-2 py-1 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-        onClick={() => void toggleFullscreen()}>{fullscreen || expanded ? "Exit full screen" : "Full screen"}</button>
-    </header>
-    {link && <div className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-2 text-sm">
+    ? "group fixed inset-0 z-50 flex flex-col bg-background text-foreground"
+    : "group relative my-2 flex w-full min-w-0 flex-col bg-background text-foreground"}>
+    <button type="button" aria-label={large ? "Exit full screen" : "Full screen"} title={large ? "Exit full screen" : "Full screen"}
+      className={`absolute top-2 right-2 z-10 rounded-md bg-background/80 p-1.5 text-muted-foreground transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:opacity-100 ${large ? "" : "opacity-0 group-hover:opacity-100"}`}
+      onClick={() => void toggleFullscreen()}>{large ? <IconMinimize aria-hidden="true" className="size-4" /> : <IconMaximize aria-hidden="true" className="size-4" />}</button>
+    {link && <div className="flex flex-wrap items-center gap-3 py-2 pr-10 text-sm">
       <a href={link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="break-all underline"
         onClick={() => setLink(undefined)}>Open {new URL(link).hostname}</a>
       <button type="button" className="underline" onClick={() => setLink(undefined)}>Dismiss link</button>
     </div>}
-    <div className={fullscreen || expanded ? "min-h-0 w-full flex-1" : "w-full"}
-      style={fullscreen || expanded || unavailable ? undefined : { height }}>
+    <div className={large ? "min-h-0 w-full flex-1" : "w-full"}
+      style={large || unavailable ? undefined : { height }}>
       {page ? <iframe ref={frame} title={htmlPage.title} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
         referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html" className="block size-full border-0" />
-        : <p className="whitespace-pre-wrap break-words p-3 text-sm">{summary}</p>}
+        : <p className="whitespace-pre-wrap break-words text-sm">{summary}</p>}
     </div>
   </section>;
 }
