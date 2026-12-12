@@ -355,6 +355,8 @@ test("a chart keeps its accessible data table in a closed disclosure", async () 
 });
 
 test("all 12 line series use distinct visible dash patterns", async () => {
+  // The plot loads lazily. Loading it first keeps a slow import out of the wait below.
+  await import("../components/chat/a2ui-chart");
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {}
     observe(target: HTMLElement) {
@@ -369,7 +371,6 @@ test("all 12 line series use distinct visible dash patterns", async () => {
     { label: "Monday", values: series.map((_, index) => index) }, { label: "Tuesday", values: series.map((_, index) => index + 1) },
   ] });
   mounted = await mount(createElement(SurfaceContent, { surface }));
-  await settled(async () => { await import("../components/chat/a2ui-chart"); });
   await vi.waitFor(() => expect(mounted!.container.querySelectorAll("path.recharts-line-curve")).toHaveLength(12));
   const lines = [...mounted.container.querySelectorAll("path.recharts-line-curve")];
   expect(new Set(lines.map((line) => line.getAttribute("stroke-dasharray"))).size).toBe(12);
