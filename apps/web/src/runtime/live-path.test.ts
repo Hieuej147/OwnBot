@@ -22,6 +22,9 @@ import BotMailbox from "../components/chat/bot-mailbox";
 import { ThreadReactionsProvider } from "../components/reactions/thread-reactions";
 import { A2uiSurfacePart } from "../components/chat/a2ui-surface";
 import SurfaceContent from "../components/chat/a2ui-content";
+import Chat from "../components/chat/chat";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import type { Bot } from "../lib/bots/types";
 import * as historyAdapter from "./history-adapter";
 
 const threadId = "00000000-0000-4000-8000-000000000001";
@@ -79,6 +82,40 @@ test("an open idle chat refreshes queued and settled bot messages from history",
   expect(mounted.container.textContent).toContain("Reply from Researcher");
   expect(mounted.container.querySelector("strong")?.textContent).toBe("10");
   expect(mounted.container.textContent).not.toContain("Queued");
+  queries.clear();
+});
+
+test("the composer stays locked until the chat on the page has opened", async () => {
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const bot = { id: crypto.randomUUID(), name: "Atlas", description: "", busyMessageMode: null, runtime: { kind: "cli", provider: null } } as Bot;
+  const date = new Date(0).toISOString();
+  const thread = { id: threadId, botId: bot.id, title: "Bot inbox", createdAt: date, updatedAt: date, archivedAt: null };
+  let open = () => {};
+  const observer = class { observe() {} unobserve() {} disconnect() {} };
+  for (const name of ["ResizeObserver", "MutationObserver", "IntersectionObserver"]) vi.stubGlobal(name, observer);
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  window.matchMedia = globalThis.matchMedia;
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  const router = createMemoryRouter([{ path: "*", element: createElement(Chat, { bot, motion: "idle", threadId }) }]);
+  restore = configureApiClient({ fetch: async (input) => {
+    const path = new URL(String(input), "http://localhost").pathname;
+    if (path.endsWith("/messages")) return Response.json({ messages: [], headId: null, activeRun: null });
+    if (path.endsWith("/threads")) return Response.json({ threads: [] });
+    if (path.endsWith(threadId)) { await opened; return Response.json({ thread }); }
+    return new Response(null, { status: 404 });
+  } });
+  mounted = await mount(createElement(QueryClientProvider, { client: queries },
+    createElement(ChatWorkspace, { botId: bot.id, initialThreadId: threadId,
+      children: createElement(RouterProvider, { router }) })));
+  const box = () => mounted!.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]');
+  const send = () => mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+  expect(box()?.readOnly).toBe(true);
+  expect(send()?.disabled).toBe(true);
+  await settled(open);
+  await vi.waitFor(() => expect(box()?.readOnly).toBe(false));
+  expect(send()?.disabled).toBe(false);
   queries.clear();
 });
 
@@ -332,6 +369,7 @@ test("all 12 line series use distinct visible dash patterns", async () => {
     { label: "Monday", values: series.map((_, index) => index) }, { label: "Tuesday", values: series.map((_, index) => index + 1) },
   ] });
   mounted = await mount(createElement(SurfaceContent, { surface }));
+  await settled(async () => { await import("../components/chat/a2ui-chart"); });
   await vi.waitFor(() => expect(mounted!.container.querySelectorAll("path.recharts-line-curve")).toHaveLength(12));
   const lines = [...mounted.container.querySelectorAll("path.recharts-line-curve")];
   expect(new Set(lines.map((line) => line.getAttribute("stroke-dasharray"))).size).toBe(12);
