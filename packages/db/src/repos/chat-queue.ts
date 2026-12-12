@@ -57,7 +57,7 @@ function supportsSteer(bot: Bot, run: Awaited<ReturnType<typeof activeRun>>) {
   return runtimeKind === "cli" && provider !== null && provider !== undefined && STEERABLE_PROVIDERS.includes(provider);
 }
 
-export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: string }): Promise<QueueResult> {
+export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: string; voice?: true | undefined }): Promise<QueueResult> {
   return db.transaction(async (tx) => {
     const thread = await lockThread(tx, scope);
     if (!thread) return "not_found";
@@ -80,7 +80,8 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     if (!run) return "thread_idle";
     const cli = (run.executionIntent?.bot ?? bot).runtimeKind === "cli";
     const canSteer = supportsSteer(bot, run);
-    const autoSteer = canSteer && run.status === "running" && !run.stopRequestedAt
+    // A voice follow-up starts a fresh turn so its per-turn instruction is applied.
+    const autoSteer = !scope.voice && canSteer && run.status === "running" && !run.stopRequestedAt
       && (bot.busyMessageMode ?? DEFAULT_BUSY_MESSAGE_MODE) === "steer";
     const [end] = await tx.select({ position: max(chatQueue.position) }).from(chatQueue)
       .where(and(inThread(scope), pending));
@@ -124,6 +125,7 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
         break;
       }
       case "steer": {
+        if (item.voice) return "steer_unavailable";
         const bot = await threadBot(tx, thread);
         const run = await activeRun(tx, thread);
         if (!bot || bot.archivedAt || thread.archivedAt || !run || run.status !== "running"
@@ -143,9 +145,10 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
 
 export async function listPendingChatMessages(db: Db, scope: ThreadScope): Promise<PendingChatQueueItem[]> {
   const rows = await db.select({
-    id: chatQueue.id, text: chatQueue.text, status: chatQueue.status, reason: chatQueue.reason,
+    id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice, status: chatQueue.status, reason: chatQueue.reason,
   }).from(chatQueue).where(and(inThread(scope), pending)).orderBy(chatQueue.position, chatQueue.id);
-  return rows.filter((row): row is PendingChatQueueItem => row.status === "queued" || row.status === "steering");
+  return rows.flatMap(({ voice, status, ...row }) => status === "queued" || status === "steering"
+    ? [{ ...row, status, ...(voice ? { voice: true as const } : {}) }] : []);
 }
 
 /** A normal transcript replay cannot claim an id that the host is already holding for dispatch. */
@@ -190,7 +193,7 @@ export async function stageChatQueue(tx: DbTransaction, scope: RunScope): Promis
 
 /** The receipt, messages and new run change together under the thread lock. */
 export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: JobReceipt, admit: (
-  tx: DbTransaction, input: { bot: Bot; thread: Thread; messages: { id: string; text: string }[] },
+  tx: DbTransaction, input: { bot: Bot; thread: Thread; messages: { id: string; text: string; voice?: true }[] },
 ) => Promise<string | undefined>): Promise<void> {
   if (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "chat.queue", payload: scope })) return;
   await db.transaction(async (tx) => {
@@ -198,12 +201,12 @@ export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: Job
     if (!(await isCurrentBackgroundJob(tx, receipt))) return;
     if (!await lockActorAccess(tx, scope.userId)) { await retireBackgroundJob(tx, receipt); return; }
     const queued = and(inThread(scope), eq(chatQueue.status, "queued"));
-    const items = await tx.select({ id: chatQueue.id, text: chatQueue.text }).from(chatQueue)
+    const items = await tx.select({ id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice }).from(chatQueue)
       .where(queued).orderBy(chatQueue.position, chatQueue.id).for("update");
     if (thread && items.length > 0) {
       const bot = await threadBot(tx, thread);
       const runId = bot && !bot.archivedAt && !thread.archivedAt
-        ? await admit(tx, { bot, thread, messages: items })
+        ? await admit(tx, { bot, thread, messages: items.map(({ voice, ...item }) => voice ? { ...item, voice: true } : item) })
         : undefined;
       if (!runId) {
         await deferBackgroundJob(tx, receipt);

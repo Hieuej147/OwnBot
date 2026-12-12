@@ -9,6 +9,7 @@ import { ACTION_INTENTS } from "./policy.ts";
 import { RUNTIME_KINDS } from "./runtime.ts";
 import { ProviderIdSchema } from "./providers.ts";
 import { RoutineHookPayloadSchema, ThinkingLevelSchema } from "./schedules.ts";
+import { VoiceTurnSchema } from "./voice.ts";
 
 const answer = z.enum(["approved", "rejected", "cancelled"]);
 const uuid = z.string().uuid();
@@ -33,7 +34,7 @@ export const ExecutionIntentSchema = z.object({
   surfaceAction: A2uiUserActionSchema.optional(),
   // A joined bot turn carries each teammate message with its own sender.
   // setup: written by OwnBot for the bot (its welcome), stored as a message people never see.
-  userMessages: z.array(z.object({ id: z.string(), text: z.string(), botMessage: BotMessageOriginSchema.optional(), attachments: AttachmentsSchema.optional(), setup: z.literal(true).optional() }).strict()),
+  userMessages: z.array(z.object({ id: z.string(), text: z.string(), botMessage: BotMessageOriginSchema.optional(), attachments: AttachmentsSchema.optional(), setup: z.literal(true).optional(), voice: VoiceTurnSchema }).strict()),
   resume: z.array(z.object({
     interruptId: z.string(), answer,
     entry: z.object({ interruptId: z.string(), status: z.enum(["resolved", "cancelled"]), payload: ApprovalAnswerSchema.optional() }).strict(),

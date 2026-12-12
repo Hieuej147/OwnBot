@@ -23,6 +23,7 @@ export interface BotFields {
   richUi: "auto" | "off";
   remoteFilesInPages: boolean;
   busyMessageMode: "queue" | "steer" | null;
+  voice: string | null;
   runtimeKind: RuntimeKind;
   /** Set exactly when runtimeKind is "agui_remote" (bots_runtime_endpoint_check); written with it. */
   runtimeEndpointUrl: string | null;

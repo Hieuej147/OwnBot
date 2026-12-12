@@ -14,6 +14,7 @@ export function rowToThreadMessage(row: {
   content: string;
   createdAt: Date;
   botMessage?: BotMessageView | undefined;
+  voice?: true | undefined;
   attachments?: Attachment[] | undefined;
 }): ThreadMessage {
   const base = { id: row.id, createdAt: row.createdAt };
@@ -25,7 +26,7 @@ export function rowToThreadMessage(row: {
       role: "user",
       content: textContent,
       attachments: [],
-      metadata: { custom: { ...(row.botMessage ? { botMessage: row.botMessage } : {}), ...(row.attachments?.length ? { attachments: row.attachments } : {}) } },
+      metadata: { custom: { ...(row.botMessage ? { botMessage: row.botMessage } : {}), ...(row.voice ? { voice: true } : {}), ...(row.attachments?.length ? { attachments: row.attachments } : {}) } },
     };
   }
   if (row.role === "assistant") {
@@ -337,7 +338,7 @@ export function toThreadMessages(
       row.id,
       row.role === "assistant" || row.role === "reasoning"
         ? assistantMessage(row)
-        : rowToThreadMessage({ id: row.id, role: row.role, content: row.content, createdAt: new Date(row.createdAt), botMessage: row.botMessage, attachments: row.attachments }),
+        : rowToThreadMessage({ id: row.id, role: row.role, content: row.content, createdAt: new Date(row.createdAt), botMessage: row.botMessage, voice: row.voice, attachments: row.attachments }),
     );
   }
   for (const [id, message] of messages) {

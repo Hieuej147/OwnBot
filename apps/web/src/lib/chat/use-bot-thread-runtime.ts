@@ -11,11 +11,15 @@ import { getActiveRun } from "./active-run";
 import { clearLiveSteered } from "./live-steered";
 import { createBotAgent } from "./bot-agent";
 import type { RunErrorStore } from "./run-errors";
+import { createChatVoice } from "../voice/chat-voice";
+import type { VoiceWorkspace } from "../voice/workspace";
+import { useVoiceStatus } from "../voice/queries";
 
 /** Each thread has its own agent and history adapter inside the thread-list item scope. */
 export function createBotThreadRuntimeHook(
   botId: string,
   runErrors: RunErrorStore,
+  voiceWorkspace: VoiceWorkspace,
 ): () => AssistantRuntime {
   return function useBotThreadRuntime() {
     const aui = useAui();
@@ -29,10 +33,21 @@ export function createBotThreadRuntimeHook(
       clearLiveSteered(serverThreadId.current);
     }, []);
     const threadKey = useState(() => aui.threadListItem().getState().id)[0];
+    const voiceEnabled = useVoiceStatus().data?.enabled === true;
+    const voice = useState(() => createChatVoice(
+      () => ({ botId, threadId: auiRef.current.threadListItem().getState().remoteId }),
+      () => voiceWorkspace.inCall,
+    ))[0];
     const reportRunError = useCallback((error: Error, runId?: string) => runErrors.report(threadKey, error, runId), [runErrors, threadKey]);
     const clearRunError = useCallback(() => runErrors.clear(threadKey), [runErrors, threadKey]);
     const remoteId = useAuiState((state) => state.threadListItem.remoteId);
     const selected = useAuiState((state) => state.threads.mainThreadId === state.threadListItem.id);
+    useLayoutEffect(() => {
+      if (!selected || !voiceEnabled) return;
+      const unregister = voiceWorkspace.register(threadKey, voice);
+      window.addEventListener("pagehide", voice.pause);
+      return () => { voice.pause(); unregister(); window.removeEventListener("pagehide", voice.pause); };
+    }, [selected, threadKey, voice, voiceEnabled]);
     const threadHistory = useChatHistory(selected ? remoteId : undefined, true);
     const observed = useRef<{ data: typeof threadHistory.data; updatedAt: number } | undefined>(undefined);
     const finishedRun = useRef<string | undefined>(undefined);
@@ -82,7 +97,10 @@ export function createBotThreadRuntimeHook(
 
     const runtime = useAgUiRuntime({
       agent,
-      adapters: history ? { history } : {},
+      adapters: {
+        ...(history ? { history } : {}),
+        ...(voiceEnabled ? { dictation: voice.dictationAdapter, speech: voice.speechAdapter } : {}),
+      },
       onError: (error) => reportRunError(error, failedLiveRun.current),
     });
     runtimeRef.current = runtime;

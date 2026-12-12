@@ -286,6 +286,7 @@ export function projectMessages(events: readonly StoredEvent[]): ProjectedMessag
             ...(botMessage.success ? { botMessage: botMessage.data } : {}),
             ...(attachments.success ? { attachments: attachments.data } : {}),
             ...(field(message, "setup") === true ? { setup: true as const } : {}),
+            ...(field(message, "voice") === true ? { voice: true as const } : {}),
             runId: null,
             parentId: null,
             createdAt: event.createdAt,

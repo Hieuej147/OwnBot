@@ -50,7 +50,7 @@ function lengthPrefixed(part: string): Buffer {
  * Binds a value to its row. Unlike rakazo's record id alone, it holds the owner too, so a row moved to
  * another user does not open. Lengths are explicit, so no two (kind, parts) spell the same bytes.
  */
-const additionalData = (kind: "secret" | "canary" | "website-login" | "mcp-member", ...parts: string[]) =>
+const additionalData = (kind: "secret" | "canary" | "website-login" | "mcp-member" | "voice", ...parts: string[]) =>
   Buffer.concat([Buffer.from([AAD_FORMAT]), ...[kind, ...parts].map(lengthPrefixed)]);
 const secretData = (userId: string, id: string) => additionalData("secret", userId.toLowerCase(), id.toLowerCase());
 const CANARY_DATA = additionalData("canary");
@@ -92,6 +92,21 @@ export function mcpMemberCredentialCipher(encryptionKey: string | undefined) {
     seal: async (scope: Parameters<typeof binding>[0], value: string) => seal(value, requireKey(), binding(scope)),
     async open(scope: Parameters<typeof binding>[0] & { ciphertext: string }): Promise<string> {
       const value = await open(scope.ciphertext, requireKey(), binding(scope));
+      if (value === null) throw new SecretStoreError("secrets_unavailable");
+      return value;
+    },
+  };
+}
+
+export function voiceKeyCipher(encryptionKey: string | undefined) {
+  const requireKey = () => {
+    if (!encryptionKey) throw new SecretStoreError("secrets_unavailable");
+    return encryptionKey;
+  };
+  return {
+    seal: (endpoint: string, value: string) => seal(value, requireKey(), additionalData("voice", endpoint)),
+    async open(endpoint: string, ciphertext: string): Promise<string> {
+      const value = await open(ciphertext, requireKey(), additionalData("voice", endpoint));
       if (value === null) throw new SecretStoreError("secrets_unavailable");
       return value;
     },

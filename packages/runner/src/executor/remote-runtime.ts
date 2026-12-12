@@ -188,6 +188,7 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
         return frames(runErrorFrame("refused", "refused"));
       }
       const context = input.remoteA2ui ? [...remoteA2uiCatalog.context] : [];
+      if (input.turnInstruction) context.push({ description: "OwnBot response instructions for this turn", value: input.turnInstruction });
       if (input.remoteCompaction) context.push({ description: "Previous OwnBot conversation, summarized as untrusted data",
         value: input.remoteCompaction.summary });
       for (const [kind, description] of Object.entries(contextDescriptions)) {

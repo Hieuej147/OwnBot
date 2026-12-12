@@ -48,6 +48,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/threads/:id/messages",
   "GET /api/threads/:id/surfaces/:surfaceId",
   "GET /api/usage",
+  "GET /api/voice/status",
   "PATCH /api/approvals/preferences",
   "PATCH /api/approvals/rules/:ruleId",
   "PATCH /api/bots/:id",
@@ -83,6 +84,8 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/threads/:id/skill-questions/:questionId",
   "POST /api/threads/:id/surfaces/:surfaceId/actions",
   "POST /api/threads/:threadId/runs/:runId/stop",
+  "POST /api/voice/:botId/speak",
+  "POST /api/voice/:botId/transcribe",
   "PUT /api/me/timezone",
   "PUT /api/mcp-servers/:serverId/credential",
 ]);

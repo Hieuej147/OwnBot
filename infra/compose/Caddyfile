@@ -28,6 +28,11 @@
 		X-Frame-Options SAMEORIGIN
 	}
 
+	@voiceUpload path /api/voice/*/transcribe
+	request_body @voiceUpload {
+		max_size 8388608
+	}
+
 	@api path /health /api /api/*
 	handle @api {
 		# Caddy flushes SSE immediately and cancels a disconnected client's upstream request.

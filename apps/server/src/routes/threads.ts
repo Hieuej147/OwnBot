@@ -96,7 +96,7 @@ export function threadRoutes(service: ThreadService): Hono {
     const userId = c.get("actorId");
     await service.get(userId, id);
     const body = await parseBody(c, EnqueueChatMessageSchema);
-    return c.json(await service.enqueue(userId, id, body.messageId, body.text), 202);
+    return c.json(await service.enqueue(userId, id, body.messageId, body.text, body.voice), 202);
   });
   app.patch("/:id/queue/:messageId", async (c) => {
     const id = threadId(c.req.param("id"));

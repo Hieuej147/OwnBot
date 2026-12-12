@@ -35,6 +35,8 @@ export function createRequestLimits(): CheckRequestBudget {
   // Invitation code attempts should be infrequent. An upload often uses two requests: preview and save.
   const invite = requestBudget(10, 15 * 60_000);
   const skill = requestBudget(12, 60_000);
+  const transcription = requestBudget(30, 60_000);
+  const speech = requestBudget(120, 60_000);
   const policies = new Map([
     ["POST /api/agents/:botId/runs", send],
     ["POST /api/threads/:id/queue", send],
@@ -47,6 +49,9 @@ export function createRequestLimits(): CheckRequestBudget {
     ["POST /api/skills/import/preview", skill],
     ["POST /api/skills/import/save", skill],
     ["POST /api/skills/import/github", skill],
+    ["POST /api/voice/:botId/transcribe", transcription],
+    ["POST /api/voice/:botId/speak", speech],
+    ["POST /api/admin/voice/test", transcription],
   ]);
   return (c, userId) => {
     const route = matchedRoutes(c).find(({ method }) => method === c.req.method);

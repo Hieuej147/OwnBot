@@ -223,6 +223,7 @@ Before inviting people, sign in as the bootstrap owner and verify a bot run. Pre
 | [Configuration](docs/configuration.md) | Look up environment variables, defaults, and limits. |
 | [Architecture](docs/overview.md) | Follow requests, runs, events, and tool actions. |
 | [Providers](docs/providers.md) | Install a CLI, sign in, or connect a model API through an agent. |
+| [Voice](docs/voice.md) | Set up dictation, read-aloud, and hands-free calls. |
 | [Remote agents](docs/remote-agents.md) | Implement or connect an AG-UI endpoint. |
 | [Computers](docs/computers.md) | Set up the supervisor, watch a screen, or teach a task. |
 | [Approvals and boundaries](docs/approvals-and-boundaries.md) | Choose rules and inspect decisions. |

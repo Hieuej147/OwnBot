@@ -1,4 +1,5 @@
 import { PendingChatQueueItemSchema } from "./chat-queue.ts";
+import { VoiceTurnSchema } from "./voice.ts";
 import { z } from "zod";
 import { RichUiSurfaceHeaderSchema } from "./a2ui.ts";
 import { AttachmentsSchema } from "./artifacts.ts";
@@ -73,6 +74,7 @@ export const ThreadHistoryMessageSchema = z.object({
   reasoning: StoredReasoningSchema.optional(),
   content: z.string(),
   botMessage: BotMessageViewSchema.optional(),
+  voice: VoiceTurnSchema,
   attachments: AttachmentsSchema.optional(),
   toolCalls: z.array(StoredToolCallSchema).optional(),
   surfaces: z.array(RichUiSurfaceHeaderSchema).optional(),

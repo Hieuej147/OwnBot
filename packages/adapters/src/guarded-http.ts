@@ -43,10 +43,13 @@ export interface GuardedRequestInput {
   method: "GET" | "POST" | "DELETE";
   headers: Record<string, string>;
   body?: string;
+  binaryBody?: Uint8Array;
   /** Aborts the request and the body at any point. */
   signal: AbortSignal;
   /** Private addresses (loopback, RFC 1918, …) may be dialled: the operator named the target. */
   allowPrivate: boolean;
+  /** Cleartext requests with credentials may only dial a private address. */
+  requirePrivate?: boolean;
   /** From the start (name resolution included) until the response headers. */
   connectTimeoutMs: number;
   /** Longest silence between two chunks of the body. */
@@ -80,7 +83,7 @@ export interface GuardedResponse {
  * Every resolved address must be dialable, not just the one used: a name that also points at a
  * forbidden address is refused as a whole.
  */
-async function pinnedAddress(hostname: string, allowPrivate: boolean, resolve: Resolver): Promise<LookupAddress> {
+async function pinnedAddress(hostname: string, allowPrivate: boolean, resolve: Resolver, requirePrivate = false): Promise<LookupAddress> {
   const literal = hostAddress(hostname);
   let addresses: LookupAddress[];
   if (literal !== null) {
@@ -95,7 +98,7 @@ async function pinnedAddress(hostname: string, allowPrivate: boolean, resolve: R
   if (addresses.length === 0) throw new GuardedHttpError("dns_failed");
   for (const { address } of addresses) {
     const kind = classifyAddress(address);
-    if (kind === null || kind === "never" || (kind === "private" && !allowPrivate)) {
+    if (kind === null || kind === "never" || (kind === "private" && !allowPrivate) || (requirePrivate && kind !== "private")) {
       throw new GuardedHttpError("address_not_allowed");
     }
   }
@@ -124,7 +127,7 @@ export async function guardedRequest(input: GuardedRequestInput): Promise<Guarde
   let onAbort: (() => void) | undefined;
   // A lookup cannot be cancelled and may never settle: an abort or the timeout leaves it behind.
   const pinned = await Promise.race([
-    pinnedAddress(url.hostname, input.allowPrivate, input.resolve ?? systemResolver),
+    pinnedAddress(url.hostname, input.allowPrivate, input.resolve ?? systemResolver, input.requirePrivate),
     new Promise<never>((_, reject) => {
       resolveTimer = setTimeout(() => reject(new GuardedHttpError("connect_timeout")), input.connectTimeoutMs);
       onAbort = () => reject(input.signal.reason);
@@ -156,7 +159,7 @@ export async function guardedRequest(input: GuardedRequestInput): Promise<Guarde
       reject(failureOf(error, input.signal, "connect_failed"));
     });
     if (input.onRequestSent) request.once("finish", input.onRequestSent);
-    request.end(input.body);
+    request.end(input.binaryBody ?? input.body);
   });
 
   const status = response.statusCode ?? 0;
@@ -225,7 +228,7 @@ async function readSome(response: IncomingMessage, maxBytes: number, idleTimeout
  * lost: TCP discards them, nothing here can read them. An abort and the idle timeout fail the read
  * at once.
  */
-function limitedBody(response: IncomingMessage, input: GuardedRequestInput): AsyncGenerator<Uint8Array> {
+function limitedBody(response: IncomingMessage, input: Pick<GuardedRequestInput, "idleTimeoutMs" | "maxBodyBytes" | "signal">): AsyncGenerator<Uint8Array> {
   const queue: Buffer[] = [];
   // Set by the listeners: asserted, not annotated, so the reads below are not narrowed to null.
   let ended = null as { error?: unknown } | null;

@@ -15,6 +15,7 @@ import { useMe } from "../../lib/auth/queries";
 import { Button } from "../../components/ui/button";
 import { Skeleton } from "../../components/ui/skeleton";
 import { useRosterActions } from "../../lib/bots/use-roster-actions";
+import { useVoiceStatus } from "../../lib/voice/queries";
 import type { PanelOpenRequest } from "../../lib/panel/side-panel-state";
 
 /** `/bots/<bot>` (profile) and `/bots/<bot>/<section>` (opens the chat's right panel on that settings section). */
@@ -22,6 +23,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
   const frame = useAppFrame();
   const { location, navigate } = useShellNavigation();
   const manager = isHostManager(useMe().data?.role);
+  const voiceEnabled = useVoiceStatus().data?.enabled === true;
   const roster = useRosterActions(() => void navigate(paths.bots, { replace: true }));
   const bot = frame.bots?.find((candidate) => candidate.id === url.botId);
   const back = { href: paths.bots, label: "Bots" };
@@ -38,7 +40,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
       <Button render={<Link to={newChatPath(bot.id)} />}>Chat</Button>
       <h2 className="mt-5 font-semibold">Routines</h2>
       <RoutinesSection bot={bot} initialRoutine={url.routine} member />
-      {bot.accessLevel === "manage" && <BotEditor key={bot.id} bot={bot} member onSave={(patch) => frame.saveBot(bot.id, patch)} />}
+      {bot.accessLevel === "manage" && <BotEditor key={bot.id} bot={bot} member voiceEnabled={voiceEnabled} onSave={(patch) => frame.saveBot(bot.id, patch)} />}
     </PageShell>
   );
   if (url.section !== null) {

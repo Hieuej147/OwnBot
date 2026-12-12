@@ -3,7 +3,7 @@ import { isHostManager } from "@ownbot/contracts";
 import { useAuiState } from "@assistant-ui/react";
 import { IconLayoutSidebarRight, IconMenu2, IconSettings } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
-import { type AccountSection, type BotSection, groupPath } from "../../app/routes";
+import { type AccountSection, type BotSection, groupPath, settingsPath } from "../../app/routes";
 import type { AppearancePatch } from "../../lib/avatar/avatar";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { useMe } from "../../lib/auth/queries";
@@ -21,6 +21,8 @@ import { IconButton } from "../ui/icon-button";
 import Chat from "./chat";
 import ChatTabs from "./chat-tabs";
 import ClearContextButton from "./clear-context-button";
+import VoiceCall from "./voice-call";
+import { useVoiceStatus } from "../../lib/voice/queries";
 
 interface ChatPaneProps {
   bot: Bot;
@@ -66,6 +68,8 @@ export default function ChatPane({
   onRunFinished,
 }: ChatPaneProps) {
   const chatTitle = useAuiState((state) => state.threadListItem.title);
+  const threadKey = useAuiState((state) => state.threadListItem.id);
+  const voice = useVoiceStatus();
   const me = useMe();
   const manager = isHostManager(me.data?.role);
   const channel = useExecutionThreadChannel(manager ? threadId : undefined);
@@ -122,6 +126,9 @@ export default function ChatPane({
             <h1 className="truncate text-sm font-medium">{bot.name}</h1>
             <p className="truncate text-xs text-muted-foreground">{chatTitle ?? "New chat"}</p>
           </div>
+          {manager && voice.data?.enabled === false && <Link to={settingsPath("voice")} className="shrink-0 text-xs text-muted-foreground underline">Set up voice</Link>}
+          {/* ClearContextButton below is keyed by the same ID; sibling keys must differ. */}
+          <VoiceCall key={"voice-" + threadKey} bot={bot} enabled={voice.data?.enabled === true} />
           <ExportMenu />
           {threadId && mainThread.data === threadId && <ClearContextButton
             key={threadId} threadId={threadId} disabled={phase !== "idle" || waitingApproval}

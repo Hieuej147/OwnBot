@@ -14,6 +14,7 @@ import AdminPage from "./pages/admin/admin-page";
 import NotFoundPage from "./pages/not-found";
 import { TooltipProvider } from "./components/ui/tooltip";
 const ProvidersPage = lazy(() => import("./pages/settings/providers"));
+const VoiceSettingsPage = lazy(() => import("./pages/settings/voice"));
 const SkillsPage = lazy(() => import("./pages/settings/skills"));
 const ApprovalsPage = lazy(() => import("./pages/settings/governance").then((page) => ({ default: page.ApprovalsPage })));
 const AuditPage = lazy(() => import("./pages/settings/governance").then((page) => ({ default: page.AuditPage })));
@@ -48,6 +49,7 @@ function SettingsRoute() {
   switch (state.settings) {
     case "general": case "connections": case "secrets": return <AccountPage section={state.settings} />;
     case "providers": return <ProvidersPage />;
+    case "voice": return <VoiceSettingsPage />;
     case "skills": return <SkillsPage />;
     case "notifications": return <NotificationsPage />;
     case "approvals": return <ApprovalsPage />;

@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import { isHostManager } from "@ownbot/contracts";
 import { Navigate, Outlet } from "react-router-dom";
-import { IconBell, IconBook, IconHandStop, IconHistory, IconKey, IconListDetails, IconPlug, IconRobot, IconSettings, IconShieldLock, IconUsers } from "@tabler/icons-react";
+import { IconBell, IconBook, IconHandStop, IconHistory, IconKey, IconListDetails, IconMicrophone, IconPlug, IconRobot, IconSettings, IconShieldLock, IconUsers } from "@tabler/icons-react";
 import { adminPath, paths, settingsPath, type AdminSection, type SettingsSection } from "../../app/routes";
 import type { PageSidebar } from "../../app/use-page-sidebar";
 import { useShellNavigation } from "../../app/use-shell-navigation";
@@ -15,6 +15,7 @@ import { useSidebarDrawer } from "../../hooks/use-sidebar-drawer";
 const ITEMS: readonly { section: SettingsSection; title: string; icon: typeof IconSettings }[] = [
   { section: "general", title: "General", icon: IconSettings },
   { section: "providers", title: "Providers", icon: IconRobot },
+  { section: "voice", title: "Voice", icon: IconMicrophone },
   { section: "skills", title: "Skills", icon: IconBook },
   { section: "connections", title: "Connections", icon: IconPlug },
   { section: "secrets", title: "Secrets", icon: IconKey },
@@ -24,7 +25,7 @@ const ITEMS: readonly { section: SettingsSection; title: string; icon: typeof Ic
 ];
 
 /** `/settings/*`: the settings sidebar beside one page (OpenBot `settings/route`); drafts hold route changes. */
-const HOST_CONFIGURATION = ["providers", "skills", "secrets"];
+const HOST_CONFIGURATION = ["providers", "voice", "skills", "secrets"];
 const ADMIN_ITEMS: readonly { section: AdminSection; title: string; icon: typeof IconSettings }[] = [
   { section: "people", title: "People", icon: IconUsers },
   { section: "sign-in-activity", title: "Sign-in activity", icon: IconHistory },

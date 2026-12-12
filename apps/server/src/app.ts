@@ -1,4 +1,6 @@
 import { createArtifactService } from "./services/artifacts.ts";
+import { createVoiceService } from "./services/voice.ts";
+import { voiceRoutes, voiceSettingsRoutes } from "./routes/voice.ts";
 import { artifactRoutes } from "./routes/artifacts.ts";
 import { createBotThreadService, createThreadService } from "./services/threads.ts";
 import { createAuditService } from "./services/audit.ts";
@@ -20,7 +22,7 @@ import { createMessagingService } from "./services/messaging.ts";
 import { messagingIngressRoutes, messagingRoutes } from "./routes/messaging.ts";
 import { Hono } from "hono";
 import type { ArtifactStore, MessagingSurface, SecretStore } from "@ownbot/adapter-kit";
-import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore } from "@ownbot/adapters";
+import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createMemoryEmbedder, createSecretStore, parseAllowedOrigins } from "@ownbot/adapters";
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
@@ -197,6 +199,12 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/admin", hostMembershipRoutes(hostMembership));
   app.route("/api/me/devices", deviceRoutes(hostMembership));
   const people = createPeopleService({ db: deps.db });
+  const voice = createVoiceService({
+    db: deps.db, encryptionKey: env.secretsKey,
+    privateOrigins: parseAllowedOrigins(process.env.VOICE_PRIVATE_ORIGINS, "VOICE_PRIVATE_ORIGINS"),
+  });
+  app.route("/api/voice", voiceRoutes(voice));
+  app.route("/api/admin/voice", voiceSettingsRoutes(voice));
   app.route("/api/admin", peopleRoutes(people));
   app.route("/api/me", memberExitRoutes(people));
 

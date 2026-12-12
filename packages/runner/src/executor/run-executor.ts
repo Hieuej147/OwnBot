@@ -1169,6 +1169,7 @@ function playRun(
     // it accepted: every run's log starts with RUN_STARTED, whatever the runtime does.
     const userText = new Map(input.userMessages.map((message) => [message.id, message.text]));
     const setupIds = new Set(input.userMessages.filter((message) => message.setup).map((message) => message.id));
+    const voiceIds = new Set(input.userMessages.filter((message) => message.voice).map((message) => message.id));
     const runStartedFrame = { type: EventType.RUN_STARTED, threadId: thread.id, runId } as BaseEvent;
     const started = input.admitted ? "written" : await pipeline.commit(async (pending) => {
       const result = await appendMessages(db, {
@@ -1177,7 +1178,7 @@ function playRun(
         messages: input.userMessages.map((message) => ({
           id: message.id,
           role: "user",
-          content: { text: message.text, ...(message.setup ? { setup: true } : {}) },
+          content: { text: message.text, ...(message.setup ? { setup: true } : {}), ...(message.voice ? { voice: true } : {}) },
         })),
         createdAt: new Date(),
         // A replayed id is already in the thread: not inserted, not part of this run's input.
@@ -1190,6 +1191,7 @@ function playRun(
               role: "user",
               content: userText.get(message.id) ?? "",
               ...(setupIds.has(message.id) ? { setup: true as const } : {}),
+              ...(voiceIds.has(message.id) ? { voice: true as const } : {}),
             })),
             ...(input.resume ? { resume: input.resume.map((answer) => answer.entry) } : {}),
           }),

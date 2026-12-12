@@ -291,6 +291,7 @@ export const bots = pgTable(
     reasoningDisplay: text("reasoning_display").$type<"on" | "off">().notNull().default("on"),
     /** null follows the host default (DEFAULT_BUSY_MESSAGE_MODE). */
     busyMessageMode: text("busy_message_mode").$type<"queue" | "steer">(),
+    voice: text("voice"),
     // What runs the bot's turns (RUNTIME_KINDS); a remote runtime dials runtime_endpoint_url, a
     // normalized URL that passed checkRemoteAgentEndpoint (checked again on dial).
     runtimeKind: text("runtime_kind").$type<RuntimeKind>().notNull().default("cli"),
@@ -597,6 +598,7 @@ export const chatQueue = pgTable("chat_queue", {
   // Every read and write is scoped by user_id as well; the thread link keeps rows from outliving it.
   threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
   text: text("text").notNull(),
+  voice: boolean("voice"),
   status: text("status").$type<ChatQueueStatus>().notNull(),
   position: integer("position").notNull(),
   reason: text("reason").$type<ChatQueueReason>(),
@@ -1051,6 +1053,17 @@ export const policyBoundaries = pgTable(
     check("policy_boundaries_expression_check", sql`char_length(${table.expression}) between 1 and ${sql.raw(String(BOUNDARY_EXPRESSION_MAX_LENGTH))}`),
   ],
 );
+
+/** The host's speech server: one row (id = true), absent while voice is off. */
+export const voiceSettings = pgTable("voice_settings", {
+  id: boolean("id").primaryKey().default(true),
+  endpoint: text("endpoint").notNull(),
+  transcriptionModel: text("transcription_model").notNull(),
+  speechModel: text("speech_model").notNull(),
+  voice: text("voice").notNull(),
+  language: text("language"),
+  ciphertext: text("ciphertext"),
+}, (table) => [check("voice_settings_singleton", sql`${table.id}`)]);
 
 /**
  * The deployment's governance settings: one row (id = true), absent until an administrator changes

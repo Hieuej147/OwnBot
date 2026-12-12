@@ -18,6 +18,8 @@ import { useChatBotId } from "../../lib/chat/chat-bot";
 import { insertMention, mentionOptions, mentionQuery } from "../../lib/mentions/mentions";
 import MentionList from "../mentions/mention-list";
 import ContextMenu from "./context-menu";
+import DictationControl from "./dictation-control";
+import { useChatVoice } from "../../lib/voice/workspace";
 
 /**
  * Asks before a message is sent while the bot waits for an approval: sending it cancels the
@@ -50,6 +52,7 @@ function SteerAwayDialog({ open, onConfirm, onClose }: { open: boolean; onConfir
  */
 export default function Composer({ canSteer, busyMessageMode }: { canSteer: boolean; busyMessageMode?: "queue" | "steer" | null }) {
   const aui = useAui();
+  const voice = useChatVoice();
   const waiting = useAgUiInterrupts().length > 0;
   const running = useAuiState((state) => state.thread.isRunning);
   const loading = useAuiState((state) => state.thread.isLoading);
@@ -66,7 +69,7 @@ export default function Composer({ canSteer, busyMessageMode }: { canSteer: bool
   const [queueError, setQueueError] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
   const submitting = useRef(false);
-  const idleFallback = useRef<{ threadId: string; text: string } | null>(null);
+  const idleFallback = useRef<{ threadId: string; text: string; voice: true | undefined } | null>(null);
   // Private chat mentions identify peers in the text. Contacting a peer requires a bot tool call.
   const botId = useChatBotId();
   const teammates = (useBotList().data ?? []).filter((bot) => bot.id !== botId && bot.runtime.kind === "cli");
@@ -118,16 +121,20 @@ export default function Composer({ canSteer, busyMessageMode }: { canSteer: bool
     }
   }
 
-  function restoreDraft(text: string) {
-    if (aui.composer().getState().text === "") aui.composer().setText(text);
-    else setUnconfirmed(text);
+  function restoreDraft(text: string, voiceTurn?: true) {
+    if (aui.composer().getState().text === "") {
+      aui.composer().setText(text);
+      if (voiceTurn) voice?.markVoiceDraft();
+    } else setUnconfirmed(text);
   }
 
-  async function sendNormally(text: string) {
+  async function sendNormally(text: string, voiceTurn?: true) {
     try {
-      await steerAway(text);
+      await steerAway(voiceTurn ? {
+        role: "user", content: [{ type: "text", text }], metadata: { custom: { voice: true } }, runConfig: { custom: { voice: true } },
+      } : text);
     } catch (error) {
-      if (error instanceof RunNotAdmittedError) restoreDraft(text);
+      if (error instanceof RunNotAdmittedError) restoreDraft(text, voiceTurn);
       else if (error instanceof RunAdmissionUnknownError) setUnconfirmed(text);
     }
   }
@@ -139,8 +146,11 @@ export default function Composer({ canSteer, busyMessageMode }: { canSteer: bool
     if (!fallback || running) return;
     idleFallback.current = null;
     if (fallback.threadId !== threadId) return;
-    if (waiting) setSteering(fallback.text);
-    else void sendNormally(fallback.text);
+    if (waiting) {
+      if (fallback.voice) voice?.markVoiceDraft();
+      setSteering(fallback.text);
+    }
+    else void sendNormally(fallback.text, fallback.voice);
   });
 
   async function send(text: string, cancelApproval = false) {
@@ -152,20 +162,22 @@ export default function Composer({ canSteer, busyMessageMode }: { canSteer: bool
       return;
     }
     if (aui.composer().getState().text === text) aui.composer().setText("");
+    const voiceTurn = voice?.takeVoiceDraft();
     setQueueError(null);
     if (!id || !queueOnHost) {
-      await sendNormally(text);
+      await sendNormally(text, voiceTurn);
       return;
     }
     submitting.current = true;
     try {
-      if (await enqueueChatMessage(id, crypto.randomUUID(), text) === "thread_idle") {
-        if (aui.thread().getState().isRunning) idleFallback.current = { threadId: id, text };
-        else void sendNormally(text);
+      const next = voiceTurn ? await enqueueChatMessage(id, crypto.randomUUID(), text, voiceTurn) : await enqueueChatMessage(id, crypto.randomUUID(), text);
+      if (next === "thread_idle") {
+        if (aui.thread().getState().isRunning) idleFallback.current = { threadId: id, text, voice: voiceTurn };
+        else void sendNormally(text, voiceTurn);
       }
     } catch (error) {
       if (isRefusedRequest(error)) {
-        restoreDraft(text);
+        restoreDraft(text, voiceTurn);
         setQueueError("Could not queue the message.");
       } else {
         setUnconfirmed(text);
@@ -235,7 +247,7 @@ export default function Composer({ canSteer, busyMessageMode }: { canSteer: bool
           // Not while an input method (Vietnamese, Japanese…) is composing a word: a render then writes
           // the store's previous text into the box, which ends the composition and keeps every step
           // of it ("t", "to", "tom", "tóm"). The caret is read once the word is committed.
-          onChange={(event) => { if ((event.nativeEvent as { isComposing?: boolean }).isComposing) return; setCaret(event.target.selectionStart); setPickerClosed(false); setActive(0); }}
+          onChange={(event) => { if ((event.nativeEvent as { isComposing?: boolean }).isComposing) return; if (!event.target.value) voice?.clearVoiceDraft(); setCaret(event.target.selectionStart); setPickerClosed(false); setActive(0); }}
           onCompositionEnd={(event) => setCaret(event.currentTarget.selectionStart)}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           placeholder={waiting ? "Answer the approval above, or type a new message..." : busy ? "Queue a follow-up..." : "Type a message..."}
@@ -248,6 +260,7 @@ export default function Composer({ canSteer, busyMessageMode }: { canSteer: bool
         />
         {threadId && history.data?.contextCompaction && <ContextMenu key={threadId} threadId={threadId}
           context={history.data.contextCompaction} busy={busy || waiting} />}
+        {voice && <DictationControl voice={voice} disabled={loadingHistory} />}
         {busy && <>
           <Button type="submit" variant="outline" aria-label="Queue message" size="icon">
             <IconArrowUp />

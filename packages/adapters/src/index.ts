@@ -19,3 +19,4 @@ export { PROVIDER_SESSIONS } from "./providers/index.ts";
 
 export * from "./local-artifact-store.ts";
 export * from "./fake-artifact-store.ts";
+export * from "./voice.ts";

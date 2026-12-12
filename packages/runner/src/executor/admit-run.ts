@@ -52,7 +52,7 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
       // turn has several). Human messages on resume remain human.
       const attribution = new Map(intent.userMessages.map((message) => {
         const botMessage = message.botMessage ?? input.botMessage;
-        return [message.id, { ...(botMessage ? { botMessage } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}), ...(message.setup ? { setup: true as const } : {}) }];
+        return [message.id, { ...(botMessage ? { botMessage } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}), ...(message.setup ? { setup: true as const } : {}), ...(message.voice ? { voice: true as const } : {}) }];
       }));
       const text = new Map(intent.userMessages.map((message) => [message.id, message.text]));
       const linked = await appendMessages(tx, {
