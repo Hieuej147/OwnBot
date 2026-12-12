@@ -48,6 +48,7 @@ function InboxScreen() {
     return () => back.remove();
   }, [closeSearch, searching]));
 
+  const openChat = useCallback((threadId: string) => router.push({ pathname: "/chat/[threadId]", params: { threadId } }), [router]);
   const renderRow = useCallback<ListRenderItem<ReturnType<typeof chatRows>[number]>>(({ item }) => {
     const { thread, bot, title } = item;
     const time = relativeTime(thread.updatedAt);
@@ -56,7 +57,7 @@ function InboxScreen() {
     return (
       <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
         accessibilityLabel={[title, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
-        onPress={() => router.push({ pathname: "/chat/[threadId]", params: { threadId: thread.id } })}
+        onPress={() => openChat(thread.id)}
         style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.muted : theme.background }]}>
         <BotAvatar bot={bot ?? { name, avatar: null }} size={52} />
         <View style={styles.rowText}>
@@ -69,7 +70,7 @@ function InboxScreen() {
         </View>
       </Pressable>
     );
-  }, [offline, router, showingSaved, theme]);
+  }, [offline, openChat, showingSaved, theme]);
 
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: theme.background }]}>
@@ -88,7 +89,7 @@ function InboxScreen() {
         keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}
         refreshControl={<RefreshControl refreshing={manual} onRefresh={() => { void refresh(); }}
           colors={[theme.primary]} tintColor={theme.primary} />}
-        ListHeaderComponent={focused ? <WaitingList /> : undefined}
+        ListHeaderComponent={focused ? <WaitingList openChat={openChat} /> : undefined}
         ListEmptyComponent={loading ? <ActivityIndicator style={styles.notice} color={theme.secondary} accessibilityLabel="Loading chats" /> :
           !offline || searching ? <Text style={[styles.notice, { color: theme.secondary }]}>
             {search.trim() ? "No loaded chats match your search." : "No chats yet. Start one with a bot."}

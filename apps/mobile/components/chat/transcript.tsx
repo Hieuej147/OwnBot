@@ -1,31 +1,73 @@
 import { fromThreadMessageLike, type ThreadMessage, type ThreadRuntime } from "@assistant-ui/react-native";
-import { memo, useMemo, useSyncExternalStore } from "react";
-import { FlatList, StyleSheet, Text, type ListRenderItem } from "react-native";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AccessibilityInfo, FlatList, StyleSheet, Text, type ListRenderItem, type ListViewToken } from "react-native";
 import { useTheme } from "../../lib/appearance/theme";
+import { createFramedStore } from "../../lib/chat/framed-store";
+import { createViewport } from "../../lib/chat/viewport";
+import { projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/transcript-parts";
+import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
 
 const sampleMessages = () => Array.from({ length: 500 }, (_, index) => fromThreadMessageLike({
   role: index % 2 ? "assistant" : "user",
   content: `Sample message ${index + 1}. A plain paragraph for measuring chat scrolling.`,
-}, `sample-${index}`, { type: "complete", reason: "unknown" })).reverse();
-
+}, `sample-${index}`, { type: "complete", reason: "unknown" }));
+const emptyMessages: ThreadMessage[] = [];
 const anchor = { minIndexForVisible: 0, autoscrollToTopThreshold: 80 };
-const messageKey = (message: ThreadMessage) => message.id;
-const renderMessage: ListRenderItem<ThreadMessage> = ({ item }) => <MessageRow message={item} />;
+const visibility = { viewAreaCoveragePercentThreshold: 1 };
+const messageKey = ({ message }: TranscriptRow) => message.id;
+const scheduleFrame = (flush: () => void) => {
+  const frame = requestAnimationFrame(flush);
+  return () => cancelAnimationFrame(frame);
+};
 
-export const Transcript = memo(function Transcript({ thread, samples }: { thread: ThreadRuntime; samples: boolean }) {
-  const messages = useSyncExternalStore(thread.subscribe, () => thread.getState().messages);
+export const Transcript = memo(function Transcript({ thread, threadId, samples }: { thread: ThreadRuntime; threadId: string; samples: boolean }) {
+  const store = useMemo(() => createFramedStore(() => thread.getState().messages, thread.subscribe, scheduleFrame), [thread]);
+  const messages = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const running = useSyncExternalStore(thread.subscribe, () => thread.getState().isRunning);
   const newest = messages.at(-1);
-  const thinking = running && (newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text));
-  const fixtures = useMemo(() => __DEV__ && samples ? sampleMessages() : [], [samples]);
-  const data = useMemo(() => [...messages].reverse().concat(fixtures), [fixtures, messages]);
-  return (
-    <FlatList style={styles.list} contentContainerStyle={styles.transcript} testID="chat-transcript"
-      data={data} renderItem={renderMessage} keyExtractor={messageKey} inverted
-      maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
-      ListHeaderComponent={thinking ? Thinking : undefined} />
-  );
+  const thinking = running && (newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text ||
+    part.type === "tool-call" || part.type === "data"));
+  const fixtures = useMemo(() => __DEV__ && samples ? sampleMessages() : emptyMessages, [samples]);
+  const previous = useRef<ReadonlyMap<string, TranscriptRow>>(new Map());
+  const data = useMemo(() => {
+    const projected = projectTranscript(fixtures.length ? [...fixtures, ...messages] : messages);
+    return projected.filter(({ message, surfaces, steps, attachments }) => message.role !== "system" &&
+      (surfaces.length > 0 || steps.length > 0 || attachments.length > 0 ||
+        message.content.some((part) => part.type === "text" && part.text))).map((row) => {
+          const old = previous.current.get(row.message.id);
+          return old?.message === row.message && sameList(old.steps, row.steps) && sameList(old.surfaces, row.surfaces)
+            && sameList(old.attachments, row.attachments) ? old : row;
+        }).reverse();
+  }, [fixtures, messages]);
+  const latest = useRef(data);
+  useLayoutEffect(() => {
+    previous.current = new Map(data.map((row) => [row.message.id, row]));
+    latest.current = data;
+  }, [data]);
+  const [reduceMotion, setReduceMotion] = useState(true);
+  useEffect(() => {
+    let active = true;
+    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
+    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => { if (active) setReduceMotion(reduced); }).catch(() => undefined);
+    return () => { active = false; listener.remove(); };
+  }, []);
+  const forms = useMemo(() => new Map<string, SurfaceForm>(), [threadId]);
+  const viewport = useMemo(createViewport, []);
+  const viewChanged = useCallback(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+    const indices = viewableItems.flatMap(({ index }) => typeof index === "number" ? [index] : []);
+    if (!indices.length) { viewport.update([]); return; }
+    const neighbors = latest.current.slice(Math.max(0, Math.min(...indices) - 2), Math.max(...indices) + 3);
+    viewport.update([...viewableItems.map(({ key }) => key), ...neighbors.map(messageKey)]);
+  }, [viewport]);
+  const renderMessage = useCallback<ListRenderItem<TranscriptRow>>(({ item }) =>
+    <MessageRow row={item} forms={forms} viewport={viewport} threadId={threadId} reduceMotion={reduceMotion} />,
+  [forms, reduceMotion, threadId, viewport]);
+  return <FlatList style={styles.list} contentContainerStyle={styles.transcript} testID="chat-transcript"
+    data={data} renderItem={renderMessage} keyExtractor={messageKey} inverted windowSize={9}
+    viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
+    maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
+    ListHeaderComponent={thinking ? Thinking : undefined} />;
 });
 
 function Thinking() {

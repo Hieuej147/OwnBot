@@ -1,3 +1,4 @@
+import { queryKeys } from "@ownbot/client-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fetch as expoFetch } from "expo/fetch";
 import * as SecureStore from "expo-secure-store";
@@ -13,7 +14,7 @@ const storageKey = "ownbot.device-session.v1";
 const storeOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 type Controller = ReturnType<typeof createSessionController>;
 type AuthValue = { state: ReturnType<Controller["getState"]>; connect: Controller["connect"]; foreground?: AbortSignal };
-type Services = { changes: ChangeFeed; saved: SavedChats; lifetime: AbortSignal };
+type Services = { changes: ChangeFeed; saved: SavedChats; drafts: Map<string, string>; lifetime: AbortSignal };
 const AuthContext = createContext<AuthValue | null>(null);
 const ServicesContext = createContext<Services | null>(null);
 
@@ -39,7 +40,7 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   const origin = session?.origin;
   const userId = session?.userId;
   const services = useMemo(() => origin && userId && lifetime ? {
-    changes: createChangeFeed(), saved: savedChatsFor(origin, userId, lifetime), lifetime,
+    changes: createChangeFeed(), saved: savedChatsFor(origin, userId, lifetime), drafts: new Map<string, string>(), lifetime,
   } : null, [origin, userId, lifetime]);
   const request = session?.request;
   const active = session?.foreground;
@@ -47,6 +48,10 @@ export function SessionRoot({ children }: { children: ReactNode }) {
     if (change.topic === "thread" || change.topic === "bots" || change.topic === "ready") {
       void client.invalidateQueries({ queryKey: mobileChatsKey, refetchType: "none" });
       void client.invalidateQueries({ queryKey: mobileBotsKey, refetchType: "none" });
+    }
+    if (change.topic !== "bots") {
+      void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
+      void client.invalidateQueries({ queryKey: queryKeys.vaultRequests });
     }
   }), [client, services]);
   useEffect(() => {

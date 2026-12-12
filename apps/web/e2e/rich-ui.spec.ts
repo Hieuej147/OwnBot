@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { A2uiActionRequestSchema } from "@ownbot/contracts";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
 import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
-import { CUSTOM_PROMPT, CUSTOM_REPLY_TEXT, DASHBOARD_PROMPT, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { CUSTOM_PROMPT, CUSTOM_REPLY_TEXT, DASHBOARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
 import { HTML_PAGE_CDN } from "./fixtures/html-page.ts";
 
 test("a Custom block's suggested reply stays in the chat composer until sent", async ({ page }) => {
@@ -155,6 +156,24 @@ test("keeps a draft and table controls when the bot patches the open visual", as
   await expect(table.getByRole("rowheader").first()).toHaveText("Plan 2");
   await expect(table.getByRole("rowheader", { name: "Plan 10", exact: true })).toBeVisible();
   await expect(note).toHaveValue("Still deciding");
+});
+
+test("submits the edited value with an idempotency key from a reloaded form", async ({ page }) => {
+  const bot = await openSeededBot(page);
+  await sendMessage(page, UPDATE_FORM_PROMPT);
+  await expectReady(page);
+  await page.reload();
+  const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  await visual.getByRole("textbox", { name: "Note", exact: true }).fill("Annual plan");
+  const admission = page.waitForResponse((response) => response.request().method() === "POST" &&
+    /\/api\/threads\/[^/]+\/surfaces\/[^/]+\/actions$/.test(new URL(response.url()).pathname));
+  await visual.getByRole("button", { name: "Save plan note", exact: true }).click();
+  const response = await admission;
+  expect(response.status()).toBe(202);
+  expect(A2uiActionRequestSchema.parse(response.request().postDataJSON())).toMatchObject({
+    componentId: "save", actionId: "save_plan_note", revision: 1, values: { note: "Annual plan" },
+  });
+  await expect(chat(page).getByText(PLAN_NOTE_REPLY, { exact: true })).toBeVisible();
 });
 
 test("sorts and exports a dashboard table and collapses layouts within a narrow container", async ({ page }) => {

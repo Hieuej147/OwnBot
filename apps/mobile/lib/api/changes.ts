@@ -9,6 +9,7 @@ type Listener = (change: Change) => void;
 export function createChangeFeed(random = Math.random) {
   const listeners = new Set<Listener>();
   let scope: AbortController | undefined;
+  const announce = (change: Change) => listeners.forEach((listener) => listener(change));
   let closing = Promise.resolve();
 
   function start(request: HostRequest, foreground: AbortSignal) {
@@ -21,7 +22,7 @@ export function createChangeFeed(random = Math.random) {
     let retry: ReturnType<typeof setTimeout> | undefined;
 
     function publish(change: Change) {
-      if (!signal.aborted) listeners.forEach((listener) => listener(change));
+      if (!signal.aborted) announce(change);
     }
 
     async function listen() {
@@ -54,6 +55,8 @@ export function createChangeFeed(random = Math.random) {
 
   return {
     start,
+    /** Tells open screens about a change this app just made. */
+    publish: announce,
     subscribe(listener: Listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
 }

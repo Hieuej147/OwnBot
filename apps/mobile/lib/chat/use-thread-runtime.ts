@@ -15,6 +15,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
 }: { changes: ChangeFeed; saved: SavedChats; initial?: ThreadHistoryResponse }) {
   const scope = useRef<AbortSignal | undefined>(undefined);
   const [synced, setSynced] = useState<AbortSignal>();
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [runId, setRunId] = useState<string>();
   const [error, setError] = useState<ReturnType<typeof describeRunError>>();
   const stopRequest = useRef<AbortSignal | undefined>(undefined);
@@ -91,6 +92,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         void saved.writeChat(latestThread.current, history);
         setShowingSaved(false);
         setMissing(false);
+        setHistoryVersion((version) => version + 1);
         if (unsent !== undefined) {
           sendFailed.current = true;
           if (!threadRuntime.composer.getState().text) threadRuntime.composer.setText(unsent);
@@ -165,5 +167,5 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     }
   }
 
-  return { runtime, ready, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
+  return { runtime, ready, historyVersion, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
 }

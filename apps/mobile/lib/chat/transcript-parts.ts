@@ -1,0 +1,78 @@
+import type { DataMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
+import {
+  A2UI_PART_NAME, AttachmentsSchema, RichUiPreviewSchema, RichUiSurfaceHeaderSchema, type Attachment,
+} from "@ownbot/contracts";
+import { ATTACHMENTS_PART_NAME } from "../content/surface-events";
+
+export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number };
+export type TranscriptRow = {
+  message: ThreadMessage;
+  steps: readonly ToolCallMessagePart[];
+  surfaces: readonly SurfacePart[];
+  attachments: readonly Attachment[];
+};
+
+const none: readonly never[] = [];
+const cachedSurfaces = new WeakMap<DataMessagePart, SurfacePart | null>();
+const cachedAttachments = new WeakMap<ThreadMessage, Attachment[]>();
+
+function surfaceOf(part: DataMessagePart): SurfacePart | null {
+  const saved = cachedSurfaces.get(part);
+  if (saved !== undefined) return saved;
+  const preview = RichUiPreviewSchema.safeParse(part.data);
+  const header = preview.success ? undefined : RichUiSurfaceHeaderSchema.safeParse(part.data).data;
+  const surface = preview.success ? { id: preview.data.surfaceId, data: part.data, revision: 0 }
+    : header ? { id: header.surfaceId, anchor: header.anchorMessageId, revision: header.revision, data: part.data } : null;
+  cachedSurfaces.set(part, surface);
+  return surface;
+}
+
+function attachmentsOf(message: ThreadMessage) {
+  const saved = cachedAttachments.get(message);
+  if (saved) return saved;
+  const attachments = AttachmentsSchema.safeParse(message.metadata.custom.attachments).data ?? [];
+  cachedAttachments.set(message, attachments);
+  return attachments;
+}
+
+export function projectTranscript(messages: readonly ThreadMessage[]): TranscriptRow[] {
+  const ids = new Set(messages.map(({ id }) => id));
+  const picked = new Map<string, { messageId: string; part: SurfacePart }>();
+  const attachments = new Map<string, Attachment[]>();
+  const steps = new Map<string, ToolCallMessagePart[]>();
+  let stepAnchor: string | undefined;
+  for (const message of messages) {
+    if (message.role === "user") stepAnchor = undefined;
+    for (const part of message.content) {
+      if (part.type === "tool-call") {
+        stepAnchor ??= message.id;
+        const list = steps.get(stepAnchor) ?? [];
+        list.push(part);
+        steps.set(stepAnchor, list);
+      } else if (part.type === "data" && part.name === A2UI_PART_NAME) {
+        const surface = surfaceOf(part);
+        if (!surface || (picked.get(surface.id)?.part.revision ?? 0) > surface.revision) continue;
+        const messageId = surface.anchor && ids.has(surface.anchor) ? surface.anchor : message.id;
+        picked.set(surface.id, { messageId, part: surface });
+      } else if (part.type === "data" && part.name === ATTACHMENTS_PART_NAME) {
+        const value = part.data;
+        if (!value || typeof value !== "object" || !("messageId" in value) || typeof value.messageId !== "string"
+          || !("attachments" in value) || !ids.has(value.messageId)) continue;
+        const files = AttachmentsSchema.safeParse(value.attachments);
+        if (files.success) attachments.set(value.messageId, files.data);
+      }
+    }
+  }
+  const surfaces = new Map<string, SurfacePart[]>();
+  for (const { messageId, part } of picked.values()) {
+    const list = surfaces.get(messageId) ?? [];
+    list.push(part);
+    surfaces.set(messageId, list);
+  }
+  return messages.map((message) => ({ message, steps: steps.get(message.id) ?? none,
+    surfaces: surfaces.get(message.id) ?? none, attachments: attachments.get(message.id) ?? attachmentsOf(message) }));
+}
+
+export function sameList<Item>(left: readonly Item[], right: readonly Item[]) {
+  return left === right || (left.length === right.length && left.every((item, index) => item === right[index]));
+}

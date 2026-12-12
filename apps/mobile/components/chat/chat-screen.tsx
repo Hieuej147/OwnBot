@@ -101,7 +101,7 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
     <AssistantRuntimeProvider runtime={chat.runtime}>
       <ScreenHeader title={thread.title || "Chat"} back={onBack} />
       {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
-      <Transcript thread={chat.runtime.thread} samples={samples} />
+      <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
       {chat.missing ? <Text accessibilityRole="alert" style={[styles.notice, { color: theme.error }]}>Chat not found.</Text> :
         chat.showingSaved ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: theme.secondary }]}>
           {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
@@ -114,7 +114,8 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
           <Text style={{ color: theme.text }}>{chat.error.hint}</Text>
         </View>
       )}
-      <ChatComposer ready={chat.ready} canStop={chat.canStop} stop={() => { void chat.stop(); }} />
+      <ChatComposer thread={thread} composer={chat.runtime.thread.composer} ready={chat.ready} historyVersion={chat.historyVersion}
+        canStop={chat.canStop} stop={() => { void chat.stop(); }} />
     </AssistantRuntimeProvider>
   );
 }

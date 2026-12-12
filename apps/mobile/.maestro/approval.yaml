@@ -1,0 +1,22 @@
+appId: run.ownbot.mobile
+name: Allow a requested tool once
+---
+# Start from the signed-in chat on the fake-provider host.
+- assertVisible:
+    id: chat-input
+- tapOn:
+    id: chat-input
+- inputText: "Ask to run the sample command"
+- tapOn:
+    id: chat-send
+- extendedWaitUntil:
+    visible:
+      id: approval-card
+    timeout: 15000
+- tapOn:
+    id: approval-allow
+- extendedWaitUntil:
+    visible: "Ran it."
+    timeout: 15000
+- assertNotVisible:
+    id: approval-card
