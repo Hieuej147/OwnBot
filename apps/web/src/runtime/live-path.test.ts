@@ -355,6 +355,8 @@ test("a chart keeps its accessible data table in a closed disclosure", async () 
 });
 
 test("all 12 line series use distinct visible dash patterns", async () => {
+  // The plot loads lazily. Loading it first keeps a slow import out of the wait below.
+  await import("../components/chat/a2ui-chart");
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {}
     observe(target: HTMLElement) {

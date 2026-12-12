@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
 import { ownBotCatalogId, TOOL_CALL } from "./tool-catalog.ts";
-import { redactCliOutput } from "./step-label.ts";
+import { holdsCredential, redactCliOutput } from "./step-label.ts";
 
 export const UI_SHOW_TOOL = "ui_show";
 export const UI_UPDATE_TOOL = "ui_update";
@@ -21,6 +21,10 @@ export const HTML_RENDER_ARGUMENT_MAX_BYTES = 6 * HTML_RENDER_MAX_CHARS + 8 * 10
 export const HTML_PAGE_OPERATION_PREFIX = "html-page:";
 export const HTML_PAGE_MIN_HEIGHT = 80;
 export const HTML_PAGE_MAX_HEIGHT = 2000;
+export const HTML_PAGE_REPLY_MAX_CHARS = 2000;
+export const CUSTOM_VALUE_MAX_BYTES = 8 * 1024;
+const CUSTOM_MAX_HTML_BYTES = 64 * 1024;
+const CUSTOM_MAX_INSTANCES = 8;
 export const A2UI_MAX_ATTEMPTS = 3;
 export const A2UI_MAX_SURFACES = 8;
 const MAX_ROWS = 1000;
@@ -32,9 +36,16 @@ const invalidText = /[\u0000\p{Surrogate}]/u;
 const text = (max: number) => z.string().trim().min(1).max(max)
   .refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
 const title = text(160);
+const pageFields = { title, height: z.number().int().min(HTML_PAGE_MIN_HEIGHT).max(HTML_PAGE_MAX_HEIGHT).optional() };
+const pageSource = z.string().min(1).max(HTML_RENDER_MAX_CHARS).refine((value) => !invalidText.test(value), "Use valid Unicode HTML without null characters.");
+const customHtml = pageSource.refine((value) => new TextEncoder().encode(value).length <= CUSTOM_MAX_HTML_BYTES, "Custom HTML exceeds 64 KiB.")
+  .refine((value) => value.trim() !== "" && !holdsCredential(value), "Use nonempty HTML without credentials.");
 const detail = text(1000);
 const summary = text(1000);
 const uuid = z.string().uuid();
+const width = z.enum(["normal", "wide", "full"]).optional();
+const tableCell = z.string().refine((value) => value.trim().length <= 1000 && !invalidText.test(value),
+  "Use at most 1,000 characters of valid Unicode text without null characters.");
 
 export function htmlPageArtifactIds(html: string): string[] {
   const ids = new Set<string>();
@@ -57,6 +68,8 @@ export const RichUiLinkUrlSchema = z.string().max(2048).refine((value) => {
 export const HtmlPageMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("height"), height: z.number().finite() }).strict(),
   z.object({ type: z.literal("link"), url: RichUiLinkUrlSchema }).strict(),
+  z.object({ type: z.literal("suggest-reply"), text: z.string().min(1).max(HTML_PAGE_REPLY_MAX_CHARS)
+    .refine((value) => value.trim() !== "" && !invalidText.test(value), "Use nonempty, valid Unicode text.") }).strict(),
 ]);
 
 const link = z.object({ label: title, url: RichUiLinkUrlSchema }).strict();
@@ -68,14 +81,15 @@ const media = { image: image.optional(), link: link.optional() };
 const comparison = z.object({
   title,
   columns: z.array(title).min(1).max(MAX_COLUMNS),
-  items: z.array(z.object({ label: title, values: z.array(detail).min(1).max(MAX_COLUMNS), ...media }).strict()).min(1).max(MAX_ROWS),
+  items: z.array(z.object({ label: title, values: z.array(tableCell).min(1).max(MAX_COLUMNS), ...media }).strict()).min(1).max(MAX_ROWS),
 }).strict();
 const number = z.number().finite();
+const chartPoints = z.array(z.object({ label: title, values: z.array(number).min(1).max(MAX_SERIES) }).strict()).min(1).max(MAX_POINTS);
 const chart = z.discriminatedUnion("kind", [
   z.object({
     title, kind: z.enum(["bar", "stackedBar", "horizontalBar", "line", "area", "stackedArea"]), unit: title.optional(),
     series: z.array(title).min(1).max(MAX_SERIES),
-    points: z.array(z.object({ label: title, values: z.array(number).min(1).max(MAX_SERIES) }).strict()).min(1).max(MAX_POINTS),
+    points: chartPoints,
   }).strict(),
   z.object({
     title, kind: z.literal("pie"), unit: title.optional(),
@@ -85,11 +99,20 @@ const chart = z.discriminatedUnion("kind", [
     title, kind: z.literal("scatter"), xLabel: title.optional(), yLabel: title.optional(),
     series: z.array(z.object({ label: title, points: z.array(z.object({ x: number, y: number }).strict()).min(1).max(MAX_POINTS) }).strict()).min(1).max(MAX_SERIES),
   }).strict(),
+  z.object({
+    title, kind: z.literal("combo"), unit: title.optional(), secondaryUnit: title.optional(),
+    series: z.array(z.object({ label: title, kind: z.enum(["bar", "line"]), axis: z.enum(["primary", "secondary"]).optional() }).strict()).min(1).max(MAX_SERIES),
+    points: chartPoints,
+  }).strict(),
 ]);
 const stats = z.object({
   title,
   ...media,
-  items: z.array(z.object({ label: title, value: title, detail: detail.optional() }).strict()).min(1).max(24),
+  items: z.array(z.object({
+    label: title, value: title, detail: detail.optional(),
+    change: z.object({ value: title, direction: z.enum(["up", "down", "flat"]), tone: z.enum(["good", "bad", "neutral"]) }).strict().optional(),
+    trend: z.array(number).min(2).max(60).optional(),
+  }).strict()).min(1).max(24),
 }).strict();
 const itinerary = z.object({
   title,
@@ -104,7 +127,7 @@ export const a2uiCatalog = {
 } as const;
 
 function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(name: T, data: D) {
-  return z.object({ template: z.literal(name), data, summary }).strict();
+  return z.object({ template: z.literal(name), data, summary, width }).strict();
 }
 
 const uiShowInput = z.discriminatedUnion("template", [
@@ -138,11 +161,12 @@ function checkDimensions(input: z.infer<typeof uiShowInput>, context: z.Refineme
 }
 
 export const UiShowTemplateInputSchema = uiShowInput.superRefine(checkDimensions);
-const [cartesian, pie, scatter] = chart.options;
+const [cartesian, pie, scatter, combo] = chart.options;
 const previewChart = z.discriminatedUnion("kind", [
   cartesian.extend({ points: cartesian.shape.points.min(0) }),
   pie.extend({ slices: pie.shape.slices.min(0) }),
   scatter.extend({ series: scatter.shape.series.min(0) }),
+  combo.extend({ points: chartPoints.min(0) }),
 ]);
 export const UiShowPreviewInputSchema = z.discriminatedUnion("template", [
   template("comparison", comparison.extend({ items: comparison.shape.items.min(0) })),
@@ -168,9 +192,14 @@ const childList = z.union([
   z.array(componentId).max(MAX_COMPONENTS),
   z.object({ componentId, path: pointer }).strict(),
 ]);
+const spacing = z.enum(["none", "small", "medium", "large"]);
+const gridSpan = z.number().int().min(1).max(6);
+const gridPlacement = z.object({ componentId, colSpan: gridSpan.optional(), rowSpan: gridSpan.optional() }).strict();
+const gridChildren = z.union([z.array(z.union([componentId, gridPlacement])).max(MAX_COMPONENTS), childList.options[1]]);
 const layout = {
   justify: z.enum(["start", "center", "end", "spaceBetween", "spaceAround", "spaceEvenly"]).optional(),
   align: z.enum(["start", "center", "end", "stretch"]).optional(),
+  gap: spacing.optional(), wrap: z.boolean().optional(),
 };
 const tab = z.object({ title, child: componentId }).strict();
 const tabs = z.array(tab).min(1).max(MAX_COMPONENTS);
@@ -178,6 +207,8 @@ const dynamic = <Schema extends z.ZodTypeAny>(schema: Schema) => z.union([schema
 const tableData = comparison.superRefine(checkComparisonDimensions);
 const chartData = chart.superRefine(checkChartDimensions);
 const nodeText = text(4_000);
+const codeText = z.string().min(1).max(16_000).refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
+const steps = z.array(z.object({ label: title, detail: detail.optional(), status: z.enum(["done", "current", "todo"]) }).strict()).min(1).max(200);
 const progressValue = number.min(0).max(100);
 const actionName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, "Use a named action with letters, digits, underscores, or hyphens.");
 const formPath = pointer.refine((value) => value.startsWith("/"), "Use an absolute data model path.");
@@ -185,11 +216,16 @@ const formBinding = z.object({ path: formPath }).strict();
 const formText = z.string().max(4000).refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
 const choiceValue = z.array(text(160)).max(50);
 const formScalar = z.union([formText, number, z.boolean(), z.null()]);
-const actionValue = z.union([formScalar, z.array(formScalar).max(50)]);
+const standardActionValue = z.union([formScalar, z.array(formScalar).max(50)]);
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+const jsonValue = z.custom<JsonValue>((value) => safeModelValue(value), "Use JSON data with safe keys and at most 12 nested containers.");
+export const CustomValueSchema = jsonValue.refine((value) => a2uiBytes(value) <= CUSTOM_VALUE_MAX_BYTES, "Custom values must fit in 8 KiB.")
+  .refine((value) => !hasSensitiveJson(value), "Use a non-sensitive value.");
+const actionValue = z.union([standardActionValue, CustomValueSchema]);
 const actionKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/).refine((key) => !unsafeKey(key));
 const actionContext = <Value extends z.ZodTypeAny>(value: Value) => z.record(actionKey, value)
   .refine((entries) => Object.keys(entries).length <= 24, "Use at most 24 context entries.");
-const buttonAction = z.object({ event: z.object({ name: actionName, context: actionContext(dynamic(actionValue)).optional() }).strict() }).strict();
+const buttonAction = z.object({ event: z.object({ name: actionName, context: actionContext(dynamic(standardActionValue)).optional() }).strict() }).strict();
 const resolvedAction = z.object({ event: z.object({ name: actionName, context: actionContext(actionValue).optional() }).strict() }).strict();
 const formLabel = { label: title };
 const boundForm = { label: dynamic(title), value: formBinding };
@@ -246,7 +282,7 @@ export type A2uiUserAction = z.infer<typeof A2uiUserActionSchema>;
 function declareComponent<Name extends string, Props extends z.ZodRawShape, Wire extends z.ZodRawShape>(
   name: Name, props: Props, bindings: Wire,
 ) {
-  const fields = { id: componentId, component: z.literal(name), ...props };
+  const fields = { id: componentId, component: z.literal(name), weight: z.number().int().min(1).max(12).optional(), ...props };
   const resolved = z.object(fields).strict();
   return { resolved, wire: resolved.extend(bindings) };
 }
@@ -255,9 +291,13 @@ const mediaSource = { url: RichUiLinkUrlSchema.optional(), artifactId: uuid.opti
 const mediaSourceBindings = { url: dynamic(RichUiLinkUrlSchema).optional(), artifactId: dynamic(uuid).optional() };
 
 export const a2uiCompositionCatalog = {
-  Column: declareComponent("Column", { children: childList, ...layout }, {}),
+  Column: declareComponent("Column", { children: childList, padding: spacing.optional(), ...layout }, {}),
   Row: declareComponent("Row", { children: childList, ...layout }, {}),
-  Card: declareComponent("Card", { child: componentId }, {}),
+  Card: declareComponent("Card", { child: componentId, padding: spacing.optional() }, {}),
+  Grid: declareComponent("Grid", {
+    columns: z.union([gridSpan, z.literal("auto")]), minItemWidth: z.enum(["small", "medium", "large"]).optional(),
+    columnsNarrow: z.union([z.literal(1), z.literal(2)]).optional(), gap: spacing.optional(), children: gridChildren,
+  }, {}),
   List: declareComponent("List", { children: childList, direction: z.enum(["vertical", "horizontal"]).optional() }, {}),
   Text: declareComponent("Text", { text: nodeText, variant: z.enum(["h1", "h2", "h3", "h4", "h5", "body", "caption"]).optional() },
     { text: dynamic(nodeText) }),
@@ -266,7 +306,10 @@ export const a2uiCompositionCatalog = {
   Video: declareComponent("Video", mediaSource, mediaSourceBindings),
   AudioPlayer: declareComponent("AudioPlayer", { ...mediaSource, description: detail.optional() },
     { ...mediaSourceBindings, description: dynamic(detail).optional() }),
-  Icon: declareComponent("Icon", { name: z.enum(["info", "star", "calendar", "chart", "map", "clock"]) }, {}),
+  Icon: declareComponent("Icon", { name: z.enum([
+    "info", "star", "calendar", "chart", "map", "clock", "check", "warning", "error", "user", "users", "mail", "phone", "home",
+    "search", "settings", "money", "cart", "package", "truck", "file", "folder", "link", "lock", "bell", "heart",
+  ]) }, {}),
   Tabs: declareComponent("Tabs", { tabs }, { tabs: tabs.element.extend({ title: dynamic(title) }).array().min(1).max(MAX_COMPONENTS) }),
   Link: declareComponent("Link", link.shape, { label: dynamic(title), url: dynamic(RichUiLinkUrlSchema) }),
   Table: declareComponent("Table", { data: tableData }, { data: dynamic(tableData) }),
@@ -276,6 +319,16 @@ export const a2uiCompositionCatalog = {
     { label: dynamic(title), value: dynamic(progressValue) }),
   Badge: declareComponent("Badge", { label: title }, { label: dynamic(title) }),
   Itinerary: declareComponent("Itinerary", { data: itinerary }, { data: dynamic(itinerary) }),
+  Alert: declareComponent("Alert", { tone: z.enum(["info", "success", "warning", "error"]), title: title.optional(), text: nodeText },
+    { title: dynamic(title).optional(), text: dynamic(nodeText) }),
+  Steps: declareComponent("Steps", { items: steps }, { items: dynamic(steps) }),
+  Collapsible: declareComponent("Collapsible", { title, child: componentId, open: z.boolean().optional() }, { title: dynamic(title) }),
+  Code: declareComponent("Code", { text: codeText, language: title.optional() }, { text: dynamic(codeText) }),
+  Custom: declareComponent("Custom", { ...pageFields, html: customHtml, data: jsonValue.optional(), value: CustomValueSchema.optional() }, {
+    data: z.union([binding, jsonValue.refine((value) => !value || typeof value !== "object" || Array.isArray(value) ||
+      !Object.hasOwn(value, "path") || Object.keys(value).length > 1, "Use a safe data binding.")]).optional(),
+    value: formBinding.optional(),
+  }),
   TextField: declareComponent("TextField", {
     ...formLabel, value: formText, variant: z.enum(["shortText", "longText", "number"]).optional(),
   }, boundForm),
@@ -298,13 +351,13 @@ const [firstComponent, ...otherComponents] = Object.values(a2uiCompositionCatalo
 const componentSchema = z.discriminatedUnion("component", [firstComponent!, ...otherComponents]);
 type WireComponent = z.infer<typeof componentSchema>;
 export type A2uiRenderComponent = z.infer<(typeof a2uiCompositionCatalog)[keyof typeof a2uiCompositionCatalog]["resolved"]>;
-export type A2uiRenderNode = { component: A2uiRenderComponent; children: A2uiRenderNode[]; valuePath?: string };
-type FormInput = Extract<A2uiRenderComponent, { component: "TextField" | "ChoicePicker" | "CheckBox" | "Slider" | "DateTimeInput" }>;
+export type A2uiRenderNode = { component: A2uiRenderComponent; children: A2uiRenderNode[]; valuePath?: string; placement?: z.infer<typeof gridPlacement> };
+type FormInput = Extract<A2uiRenderComponent, { component: "TextField" | "ChoicePicker" | "CheckBox" | "Slider" | "DateTimeInput" | "Custom" }>;
 export type A2uiActionValue = z.infer<typeof actionValue>;
 
 function isFormInput<Component extends A2uiRenderComponent | WireComponent>(component: Component): component is Extract<Component, { component: FormInput["component"] }> {
   return component.component === "TextField" || component.component === "ChoicePicker" || component.component === "CheckBox" ||
-    component.component === "Slider" || component.component === "DateTimeInput";
+    component.component === "Slider" || component.component === "DateTimeInput" || (component.component === "Custom" && component.value !== undefined);
 }
 
 const sensitivePurpose = (value: string) => /\b(?:passwords?|passcodes?|passphrases?|credentials?|secrets?|(?:access|auth|refresh|bearer|session|security|enter) token|api key|private key|(?:credit |debit |payment )?card number|credit card|debit card|cvv|cvc|otp|one time (?:code|password)|(?:sign|log) ?in)\b/i
@@ -331,7 +384,7 @@ function validDateInput(component: Extract<FormInput, { component: "DateTimeInpu
     (value === "" || (valid(value) && (min === undefined || min <= value) && (max === undefined || value <= max)));
 }
 
-function validFormValue(component: FormInput, value: unknown): value is FormInput["value"] {
+function validFormValue(component: FormInput, value: unknown): value is A2uiActionValue {
   switch (component.component) {
     case "TextField":
       return typeof value === "string" && formText.safeParse(value).success &&
@@ -344,6 +397,7 @@ function validFormValue(component: FormInput, value: unknown): value is FormInpu
     case "CheckBox": return typeof value === "boolean";
     case "Slider": return typeof value === "number" && Number.isFinite(value) && value >= (component.min ?? 0) && value <= component.max;
     case "DateTimeInput": return typeof value === "string" && validDateInput(component, value);
+    case "Custom": return CustomValueSchema.safeParse(value).success;
   }
 }
 
@@ -358,15 +412,24 @@ function safeModelValue(value: unknown, depth = 0): boolean {
     .every(([key, entry]) => !unsafeKey(key) && !invalidText.test(key) && safeModelValue(entry, depth + 1));
 }
 
+function hasSensitiveJson(value: JsonValue): boolean {
+  if (typeof value === "string") return redactCliOutput(value) !== value;
+  if (Array.isArray(value)) return value.some(hasSensitiveJson);
+  return value !== null && typeof value === "object" && Object.entries(value).some(([key, entry]) =>
+    sensitivePurpose(key) || redactCliOutput(key) !== key || hasSensitiveJson(entry));
+}
+
 const dataModel = z.record(z.string().refine((key) => !unsafeKey(key) && !invalidText.test(key)), z.unknown())
   .refine(safeModelValue, "Use JSON data with safe keys and at most 12 nested containers.");
-const composition = z.object({ components: z.array(componentSchema).min(1).max(MAX_COMPONENTS), data: dataModel, summary }).strict();
+const composition = z.object({ components: z.array(componentSchema).min(1).max(MAX_COMPONENTS), data: dataModel, summary, width }).strict();
 export type A2uiComposition = z.infer<typeof composition>;
 
 function childIds(component: WireComponent | A2uiRenderComponent) {
   if ("child" in component) return [component.child];
   if ("tabs" in component) return component.tabs.map(({ child }) => child);
-  if ("children" in component) return Array.isArray(component.children) ? component.children : [component.children.componentId];
+  if ("children" in component) return Array.isArray(component.children)
+    ? component.children.map((child) => typeof child === "string" ? child : child.componentId)
+    : [component.children.componentId];
   return [];
 }
 
@@ -383,10 +446,19 @@ function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
   const active = new Set<string>();
   const fail = (path: (string | number)[], message: string) =>
     context.addIssue({ code: "custom", path: ["components", ...path], message });
+  if (components.filter((component) => component.component === "Custom").length > CUSTOM_MAX_INSTANCES) fail([], "Use at most eight Custom blocks per surface.");
   for (const [index, component] of components.entries()) {
     if (ids.has(component.id)) fail([index, "id"], "Use a unique component ID.");
     const issue = mediaSourceIssue(component);
     if (issue) fail([index], issue);
+    if (component.component === "Grid" && component.columns !== "auto") {
+      const columns = component.columns;
+      if (component.minItemWidth !== undefined) fail([index, "minItemWidth"], "Use minItemWidth with automatic columns.");
+      if (Array.isArray(component.children) && component.children.some((child) =>
+        typeof child !== "string" && (child.colSpan ?? 1) > columns)) {
+        fail([index, "children"], "Column spans must fit within the grid.");
+      }
+    }
     ids.set(component.id, { component, index });
   }
   if (!ids.has("root")) fail([], "Provide a component with ID root.");
@@ -416,13 +488,16 @@ function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
   if ([...heights.values()].some((depth) => depth > MAX_DEPTH)) fail([], "Use at most 12 component levels.");
 }
 
+function hasDataKey(container: object, key: string) {
+  return Object.hasOwn(container, key) && (!Array.isArray(container) || /^(0|[1-9]\d*)$/.test(key));
+}
+
 function readPointer(path: string, model: unknown, scope: unknown, nested: boolean) {
   if (path === "") return scope;
   if (!nested && !path.startsWith("/")) return undefined;
   let current = path.startsWith("/") ? model : scope;
   for (const part of pointerSegments(path)) {
-    if (!current || typeof current !== "object" || !Object.hasOwn(current, part) ||
-      (Array.isArray(current) && !/^(0|[1-9]\d*)$/.test(part))) return undefined;
+    if (!current || typeof current !== "object" || !hasDataKey(current, part)) return undefined;
     current = (current as Record<string, unknown>)[part];
   }
   return current;
@@ -430,14 +505,21 @@ function readPointer(path: string, model: unknown, scope: unknown, nested: boole
 
 function materialize(input: A2uiComposition, partial: boolean, context?: z.RefinementCtx): A2uiRenderNode | null {
   const entries = new Map(input.components.map((component, index) => [component.id, { component, index }]));
+  const customPaths = new Set(input.components.flatMap((component) =>
+    component.component === "Custom" && component.value ? [component.value.path] : []));
   const formPaths = new Map<string, string>();
   let remaining = MAX_COMPONENTS;
+  let customRemaining = CUSTOM_MAX_INSTANCES;
   let bytes = 0;
   function visit(id: string, scope: unknown, nested: boolean, depth: number): A2uiRenderNode | null {
     const entry = entries.get(id);
     if (!entry) return null;
     const { component, index } = entry;
     const path = ["components", index];
+    if (component.component === "Custom" && --customRemaining < 0) {
+      context?.addIssue({ code: "custom", path, message: "Use at most eight Custom block instances per surface." });
+      return null;
+    }
     const interactive = isFormInput(component) || component.component === "Button";
     if (interactive && (partial || nested)) {
       if (nested) context?.addIssue({ code: "custom", path, message: "Place form controls outside repeated collections." });
@@ -470,9 +552,15 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
         context?.addIssue({ code: "custom", path, message: "Use non-sensitive action bindings." });
         return null;
       }
-      values.action = { event: { name, context: Object.fromEntries(Object.entries(eventContext).map(([key, value]) => [
-        key, resolve(value, ["action", "event", "context", key]),
-      ])) } };
+      const resolvedContext = Object.fromEntries(Object.entries(eventContext).map(([key, value]) => {
+        const field = ["action", "event", "context", key];
+        const resolvedValue = resolve(value, field);
+        const bound = binding.safeParse(value);
+        const schema = bound.success && customPaths.has(bound.data.path) ? CustomValueSchema : standardActionValue;
+        if (!schema.safeParse(resolvedValue).success) context?.addIssue({ code: "custom", path: [...path, ...field], message: "Use a valid action value." });
+        return [key, resolvedValue];
+      }));
+      values.action = { event: { name, context: resolvedContext } };
     }
     const parsed = a2uiCompositionCatalog[component.component].resolved.safeParse(values);
     if (!parsed.success) {
@@ -481,11 +569,12 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
     }
     const resolved = parsed.data;
     let valuePath: string | undefined;
-    if (isFormInput(component) && isFormInput(resolved)) {
+    if (isFormInput(component) && isFormInput(resolved) && component.value !== undefined) {
       const fieldPath = component.value.path;
       const overlaps = [...formPaths].some(([other, id]) => id !== component.id &&
         (other === fieldPath || other.startsWith(`${fieldPath}/`) || fieldPath.startsWith(`${other}/`)));
-      if (overlaps || sensitivePurpose(resolved.label ?? "") || pointerSegments(fieldPath).some(sensitivePurpose) || !validFormValue(resolved, resolved.value)) {
+      const label = resolved.component === "Custom" ? resolved.title : resolved.label;
+      if (overlaps || sensitivePurpose(label ?? "") || pointerSegments(fieldPath).some(sensitivePurpose) || !validFormValue(resolved, resolved.value)) {
         context?.addIssue({ code: "custom", path, message: "Use a distinct, non-sensitive field with a valid initial value and bounds." });
         return null;
       }
@@ -532,12 +621,17 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
         if (child) children.push(child);
         if (remaining < 0 || bytes > A2UI_MAX_BYTES) break;
       }
+    } else if (resolved.component === "Grid" && Array.isArray(resolved.children)) {
+      for (const placement of resolved.children) {
+        const child = descend(typeof placement === "string" ? placement : placement.componentId);
+        if (child) children.push(typeof placement === "string" ? child : { ...child, placement });
+      }
     } else {
       for (const childId of childIds(resolved)) {
         const child = descend(childId);
         if (child) children.push(child);
       }
-      if (resolved.component === "Card" && !children.length) return null;
+      if ((resolved.component === "Card" || resolved.component === "Collapsible") && !children.length) return null;
     }
     if (resolved.component === "Button") {
       const label = children[0]?.component;
@@ -574,6 +668,36 @@ export type UiShowInput = z.infer<typeof UiShowInputSchema>;
 
 export function resolveA2uiComposition(input: A2uiComposition): A2uiRenderNode | null {
   return materialize(input, false);
+}
+
+function formFields(root: A2uiRenderNode) {
+  const fields = new Map<string, FormInput>();
+  const nodes = [root];
+  for (const node of nodes) {
+    nodes.push(...node.children);
+    if (node.valuePath && isFormInput(node.component)) fields.set(node.valuePath, node.component);
+  }
+  return fields;
+}
+
+function sameFormValue(left: A2uiActionValue | undefined, right: A2uiActionValue | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) || Array.isArray(right)) return Array.isArray(left) && Array.isArray(right) &&
+    left.length === right.length && left.every((value, index) => sameFormValue(value, right[index]));
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameFormValue(left[key], right[key]));
+}
+
+export function retainA2uiFormEdits(previous: A2uiRenderNode, next: A2uiRenderNode, edits: Map<string, A2uiActionValue>) {
+  if (!edits.size) return edits;
+  const before = formFields(previous);
+  const after = formFields(next);
+  return new Map([...edits].filter(([path, value]) => {
+    const oldField = before.get(path);
+    const newField = after.get(path);
+    return oldField && newField && sameFormValue(oldField.value, newField.value) && validFormValue(newField, value);
+  }));
 }
 
 export function a2uiActionBindings(input: A2uiComposition, componentId: string) {
@@ -620,13 +744,20 @@ export function resolveA2uiAction(input: A2uiComposition, request: Pick<A2uiActi
 }
 
 export function buildA2uiCompositionPreview(
-  rawComponents: unknown[], rawData: unknown, rawSummary: unknown,
+  rawComponents: unknown[], rawData: unknown, rawSummary: unknown, rawWidth?: unknown,
 ): A2uiComposition | null {
   if (rawComponents.length > MAX_COMPONENTS) return null;
   const data = dataModel.safeParse(rawData ?? {});
   const description = summary.safeParse(rawSummary ?? "Building visual");
-  if (!data.success || !description.success) return null;
+  const surfaceWidth = width.safeParse(rawWidth);
+  if (!data.success || !description.success || !surfaceWidth.success) return null;
   const components = rawComponents.flatMap((node) => {
+    if (node && typeof node === "object" && "component" in node && node.component === "Custom" && "id" in node) {
+      const label = "title" in node ? title.safeParse(node.title) : undefined;
+      const placeholder = componentSchema.safeParse({ id: node.id, component: "Text", variant: "caption", weight: "weight" in node ? node.weight : undefined,
+        text: label?.success ? `Building ${label.data}…` : "Building custom block…" });
+      return placeholder.success ? [placeholder.data] : [];
+    }
     const parsed = componentSchema.safeParse(node);
     return parsed.success ? [parsed.data] : [];
   });
@@ -645,8 +776,10 @@ export function buildA2uiCompositionPreview(
       emit(child, childId);
       return childId;
     });
-    if ("children" in component) component.children = children;
-    if (component.component === "Card") component.child = children[0]!;
+    if (component.component === "Grid") component.children = node.children.map((child, index) =>
+      child.placement ? { ...child.placement, componentId: children[index]! } : children[index]!);
+    else if ("children" in component) component.children = children;
+    if (component.component === "Card" || component.component === "Collapsible") component.child = children[0]!;
     if (component.component === "Tabs") component.tabs = component.tabs.map((tab, index) => ({ ...tab, child: children[index]! }));
     if (component.component === "Stats" && component.data.image && "artifactId" in component.data.image) delete component.data.image;
     if (component.component === "Table" || component.component === "Itinerary") {
@@ -655,49 +788,69 @@ export function buildA2uiCompositionPreview(
     }
   }
   emit(tree, "root");
-  return { components: flattened, data: {}, summary: description.data };
+  return { components: flattened, data: {}, summary: description.data, ...(surfaceWidth.data ? { width: surfaceWidth.data } : {}) };
 }
 export const UiShowHelpSchema = z.object({ help: z.literal(true) }).strict();
 const surfaceTarget = { surfaceId: uuid, expectedRevision: z.number().int().positive().safe() };
+const updatePath = formPath.refine((path) => path !== "/", "Use data to replace the root model.");
 const dataUpdate = z.object({
-  path: formPath.refine((path) => path !== "/", "Use data to replace the root model."),
-  value: z.unknown().refine((value) => safeModelValue(value), "Use safe JSON data."),
+  path: updatePath,
+  value: jsonValue,
 }).strict();
-const dataUpdates = z.array(dataUpdate).min(1).max(MAX_COMPONENTS);
+const dataUpdates = z.array(z.union([
+  dataUpdate.extend({ op: z.literal("set").optional() }),
+  z.object({ op: z.literal("append"), path: updatePath, value: z.array(jsonValue) }).strict(),
+  z.object({ op: z.literal("remove"), path: updatePath }).strict(),
+])).min(1).max(MAX_COMPONENTS);
+const componentUpdates = z.array(z.discriminatedUnion("op", [
+  z.object({ op: z.literal("set"), component: componentSchema }).strict(),
+  z.object({ op: z.literal("remove"), id: componentId }).strict(),
+])).min(1).max(MAX_COMPONENTS);
 export const UiUpdateInputSchema = z.object({
   ...surfaceTarget,
   components: composition.shape.components.optional(),
+  componentUpdates: componentUpdates.optional(),
   data: dataModel.optional(),
   dataUpdates: dataUpdates.optional(),
   summary: summary.optional(),
-}).strict().refine(({ components, data, dataUpdates }) => components !== undefined || data !== undefined || dataUpdates !== undefined,
-  "Provide components, data, or dataUpdates.");
+}).strict().refine((input) => input.components !== undefined || input.componentUpdates !== undefined ||
+  input.data !== undefined || input.dataUpdates !== undefined, "Provide components, componentUpdates, data, or dataUpdates.");
 export const UiCloseInputSchema = z.object(surfaceTarget).strict();
 
-/** Apply ordered sub-path writes to a fresh model. Array writes address existing indices. */
+/** Apply ordered edits to a copy. Array paths address existing indices. */
 export function applyA2uiDataUpdates(model: unknown, updates: z.infer<typeof dataUpdates>): Record<string, unknown> | null {
   const parsed = dataModel.safeParse(model);
   if (!parsed.success) return null;
   const next = structuredClone(parsed.data);
-  for (const { path, value } of updates) {
-    const segments = pointerSegments(path);
+  for (const update of updates) {
+    const segments = pointerSegments(update.path);
     const key = segments.pop()!;
     let parent = next;
     for (const segment of segments) {
-      const child = Object.hasOwn(parent, segment) ? parent[segment] : undefined;
+      const child = hasDataKey(parent, segment) ? parent[segment] : undefined;
       if (!child || typeof child !== "object") return null;
       parent = child as Record<string, unknown>;
     }
-    if (Array.isArray(parent) && (!/^(0|[1-9]\d*)$/.test(key) || !Object.hasOwn(parent, key))) return null;
-    parent[key] = structuredClone(value);
+    const exists = hasDataKey(parent, key);
+    if (Array.isArray(parent) && !exists) return null;
+    if (update.op === "append") {
+      const target = exists ? parent[key] : undefined;
+      if (!Array.isArray(target)) return null;
+      for (const item of structuredClone(update.value)) target.push(item);
+    } else if (update.op === "remove") {
+      if (!exists) return null;
+      if (Array.isArray(parent)) parent.splice(Number(key), 1);
+      else delete parent[key];
+    } else {
+      parent[key] = structuredClone(update.value);
+    }
   }
   return next;
 }
-const pageFields = { title, height: z.number().int().min(HTML_PAGE_MIN_HEIGHT).max(HTML_PAGE_MAX_HEIGHT).optional() };
-const pageSource = z.string().min(1).max(HTML_RENDER_MAX_CHARS).refine((value) => !invalidText.test(value), "Use valid Unicode HTML without null characters.");
 export const HtmlRenderInputSchema = z.object({
   ...pageFields, summary,
   html: pageSource,
+  replace: UiCloseInputSchema.optional(),
 }).strict();
 export type A2uiImage = z.infer<typeof image>;
 
@@ -731,6 +884,7 @@ const a2uiCatalogHeader = surfaceHeader.extend({
   catalogId: z.string().min(1).max(160),
   catalogRevision: z.number().int().positive(),
   schemaVersion: z.string().min(1).max(24),
+  width,
 });
 // The header is readable even when a newer catalog needs a renderer this client does not have.
 export const A2uiSurfaceSchema = a2uiCatalogHeader.extend({
@@ -753,7 +907,10 @@ export const RichUiPreviewSchema = z.discriminatedUnion("status", [
   previewHeader.extend({ status: z.literal("removed") }).strict(),
 ]);
 export type RichUiPreview = z.infer<typeof RichUiPreviewSchema>;
-export const HtmlPageSurfaceSchema = surfaceHeader.extend({ htmlPage: z.object(pageFields).strict() }).strict();
+export const HtmlPageSurfaceSchema = surfaceHeader.extend({
+  htmlPage: z.object({ ...pageFields, artifactId: uuid.optional() }).strict(),
+  mutationToolCallId: surfaceHeader.shape.toolCallId.optional(),
+}).strict();
 export type HtmlPageSurface = z.infer<typeof HtmlPageSurfaceSchema>;
 export const RichUiSurfaceSchema = z.union([HtmlPageSurfaceSchema, A2uiSurfaceSchema]);
 export type RichUiSurface = z.infer<typeof RichUiSurfaceSchema>;
@@ -846,7 +1003,8 @@ function readTemplate(surface: A2uiPreviewSurface, schema: typeof UiShowTemplate
   const data = updates.length ? applyA2uiDataUpdates(model.updateDataModel.value, updates.map((op) => op.updateDataModel)) : model.updateDataModel.value;
   const component = components.updateComponents.components[0].component;
   const name = Object.entries(a2uiCatalog).find(([, entry]) => entry.component === component)?.[0];
-  const parsed = schema.safeParse({ template: name, summary: surface.summary, data: data?.data });
+  const parsed = schema.safeParse({ template: name, summary: surface.summary, data: data?.data,
+    ...(surface.width ? { width: surface.width } : {}) });
   return parsed.success ? parsed.data : null;
 }
 
@@ -860,6 +1018,7 @@ function readComposition(surface: A2uiPreviewSurface): A2uiComposition | null {
   const data = updates.length ? applyA2uiDataUpdates(updateDataModel.value, updates.map((op) => op.updateDataModel)) : updateDataModel.value;
   const parsed = UiShowCompositionInputSchema.safeParse({
     components: updateComponents.components, data, summary: surface.summary,
+    ...(surface.width ? { width: surface.width } : {}),
   });
   return parsed.success ? parsed.data : null;
 }
@@ -875,13 +1034,19 @@ export function isA2uiTombstone(surface: A2uiSurface): boolean {
 }
 
 export function canReplaceA2uiSurface(previous: RichUiSurface, next: RichUiSurface): boolean {
-  return "a2ui_operations" in previous && "a2ui_operations" in next && !previous.closed &&
-    previous.surfaceId === next.surfaceId && previous.anchorMessageId === next.anchorMessageId &&
-    previous.toolCallId === next.toolCallId && previous.revision + 1 === next.revision;
+  if (previous.surfaceId !== next.surfaceId || previous.anchorMessageId !== next.anchorMessageId ||
+    previous.toolCallId !== next.toolCallId || previous.revision + 1 !== next.revision) return false;
+  if ("htmlPage" in previous) return "htmlPage" in next && next.htmlPage.artifactId !== undefined &&
+    next.htmlPage.artifactId !== (previous.htmlPage.artifactId ?? previous.surfaceId);
+  return "a2ui_operations" in next && !previous.closed;
 }
 
 export function readA2uiPreviewInput(surface: A2uiPreviewSurface): UiShowInput | null {
-  return surface.revision === 1 ? readA2uiPreviewTemplate(surface) ?? readComposition(surface) : null;
+  if (surface.revision !== 1) return null;
+  const template = readA2uiPreviewTemplate(surface);
+  if (template) return template;
+  const composition = readComposition(surface);
+  return composition?.components.some(({ component }) => component === "Custom") ? null : composition;
 }
 
 export function readRichUiPreview(frame: {

@@ -9,7 +9,7 @@ import { clearActiveRun, setActiveRun } from "./active-run.js";
 import { clearLiveSteered, noteSteeredFrame } from "./live-steered.js";
 import { listThreadMessages, type ThreadMessagesResponse } from "../../api/threads.js";
 import { RunAdmissionUnknownError, RunNotAdmittedError } from "./run-admission.js";
-import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, CONTEXT_COMPACTED_EVENT, readA2uiActivity, readRichUiPreview, type A2uiSurface } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, CONTEXT_COMPACTED_EVENT, readA2uiActivity, readRichUiPreview, type RichUiSurface } from "@ownbot/contracts";
 
 const UUID_PATTERN = /^[0-9a-f-]{36}$/i;
 
@@ -28,7 +28,7 @@ interface BotAgentOptions {
    */
   onRunEnd?: (threadId: string, runId: string, terminal: boolean) => Promise<void>;
   onSteered?: (threadId: string) => void;
-  onSurface?: (threadId: string, surface: A2uiSurface) => void;
+  onSurface?: (threadId: string, surface: RichUiSurface) => void;
 }
 
 /** An AG-UI agent for one bot; every run is addressed to the thread that resolveThreadId names. */
@@ -105,7 +105,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
   return agent;
 }
 
-function normalizeRichUiActivity<T>(event: T, runId: string, showSurface?: (surface: A2uiSurface) => boolean): T | null {
+function normalizeRichUiActivity<T>(event: T, runId: string, showSurface?: (surface: RichUiSurface) => boolean): T | null {
   const frame = event as Parameters<typeof readRichUiPreview>[0];
   if (frame.activityType === A2UI_PREVIEW_ACTIVITY) {
     const preview = readRichUiPreview(frame);
@@ -117,7 +117,7 @@ function normalizeRichUiActivity<T>(event: T, runId: string, showSurface?: (surf
   }
   if (frame.type === EventType.ACTIVITY_SNAPSHOT && frame.activityType === A2UI_ACTIVITY) {
     const surface = readA2uiActivity(frame);
-    if (!surface || (showSurface && "a2ui_operations" in surface && !showSurface(surface))) return null;
+    if (!surface || (showSurface && !showSurface(surface))) return null;
     return { ...event, activityType: A2UI_DISPLAY_ACTIVITY };
   }
   return event;

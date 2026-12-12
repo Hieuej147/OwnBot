@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { useAgUiInterrupts, useAgUiSteerAway } from "@assistant-ui/react-ag-ui";
 import { IconArrowUp, IconPlayerStopFilled } from "@tabler/icons-react";
@@ -20,6 +20,7 @@ import MentionList from "../mentions/mention-list";
 import ContextMenu from "./context-menu";
 import DictationControl from "./dictation-control";
 import { useChatVoice } from "../../lib/voice/workspace";
+import { PageReplyContext } from "./page-reply";
 
 /**
  * Asks before a message is sent while the bot waits for an approval: sending it cancels the
@@ -75,6 +76,8 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
   const teammates = (useBotList().data ?? []).filter((bot) => bot.id !== botId && bot.runtime.kind === "cli");
   const botsById = new Map(teammates.map((bot) => [bot.id, bot]));
   const text = useAuiState((state) => state.composer.text);
+  const pageReply = useContext(PageReplyContext);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [pickerClosed, setPickerClosed] = useState(false);
@@ -82,6 +85,23 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
   const query = pickerClosed ? null : mentionQuery(text, caret);
   const options = query ? mentionOptions(teammates.map((bot) => ({ botId: bot.id, name: bot.name })), query.query, false) : [];
   const picking = options.length > 0;
+
+  useLayoutEffect(() => {
+    if (!pageReply) return;
+    pageReply.current = (suggestion, beforeFocus) => {
+      const input = inputRef.current;
+      if (!input || input.readOnly || input.disabled || input.value !== "" || aui.composer().getState().text !== "") return;
+      aui.composer().setText(suggestion);
+      voice?.clearVoiceDraft();
+      setCaret(suggestion.length);
+      setPickerClosed(false);
+      setActive(0);
+      beforeFocus?.();
+      input.focus();
+    };
+    return () => { pageReply.current = null; };
+  }, [aui, pageReply, voice]);
+
   function pick(index: number) {
     const option = options[index];
     if (!option || option.kind !== "member" || !query) return;
@@ -242,6 +262,7 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
       >
         {picking ? <MentionList id={listId} label="Mention a teammate" options={options} active={active} botsById={botsById} onPick={pick} /> : null}
         <ComposerPrimitive.Input
+          ref={inputRef}
           aria-label="Message"
           aria-controls={picking ? listId : undefined}
           // Not while an input method (Vietnamese, Japanese…) is composing a word: a render then writes

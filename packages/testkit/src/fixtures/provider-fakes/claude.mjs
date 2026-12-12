@@ -183,15 +183,16 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
     const script = scriptedTurn?.(text, { pluginDirs, skillAllowlist });
     if (script) {
       let reply = script.reply;
-      if (script.richUi || script.htmlPage) {
+      if (script.richUi || script.htmlPage || script.uiUpdate) {
         const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
           jsonrpc: "2.0", id: 56, method: "tools/list",
         } });
-        const name = script.htmlPage ? "html_render" : "ui_show";
+        const name = script.uiUpdate ? "ui_update" : script.htmlPage ? "html_render" : "ui_show";
+        const argumentsList = script.uiUpdate ? [script.uiUpdate] : script.htmlPage ? [script.htmlPage] : script.richUi;
         const listed = mcp_response?.result?.tools?.find((tool) => tool.name === name);
         if (listed) {
           if (!listed._meta?.["anthropic/alwaysLoad"]) throw new Error(`${name} was not eagerly offered.`);
-          for (const [index, args] of (script.htmlPage ? [script.htmlPage] : script.richUi).entries()) {
+          for (const [index, args] of argumentsList.entries()) {
             toolOpen(`mcp__ownbot__${name}`, `toolu_rich_ui_${index}`);
             if (script.pauseArgsAfter) {
               const json = JSON.stringify(args);

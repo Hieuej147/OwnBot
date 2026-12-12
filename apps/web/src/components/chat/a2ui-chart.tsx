@@ -39,11 +39,13 @@ function scatterMark(index: number, cx?: number, cy?: number) {
     fill={index < markers.length ? tone : "var(--card)"} stroke={tone} strokeWidth={1.5} />;
 }
 
-function PlotLegend({ labels, patternId, scatter }: { labels: string[]; patternId?: string; scatter?: boolean }) {
+function PlotLegend({ labels, patternId, scatter, barSeries }: {
+  labels: string[]; patternId?: string; scatter?: boolean; barSeries?: boolean[];
+}) {
   return <ul className="flex max-h-20 flex-wrap justify-center gap-x-3 gap-y-1 overflow-auto pt-1 text-xs text-card-foreground">
     {labels.map((label, index) => <li key={index} className="flex min-w-0 max-w-full items-center gap-1 break-words">
       <svg width={34} height={14} className="shrink-0" aria-hidden="true">
-        {patternId ? <rect x={2} y={1} width={30} height={12} fill={patternFill(patternId, index)} />
+        {patternId && (barSeries?.[index] ?? true) ? <rect x={2} y={1} width={30} height={12} fill={patternFill(patternId, index)} />
           : scatter ? scatterMark(index, 17, 7)
             : <path d="M1 7H33" stroke={color(index)} strokeWidth={2} strokeDasharray={dashes[index]} />}
       </svg>
@@ -58,8 +60,7 @@ function takeEvenly<T>(items: T[], limit: number): T[] {
 }
 
 /** Preserve the order, endpoints and bucket extrema of each line or area. */
-function sampleTrends(points: Point[], channels: number, stacked: boolean) {
-  const budget = 720;
+function sampleTrends(points: Point[], channels: number, stacked: boolean, budget = 720) {
   if (points.length <= budget) return points;
   const values = (point: Point) => stacked
     ? [...point.values, point.values.reduce((sum, value) => sum + Math.max(0, value), 0),
@@ -87,40 +88,51 @@ function sampleTrends(points: Point[], channels: number, stacked: boolean) {
 }
 
 function CategoryPlot({ chart }: { chart: CategoryChart }) {
-  const { kind, series, points } = chart;
+  const { kind, points } = chart;
+  const combo = chart.kind === "combo" ? chart : undefined;
+  const series = chart.kind === "combo" ? chart.series.map(({ label }) => label) : chart.series;
   const patternId = useId();
   const bars = kind === "bar" || kind === "stackedBar" || kind === "horizontalBar";
+  const barSeries = combo?.series.map((entry) => entry.kind === "bar");
+  const barCount = bars ? series.length : barSeries?.filter(Boolean).length ?? 0;
+  const secondary = combo?.series.some((entry) => entry.axis === "secondary");
   const horizontal = kind === "horizontalBar";
   const stacked = kind === "stackedBar" || kind === "stackedArea";
-  const data = useMemo(() => bars
-    ? takeEvenly(points, Math.min(horizontal ? 30 : 120, Math.floor(720 / series.length)))
-    : sampleTrends(points, series.length, stacked), [bars, horizontal, points, series.length, stacked]);
+  const data = useMemo(() => {
+    const budget = barCount ? Math.min(horizontal ? 30 : 120, Math.floor(720 / barCount)) : 720;
+    return barCount === series.length ? takeEvenly(points, budget) : sampleTrends(points, series.length, stacked, budget);
+  }, [barCount, horizontal, points, series.length, stacked]);
   return <>
     <div aria-hidden="true" className={horizontal ? "min-w-0 text-xs" : "h-52 min-w-0 text-xs sm:h-64"}
       style={horizontal ? { height: Math.max(190, data.length * 24 + 44) } : undefined}>
-      <ResponsiveContainer>
+      <ResponsiveContainer minWidth={0}>
         <ComposedChart data={data} accessibilityLayer={false} layout={horizontal ? "vertical" : "horizontal"} stackOffset="sign"
           margin={{ top: 6, right: 12, bottom: 0, left: 0 }}>
-          {bars && patternDefs(patternId, series.length)}
+          {barCount > 0 && patternDefs(patternId, series.length)}
           <CartesianGrid vertical={horizontal} horizontal={!horizontal} stroke="var(--border)" />
           {horizontal ? <>
             <XAxis {...axis} type="number" />
             <YAxis {...axis} type="category" dataKey="label" width={110} minTickGap={4} />
           </> : <>
             <XAxis {...axis} dataKey="label" minTickGap={16} />
-            <YAxis {...axis} type="number" width={44} />
+            <YAxis {...axis} type="number" width={44} hide={combo?.series.every((entry) => entry.axis === "secondary") ?? false} />
+            {secondary && <YAxis {...axis} yAxisId="secondary" orientation="right" type="number" width={44} />}
           </>}
           {tooltip}
-          {series.length > 1 && <Legend content={<PlotLegend labels={series} {...(bars ? { patternId } : {})} />} />}
+          {series.length > 1 && <Legend content={<PlotLegend labels={series} {...(barCount ? { patternId } : {})}
+            {...(barSeries ? { barSeries } : {})} />} />}
           {series.map((name, index) => {
             const dataKey = `values[${index}]`;
             const tone = color(index);
             const stackId = stacked ? "total" : undefined;
-            if (bars) return <Bar key={index} dataKey={dataKey} name={name} stackId={stackId} fill={patternFill(patternId, index)} isAnimationActive={false} />;
-            if (kind !== "line") return <Area key={index} dataKey={dataKey} name={name} stackId={stackId}
+            const yAxisId = combo?.series[index]?.axis === "secondary" ? "secondary" : 0;
+            const unit = yAxisId === "secondary" ? combo?.secondaryUnit : combo?.unit;
+            if (bars || barSeries?.[index]) return <Bar key={index} dataKey={dataKey} name={name} yAxisId={yAxisId}
+              stackId={stackId} fill={patternFill(patternId, index)} isAnimationActive={false} {...(unit ? { unit } : {})} />;
+            if (kind !== "line" && !combo) return <Area key={index} dataKey={dataKey} name={name} stackId={stackId}
               fill={tone} stroke={tone} strokeWidth={2} strokeDasharray={dashes[index]} fillOpacity={stacked ? 0.8 : 0.24} isAnimationActive={false} />;
-            return <Line key={index} dataKey={dataKey} name={name} stroke={tone} strokeWidth={2}
-              strokeDasharray={dashes[index]} dot={data.length <= 20} isAnimationActive={false} />;
+            return <Line key={index} dataKey={dataKey} name={name} yAxisId={yAxisId} stroke={tone} strokeWidth={2}
+              strokeDasharray={dashes[index]} dot={data.length <= 20} isAnimationActive={false} {...(unit ? { unit } : {})} />;
           })}
         </ComposedChart>
       </ResponsiveContainer>
@@ -138,7 +150,7 @@ function PiePlot({ slices }: { slices: Extract<Chart, { kind: "pie" }>["slices"]
   }, [slices]);
   return <>
     <div aria-hidden="true" className="h-52 min-w-0 text-xs sm:h-64">
-      <ResponsiveContainer>
+      <ResponsiveContainer minWidth={0}>
         <PieChart accessibilityLayer={false}>
           {patternDefs(patternId, data.length)}
           <Pie data={data.map((slice, index) => ({ ...slice, fill: patternFill(patternId, index) }))} dataKey="value" nameKey="label"
@@ -160,7 +172,7 @@ function ScatterPlot({ chart }: { chart: Extract<Chart, { kind: "scatter" }> }) 
   const drawn = data.reduce((sum, entry) => sum + entry.points.length, 0);
   return <>
     <div aria-hidden="true" className="h-52 min-w-0 text-xs sm:h-64">
-      <ResponsiveContainer>
+      <ResponsiveContainer minWidth={0}>
         <ScatterChart accessibilityLayer={false} margin={{ top: 6, right: 12, bottom: 6, left: 0 }}>
           <CartesianGrid stroke="var(--border)" />
           <XAxis {...axis} dataKey="x" name={chart.xLabel ?? "X"} type="number" domain={["dataMin", "dataMax"]} />

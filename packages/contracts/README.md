@@ -35,6 +35,18 @@ The server resolves the key's user and their current role and resource grants on
 
 When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the deny has committed. A host manager can retry revoke to finish local cleanup. Restore returns the same response if it cannot complete that cleanup.
 
+## Rich UI
+
+The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the desktop chat pane.
+
+Use `ui_update` with the latest `surfaceId` and `expectedRevision`. In a composition, `componentUpdates` applies `{ "op": "set", "component": { … } }` or `{ "op": "remove", "id": "…" }` in order. `dataUpdates` takes an absolute JSON Pointer in `path` and an optional `op`. Set is the default and takes a `value`. Append takes an array of items in `value` and targets an existing array. Remove takes just `path` and `op` and deletes an existing key or array item. Template paths start with `/data`. Full `components` or `data` replacements apply before their patches. The host validates the complete result before publishing a revision.
+
+A `Custom` component takes a `title` and up to 64 KiB of `html` with inline CSS and scripts. Up to eight instances can appear in a surface. The page runs in the `html_render` sandbox with the same Remote files in pages setting. Give repeated instances different `data` using a relative binding such as `{"path":"label"}` inside a collection.
+
+In the document, `window.ownbot.getData()` and `getValue()` return the latest values. Subscribe with `window.ownbot.onChange((data, value, editable) => { … })` to receive the initial state and subsequent updates. It returns an unsubscribe function. With `editable` true, call `window.ownbot.setValue(value)` to propose up to 8 KiB of safe JSON for the optional absolute `value` binding. The helper returns whether it posted the edit. The subscription receives the value once the host accepts it. Place a catalog Button outside the frame and reference that binding in its action context to submit the value.
+
+`html_render` pages and Custom blocks inherit the live chat theme, and their own CSS can override the defaults. Call `window.ownbot.suggestReply(text)` inside a click handler to offer 1 to 2000 characters of plain text once per second. An empty composer receives focus and the draft. The person can edit and send it. To replace your `html_render` page in the same thread, pass `replace: { surfaceId, expectedRevision }` from the latest receipt along with the new page content.
+
 ## Work on contracts
 
 [src/index.ts](src/index.ts) exports the shared schemas and types. The [events](src/events.ts), [bots](src/bots.ts), [sandbox](src/sandbox.ts), and [policy](src/policy.ts) modules are starting points for their wire surfaces. The package has no runtime configuration or pnpm scripts.

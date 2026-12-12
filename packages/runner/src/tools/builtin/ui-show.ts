@@ -7,7 +7,7 @@ import { ToolRefusedError } from "../types.ts";
 export const uiShow = {
   ...defineTool({
     name: UI_SHOW_TOOL,
-    description: 'Show a comparison, chart, key statistics, itinerary, or composed visual with optional form controls. Image, Video, and AudioPlayer take exactly one url or artifactId from attach_files. Button clicks arrive as structured user messages. Call with {"help":true} for examples.',
+    description: 'Show a sortable comparison, chart (including combo), stats with trends, itinerary, or composed visual. Mix catalog layouts, alerts, steps, collapsibles, code and sandboxed Custom HTML blocks. Button clicks submit bound form values as structured user messages. Custom clicks can suggest an editable chat draft with ownbot.suggestReply(text). Call with {"help":true} for fields and examples.',
     // The governed execution checks the strict schema and returns bounded repair feedback.
     inputSchema: z.unknown(),
     intent: "read",
@@ -26,7 +26,7 @@ export const uiShow = {
 export const htmlRender = {
   ...defineTool({
     name: HTML_RENDER_TOOL,
-    description: 'Show an HTML page above your answer with a title and short plain-text summary. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for files from attach_files in this bot thread. The page can load up to 10 such files totaling 25 MiB. Remote files in pages enables HTTPS images, media, fonts, styles and scripts. Iframe embeds and network fetches are blocked.',
+    description: 'Show an HTML page with a title and plain-text summary. Pages inherit the live chat theme. In a click handler, ownbot.suggestReply(text) fills an empty composer with up to 2000 characters for the person to review and send. Use replace: {surfaceId, expectedRevision} to replace a page in this thread. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for files from attach_files in this thread (10 files, 25 MiB total). Remote files in pages enables HTTPS images, media, fonts, styles and scripts. Iframe embeds and network fetches are blocked.',
     inputSchema: z.unknown(),
     intent: "read",
     describe: () => ({}),
@@ -43,7 +43,7 @@ export const htmlRender = {
 export const uiUpdate = {
   ...defineTool({
     name: UI_UPDATE_TOOL,
-    description: "Update an open visual in this thread using its surfaceId and expectedRevision. Replace components or data, or set data values at absolute JSON Pointer paths. Use ui_show help for examples.",
+    description: "Update an open visual using its surfaceId and expectedRevision. Replace components or data, set or remove components by ID with componentUpdates, or set, append, or remove values at absolute JSON Pointers with dataUpdates. Use ui_show help for examples.",
     inputSchema: z.unknown(),
     intent: "read",
     describe: () => ({}),

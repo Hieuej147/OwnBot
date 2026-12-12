@@ -2,7 +2,7 @@ import { MessageRepository } from "@assistant-ui/core/internal";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { queryKeys } from "@ownbot/client-core";
-import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, PROVIDER_RUN_ERROR_MESSAGES, type HtmlPageSurface } from "@ownbot/contracts";
 import { applyThreadContextReset, threadMessagesQuery } from "../lib/threads/history.js";
 import { clearActiveRun, getActiveRun } from "../lib/chat/active-run.js";
 import { createHistoryAdapter } from "./history-adapter.js";
@@ -175,6 +175,37 @@ describe("history adapter message cache", () => {
       status: { type: "requires-action", reason: "interrupt" },
     });
     expect(getActiveRun(THREAD_ID)).toBeUndefined();
+  });
+
+  test("resume refreshes a replaced page at its original message", async () => {
+    const page: HtmlPageSurface = { surfaceId: crypto.randomUUID(), anchorMessageId: "original", toolCallId: "show",
+      revision: 1, botName: "Scout", summary: "Page summary.", htmlPage: { title: "Page" } };
+    const updated = { ...page, revision: 2, mutationToolCallId: "replace",
+      htmlPage: { title: "Updated page", artifactId: crypto.randomUUID() } };
+    const events = [
+      { type: "ACTIVITY_SNAPSHOT", activityType: A2UI_ACTIVITY, messageId: page.surfaceId, replace: true, content: updated },
+      { type: "RUN_FINISHED", threadId: THREAD_ID, runId: "run-1" },
+    ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+    let loads = 0;
+    const fetchMock = vi.fn(async (url: string | Request | URL) => {
+      if (String(url).includes("/events?")) return new Response(events, { headers: { "content-type": "text/event-stream" } });
+      const first = loads++ === 0;
+      return Response.json({ headId: page.anchorMessageId, activeRun: first ? { runId: "run-1", startSeq: 41 } : null,
+        messages: [{ id: page.anchorMessageId, parentId: null, role: "assistant", content: "",
+          createdAt: new Date(0).toISOString(), reactions: [], surfaces: [first ? page : updated] }] });
+    });
+    const queryClient = new QueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const adapter = createHistoryAdapter({ threadId: THREAD_ID, fetch: fetchMock, queryClient });
+    await adapter.load();
+    const results = [];
+    const options = { abortSignal: new AbortController().signal } as Parameters<typeof adapter.resume>[0];
+    for await (const result of adapter.resume(options)) results.push(result);
+    expect(results).not.toHaveLength(0);
+    expect(results.flatMap((result) => result.content ?? [])).toEqual([]);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.threadSurface(THREAD_ID, page.surfaceId), exact: true });
+    expect(queryClient.getQueryData(queryKeys.threadMessages(THREAD_ID))).toMatchObject({ messages: [{ surfaces: [updated] }] });
+    queryClient.clear();
   });
 
   test("resume shows streamed text before the run ends", async () => {

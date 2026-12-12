@@ -19,6 +19,22 @@ def test_snapshot_and_host_tool_arguments_share_a_component_tree():
     assert data["updateDataModel"]["value"] == surface.data
 
 
+def test_grid_custom_placement_and_width_are_available_in_both_encodings():
+    surface = A2uiSurface(
+        components=[
+            {"id": "root", "component": "Grid", "columns": 2,
+             "children": [{"componentId": "widget", "colSpan": 2}]},
+            {"id": "widget", "component": "Custom", "title": "Widget", "html": "<canvas></canvas>"},
+        ],
+        summary="Example widget",
+        width="full",
+    )
+    assert surface.as_tool_arguments()["width"] == "full"
+    envelope = surface.as_envelope(surface_id="widget-preview")
+    assert envelope["width"] == "full"
+    assert envelope["a2ui_operations"][1]["updateComponents"]["components"] == surface.components
+
+
 async def test_recovery_is_bounded_and_does_not_echo_invalid_content():
     attempts = []
 

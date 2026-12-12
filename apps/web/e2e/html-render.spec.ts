@@ -1,7 +1,46 @@
 import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
-import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./fixtures/html-page.ts";
-import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
+import { HTML_PAGE, HTML_PAGE_CDN, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT, UPDATED_HTML_REPLY } from "./fixtures/html-page.ts";
+import { CUSTOM_ACTION_REPLY, CUSTOM_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
+
+test("themes a page in place, offers an editable reply, and replaces the original page", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  const bot = await openSeededBot(page);
+  const conversation = chat(page);
+  const card = conversation.getByRole("region", { name: `Page made by ${bot.name}`, exact: true });
+  const content = card.frameLocator("iframe").frameLocator("iframe");
+  const composer = conversation.getByRole("textbox", { name: "Message", exact: true });
+  const suggest = content.getByRole("button", { name: "Suggest a reply", exact: true });
+  await sendMessage(page, HTML_REPLY_PROMPT);
+  await expect(conversation.getByText(HTML_PAGE_REPLY, { exact: true })).toBeVisible();
+  await expectReady(page);
+  await expect(content.locator("html")).toHaveCSS("color-scheme", "light");
+  await expect(suggest).toHaveCSS("color", "rgb(0, 128, 0)");
+  await suggest.evaluate((element) => { element.setAttribute("data-initial", "true"); });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(content.locator("html")).toHaveCSS("color-scheme", "dark");
+  await expect(suggest).toHaveAttribute("data-initial", "true");
+  await content.getByRole("button", { name: "Suggest a long reply" }).click();
+  await expect(content.locator("#posted")).toHaveText("false");
+  await expect(composer).toHaveValue("");
+  await suggest.press("Enter");
+  await expect(composer).toHaveValue(HTML_REPLY_TEXT);
+  await expect(composer).toBeFocused();
+  await expect(conversation.getByText(HTML_REPLY_TEXT, { exact: true }).and(page.locator(":not(textarea)"))).toHaveCount(0);
+
+  await updateShownVisual(page, bot.id, "page");
+  await expect(content.getByRole("heading", { name: "Updated reply page" })).toBeVisible();
+  await expect(card).toHaveCount(1);
+  await expectReady(page);
+  await page.reload({ waitUntil: "commit" });
+  await card.scrollIntoViewIfNeeded();
+  await expect(content.getByRole("heading", { name: "Updated reply page" })).toBeVisible();
+  await expectReady(page);
+  await suggest.click();
+  await expect(composer).toHaveValue(UPDATED_HTML_REPLY);
+  await expect(card).toHaveCount(1);
+});
 
 test("contains bot pages and keeps them across reconnect, reload and clear context", async ({ page }, testInfo) => {
   await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
@@ -77,8 +116,9 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await composer.press("Enter");
   const answer = conversation.getByText(HTML_PAGE_REPLY, { exact: true });
   await expect(answer).toBeVisible();
-  const answerElement = await answer.elementHandle();
-  expect(await card.evaluate((element, following) => Boolean(element.compareDocumentPosition(following!) & Node.DOCUMENT_POSITION_FOLLOWING), answerElement)).toBe(true);
+  // The end of the run replaces the live message with the stored one, so each attempt finds the answer again.
+  await expect.poll(async () => card.evaluate((element, following) => Boolean(element.compareDocumentPosition(following!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    await answer.elementHandle())).toBe(true);
   await expectReady(page);
   await conversation.getByRole("button", { name: "Bot settings", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "Right panel" });
@@ -121,4 +161,29 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   await expect(card).toHaveCount(0);
   await conversation.getByRole("button", { name: "Show earlier messages" }).click();
   await expect(card).toHaveCount(1);
+});
+
+test("isolates a Custom block as a page and submits its value only through a catalog Button", async ({ page }) => {
+  await page.route(HTML_PAGE_CDN, (route) => route.fulfill({
+    contentType: "application/javascript", body: "document.querySelector('#cdn').textContent = 'CDN loaded';",
+  }));
+  const bot = await openSeededBot(page);
+  const conversation = chat(page);
+  await sendMessage(page, CUSTOM_PROMPT);
+  await expectReady(page);
+  const visual = conversation.getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  await expect(visual.locator('iframe[title="Seat map"]')).toHaveAttribute("sandbox", "allow-scripts");
+  const content = visual.frameLocator('iframe[title="Seat map"]').frameLocator("iframe");
+  await expect(content.locator("#checks")).toHaveText("parent blocked, storage blocked, cookies blocked, popup blocked, fetch blocked");
+  await expect(content.locator("#cdn")).toHaveText("CDN loaded");
+  await content.getByRole("button", { name: "Choose A1" }).click();
+  await expect(content.locator("#selection")).toHaveText("Selected A1");
+  await content.locator("#selection").evaluate((element) => { element.setAttribute("data-selected-before-update", "true"); });
+  await updateShownVisual(page, bot.id, "seat map");
+  await expect(content.getByRole("button", { name: "Choose A2" })).toBeEnabled();
+  await expect(content.locator("#selection")).toHaveText("Selected A1");
+  await expect(content.locator("#selection")).toHaveAttribute("data-selected-before-update", "true");
+  await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toHaveCount(0);
+  await visual.getByRole("button", { name: "Confirm seat" }).click();
+  await expect(conversation.getByText(CUSTOM_ACTION_REPLY, { exact: true })).toBeVisible();
 });

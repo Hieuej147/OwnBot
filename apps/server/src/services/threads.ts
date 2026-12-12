@@ -291,7 +291,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
       const surface = RichUiSurfaceSchema.safeParse(row?.surface);
       if (!surface.success || surface.data.anchorMessageId !== row?.anchorMessageId) throw new ThreadError("not_found");
       if (!("htmlPage" in surface.data)) return surface.data;
-      const html = await artifacts.page(userId, surfaceId);
+      const html = await artifacts.page(userId, surface.data.htmlPage.artifactId ?? surfaceId);
       const ids = htmlPageArtifactIds(html);
       if (!ids.length) return { ...surface.data, html };
       const media = new Map((await getArtifacts(db, userId, ids))

@@ -58,10 +58,13 @@ export function richUiPreviewFrame(content: RichUiPreview): ActivitySnapshotEven
 function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | undefined {
   const prefix = wrapped ? ["arguments"] : [];
   const template = args.field([...prefix, "template"]);
+  const width = args.field([...prefix, "width"]);
   const components = args.field([...prefix, "components"], true);
   if (Array.isArray(components)) {
     if (template !== undefined || args.field([...prefix, "help"]) !== undefined) return;
-    const input = buildA2uiCompositionPreview(components, args.partial([...prefix, "data"]), args.field([...prefix, "summary"]));
+    const next = args.field([...prefix, "components", components.length], true);
+    const nodes = next && typeof next === "object" && "component" in next && next.component === "Custom" ? [...components, next] : components;
+    const input = buildA2uiCompositionPreview(nodes, args.partial([...prefix, "data"]), args.field([...prefix, "summary"]), width);
     if (!input) return;
     JSON.stringify(input, (_key, value: unknown) => {
       if (typeof value === "string" && (value.includes("\0") || redactCliOutput(value) !== value)) throw new Error("Sensitive preview input");
@@ -97,7 +100,8 @@ function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | un
       }
       else {
         if (field("series") === undefined) return;
-        data = { title, kind, unit: field("unit"), series: field("series"), points: list("points") };
+        data = { title, kind, unit: field("unit"), series: field("series"), points: list("points"),
+          ...(kind === "combo" ? { secondaryUnit: field("secondaryUnit") } : {}) };
       }
       break;
     }
@@ -110,7 +114,7 @@ function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | un
     default:
       return;
   }
-  const result = UiShowPreviewInputSchema.parse({ template, data, summary: args.field([...prefix, "summary"]) ?? title });
+  const result = UiShowPreviewInputSchema.parse({ template, data, width, summary: args.field([...prefix, "summary"]) ?? title });
   // Schema normalization can trim an overlong raw value into a valid display string.
   JSON.stringify(result, (_key, value: unknown) => {
     if (typeof value === "string") inspectString(value);
@@ -176,6 +180,7 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
         const surface = input ? {
           surfaceId: call.surfaceId, summary: input.summary, botName, catalogId: A2UI_CATALOG,
           catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
+          ...(input.width ? { width: input.width } : {}),
           a2ui_operations: makeA2uiOperations(call.surfaceId, input),
         } : undefined;
         if (surface && a2uiBytes(surface) > A2UI_MAX_BYTES) throw new RangeError("Preview too large");
@@ -230,7 +235,13 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
       const target = ownBotCatalogId(id);
       if (!isPreviewTool(target) || !allowed(target, offered) || (target === UI_SHOW_TOOL && call.bytes > UI_SHOW_ARGUMENT_MAX_BYTES)) return discard(callKey);
       call.target = target;
-      const surfaceId = identity(target);
+    }
+    if (call.target === HTML_RENDER_TOOL && call.args.field(offered === TOOL_CALL ? ["arguments", "replace"] : ["replace"], true) !== undefined) {
+      if (call.surfaceId) surfaces--;
+      return discard(callKey);
+    }
+    if (!call.surfaceId) {
+      const surfaceId = identity(call.target);
       if (!surfaceId) return discard(callKey);
       call.surfaceId = surfaceId;
     }
@@ -246,7 +257,8 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
     // A help request returns instructions, not a visual: it never holds a slot.
     const input = offered === TOOL_CALL ? args.arguments : args;
     const help = UiShowHelpSchema.safeParse(input).success;
-    if (help || !enabled || !allowed(target, offered) || matches.length > 1) {
+    const replacing = target === HTML_RENDER_TOOL && input !== null && typeof input === "object" && Object.hasOwn(input, "replace");
+    if (help || replacing || !enabled || !allowed(target, offered) || matches.length > 1) {
       for (const [key] of matches) discard(key);
       return;
     }
