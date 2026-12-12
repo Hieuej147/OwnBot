@@ -42,6 +42,9 @@ function Routes() {
           <Stack.Screen name="chat/[threadId]" />
           <Stack.Screen name="new-chat" />
           <Stack.Screen name="new-bot" />
+          <Stack.Screen name="new-group" />
+          <Stack.Screen name="group/[groupId]/index" />
+          <Stack.Screen name="group/[groupId]/settings" />
           <Stack.Screen name="bot/[botId]/index" />
           <Stack.Screen name="bot/[botId]/[section]" />
           <Stack.Screen name="bot/[botId]/routines/index" />

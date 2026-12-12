@@ -2,8 +2,9 @@ import { useId, useLayoutEffect, useRef, useState, type FormEvent, type Keyboard
 import { IconArrowUp, IconPlayerStopFilled, IconX } from "@tabler/icons-react";
 import { CHANNEL_MESSAGE_MAX_CHARACTERS, EVERYONE_MENTION, plainMentionText, type ChannelMessage, type ChannelTask } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
-import { channelErrorText, sendAttempt, type SendAttempt } from "../../lib/channels/channel-tasks";
-import { insertMention, mentionOptions, mentionQuery, wireText, type PickedMention } from "../../lib/mentions/mentions";
+import { sendAttempt, type SendAttempt } from "@ownbot/client-core";
+import { channelErrorText } from "../../lib/channels/channel-errors";
+import { insertMention, mentionOptions, mentionQuery, wireText, type PickedMention } from "@ownbot/client-core";
 import { useChannelSend } from "../../lib/channels/queries";
 import MentionList from "../mentions/mention-list";
 import { Button } from "../ui/button";
@@ -81,7 +82,7 @@ export default function ChannelComposer({ channelId, members, botsById, replyTo,
   function submit(event?: FormEvent) {
     event?.preventDefault();
     if (send.isPending || blank || disabled) return;
-    sendNow(sendAttempt(failed, sentOf(current)));
+    sendNow(sendAttempt(failed, sentOf(current), () => crypto.randomUUID()));
   }
   function pick(index: number) {
     const option = options[index];

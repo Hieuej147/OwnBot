@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { addressedBots, leadingAddress, mentionTag, typedAddress } from "@ownbot/contracts";
-import { insertMention, mentionOptions, mentionParts, mentionQuery, wireText } from "./mentions";
+import { insertMention, mentionOptions, mentionParts, mentionQuery, wireText } from "./mentions.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

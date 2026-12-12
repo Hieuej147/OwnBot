@@ -4,8 +4,8 @@ import { IconChevronLeft, IconMenu2, IconSettings, IconX } from "@tabler/icons-r
 import type { ChannelMessage } from "@ownbot/contracts";
 import { chatPath } from "../../app/routes";
 import type { Bot } from "../../lib/bots/types";
-import { channelErrorText, isNotFound } from "../../lib/channels/channel-tasks";
-import { awaitingReplies, stopTargets, workingBots } from "../../lib/channels/channel-work";
+import { channelErrorText, isNotFound } from "../../lib/channels/channel-errors";
+import { awaitingReplies, stopTargets, workingBots } from "@ownbot/client-core";
 import { useChannel, useChannelHistory, useChannelTasks, useChannelWaiting, useStopTask, useStoppedTasks, useUpdateChannel } from "../../lib/channels/queries";
 import { cn } from "../../lib/utils";
 import { Avatar } from "../bots/bot-avatar";

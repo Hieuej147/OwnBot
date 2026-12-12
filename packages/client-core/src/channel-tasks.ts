@@ -1,5 +1,4 @@
 import { CHANNEL_TASK_OPEN_STATUSES, type ChannelMessage, type ChannelMessageTask, type ChannelRoutingState, type ChannelTaskStatus } from "@ownbot/contracts";
-import { ApiError } from "../../api/client";
 
 /**
  * One press of Send: its operation id travels with every retry of the same text and reply, so the
@@ -8,7 +7,7 @@ import { ApiError } from "../../api/client";
  */
 export interface SendAttempt { operationId: string; text: string; replyToMessageId: string | null }
 
-export function sendAttempt(previous: SendAttempt | null, draft: { text: string; replyToMessageId: string | null }, newId: () => string = () => crypto.randomUUID()): SendAttempt {
+export function sendAttempt(previous: SendAttempt | null, draft: { text: string; replyToMessageId: string | null }, newId: () => string): SendAttempt {
   if (previous && previous.text === draft.text && previous.replyToMessageId === draft.replyToMessageId) return previous;
   return { operationId: newId(), ...draft };
 }
@@ -68,13 +67,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   lead_required: "This group has no lead to choose who answers. Mention a bot with @, or choose a lead in the group settings.",
 };
 
-export function isNotFound(error: unknown): boolean { return error instanceof ApiError && error.status === 404; }
-
-/** A failed channel call, in words. Without an answer from the server, retrying is safe. */
-export function channelErrorText(error: unknown): string {
-  if (error instanceof ApiError) {
-    const code = typeof error.body === "object" && error.body !== null && "error" in error.body ? String(error.body.error) : "";
-    return ERRORS[code] ?? (error.status === 400 ? "The server refused this text." : `The server answered ${error.status}. Try again.`);
-  }
-  return "Could not reach the server. Try again.";
+/** A refused group call, in words; `code` is the server's identifier. */
+export function channelProblem(status: number, code: string | undefined): string {
+  return ERRORS[code ?? ""] ?? (status === 400 ? "The server refused this text." : `The server answered ${status}. Try again.`);
 }

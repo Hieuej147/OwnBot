@@ -65,6 +65,18 @@ export function orderedChats(threads: readonly ThreadRecord[]) {
   }).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || right.id.localeCompare(left.id));
 }
 
+/** Groups take their place among the chats by when they last changed. */
+export function inboxRows<Row extends { thread: ThreadRecord }, Group extends { id: string; name: string; updatedAt: string }>(
+  chats: readonly Row[], groups: readonly Group[], search: string,
+): ({ key: string; updatedAt: string; chat: Row } | { key: string; updatedAt: string; group: Group })[] {
+  const query = search.trim().toLowerCase();
+  const rows = [
+    ...chats.map((chat) => ({ key: chat.thread.id, updatedAt: chat.thread.updatedAt, chat })),
+    ...groups.filter(({ name }) => name.toLowerCase().includes(query)).map((group) => ({ key: group.id, updatedAt: group.updatedAt, group })),
+  ];
+  return rows.sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+}
+
 export function chatRows({ threads, bots }: Inbox, search: string) {
   const query = search.trim().toLowerCase();
   const byId = new Map(bots.map((bot) => [bot.id, bot]));

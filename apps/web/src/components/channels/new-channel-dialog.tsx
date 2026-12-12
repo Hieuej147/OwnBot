@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { CHANNEL_MEMBER_MAX, CHANNEL_NAME_MAX_LENGTH, type ChannelRecord } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
-import { channelErrorText } from "../../lib/channels/channel-tasks";
+import { channelErrorText } from "../../lib/channels/channel-errors";
 import { useCreateChannel } from "../../lib/channels/queries";
 import { Avatar } from "../bots/bot-avatar";
 import { Button } from "../ui/button";

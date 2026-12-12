@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { CHANNEL_MEMBER_MAX, type ChannelRecord } from "@ownbot/contracts";
 import { IconX } from "@tabler/icons-react";
 import type { Bot } from "../../lib/bots/types";
-import { channelErrorText } from "../../lib/channels/channel-tasks";
+import { channelErrorText } from "../../lib/channels/channel-errors";
 import { useChannelMembers } from "../../lib/channels/queries";
 import { Avatar } from "../bots/bot-avatar";
 import { Button } from "../ui/button";

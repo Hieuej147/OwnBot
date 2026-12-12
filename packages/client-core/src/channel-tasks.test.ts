@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { CHANNEL_TASK_STATUSES, type ChannelMessage } from "@ownbot/contracts";
-import { ApiError } from "../../api/client";
-import { channelErrorText, historyMessages, isOpenTask, routingText, sendAttempt, taskStatusText } from "./channel-tasks";
+import { channelProblem, historyMessages, isOpenTask, routingText, sendAttempt, taskStatusText } from "./channel-tasks.ts";
 
 const message = (seq: number, kind: "person" | "bot" = "person"): ChannelMessage => ({
   id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`, seq, text: `m${seq}`, kind: "message", replyToMessageId: null, tasks: [], routing: null, createdAt: "2026-11-19T00:00:00.000Z",
@@ -17,8 +16,6 @@ describe("group task helpers", () => {
     expect(sendAttempt(first, { text: "Do it", replyToMessageId: null }, id)).toBe(first);
     expect(sendAttempt(first, { text: "Do it now", replyToMessageId: null }, id).operationId).toBe("op-2");
     expect(sendAttempt(first, { text: "Do it", replyToMessageId: "m1" }, id).operationId).toBe("op-3");
-    // The default id fits the server's operation id pattern.
-    expect(sendAttempt(null, { text: "x", replyToMessageId: null }).operationId).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
   });
 
   test("history pages, newest page first, read oldest first with each message once and its author kept", () => {
@@ -42,9 +39,8 @@ describe("group task helpers", () => {
     expect(taskStatusText({ status: "discarded", discardReason: "recipient_unavailable" })).toContain("Not sent");
   });
 
-  test("errors read the server's code; no answer at all says the server was not reached", () => {
-    expect(channelErrorText(new ApiError("x", 409, { error: "not_channel_member" }))).toBe("That bot is not a member of this group.");
-    expect(channelErrorText(new ApiError("x", 503, null))).toBe("The server answered 503. Try again.");
-    expect(channelErrorText(new TypeError("Failed to fetch"))).toBe("Could not reach the server. Try again.");
+  test("errors read the server's code", () => {
+    expect(channelProblem(409, "not_channel_member")).toBe("That bot is not a member of this group.");
+    expect(channelProblem(503, undefined)).toBe("The server answered 503. Try again.");
   });
 });

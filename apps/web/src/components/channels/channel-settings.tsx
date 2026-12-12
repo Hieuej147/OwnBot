@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { CHANNEL_INSTRUCTIONS_MAX_LENGTH, CHANNEL_MEMORY_LIMIT, CHANNEL_MEMORY_MAX_CHARACTERS, CHANNEL_NAME_MAX_LENGTH, type ChannelRecord } from "@ownbot/contracts";
-import { channelErrorText } from "../../lib/channels/channel-tasks";
+import { channelErrorText } from "../../lib/channels/channel-errors";
 import { useChannelMemories, useResetChannelContext, useUpdateChannel } from "../../lib/channels/queries";
 import { cn } from "../../lib/utils";
 import { useGroupRoutines } from "../../lib/routines/group-routines";

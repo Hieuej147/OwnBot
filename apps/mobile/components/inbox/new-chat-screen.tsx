@@ -56,6 +56,12 @@ function BotPicker() {
         Could not start a chat. Check your connection and chat list before trying again.
       </Text>}
       <FlatList data={bots.data ?? []} keyExtractor={(bot) => bot.id} contentContainerClassName="px-4"
+        ListHeaderComponent={<Pressable accessibilityRole="button" testID="new-group" onPress={() => router.push("/new-group")}
+          className="min-h-18 flex-row items-center gap-3 rounded-lg px-0.5 py-2 active:bg-muted">
+          <View className="size-13 items-center justify-center rounded-full bg-muted"><Icon name="users" className="text-foreground" /></View>
+          <Text className="flex-1 text-lg font-semibold text-foreground">New group</Text>
+          <Icon name="right" className="text-muted-foreground" />
+        </Pressable>}
         renderItem={({ item: bot }) => (
           <Pressable accessibilityRole="button" accessibilityLabel={`Start a chat with ${bot.name}`}
             accessibilityState={{ disabled: !!selected || !foreground, busy: selected === bot.id }} testID={`new-chat-bot-${bot.id}`}

@@ -2,11 +2,13 @@ import { useCallback, useMemo, useState } from "react";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
 import { ActivityIndicator, BackHandler, FlatList, Pressable, RefreshControl, Text, TextInput, View, type ListRenderItem } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { chatRows } from "../../lib/inbox/inbox";
+import { useGroups } from "../../lib/groups/queries";
+import { chatRows, inboxRows } from "../../lib/inbox/inbox";
 import { useInbox } from "../../lib/inbox/use-inbox";
 import { useAuth } from "../../lib/session/session-root";
-import type { ThreadRecord } from "@ownbot/contracts";
+import type { ChannelRecord, ThreadRecord } from "@ownbot/contracts";
 import { WaitingList } from "../approvals/waiting-list";
+import { GroupAvatar } from "../groups/group-avatar";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
@@ -41,7 +43,9 @@ function InboxScreen() {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<ThreadRecord>();
   const { inbox, loading, offline, showingSaved, cursor, loadMore, paging, pageError, refresh, manual } = useInbox(focused);
-  const rows = useMemo(() => chatRows(inbox, search), [inbox, search]);
+  const groups = useGroups(focused);
+  const { data: groupList, refetch: refetchGroups } = groups;
+  const rows = useMemo(() => inboxRows(chatRows(inbox, search), groupList ?? [], search), [groupList, inbox, search]);
 
   const closeSearch = useCallback(() => { setSearching(false); setSearch(""); }, []);
   useFocusEffect(useCallback(() => {
@@ -51,8 +55,10 @@ function InboxScreen() {
   }, [closeSearch, searching]));
 
   const openChat = useCallback((threadId: string) => router.push({ pathname: "/chat/[threadId]", params: { threadId } }), [router]);
-  const renderRow = useCallback<ListRenderItem<ReturnType<typeof chatRows>[number]>>(({ item }) => {
-    const { thread, bot, title } = item;
+  const openGroup = useCallback((groupId: string) => router.push({ pathname: "/group/[groupId]", params: { groupId } }), [router]);
+  const renderRow = useCallback<ListRenderItem<(typeof rows)[number]>>(({ item }) => {
+    if ("group" in item) return <GroupRow group={item.group} bots={inbox.bots} open={openGroup} />;
+    const { thread, bot, title } = item.chat;
     const time = relativeTime(thread.updatedAt);
     const running = !offline && !showingSaved && !!bot?.activity.running;
     const name = bot?.name ?? "OwnBot";
@@ -74,7 +80,7 @@ function InboxScreen() {
         </View>
       </Pressable>
     );
-  }, [offline, openChat, showingSaved]);
+  }, [inbox.bots, offline, openChat, openGroup, showingSaved]);
 
   return (
     <SafeArea className="flex-1 bg-background">
@@ -89,9 +95,9 @@ function InboxScreen() {
       {offline && <Text accessibilityLiveRegion="polite" testID="offline-inbox" className="mx-4.5 my-3 text-muted-foreground">
         {rows.length || showingSaved ? "Cannot reach OwnBot. Showing the last loaded chats." : "Cannot reach OwnBot. Check your connection and pull to retry."}
       </Text>}
-      <FlatList testID="chat-list" data={rows} keyExtractor={(row) => row.thread.id} renderItem={renderRow}
+      <FlatList testID="chat-list" data={rows} keyExtractor={(row) => row.key} renderItem={renderRow}
         keyboardShouldPersistTaps="handled" contentContainerClassName="grow px-3 pb-19"
-        refreshControl={<RefreshControl refreshing={manual} onRefresh={() => { void refresh(); }}
+        refreshControl={<RefreshControl refreshing={manual} onRefresh={() => { void refresh(); void refetchGroups(); }}
           colorsClassName="accent-primary" tintColorClassName="accent-primary" />}
         ListHeaderComponent={<>
           {!searching && <PinnedBots bots={inbox.bots} openChat={openChat} />}
@@ -111,4 +117,18 @@ function InboxScreen() {
       {selected && <ChatActions thread={selected} onClose={() => setSelected(undefined)} onArchived={() => setSelected(undefined)} />}
     </SafeArea>
   );
+}
+
+function GroupRow({ group, bots, open }: { group: ChannelRecord; bots: ReturnType<typeof useInbox>["inbox"]["bots"]; open: (groupId: string) => void }) {
+  const time = relativeTime(group.updatedAt);
+  const names = group.members.map(({ name }) => name).join(", ") || "No bots yet";
+  return <Pressable testID={`group-row-${group.id}`} accessibilityRole="button" accessibilityLabel={[group.name, "Group", names, time].join(", ")}
+    onPress={() => open(group.id)} className="min-h-18 flex-row items-center gap-3 rounded-lg px-1.5 py-2 active:bg-muted">
+    <GroupAvatar group={group} bots={bots} size={52} />
+    <View className="flex-1 gap-0.5">
+      <Text numberOfLines={1} className="text-lg font-semibold text-foreground">{group.name}</Text>
+      <Text numberOfLines={1} className="text-muted-foreground">{names}</Text>
+    </View>
+    <Text className="text-muted-foreground">{time}</Text>
+  </Pressable>;
 }

@@ -1,5 +1,5 @@
 import type { ChannelTask } from "@ownbot/contracts";
-import { isOpenTask } from "./channel-tasks";
+import { isOpenTask } from "./channel-tasks.ts";
 
 /**
  * The group page shows who is working, which replies members are waiting for, and which runs
@@ -15,7 +15,8 @@ export function workingBots(tasks: readonly ChannelTask[]): string[] {
 /** "Writer is working", "Writer and Editor are working", "A, B and C are working". */
 export function workingSentence(names: readonly string[]): string {
   if (names.length === 0) return "";
-  const list = new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(names);
+  // Written out because the mobile engine has no Intl.ListFormat.
+  const list = names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
   return `${list} ${names.length === 1 ? "is" : "are"} working`;
 }
 

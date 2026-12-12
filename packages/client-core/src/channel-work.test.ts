@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChannelTask } from "@ownbot/contracts";
-import { awaitingReplies, pausedGroups, stopTargets, workingBots, workingSentence } from "./channel-work";
+import { awaitingReplies, pausedGroups, stopTargets, workingBots, workingSentence } from "./channel-work.ts";
 
 let next = 0;
 const id = () => `00000000-0000-4000-8000-${String(++next).padStart(12, "0")}`;

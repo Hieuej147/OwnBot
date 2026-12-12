@@ -49,6 +49,10 @@ export function SessionRoot({ children }: { children: ReactNode }) {
       void client.invalidateQueries({ queryKey: mobileChatsKey, refetchType: "none" });
       void client.invalidateQueries({ queryKey: mobileBotsKey, refetchType: "none" });
     }
+    if (change.topic === "channel") {
+      void client.invalidateQueries({ queryKey: queryKeys.channels, exact: true });
+      void client.invalidateQueries({ queryKey: queryKeys.channel(change.id) });
+    } else if (change.topic === "ready") void client.invalidateQueries({ queryKey: queryKeys.channels });
     if (change.topic !== "bots") {
       void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
       void client.invalidateQueries({ queryKey: queryKeys.vaultRequests });
