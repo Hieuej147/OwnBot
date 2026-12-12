@@ -19,10 +19,19 @@ function makeRoom(incoming: number) {
 export function downloadAttachment(request: HostRequest, file: Attachment, session: AbortSignal): Promise<string> {
   const target = new File(folder(), file.artifactId, file.name);
   if (target.exists && target.size === file.sizeBytes) return Promise.resolve(target.uri);
-  const running = pending.get(file.artifactId);
+  return store(request, `/api/artifacts/${encodeURIComponent(file.artifactId)}/content`, target, session);
+}
+
+/** A file from a bot's computer. It can change there, so it is read again each time. */
+export function downloadWorkspaceFile(request: HostRequest, path: string, name: string, session: AbortSignal): Promise<string> {
+  return store(request, path, new File(folder(), "workspace", name), session);
+}
+
+function store(request: HostRequest, path: string, target: File, session: AbortSignal): Promise<string> {
+  const running = pending.get(path);
   if (running) return running;
   const download = (async () => {
-    const response = await request(`/api/artifacts/${encodeURIComponent(file.artifactId)}/content`, { signal: session });
+    const response = await request(path, { signal: session });
     if (!response.ok) throw new HostResponseError(response.status);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength > ARTIFACT_MAX_BYTES) throw new Error("The file is larger than OwnBot allows.");
@@ -37,7 +46,7 @@ export function downloadAttachment(request: HostRequest, file: Attachment, sessi
     if (session.aborted) { if (target.exists) target.delete(); session.throwIfAborted(); }
     return target.uri;
   })();
-  pending.set(file.artifactId, download);
-  void download.catch(() => undefined).finally(() => pending.delete(file.artifactId));
+  pending.set(path, download);
+  void download.catch(() => undefined).finally(() => pending.delete(path));
   return download;
 }

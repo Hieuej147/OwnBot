@@ -57,6 +57,8 @@ export function ChatActions({ thread, onClose, onArchived }: { thread: ThreadRec
       <SheetItem icon="file" label="Rename" testID="chat-rename" onPress={() => setTitle(thread.title ?? "")} />
       <SheetItem icon="settings" label="Bot settings" testID="chat-bot-settings"
         onPress={() => { onClose(); router.push({ pathname: "/bot/[botId]", params: { botId: thread.botId } }); }} />
+      <SheetItem icon="computer" label="Bot's computer" testID="chat-computer"
+        onPress={() => { onClose(); router.push({ pathname: "/bot/[botId]/computer", params: { botId: thread.botId } }); }} />
       <SheetItem icon="close" label="Archive chat" testID="chat-archive" destructive onPress={() => setConfirming(true)} />
     </>}
     {error && <Text accessibilityRole="alert" className="px-3 py-2 text-destructive">{error}</Text>}

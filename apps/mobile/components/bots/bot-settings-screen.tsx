@@ -58,8 +58,12 @@ function BotSettings({ bot }: { bot: BotOverview }) {
         {(Object.keys(botSections) as BotSection[]).map((section) => <Row key={section} {...botSections[section]} testID={`bot-${section}`}
           onPress={() => router.push({ pathname: "/bot/[botId]/[section]", params: { botId: bot.id, section } })} />)}
       </RowGroup>}
-      <RowGroup><Row icon="clock" label="Routines" detail="Work the bot does on a schedule" testID="bot-routines"
-        onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} /></RowGroup>
+      <RowGroup>
+        <Row icon="clock" label="Routines" detail="Work the bot does on a schedule" testID="bot-routines"
+          onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} />
+        <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
+          onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />
+      </RowGroup>
       {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
       {!member && <>
         <ToggleField label="Pin to the top of chats" testID="bot-pinned" value={bot.pinned} disabled={busy}

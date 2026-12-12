@@ -47,6 +47,7 @@ function Routes() {
           <Stack.Screen name="group/[groupId]/settings" />
           <Stack.Screen name="bot/[botId]/index" />
           <Stack.Screen name="bot/[botId]/[section]" />
+          <Stack.Screen name="bot/[botId]/computer" />
           <Stack.Screen name="bot/[botId]/routines/index" />
           <Stack.Screen name="bot/[botId]/routines/[routineId]" />
           <Stack.Screen name="settings" />

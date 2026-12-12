@@ -9,7 +9,7 @@ import { IconButton } from "../inbox/screen-header";
 import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
 
-function formatSize(bytes: number) {
+export function formatSize(bytes: number) {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
 
