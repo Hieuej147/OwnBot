@@ -30,7 +30,7 @@ export function ChatScreen({ thread, request, foreground, onBack }: {
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.title, { color: theme.text }]}>{thread.title || "Chat"}</Text>
         {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
       </View>
-      <Transcript thread={chat.runtime.thread} samples={samples} />
+      <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
       {!chat.ready && !chat.error && foreground && (
         <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: theme.secondary }]}>Loading chat…</Text>
       )}
@@ -40,7 +40,8 @@ export function ChatScreen({ thread, request, foreground, onBack }: {
           <Text style={{ color: theme.text }}>{chat.error.hint}</Text>
         </View>
       )}
-      <ChatComposer ready={chat.ready} canStop={chat.canStop} stop={() => { void chat.stop(); }} />
+      <ChatComposer thread={thread} composer={chat.runtime.thread.composer} ready={chat.ready} historyVersion={chat.historyVersion}
+        canStop={chat.canStop} stop={() => { void chat.stop(); }} />
     </AssistantRuntimeProvider>
   );
 }

@@ -3,15 +3,17 @@ import { describeRunError, historyRepository, parseThreadHistoryResponse, reques
 import type { ThreadRecord } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useEffect, useRef, useState } from "react";
-import { watchThreadChanges } from "../api/changes";
 import { foregroundRequest, type HostRequest } from "../api/host";
+import { useChatChanges } from "./session-changes";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
 import { unsentText } from "./unsent-message";
 
 export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, foreground: AbortSignal | undefined) {
+  const changes = useChatChanges();
   const scope = useRef<AbortSignal | undefined>(undefined);
   const [synced, setSynced] = useState<AbortSignal>();
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [runId, setRunId] = useState<string>();
   const [error, setError] = useState<ReturnType<typeof describeRunError>>();
   const stopRequest = useRef<AbortSignal | undefined>(undefined);
@@ -60,6 +62,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         checkUnsent.current = false;
         const repository = historyRepository(history);
         threadRuntime.import(repository);
+        setHistoryVersion((version) => version + 1);
         if (unsent !== undefined) {
           sendFailed.current = true;
           if (!threadRuntime.composer.getState().text) threadRuntime.composer.setText(unsent);
@@ -73,7 +76,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         }
         setSynced(foreground);
       },
-      watch: (changed) => watchThreadChanges(scopedRequest, thread.id, signal, changed),
+      watch: (changed) => changes.watchThread(thread.id, signal, changed),
       onLoadError: (err) => {
         setSynced(undefined);
         setError(describeRunError(err instanceof Error ? err.message : undefined));
@@ -110,7 +113,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     };
     signal.addEventListener("abort", disconnect, { once: true });
     return () => closed.abort();
-  }, [agent, foreground, request, runtime, thread.id]);
+  }, [agent, changes, foreground, request, runtime, thread.id]);
 
   async function stop() {
     const signal = scope.current;
@@ -129,5 +132,5 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     }
   }
 
-  return { runtime, ready, error, canStop: !!runId && !stopping, stop };
+  return { runtime, ready, historyVersion, error, canStop: !!runId && !stopping, stop };
 }

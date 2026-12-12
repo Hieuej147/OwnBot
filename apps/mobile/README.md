@@ -19,4 +19,8 @@ Use **Show 500 samples** in a development build to exercise the message list wit
 
 `app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, AG-UI agent, and theme. Unit tests sit beside that code and run from the root with `pnpm exec vitest run apps/mobile`.
 
-The session and chat stay in memory. The current history window reloads when the app returns and the mobile client replays any active run. The composer accepts plain text. Tool steps are summaries and approval prompts direct you to the web. Pairing, secure storage, a chat list, saved history, earlier history paging, rich content, and push belong to later work.
+The session keeps a draft for each chat. When the app returns to the foreground, it reloads the current history window and replays any active run. Bot replies support Markdown, tool steps expand on tap, and attachments show their names and sizes.
+
+The **Needs you** list opens chats with pending requests. Answer approvals, questions, confirmations, and API key requests above the composer. Visuals support forms, charts, and sortable tables. Custom visuals and HTML pages open in the browser.
+
+The Maestro flows `.maestro/visual-form.yaml`, `.maestro/approval.yaml`, and `.maestro/question.yaml` start from an open, signed-in chat on a host running the fake provider fixtures.

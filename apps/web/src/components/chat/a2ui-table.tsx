@@ -1,3 +1,4 @@
+import { plainTableNumber, tableRowOrder, type TableRow, type TableSort } from "@ownbot/client-core";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconArrowDown, IconArrowUp, IconArrowsSort, IconDownload } from "@tabler/icons-react";
 import { Button } from "../ui/button";
@@ -6,46 +7,13 @@ import { Input } from "../ui/input";
 const rowEstimate = 44;
 const overscan = 280;
 const filterThreshold = 8;
-const plainNumber = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i;
-const formattedNumber = /^[+-]?\s*[$€£¥₫]?\s*[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$/;
-// "1.200" alone may be a decimal, so dots group digits only when repeated or before a dong sign.
-const dottedNumber = /^[+-]?(?:\d{1,3}(?:\.\d{3}){2,}|\d{1,3}(?:\.\d{3})*(?=\s*(?:₫|đ|vnd)$))(?:\s*(?:₫|đ|vnd))?$/i;
-const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
-type Cell = string | number;
-type Row = { label: string; values: Cell[] };
-type Sort = { column: number; direction: "ascending" | "descending" };
+export { tableRowOrder };
 
-function numberIn(text: string) {
-  if (dottedNumber.test(text)) return Number(text.replace(/[^\d+-]/g, ""));
-  if (!plainNumber.test(text) && !formattedNumber.test(text)) return;
-  const value = Number(text.replace(/[$€£¥₫,%\s]/g, ""));
-  return Number.isFinite(value) ? value : undefined;
-}
-
-export function tableRowOrder(rows: Row[], query: string, sort: Sort | undefined) {
-  const match = query.trim().toLowerCase();
-  const indices = rows.flatMap((row, index) => [row.label, ...row.values].some((value) =>
-    String(value).toLowerCase().includes(match)) ? [index] : []);
-  if (!sort) return indices;
-  const cells = rows.map(({ label, values }) => {
-    const value = String((sort.column === 0 ? label : values[sort.column - 1]) ?? "").trim();
-    return { value, number: numberIn(value) };
-  });
-  return indices.sort((left, right) => {
-    const a = cells[left]!;
-    const b = cells[right]!;
-    if (!a.value || !b.value) return Number(!a.value) - Number(!b.value);
-    const compared = a.number !== undefined && b.number !== undefined ? a.number - b.number
-      : a.number !== undefined ? -1 : b.number !== undefined ? 1 : collator.compare(a.value, b.value);
-    return sort.direction === "ascending" ? compared : -compared;
-  });
-}
-
-export function tableCsv(columns: string[], rows: Row[], order: number[]) {
-  const encode = (cells: Cell[]) => cells.map((cell) => {
+export function tableCsv(columns: string[], rows: TableRow[], order: number[]) {
+  const encode = (cells: TableRow["values"]) => cells.map((cell) => {
     const text = String(cell);
     const formulaPrefix = /^[=+\-@]/.test(text.trimStart()) || /^[\t\r]/.test(text);
-    const numeric = plainNumber.test(text) && Number.isFinite(Number(text));
+    const numeric = plainTableNumber.test(text) && Number.isFinite(Number(text));
     const escaped = formulaPrefix && !numeric ? `'${text}` : text;
     return `"${escaped.replaceAll('"', '""')}"`;
   }).join(",");
@@ -63,10 +31,10 @@ function downloadCsv(title: string, csv: string) {
 }
 
 export default function DataTable({ title, columns, rows, renderRow }: {
-  title: string; columns: string[]; rows: Row[]; renderRow: (index: number, position: number) => ReactNode;
+  title: string; columns: string[]; rows: TableRow[]; renderRow: (index: number, position: number) => ReactNode;
 }) {
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<Sort>();
+  const [sort, setSort] = useState<TableSort>();
   const filterable = rows.length > filterThreshold;
   const order = useMemo(() => tableRowOrder(rows, filterable ? query : "", sort), [rows, filterable, query, sort]);
   const count = order.length;

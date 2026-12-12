@@ -3,8 +3,9 @@ import {
   type AgentSubscriber, type RunAgentInput, type RunAgentParameters,
 } from "@ag-ui/client";
 import { agentRunPath, threadReplayPath } from "@ownbot/client-core";
-import type { ThreadHistoryActiveRun, ThreadRecord } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, type ThreadHistoryActiveRun, type ThreadRecord } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
+import { ATTACHMENTS_ACTIVITY } from "../content/surface-events";
 import { frameRunResponse, type ScheduleFrame } from "./run-stream";
 
 export class ThreadAgent extends HttpAgent {
@@ -60,6 +61,12 @@ export class ThreadAgent extends HttpAgent {
   override detachActiveRun(): Promise<void> {
     this.abortController.abort();
     return super.detachActiveRun();
+  }
+
+  protected override requestInit(input: RunAgentInput): RequestInit {
+    const messages = input.messages.filter((message) => message.role !== "activity" ||
+      ![A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ATTACHMENTS_ACTIVITY].includes(message.activityType));
+    return super.requestInit({ ...input, messages });
   }
 
   private frameResponse(response: Response, signal: AbortSignal, history: RunAgentInput["messages"]) {

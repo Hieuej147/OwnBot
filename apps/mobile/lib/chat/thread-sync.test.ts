@@ -1,7 +1,7 @@
 /// <reference lib="es2024.promise" />
 
 import { expect, test, vi } from "vitest";
-import { watchThreadChanges } from "../api/changes";
+import { watchHostChanges } from "../api/changes";
 import { startThreadSync } from "./thread-sync";
 
 test("coalesces change hints during a run, polls once per minute, and stops in the background", async () => {
@@ -39,7 +39,7 @@ test("coalesces change hints during a run, polls once per minute, and stops in t
   }
 });
 
-test("refreshes only on ready and changes to the selected thread's topic", async () => {
+test("publishes ready and typed changes through the shared feed", async () => {
   const selected = "00000000-0000-4000-8000-000000000001";
   const payload = `event: ready\r\ndata:\r\n\r\nevent: changed\ndata: {"topic":"bots"}\n\n` +
     `event: changed\ndata: {"topic":"thread","id":"00000000-0000-4000-8000-000000000002"}\n\n` +
@@ -48,8 +48,9 @@ test("refreshes only on ready and changes to the selected thread's topic", async
   const request = vi.fn(async () => new Response(payload, { headers: { "content-type": "text/event-stream" } }));
   const scope = new AbortController();
   const refresh = vi.fn();
-  await watchThreadChanges(request, selected, scope.signal, refresh);
-  expect(refresh).toHaveBeenCalledTimes(2);
+  await watchHostChanges(request, scope.signal, refresh);
+  expect(refresh.mock.calls).toEqual([[], [{ topic: "bots" }],
+    [{ topic: "thread", id: "00000000-0000-4000-8000-000000000002" }], [{ topic: "thread", id: selected }]]);
   expect(request).toHaveBeenCalledExactlyOnceWith("/api/events", { headers: { Accept: "text/event-stream" }, signal: scope.signal });
 });
 

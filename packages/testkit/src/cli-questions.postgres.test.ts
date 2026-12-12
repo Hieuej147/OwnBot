@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { createApp } from "@ownbot/server";
-import { ApprovalInboxSchema, backgroundJobKey, ChannelRecordSchema, ChannelTaskSchema, ChannelWaitingSchema, type AnswerQuestionBody, type BackgroundJob, type ConfirmBlock } from "@ownbot/contracts";
+import { ApprovalInboxAnswerResponseSchema, ApprovalInboxSchema, backgroundJobKey, ChannelRecordSchema, ChannelTaskSchema, ChannelWaitingSchema, type AnswerQuestionBody, type BackgroundJob, type ConfirmBlock } from "@ownbot/contracts";
 import { answerCliQuestion, createBot, createDb, deleteUsersByIds, getRunForThreadUser, insertPolicyRule, jobOutbox, listAuditEvents, listThreadInterrupts, runInterrupts, runs as storedRuns } from "@ownbot/db";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
 import { createCliRuntime } from "@ownbot/runner/executor/cli-runtime.ts";
@@ -136,13 +136,17 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
             const replies = await Promise.all([call(path, "POST", body), call(path, "POST", body)]);
             expect(replies.filter(({ status }) => status === 202)).toHaveLength(1);
             expect(replies.find(({ status }) => status !== 202)?.status).toBeOneOf([400, 404]);
-            expect(await replies.find(({ status }) => status === 202)!.json()).toEqual({ runId, threadId });
+            expect(ApprovalInboxAnswerResponseSchema.parse(await replies.find(({ status }) => status === 202)!.json())).toEqual({ runId, threadId });
+            expect(ApprovalInboxSchema.parse(await (await call("/api/approvals/inbox")).json()).items
+              .some((entry) => entry.interruptId === interruptId)).toBe(false);
             expect(await answerCliQuestion(db, { userId, botId: bot.id, threadId, interruptId }, body)).toBeNull();
           } else if (operation === "skip") {
             expect((await call(path, "POST", { skipped: true })).status).toBe(202);
           } else if (operation === "expire") {
             await db.update(runInterrupts).set({ expiresAt: new Date(0) }).where(and(eq(runInterrupts.userId, userId), eq(runInterrupts.id, interruptId)));
             expect((await call(path, "POST", body)).status).toBe(404);
+            expect(ApprovalInboxSchema.parse(await (await call("/api/approvals/inbox")).json()).items
+              .some((entry) => entry.interruptId === interruptId)).toBe(false);
           } else if (operation === "lose lease") {
             await db.update(storedRuns).set({ leaseUntil: new Date(0) }).where(and(eq(storedRuns.threadId, threadId), eq(storedRuns.id, runId)));
             expect(await recoverWorkerLeases(db, userId)).toEqual({ settled: 1, requeued: 0 });

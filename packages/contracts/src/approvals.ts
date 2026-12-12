@@ -148,6 +148,7 @@ export const AnswerApprovalBodySchema = z.union([
   AnswerQuestionBodySchema,
 ]);
 export type AnswerApprovalBody = z.infer<typeof AnswerApprovalBodySchema>;
+export const ApprovalInboxAnswerResponseSchema = z.object({ threadId: z.string().uuid(), runId: z.string().uuid() }).strict();
 
 // "Always allow" on a tool card and the bot's Permissions section.
 /** Only a tool and its optional stored interrupt may be supplied by the client. */

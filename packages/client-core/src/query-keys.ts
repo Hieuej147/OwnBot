@@ -43,6 +43,7 @@ export const queryKeys = {
   teamApprovals: ["admin", "approvals"] as const,
   approvals: ["approvals"] as const,
   approvalInbox: ["approvals", "inbox"] as const,
+  vaultRequests: ["vault", "requests"] as const,
   audit: (scope: "mine" | "everyone", filters: Record<string, string | undefined>) => ["audit", scope, filters] as const,
   usage: (p: UsageQuery) => ["usage", p.from, p.to, p.groupBy, ...(p.provider ? [p.provider] : [])] as const,
 };

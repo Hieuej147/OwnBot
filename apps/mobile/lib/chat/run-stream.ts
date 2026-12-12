@@ -1,6 +1,7 @@
 import { EventType, type BaseEvent, type RunAgentInput } from "@ag-ui/client";
 import { createSnapshotNormalizer } from "@ownbot/client-core";
 import { readSse } from "../api/sse";
+import { createContentEventNormalizer } from "../content/surface-events";
 
 export type ScheduleFrame = (flush: () => void) => () => void;
 
@@ -31,6 +32,7 @@ export function frameRunResponse(
   if (!response.ok) return response;
   const encoder = new TextEncoder();
   const normalize = createSnapshotNormalizer(history);
+  const contentEvent = createContentEventNormalizer();
   const cancelRead = new AbortController();
   const reading = AbortSignal.any([signal, cancelRead.signal]);
   let pending: TextDelta | undefined;
@@ -51,7 +53,9 @@ export function frameRunResponse(
           if (!raw || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string") {
             throw new Error("OwnBot sent an invalid run event.");
           }
-          for (const event of normalize(raw as BaseEvent)) {
+          for (const normalized of normalize(raw as BaseEvent)) {
+            const event = contentEvent(normalized);
+            if (!event) continue;
             if (isTextDelta(event)) {
               if (pending?.messageId === event.messageId && pending.subagentRunId === event.subagentRunId) {
                 pending.delta += event.delta;
