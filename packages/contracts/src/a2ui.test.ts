@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
 import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, UiShowCompositionInputSchema,
-  UiShowHelpSchema, UiShowInputSchema, buildA2uiCompositionPreview, readA2uiTemplate, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
+  CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, HtmlPageSurfaceSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
+  applyA2uiDataUpdates, buildA2uiCompositionPreview, canReplaceA2uiSurface,
+  readA2uiTemplate, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
   type A2uiActionRequest,
 } from "./a2ui.ts";
 
@@ -12,6 +14,44 @@ const comparison = {
   template: "comparison", summary: "B is cheaper.",
   data: { title: "Plans", columns: ["Cost"], items: [{ label: "B", values: ["$12"] }] },
 };
+const updateTarget = { surfaceId: crypto.randomUUID(), expectedRevision: 1 };
+
+test("applies ordered data edits to a copy and accepts legacy sets", () => {
+  const model = { "x/y~": ["A", "B"], meta: { extra: true } };
+  const patch = UiUpdateInputSchema.parse({ ...updateTarget, dataUpdates: [
+    { path: "/meta/title", value: "Example" },
+    { op: "append", path: "/x~1y~0", value: ["C", { count: 3 }] },
+    { op: "remove", path: "/x~1y~0/0" },
+    { op: "set", path: "/x~1y~0/0", value: "Updated" },
+    { op: "remove", path: "/meta/extra" },
+  ] });
+  expect(applyA2uiDataUpdates(model, patch.dataUpdates!)).toEqual({ "x/y~": ["Updated", "C", { count: 3 }], meta: { title: "Example" } });
+  expect(model).toEqual({ "x/y~": ["A", "B"], meta: { extra: true } });
+  for (const path of ["/x~1y~0/01", "/x~1y~0/5", "/x~1y~0/length", "/missing/item"]) {
+    expect(applyA2uiDataUpdates(model, [{ op: "remove", path }])).toBeNull();
+  }
+  expect(applyA2uiDataUpdates(model, [{ op: "append", path: "/meta", value: [1] }])).toBeNull();
+});
+
+test("validates strict component and data patch shapes, safe paths, and entry limits", () => {
+  const set = { op: "set", component: { id: "heading", component: "Text", text: "New heading" } };
+  const remove = { op: "remove", id: "old-heading" };
+  expect(UiUpdateInputSchema.parse({ ...updateTarget, componentUpdates: [set, remove] }).componentUpdates).toEqual([set, remove]);
+  for (const componentUpdates of [[], [set, { ...remove, extra: true }], [{ ...set, component: { id: "a", component: "Text" } }],
+    Array.from({ length: 301 }, () => set)]) {
+    expect(UiUpdateInputSchema.safeParse({ ...updateTarget, componentUpdates }).success).toBe(false);
+  }
+  const unsafePaths = ["/model/__proto__", "/model/prototype/key", "/constructor/0", "/", "model/key", "/model/~2"];
+  for (const dataUpdates of [
+    ...unsafePaths.map((path) => [{ op: "remove", path }]),
+    [{ op: "set", path: "/model" }], [{ path: "/model" }],
+    [{ op: "append", path: "/model", value: "item" }], [{ op: "remove", path: "/model", value: null }],
+    [{ op: "append", path: "/model", value: [JSON.parse('{"__proto__":{"polluted":true}}')] }],
+    Array.from({ length: 301 }, () => ({ op: "remove", path: "/model" })),
+  ]) {
+    expect(UiUpdateInputSchema.safeParse({ ...updateTarget, dataUpdates }).success).toBe(false);
+  }
+});
 
 test("resolves escaped JSON pointers and nested collection scopes with shared template data schemas", () => {
   const input = {
@@ -38,6 +78,97 @@ test("resolves escaped JSON pointers and nested collection scopes with shared te
 });
 
 const compose = (components: unknown[], data: unknown = {}) => ({ components, data, summary: "Display only." });
+
+test("validates combo points and optional stats changes and trends in both catalog branches", () => {
+  const data = { title: "Traffic", kind: "combo", secondaryUnit: "%", series: [
+    { label: "Visits", kind: "bar" }, { label: "Conversion", kind: "line", axis: "secondary" },
+  ], points: [{ label: "Monday", values: [120, 15] }] };
+  const chart = { template: "chart", data, summary: "Monday traffic" };
+  expect(UiShowInputSchema.parse(chart)).toEqual(chart);
+  expect(UiShowPreviewInputSchema.safeParse({ ...chart, data: { ...data, points: [] } }).success).toBe(true);
+  expect(UiShowInputSchema.safeParse({ ...chart, data: { ...data, points: [{ label: "Monday", values: [120] }] } }).success).toBe(false);
+  expect(UiShowInputSchema.safeParse({ ...chart, data: { ...data, series: [{ label: "Visits", kind: "area" }] } }).success).toBe(false);
+  const metric = { label: "Visits", value: "120", trend: [100, 120], change: { value: "+20", direction: "up", tone: "good" } };
+  for (const variant of [metric, { ...metric, trend: [0, Infinity] }, { ...metric, trend: [0] },
+    { ...metric, trend: Array(61).fill(0) }, { ...metric, change: { ...metric.change, direction: "right" } }]) {
+    const data = { title: "Traffic", items: [variant] };
+    const expected = variant === metric;
+    expect(UiShowInputSchema.safeParse({ template: "stats", data, summary: "Traffic" }).success).toBe(expected);
+    expect(UiShowInputSchema.safeParse(compose([{ id: "root", component: "Stats", data }])).success).toBe(expected);
+  }
+  expect(UiShowInputSchema.safeParse({ ...comparison, data: { ...comparison.data, items: [{ label: "C", values: [""] }] } }).success).toBe(true);
+});
+
+test("validates new blocks and preserves grid placement reading order in the preview", () => {
+  const components = [
+    { id: "root", component: "Grid", columns: 3, columnsNarrow: 2, gap: "none", children: [
+      { componentId: "alert", colSpan: 2, rowSpan: 2 }, "steps", "details",
+    ] },
+    { id: "alert", component: "Alert", tone: "warning", title: "Delay", text: "Allow extra time." },
+    { id: "steps", component: "Steps", items: [{ label: "Review", detail: "Check the report.", status: "current" }] },
+    { id: "details", component: "Collapsible", title: "Commands", child: "commands", open: true },
+    { id: "commands", component: "Column", wrap: false, padding: "small", gap: "large", children: ["icon", "code"] },
+    { id: "icon", component: "Icon", name: "lock" },
+    { id: "code", component: "Code", text: "  echo hello\n", language: "sh", weight: 2 },
+  ];
+  const input = UiShowCompositionInputSchema.parse({ ...compose(components), width: "wide" });
+  expect(resolveA2uiComposition(input)?.children.map(({ component, placement }) => [component.id, placement?.colSpan ?? 1])).toEqual([
+    ["alert", 2], ["steps", 1], ["details", 1],
+  ]);
+  expect(buildA2uiCompositionPreview(components.slice(0, 3), {}, "Preview", "wide")).toMatchObject({
+    width: "wide", components: [{ children: [{ componentId: "preview-1", colSpan: 2, rowSpan: 2 }, "preview-2"] }, {}, {}],
+  });
+  const grid = components[0]!;
+  for (const change of [{ columns: 7 }, { columns: 1 }, { columnsNarrow: 3 }, { gap: "2px" },
+    { children: [{ componentId: "alert", rowSpan: 0 }, "steps", "details"] }]) {
+    expect(UiShowCompositionInputSchema.safeParse(compose([{ ...grid, ...change }, ...components.slice(1)])).success).toBe(false);
+  }
+  for (const props of [{ weight: 0 }, { weight: 13 }, { wrap: "yes" }, { padding: "10px" }]) {
+    expect(UiShowCompositionInputSchema.safeParse(compose([{ id: "root", component: "Column", children: [], ...props }])).success).toBe(false);
+  }
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, width: "100vw" }).success).toBe(false);
+});
+
+test("bounds Custom HTML and repeated instances and resolves literal or per-instance JSON", () => {
+  const custom = { id: "widget", component: "Custom", title: "Widget", html: "<div>Example</div>", data: { path: "details" } };
+  const root = { id: "root", component: "Grid", columns: "auto", minItemWidth: "small", children: { componentId: "widget", path: "/items" } };
+  const input = compose([root, custom], { items: [{ details: [1, true] }, { details: { label: "Second" } }] });
+  const resolved = resolveA2uiComposition(UiShowCompositionInputSchema.parse(input));
+  expect(resolved?.children.map(({ component }) => component)).toMatchObject([{ data: [1, true] }, { data: { label: "Second" } }]);
+  const alone = { ...custom, id: "root", data: { label: "Literal JSON" } };
+  expect(UiShowCompositionInputSchema.safeParse(compose([alone])).success).toBe(true);
+  expect(UiShowCompositionInputSchema.safeParse(compose([{ ...alone, html: "é".repeat(32 * 1024) }])).success).toBe(true);
+  for (const html of [" ", "<div>\0</div>", "\ud800", "é".repeat(32 * 1024 + 1), 'const apiKey = "ghp_fixture123456789012"']) {
+    expect(UiShowCompositionInputSchema.safeParse(compose([{ ...alone, html }])).success).toBe(false);
+  }
+  for (const count of [8, 9]) {
+    expect(UiShowCompositionInputSchema.safeParse({ ...input, data: { items: Array(count).fill({ details: null }) } }).success).toBe(count === 8);
+  }
+  expect(UiShowCompositionInputSchema.safeParse(compose([{ ...alone, data: { path: "/constructor" } }])).success).toBe(false);
+  expect(buildA2uiCompositionPreview([root, custom], input.data, "Preview")).toMatchObject({ components: [
+    { component: "Grid" }, { component: "Text", text: "Building Widget…" }, { component: "Text", text: "Building Widget…" },
+  ] });
+});
+
+test("validates bounded Custom JSON edits only on the action's writable path", () => {
+  const components = [
+    { id: "root", component: "Column", children: ["seat", "ok"] },
+    { id: "seat", component: "Custom", title: "Seat selection", html: "<canvas></canvas>", value: { path: "/selection" } },
+    { id: "ok", component: "Button", child: "label", action: { event: { name: "reserve", context: {
+      seat: { path: "/selection" }, note: { path: "/note" },
+    } } } },
+    { id: "label", component: "Text", text: "Reserve seat" },
+  ];
+  const input = UiShowCompositionInputSchema.parse(compose(components, { selection: null, note: "Available" }));
+  const values = { seat: { aisle: false, position: [1, 2], name: "A2" } };
+  const request = A2uiActionRequestSchema.parse({ componentId: "ok", actionId: "reserve", revision: 1, idempotencyKey: crypto.randomUUID(), values });
+  expect(resolveA2uiAction(input, request)).toMatchObject({ context: { ...values, note: "Available" } });
+  expect(resolveA2uiAction(input, { ...request, componentId: "seat" })).toEqual({ error: "unknown_action" });
+  expect(resolveA2uiAction(input, { ...request, values: { note: values.seat } })).toEqual({ error: "invalid_action_values" });
+  for (const value of ["界".repeat(3000), { x: NaN }, JSON.parse('{"__proto__":{"seat":true}}'), { apiKey: "fixture" }]) {
+    expect(CustomValueSchema.safeParse(value).success).toBe(false);
+  }
+});
 
 const formComponents = [
   { id: "root", component: "Column", children: ["topic", "limit", "send"] },
@@ -222,6 +353,34 @@ test("HTML input bounds Unicode text and height and refuses extra fields", () =>
   }
   expect(safeRichUiArguments("html_render", input)).toBe("{}");
   expect(safeRichUiArguments("tool_call", { id: "ownbot.html_render", arguments: input })).toBe('{"id":"ownbot.html_render","arguments":{}}');
+});
+
+test("HTML pages accept strict replacement targets and keep legacy references readable", () => {
+  const input = { title: "Calculator", summary: "Adds two values.", html: "<p>2</p>" };
+  expect(HtmlRenderInputSchema.parse({ ...input, replace: updateTarget }).replace).toEqual(updateTarget);
+  for (const replace of [{ surfaceId: updateTarget.surfaceId }, { ...updateTarget, expectedRevision: 0 }, { ...updateTarget, html: "extra" }]) {
+    expect(HtmlRenderInputSchema.safeParse({ ...input, replace }).success).toBe(false);
+  }
+  const stored = { surfaceId: updateTarget.surfaceId, revision: 1, toolCallId: "original", anchorMessageId: "anchor",
+    botName: "Scout", htmlPage: { title: input.title }, summary: input.summary };
+  expect(HtmlPageSurfaceSchema.parse(stored)).toEqual(stored);
+  const replacement = HtmlPageSurfaceSchema.parse({ ...stored, revision: 2, mutationToolCallId: "replace", htmlPage: {
+    title: "Updated calculator", artifactId: crypto.randomUUID(),
+  } });
+  expect(canReplaceA2uiSurface(stored, replacement)).toBe(true);
+  expect(canReplaceA2uiSurface(stored, { ...replacement, anchorMessageId: "other" })).toBe(false);
+  expect(canReplaceA2uiSurface(stored, { ...replacement, revision: 3 })).toBe(false);
+  expect(canReplaceA2uiSurface(stored, { ...replacement, htmlPage: stored.htmlPage })).toBe(false);
+});
+
+test("HTML reply messages preserve plain text and refuse invalid or extra fields", () => {
+  for (const text of ["a", " <b>Details</b>\nNext line ", "x".repeat(HTML_PAGE_REPLY_MAX_CHARS)]) {
+    expect(HtmlPageMessageSchema.parse({ type: "suggest-reply", text })).toEqual({ type: "suggest-reply", text });
+  }
+  for (const text of ["", "  ", "x".repeat(HTML_PAGE_REPLY_MAX_CHARS + 1), "\ud800", "abc\0def", 12]) {
+    expect(HtmlPageMessageSchema.safeParse({ type: "suggest-reply", text }).success).toBe(false);
+  }
+  expect(HtmlPageMessageSchema.safeParse({ type: "suggest-reply", text: "Hi", send: true }).success).toBe(false);
 });
 
 test("stores only allowlisted metadata for direct and catalog UI calls", () => {

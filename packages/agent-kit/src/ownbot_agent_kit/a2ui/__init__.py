@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 import json
-from typing import Any
+from typing import Any, Literal
 
 from ag_ui.core.events import ActivitySnapshotEvent
 from ag_ui_a2ui_toolkit import create_surface, update_components, update_data_model
@@ -14,9 +14,12 @@ ACTIVITY_TYPE = "a2ui-surface"
 MAX_BYTES = 256 * 1024
 _REQUIRED_PROPS = {
     "Column": ("children",), "Row": ("children",), "Card": ("child",), "List": ("children",),
+    "Grid": ("columns", "children"),
     "Text": ("text",), "Divider": (), "Image": ("alt",), "Icon": ("name",), "Tabs": ("tabs",),
     "Link": ("label", "url"), "Table": ("data",), "Chart": ("data",), "Stats": ("data",),
     "Progress": ("label", "value"), "Badge": ("label",), "Itinerary": ("data",),
+    "Alert": ("tone", "text"), "Steps": ("items",), "Collapsible": ("title", "child"),
+    "Code": ("text",), "Custom": ("title", "html"),
     "TextField": ("label", "value"), "ChoicePicker": ("value", "options"),
     "CheckBox": ("label", "value"), "Slider": ("value", "max"), "DateTimeInput": ("value",),
     "Button": ("child", "action"),
@@ -44,9 +47,14 @@ class A2uiSurface:
     components: list[dict[str, Any]]
     summary: str
     data: dict[str, Any] = field(default_factory=dict)
+    width: Literal["normal", "wide", "full"] | None = None
 
     def as_tool_arguments(self) -> dict[str, Any]:
         arguments = {"components": self.components, "data": self.data, "summary": self.summary}
+        if self.width is not None:
+            if self.width not in ("normal", "wide", "full"):
+                raise A2uiValidationError(("invalid_width",))
+            arguments["width"] = self.width
         _check_size(arguments)
         if not isinstance(self.data, dict) or not isinstance(self.summary, str):
             raise A2uiValidationError(("invalid_shape",))
@@ -71,6 +79,8 @@ class A2uiSurface:
             ],
             "summary": arguments["summary"],
         }
+        if "width" in arguments:
+            envelope["width"] = arguments["width"]
         _check_size(envelope)
         return envelope
 

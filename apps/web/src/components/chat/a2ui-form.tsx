@@ -1,6 +1,6 @@
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import {
-  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType,
+  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType, retainA2uiFormEdits,
   type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiRenderComponent, type A2uiRenderNode,
 } from "@ownbot/contracts";
 import { ApiError } from "../../lib/chat/surface-actions";
@@ -30,6 +30,14 @@ function useFormField<Value extends string | string[] | number | boolean>(path: 
 export function useA2uiBoundText(path: string | undefined, text: string) {
   const value = useContext(SurfaceFormContext).values.get(path ?? "");
   return typeof value === "string" ? value : text;
+}
+
+export function useA2uiCustomValue(path: string | undefined, initialValue: A2uiActionValue | undefined) {
+  const form = useContext(SurfaceFormContext);
+  return {
+    value: path !== undefined && form.values.has(path) ? form.values.get(path) : initialValue,
+    onValue: path === undefined || form.disabled ? undefined : (value: A2uiActionValue) => form.update(path, value),
+  };
 }
 
 function ChoicePicker({ component, valuePath }: Props<"ChoicePicker">) {
@@ -112,18 +120,26 @@ function actionError(error: unknown) {
   }
 }
 
-export function SurfaceComposition({ input, children, revision, submitAction }: {
-  input: A2uiComposition; children: ReactNode; revision: number; submitAction: SubmitSurfaceAction | undefined;
+export function SurfaceComposition({ input, root, children, revision, submitAction }: {
+  input: A2uiComposition; root: A2uiRenderNode; children: ReactNode; revision: number; submitAction: SubmitSurfaceAction | undefined;
 }) {
-  const [values, setValues] = useState(() => new Map<string, A2uiActionValue>());
+  const [edits, setEdits] = useState(() => ({ revision, root, values: new Map<string, A2uiActionValue>(), sent: new Set<string>() }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+  let values = edits.values;
+  if (edits.revision !== revision) {
+    // A sent value stays on screen until the bot's next update, then the bot's data shows.
+    values = retainA2uiFormEdits(edits.root, root, new Map([...values].filter(([path]) => !edits.sent.has(path))));
+    setEdits({ revision, root, values, sent: new Set() });
+    setError(undefined);
+  }
   const inFlight = useRef(false);
   const attempt = useRef<{ payload: string; key: string } | undefined>(undefined);
 
   async function dispatch(componentId: string, actionId: string) {
     if (!submitAction || inFlight.current) return;
-    const fields = a2uiActionBindings(input, componentId).flatMap(({ key, path }) => values.has(path) ? [[key, values.get(path)]] : []);
+    const sent = a2uiActionBindings(input, componentId).filter(({ path }) => values.has(path));
+    const fields = sent.map(({ key, path }) => [key, values.get(path)]);
     const action = { componentId, actionId, revision, values: Object.fromEntries(fields) };
     const payload = JSON.stringify(action);
     const key = attempt.current?.payload === payload ? attempt.current.key : crypto.randomUUID();
@@ -136,6 +152,8 @@ export function SurfaceComposition({ input, children, revision, submitAction }: 
     try {
       await submitAction(request.data);
       attempt.current = undefined;
+      setEdits((previous) => previous.revision === revision
+        ? { ...previous, sent: new Set([...previous.sent, ...sent.map(({ path }) => path)]) } : previous);
     } catch (cause) {
       setError(actionError(cause));
     } finally {
@@ -145,7 +163,8 @@ export function SurfaceComposition({ input, children, revision, submitAction }: 
   }
 
   return <SurfaceFormContext.Provider value={{ values, disabled: !submitAction || pending,
-    update: (path, value) => setValues((previous) => new Map(previous).set(path, value)),
+    update: (path, value) => setEdits((previous) => ({ ...previous, values: new Map(previous.values).set(path, value),
+      sent: new Set([...previous.sent].filter((entry) => entry !== path)) })),
     dispatch: (componentId, actionId) => { void dispatch(componentId, actionId); },
   }}>
     {children}

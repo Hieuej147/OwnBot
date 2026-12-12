@@ -10,7 +10,7 @@
   </head>
   <body>
     <script>
-      let page, media, height, link, pending = false;
+      let page, media, bridgeKey, height, link, pending = false;
       window.addEventListener("message", (event) => {
         const data = event.data;
         if (!data || typeof data !== "object") return;
@@ -18,6 +18,7 @@
           if (page?.srcdoc === data.html) return;
           height = link = undefined;
           media = data.media;
+          bridgeKey = data.bridgeKey;
           page = document.createElement("iframe");
           page.title = "Page content";
           page.setAttribute("sandbox", "allow-scripts");
@@ -28,6 +29,13 @@
           return;
         }
         if (!page || event.source !== page.contentWindow || event.origin !== "null" || Object.keys(data).length !== 2) return;
+        if (data.type === "custom-port") {
+          if (bridgeKey && data.key === bridgeKey && event.ports.length === 1) {
+            parent.postMessage(data, "*", [event.ports[0]]);
+            bridgeKey = undefined;
+          }
+          return;
+        }
         if (data.type === "page-media") {
           if (media && data.key === media.key && event.ports.length === 1) {
             event.ports[0].postMessage(media.files);

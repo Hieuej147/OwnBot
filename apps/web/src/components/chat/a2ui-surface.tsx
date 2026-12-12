@@ -113,12 +113,14 @@ function StoredVisual({ surface, surfaceId, threadId, live, partial, loading, ru
   useEffect(() => {
     if (near && stale && !live) void refetch();
   }, [near, stale, live, refetch, surface?.revision]);
-  const body = surface && data && "a2ui_operations" in data && !stale ? data : live ?? partial;
+  const cached = surface && data && "a2ui_operations" in data ? data : undefined;
+  const body = cached && (!live || cached.revision >= live.revision) ? cached : live ?? partial;
   const submitAction = useCallback(async (action: A2uiActionRequest) => {
     await submitThreadSurfaceAction(threadId, surfaceId, action);
     await queryClient.invalidateQueries({ queryKey: queryKeys.threadMessages(threadId) });
   }, [queryClient, surfaceId, threadId]);
-  return <Visual surface={surface} body={body} region={region} loading={loading} submitAction={earlier || running ? undefined : submitAction} />;
+  return <Visual surface={surface} body={body} region={region} loading={loading}
+    submitAction={earlier || running || (cached === body && stale) ? undefined : submitAction} />;
 }
 
 function SurfaceSummary({ summary }: { summary: string }) {
@@ -137,7 +139,9 @@ function Visual({ surface, body, region, loading, submitAction }: {
   const summary = body?.summary ?? surface?.summary;
   const fallback = loading ?? (summary && <SurfaceSummary summary={summary} />);
   const drawing = body !== undefined && surface === undefined;
-  return <section ref={region} aria-label={botName ? `Visual from ${botName}` : undefined} className={visualClass}>
+  const width = body?.width ?? surface?.width ?? "normal";
+  return <section ref={region} aria-label={botName ? `Visual from ${botName}` : undefined} data-width={width}
+    className={width === "normal" ? visualClass : "a2ui-visual my-2 w-full min-w-0"}>
     <div className="min-w-0 space-y-3" data-drawing={drawing || undefined}>
       {closed ? <><p className="text-sm font-medium">Visual closed</p>{summary && <SurfaceSummary summary={summary} />}</>
         : <Suspense fallback={fallback}>

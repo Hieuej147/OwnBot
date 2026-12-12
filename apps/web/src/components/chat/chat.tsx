@@ -1,5 +1,5 @@
-import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
-import type { ReactNode } from "react";
+import { AuiIf, ThreadPrimitive, useAuiState } from "@assistant-ui/react";
+import { useRef, type ReactNode } from "react";
 import type { Bot } from "../../lib/bots/types";
 import { STEERABLE_PROVIDERS } from "@ownbot/contracts";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
@@ -20,6 +20,7 @@ import WaitingForYou from "../approvals/waiting";
 import SkillQuestionCard from "./skill-question-card";
 import { SecretRequestCard } from "../approvals/secret-request-card";
 import { useSecretRequests } from "../../lib/governance/vault-queries";
+import { PageReplyContext, type SuggestPageReply } from "./page-reply";
 
 const CONTENT_WIDTH = "mx-auto w-full max-w-3xl px-4 md:px-6";
 
@@ -33,20 +34,24 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
 }) {
   const { data } = useChatHistory(threadId);
   const secretRequests = useSecretRequests();
+  const pageReply = useRef<SuggestPageReply | null>(null);
+  // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
+  const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
   const skillLearning = data?.skillLearning;
   const activityMotion = motion === "hatch" || motion === "waiting" || motion === "failed" || motion === "rate-limited"
     ? motion : undefined;
   return (
-    <ThreadReactionsProvider>
+    <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
         {overlay}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <ThreadPrimitive.Viewport className="min-h-0 flex-1 overflow-y-auto">
+          <ThreadPrimitive.Viewport className="@container/chat-pane min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className={cn(CONTENT_WIDTH, "py-6")}>
               <AuiIf condition={({ thread }) => thread.isLoading && !thread.isRunning && thread.messages.length === 0}>
                 <ChatSkeleton />
               </AuiIf>
-              {!data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
+              {opening && <ChatSkeleton />}
+              {!opening && !data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
                 <EmptyChat bot={bot} motion={motion} />
               </AuiIf>}
               <TurnStepsProvider bot={bot} motion={activityMotion} waitingApproval={waitingApproval}>
@@ -69,9 +74,9 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
             <SecretRequestCard key={request.id} request={request} answer={secretRequests.answer} />
           ))}
           <AwaitingReplies />
-          <Composer busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
+          <Composer opening={opening} busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
         </div>
       </ThreadPrimitive.Root>
-    </ThreadReactionsProvider>
+    </PageReplyContext.Provider></ThreadReactionsProvider>
   );
 }

@@ -5,7 +5,7 @@ import {
   readRichUiPreview, resolveA2uiComposition, type A2uiSurface, type RichUiPreview,
 } from "@ownbot/contracts";
 import { FakeArtifactStore } from "@ownbot/adapters";
-import { getThreadSurface, type Db } from "@ownbot/db";
+import { getArtifact, getThreadSurface, type Db } from "@ownbot/db";
 import { createUiShowRun } from "./ui-show.ts";
 import { createRichUiPreview, richUiPreviewFrame } from "./rich-ui-preview.ts";
 import { uiShowHelp } from "./ui-show-help.ts";
@@ -13,11 +13,11 @@ import { uiShowHelp } from "./ui-show-help.ts";
 const input = { template: "stats", data: { title: "Totals", items: [{ label: "Count", value: "12" }] }, summary: "Count is 12." };
 const userId = crypto.randomUUID();
 const threadId = crypto.randomUUID();
-vi.mock("@ownbot/db", async (load) => ({ ...await load<typeof import("@ownbot/db")>(), getThreadSurface: vi.fn() }));
+vi.mock("@ownbot/db", async (load) => ({ ...await load<typeof import("@ownbot/db")>(), getThreadSurface: vi.fn(), getArtifact: vi.fn() }));
 const run = (store?: FakeArtifactStore) => createUiShowRun({
   db: {} as never, userId, threadId, botName: "Scout",
   ...(store ? { pages: {
-    store, maxBytes: HTML_RENDER_MAX_BYTES, botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID(), signal: new AbortController().signal,
+    store, maxBytes: HTML_RENDER_MAX_BYTES, botId: crypto.randomUUID(), threadId, runId: crypto.randomUUID(), signal: new AbortController().signal,
   } } : {}),
 });
 
@@ -76,6 +76,21 @@ test("throttles snapshots across calls and keeps HTML source off the stream", as
     preview.close();
     vi.useRealTimers();
   }
+});
+
+test("a streamed HTML replacement releases its placeholder and keeps the HTML private", () => {
+  const publish = vi.fn();
+  const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish });
+  const replacement = { title: "Calculator", summary: "Updated results.", html: "<script>render()</script>",
+    replace: { surfaceId: crypto.randomUUID(), expectedRevision: 1 } };
+  try {
+    preview.ingest("page", "html_render", '{"title":"Calculator","html":"<script>');
+    expect(publish.mock.calls[0]?.[0]).toMatchObject({ status: "building", tool: "html_render" });
+    preview.ingest("page", "html_render", `render()</script>","replace":{"surfaceId":${JSON.stringify(replacement.replace.surfaceId)}`);
+    expect(publish.mock.calls.map(([frame]) => frame.status)).toEqual(["building", "removed"]);
+    expect(preview.claim("html_render", "html_render", replacement, true)).toBeUndefined();
+    expect(JSON.stringify(publish.mock.calls)).not.toContain("<script>");
+  } finally { preview.close(); }
 });
 
 test("reads split escaped strings and paints closed points in an open scatter series", () => {
@@ -146,6 +161,64 @@ test("previews closed collection items while the composed model is streaming", (
   }
 });
 
+test("streams combo points and paints a Custom placeholder without publishing its source", () => {
+  const frames: RichUiPreview[] = [];
+  let time = 0;
+  const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true,
+    now: () => time, publish: (event) => frames.push(event) });
+  try {
+    preview.ingest("combo", "ui_show", "");
+    time += 100;
+    preview.ingest("combo", "ui_show", '{"template":"chart","width":"wide","data":{"title":"Orders","kind":"combo","secondaryUnit":"%",' +
+      '"series":[{"label":"Units","kind":"bar"},{"label":"Growth","kind":"line","axis":"secondary"}],' +
+      '"points":[{"label":"Monday","values":[12,8]},{"label":"Tuesday');
+    expect(frames.at(-1)).toMatchObject({ status: "building", surface: { width: "wide", a2ui_operations: [
+      expect.anything(), expect.anything(), { updateDataModel: { value: { data: { secondaryUnit: "%", points: [{ label: "Monday", values: [12, 8] }] } } } },
+    ] } });
+
+    time += 100;
+    preview.ingest("custom", "ui_show", "");
+    time += 100;
+    preview.ingest("custom", "ui_show", '{"components":[{"id":"root","component":"Custom","title":"Seat map","html":"<script>');
+    const last = frames.at(-1)!;
+    expect(readRichUiPreview(richUiPreviewFrame(last))).toEqual(last);
+    expect(last).toMatchObject({ status: "building", surface: { a2ui_operations: [expect.anything(), { updateComponents: {
+      components: [{ component: "Text", text: "Building Seat map…" }],
+    } }, expect.anything()] } });
+    time += 100;
+    preview.ingest("custom", "ui_show", 'window.render()</script>"}],"data":{},"summary":"Seat map"}');
+    expect(JSON.stringify(frames)).not.toContain("<script>");
+  } finally {
+    preview.close();
+  }
+});
+
+test("stages Custom bound data through the existing update path and rejects invalid HTML", async () => {
+  const ui = run();
+  const anchorMessageId = crypto.randomUUID();
+  const block = { id: "root", component: "Custom", title: "Map", html: "<canvas></canvas>", data: { path: "/map" } };
+  const payload = { components: [block], data: { map: { seats: 3 } }, summary: "Seat map." };
+  const call = crypto.randomUUID();
+  ui.begin(call, JSON.stringify(payload));
+  const receipt = await ui.show(call, anchorMessageId, payload);
+  expect(receipt).toMatchObject({ status: "shown" });
+  const surface = ui.take(call, true)!.frame.content as A2uiSurface;
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, surface, currentContext: true });
+  const update = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [{ path: "/map/seats", value: 4 }] };
+  const updateCall = crypto.randomUUID();
+  ui.begin(updateCall, JSON.stringify(update));
+  expect(await ui.update(updateCall, update)).toMatchObject({ status: "shown", revision: 2 });
+  expect(readA2uiSurfaceInput(ui.take(updateCall, true)!.frame.content as A2uiSurface)).toEqual({ ...payload, data: { map: { seats: 4 } } });
+
+  for (const html of ["é".repeat(32_769), "<script>\0</script>"]) {
+    const refused = { ...payload, components: [{ ...block, html }] };
+    const call = crypto.randomUUID();
+    ui.begin(call, JSON.stringify(refused));
+    expect(await ui.show(call, anchorMessageId, refused)).toMatchObject({ code: "invalid_arguments" });
+    expect(ui.take(call, false)).toBeUndefined();
+  }
+});
+
 test("stages a composed surface with independent v0.9 component and model operations", async () => {
   const ui = run();
   const toolCallId = crypto.randomUUID();
@@ -157,7 +230,7 @@ test("stages a composed surface with independent v0.9 component and model operat
   const frame = ui.take(toolCallId, true)!.frame;
   expect(frame).toEqual({
     type: "ACTIVITY_SNAPSHOT", messageId: surfaceId, activityType: A2UI_ACTIVITY, replace: true,
-    content: { surfaceId, anchorMessageId, toolCallId, revision: 1, summary: composed.summary,
+    content: { surfaceId, anchorMessageId, toolCallId, revision: 1, summary: composed.summary, width: composed.width,
       catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", botName: "Scout",
       a2ui_operations: [
         { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
@@ -215,6 +288,78 @@ test("checks revision and ownership and validates the resulting surface before s
   expect(readA2uiSurfaceInput(componentUpdate.frame!.content as A2uiSurface)).toEqual({
     ...original, data: { rows: [{ "a/b": "Updated" }] }, components: [{ id: "root", component: "Text", text: "Done" }],
   });
+});
+
+test("commits component and data patches together only when the final composition is valid", async () => {
+  const ui = run();
+  const showCall = crypto.randomUUID();
+  const anchorMessageId = crypto.randomUUID();
+  const original = {
+    components: [
+      { id: "root", component: "Column", children: ["old", "heading"] },
+      { id: "old", component: "Text", text: "Old" },
+      { id: "heading", component: "Text", text: { path: "/rows/0" } },
+    ], data: { rows: ["First", "Second"], extra: true }, summary: "Example visual.",
+  };
+  ui.begin(showCall, JSON.stringify(original));
+  const receipt = await ui.show(showCall, anchorMessageId, original);
+  expect(receipt).toMatchObject({ status: "shown", revision: 1 });
+  const surface = ui.take(showCall, true)!.frame.content as A2uiSurface;
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, surface, currentContext: true });
+  const patch = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [
+    { op: "append", path: "/rows", value: ["Third"] }, { op: "remove", path: "/rows/0" }, { op: "remove", path: "/extra" },
+  ] };
+  const ignore = { op: "remove", id: "old" };
+  const broken = { ...patch, componentUpdates: [ignore] };
+  const invalidCall = crypto.randomUUID();
+  ui.begin(invalidCall, JSON.stringify(broken));
+  expect(await ui.update(invalidCall, broken)).toMatchObject({ code: "invalid_arguments", retriesLeft: 2 });
+  expect(ui.take(invalidCall, true)).toBeUndefined();
+  expect(readA2uiSurfaceInput(surface)).toEqual(original);
+
+  const root = { id: "root", component: "Column", children: ["heading", "added"] };
+  const added = { id: "added", component: "Text", text: { path: "/rows/1" } };
+  const update = { ...patch, componentUpdates: [ignore, { op: "set", component: root }, { op: "set", component: added }] };
+  const brokenBinding = { ...update, dataUpdates: [{ op: "remove", path: "/rows/1" }] };
+  const invalidBindingCall = crypto.randomUUID();
+  ui.begin(invalidBindingCall, JSON.stringify(brokenBinding));
+  expect(await ui.update(invalidBindingCall, brokenBinding)).toMatchObject({ code: "invalid_arguments" });
+  expect(ui.take(invalidBindingCall, false)).toBeUndefined();
+
+  const call = crypto.randomUUID();
+  ui.begin(call, JSON.stringify(update));
+  expect(await ui.update(call, update)).toMatchObject({ status: "shown", revision: 2 });
+  const committed = ui.take(call, true)!.frame.content as A2uiSurface;
+  expect(committed).toMatchObject({ surfaceId: surface.surfaceId, mutationToolCallId: call, revision: 2 });
+  expect(readA2uiSurfaceInput(committed)).toEqual({ ...original, components: [root, original.components[2], added], data: { rows: ["Second", "Third"] } });
+});
+
+test("appends and removes template rows under /data", async () => {
+  const ui = run();
+  const showCall = crypto.randomUUID();
+  const anchorMessageId = crypto.randomUUID();
+  ui.begin(showCall, JSON.stringify(input));
+  await ui.show(showCall, anchorMessageId, input);
+  const surface = ui.take(showCall, true)!.frame.content as A2uiSurface;
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, surface, currentContext: true });
+  const items = [{ label: "Count", value: "13" }];
+  const patch = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [
+    { op: "append", path: "/data/items", value: items }, { op: "remove", path: "/data/items/0" },
+  ] };
+  const call = crypto.randomUUID();
+  ui.begin(call, JSON.stringify(patch));
+  expect(await ui.update(call, patch)).toMatchObject({ status: "shown", revision: 2 });
+  expect(readA2uiTemplate(ui.take(call, true)!.frame.content as A2uiSurface)).toEqual({ ...input, data: { ...input.data, items } });
+});
+
+test("streamed update patches leave the committed visual in place until execution", () => {
+  const publish = vi.fn();
+  const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish });
+  try {
+    preview.ingest("update", "ui_update", '{"componentUpdates":[{"op":"set","component":');
+    preview.ingest("update", "ui_update", '{"id":"root","component":"Text","text":"New"}}],"dataUpdates":[{"op":"append"');
+    expect(publish).not.toHaveBeenCalled();
+  } finally { preview.close(); }
 });
 
 test("stages the documented bound form and Button action through ui_show", async () => {
@@ -446,4 +591,48 @@ test("stages only an owned page reference and refuses secrets before storing the
   expect(ui.begin(id, JSON.stringify(secret), HTML_RENDER_ARGUMENT_MAX_BYTES)).toBeUndefined();
   expect(await ui.renderHtml(id, anchor, secret)).toMatchObject({ code: "invalid_arguments" });
   expect(ui.take(id, false)).toBeUndefined();
+});
+
+test("replaces an owned page with a new artifact under the original anchor and revision guard", async () => {
+  const store = new FakeArtifactStore();
+  const ui = run(store);
+  const page = { title: "Calculator", summary: "Adds two values.", html: "<p>Original</p>" };
+  const original = "original-page-call";
+  const anchorMessageId = crypto.randomUUID();
+  ui.begin(original, JSON.stringify(page));
+  await ui.renderHtml(original, anchorMessageId, page);
+  const first = ui.take(original, true)!;
+  const artifact = first.artifact!;
+  const surfaceId = artifact.id!;
+  const row = { id: surfaceId, userId, botId: artifact.botId, channelId: null, name: artifact.name,
+    familyId: surfaceId, version: 1, mediaType: artifact.mediaType, sizeBytes: artifact.sizeBytes,
+    sha256: artifact.sha256, storageKey: artifact.storageKey, operationKey: artifact.operationKey,
+    sourceThreadId: threadId, sourceRunId: artifact.source!.runId, sourceToolCallId: original, createdAt: new Date(0) };
+  const replacement = { ...page, html: "<p>Updated</p>", replace: { surfaceId, expectedRevision: 1 } };
+  const attempt = async (call: string) => {
+    ui.begin(call, JSON.stringify(replacement));
+    return ui.renderHtml(call, "later-message", replacement);
+  };
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, currentContext: false, surface: first.frame.content });
+  expect(await attempt("outside-context")).toMatchObject({ code: "not_found" });
+  expect(ui.take("outside-context", false)).toBeUndefined();
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, currentContext: true, surface: first.frame.content });
+  vi.mocked(getArtifact).mockResolvedValue({ ...row, botId: crypto.randomUUID() });
+  expect(await attempt("different-bot")).toMatchObject({ code: "not_found" });
+  expect(ui.take("different-bot", false)).toBeUndefined();
+  vi.mocked(getArtifact).mockResolvedValue(row);
+  expect(await attempt("replacement")).toMatchObject({ surfaceId, revision: 2 });
+  expect(getThreadSurface).toHaveBeenLastCalledWith(expect.anything(), { userId, threadId, surfaceId });
+  expect(getArtifact).toHaveBeenLastCalledWith(expect.anything(), userId, surfaceId);
+  const next = ui.take("replacement", true)!;
+  expect(next.frame.content).toMatchObject({ surfaceId, revision: 2, anchorMessageId, toolCallId: original,
+    mutationToolCallId: "replacement", htmlPage: { title: page.title, artifactId: next.artifact!.id } });
+  expect(next.artifact).toMatchObject({ name: artifact.name, source: { threadId, toolCallId: "replacement" } });
+  expect(next.artifact!.id).not.toBe(surfaceId);
+  expect(await new Response((await store.get({ userId, storageKey: next.artifact!.storageKey }))!.stream).text()).toBe(replacement.html);
+  vi.mocked(getThreadSurface).mockResolvedValue({ anchorMessageId, currentContext: true, surface: next.frame.content });
+  expect(await attempt("stale")).toMatchObject({ code: "revision_conflict" });
+  expect(ui.take("stale", false)).toBeUndefined();
+  await ui.discard(next.artifact!, false);
+  expect(await store.get({ userId, storageKey: artifact.storageKey })).not.toBeNull();
 });

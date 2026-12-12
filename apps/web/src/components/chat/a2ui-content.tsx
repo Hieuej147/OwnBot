@@ -1,14 +1,22 @@
-import { lazy, Suspense, useState, type ComponentType, type ReactNode } from "react";
+import { lazy, Suspense, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
-import { IconCalendar, IconChartBar, IconClock, IconInfoCircle, IconMap, IconStar } from "@tabler/icons-react";
+import {
+  IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
+  IconCheck, IconClock, IconCurrencyDollar, IconFile, IconFolder, IconHeart, IconHome, IconInfoCircle,
+  IconLink, IconLock, IconMail, IconMap, IconMinus, IconPackage, IconPhone, IconSearch, IconSettings,
+  IconShoppingCart, IconStar, IconTruck, IconUser, IconUsers, IconX,
+} from "@tabler/icons-react";
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
   a2uiCatalog, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
   type A2uiImage, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
 import { artifactContentUrl } from "../../lib/chat/artifacts";
-import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, type SubmitSurfaceAction } from "./a2ui-form";
+import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
+import { useNearViewport } from "../../lib/chat/use-near-viewport";
 import DataTable from "./a2ui-table";
+import { CodeBlock } from "./code-block";
+import { HtmlFrame } from "./html-frame";
 
 const ChartPlot = lazy(() => import("./a2ui-chart"));
 
@@ -40,11 +48,11 @@ function SurfaceLink({ label, url, className }: { label: string; url: string; cl
 }
 
 function ComparisonView({ data }: { data: Comparison }) {
-  return <DataTable title={data.title} columns={["Option", ...data.columns]} count={data.items.length} renderRow={(index) => {
+  return <DataTable title={data.title} columns={["Option", ...data.columns]} rows={data.items} renderRow={(index, position) => {
     const item = data.items[index]!;
-    return <tr key={index} data-row={index} aria-rowindex={index + 2}>
+    return <tr key={index} data-row={index} aria-rowindex={position + 2}>
       <th scope="row" className="border-t border-border px-3 py-2 align-top font-medium wrap-anywhere">{item.label}<Media {...item} /></th>
-      {item.values.map((value, column) => <td key={column} className="border-t border-border whitespace-pre-wrap px-3 py-2 align-top wrap-anywhere">{value}</td>)}
+      {item.values.map((value, column) => <td key={column} className="border-t border-border whitespace-pre-wrap px-3 py-2 align-top wrap-anywhere">{value.trim()}</td>)}
     </tr>;
   }} />;
 }
@@ -55,12 +63,14 @@ function ChartView({ data }: { data: Chart }) {
     ? { columns: ["Series", data.xLabel ?? "X", data.yLabel ?? "Y"], rows: data.series.flatMap(({ label, points }) => points.map(({ x, y }) => ({ label, values: [x, y] }))) }
     : data.kind === "pie"
     ? { columns: ["Category", `Value${unit}`], rows: data.slices.map(({ label, value }) => ({ label, values: [value] })) }
+    : data.kind === "combo"
+    ? { columns: ["Category", ...data.series.map(({ label, axis }) => `${label}${axis === "secondary" ? ` (${data.secondaryUnit ?? "right axis"})` : unit}`)], rows: data.points }
     : { columns: ["Category", ...data.series.map((label) => `${label}${unit}`)], rows: data.points };
   return <>
     {rows.length > 0 && <Suspense fallback={null}><ChartPlot chart={data} /></Suspense>}
     <details>
       <summary className="cursor-pointer text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Data</summary>
-      <DataTable title={data.title} columns={columns} count={rows.length} renderRow={(index) => <tr key={index} data-row={index} aria-rowindex={index + 2}>
+      <DataTable title={data.title} columns={columns} rows={rows} renderRow={(index, position) => <tr key={index} data-row={index} aria-rowindex={position + 2}>
         <th scope="row" className="border-t border-border px-3 py-2 font-medium wrap-anywhere">{rows[index]!.label}</th>
         {rows[index]!.values.map((value, column) => <td key={column} className="border-t border-border px-3 py-2 tabular-nums wrap-anywhere">{value}</td>)}
       </tr>} />
@@ -68,16 +78,47 @@ function ChartView({ data }: { data: Chart }) {
   </>;
 }
 
+const changeArrows = { up: IconArrowUp, down: IconArrowDown, flat: IconArrowRight };
+const changeTones = {
+  good: { style: "text-green-700 dark:text-green-400", Icon: IconCheck },
+  bad: { style: "text-destructive", Icon: IconX },
+  neutral: { style: "text-muted-foreground", Icon: IconMinus },
+};
+const changeLabels = { up: "Increase", down: "Decrease", flat: "No change" };
+
+function Trend({ values }: { values: number[] }) {
+  const scale = Math.max(...values.map(Math.abs)) || 1;
+  const scaled = values.map((value) => value / scale);
+  const min = Math.min(...scaled);
+  const range = Math.max(...scaled) - min;
+  const points = scaled.map((value, index) => `${1 + 62 * index / (values.length - 1)},${range ? 19 - 18 * (value - min) / range : 10}`).join(" ");
+  return <svg role="img" aria-label={`Trend from ${values[0]} to ${values.at(-1)}`} viewBox="0 0 64 20" className="h-5 w-16 max-w-full text-muted-foreground">
+    <polyline points={points} fill="none" stroke="currentColor" strokeWidth={1.5} />
+  </svg>;
+}
+
 function StatsView({ data }: { data: Stats }) {
   return <>
     <Media {...data} />
-    <dl className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2">
-      {data.items.map(({ label, value, detail }, index) => <div key={index} className="min-w-0 rounded-lg border border-border bg-muted/40 p-3">
-        <dt className="break-words text-sm text-muted-foreground">{label}</dt>
-        <dd className="break-words text-xl font-semibold tabular-nums">{value}</dd>
-        {detail && <dd className="mt-1 whitespace-pre-wrap break-words text-sm text-muted-foreground">{detail}</dd>}
-      </div>)}
-    </dl>
+    <div className="@container/stats"><dl className="grid grid-cols-1 gap-2 @min-[420px]/stats:grid-cols-2">
+      {data.items.map(({ label, value, detail, change, trend }, index) => {
+        const Arrow = change && changeArrows[change.direction];
+        const tone = change && changeTones[change.tone];
+        return <div key={index} className="min-w-0 rounded-lg border border-border bg-muted/40 p-3">
+          <dt className="break-words text-sm text-muted-foreground">{label}</dt>
+          <dd className="break-words text-xl font-semibold tabular-nums">{value}</dd>
+          {(change || trend) && <dd className="mt-1 flex flex-wrap items-center gap-2">
+            {change && Arrow && tone && <span className={`inline-flex min-w-0 items-center gap-1 text-sm wrap-anywhere ${tone.style}`}>
+              <Arrow aria-hidden="true" className="size-4 shrink-0" />
+              <span className="sr-only">{changeLabels[change.direction]}, {change.tone}: </span>{change.value}
+              <tone.Icon aria-hidden="true" className="size-3.5 shrink-0" />
+            </span>}
+            {trend && <Trend values={trend} />}
+          </dd>}
+          {detail && <dd className="mt-1 whitespace-pre-wrap break-words text-sm text-muted-foreground">{detail}</dd>}
+        </div>;
+      })}
+    </dl></div>
   </>;
 }
 
@@ -97,34 +138,113 @@ const justifications = {
   start: "justify-start", center: "justify-center", end: "justify-end",
   spaceBetween: "justify-between", spaceAround: "justify-around", spaceEvenly: "justify-evenly",
 };
+const gaps = { none: "gap-0", small: "gap-2", medium: "gap-3", large: "gap-5" };
+const paddings = { none: "p-0", small: "p-2", medium: "p-3", large: "p-5" };
+const weights = ["", "flex-[1_1_0%]", "flex-[2_1_0%]", "flex-[3_1_0%]", "flex-[4_1_0%]", "flex-[5_1_0%]", "flex-[6_1_0%]",
+  "flex-[7_1_0%]", "flex-[8_1_0%]", "flex-[9_1_0%]", "flex-[10_1_0%]", "flex-[11_1_0%]", "flex-[12_1_0%]"];
+const gridColumns = ["", "[--a2ui-grid-wide:1]", "[--a2ui-grid-wide:2]", "[--a2ui-grid-wide:3]", "[--a2ui-grid-wide:4]", "[--a2ui-grid-wide:5]", "[--a2ui-grid-wide:6]"];
+const columnSpans = ["", "", "[--a2ui-col-span:2]", "[--a2ui-col-span:3]", "[--a2ui-col-span:4]", "[--a2ui-col-span:5]", "[--a2ui-col-span:6]"];
+const rowSpans = ["", "", "row-span-2", "row-span-3", "row-span-4", "row-span-5", "row-span-6"];
+const autoColumns = {
+  small: "@min-[21.25rem]/a2ui-grid:[--a2ui-grid-wide:2] @min-[32.5rem]/a2ui-grid:[--a2ui-grid-wide:3] @min-[43.75rem]/a2ui-grid:[--a2ui-grid-wide:4] @min-[55rem]/a2ui-grid:[--a2ui-grid-wide:5] @min-[66.25rem]/a2ui-grid:[--a2ui-grid-wide:6]",
+  medium: "@min-[25.25rem]/a2ui-grid:[--a2ui-grid-wide:2] @min-[38.5rem]/a2ui-grid:[--a2ui-grid-wide:3] @min-[51.75rem]/a2ui-grid:[--a2ui-grid-wide:4] @min-[65rem]/a2ui-grid:[--a2ui-grid-wide:5] @min-[78.25rem]/a2ui-grid:[--a2ui-grid-wide:6]",
+  large: "@min-[33.25rem]/a2ui-grid:[--a2ui-grid-wide:2] @min-[50.5rem]/a2ui-grid:[--a2ui-grid-wide:3] @min-[67.75rem]/a2ui-grid:[--a2ui-grid-wide:4] @min-[85rem]/a2ui-grid:[--a2ui-grid-wide:5] @min-[102.25rem]/a2ui-grid:[--a2ui-grid-wide:6]",
+};
 const textStyles = {
   h1: "text-xl font-semibold", h2: "text-lg font-semibold", h3: "text-base font-semibold",
   h4: "text-sm font-semibold", h5: "text-sm font-medium", body: "text-sm", caption: "text-xs text-muted-foreground",
 };
-const icons = { info: IconInfoCircle, star: IconStar, calendar: IconCalendar, chart: IconChartBar, map: IconMap, clock: IconClock };
+const icons = {
+  info: IconInfoCircle, star: IconStar, calendar: IconCalendar, chart: IconChartBar, map: IconMap, clock: IconClock,
+  check: IconCheck, warning: IconAlertTriangle, error: IconX, user: IconUser, users: IconUsers, mail: IconMail,
+  phone: IconPhone, home: IconHome, search: IconSearch, settings: IconSettings, money: IconCurrencyDollar,
+  cart: IconShoppingCart, package: IconPackage, truck: IconTruck, file: IconFile, folder: IconFolder,
+  link: IconLink, lock: IconLock, bell: IconBell, heart: IconHeart,
+};
+const alertTones = {
+  info: { Icon: IconInfoCircle, label: "Information", color: "border-border bg-muted/40" },
+  success: { Icon: IconCheck, label: "Success", color: "border-green-600/45 bg-green-500/10" },
+  warning: { Icon: IconAlertTriangle, label: "Warning", color: "border-amber-600/45 bg-amber-500/10" },
+  error: { Icon: IconX, label: "Error", color: "border-destructive/50 bg-destructive/10" },
+};
+const stepLabels = { done: "Done", current: "Current", todo: "To do" };
 
 type CatalogProps<Component = A2uiRenderComponent> = Omit<A2uiRenderNode, "component"> & { component: Component };
 type CatalogRenderers = {
   [Name in A2uiRenderComponent["component"]]: ComponentType<CatalogProps<Extract<A2uiRenderComponent, { component: Name }>>>;
 };
 
-function Layout({ row, align = "stretch", justify = "start", children }: {
-  row?: boolean; align?: keyof typeof alignments | undefined; justify?: keyof typeof justifications | undefined; children: ReactNode;
-}) {
-  return <div className={`flex min-w-0 gap-3 ${row ? "flex-wrap" : "flex-col"} ${alignments[align]} ${justifications[justify]}`}>{children}</div>;
+function CustomView({ component, valuePath }: CatalogProps<Extract<A2uiRenderComponent, { component: "Custom" }>>) {
+  const block = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(block);
+  const value = useA2uiCustomValue(valuePath, component.value);
+  return <div ref={block} className="min-w-0 overflow-hidden rounded-md border border-border bg-background text-foreground">
+    <HtmlFrame title={component.title} html={component.html} visible={near} initialHeight={component.height}
+      fallback={component.title} custom={{ data: component.data, ...value }} />
+  </div>;
+}
+
+function mapChildren<Value>(children: A2uiRenderNode[], render: (child: A2uiRenderNode, key: string, index: number) => Value) {
+  const counts = new Map<string, number>();
+  return children.map((child, index) => {
+    const id = child.component.id;
+    const occurrence = counts.get(id) ?? 0;
+    counts.set(id, occurrence + 1);
+    return render(child, `${id}:${occurrence}`, index);
+  });
 }
 
 function renderChildren(children: A2uiRenderNode[]) {
-  return children.map((child, index) => <A2uiNodeView key={`${child.component.id}-${index}`} {...child} />);
+  return mapChildren(children, (child, key) => <A2uiNodeView key={key} {...child} />);
+}
+
+function SurfaceTabs({ component: { tabs }, children }: CatalogProps<Extract<A2uiRenderComponent, { component: "Tabs" }>>) {
+  const entries = mapChildren(children, (child, key, index) => ({ child, key, title: tabs[index]!.title }));
+  const [selected, setSelected] = useState(entries[0]!.key);
+  const active = entries.some(({ key }) => key === selected) ? selected : entries[0]!.key;
+  if (active !== selected) setSelected(active);
+  return <Tabs.Root className="min-w-0" value={active} onValueChange={(value) => { if (typeof value === "string") setSelected(value); }}>
+    <Tabs.List aria-label="Visual sections" className="flex min-w-0 gap-1 overflow-x-auto border-b border-border">
+      {entries.map(({ key, title }) => <Tabs.Tab key={key} value={key}
+        className="shrink-0 rounded-t-md px-3 py-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring data-active:bg-muted data-active:text-foreground">
+        {title}
+      </Tabs.Tab>)}
+    </Tabs.List>
+    {entries.map(({ child, key }) => <Tabs.Panel key={key} value={key} className="min-w-0 pt-3 focus-visible:outline-2 focus-visible:outline-ring">
+      <A2uiNodeView {...child} />
+    </Tabs.Panel>)}
+  </Tabs.Root>;
 }
 
 export const a2uiRenderers: CatalogRenderers = {
-  Column: ({ component, children }) => <Layout align={component.align} justify={component.justify}>{renderChildren(children)}</Layout>,
-  Row: ({ component, children }) => <Layout row align={component.align} justify={component.justify}>{children.map((child, index) =>
-    <div key={`${child.component.id}-${index}`} className="min-w-0 flex-[1_1_12rem]"><A2uiNodeView {...child} /></div>)}</Layout>,
-  Card: ({ children }) => <div className="min-w-0 rounded-lg border border-border bg-card p-3 text-card-foreground">{renderChildren(children)}</div>,
+  Column: ({ component: { align = "stretch", justify = "start", gap = "medium", wrap, padding = "none" }, children }) =>
+    <div className={`flex min-w-0 flex-col ${alignments[align]} ${justifications[justify]} ${gaps[gap]} ${paddings[padding]} ${wrap ? "flex-wrap" : ""}`}>
+      {renderChildren(children)}
+    </div>,
+  Row: ({ component: { align = "stretch", justify = "start", gap = "medium", wrap = true }, children }) => {
+    const weighted = children.some((child) => child.component.weight !== undefined);
+    return <div className="@container/a2ui-row w-full min-w-0">
+      <div className={`flex min-w-0 @max-[26rem]/a2ui-row:flex-col ${alignments[align]} ${justifications[justify]} ${gaps[gap]} ${wrap ? "flex-wrap" : ""}`}>
+        {mapChildren(children, (child, key) => <div key={key}
+          className={`min-w-0 @max-[26rem]/a2ui-row:max-w-full @max-[26rem]/a2ui-row:flex-none ${weighted ? weights[child.component.weight ?? 1] : "flex-[1_1_12rem]"} ${weighted && wrap ? "@min-[26rem]/a2ui-row:min-w-36" : ""}`}>
+          <A2uiNodeView {...child} />
+        </div>)}
+      </div>
+    </div>;
+  },
+  Card: ({ component: { padding = "medium" }, children }) =>
+    <div className={`min-w-0 rounded-lg border border-border bg-card text-card-foreground ${paddings[padding]}`}>{renderChildren(children)}</div>,
+  Grid: ({ component: { columns, columnsNarrow, minItemWidth = "medium", gap = "medium" }, children }) =>
+    <div className="@container/a2ui-grid w-full min-w-0">
+      <div className={`a2ui-grid grid min-w-0 ${gaps[gap]} ${columns === "auto" ? autoColumns[minItemWidth] : gridColumns[columns]} ${columnsNarrow === 2 ? "[--a2ui-grid-narrow:2]" : ""}`}>
+        {mapChildren(children, (child, key) => <div key={key}
+          className={`a2ui-grid-item min-w-0 ${columnSpans[child.placement?.colSpan ?? 1]} ${rowSpans[child.placement?.rowSpan ?? 1]}`}>
+          <A2uiNodeView {...child} />
+        </div>)}
+      </div>
+    </div>,
   List: ({ component, children }) => <ul role="list" className={`flex min-w-0 gap-2 ${component.direction === "horizontal" ? "flex-wrap" : "flex-col"}`}>
-    {children.map((child, index) => <li key={`${child.component.id}-${index}`} className="min-w-0"><A2uiNodeView {...child} /></li>)}
+    {mapChildren(children, (child, key) => <li key={key} className="min-w-0"><A2uiNodeView {...child} /></li>)}
   </ul>,
   Text: ({ component: { variant = "body", text }, valuePath }) => {
     const display = useA2uiBoundText(valuePath, text);
@@ -147,17 +267,7 @@ export const a2uiRenderers: CatalogRenderers = {
     const Icon = icons[component.name];
     return <Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />;
   },
-  Tabs: ({ component: { tabs }, children }) => <Tabs.Root className="min-w-0" defaultValue={0}>
-    <Tabs.List aria-label="Visual sections" className="flex min-w-0 gap-1 overflow-x-auto border-b border-border">
-      {tabs.map(({ title }, index) => <Tabs.Tab key={index} value={index}
-        className="shrink-0 rounded-t-md px-3 py-2 text-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring data-active:bg-muted data-active:text-foreground">
-        {title}
-      </Tabs.Tab>)}
-    </Tabs.List>
-    {children.map((child, index) => <Tabs.Panel key={index} value={index} className="min-w-0 pt-3 focus-visible:outline-2 focus-visible:outline-ring">
-      <A2uiNodeView {...child} />
-    </Tabs.Panel>)}
-  </Tabs.Root>,
+  Tabs: SurfaceTabs,
   Link: ({ component }) => <SurfaceLink {...component} className="inline-block rounded-md border border-border px-3 py-1.5 text-sm wrap-anywhere hover:bg-muted" />,
   Table: ({ component: { data } }) => <TitledBlock title={data.title}><ComparisonView data={data} /></TitledBlock>,
   Chart: ({ component: { data } }) => <TitledBlock title={data.title}><ChartView data={data} /></TitledBlock>,
@@ -168,6 +278,39 @@ export const a2uiRenderers: CatalogRenderers = {
   </label>,
   Badge: ({ component }) => <span className="inline-block rounded-full border border-border bg-muted px-2 py-0.5 text-xs wrap-anywhere">{component.label}</span>,
   Itinerary: ({ component: { data } }) => <TitledBlock title={data.title}><ItineraryView data={data} /></TitledBlock>,
+  Alert: ({ component }) => {
+    const { Icon, label, color } = alertTones[component.tone];
+    return <div className={`flex min-w-0 gap-2 rounded-lg border p-3 text-sm ${color}`}>
+      <Icon aria-hidden="true" className="size-5 shrink-0" />
+      <div className="min-w-0 wrap-anywhere">
+        <span className="sr-only">{label}: </span>{component.title && <p className="font-semibold">{component.title}</p>}
+        <p className="whitespace-pre-wrap">{component.text}</p>
+      </div>
+    </div>;
+  },
+  Steps: ({ component: { items } }) => <ol role="list" className="space-y-2">
+    {items.map(({ label, detail, status }, index) => <li key={index} aria-current={status === "current" ? "step" : undefined}
+      className="flex gap-2 text-sm wrap-anywhere">
+      <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs">
+        {status === "done" ? <IconCheck className="size-4" /> : index + 1}
+      </span>
+      <div className="min-w-0">
+        <p className="font-medium">{label} <span className="text-xs font-normal text-muted-foreground">{stepLabels[status]}</span></p>
+        {detail && <p className="whitespace-pre-wrap">{detail}</p>}
+      </div>
+    </li>)}
+  </ol>,
+  Collapsible: ({ component, children }) => {
+    const [choice, setChoice] = useState<boolean>();
+    const open = choice ?? component.open ?? false;
+    return <details open={open} onToggle={({ currentTarget }) => { if (currentTarget.open !== open) setChoice(currentTarget.open); }}
+      className="min-w-0 rounded-lg border border-border p-3">
+      <summary className="cursor-pointer text-sm font-medium wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring">{component.title}</summary>
+      <div className="mt-2 min-w-0">{renderChildren(children)}</div>
+    </details>;
+  },
+  Code: ({ component }) => <CodeBlock text={component.text} language={component.language} />,
+  Custom: CustomView,
   ...a2uiFormRenderers,
 };
 
@@ -189,7 +332,7 @@ export default function SurfaceContent({ surface, submitAction }: {
   if (!input) return fallback;
   if ("components" in input) {
     const root = resolveA2uiComposition(input);
-    return root ? <SurfaceComposition key={`${surface.surfaceId}:${surface.revision}`} input={input} revision={surface.revision}
+    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision}
       submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
       <A2uiNodeView {...root} />
     </SurfaceComposition> : fallback;
