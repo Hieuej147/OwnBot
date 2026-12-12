@@ -1,6 +1,23 @@
 export const HTML_PAGE_PROMPT = "Show the page isolation fixture.";
 export const HTML_PAGE_REPLY = "The page fixture is ready.";
 export const HTML_PAGE_CDN = "https://cdn.example.test/fixture.js";
+export const HTML_REPLY_PROMPT = "Show the suggested reply fixture.";
+export const HTML_REPLY_TEXT = "Show <details> as text.";
+export const UPDATED_HTML_REPLY = "Explain the updated page.";
+
+export function replyPage(title: string, suggestion: string) {
+  return { title, summary: "Offers a draft for the next turn.", html: `
+    <style>button { color: rgb(0, 128, 0); }</style>
+    <h1>${title}</h1>
+    <button id="suggest" type="button">Suggest a reply</button>
+    <button id="oversized" type="button">Suggest a long reply</button>
+    <output id="posted"></output>
+    <script>
+      const suggest = (text) => { document.querySelector('#posted').value = ownbot.suggestReply(text); };
+      document.querySelector('#suggest').onclick = () => suggest(${JSON.stringify(suggestion)});
+      document.querySelector('#oversized').onclick = () => suggest('x'.repeat(2001));
+    </script>` };
+}
 
 export const HTML_PAGE = {
   title: "Page isolation fixture", summary: "Shows the results of browser isolation checks.", height: 320,

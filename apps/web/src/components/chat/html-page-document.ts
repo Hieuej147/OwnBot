@@ -1,6 +1,27 @@
-import { CUSTOM_VALUE_MAX_BYTES, CustomValueSchema, HTML_PAGE_MAX_HEIGHT, HTML_PAGE_MIN_HEIGHT, HtmlPageMessageSchema } from "@ownbot/contracts";
+import { CUSTOM_VALUE_MAX_BYTES, CustomValueSchema, HTML_PAGE_MAX_HEIGHT, HTML_PAGE_MIN_HEIGHT, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema } from "@ownbot/contracts";
 
 export const HTML_PAGE_SANDBOX = "allow-scripts";
+export const HTML_PAGE_REPLY_INTERVAL_MS = 1000;
+
+const baseCss = `@layer ownbot-base {
+  :root { background: var(--background); color: var(--foreground); font-family: system-ui, sans-serif; }
+  body { margin: 0; display: flow-root; overflow-wrap: anywhere; }
+  h1, h2, h3, h4, h5, h6 { line-height: 1.2; }
+  a { color: var(--primary); text-underline-offset: .2em; }
+  button, input, select, textarea { font: inherit; }
+  button, input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file]), select, textarea {
+    box-sizing: border-box; max-width: 100%; padding: .35em .65em; border: 1px solid var(--border);
+    border-radius: var(--radius); background: var(--card); color: var(--card-foreground);
+  }
+  button, input:is([type=button], [type=submit], [type=reset]) {
+    background: var(--primary); color: var(--primary-foreground); cursor: pointer;
+  }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  table { border-collapse: collapse; }
+  th, td { padding: .35em .65em; border: 1px solid var(--border); }
+  th { background: var(--muted); }
+}`;
 
 export function htmlPageCsp(remoteFiles: boolean): string {
   const remote = remoteFiles ? " https:" : "";
@@ -12,10 +33,11 @@ export function htmlPageCsp(remoteFiles: boolean): string {
 }
 
 export function readHtmlPageMessage(event: MessageEvent, source: Window | null) {
-  if (!source || event.source !== source || event.origin !== "null") return;
+  if (!source || event.source !== source || event.origin !== "null" || event.data?.type === "suggest-reply") return;
   const parsed = HtmlPageMessageSchema.safeParse(event.data);
   if (!parsed.success) return;
   const message = parsed.data;
+  if (message.type === "suggest-reply") return;
   return message.type === "link" ? message : {
     type: message.type, height: Math.max(HTML_PAGE_MIN_HEIGHT, Math.min(HTML_PAGE_MAX_HEIGHT, Math.ceil(message.height))),
   };
@@ -61,10 +83,8 @@ export function readCustomPageValue(message: unknown) {
   }
 }
 
-function customBootstrap(key: string) {
+function customBootstrap() {
   return `
-    const customChannel = new MessageChannel();
-    const port = customChannel.port1;
     let state = {};
     const listeners = new Set();
     const valid = (value, depth = 0) => {
@@ -77,11 +97,11 @@ function customBootstrap(key: string) {
       return (prototype === Object.prototype || prototype === null) && Object.entries(value).every(([key, entry]) =>
         !['__proto__', 'constructor', 'prototype'].includes(key) && valid(key) && valid(entry, depth + 1));
     };
-    port.onmessage = ({ data }) => {
+    const updateState = (data) => {
       state = JSON.parse(data);
       for (const listener of listeners) listener(state.data, state.value, state.editable);
     };
-    window.ownbot = Object.freeze({
+    const custom = {
       getData: () => state.data,
       getValue: () => state.value,
       onChange: (listener) => {
@@ -95,19 +115,50 @@ function customBootstrap(key: string) {
           if (!valid(value)) return false;
           const json = JSON.stringify(value);
           if (new TextEncoder().encode(json).length > ${CUSTOM_VALUE_MAX_BYTES}) return false;
-          port.postMessage(json);
+          send(json);
           return true;
         } catch { return false; }
       },
-    });
-    parent.postMessage({ type: 'custom-port', key: ${JSON.stringify(key).replace(/</g, "\\u003c")} }, '*', [customChannel.port2]);`;
+    };`;
 }
 
-function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefined) {
+function bridgeBootstrap(key: string, withCustom: boolean) {
+  return `
+    const bridge = new MessageChannel();
+    const send = bridge.port1.postMessage.bind(bridge.port1);
+    const theme = document.currentScript.previousElementSibling;
+    const now = performance.now.bind(performance);
+    // Read the native phase even if the page changes the event object or its prototype.
+    const eventPhase = Function.call.bind(Object.getOwnPropertyDescriptor(Event.prototype, 'eventPhase').get);
+    let click, lastReply = -Infinity;
+    window.addEventListener('click', (event) => {
+      if (event.isTrusted && event.button === 0) click = event;
+    }, true);
+    ${withCustom ? customBootstrap() : ""}
+    bridge.port1.onmessage = ({ data }) => {
+      if (data?.type === 'theme') theme.textContent = data.css;
+      ${withCustom ? "else if (typeof data === 'string') updateState(data);" : ""}
+    };
+    window.ownbot = Object.freeze({
+      ${withCustom ? "...custom," : ""}
+      suggestReply: (text) => {
+        if (!click?.isTrusted || !eventPhase(click) || typeof text !== 'string' || !text.length ||
+            text.length > ${HTML_PAGE_REPLY_MAX_CHARS} || !text.trim() || /[\\u0000\\p{Surrogate}]/u.test(text)) return false;
+        const time = now();
+        if (time - lastReply < ${HTML_PAGE_REPLY_INTERVAL_MS}) return false;
+        lastReply = time;
+        send({ type: 'suggest-reply', text });
+        return true;
+      },
+    });
+    parent.postMessage({ type: 'custom-port', key: ${JSON.stringify(key).replace(/</g, "\\u003c")} }, '*', [bridge.port2]);`;
+}
+
+function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefined, withCustom: boolean) {
   return `
   (() => {
     ${mediaKey ? pageMediaBootstrap(mediaKey) : ""}
-    ${bridgeKey ? customBootstrap(bridgeKey) : ""}
+    ${bridgeKey ? bridgeBootstrap(bridgeKey, withCustom) : ""}
     const report = () => {
       const body = document.body;
       parent.postMessage({ type: 'height', height: Math.max(body.scrollHeight, body.getBoundingClientRect().height) }, '*');
@@ -133,7 +184,7 @@ function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefin
   })();`;
 }
 
-export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string, bridgeKey?: string): string {
+export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string, bridgeKey?: string, withCustom = false): string {
   const head = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(remoteFiles)}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">`;
-  return `${head}<style>${themeCss}body{margin:0;display:flow-root;overflow-wrap:anywhere}</style><script>${pageBootstrap(mediaKey, bridgeKey)}</script>${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
+  return `${head}<style>${baseCss}</style><style>${themeCss}</style><script>${pageBootstrap(mediaKey, bridgeKey, withCustom)}</script>${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
 }

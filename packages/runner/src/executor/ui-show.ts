@@ -4,12 +4,12 @@ import type { ArtifactStore } from "@ownbot/adapter-kit";
 import {
   A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_ATTEMPTS, A2UI_MAX_BYTES, A2UI_MAX_SURFACES,
   HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, HtmlRenderInputSchema, UI_SHOW_ARGUMENT_MAX_BYTES,
-  a2uiBytes, a2uiCompositionCatalog, applyA2uiDataUpdates, A2uiSurfaceSchema, isInlineArtifactMedia, holdsCredential, readA2uiSurfaceInput, redactCliOutput, resolveA2uiComposition,
+  a2uiBytes, a2uiCompositionCatalog, applyA2uiDataUpdates, A2uiSurfaceSchema, HtmlPageSurfaceSchema, isInlineArtifactMedia, holdsCredential, readA2uiSurfaceInput, redactCliOutput, resolveA2uiComposition,
   UI_SHOWN_NOTE, UiCloseInputSchema, UiShowCompositionInputSchema, UiShowHelpSchema, UiShowInputSchema, UiShowTemplateInputSchema, UiUpdateInputSchema,
   type A2uiImage, type A2uiSurface, type RichUiSurface, type UiShowFailure, type UiShowInput, type UiShowTemplateInput,
 } from "@ownbot/contracts";
-import { ArtifactError, getArtifacts, getArtifactByOperation, getThreadSurface, type ArtifactVersionInput, type Db } from "@ownbot/db";
-import type { ZodError } from "zod";
+import { ArtifactError, getArtifact, getArtifacts, getArtifactByOperation, getThreadSurface, type ArtifactVersionInput, type Db } from "@ownbot/db";
+import type { ZodError, ZodType } from "zod";
 import { discardStagedArtifacts, stageArtifactVersion } from "../services/artifacts.ts";
 import { uiShowHelp } from "./ui-show-help.ts";
 import { a2uiPayload, makeA2uiOperations } from "./rich-ui-preview.ts";
@@ -181,14 +181,14 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     return stage(toolCallId, surface);
   }
 
-  async function target({ surfaceId, expectedRevision }: { surfaceId: string; expectedRevision: number }) {
+  async function target<Surface extends RichUiSurface>({ surfaceId, expectedRevision }: { surfaceId: string; expectedRevision: number }, schema: ZodType<Surface>) {
     const row = await getThreadSurface(db, { userId, threadId, surfaceId: surfaceId.toLowerCase() });
-    const parsed = A2uiSurfaceSchema.safeParse(row?.surface);
+    const parsed = schema.safeParse(row?.surface);
     if (!row?.currentContext || !parsed.success || parsed.data.anchorMessageId !== row.anchorMessageId) {
       return failure("not_found", retriesLeft(), "Surface not found in this thread.");
     }
     const surface = parsed.data;
-    if (surface.closed) return failure("not_found", retriesLeft(), "Surface is closed.");
+    if ("closed" in surface && surface.closed) return failure("not_found", retriesLeft(), "Surface is closed.");
     if (surface.revision !== expectedRevision) {
       return failure("revision_conflict", retriesLeft(), `The current surface revision is ${surface.revision}.`);
     }
@@ -199,7 +199,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
     const request = (native ? nativeUpdateInput : UiUpdateInputSchema).safeParse(raw);
     if (!request.success) return invalid(request.error);
-    const surface = await target(request.data);
+    const surface = await target(request.data, A2uiSurfaceSchema);
     if ("code" in surface) return surface;
     const previous = readA2uiSurfaceInput(surface);
     if (!previous) return failure("not_found", retriesLeft(), "Surface not found in this thread.");
@@ -236,7 +236,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
     const request = UiCloseInputSchema.safeParse(raw);
     if (!request.success) return invalid(request.error);
-    const surface = await target(request.data);
+    const surface = await target(request.data, A2uiSurfaceSchema);
     if ("code" in surface) return surface;
     if (!readA2uiSurfaceInput(surface)) return failure("not_found", retriesLeft(), "Surface not found in this thread.");
     return stage(toolCallId, { ...surface, revision: surface.revision + 1, mutationToolCallId: toolCallId, closed: true,
@@ -244,30 +244,40 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
   }
 
   async function renderHtml(toolCallId: string, anchorMessageId: string, input: unknown) {
-    const refused = unavailable(toolCallId);
-    if (refused) return refused;
+    if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
     const parsed = HtmlRenderInputSchema.safeParse(input);
     if (!parsed.success) return invalid(parsed.error);
-    const { html, summary, ...htmlPage } = parsed.data;
+    const { html, summary, replace, ...htmlPage } = parsed.data;
+    if (!replace && opened >= A2UI_MAX_SURFACES) return failure("surface_limit", 0, "Answer in text. This run already has eight surfaces.");
     if (holdsCredential(html) || holdsCredential(summary) || holdsCredential(htmlPage.title)) {
       const line = html.split("\n").findIndex(holdsCredential) + 1;
       return failure("invalid_arguments", retriesLeft(), line
         ? `Line ${line} of the page looks like it holds a credential. Remove or rename it.` : "Remove sensitive values from the page.");
     }
     if (!pages) return failure("storage_unavailable", retriesLeft(), "Page storage is unavailable.");
-    const { store, botId, threadId, runId, signal } = pages;
+    const { store, botId, runId, signal } = pages;
     signal.throwIfAborted();
-    const surfaceId = active.get(toolCallId) ?? crypto.randomUUID();
+    const previous = replace && await target(replace, HtmlPageSurfaceSchema);
+    if (previous && "code" in previous) return previous;
+    if (previous) {
+      const page = await getArtifact(db, userId, previous.htmlPage.artifactId ?? previous.surfaceId);
+      if (!page || page.botId !== botId || page.sourceThreadId !== threadId || page.mediaType !== "text/html" ||
+        !page.operationKey.startsWith(HTML_PAGE_OPERATION_PREFIX)) return failure("not_found", retriesLeft(), "Page not found in this thread.");
+    }
+    const surfaceId = previous?.surfaceId ?? active.get(toolCallId) ?? crypto.randomUUID();
+    const artifactId = previous ? crypto.randomUUID() : surfaceId;
     const bytes = Buffer.from(html);
     const maxBytes = Math.min(HTML_RENDER_MAX_BYTES, pages.maxBytes);
     if (bytes.length > maxBytes) return failure("invalid_arguments", retriesLeft(), `The page exceeds the ${maxBytes}-byte storage limit.`);
     try {
       const { input: artifact } = await stageArtifactVersion(store, {
-        id: surfaceId, userId, botId, channelId: null, operationKey: HTML_PAGE_OPERATION_PREFIX + toolCallId,
+        id: artifactId, userId, botId, channelId: null, operationKey: HTML_PAGE_OPERATION_PREFIX + toolCallId,
         name: `page-${surfaceId}.html`, source: { threadId, runId, toolCallId }, signal,
         bytes: (async function* () { yield bytes; })(),
       }, maxBytes);
-      return stage(toolCallId, { surfaceId, toolCallId, anchorMessageId, botName, summary, htmlPage, revision: 1 }, artifact);
+      return stage(toolCallId, previous
+        ? { ...previous, summary, htmlPage: { ...htmlPage, artifactId }, revision: previous.revision + 1, mutationToolCallId: toolCallId }
+        : { surfaceId, toolCallId, anchorMessageId, botName, summary, htmlPage, revision: 1 }, artifact);
     } catch (error) {
       if (!(error instanceof ArtifactError)) throw error;
       return failure("storage_unavailable", retriesLeft(), "Page storage is unavailable.");

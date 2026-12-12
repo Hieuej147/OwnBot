@@ -45,6 +45,8 @@ A `Custom` component takes a `title` and up to 64 KiB of `html` with inline CSS 
 
 In the document, `window.ownbot.getData()` and `getValue()` return the latest values. Subscribe with `window.ownbot.onChange((data, value, editable) => { … })` to receive the initial state and subsequent updates. It returns an unsubscribe function. With `editable` true, call `window.ownbot.setValue(value)` to propose up to 8 KiB of safe JSON for the optional absolute `value` binding. The helper returns whether it posted the edit. The subscription receives the value once the host accepts it. Place a catalog Button outside the frame and reference that binding in its action context to submit the value.
 
+`html_render` pages and Custom blocks inherit the live chat theme, and their own CSS can override the defaults. Call `window.ownbot.suggestReply(text)` inside a click handler to offer 1 to 2000 characters of plain text once per second. An empty composer receives focus and the draft. The person can edit and send it. To replace your `html_render` page in the same thread, pass `replace: { surfaceId, expectedRevision }` from the latest receipt along with the new page content.
+
 ## Work on contracts
 
 [src/index.ts](src/index.ts) exports the shared schemas and types. The [events](src/events.ts), [bots](src/bots.ts), [sandbox](src/sandbox.ts), and [policy](src/policy.ts) modules are starting points for their wire surfaces. The package has no runtime configuration or pnpm scripts.

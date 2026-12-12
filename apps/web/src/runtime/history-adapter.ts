@@ -6,7 +6,7 @@ import {
 import { EventType, runHttpRequest, transformHttpEventStream, type BaseEvent } from "@ag-ui/client";
 import type { QueryClient } from "@tanstack/react-query";
 import { from, mergeMap } from "rxjs";
-import { A2UI_PREVIEW_ACTIVITY, readRichUiPreview } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, readA2uiActivity, readRichUiPreview } from "@ownbot/contracts";
 import { createSnapshotNormalizer, foldResumeEvents, queryKeys, toThreadMessages } from "@ownbot/client-core";
 import { loadHistory, resumeHistory, storeThreadHistory, type ThreadMessagesResponse } from "../lib/threads/history.js";
 import { clearActiveRun, setActiveRun } from "../lib/chat/active-run.js";
@@ -101,6 +101,14 @@ export function createHistoryAdapter({
       .pipe(mergeMap((event) => from(normalize(event))))
       .subscribe({
         next: (event) => {
+          if (event.type === EventType.ACTIVITY_SNAPSHOT && "activityType" in event && event.activityType === A2UI_ACTIVITY) {
+            const surface = readA2uiActivity(event as Parameters<typeof readA2uiActivity>[0]);
+            if (surface && "htmlPage" in surface && surface.mutationToolCallId &&
+              knownHistory.some((message) => message.surfaces?.some(({ surfaceId }) => surfaceId === surface.surfaceId))) {
+              void queryClient?.invalidateQueries({ queryKey: queryKeys.threadSurface(threadId, surface.surfaceId), exact: true });
+              return;
+            }
+          }
           if ((event.type === EventType.ACTIVITY_SNAPSHOT || event.type === EventType.ACTIVITY_DELTA) && event.activityType === A2UI_PREVIEW_ACTIVITY) {
             const preview = readRichUiPreview(event);
             if (preview?.runId !== run.runId) return;

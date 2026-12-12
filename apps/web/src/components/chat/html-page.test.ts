@@ -7,6 +7,7 @@ import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { mount, settled, type Mounted } from "../bots/connectors/test-dom";
 import { useRecentPage } from "../../lib/chat/use-recent-page";
 import HtmlPage from "./html-page";
+import { PageReplyContext } from "./page-reply";
 
 let mounted: Mounted | undefined;
 let restore: ReturnType<typeof configureApiClient> | undefined;
@@ -27,9 +28,10 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
     surfaceId, anchorMessageId: crypto.randomUUID(), toolCallId: crypto.randomUUID(), revision: 1,
     botName: "Atlas", summary: "The page summary.", htmlPage: { title: "Example", height: 300 },
   };
+  let body = { ...surface, html: source, mediaArtifactIds: [artifactId] };
   const fetch = vi.fn(async (path: string | Request | URL) => String(path).includes("/artifacts/")
     ? new Response("media bytes", { headers: { "content-type": "video/mp4" } })
-    : Response.json({ ...surface, html: source, mediaArtifactIds: [artifactId] }));
+    : Response.json(body));
   restore = configureApiClient({ fetch });
   vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
   vi.stubGlobal("MutationObserver", window.MutationObserver);
@@ -44,8 +46,12 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
 
   const client = new QueryClient();
   client.setQueryData(queryKeys.bots, [{ id: botId, remoteFilesInPages: true }]);
-  mounted = await mount(createElement(QueryClientProvider, { client },
-    createElement(ChatBotProvider, { botId, children: createElement(HtmlPage, { surface, threadId }) })));
+  const suggest = vi.fn();
+  const pageReply = { current: suggest };
+  const view = (header = surface) => createElement(QueryClientProvider, { client },
+    createElement(ChatBotProvider, { botId, children: createElement(PageReplyContext.Provider, { value: pageReply },
+      createElement(HtmlPage, { surface: header, threadId })) }));
+  mounted = await mount(view());
   expect(mounted.container.querySelector('section[aria-label="Page made by Atlas"]')).not.toBeNull();
   expect(mounted.container.querySelector("header, h3")).toBeNull();
   expect(mounted.container.querySelector("iframe")).toBeNull();
@@ -63,8 +69,8 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
   await settled(() => frame.dispatchEvent(new window.Event("load")));
   expect(post).toHaveBeenLastCalledWith({ html: expect.stringContaining("img-src data: blob: https:"),
-    media: { key: expect.any(String), files: { [artifactId]: expect.any(Blob) } } }, "*");
-  const { media: { key, files } } = post.mock.lastCall![0];
+    media: { key: expect.any(String), files: { [artifactId]: expect.any(Blob) } }, bridgeKey: expect.any(String) }, "*");
+  const { bridgeKey, media: { key, files } } = post.mock.lastCall![0];
   expect(post.mock.lastCall![0].html).toContain(`key: "${key}"`);
   expect(await files[artifactId].text()).toBe("media bytes");
   const send = (source: Window) => window.dispatchEvent(new window.MessageEvent("message", { origin: "null", source, data: { type: "height", height: 100_000 } }));
@@ -73,17 +79,87 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
   await settled(() => send(frame.contentWindow!));
   expect(frame.parentElement?.style.height).toBe("2000px");
 
+  const makePort = () => ({ onmessage: null as ((event: { data: unknown }) => void) | null, postMessage: vi.fn(), close: vi.fn() });
+  const primary = makePort();
+  const replay = makePort();
+  const connect = (port: ReturnType<typeof makePort>, source = frame.contentWindow!, origin = "null", key = bridgeKey) => {
+    const event = new window.MessageEvent("message", { origin, source, data: { type: "custom-port", key } });
+    Object.defineProperty(event, "ports", { value: [port] });
+    window.dispatchEvent(event);
+  };
+  const opaqueFrame = frame.contentWindow!;
+  const sibling = document.createElement("iframe");
+  mounted.container.append(sibling);
+  await settled(() => {
+    connect(replay, sibling.contentWindow!);
+    connect(replay, opaqueFrame, "https://example.test");
+    connect(replay, opaqueFrame, "null", "wrong-key");
+    window.dispatchEvent(new window.MessageEvent("message", { origin: "null", source: opaqueFrame,
+      data: { type: "suggest-reply", text: "Untrusted window message" } }));
+  });
+  sibling.remove();
+  expect(replay.onmessage).toBeNull();
+  expect(suggest).not.toHaveBeenCalled();
+  await settled(() => { connect(primary); connect(replay); });
+  expect(replay.onmessage).toBeNull();
+  expect(primary.onmessage).toBeTypeOf("function");
+
+  const raf = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
+  vi.stubGlobal("requestAnimationFrame", raf);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const time = vi.spyOn(performance, "now").mockReturnValue(1000);
+  const reply = (text: string, extra = {}) => primary.onmessage!({ data: { type: "suggest-reply", text, ...extra } });
+  const flush = () => raf.mock.lastCall![0](time());
+  try {
+    reply("x".repeat(2001));
+    expect(raf).not.toHaveBeenCalled();
+    reply("Bad shape", { send: true });
+    flush();
+    expect(suggest).not.toHaveBeenCalled();
+    raf.mockClear();
+    reply("First");
+    reply("Show details");
+    expect(raf).toHaveBeenCalledOnce();
+    flush();
+    expect(suggest).toHaveBeenCalledExactlyOnceWith("Show details", expect.any(Function));
+    time.mockReturnValue(1999);
+    reply("Too soon");
+    flush();
+    expect(suggest).toHaveBeenCalledOnce();
+    time.mockReturnValue(2000);
+    reply("Later");
+    flush();
+    expect(suggest).toHaveBeenCalledTimes(2);
+  } finally { time.mockRestore(); }
+
+  post.mockClear();
+  await settled(() => document.documentElement.classList.add("dark"));
+  expect(primary.postMessage).toHaveBeenLastCalledWith({ type: "theme", css: expect.stringContaining("color-scheme:dark") });
+  expect(post).not.toHaveBeenCalled();
+  await settled(() => document.documentElement.classList.remove("dark"));
+
   await settled(() => client.setQueryData(queryKeys.bots, [{ id: botId, remoteFilesInPages: false }]));
   await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith({ html: expect.stringContaining("img-src data: blob:;"),
-    media: { key: expect.any(String), files } }, "*"));
+    media: { key: expect.any(String), files }, bridgeKey: expect.any(String) }, "*"));
   expect(post.mock.lastCall![0].media.key).not.toBe(key);
+  expect(primary.close).toHaveBeenCalledOnce();
+  const updated = { ...surface, revision: 2, htmlPage: { title: "Replacement", height: 250, artifactId: crypto.randomUUID() } };
+  body = { ...updated, html: "<p>Replacement content</p>", mediaArtifactIds: [] };
+  await mounted.rerender(view(updated));
+  await vi.waitFor(() => expect(frame.title).toBe("Replacement"));
+  expect(post.mock.lastCall![0]).toMatchObject({ html: expect.stringContaining(body.html) });
+  expect(frame.parentElement?.style.height).toBe("250px");
+  await settled(() => send(frame.contentWindow!));
+  const sized = frame.parentElement!;
   await settled(() => setNear(false));
   expect(mounted.container.querySelector("iframe")).toBe(frame);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(3);
   const Seen = ({ id }: { id: string }) => { useRecentPage(id, true); return null; };
   const others = await mount(createElement(Fragment, null, ["b", "c", "d"].map((id) => createElement(Seen, { key: id, id }))));
   expect(mounted.container.querySelector("iframe")).toBeNull();
   expect(mounted.container.textContent).toContain("The page summary.");
+  expect(sized.isConnected).toBe(true);
+  expect(sized.style.height).toBe("2000px");
   others.unmount();
   client.clear();
 });

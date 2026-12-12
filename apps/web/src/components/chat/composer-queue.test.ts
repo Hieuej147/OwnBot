@@ -11,6 +11,7 @@ import { chatPath } from "../../app/routes";
 import { TooltipProvider } from "../ui/tooltip";
 import ChatWorkspace from "./chat-workspace";
 import Composer from "./composer";
+import { PageReplyContext, type SuggestPageReply } from "./page-reply";
 
 notifyManager.setScheduler(queueMicrotask);
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
@@ -53,6 +54,7 @@ let reloadHistory: (() => Promise<Response>) | undefined;
 let mounted: Mounted | undefined;
 let restore: ReturnType<typeof configureApiClient> | undefined;
 let router: ReturnType<typeof createMemoryRouter>;
+const pageReply = { current: null as SuggestPageReply | null };
 
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
@@ -150,7 +152,7 @@ beforeEach(async () => {
   reloadHistory = undefined;
   restore = configureApiClient({ ...getApiClientConfig(), fetch: fakeFetch });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const chat = createElement(ChatWorkspace, { botId: BOT, children: createElement("div", null,
+  const chat = createElement(ChatWorkspace, { botId: BOT, children: createElement(PageReplyContext.Provider, { value: pageReply },
     createElement(Composer, { canSteer: true, busyMessageMode: "queue" }), createElement(Transcript),
   ) });
   router = createMemoryRouter([{ path: "*", element: chat }], { initialEntries: ["/c/new?bot=bot-1"] });
@@ -194,6 +196,26 @@ async function say(text: string) {
 /** Waits (by condition, not time) for the fake server to have received `count` runs. */
 const runsReceived = (count: number) => vi.waitFor(() => expect(calls).toHaveLength(count));
 const idle = () => vi.waitFor(() => expect(mounted!.container.querySelector('[aria-label="Send message"]')).not.toBeNull());
+
+test("a page reply only fills and focuses an empty composer", async () => {
+  await idle();
+  await typeText("My own draft");
+  const beforeFocus = vi.fn();
+  await settled(() => pageReply.current!("New suggestion", beforeFocus));
+  expect(box().value).toBe("My own draft");
+  expect(beforeFocus).not.toHaveBeenCalled();
+  await typeText("");
+  const text = "Show <details> as text.";
+  await settled(() => pageReply.current!(text, beforeFocus));
+  expect(box().value).toBe(text);
+  expect(document.activeElement).toBe(box());
+  expect(beforeFocus).toHaveBeenCalledOnce();
+  expect(calls).toHaveLength(0);
+  expect(queuePosts).toHaveLength(0);
+  await pressEnter();
+  await runsReceived(1);
+  expect(calls[0]?.text).toBe(text);
+});
 
 test("a word an input method composes step by step stays one word in the box", async () => {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;

@@ -9,7 +9,7 @@ import { HtmlFrame } from "./html-frame";
 export default function HtmlPage({ surface, threadId, onReady }: {
   surface: HtmlPageSurface; threadId: string; onReady?: (() => void) | undefined;
 }) {
-  const { htmlPage, surfaceId, botName, summary } = surface;
+  const { surfaceId, botName } = surface;
   const section = useRef<HTMLElement>(null);
   const near = useNearViewport(section);
   const [fullscreen, setFullscreen] = useState(false);
@@ -17,9 +17,14 @@ export default function HtmlPage({ surface, threadId, onReady }: {
 
   const recent = useRecentPage(surfaceId, near);
   const visible = near || recent || fullscreen || expanded;
-  const { data, isError: unavailable } = useChatSurface(threadId, surfaceId, visible);
-  const html = data && "html" in data ? data.html : undefined;
-  const mediaIds = data && "mediaArtifactIds" in data ? data.mediaArtifactIds : undefined;
+  const { data, isError: unavailable, refetch } = useChatSurface(threadId, surfaceId, visible);
+  const body = data && "html" in data ? data : undefined;
+  const { htmlPage, summary, revision } = body ?? surface;
+  const stale = body !== undefined && body.revision < surface.revision;
+
+  useEffect(() => {
+    if (visible && stale) void refetch({ cancelRefetch: false });
+  }, [visible, stale, refetch, surface.revision]);
 
   useEffect(() => {
     const onFullscreen = () => setFullscreen(document.fullscreenElement === section.current);
@@ -48,7 +53,10 @@ export default function HtmlPage({ surface, threadId, onReady }: {
     <button type="button" aria-label={large ? "Exit full screen" : "Full screen"} title={large ? "Exit full screen" : "Full screen"}
       className={`absolute top-2 right-2 z-10 rounded-md bg-background/80 p-1.5 text-muted-foreground transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:opacity-100 ${large ? "" : "opacity-0 group-hover:opacity-100"}`}
       onClick={() => void toggleFullscreen()}>{large ? <IconMinimize aria-hidden="true" className="size-4" /> : <IconMaximize aria-hidden="true" className="size-4" />}</button>
-    <HtmlFrame title={htmlPage.title} initialHeight={htmlPage.height} html={html} visible={visible} fallback={summary}
-      mediaIds={mediaIds} unavailable={unavailable} large={large} onReady={onReady} />
+    <HtmlFrame title={htmlPage.title} initialHeight={htmlPage.height} html={body?.html} revision={revision} visible={visible} fallback={summary}
+      mediaIds={body?.mediaArtifactIds} unavailable={unavailable} large={large} onReady={onReady} onReplySuggested={() => {
+        if (fullscreen) void document.exitFullscreen().catch(() => {});
+        if (expanded) setExpanded(false);
+      }} />
   </section>;
 }

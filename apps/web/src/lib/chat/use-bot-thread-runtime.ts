@@ -81,6 +81,10 @@ export function createBotThreadRuntimeHook(
         onSteered: (threadId) => { void queryClient.invalidateQueries({ queryKey: queryKeys.threadMessages(threadId) }); },
         onSurface(threadId, surface) {
           const queryKey = queryKeys.threadSurface(threadId, surface.surfaceId);
+          if ("htmlPage" in surface) {
+            if (surface.mutationToolCallId) void queryClient.invalidateQueries({ queryKey, exact: true });
+            return;
+          }
           void queryClient.cancelQueries({ queryKey, exact: true });
           queryClient.setQueryData<A2uiSurface>(queryKey, (current) => current && current.revision >= surface.revision ? current : surface);
         },

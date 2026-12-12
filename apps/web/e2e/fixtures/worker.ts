@@ -6,7 +6,7 @@ import { fakeCodexAppServer } from "../../../../packages/testkit/src/fixtures/pr
 import { memoryProviderProcess } from "../../../../packages/testkit/src/provider-fakes.ts";
 import { createSandboxLifecycle } from "../../../../packages/runner/src/sandbox/lifecycle.ts";
 import { CLAUDE_SKILLS_PATH } from "@ownbot/contracts";
-import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY } from "./html-page.ts";
+import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT, UPDATED_HTML_REPLY, replyPage } from "./html-page.ts";
 import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT, UPDATE_FORM, UPDATE_FORM_PROMPT } from "./a2ui-blocks.ts";
 import {
   APPROVAL_PROMPT, ASK_PROMPT, ATTACH_FILES_PROMPT, ATTACHMENT_NOTES, ATTACHMENT_PNG, CONFIRM_PROMPT, FAIL_AFTER_ATTACH_PROMPT, FAIL_WELCOME_DESCRIPTION,
@@ -55,12 +55,16 @@ export function startFakeWorker() {
         sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
         scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
           if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };
+          if (text.endsWith(HTML_REPLY_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: replyPage("Reply page", HTML_REPLY_TEXT) };
           if (text.endsWith(DASHBOARD_PROMPT)) return { reply: "The dashboard is ready.", richUi: [DASHBOARD] };
           if (text.endsWith(CUSTOM_PROMPT)) return { reply: "The seat map is ready.", richUi: [CUSTOM] };
           if (text.endsWith(UPDATE_FORM_PROMPT)) return { reply: "The plans are ready.", richUi: [UPDATE_FORM] };
-          const patch = /Update the (plans|seat map) fixture ([\da-f-]{36}) at revision (\d+)\.$/.exec(text);
+          const patch = /Update the (plans|seat map|page) fixture ([\da-f-]{36}) at revision (\d+)\.$/.exec(text);
           if (patch) {
             const target = { surfaceId: patch[2], expectedRevision: Number(patch[3]) };
+            if (patch[1] === "page") return { reply: "The page was updated.", htmlPage: {
+              ...replyPage("Updated reply page", UPDATED_HTML_REPLY), replace: target,
+            } };
             if (patch[1] === "seat map") return { reply: "The seat map was updated.", uiUpdate: { ...target,
               dataUpdates: [{ path: "/layout/seat", value: "A2" }],
             } };

@@ -21,6 +21,7 @@ export const HTML_RENDER_ARGUMENT_MAX_BYTES = 6 * HTML_RENDER_MAX_CHARS + 8 * 10
 export const HTML_PAGE_OPERATION_PREFIX = "html-page:";
 export const HTML_PAGE_MIN_HEIGHT = 80;
 export const HTML_PAGE_MAX_HEIGHT = 2000;
+export const HTML_PAGE_REPLY_MAX_CHARS = 2000;
 export const CUSTOM_VALUE_MAX_BYTES = 8 * 1024;
 const CUSTOM_MAX_HTML_BYTES = 64 * 1024;
 const CUSTOM_MAX_INSTANCES = 8;
@@ -67,6 +68,8 @@ export const RichUiLinkUrlSchema = z.string().max(2048).refine((value) => {
 export const HtmlPageMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("height"), height: z.number().finite() }).strict(),
   z.object({ type: z.literal("link"), url: RichUiLinkUrlSchema }).strict(),
+  z.object({ type: z.literal("suggest-reply"), text: z.string().min(1).max(HTML_PAGE_REPLY_MAX_CHARS)
+    .refine((value) => value.trim() !== "" && !invalidText.test(value), "Use nonempty, valid Unicode text.") }).strict(),
 ]);
 
 const link = z.object({ label: title, url: RichUiLinkUrlSchema }).strict();
@@ -847,6 +850,7 @@ export function applyA2uiDataUpdates(model: unknown, updates: z.infer<typeof dat
 export const HtmlRenderInputSchema = z.object({
   ...pageFields, summary,
   html: pageSource,
+  replace: UiCloseInputSchema.optional(),
 }).strict();
 export type A2uiImage = z.infer<typeof image>;
 
@@ -903,7 +907,10 @@ export const RichUiPreviewSchema = z.discriminatedUnion("status", [
   previewHeader.extend({ status: z.literal("removed") }).strict(),
 ]);
 export type RichUiPreview = z.infer<typeof RichUiPreviewSchema>;
-export const HtmlPageSurfaceSchema = surfaceHeader.extend({ htmlPage: z.object(pageFields).strict() }).strict();
+export const HtmlPageSurfaceSchema = surfaceHeader.extend({
+  htmlPage: z.object({ ...pageFields, artifactId: uuid.optional() }).strict(),
+  mutationToolCallId: surfaceHeader.shape.toolCallId.optional(),
+}).strict();
 export type HtmlPageSurface = z.infer<typeof HtmlPageSurfaceSchema>;
 export const RichUiSurfaceSchema = z.union([HtmlPageSurfaceSchema, A2uiSurfaceSchema]);
 export type RichUiSurface = z.infer<typeof RichUiSurfaceSchema>;
@@ -1027,9 +1034,11 @@ export function isA2uiTombstone(surface: A2uiSurface): boolean {
 }
 
 export function canReplaceA2uiSurface(previous: RichUiSurface, next: RichUiSurface): boolean {
-  return "a2ui_operations" in previous && "a2ui_operations" in next && !previous.closed &&
-    previous.surfaceId === next.surfaceId && previous.anchorMessageId === next.anchorMessageId &&
-    previous.toolCallId === next.toolCallId && previous.revision + 1 === next.revision;
+  if (previous.surfaceId !== next.surfaceId || previous.anchorMessageId !== next.anchorMessageId ||
+    previous.toolCallId !== next.toolCallId || previous.revision + 1 !== next.revision) return false;
+  if ("htmlPage" in previous) return "htmlPage" in next && next.htmlPage.artifactId !== undefined &&
+    next.htmlPage.artifactId !== (previous.htmlPage.artifactId ?? previous.surfaceId);
+  return "a2ui_operations" in next && !previous.closed;
 }
 
 export function readA2uiPreviewInput(surface: A2uiPreviewSurface): UiShowInput | null {
