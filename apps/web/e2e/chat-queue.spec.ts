@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { HOLD_CHAT_QUEUE_TURN, RELEASE_CHAT_QUEUE_TURN } from "./environment.ts";
-import { chat, createBot, expectReady, sendMessage } from "./helpers.ts";
+import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
 
 async function sendWhileBusy(page: Page, text: string) {
   const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
@@ -9,8 +9,7 @@ async function sendWhileBusy(page: Page, text: string) {
 }
 
 test("a busy message steers into Claude and stays in the transcript after reload", async ({ page }) => {
-  await page.goto("/");
-  await createBot(page);
+  await openSeededBot(page);
   await expectReady(page);
   const conversation = chat(page);
   await sendMessage(page, HOLD_CHAT_QUEUE_TURN);
@@ -29,8 +28,7 @@ test("a busy message steers into Claude and stays in the transcript after reload
 });
 
 test("queue mode survives reload and streams the follow-up turn started by the worker", async ({ page }) => {
-  await page.goto("/");
-  const bot = await createBot(page);
+  const bot = await openSeededBot(page);
   await expectReady(page);
   const api = await bot.sidebarLink.getAttribute("href");
   const botId = api?.match(/^\/b\/([^/]+)$/)?.[1];

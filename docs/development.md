@@ -120,7 +120,7 @@ pnpm --filter @ownbot/web exec playwright install chromium
 pnpm test:e2e
 ```
 
-The harness starts its own Postgres container, API, worker, and Vite. It supplies fake providers and test settings. Keep real credentials and account data out of fixtures and screenshots.
+The harness builds the web app once, then starts its own Postgres container, API, worker, and web server. It supplies fake providers and test settings. Keep real credentials and account data out of fixtures and screenshots.
 
 ### Docker tests
 

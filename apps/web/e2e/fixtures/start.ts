@@ -17,13 +17,10 @@ switch (process.argv[2]) {
     break;
   }
   case "web": {
-    const { createServer } = await import("vite");
-    const server = await createServer({
-      mode: "e2e",
-      envDir: false,
-      server: { host: LOOPBACK, port: e2ePorts().web, strictPort: true },
-    });
-    await server.listen();
+    const outDir = process.env.OWNBOT_E2E_WEB_DIST;
+    if (!outDir) throw new Error("OwnBot E2E requires the web build from e2e/run.ts");
+    const { preview } = await import("vite");
+    await preview({ envDir: false, build: { outDir }, preview: { host: LOOPBACK, port: e2ePorts().web, strictPort: true } });
     break;
   }
   default:

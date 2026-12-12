@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
-import { chat, createBot, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
+import { chat, expectReady, openSeededBot, sendMessage } from "./helpers.ts";
 
 test("renders two Claude visuals across reconnect and reload and hides the tool when Off", async ({ page }) => {
   const bot = await openSeededBot(page);
@@ -62,8 +62,7 @@ test("renders two Claude visuals across reconnect and reload and hides the tool 
 });
 
 test("draws a visual while its arguments stream, across reconnect, and hands it over without a gap", async ({ page }) => {
-  await page.goto("/");
-  const bot = await createBot(page);
+  const bot = await openSeededBot(page);
   const conversation = chat(page);
   const visuals = conversation.getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
   const headings = visuals.getByRole("heading", { name: "Plan pricing", exact: true });

@@ -113,5 +113,5 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm --filter @ownbot/web exec playwright install chromium
-      # The E2E runner creates its own database and starts API, worker and Vite.
+      # The E2E runner creates its own database, builds the web app and starts API, worker and web.
       - run: pnpm test:e2e

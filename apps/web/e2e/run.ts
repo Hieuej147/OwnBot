@@ -43,8 +43,8 @@ const onTerm = () => interrupt(143);
 process.on("SIGINT", onInt);
 process.on("SIGTERM", onTerm);
 
-async function execNode(args: string[], cwd: string): Promise<number> {
-  child = spawn(process.execPath, args, { cwd, env, stdio: "inherit", detached: process.platform !== "win32" });
+async function execNode(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<number> {
+  child = spawn(process.execPath, args, { cwd, env: { ...env, ...extraEnv }, stdio: "inherit", detached: process.platform !== "win32" });
   try {
     const [code] = await once(child, "exit") as [number | null, NodeJS.Signals | null];
     return code ?? 1;
@@ -56,6 +56,7 @@ async function execNode(args: string[], cwd: string): Promise<number> {
 async function run(): Promise<number> {
   let postgres;
   let artifactsDir: string | undefined;
+  let webDist: string | undefined;
   try {
     postgres = await new PostgreSqlContainer("pgvector/pgvector:pg16")
       .withDatabase(E2E_DATABASE_NAME)
@@ -81,15 +82,27 @@ async function run(): Promise<number> {
     await mkdir(data, { recursive: true });
     artifactsDir = await mkdtemp(join(data, "e2e-artifacts-"));
     env.ARTIFACTS_DIR = artifactsDir;
+    webDist = await mkdtemp(join(data, "e2e-web-"));
+    env.OWNBOT_E2E_WEB_DIST = webDist;
     if (interrupted !== undefined) return interrupted;
     const migrated = await execNode(["node_modules/drizzle-kit/bin.cjs", "migrate", "--config=drizzle.config.ts"], dbDir);
     if (interrupted !== undefined) return interrupted;
     if (migrated !== 0) return migrated;
+    // Each test opens a fresh browser context. The Vite dev server would send it every source module
+    // again on each page load, which uses up the test timeout on a small CI runner.
+    const built = await execNode(
+      ["node_modules/vite/bin/vite.js", "build", "--outDir", webDist, "--emptyOutDir", "--logLevel", "warn"],
+      webDir, { NODE_ENV: "production" },
+    );
+    if (interrupted !== undefined) return interrupted;
+    if (built !== 0) return built;
     const args = process.argv.slice(process.argv[2] === "--" ? 3 : 2);
     return await execNode(["node_modules/@playwright/test/cli.js", "test", ...args], webDir);
   } finally {
     try { await postgres.stop(); }
-    finally { if (artifactsDir) await rm(artifactsDir, { recursive: true, force: true }); }
+    finally {
+      for (const dir of [artifactsDir, webDist]) if (dir) await rm(dir, { recursive: true, force: true });
+    }
   }
 }
 
