@@ -1,8 +1,8 @@
 import { fromThreadMessageLike, type ThreadMessage, type ThreadRuntime } from "@assistant-ui/react-native";
-import { stepLabel } from "@ownbot/contracts";
 import { memo, useMemo, useSyncExternalStore } from "react";
-import { FlatList, StyleSheet, Text, View, type ListRenderItem } from "react-native";
+import { FlatList, StyleSheet, Text, type ListRenderItem } from "react-native";
 import { useTheme } from "../../lib/appearance/theme";
+import { MessageRow } from "./message-parts";
 
 const sampleMessages = () => Array.from({ length: 500 }, (_, index) => fromThreadMessageLike({
   role: index % 2 ? "assistant" : "user",
@@ -33,32 +33,8 @@ function Thinking() {
   return <Text testID="chat-thinking" accessibilityLiveRegion="polite" style={[styles.thinking, { color: theme.secondary }]}>Thinking…</Text>;
 }
 
-const MessageRow = memo(function MessageRow({ message }: { message: ThreadMessage }) {
-  const theme = useTheme();
-  if (message.role === "system") return null;
-  const paragraphs = message.content.flatMap((part) => part.type === "text" && part.text ? [part.text] : []);
-  const tools = message.content.filter((part) => part.type === "tool-call");
-  if (!paragraphs.length && !tools.length) return null;
-  const user = message.role === "user";
-  const firstTool = tools[0];
-  const label = firstTool && stepLabel(firstTool.toolName, firstTool.args);
-  const toolName = label === "Working…" ? firstTool?.toolName.replace(/[_-]+/g, " ") : label;
-  return (
-    <View testID={`message-${message.id}`} style={[styles.row, user && [styles.bubble, { backgroundColor: theme.muted }]]}>
-      {tools.length > 0 && <Text style={[styles.tools, { color: theme.secondary, borderColor: theme.border }]} numberOfLines={1}>
-        {tools.length === 1 ? "Tool step" : `${tools.length} tool steps`} · {toolName}
-      </Text>}
-      {paragraphs.map((text, index) => <Text key={index} selectable style={[styles.message, { color: theme.text }]}>{text}</Text>)}
-    </View>
-  );
-});
-
 const styles = StyleSheet.create({
   list: { flex: 1 },
   transcript: { paddingHorizontal: 16, paddingVertical: 12 },
-  row: { paddingVertical: 8, gap: 8 },
-  bubble: { alignSelf: "flex-end", maxWidth: "82%", borderRadius: 16, paddingHorizontal: 14, marginVertical: 6 },
-  message: { fontSize: 16, lineHeight: 24 },
-  tools: { alignSelf: "flex-start", maxWidth: "100%", borderWidth: 1, borderRadius: 9, padding: 8 },
   thinking: { paddingVertical: 8, fontSize: 14 },
 });

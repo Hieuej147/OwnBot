@@ -13,7 +13,12 @@ const config: ExpoConfig = {
     allowBackup: false,
   },
   ios: { bundleIdentifier: "run.ownbot.mobile" },
-  plugins: ["expo-router"],
+  plugins: [
+    "expo-router",
+    ["expo-secure-store", { configureAndroidBackup: false, faceIDPermission: false }],
+    "@react-native-community/datetimepicker",
+    "expo-notifications",
+  ],
 };
 
 export default config;
