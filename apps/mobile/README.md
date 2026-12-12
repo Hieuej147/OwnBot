@@ -52,8 +52,14 @@ Style components with Tailwind classes through [Uniwind](https://docs.uniwind.de
 
 The app keeps its device key in secure storage. It can open the saved chat list and recently used chats offline. Cached messages are read-only until the host syncs. The app checks for changes and resumes active runs in the foreground. Sign out from **Settings** to remove the local key and saved chats.
 
+Create and edit bots, groups and routines from the app. Dictate a message, have a reply read aloud, or call a bot when the host has a speech service. A call keeps the screen on and ends when you leave the app. The phone asks for the microphone the first time. Press **Stop and talk** to interrupt a spoken reply.
+
+Open **Computer** in a bot's settings to watch or control its screen, browse its files and read its activity. **Settings** covers connections, the vault, archived groups and, for owners and administrators, providers and people. Memory, skills and app access are in each bot's settings. The app sends secrets only over HTTPS.
+
+Use the web app to open a computer's terminal, manage its backups, edit the skill library, set up a routine's webhook, and choose which bots a member can use.
+
 The session keeps a draft for each chat. Bot replies support Markdown, tool steps expand on tap, and attachments show their names and sizes.
 
-The **Needs you** list opens chats with pending requests. Answer approvals, questions, confirmations, and API key requests above the composer. Visuals support forms, charts, and sortable tables. Custom visuals and HTML pages open in the browser.
+The **Needs you** list opens chats with pending requests. Answer approvals, questions, confirmations, and API key requests above the composer. Visuals support forms, charts, and sortable tables. Custom visuals and HTML pages open inside the app.
 
 The Maestro flows `.maestro/visual-form.yaml`, `.maestro/approval.yaml`, and `.maestro/question.yaml` start from an open, signed-in chat on a host running the fake provider fixtures.
