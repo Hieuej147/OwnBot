@@ -62,7 +62,7 @@ describe.skipIf(!enabled)("run_interrupts remote columns (migration 0027)", () =
 
   test("a legacy OwnBot interrupt keeps its original values and null origin", async () => {
     const [after] = [...(await handle.db.execute<Row>(sql`select * from run_interrupts where id = ${oldId}`))];
-    expect(after).toEqual({ ...before, origin: null, remote_interrupt_id: null, subagent_run_id: null, parent_subagent_run_id: null, parent_tool_call_id: null, original_tool_name: null, hand_off_reason: null, question: null, answer: null, skill_preview: null, confirm_block: null });
+    expect(after).toEqual({ ...before, secret_prompt: null, origin: null, remote_interrupt_id: null, subagent_run_id: null, parent_subagent_run_id: null, parent_tool_call_id: null, original_tool_name: null, hand_off_reason: null, question: null, answer: null, skill_preview: null, confirm_block: null });
   });
 
   test("a remote approval keeps the agent's id and has no effect; the checks refuse the rest", async () => {
