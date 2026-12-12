@@ -46,7 +46,8 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
   client.setQueryData(queryKeys.bots, [{ id: botId, remoteFilesInPages: true }]);
   mounted = await mount(createElement(QueryClientProvider, { client },
     createElement(ChatBotProvider, { botId, children: createElement(HtmlPage, { surface, threadId }) })));
-  expect(mounted.container.textContent).toContain("Page made by Atlas");
+  expect(mounted.container.querySelector('section[aria-label="Page made by Atlas"]')).not.toBeNull();
+  expect(mounted.container.querySelector("header, h3")).toBeNull();
   expect(mounted.container.querySelector("iframe")).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
   await settled(() => setNear(true));
