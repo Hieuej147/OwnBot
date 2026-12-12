@@ -2,7 +2,7 @@ import { actorAccessCondition } from "./actor-access.ts";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { SECRETS_PER_USER_MAX } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { type SecretRow, botIntegrations, bots, mcpMemberCredentials, mcpServers, secretKeyCanary, secrets, users, websiteLogins } from "../schema.ts";
+import { type SecretRow, botIntegrations, bots, mcpMemberCredentials, mcpServers, secretKeyCanary, secrets, users, voiceSettings, websiteLogins } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 
 export type SecretMetadataRow = Pick<SecretRow, "id" | "name" | "createdAt" | "updatedAt">;
@@ -132,7 +132,8 @@ export async function anySecretRecordExists(db: Db): Promise<boolean> {
   const rows = await db.select({ id: secrets.id }).from(secrets).limit(1);
   return rows.length > 0 ||
     (await db.select({ id: websiteLogins.id }).from(websiteLogins).limit(1)).length > 0 ||
-    (await db.select({ id: mcpMemberCredentials.id }).from(mcpMemberCredentials).limit(1)).length > 0;
+    (await db.select({ id: mcpMemberCredentials.id }).from(mcpMemberCredentials).limit(1)).length > 0 ||
+    (await db.select({ id: voiceSettings.id }).from(voiceSettings).where(sql`${voiceSettings.ciphertext} is not null`).limit(1)).length > 0;
 }
 
 export async function getSecretKeyCanary(db: Db): Promise<string | undefined> {

@@ -73,6 +73,7 @@ async function show(path: string) {
     { path: paths.root, element: createElement("p", null, "Chats home") },
     { element: createElement(SettingsLayout), children: [
       { path: paths.settings, element: createElement(AccountSettings, { section: "general" }) },
+      { path: paths.settingsSection, element: createElement("p", null, "Host setting content") },
       { path: paths.adminSection, element: createElement(AdminRoute) },
     ] },
   ], { initialEntries: [path] });
@@ -91,7 +92,7 @@ test("Host administration includes personal settings and hides host sections fro
   mounted?.unmount();
   expect(adminNav(await show(adminPath("people")))).toEqual([
     "People", "Sign-in activity", "Boundaries", "Host approvals", "Host audit",
-    "Providers", "Skills", "Secrets", "General", "Connections", "Notifications", "Approvals", "Audit",
+    "Providers", "Voice", "Skills", "Secrets", "General", "Connections", "Notifications", "Approvals", "Audit",
   ]);
   mounted?.unmount();
 
@@ -100,6 +101,11 @@ test("Host administration includes personal settings and hides host sections fro
   const member = await show(adminPath("people"));
   expect(member.textContent).toContain("Chats home");
   expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/admin/"))).toBe(false);
+  mounted?.unmount();
+
+  const memberVoice = await show(settingsPath("voice"));
+  expect(memberVoice.textContent).toContain("member@example.com");
+  expect(memberVoice.textContent).not.toContain("Host setting content");
   mounted?.unmount();
 
   answers["GET /api/auth-config"] = { status: 200, body: { mode: "single_user" } };

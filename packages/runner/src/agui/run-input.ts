@@ -1,4 +1,4 @@
-import { ApprovalAnswerSchema, RunSubmissionSchema, type Attachment, type BotMessageOrigin } from "@ownbot/contracts";
+import { ApprovalAnswerSchema, RunSubmissionSchema, VoiceTurnSchema, type Attachment, type BotMessageOrigin } from "@ownbot/contracts";
 import type { ResumeAnswer } from "@ownbot/db";
 
 const UUID_PATTERN =
@@ -19,6 +19,7 @@ export interface ParsedUserMessage {
   attachments?: Attachment[];
   /** Set only by OwnBot itself (a bot's welcome, never client input): a message people never see. */
   setup?: true;
+  voice?: true;
 }
 
 /**
@@ -59,6 +60,11 @@ export function parseRunInput(raw: unknown): ParsedRunInput {
 
   const { threadId, runId, messages } = parsed.data;
   const resume = parseResume(parsed.data.resume);
+  const voice = VoiceTurnSchema.safeParse((parsed.data.forwardedProps as { runConfig?: { voice?: unknown } } | undefined)?.runConfig?.voice);
+  if (!voice.success) throw new RunInputError("invalid voice turn flag");
+  if (voice.data && resume?.some(({ answer }) => answer !== "cancelled")) {
+    throw new RunInputError("voice turns cannot answer approvals");
+  }
   if (!UUID_PATTERN.test(threadId)) {
     throw new RunInputError(`threadId must be a uuid: ${threadId}`);
   }
@@ -80,6 +86,8 @@ export function parseRunInput(raw: unknown): ParsedRunInput {
     userMessages.push({ id: message.id, text: toText(message.content) });
   }
 
+  const latest = userMessages.at(-1);
+  if (voice.data && latest) latest.voice = true;
   return { threadId, runId, userMessages, droppedNonUser, resume };
 }
 

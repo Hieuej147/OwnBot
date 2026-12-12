@@ -30,6 +30,7 @@ export interface BotRecord {
   richUi?: ContractBotRecord["richUi"];
   remoteFilesInPages?: boolean;
   busyMessageMode?: BusyMessageMode | null;
+  voice?: string | null;
   runtime: BotRuntime;
   /** Pinned bots also show as an avatar row at the top of the inbox on mobile. */
   pinned: boolean;
@@ -45,6 +46,7 @@ export interface BotRecord {
 export type Bot = BotRecord & Pick<BotOverview, "lastActivityAt" | "lastMessagePreview" | "pendingApprovals" | "activity">;
 
 export interface BotInput {
+  voice?: string | null;
   title?: string;
   thinkingLevel?: ThinkingLevel | null;
   reasoningDisplay?: "on" | "off";

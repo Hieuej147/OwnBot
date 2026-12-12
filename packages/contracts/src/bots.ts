@@ -7,6 +7,7 @@ import { HTTP_HEADER_NAME, RESERVED_CREDENTIAL_HEADERS } from "./mcp.ts";
 import { ProviderIdSchema } from "./providers.ts";
 import { ThinkingLevelSchema } from "./schedules.ts";
 import { BOT_SKILLS_LIMIT, SkillIdSchema } from "./skills.ts";
+import { VoiceNameSchema } from "./voice.ts";
 
 export const BUSY_MESSAGE_MODES = ["queue", "steer"] as const;
 export type BusyMessageMode = (typeof BUSY_MESSAGE_MODES)[number];
@@ -77,6 +78,7 @@ const BotBodySchema = z
     remoteFilesInPages: z.boolean().optional(),
     // A null preference delegates the choice to the host default.
     busyMessageMode: BusyMessageModeSchema.nullable().optional(),
+    voice: VoiceNameSchema.nullable().optional(),
     // What runs the bot's turns; the endpoint URL is checked by checkRemoteAgentEndpoint after parsing.
     runtime: z
       .union([RemoteBotRuntimeSchema, CliBotRuntimeSchema])
@@ -136,6 +138,7 @@ export const BotRecordSchema = z.object({
   richUi: RichUiModeSchema.optional(),
   remoteFilesInPages: z.boolean().optional(),
   busyMessageMode: BusyMessageModeSchema.nullable().optional(),
+  voice: VoiceNameSchema.optional(),
   runtime: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("agui_remote"), endpointUrl: z.string(),
       secretId: z.string().nullable().optional(), secretHeader: z.string().nullable().optional() }),

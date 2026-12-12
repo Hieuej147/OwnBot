@@ -32,7 +32,7 @@ export function loggedFrame(runId: string, frame: BaseEvent): LoggedEvent {
  */
 export function loggedRunStarted(
   frame: BaseEvent,
-  input: { threadId: string; runId: string; messages: (Message & { botMessage?: BotMessageOrigin; attachments?: Attachment[]; setup?: true })[]; resume?: ResumeEntry[] },
+  input: { threadId: string; runId: string; messages: (Message & { botMessage?: BotMessageOrigin; attachments?: Attachment[]; setup?: true; voice?: true })[]; resume?: ResumeEntry[] },
 ): LoggedEvent {
   return { runId: input.runId, type: frame.type, payload: { ...frame, input } };
 }

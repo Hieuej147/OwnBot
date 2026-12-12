@@ -40,6 +40,10 @@ Browser screen session --> API screen relay --> supervisor --> computer
 
 Caddy serves the production web build and proxies the API and screen routes. Vite serves the development app and proxies the API. The [deployment port map](../infra/compose/README.md#service-and-port-map) shows the production listeners.
 
+### Voice in chat
+
+The browser detects speech and sends a short recording to the API. The API checks bot access and, for a stored chat, thread ownership before forwarding it to the host's configured speech server through guarded HTTP. A voice turn submits the returned text as a normal chat message. Its durable run intent carries the voice flag so the CLI or remote agent receives turn-specific guidance. The browser reads the same reply stream as chat and requests sentence audio from the speech server through the API. Approval and question answers use the existing on-screen actions. See [Voice](voice.md) for setup and what data goes to the speech server.
+
 ## Authenticate a request
 
 The API resolves the actor from a browser session or an authorized device key. Browser writes use a trusted origin. A request must also satisfy the current role, bot grants, and resource ownership.

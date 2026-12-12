@@ -1,5 +1,5 @@
 import { ActionBarPrimitive, MessagePrimitive, useAuiState, type TextMessagePartComponent } from "@assistant-ui/react";
-import { IconCheck, IconClick, IconCopy } from "@tabler/icons-react";
+import { IconCheck, IconClick, IconCopy, IconMicrophone, IconPlayerStop, IconVolume } from "@tabler/icons-react";
 import { readA2uiActionLabel, type Attachment, type BotMessageView, type TeachDraftCard } from "@ownbot/contracts";
 import { Button } from "../ui/button";
 import { cn } from "../../lib/utils";
@@ -28,6 +28,13 @@ function CopyButton() {
   );
 }
 
+function ReadAloudButton() {
+  const speaking = useAuiState((state) => state.message.speech !== undefined);
+  return speaking
+    ? <ActionBarPrimitive.StopSpeaking asChild><Button variant="ghost" size="icon" aria-label="Stop reading" className="size-7"><IconPlayerStop /></Button></ActionBarPrimitive.StopSpeaking>
+    : <ActionBarPrimitive.Speak asChild><Button variant="ghost" size="icon" aria-label="Read aloud" className="size-7"><IconVolume /></Button></ActionBarPrimitive.Speak>;
+}
+
 const TEXT = "min-w-0 text-sm leading-relaxed break-words";
 const BotSenderText = () => <MarkdownText smooth={false} images="link" />;
 
@@ -47,6 +54,9 @@ const BotText: TextMessagePartComponent = ({ text }) => {
  */
 export default function Message() {
   const isUser = useAuiState((state) => state.message.role === "user");
+  const voice = useAuiState((state) => state.message.metadata.custom.voice === true);
+  const canRead = useAuiState((state) => state.thread.capabilities.speech && state.message.role === "assistant" &&
+    state.message.status.type !== "running" && state.message.content.some((part) => part.type === "text" && part.text.trim()));
   const botSender = useAuiState((state) => state.message.metadata.custom.botMessage as BotMessageView | undefined);
   const attachments = useAuiState((state) => state.message.metadata.custom.attachments as Attachment[] | undefined);
   const userText = useAuiState((state) => (state.message.role === "user" ? state.message.content.map((part) => (part.type === "text" ? part.text : "")).join("") : ""));
@@ -74,6 +84,7 @@ export default function Message() {
       ) : isUser ? (
         <div className={cn(TEXT, "max-w-[80%] rounded-2xl bg-bubble-user px-3.5 py-2 whitespace-pre-wrap text-bubble-user-foreground")}>
           {botSender && <BotMessageMarker origin={botSender} />}
+          {voice && <span className="mb-1 flex items-center gap-1 text-xs opacity-75"><IconMicrophone className="size-3" aria-hidden="true" />Voice</span>}
           {groupTask ? (
             <div data-group-task>
               <p className="mb-1 text-xs font-medium">
@@ -93,6 +104,7 @@ export default function Message() {
         <ReactionPills />
         <ActionBarPrimitive.Root className={cn("flex items-center gap-0.5", REVEAL_ON_INTERACTION)}>
           <CopyButton />
+          {canRead && <ReadAloudButton />}
           <ReactionPicker />
         </ActionBarPrimitive.Root>
       </div>}

@@ -18,6 +18,7 @@ export interface MessageContentFields {
   /** `text`, or the whole content of a legacy string row; "" for a tool message. */
   text: string;
   botMessage?: BotMessageOrigin;
+  voice?: true;
   attachments?: Attachment[];
   /**
    * User: a setup message OwnBot wrote for the bot (its first-run welcome). The bot reads it like
@@ -134,6 +135,7 @@ export function readMessageContent(content: unknown): MessageContentFields {
   const attachments = AttachmentsSchema.safeParse(content.attachments);
   if (attachments.success) fields.attachments = attachments.data;
   if (content.setup === true) fields.setup = true;
+  if (content.voice === true) fields.voice = true;
   const reasoning = StoredReasoningSchema.safeParse(content);
   if (reasoning.success) fields.reasoning = reasoning.data;
   if (Array.isArray(content.toolCalls)) {
@@ -186,6 +188,7 @@ export function toMessageContent(role: MessageRole, fields: MessageContentFields
     ...(role === "user" && fields.botMessage ? { botMessage: fields.botMessage } : {}),
     ...((role === "user" || role === "assistant") && fields.attachments?.length ? { attachments: fields.attachments } : {}),
     ...(role === "user" && fields.setup ? { setup: true } : {}),
+    ...(role === "user" && fields.voice ? { voice: true } : {}),
     ...(role === "assistant" && fields.surfaces?.length ? { surfaces: fields.surfaces } : {}),
     ...(role === "assistant" && fields.toolCalls?.length ? { toolCalls: fields.toolCalls.map(copyToolCall) } : {}),
     ...(role === "assistant" && fields.subagents?.length ? { subagents: fields.subagents.map(copySubagent) } : {}),

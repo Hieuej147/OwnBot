@@ -71,7 +71,7 @@ export function QueuedMessages({ queue, waiting, canSteer, mode, onAction }: {
       </p>
       <ul className="mt-1 flex flex-col gap-1">
         {queue.map((message) => <QueueRow key={message.id} message={message} onAction={onAction}
-          canSteer={canSteer && message.reason !== "provider_unsupported" && (mode === "queue" || message.reason === "steer_failed")} />)}
+          canSteer={!message.voice && canSteer && message.reason !== "provider_unsupported" && (mode === "queue" || message.reason === "steer_failed")} />)}
       </ul>
     </section>
   );

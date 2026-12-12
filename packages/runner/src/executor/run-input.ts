@@ -107,6 +107,8 @@ export function createRunInput(options: {
     const anchor = compacted && compacted.epoch === (input.bot.remoteSurfaceEpoch ?? 0)
       ? history.findIndex(({ id }) => id === compacted.afterMessageId) : -1;
     const base = {
+      ...(input.userMessages.some(({ voice }) => voice)
+        ? { turnInstruction: "The user is listening. Reply briefly and conversationally in the user's language. Avoid tables, code, and Markdown unless asked." } : {}),
       threadId: thread.id,
       runId,
       messages: runtimeMessages(history.slice(anchor + 1)),

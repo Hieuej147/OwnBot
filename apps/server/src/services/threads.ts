@@ -189,7 +189,7 @@ export function assembleThreadHistory(
       role: threadHistoryRole(row.role),
       // A string for every role: the text, or a tool message's result.
       content: message?.content ?? messageText(row.content),
-      ...(row.role === "user" ? { botMessage: readMessageContent(row.content).botMessage } : {}),
+      ...(row.role === "user" ? { botMessage: readMessageContent(row.content).botMessage, voice: readMessageContent(row.content).voice } : {}),
       ...(row.role === "user" || row.role === "assistant" ? { attachments: readMessageContent(row.content).attachments } : {}),
       ...(row.role === "reasoning" ? { reasoning: readMessageContent(row.content).reasoning } : {}),
       ...(row.role === "assistant" ? { surfaces: readMessageContent(row.content).surfaces?.map(richUiSurfaceHeader) } : {}),
@@ -370,8 +370,8 @@ export function createThreadService({ db, runRequests, artifacts }: {
       if (result.status !== "queued") throw new ThreadError(result.status);
       return { runId: result.runId, startSeq: result.startSeq };
     },
-    async enqueue(userId: string, threadId: string, id: string, text: string) {
-      return chatQueueResponse(await enqueueChatMessage(db, { userId, threadId, id, text }));
+    async enqueue(userId: string, threadId: string, id: string, text: string, voice?: true) {
+      return chatQueueResponse(await enqueueChatMessage(db, { userId, threadId, id, text, voice }));
     },
     async changeQueue(userId: string, threadId: string, id: string, action: Parameters<typeof changeChatMessage>[2]) {
       return chatQueueResponse(await changeChatMessage(db, { userId, threadId, id }, action));

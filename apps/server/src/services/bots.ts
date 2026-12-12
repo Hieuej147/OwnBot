@@ -50,6 +50,7 @@ export function botResponse(bot: Bot, accessLevel: "chat" | "manage" = "manage",
     richUi: bot.richUi,
     remoteFilesInPages: bot.remoteFilesInPages,
     busyMessageMode: bot.busyMessageMode,
+    ...(bot.voice ? { voice: bot.voice } : {}),
     runtime:
       bot.runtimeKind === "agui_remote"
         ? { kind: bot.runtimeKind, endpointUrl: member ? "" : bot.runtimeEndpointUrl!,

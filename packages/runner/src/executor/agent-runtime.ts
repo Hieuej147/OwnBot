@@ -78,6 +78,8 @@ export interface RunInput {
   messages: RunMessage[];
   /** The bot's system prompt; absent or blank sends no system message. */
   instructions?: string;
+  /** Fixed host guidance for this turn, including when the CLI resumes a session. */
+  turnInstruction?: string;
   /** The bot's model; absent uses the runtime's configured default. */
   modelId?: string;
   thinkingLevel?: ThinkingLevel;

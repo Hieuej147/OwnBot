@@ -6,6 +6,7 @@
 | --- | --- |
 | [Start here](../README.md) | Tour the app and start a local host. |
 | [Providers](providers.md) | Install and sign in to a provider CLI or connect a model API through an agent. |
+| [Voice](voice.md) | Set up a speech server and talk to a bot in its chat. |
 | [Memory and skills](memory-and-skills.md) | Save facts, import skills, and choose revisions. |
 | [Groups](groups.md) | Assign work and keep context in a group. |
 | [Routines](routines.md) | Schedule work and run bots on verified events. |

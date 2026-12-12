@@ -39,6 +39,7 @@ type BotEditorProps = {
   /** Shows a Cancel button when given. */
   onCancel?: () => void;
   member?: boolean;
+  voiceEnabled?: boolean;
   section?: "general" | "instructions" | "runtime";
 } & (
   /** A new bot: only ready providers are offered; with none, onConnectProvider opens the provider settings. */
@@ -54,6 +55,7 @@ function storedFields(bot: BotRecord): BotInput {
     runtime: bot.runtime, thinkingLevel: bot.thinkingLevel ?? null, reasoningDisplay: bot.reasoningDisplay ?? "on",
     busyMessageMode: bot.busyMessageMode ?? null, richUi: bot.richUi ?? "auto",
     remoteFilesInPages: bot.remoteFilesInPages ?? true,
+    voice: bot.voice ?? null,
   };
 }
 
@@ -74,6 +76,7 @@ function changedFields(before: BotInput, after: BotInput): BotPatch {
     ...(after.remoteFilesInPages !== before.remoteFilesInPages ? { remoteFilesInPages: after.remoteFilesInPages } : {}),
     ...(after.reasoningDisplay !== before.reasoningDisplay ? { reasoningDisplay: after.reasoningDisplay } : {}),
     ...((after.busyMessageMode ?? null) !== (before.busyMessageMode ?? null) ? { busyMessageMode: after.busyMessageMode ?? null } : {}),
+    ...((after.voice ?? null) !== (before.voice ?? null) ? { voice: after.voice ?? null } : {}),
   };
 }
 
@@ -103,6 +106,7 @@ export default function BotEditor(props: BotEditorProps) {
   const [richUi, setRichUi] = useState(bot?.richUi ?? "auto");
   const [remoteFilesInPages, setRemoteFilesInPages] = useState(bot?.remoteFilesInPages ?? true);
   const [busyMode, setBusyMode] = useState<BusyMessageMode | "">(bot?.busyMessageMode ?? "");
+  const [voice, setVoice] = useState(bot?.voice ?? "");
   const [runtimeKind, setRuntimeKind] = useState<RuntimeKind>(bot?.runtime.kind ?? "cli");
   const [endpointUrl, setEndpointUrl] = useState(bot?.runtime.kind === "agui_remote" ? bot.runtime.endpointUrl : "");
   const [provider, setProvider] = useState(bot?.runtime.kind === "cli" ? bot.runtime.provider : null);
@@ -147,6 +151,7 @@ export default function BotEditor(props: BotEditorProps) {
     name: name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}), description, instructions, modelId: modelId.trim() || null, runtime,
     thinkingLevel: remote ? null : thinkingLevel || null, reasoningDisplay: showReasoning ? "on" : "off",
     busyMessageMode: busyMode || null, richUi, remoteFilesInPages,
+    ...(bot || voice.trim() ? { voice: voice.trim() || null } : {}),
   };
   // What the server held when the form opened or last saved; not the live `bot`, which a poll may
   // refresh with another tab's save that this form has not shown.
@@ -160,7 +165,7 @@ export default function BotEditor(props: BotEditorProps) {
   const typedKey = remote && keyValue !== "";
   const unchanged = bot !== null && Object.keys(patch).length === 0 && !typedKey;
   const unavailableMemberProvider = member && creating && (provider === null || !providerOptions.includes(provider));
-  const draft = JSON.stringify({ name, title, description, instructions, modelId, thinkingLevel, showReasoning, richUi, remoteFilesInPages, busyMode, runtimeKind, endpointUrl, provider, savedSecretId, secretHeader, typedKey });
+  const draft = JSON.stringify({ name, title, description, instructions, modelId, thinkingLevel, showReasoning, richUi, remoteFilesInPages, busyMode, voice, runtimeKind, endpointUrl, provider, savedSecretId, secretHeader, typedKey });
   const [savedDraft, setSavedDraft] = useState(draft);
   const clearDraft = useDraftState(bot !== null && draft !== savedDraft, saving);
 
@@ -232,6 +237,10 @@ export default function BotEditor(props: BotEditorProps) {
           <option value="steer">Steer: read at the next step</option>
           <option value="queue">Queue: wait for the next turn</option>
         </Select>
+      </Field>}
+      {bot && (!member || props.voiceEnabled) && <Field label="Speech voice" htmlFor={`${id}-voice`}>
+        <Input id={`${id}-voice`} value={voice} maxLength={100} placeholder="Use the host default"
+          onChange={(event) => setVoice(event.target.value)} />
       </Field>}
   </>;
 

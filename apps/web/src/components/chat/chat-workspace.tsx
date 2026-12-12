@@ -4,6 +4,7 @@ import { createThreadListAdapter } from "../../lib/threads/thread-list-adapter";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { createBotThreadRuntimeHook } from "../../lib/chat/use-bot-thread-runtime";
+import { createVoiceWorkspace, VoiceWorkspaceProvider } from "../../lib/voice/workspace";
 
 interface ChatWorkspaceProps {
   botId: string;
@@ -26,7 +27,8 @@ export default function ChatWorkspace({
 }: ChatWorkspaceProps) {
   const adapter = useState(() => createThreadListAdapter(botId))[0];
   const runErrors = useState(createRunErrorStore)[0];
-  const runtimeHook = useState(() => createBotThreadRuntimeHook(botId, runErrors))[0];
+  const voice = useState(createVoiceWorkspace)[0];
+  const runtimeHook = useState(() => createBotThreadRuntimeHook(botId, runErrors, voice))[0];
   const [threadId] = useState(initialThreadId);
 
   const runtime = useRemoteThreadListRuntime({
@@ -39,7 +41,7 @@ export default function ChatWorkspace({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatBotProvider botId={botId}>
-        <RunErrorProvider store={runErrors}>{children}</RunErrorProvider>
+        <RunErrorProvider store={runErrors}><VoiceWorkspaceProvider workspace={voice}>{children}</VoiceWorkspaceProvider></RunErrorProvider>
       </ChatBotProvider>
     </AssistantRuntimeProvider>
   );

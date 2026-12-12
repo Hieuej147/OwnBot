@@ -6,3 +6,4 @@ export * from "./provider-session.ts";
 export * from "./semantic-memory.ts";
 
 export * from "./artifacts.ts";
+export * from "./voice.ts";

@@ -44,6 +44,22 @@ describe("parseRunInput", () => {
     expect(parsed.userMessages).toEqual([{ id: "u1", text: "first" }]);
   });
 
+  test("validates voice provenance on the latest user turn and refuses voiced approval answers", () => {
+    const packet = body([
+      { id: "old", role: "user", content: "Old turn" },
+      { id: "new", role: "user", content: "Xin chào" },
+      { id: "ignored", role: "assistant", content: "Ignored" },
+    ]) as object;
+    const voiced = { ...packet, forwardedProps: { runConfig: { voice: true } } };
+    expect(parseRunInput(voiced).userMessages).toEqual([
+      { id: "old", text: "Old turn" }, { id: "new", text: "Xin chào", voice: true },
+    ]);
+    expect(() => parseRunInput({ ...packet, forwardedProps: { runConfig: { voice: "true" } } })).toThrow("invalid voice turn flag");
+    expect(() => parseRunInput({ ...voiced, resume: [
+      { interruptId: runId, status: "resolved", payload: { approved: true } },
+    ] })).toThrow("voice turns cannot answer approvals");
+  });
+
   test("rejects a non-uuid threadId", () => {
     expect(() =>
       parseRunInput({

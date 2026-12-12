@@ -64,3 +64,4 @@ export * from "./teach-task.ts";
 export * from "./bot-templates.ts";
 export * from "./builtin-catalog.ts";
 export * from "./context-compaction.ts";
+export * from "./voice.ts";

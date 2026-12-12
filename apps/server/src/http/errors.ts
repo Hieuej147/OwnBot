@@ -1,4 +1,5 @@
 import { ThreadError } from "../services/threads.ts";
+import { VoiceError } from "../services/voice.ts";
 import { BotError } from "../services/bots.ts";
 import { BotTemplateError } from "../services/bot-templates.ts";
 import { BotMemoryError } from "../services/bot-memories.ts";
@@ -9,7 +10,7 @@ import { ProviderSettingsError } from "../services/provider-settings.ts";
 import { PolicyRuleError } from "../services/policy-rules.ts";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { SecretStoreError, type SecretStoreErrorCode } from "@ownbot/adapters";
+import { SecretStoreError, VoiceProviderError, type SecretStoreErrorCode } from "@ownbot/adapters";
 import { ArtifactError, IsolationError, ThreadBusyError } from "@ownbot/db";
 import { RunInputError } from "@ownbot/runner/agui/run-input.ts";
 import { RunRefusedError, ThreadArchivedError, ThreadBotMismatchError } from "@ownbot/runner/executor/run-executor.ts";
@@ -61,6 +62,8 @@ const REQUEST_ERROR_STATUS = {
   idempotency_conflict: 409,
   body_too_large: 413,
   rate_limit: 429,
+  invalid_voice_audio: 400,
+  voice_disabled: 409,
 } as const;
 
 export type RequestErrorCode = keyof typeof REQUEST_ERROR_STATUS;
@@ -167,6 +170,9 @@ const json = (status: ErrorStatus, body: { error: string } & Record<string, unkn
  * gateway, tools) are not mapped here: the executor turns them into the run's terminal.
  */
 export function mapHttpError(error: unknown): MappedHttpError | null {
+  if (error instanceof VoiceProviderError) {
+    return json(error.code === "voice_endpoint_not_allowed" ? 400 : 502, { error: error.code });
+  }
   if (error instanceof ArtifactError) {
     const status = { not_found: 404, storage_unavailable: 503, too_large: 413, too_many_files: 400, invalid_name: 400, unsupported_type: 400 } as const;
     return json(status[error.code], { error: error.code });
@@ -187,7 +193,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   if (error instanceof RoutineHookError) return json(ROUTINE_HOOK_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof ScheduleError) return json(error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : error.code === "schedule_limit" || error.code === "duplicate_name" ? 409 : 400, { error: error.code, ...(error.reason ? { reason: error.reason } : {}) });
   if (error instanceof HTTPException) return { kind: "response", response: error.getResponse() };
-  if (error instanceof ThreadError) return json(REQUEST_ERROR_STATUS[error.code], { error: error.code });
+  if (error instanceof ThreadError || error instanceof VoiceError) return json(REQUEST_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof ChannelError) return json(CHANNEL_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof MessagingMemoryNotFoundError) return json(404, { error: "not_found" });
   if (error instanceof BotMemoryError) {

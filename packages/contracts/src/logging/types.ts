@@ -43,6 +43,7 @@ export type ServerLogEvent =
   | { event: "schedule.failed"; scheduleId?: string; errorName: string }
   | { event: "http.internal_error"; error: unknown }
   | { event: "http.request_refused"; method: string; route: string; status: number; code: string; reason?: string; fields?: string[] }
+  | { event: "voice.completed"; status: number; bytes: number; durationMs: number }
   | { event: "health.db_unavailable"; error: unknown }
   | { event: "artifact.blob_missing" | "artifact.storage_unavailable" }
   | ({ event: "run.failed" | "run.cancelled"; phase: string; errorName: string; durationMs: number } & RunRef)

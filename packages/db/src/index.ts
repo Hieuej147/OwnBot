@@ -66,3 +66,4 @@ export * from "./repos/skill-learning.ts";
 export * from "./repos/teach-sessions.ts";
 export * from "./repos/builtin-skills.ts";
 export * from "./repos/builtin-bot-templates.ts";
+export * from "./repos/voice-settings.ts";

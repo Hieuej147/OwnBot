@@ -12,6 +12,8 @@ const apiCaps = new Map([
   ["/api/agents/:botId/runs", MAX_RUN_REQUEST_BYTES],
   ["/api/skills/import/preview", SKILL_UPLOAD_MAX_BYTES],
   ["/api/skills/import/save", SKILL_UPLOAD_MAX_BYTES],
+  ["/api/admin/voice", 16 * 1024],
+  ["/api/admin/voice/test", 16 * 1024],
 ]);
 
 type BodySource = Pick<ReadableStream<Uint8Array>, "cancel">;
@@ -66,7 +68,8 @@ export const apiRequestBodyLimit: MiddlewareHandler = async (c, next) => {
     const route = matchedRoutes(c).find(({ method }) => method === c.req.method);
     // The workspace upload service caps the declared size and counts bytes while forwarding the stream.
     const streamsWorkspaceUpload = route?.method === "POST" && route.path === "/api/bots/:botId/sandbox/files/upload";
-    if (route && !streamsWorkspaceUpload) {
+    const checksVoiceBody = route?.path === "/api/voice/:botId/transcribe" || route?.path === "/api/voice/:botId/speak";
+    if (route && !streamsWorkspaceUpload && !checksVoiceBody) {
       c.req.raw = await limitRequestBody(c.req.raw, apiCaps.get(route.path) ?? MAX_API_REQUEST_BYTES);
     }
   }
