@@ -42,22 +42,12 @@ const bot = (runtime: Bot["runtime"]) => ({ id: "bot", name: "Ledger", runtime }
 const needsYou = (container: HTMLElement) => container.querySelector('[aria-label="Needs you"]')?.textContent ?? null;
 const remoteRuntime = { kind: "agui_remote", endpointUrl: "https://agent.example/" } as const;
 
-function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse = { messages: [], headId: null }, overlay?: ReactNode) {
+function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse = { messages: [], headId: null }) {
   const client = new QueryClient();
   client.setQueryData(queryKeys.threadMessages(threadId), history);
   return mount(createElement(QueryClientProvider, { client },
-    createElement(Chat, { bot: bot(runtime), motion: "idle", threadId, overlay })));
+    createElement(Chat, { bot: bot(runtime), motion: "idle", threadId })));
 }
-
-test("provider updates sit above the transcript and composer in the chat layout", async () => {
-  mounted = await mountChat(remoteRuntime, undefined, createElement("section", { "aria-label": "Provider updates" }));
-  const { container } = mounted;
-  const overlay = container.querySelector('[aria-label="Provider updates"]');
-  const viewport = container.querySelector("[data-viewport]");
-  const composer = container.querySelector('[aria-label="Message"]');
-  expect(overlay?.nextElementSibling).toBe(viewport?.parentElement);
-  expect(overlay?.parentElement?.contains(composer)).toBe(true);
-});
 
 test.each([
   ["a remote agent", remoteRuntime],

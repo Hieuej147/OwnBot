@@ -1,5 +1,5 @@
 import { AuiIf, ThreadPrimitive, useAuiState } from "@assistant-ui/react";
-import { useMemo, useRef, type ReactNode } from "react";
+import { useMemo, useRef } from "react";
 import { historyRepository } from "@ownbot/client-core";
 import type { ThreadHistoryResponse } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
@@ -53,11 +53,10 @@ function ReadMarker({ id, history }: { id: string; history: ThreadHistoryRespons
 }
 
 /** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
-export default function Chat({ bot, motion, threadId, overlay, waitingApproval, groupChat }: {
+export default function Chat({ bot, motion, threadId, waitingApproval, groupChat }: {
   bot: Bot;
   motion: AvatarMotionId;
   threadId: string | undefined;
-  overlay?: ReactNode;
   waitingApproval?: boolean | undefined;
   groupChat?: boolean;
 }) {
@@ -72,7 +71,6 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval, 
   return (
     <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root data-chat-drop className="flex min-h-0 flex-1 flex-col">
-        {overlay}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <ThreadPrimitive.Viewport className="@container/chat-pane min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className={cn(CONTENT_WIDTH, "py-6")}>
