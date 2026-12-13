@@ -10,6 +10,7 @@ import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
+import { Skeleton } from "../shared/skeleton";
 import { IconButton, ScreenHeader } from "./screen-header";
 
 export function NewChatScreen() {
@@ -76,7 +77,7 @@ function BotPicker() {
           {bots.isError ? <>
             <Text className="text-muted-foreground">Could not load bots. Check your connection.</Text>
             <Button label="Retry" secondary onPress={() => { void bots.refetch(); }} disabled={!foreground} />
-          </> : bots.isPending ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading bots" /> :
+          </> : bots.isPending ? <Skeleton label="Loading bots" layout="bots" /> :
             <Text className="text-muted-foreground">No bots are available. Ask your host owner for chat access.</Text>}
         </View>} />
     </SafeArea>

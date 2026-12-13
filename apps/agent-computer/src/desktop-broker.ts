@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { DESKTOP_BODY_LIMIT, DESKTOP_TIMEOUT_MS, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
@@ -17,6 +18,7 @@ import { CaptureCommandSchema, DesktopTeachInputSchema, TEACH_PROTECTED_INPUT_BY
 import { createTeachingCapture, watchTeachingBrowser, watchTeachingDesktop } from "./teach-capture.ts";
 
 const run = promisify(execFile);
+const session = join(dirname(DESKTOP_SOCKET), "session");
 
 async function waitForScreen(): Promise<void> {
   const deadline = Date.now() + 12_000;
@@ -36,9 +38,12 @@ async function main(): Promise<void> {
   hardenProcess(loadGuard());
   const [key, closeKey] = await readBootstrapKeys(2);
   if (!key || !closeKey) throw new Error("Missing desktop key");
-  const routing = readFileSync("/tmp/ownbot/screen-targets", "utf8");
-  const view = /^([a-f0-9-]{36}): unix_socket:\/tmp\/ownbot\/view\.rfb$/m.exec(routing)?.[1];
-  const control = /^([a-f0-9-]{36}): unix_socket:\/tmp\/ownbot\/control\.rfb$/m.exec(routing)?.[1];
+  const routing = readFileSync(join(session, "screen-targets"), "utf8").split("\n");
+  const route = (mode: "view" | "control") => routing
+    .map((line) => /^([a-f0-9-]{36}): unix_socket:(.+)$/.exec(line))
+    .find((entry) => entry?.[2] === join(session, mode + ".rfb"))?.[1];
+  const view = route("view");
+  const control = route("control");
   if (!view || !control) throw new Error("Missing screen routes");
 
   let monitor: ServerResponse | undefined;
@@ -52,7 +57,7 @@ async function main(): Promise<void> {
       env: { ...process.env, OWNBOT_BROWSER_START_WITH_PIPE: "1" },
       stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
     }),
-    logPath: "/opt/ownbot/desktop-run/browser.log",
+    logPath: join(session, "browser.log"),
     diagnosticsAllowed: () => !operate.isProfileProtected(),
     // The desktop runs in a Docker exec. The computer API owns the container log.
     reportExit: (browserExit) => monitor?.write(`${JSON.stringify({ browserExit })}\n`),

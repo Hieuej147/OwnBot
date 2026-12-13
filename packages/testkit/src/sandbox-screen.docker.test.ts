@@ -171,8 +171,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       "-e", "FIXTURE_TLS_DIR=/fixture-tls", "-v", `${fixtureDirectory}:/fixture-tls:ro`,
       "--entrypoint", "node", fixtureImage, "/fixture.mjs");
     const computers = createComputerService({
-      config, engine, revokeScreen: (id) => screens.revokeControl(id),
-      screenInUse: (id, generation, activity): boolean => screens.inUse(id, generation, activity),
+      config, engine, revokeScreen: (_botId, owner) => screens.revokeControl(owner),
+      screenInUse: (_botId, generation, activity, owner): boolean => screens.inUse(owner, generation, activity),
     });
     const screens = createSupervisorScreens(config, engine, key, Date.now, computers.isClosing);
     const app = createSupervisorApp({ token, computers, healthy: async () => true, screens });
@@ -227,7 +227,7 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
   }
   const desktop = (...command: string[]) => docker(
     "exec", "--user", "1001:1001", "--workdir", "/var/lib/ownbot-desktop/home", names.container,
-    "env", "DISPLAY=:1", "XAUTHORITY=/tmp/ownbot/Xauthority", ...command,
+    "env", "DISPLAY=:1", "XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority", ...command,
   );
   const navigate = async (target: string, title: string) => {
     // Act as the desktop owner in this fixture. No test opens a Chromium debugging port.
@@ -263,25 +263,25 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     await navigate(`http://${allowed}/login`, "OwnBot screen fixture");
     const typed = spawnSync("docker", [
       "exec", "-i", "--user", "1001:1001", "--workdir", "/var/lib/ownbot-desktop/home", names.container,
-      "env", "DISPLAY=:1", "XAUTHORITY=/tmp/ownbot/Xauthority", "xdotool", "type", "--file", "-",
+      "env", "DISPLAY=:1", "XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority", "xdotool", "type", "--file", "-",
     ], { input: "s4-fixture-password", timeout: 5_000 });
     expect(typed.status).toBe(0);
     await expect.poll(() => desktop("xdotool", "getactivewindow", "getwindowname")).toContain("Fixture password entered");
     expect(await desktop("stat", "-c", "%u:%g:%a", "/var/lib/ownbot-desktop/chromium")).toBe("1001:1001:700");
-    expect(await desktop("stat", "-c", "%u:%g:%a", "/tmp/ownbot/Xauthority")).toBe("1001:1001:600");
+    expect(await desktop("stat", "-c", "%u:%g:%a", "/opt/ownbot/desktop-run/session/Xauthority")).toBe("1001:1001:600");
     const { endpoint } = computer;
     const authority = { ...scope, runId: randomUUID(), generation, fence: 1, operationId: randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 20_000 };
     const command = [
       'test "$(id -u)" = 1000',
       "! DISPLAY=:1 XAUTHORITY=/dev/null xdpyinfo >/dev/null 2>&1",
-      "! test -r /tmp/ownbot/Xauthority",
-      "! test -r /tmp/ownbot/screen-targets",
+      "! test -r /opt/ownbot/desktop-run/session/Xauthority",
+      "! test -r /opt/ownbot/desktop-run/session/screen-targets",
       "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
       "python3 -I -c 'import errno, socket; s=socket.socket(); s.settimeout(1); assert s.connect_ex((\"127.0.0.1\", 9222)) == errno.ECONNREFUSED'",
       'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
       `test "$(curl -sS --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" = 401`,
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/tmp/.X11-unix/X1\")' 2>&1 | grep -q PermissionError",
-      "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/tmp/ownbot/control.rfb\")' 2>&1 | grep -q PermissionError",
+      "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/opt/ownbot/desktop-run/session/control.rfb\")' 2>&1 | grep -q PermissionError",
     ].map((check) => `(${check})`).join(" && ");
     const exec = await fetch(`http://${endpoint.host}:${endpoint.port}/exec`, {
       method: "POST", headers: { authorization: `Bearer ${computer.token}`, "content-type": "application/json" },
@@ -359,7 +359,7 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       socket.send(Uint8Array.of(1, 0, 91, 0, 33));
       socket.send(Buffer.from([
         "\x00test -t 0 && test -z \"$DISPLAY\" && test -z \"$XAUTHORITY\"",
-        "! test -r /tmp/ownbot/Xauthority",
+        "! test -r /opt/ownbot/desktop-run/session/Xauthority",
         "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
         "printf 'UID=%s GID=%s SIZE=%s DIR=%s SHELL=%s\\n' \"$(id -u)\" \"$(id -g)\" \"$(stty size)\" \"$PWD\" \"$$\"\n",
       ].join(" && ")));

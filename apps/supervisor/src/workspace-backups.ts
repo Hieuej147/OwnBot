@@ -2,58 +2,117 @@ import { createReadStream } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { SANDBOX_LIST_MAX_ENTRIES, relativePathProblem, type FileEntry } from "../../../packages/contracts/src/sandbox.ts";
+import { SANDBOX_LIST_MAX_ENTRIES, SANDBOX_PATH_MAX_BYTES, type FileEntry } from "../../../packages/contracts/src/sandbox.ts";
 import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 
 const MAX_ARCHIVE_BYTES = 512 * 1024 ** 2;
 const MAX_RECORDS = 100_000;
 const KEEP_REVISIONS = 5;
+const ARCHIVE_VERSION = 2;
 const REVISION = /^([0-9]{13})-([a-f0-9-]{36})\.([a-z0-9-]{1,128})\.archive$/;
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const DOT = Buffer.from(".");
+const DOT_DOT = Buffer.from("..");
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export interface BackupScope { ownerKey: string; botId: string }
 export class WorkspaceBackupError extends Error {
   constructor(readonly code: "not_found" | "too_large" | "backup_failed") { super(code); }
 }
 
-type Record = { end: true } | { data: string } |
-  { path: string; mode: number; type: "directory" } |
-  { path: string; mode: number; type: "file"; size: number };
+type Entry = { path?: string } & ({ type: "directory" } | { type: "file"; size: number });
+type ArchiveDirectory = { children: Set<string>; path?: string };
 
-async function* records(path: string) {
+function decodeBase64(encoded: unknown): Buffer {
+  if (typeof encoded !== "string") throw new WorkspaceBackupError("backup_failed");
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.toString("base64") !== encoded) throw new WorkspaceBackupError("backup_failed");
+  return bytes;
+}
+
+function validName(name: Buffer): boolean {
+  // A component must fit a Linux path argument. The target filesystem enforces NAME_MAX.
+  return name.length > 0 && name.length <= 4095 && !name.includes(0) && !name.includes(0x2f) &&
+    !name.equals(DOT) && !name.equals(DOT_DOT);
+}
+
+function viewPath(parent: string | undefined, name: Buffer): string | undefined {
+  if (parent === undefined || parent.length > SANDBOX_PATH_MAX_BYTES) return;
+  try {
+    const component = utf8.decode(name);
+    return parent ? parent + "/" + component : component;
+  } catch {
+    // A byte-only name has no equivalent in the client file API. It stays in the archive.
+    return;
+  }
+}
+
+async function* records(path: string, withPaths = false): AsyncGenerator<Entry | { data: string }> {
   const stream = createReadStream(path);
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
-  const paths = new Map<string, "file" | "directory">();
+  const legacyPaths = new Map<string, Entry["type"]>();
+  const directories: ArchiveDirectory[] = [{ children: new Set(), path: withPaths ? "" : undefined }];
+  let version = 1;
   let remaining = 0;
   let ended = false;
   let count = 0;
   try {
     for await (const line of lines) {
-      if (ended || line.length > 90_000 || ++count > MAX_RECORDS) throw new WorkspaceBackupError("backup_failed");
-      const record = JSON.parse(line) as Record;
+      if (ended || line.length > 90_000 || ++count > MAX_RECORDS + Number(version === ARCHIVE_VERSION)) {
+        throw new WorkspaceBackupError("backup_failed");
+      }
+      const record = JSON.parse(line) as Record<string, unknown>;
+      if (!record || typeof record !== "object" || Array.isArray(record)) throw new WorkspaceBackupError("backup_failed");
+      if (count === 1 && record.version === ARCHIVE_VERSION && Object.keys(record).length === 1) {
+        version = ARCHIVE_VERSION;
+        continue;
+      }
       if ("data" in record) {
-        const size = Buffer.from(record.data, "base64").length;
+        if (typeof record.data !== "string") throw new WorkspaceBackupError("backup_failed");
+        const size = decodeBase64(record.data).length;
         if (size < 1 || size > remaining) throw new WorkspaceBackupError("backup_failed");
         remaining -= size;
-      } else {
-        if (remaining !== 0) throw new WorkspaceBackupError("backup_failed");
-        if ("end" in record) {
-          if (record.end !== true) throw new WorkspaceBackupError("backup_failed");
-          ended = true;
-        } else {
-          const parts = record.path.split("/");
-          const parent = parts.slice(0, -1).join("/");
-          if (relativePathProblem(record.path) || parts.some((part) => part === "." || part === "") || paths.has(record.path) ||
-              (parent && paths.get(parent) !== "directory") || !Number.isInteger(record.mode) || record.mode < 0 || record.mode > 0o777 ||
-              (record.type !== "directory" && record.type !== "file")) throw new WorkspaceBackupError("backup_failed");
-          paths.set(record.path, record.type);
-          if (record.type === "file") {
-            if (!Number.isSafeInteger(record.size) || record.size < 0) throw new WorkspaceBackupError("backup_failed");
-            remaining = record.size;
-          }
-        }
+        yield { data: record.data };
+        continue;
       }
-      yield record;
+      if (remaining !== 0) throw new WorkspaceBackupError("backup_failed");
+      if (record.end === true && Object.keys(record).length === 1) {
+        ended = true;
+        continue;
+      }
+      const { type, mode, size } = record;
+      if ((type !== "directory" && type !== "file") ||
+          typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new WorkspaceBackupError("backup_failed");
+
+      let entryPath: string | undefined;
+      if (version === ARCHIVE_VERSION) {
+        const { depth, name } = record;
+        if (typeof name !== "string" || typeof depth !== "number" || !Number.isInteger(depth) ||
+            depth < 0 || depth >= directories.length) throw new WorkspaceBackupError("backup_failed");
+        const decoded = decodeBase64(name);
+        if (!validName(decoded)) throw new WorkspaceBackupError("backup_failed");
+        directories.length = depth + 1;
+        const parent = directories[depth]!;
+        if (parent.children.has(name)) throw new WorkspaceBackupError("backup_failed");
+        parent.children.add(name);
+        entryPath = viewPath(parent.path, decoded);
+        if (type === "directory") directories.push({ children: new Set(), path: entryPath });
+      } else {
+        if (typeof record.path !== "string") throw new WorkspaceBackupError("backup_failed");
+        const parts = record.path.split("/");
+        const parent = parts.slice(0, -1).join("/");
+        if (parts.some((part) => part === "" || part === "." || part === ".." || part.includes("\0")) || legacyPaths.has(record.path) ||
+            (parent && legacyPaths.get(parent) !== "directory")) throw new WorkspaceBackupError("backup_failed");
+        legacyPaths.set(record.path, type);
+        if (withPaths) entryPath = record.path;
+      }
+      if (type === "file") {
+        if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) throw new WorkspaceBackupError("backup_failed");
+        remaining = size;
+        yield { path: entryPath, type, size };
+      } else {
+        yield { path: entryPath, type };
+      }
     }
     if (!ended) throw new WorkspaceBackupError("backup_failed");
   } finally {
@@ -149,8 +208,8 @@ export function createWorkspaceBackups(root: string, options: {
       const prefix = path === "." ? "" : `${path}/`;
       let exists = path === ".";
       let bytes = 2;
-      for await (const record of records(archive)) {
-        if (!("path" in record)) continue;
+      for await (const record of records(archive, true)) {
+        if (!("path" in record) || record.path === undefined) continue;
         if (record.type === "directory" && record.path === path) exists = true;
         if (!record.path.startsWith(prefix) || record.path.slice(prefix.length).includes("/")) continue;
         const entry = { path: record.path.slice(prefix.length), type: record.type, ...("size" in record ? { size: record.size } : {}) };
@@ -165,7 +224,7 @@ export function createWorkspaceBackups(root: string, options: {
       const archive = await locate(scope, undefined, volume);
       let content: Buffer | undefined;
       let offset = 0;
-      for await (const record of records(archive)) {
+      for await (const record of records(archive, true)) {
         if ("data" in record && content) offset += Buffer.from(record.data, "base64").copy(content, offset);
         if ("path" in record && record.path === path && record.type === "file") {
           if (record.size > OWNER_FILE_MAX_BYTES) throw new WorkspaceBackupError("too_large");

@@ -18,7 +18,7 @@ def check_desktop():
         for mode in ("view", "control"):
             with socket.socket(socket.AF_UNIX) as vnc:
                 vnc.settimeout(2)
-                vnc.connect(f"/tmp/ownbot/{mode}.rfb")
+                vnc.connect(f"/opt/ownbot/desktop-run/session/{mode}.rfb")
                 check_vnc(vnc)
     else:
         with socket.create_connection(("127.0.0.1", 5900), timeout=2) as vnc:

@@ -2,7 +2,8 @@ import { routineSummary, runOutcome } from "@ownbot/client-core";
 import type { Schedule } from "@ownbot/contracts";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
-import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { deleteRoutine, routineFailure, runRoutine } from "../../lib/routines/api";
 import { useRoutineRuns, useRoutines, useRoutinesChanged } from "../../lib/routines/queries";
 import { useSession } from "../../lib/session/session";
@@ -11,6 +12,7 @@ import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { Row, RowGroup } from "../shared/form";
 import { SafeArea } from "../shared/safe-area";
+import { Skeleton } from "../shared/skeleton";
 import { RoutineEditor } from "./routine-editor";
 import { RoutineRow } from "./routine-row";
 
@@ -35,7 +37,7 @@ function Loaded({ id }: { id: string }) {
   return <>
     <ScreenHeader title="Routine" back={() => router.back()} />
     <View className="gap-3 px-5">
-      {isPending ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading routine" /> : <>
+      {isPending ? <Skeleton label="Loading routine" layout="routine" /> : <>
         <Text accessibilityRole="alert" className="text-muted-foreground">{isError ? "Could not load this routine." : "This routine no longer exists."}</Text>
         {isError && <Button label="Retry" secondary onPress={() => { void refetch(); }} />}
       </>}
@@ -84,7 +86,7 @@ function Details({ routine, onEdit }: { routine: Schedule; onEdit: () => void })
       </>}
       {!routine.channelId && <View className="gap-1">
         <Text accessibilityRole="header" className="px-1 text-sm font-semibold text-muted-foreground">Runs</Text>
-        {runs.isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading runs" />}
+        {showInitialLoading({ isPending: runs.isPending, refreshing: pulled }) && <Skeleton label="Loading runs" layout="runs" />}
         {runs.isError && <Text accessibilityRole="alert" className="px-1 text-destructive">Could not load the runs. Pull down to try again.</Text>}
         {runs.data && !rows.length && <Text className="px-1 text-muted-foreground">No runs yet.</Text>}
         {rows.map((item) => <Pressable key={item.runId} accessibilityRole="button" onPress={() => openChat(item.threadId)}

@@ -1,13 +1,15 @@
 import type { BotOverview } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView, Text, View } from "react-native";
+import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { cancelWait, routineFailure } from "../../lib/routines/api";
 import { useRoutines, useRoutinesChanged, useWaits } from "../../lib/routines/queries";
 import { useSession } from "../../lib/session/session";
 import { BotScreen } from "../bots/bot-screen";
 import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
+import { Skeleton } from "../shared/skeleton";
 import { RoutineRow } from "./routine-row";
 
 export function BotRoutinesScreen() {
@@ -16,14 +18,15 @@ export function BotRoutinesScreen() {
 
 function BotRoutines({ bot }: { bot: BotOverview }) {
   const router = useRouter();
-  const { data, isPending, isError, isRefetching, refetch } = useRoutines();
+  const query = useRoutines();
+  const { data, isError, isRefetching, refetch } = query;
   // A group's routines are in that group's settings.
   const routines = data?.filter((routine) => routine.botId === bot.id && !routine.channelId) ?? [];
   const open = (routineId: string) => router.push({ pathname: "/bot/[botId]/routines/[routineId]", params: { botId: bot.id, routineId } });
   return <>
     <ScreenHeader title="Routines" back={() => router.back()}><IconButton icon="plus" label="New routine" testID="routine-new" onPress={() => open("new")} /></ScreenHeader>
     <ScrollView contentContainerClassName="gap-3 px-4 pb-6" refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} />}>
-      {isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading routines" />}
+      {showInitialLoading(query) && <Skeleton label="Loading routines" layout="routines" />}
       {isError && <><Text accessibilityRole="alert" className="text-destructive">Could not load routines.</Text>
         <Button label="Retry" secondary onPress={() => { void refetch(); }} /></>}
       {data && !routines.length && <Text className="px-1 text-muted-foreground">{`No routines yet. A routine asks ${bot.name} to do something on a schedule.`}</Text>}

@@ -4,6 +4,7 @@ import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, FlatList, Text, View, type ListRenderItem } from "react-native";
 import { HostResponseError } from "../../lib/api/json";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { dropTask, groupFailure, resumeTask, stopTask, updateGroup } from "../../lib/groups/api";
 import { useGroup, useGroupChanged, useGroupHistory, useGroupWork } from "../../lib/groups/queries";
 import { useBots } from "../../lib/inbox/use-inbox";
@@ -14,6 +15,7 @@ import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { Sheet, SheetItem } from "../shared/form";
 import { SafeArea } from "../shared/safe-area";
+import { Skeleton } from "../shared/skeleton";
 import { GroupComposer } from "./group-composer";
 import { GroupMessage } from "./group-message";
 import { GroupWork } from "./group-work";
@@ -30,17 +32,16 @@ export function GroupRoute({ children }: { children: (group: ChannelRecord) => R
 
 function LoadedGroup({ id, children }: { id: string; children: (group: ChannelRecord) => ReactNode }) {
   const router = useRouter();
-  const { data, error, refetch } = useGroup(id);
+  const query = useGroup(id);
+  const { data, error, refetch } = query;
   const missing = error instanceof HostResponseError && error.status === 404;
   return <SafeArea className="flex-1 bg-background">
     {data && !missing ? children(data) : <>
       <ScreenHeader title="Group" back={() => router.back()} />
-      <View className="gap-3 px-5">
-        {!error ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening group" /> : <>
-          <Text accessibilityRole="alert" className="text-muted-foreground">{missing ? "This group no longer exists." : "Could not open the group. Check your connection."}</Text>
-          {!missing && <Button label="Retry" secondary onPress={() => { void refetch(); }} />}
-        </>}
-      </View>
+      {error ? <View className="gap-3 px-5">
+        <Text accessibilityRole="alert" className="text-muted-foreground">{missing ? "This group no longer exists." : "Could not open the group. Check your connection."}</Text>
+        {!missing && <Button label="Retry" secondary onPress={() => { void refetch(); }} />}
+      </View> : showInitialLoading(query) && <Skeleton className="flex-1 justify-end px-4 py-3" label="Opening group" layout="group" />}
     </>}
   </SafeArea>;
 }
@@ -97,11 +98,11 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
     </ScreenHeader>
     <FlatList testID="group-history" className="flex-1" contentContainerClassName="px-4 py-3" inverted data={history.messages} renderItem={renderMessage}
       keyExtractor={({ id }) => id} maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled" windowSize={9}
+      ListEmptyComponent={showInitialLoading(history) ? <View><Skeleton label="Loading messages" layout="groupMessages" /></View> : undefined}
       onEndReachedThreshold={0.5} onEndReached={() => { if (history.hasNextPage && !history.isFetchingNextPage && !history.isError) void history.fetchNextPage(); }}
       ListFooterComponent={history.isFetchingNextPage ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading older messages" /> : undefined} />
-    {history.isPending ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading messages" />
-      : !history.messages.length && !history.isError && <Text className="px-5 py-3 text-muted-foreground">
-        {workers.length ? "Write to the group. Start with @ to ask a bot." : "This group has no bots yet. Add some in its settings."}</Text>}
+    {!history.isPending && !history.messages.length && !history.isError && <Text className="px-5 py-3 text-muted-foreground">
+      {workers.length ? "Write to the group. Start with @ to ask a bot." : "This group has no bots yet. Add some in its settings."}</Text>}
     {(history.isError || failed) && <View className="px-4 py-2"><Button label="Could not load everything. Try again" secondary onPress={() => { void changed(); }} /></View>}
     {error && <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">{error}</Text>}
     {group.archivedAt ? <View className="gap-2 border-t border-border p-4">

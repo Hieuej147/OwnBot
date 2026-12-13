@@ -4,7 +4,7 @@ import { IconAlertCircle, IconArrowUpRight, IconBrandGoogle, IconBrandWindows, I
 import { queryKeys } from "@ownbot/client-core";
 import {
   HOST_INVITATION_REQUIRED, HostInviteCodeSchema, MOBILE_SIGN_IN_PAGE, MOBILE_SIGN_IN_RETURN,
-  MobileSignInFlowSchema, type AuthProviderId,
+  type AuthProviderId,
 } from "@ownbot/contracts";
 import { decideMobileSignIn, mobileSignInRequest } from "../api/devices";
 import { acceptInvitation, ApiError, getAuthConfig, getMe, onUnauthorized, startSignIn } from "../lib/auth/queries";
@@ -14,7 +14,7 @@ import { Input } from "../components/ui/input";
 import { ONE_SHOT_MS, type AvatarMotionId } from "../lib/avatar/avatar-motion";
 import { useChangeEvents } from "../lib/use-change-events";
 import { AttachmentDraftsProvider } from "../lib/chat/attachment-drafts";
-import { browserPath, invitationCode, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
+import { browserPath, invitationCode, mobileSignInFlow, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
 
 /** Where the browser goes to sign in; tests replace it. */
 export type Navigate = (url: string) => void;
@@ -98,13 +98,6 @@ function AuthNotice({ children }: { children: ReactNode }) {
       <span>{children}</span>
     </p>
   );
-}
-
-function mobileSignInFlow() {
-  if (browserPath() !== MOBILE_SIGN_IN_PAGE) return undefined;
-  return MobileSignInFlowSchema.shape.flowId.safeParse(
-    new URLSearchParams(window.location.hash.slice(1)).get("flow"),
-  ).data;
 }
 
 /**

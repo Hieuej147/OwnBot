@@ -1,7 +1,7 @@
 # Adapted from Rakazo (infra/sandboxes/computer/fluxbox.init), Apache-2.0. Modified by OwnBot contributors.
-session.menuFile: /tmp/fluxbox-home/.fluxbox/menu
-session.keyFile: /tmp/fluxbox-home/.fluxbox/keys
-session.appsFile: /tmp/fluxbox-home/.fluxbox/apps
+session.menuFile: /opt/ownbot/desktop-run/session/fluxbox-home/.fluxbox/menu
+session.keyFile: /opt/ownbot/desktop-run/session/fluxbox-home/.fluxbox/keys
+session.appsFile: /opt/ownbot/desktop-run/session/fluxbox-home/.fluxbox/apps
 session.screen0.toolbar.visible: true
 session.screen0.toolbar.height: 28
 session.screen0.toolbar.placement: BottomCenter

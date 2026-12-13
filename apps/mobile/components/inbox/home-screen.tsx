@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useFocusEffect, useIsFocused, useRouter } from "expo-router";
-import { ActivityIndicator, BackHandler, FlatList, Pressable, RefreshControl, Text, TextInput, View, type ListRenderItem } from "react-native";
+import { BackHandler, FlatList, Pressable, RefreshControl, Text, TextInput, View, type ListRenderItem } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useGroups } from "../../lib/groups/queries";
 import { chatRows, inboxRows } from "../../lib/inbox/inbox";
@@ -9,9 +9,12 @@ import { useAuth } from "../../lib/session/session-root";
 import type { ChannelRecord, ThreadRecord } from "@ownbot/contracts";
 import { WaitingList } from "../approvals/waiting-list";
 import { GroupAvatar } from "../groups/group-avatar";
+import { SessionScreen } from "../session/session-screen";
+import { AvatarLoading } from "../shared/avatar-loading";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
+import { Skeleton } from "../shared/skeleton";
 import { ChatActions } from "./chat-actions";
 import { PinnedBots } from "./pinned-bots";
 import { IconButton, ScreenHeader } from "./screen-header";
@@ -29,10 +32,8 @@ function relativeTime(date: string) {
 export function HomeScreen() {
   const { state } = useAuth();
   if (state.status === "signed-in") return <InboxScreen key={`${state.session.origin}/${state.session.userId}`} />;
-  if (state.status === "loading") return (
-    <View className="flex-1 justify-center"><ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening OwnBot" /></View>
-  );
-  return null;
+  if (state.status === "loading") return <AvatarLoading motion="hatch" label="Opening OwnBot" opening />;
+  return <SessionScreen />;
 }
 
 function InboxScreen() {
@@ -42,7 +43,7 @@ function InboxScreen() {
   const [searching, setSearching] = useState(false);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<ThreadRecord>();
-  const { inbox, loading, offline, showingSaved, cursor, loadMore, paging, pageError, refresh, manual } = useInbox(focused);
+  const { inbox, loading, pending, offline, showingSaved, cursor, loadMore, paging, pageError, refresh, manual } = useInbox(focused);
   const groups = useGroups(focused);
   const { data: groupList, refetch: refetchGroups } = groups;
   const rows = useMemo(() => inboxRows(chatRows(inbox, search), groupList ?? [], search), [groupList, inbox, search]);
@@ -106,8 +107,8 @@ function InboxScreen() {
           {!searching && <PinnedBots bots={inbox.bots} openChat={openChat} />}
           {focused && <WaitingList openChat={openChat} />}
         </>}
-        ListEmptyComponent={loading ? <ActivityIndicator className="mx-4.5 my-3" colorClassName="accent-muted-foreground" accessibilityLabel="Loading chats" /> :
-          !offline || searching ? <Text className="mx-4.5 my-3 text-muted-foreground">
+        ListEmptyComponent={loading ? <View><Skeleton className="px-1.5 py-1" label="Loading chats" layout="chats" /></View> :
+          !pending && (!offline || searching) ? <Text className="mx-4.5 my-3 text-muted-foreground">
             {search.trim() ? "No loaded chats match your search." : "No chats yet. Start one with a bot."}
           </Text> : undefined}
         ListFooterComponent={cursor ? <View className="px-1.5 pt-3">

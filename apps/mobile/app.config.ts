@@ -1,8 +1,18 @@
 import type { ExpoConfig } from "expo/config";
+import type { Props as SplashConfig } from "expo-splash-screen/plugin";
 
 const projectId = process.env.OWNBOT_EXPO_PROJECT_ID?.trim();
 const googleServicesFile = process.env.OWNBOT_ANDROID_GOOGLE_SERVICES_FILE?.trim();
 const iosPush = Boolean(projectId) && process.env.OWNBOT_IOS_PUSH_ENABLED === "true";
+
+// Native colors mirror the background tokens in global.css.
+const splash = {
+  backgroundColor: "#fafafa",
+  image: "./assets/splash-light.png",
+  imageWidth: 112,
+  resizeMode: "contain",
+  dark: { backgroundColor: "#0a0a0a", image: "./assets/splash-dark.png" },
+} satisfies SplashConfig;
 
 const config: ExpoConfig = {
   name: "OwnBot",
@@ -25,6 +35,7 @@ const config: ExpoConfig = {
     ownbotPush: { projectId, android: Boolean(projectId && googleServicesFile), ios: iosPush },
   },
   plugins: [
+    ["expo-splash-screen", splash],
     "expo-router",
     ["expo-secure-store", { configureAndroidBackup: false, faceIDPermission: false }],
     "@react-native-community/datetimepicker",

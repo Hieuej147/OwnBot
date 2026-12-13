@@ -1,5 +1,5 @@
 /** Routes share one vocabulary; only this module interprets URL parameters. */
-import { AUDIT_OUTCOMES, AUDIT_VIEWS, INITIATOR_KINDS, MessageIdSchema, ProviderIdSchema, type AuditQuery, type ProviderId } from "@ownbot/contracts";
+import { AUDIT_OUTCOMES, AUDIT_VIEWS, INITIATOR_KINDS, MOBILE_SIGN_IN_PAGE, MessageIdSchema, MobileSignInFlowSchema, ProviderIdSchema, type AuditQuery, type ProviderId } from "@ownbot/contracts";
 export const paths = {
   root: "/", botChat: "/b/:botId", newChat: "/c/new", chat: "/c/:threadId", bots: "/bots", bot: "/bots/:botId", botSection: "/bots/:botId/:section",
   groups: "/groups", group: "/groups/:channelId",
@@ -189,6 +189,14 @@ export function invitationLink(code: string): string {
 export function invitationCode(): string {
   return new URLSearchParams(window.location.hash.slice(1)).get("invite") ?? "";
 }
+/** The device request named in the link that the mobile app opens. */
+export function mobileSignInFlow() {
+  if (browserPath() !== MOBILE_SIGN_IN_PAGE) return undefined;
+  return MobileSignInFlowSchema.shape.flowId.safeParse(
+    new URLSearchParams(window.location.hash.slice(1)).get("flow"),
+  ).data;
+}
+
 export function subscribeToInvitationLocation(listener: () => void): () => void {
   window.addEventListener("hashchange", listener);
   return () => window.removeEventListener("hashchange", listener);

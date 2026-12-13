@@ -109,13 +109,26 @@ describe.skipIf(process.env.VERIFY_COMPUTER_IMAGE !== "1")("bot computer image o
   });
 
   test("starts the private desktop independently of the computer API", { timeout: 35_000 }, async () => {
+    const desktop = (...args: string[]) => docker(["exec", "--user", "1001:1001", spec.name, ...args]);
     const probe = () => docker([
       "exec", "--user", "1001:1001", "--workdir", "/var/lib/ownbot-desktop/home", spec.name,
-      "env", "OWNBOT_MANAGED_DESKTOP=1", "DISPLAY=:1", "XAUTHORITY=/tmp/ownbot/Xauthority", "ownbot-desktop-ready",
+      "env", "OWNBOT_MANAGED_DESKTOP=1", "DISPLAY=:1", "XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority", "ownbot-desktop-ready",
     ]);
     expect(probe).toThrow(/Desktop is not ready/);
+    docker(["exec", "--user", "1000:1000", spec.name, "sh", "-ec", [
+      "touch /tmp/ownbot /tmp/fluxbox-home",
+      "! touch /opt/ownbot/desktop-run/session 2>/dev/null",
+    ].join("\n")]);
+    desktop("sh", "-ec", [
+      "mkdir -m 0700 /opt/ownbot/desktop-run/session",
+      "touch /opt/ownbot/desktop-run/session/session.bus /opt/ownbot/desktop-run/broker.sock",
+    ].join("\n"));
     await engine.startDesktop(spec.name, desktopKey(token), "a".repeat(64));
-    await expect.poll(probe, { timeout: 25_000 }).toBe("");
+    await expect.poll(() => {
+      probe();
+      return desktop("test", "-S", "/opt/ownbot/desktop-run/broker.sock");
+    }, { timeout: 25_000 }).toBe("");
+    expect(desktop("stat", "-c", "%u:%g:%a", "/opt/ownbot/desktop-run/session/screen-targets").trim()).toBe("1001:1001:600");
     expect(JSON.parse(request("/health"))).toMatchObject({ ready: true, guard: true });
   });
 });

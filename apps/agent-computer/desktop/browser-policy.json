@@ -8,7 +8,7 @@
   "ComponentUpdatesEnabled": false,
   "BrowserSignin": 0,
   "AllowFileSelectionDialogs": false,
-  "DownloadDirectory": "/tmp/ownbot/untracked-downloads",
+  "DownloadDirectory": "/opt/ownbot/desktop-run/session/untracked-downloads",
   "PromptForDownloadLocation": false,
   "AlwaysOpenPdfExternally": true,
   "ExtensionInstallBlocklist": [

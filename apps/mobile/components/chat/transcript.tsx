@@ -7,6 +7,7 @@ import { createViewport } from "../../lib/chat/viewport";
 import { projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
+import { Skeleton } from "../shared/skeleton";
 
 const anchor = { minIndexForVisible: 0, autoscrollToTopThreshold: 80 };
 const visibility = { viewAreaCoveragePercentThreshold: 1 };
@@ -21,10 +22,11 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
   return undefined;
 }
 
-export const Transcript = memo(function Transcript({ thread, threadId, delivery, readHead, readMessageId, readSeq, onVisibleSeq }: {
+export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, readHead, readMessageId, readSeq, onVisibleSeq }: {
   thread: ThreadRuntime;
   threadId: string;
   delivery: BotMailboxEntry | undefined;
+  loading: boolean;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
   readSeq: number | undefined;
@@ -93,6 +95,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     data={data} renderItem={renderMessage} keyExtractor={messageKey} inverted windowSize={9}
     viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
     maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
+    ListEmptyComponent={loading && !delivery && !thinking ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
     ListHeaderComponent={delivery ? <View className="gap-1 rounded-lg border border-border p-3">
       <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
       <Text className="text-foreground">{delivery.text}</Text>

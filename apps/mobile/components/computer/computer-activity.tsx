@@ -1,10 +1,13 @@
-import { ActivityIndicator, RefreshControl, ScrollView, Text, View } from "react-native";
+import { RefreshControl, ScrollView, Text, View } from "react-native";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { useComputerActivity } from "../../lib/computer/queries";
+import { Skeleton } from "../shared/skeleton";
 
 export function ComputerActivity({ botId }: { botId: string }) {
-  const { data, isPending, isError, isRefetching, refetch } = useComputerActivity(botId);
+  const query = useComputerActivity(botId);
+  const { data, isError, isRefetching, refetch } = query;
   return <ScrollView contentContainerClassName="gap-3 px-4 py-3" refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => { void refetch(); }} />}>
-    {isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading activity" />}
+    {showInitialLoading(query) && <Skeleton label="Loading activity" layout="activity" />}
     {isError && <Text accessibilityRole="alert" className="text-destructive">Could not load the activity. Pull down to try again.</Text>}
     {data?.items.length === 0 && <Text className="text-muted-foreground">No computer commands yet.</Text>}
     {data?.items.map((item) => <View key={item.id} className="gap-2 rounded-xl bg-card p-3">

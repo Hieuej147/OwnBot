@@ -116,6 +116,25 @@ test("restores the saved identity before verification and keeps it on a network 
   expect(clearData).not.toHaveBeenCalled();
 });
 
+test("ends startup with the existing sign-in notice if the saved session cannot be read", async () => {
+  const read = Promise.withResolvers<string | null>();
+  const transport = vi.fn<HostRequest>();
+  const controller = createSessionController({
+    development: false, transport, read: () => read.promise, write: vi.fn(), erase: vi.fn(), clearData: vi.fn(),
+  });
+  const changed = Promise.withResolvers<void>();
+  const unsubscribe = controller.subscribe(() => changed.resolve());
+  controller.setForeground(new AbortController().signal);
+  expect(controller.getState().status).toBe("loading");
+  read.reject(new Error("Secure storage is unavailable"));
+  await changed.promise;
+  unsubscribe();
+  expect(controller.getState()).toEqual({
+    status: "signed-out", notice: "Could not open the saved sign-in. Unlock your device and try again.",
+  });
+  expect(transport).not.toHaveBeenCalled();
+});
+
 test("a 401 on restore forgets the key and the saved chats with a sign-in notice", async () => {
   const verify = Promise.withResolvers<Response>();
   const transport = vi.fn<HostRequest>(() => verify.promise);

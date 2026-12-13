@@ -1,7 +1,8 @@
 import { OWNER_FILE_MAX_BYTES, type BotOverview } from "@ownbot/contracts";
 import { shareAsync } from "expo-sharing";
 import { useState } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView, Text } from "react-native";
+import { RefreshControl, ScrollView, Text } from "react-native";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { workspaceFilePath } from "../../lib/computer/api";
 import { useWorkspace } from "../../lib/computer/queries";
 import { downloadWorkspaceFile } from "../../lib/files/downloads";
@@ -10,6 +11,7 @@ import { useSessionServices } from "../../lib/session/session-root";
 import { formatSize } from "../chat/attachments";
 import { Button } from "../shared/button";
 import { Row, RowGroup } from "../shared/form";
+import { Skeleton } from "../shared/skeleton";
 
 /** The bot's workspace. A file opens through the phone's share panel. */
 export function ComputerFiles({ bot }: { bot: BotOverview }) {
@@ -19,7 +21,8 @@ export function ComputerFiles({ bot }: { bot: BotOverview }) {
   const [opening, setOpening] = useState<string>();
   const [error, setError] = useState<string>();
   const path = folder.join("/") || ".";
-  const { data, isPending, isError, isRefetching, refetch } = useWorkspace(bot.id, path);
+  const query = useWorkspace(bot.id, path);
+  const { data, isError, isRefetching, refetch } = query;
 
   async function open(name: string) {
     const file = [...folder, name].join("/");
@@ -34,7 +37,7 @@ export function ComputerFiles({ bot }: { bot: BotOverview }) {
     <Text selectable className="text-sm text-muted-foreground">{folder.length ? `/workspace/${path}` : "/workspace"}</Text>
     {folder.length > 0 && <Button label="Up one folder" secondary onPress={() => setFolder(folder.slice(0, -1))} />}
     {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
-    {isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading files" />}
+    {showInitialLoading(query) && <Skeleton label="Loading files" layout="files" />}
     {isError && <><Text accessibilityRole="alert" className="text-destructive">Could not list this folder.</Text><Button label="Retry" secondary onPress={() => { void refetch(); }} /></>}
     {data?.entries.length === 0 && <Text className="text-muted-foreground">This folder is empty.</Text>}
     {!!data?.entries.length && <RowGroup>{data.entries.map(({ path: name, type, size }) => {

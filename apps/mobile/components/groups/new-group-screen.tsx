@@ -3,7 +3,8 @@ import { queryKeys } from "@ownbot/client-core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useIsFocused, useRouter } from "expo-router";
 import { useState } from "react";
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { createGroup, groupFailure } from "../../lib/groups/api";
 import { useBots } from "../../lib/inbox/use-inbox";
 import { useSession } from "../../lib/session/session";
@@ -14,6 +15,7 @@ import { Button } from "../shared/button";
 import { TextField } from "../shared/form";
 import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
+import { Skeleton } from "../shared/skeleton";
 
 export function NewGroupScreen() {
   return useAuth().state.status === "signed-in" ? <NewGroup /> : null;
@@ -50,7 +52,7 @@ function NewGroup() {
       <TextField label="Name" testID="group-name" maxLength={CHANNEL_NAME_MAX_LENGTH} editable={!busy} value={name} onChangeText={setName} />
       <View className="gap-1">
         <Text accessibilityRole="header" className="font-medium text-foreground">Bots ({chosen.length}/{CHANNEL_MEMBER_MAX})</Text>
-        {bots.isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading bots" />}
+        {showInitialLoading(bots) && <Skeleton label="Loading bots" layout="members" />}
         {bots.isError && <Button label="Could not load bots. Try again" secondary onPress={() => { void bots.refetch(); }} />}
         {bots.data?.map((bot) => {
           const checked = chosen.includes(bot.id);
