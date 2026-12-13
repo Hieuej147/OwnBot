@@ -4,10 +4,10 @@ set -eu
 export DISPLAY="${DISPLAY:-:1}"
 # start.sh exports the session bus for the whole desktop; the supervisor may
 # launch this script with a minimal environment, so recover the bus address.
-if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -r /tmp/ownbot/dbus-session ]; then
-  DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/ownbot/dbus-session)
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -r /opt/ownbot/desktop-run/session/dbus-session ]; then
+  DBUS_SESSION_BUS_ADDRESS=$(cat /opt/ownbot/desktop-run/session/dbus-session)
   export DBUS_SESSION_BUS_ADDRESS
-  export XDG_RUNTIME_DIR=/tmp/ownbot/runtime
+  export XDG_RUNTIME_DIR=/opt/ownbot/desktop-run/session/runtime
 fi
 # Page-browser tools and desktop launchers share the assigned display profile.
 DISPLAY_NUM="${DISPLAY:-:1}"
@@ -22,8 +22,8 @@ DISPLAY_NUM="${DISPLAY_NUM:-0}"
 DEBUG_PORT=$((9221 + DISPLAY_NUM))
 if [ -n "${OWNBOT_BROWSER_PROFILE:-}" ]; then
   PROFILE="$OWNBOT_BROWSER_PROFILE"
-elif [ -s "/tmp/ownbot/browser-profile-$DISPLAY_NUM" ]; then
-  PROFILE="$(cat "/tmp/ownbot/browser-profile-$DISPLAY_NUM")"
+elif [ -s "/opt/ownbot/desktop-run/session/browser-profile-$DISPLAY_NUM" ]; then
+  PROFILE="$(cat "/opt/ownbot/desktop-run/session/browser-profile-$DISPLAY_NUM")"
 else
   case "$DISPLAY_NUM" in
     1) PROFILE="/workspace/.browser-profiles/chromium" ;;

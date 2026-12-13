@@ -202,9 +202,10 @@ export function computerSpec(config: SupervisorConfig, ownerKey: string, botId: 
       // no secret: the token comes on stdin (startContainer), never in an environment.
       Init: true as const,
       Tmpfs: {
-        "/tmp": "rw,nosuid,nodev,noexec,size=256m",
+        "/tmp": "rw,nosuid,nodev,noexec,size=256m,mode=1777",
         "/run": "rw,nosuid,nodev,noexec,size=16m",
-        "/opt/ownbot/desktop-run": "rw,nosuid,nodev,noexec,size=16m,uid=1001,gid=1001,mode=0711",
+        // Browser transfers stage here alongside the desktop's session files.
+        "/opt/ownbot/desktop-run": "rw,nosuid,nodev,noexec,size=256m,uid=1001,gid=1001,mode=0711",
       },
       ShmSize: 256 * 1024 * 1024,
       Memory: memory,

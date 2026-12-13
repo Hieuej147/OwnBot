@@ -1002,7 +1002,7 @@ async function desktopAct(operation: Extract<DesktopOperation, { command: "actio
   }
 }
 
-export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | Promise<Cdp>, key: string, marker = LOGIN_USED, staging = "/tmp/ownbot") {
+export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | Promise<Cdp>, key: string, marker = LOGIN_USED, staging = "/opt/ownbot/desktop-run/session") {
   let protectedProfile = existsSync(marker);
   let suppressNames = protectedProfile;
   const secrets = new Set<string>();
