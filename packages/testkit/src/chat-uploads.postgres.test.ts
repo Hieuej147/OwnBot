@@ -2,7 +2,8 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { ArtifactStore } from "@ownbot/adapter-kit";
 import { FakeSandboxProvider, LocalArtifactStore } from "@ownbot/adapters";
 import { ARTIFACT_MAX_BYTES, AttachmentSchema, CHAT_UPLOAD_NAME_HEADER, ThreadHistoryResponseSchema } from "@ownbot/contracts";
@@ -11,6 +12,7 @@ import {
   getThreadForUser, hostBotGrants, listExpiredChatUploads, loadExecutionIntent, loadMessages, loadThreadEvents,
   removePendingChatUpload, stageBackgroundJob, transitionRun, type DatabaseHandle,
 } from "@ownbot/db";
+import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import type { RunMessage } from "@ownbot/runner/executor/agent-runtime.ts";
 import { createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -24,6 +26,8 @@ function gate() {
 }
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
+  // One test names a host owner, which changes who may use a bot in the whole database.
+  let scratch: ScratchDatabase;
   let handle: DatabaseHandle;
   let store: LocalArtifactStore;
   let root: string;
@@ -32,8 +36,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
   let app: ReturnType<typeof createApp>;
   let actors: string[];
 
+  beforeAll(async () => {
+    scratch = await createScratchDatabase();
+    await migrate(scratch.handle.db, { migrationsFolder });
+  });
+  afterAll(async () => { await scratch?.drop(); });
+
   beforeEach(async () => {
-    handle = createDb();
+    handle = createDb(scratch.url);
     userId = await seedActor(handle.db);
     actors = [userId];
     botId = (await createBot(handle.db, { userId, name: "Writer", provider: "claude", busyMessageMode: "steer" })).id;

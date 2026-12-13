@@ -5,6 +5,7 @@ import { HOLD_CHAT_QUEUE_TURN, RELEASE_CHAT_QUEUE_TURN } from "./environment.ts"
 const notes = { name: "sample-notes.txt", mimeType: "text/plain", buffer: Buffer.from("Sample notes for this chat.") };
 
 test("blocks sending during upload, retries a failed file, and keeps the draft with its chat", async ({ page }) => {
+  await page.goto("/");
   const bot = await createBot(page);
   await expectReady(page);
   const conversation = chat(page);
@@ -45,6 +46,7 @@ test("blocks sending during upload, retries a failed file, and keeps the draft w
 });
 
 test("a file queued during a turn keeps its attachment when edited", async ({ page }) => {
+  await page.goto("/");
   await createBot(page);
   await expectReady(page);
   const conversation = chat(page);

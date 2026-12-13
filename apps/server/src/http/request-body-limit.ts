@@ -66,11 +66,12 @@ export function requestBodyLimit(maxBytes: number): MiddlewareHandler {
 export const apiRequestBodyLimit: MiddlewareHandler = async (c, next) => {
   if (c.req.raw.body) {
     const route = matchedRoutes(c).find(({ method }) => method === c.req.method);
-    // The workspace upload service caps the declared size and counts bytes while forwarding the stream.
-    const streamsWorkspaceUpload = route?.method === "POST" && route.path === "/api/bots/:botId/sandbox/files/upload";
+    // These services cap the declared size and count bytes while forwarding the stream.
+    const streamsUpload = (route?.method === "POST" && route.path === "/api/bots/:botId/sandbox/files/upload")
+      || (route?.method === "PUT" && route.path === "/api/artifacts/uploads/:botId/:uploadId");
     const checksVoiceBody = route?.path === "/api/voice/:botId/transcribe" || route?.path === "/api/voice/:botId/speak";
     const checksVaultBody = route?.path === "/api/vault/requests/:interruptId/answer" || route?.path === "/api/vault/keys/:id";
-    if (route && !streamsWorkspaceUpload && !checksVoiceBody && !checksVaultBody) {
+    if (route && !streamsUpload && !checksVoiceBody && !checksVaultBody) {
       c.req.raw = await limitRequestBody(c.req.raw, apiCaps.get(route.path) ?? MAX_API_REQUEST_BYTES);
     }
   }
