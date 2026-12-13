@@ -1,4 +1,4 @@
-{
+(edge_options) {
 	admin off
 	persist_config off
 	log {
@@ -6,7 +6,7 @@
 	}
 }
 
-{$OWNBOT_HOST} {
+(application) {
 	log {
 		output stdout
 		format filter {
@@ -64,3 +64,31 @@
 		file_server
 	}
 }
+
+(cloudflare_sites) {
+	{
+		import edge_options
+		order abort first
+		auto_https disable_redirects
+		servers {
+			trusted_proxies static {args[:]}
+			client_ip_headers CF-Connecting-IP
+			trusted_proxies_strict
+		}
+	}
+
+	# Caddy handles HTTP-01 on port 80 before running site handlers.
+	http://{$OWNBOT_HOST} {
+		@outside not remote_ip 127.0.0.0/8 ::1 {args[:]}
+		abort @outside
+		redir https://{$OWNBOT_HOST}{uri} 308
+	}
+
+	{$OWNBOT_HOST} {
+		@outside not remote_ip 127.0.0.0/8 ::1 {args[:]}
+		abort @outside
+		import application
+	}
+}
+
+import Caddyfile.{$OWNBOT_EDGE_PROXY:direct}
