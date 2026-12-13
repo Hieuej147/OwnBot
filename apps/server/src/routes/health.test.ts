@@ -12,6 +12,7 @@ function fakeDb(execute: () => Promise<unknown>): Db {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -33,14 +34,68 @@ describe("GET /health with an unavailable database", () => {
   });
 
   test("returns 503 when the query hangs past the timeout", async () => {
+    vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
     const db = fakeDb(() => new Promise(() => {}));
     const app = healthRoutes(createHealthService({ db, timeoutMs: 50 }));
 
-    const res = await app.request("/");
+    const pending = app.request("/");
+    await vi.advanceTimersByTimeAsync(50);
+    const res = await pending;
 
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ status: "error", db: "down" });
+  });
+
+  test("shares a timed-out probe until it settles and reports recovery", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let finishProbe!: () => void;
+    const probe = new Promise<void>((resolve) => { finishProbe = resolve; });
+    const execute = vi.fn(() => probe);
+    const app = healthRoutes(createHealthService({ db: fakeDb(execute), timeoutMs: 50 }));
+
+    const requests = Array.from({ length: 8 }, () => app.request("/"));
+    await vi.advanceTimersByTimeAsync(50);
+    for (const response of await Promise.all(requests)) {
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ status: "error", db: "down" });
+    }
+    expect(execute).toHaveBeenCalledOnce();
+
+    // The response deadline and cache window both pass while the same query is pending.
+    await vi.advanceTimersByTimeAsync(5_000);
+    const later = app.request("/");
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await later).status).toBe(503);
+    expect(execute).toHaveBeenCalledOnce();
+
+    finishProbe();
+    await vi.advanceTimersByTimeAsync(0);
+    const recovered = await app.request("/");
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual({ status: "ok", db: "ok" });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  test("caches failure and success briefly, then checks the database again", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const execute = vi.fn(async () => {}).mockRejectedValueOnce(new Error("down"));
+    const app = healthRoutes(createHealthService({ db: fakeDb(execute) }));
+
+    expect((await app.request("/")).status).toBe(503);
+    expect((await app.request("/")).status).toBe(503);
+    expect(execute).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect((await app.request("/")).status).toBe(200);
+    expect((await app.request("/")).status).toBe(200);
+    expect(execute).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect((await app.request("/")).status).toBe(200);
+    expect(execute).toHaveBeenCalledTimes(3);
   });
 
   test.each([
