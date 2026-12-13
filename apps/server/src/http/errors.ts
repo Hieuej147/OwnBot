@@ -1,5 +1,6 @@
 import { ThreadError } from "../services/threads.ts";
 import { VoiceError } from "../services/voice.ts";
+import { ChatUploadError } from "../services/artifacts.ts";
 import { BotError } from "../services/bots.ts";
 import { BotTemplateError } from "../services/bot-templates.ts";
 import { BotMemoryError } from "../services/bot-memories.ts";
@@ -194,7 +195,9 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   if (error instanceof RoutineHookError) return json(ROUTINE_HOOK_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof ScheduleError) return json(error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : error.code === "schedule_limit" || error.code === "duplicate_name" ? 409 : 400, { error: error.code, ...(error.reason ? { reason: error.reason } : {}) });
   if (error instanceof HTTPException) return { kind: "response", response: error.getResponse() };
-  if (error instanceof ThreadError || error instanceof VoiceError) return json(REQUEST_ERROR_STATUS[error.code], { error: error.code });
+  if (error instanceof ThreadError || error instanceof VoiceError || error instanceof ChatUploadError) {
+    return json(REQUEST_ERROR_STATUS[error.code], { error: error.code });
+  }
   if (error instanceof ChannelError) return json(CHANNEL_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof MessagingMemoryNotFoundError) return json(404, { error: "not_found" });
   if (error instanceof BotMemoryError) {

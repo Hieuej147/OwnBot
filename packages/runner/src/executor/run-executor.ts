@@ -221,6 +221,8 @@ export interface ExecuteRunInput {
   admitted?: boolean;
   /** Trusted provenance from web chat admission. */
   webChat?: boolean | undefined;
+  /** The server resolved this turn's uploads from the person's own artifact IDs. */
+  chatUploads?: true;
   vaultResult?: import("@ownbot/contracts").ExecutionIntent["vaultResult"];
   /** Validated against a committed, actor-scoped surface at admission. */
   surfaceAction?: A2uiUserAction | undefined;
@@ -266,6 +268,8 @@ export async function startRun(deps: RunExecutorDeps & { runs: RunRegistry }, in
     queuedRoutine: input.queuedRoutine,
     resume: input.resume ?? null,
     fingerprint: argumentsFingerprint,
+    ...(input.chatUploads ? { chatAttachments: { botId: input.bot.id,
+      files: input.userMessages.flatMap(({ attachments }) => attachments ?? []) } } : {}),
   });
   if (!begun.ok) {
     if (begun.reason === "thread_busy") throw new ThreadBusyError(input.thread.id);
@@ -1172,6 +1176,7 @@ function playRun(
     const userText = new Map(input.userMessages.map((message) => [message.id, message.text]));
     const setupIds = new Set(input.userMessages.filter((message) => message.setup).map((message) => message.id));
     const voiceIds = new Set(input.userMessages.filter((message) => message.voice).map((message) => message.id));
+    const attachments = new Map(input.userMessages.flatMap((message) => message.attachments?.length ? [[message.id, message.attachments] as const] : []));
     const runStartedFrame = { type: EventType.RUN_STARTED, threadId: thread.id, runId } as BaseEvent;
     const started = input.admitted ? "written" : await pipeline.commit(async (pending) => {
       const result = await appendMessages(db, {
@@ -1180,7 +1185,8 @@ function playRun(
         messages: input.userMessages.map((message) => ({
           id: message.id,
           role: "user",
-          content: { text: message.text, ...(message.setup ? { setup: true } : {}), ...(message.voice ? { voice: true } : {}) },
+          content: { text: message.text, ...(message.setup ? { setup: true } : {}), ...(message.voice ? { voice: true } : {}),
+            ...(message.attachments?.length ? { attachments: message.attachments } : {}) },
         })),
         createdAt: new Date(),
         // A replayed id is already in the thread: not inserted, not part of this run's input.
@@ -1194,6 +1200,7 @@ function playRun(
               content: userText.get(message.id) ?? "",
               ...(setupIds.has(message.id) ? { setup: true as const } : {}),
               ...(voiceIds.has(message.id) ? { voice: true as const } : {}),
+              ...(attachments.has(message.id) ? { attachments: attachments.get(message.id) } : {}),
             })),
             ...(input.resume ? { resume: input.resume.map((answer) => answer.entry) } : {}),
           }),
@@ -1211,7 +1218,7 @@ function playRun(
     // A thread's first message titles it: an untitled thread that had no message before this run.
     // A failed write never fails the run; the thread only stays untitled.
     const firstTitle = thread.title === null && thread.headMessageId === null && newUserMessages > 0 && !input.userMessages[0]?.setup
-      ? shortThreadTitle(input.userMessages[0]?.text ?? "")
+      ? shortThreadTitle(input.userMessages[0]?.text ?? "") ?? shortThreadTitle(input.userMessages[0]?.attachments?.[0]?.name ?? "")
       : undefined;
     if (firstTitle !== undefined) {
       try {
@@ -1367,7 +1374,8 @@ function playRun(
       if (await answer(previousToolAnchors)) {
         await verifyLease?.(actionScope);
         const runtimeSignal = toolSignal;
-        const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers, signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions });
+        const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers,
+          signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, replayingUserTurn: newUserMessages === 0 });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
         if (richUi && (remote || (!fixtureRuntime && (ownerCli || hostShared))) && baseGateway.allowsPreview) {
           const possible = [UI_SHOW_TOOL, ...(attachmentStorage?.store ? [HTML_RENDER_TOOL] : [])];

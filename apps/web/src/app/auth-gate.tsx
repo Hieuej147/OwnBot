@@ -9,6 +9,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ONE_SHOT_MS, type AvatarMotionId } from "../lib/avatar/avatar-motion";
 import { useChangeEvents } from "../lib/use-change-events";
+import { AttachmentDraftsProvider } from "../lib/chat/attachment-drafts";
 import { invitationCode, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
 
 /** Where the browser goes to sign in; tests replace it. */
@@ -16,7 +17,7 @@ export type Navigate = (url: string) => void;
 
 function AuthenticatedAppFrame({ children }: { children: ReactNode }) {
   useChangeEvents();
-  return <>{children}</>;
+  return <AttachmentDraftsProvider>{children}</AttachmentDraftsProvider>;
 }
 
 const providerIcons = {

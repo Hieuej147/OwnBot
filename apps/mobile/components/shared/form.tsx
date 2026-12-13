@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type Ref } from "react";
-import { Modal, Pressable, ScrollView, Switch, Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, Switch, Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Icon, type IconName } from "./icon";
 
@@ -9,13 +9,13 @@ const box = "min-h-12 rounded-lg border border-border bg-background px-3 py-2.5 
 export function Sheet({ title, open, onClose, children }: { title: string; open: boolean; onClose: () => void; children: ReactNode }) {
   const { bottom } = useSafeAreaInsets();
   return <Modal visible={open} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
-    <View className="flex-1 justify-end bg-black/40">
+    <KeyboardAvoidingView className="flex-1 justify-end bg-black/40" behavior="padding" keyboardVerticalOffset={-bottom}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Close ${title}`} className="absolute inset-0" onPress={onClose} />
-      <View accessibilityViewIsModal className="max-h-[80vh] rounded-t-2xl bg-card pt-4" style={{ paddingBottom: bottom + 12 }}>
+      <View accessibilityViewIsModal className="max-h-[80vh] shrink rounded-t-2xl bg-card pt-4" style={{ paddingBottom: bottom + 12 }}>
         <Text accessibilityRole="header" numberOfLines={2} className="px-5 pb-2 text-lg font-semibold text-foreground">{title}</Text>
         <ScrollView keyboardShouldPersistTaps="handled" className="shrink grow-0" contentContainerClassName="px-2">{children}</ScrollView>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   </Modal>;
 }
 

@@ -6,6 +6,7 @@ import { RequestError } from "../http/errors.ts";
 
 export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /api/approvals/rules/:ruleId",
+  "DELETE /api/artifacts/uploads/:botId/:uploadId",
   "DELETE /api/bots/:id",
   "DELETE /api/me/devices/:id",
   "DELETE /api/me/devices/current",
@@ -20,6 +21,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/approvals/inbox",
   "GET /api/artifacts/:id",
   "GET /api/artifacts/:id/content",
+  "GET /api/artifacts/uploads/config",
   "GET /api/audit",
   "GET /api/audit/export",
   "GET /api/bots",
@@ -95,6 +97,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/voice/:botId/speak",
   "POST /api/voice/:botId/transcribe",
   "POST /api/vault/requests/:interruptId/answer",
+  "PUT /api/artifacts/uploads/:botId/:uploadId",
   "PUT /api/me/timezone",
   "PUT /api/me/devices/current/push-token",
   "PUT /api/mcp-servers/:serverId/credential",

@@ -1,12 +1,12 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { useAgUiInterrupts, useAgUiSteerAway } from "@assistant-ui/react-ag-ui";
-import { IconArrowUp, IconPlayerStopFilled } from "@tabler/icons-react";
+import { IconArrowUp, IconFile, IconPaperclip, IconPlayerStopFilled } from "@tabler/icons-react";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_BUSY_MESSAGE_MODE, EditChatMessageSchema } from "@ownbot/contracts";
+import { ARTIFACT_FILE_EXTENSIONS, ARTIFACT_MEDIA_TYPES, DEFAULT_BUSY_MESSAGE_MODE, EnqueueChatMessageSchema } from "@ownbot/contracts";
 import { queryKeys } from "@ownbot/client-core";
 import { changeChatMessage, enqueueChatMessage, isRefusedRequest, type ChatQueueAction } from "../../lib/chat/chat-queue";
 import { useChatHistory } from "../../lib/threads/queries";
@@ -15,12 +15,17 @@ import { stopRun } from "../../lib/chat/stop-run";
 import { QueuedMessages, UnconfirmedLeaveGuard, UnconfirmedMessage } from "./queued-messages";
 import { useBotList } from "../../lib/bots/queries";
 import { useChatBotId } from "../../lib/chat/chat-bot";
-import { insertMention, mentionOptions, mentionQuery } from "@ownbot/client-core";
+import { insertMention, mentionOptions, mentionQuery, preparedChatAttachments } from "@ownbot/client-core";
 import MentionList from "../mentions/mention-list";
 import ContextMenu from "./context-menu";
 import DictationControl from "./dictation-control";
 import { useChatVoice } from "../../lib/voice/workspace";
 import { PageReplyContext } from "./page-reply";
+import { useAttachmentDraft } from "../../lib/chat/attachment-drafts";
+import { fileSize } from "../../lib/files/preview";
+
+type DraftFiles = ReturnType<ReturnType<typeof useAttachmentDraft>["take"]>;
+const pickerAccept = [...ARTIFACT_MEDIA_TYPES, ...ARTIFACT_FILE_EXTENSIONS].join(",");
 
 /**
  * Asks before a message is sent while the bot waits for an approval: sending it cancels the
@@ -51,7 +56,9 @@ function SteerAwayDialog({ open, onConfirm, onClose }: { open: boolean; onConfir
  * Shift+Enter adds a line. While a run is in flight a message is sent to the host queue and Stop
  * ends the run. While an approval is pending, sending asks first (SteerAwayDialog).
  */
-export default function Composer({ opening, canSteer, busyMessageMode }: { opening: boolean; canSteer: boolean; busyMessageMode?: "queue" | "steer" | null }) {
+export default function Composer({ opening, canSteer, busyMessageMode, groupChat }: {
+  opening: boolean; canSteer: boolean; busyMessageMode?: "queue" | "steer" | null; groupChat?: boolean;
+}) {
   const aui = useAui();
   const voice = useChatVoice();
   const waiting = useAgUiInterrupts().length > 0;
@@ -68,16 +75,21 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
   const busy = running || Boolean(activeRunId || history.data?.activeRun);
   const loadingHistory = loading && !busy;
   const [queueError, setQueueError] = useState<string | null>(null);
-  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<{ text: string; files: DraftFiles } | null>(null);
   const submitting = useRef(false);
-  const idleFallback = useRef<{ threadId: string; text: string; voice: true | undefined } | null>(null);
+  const idleFallback = useRef<{ threadId: string; text: string; voice: true | undefined; files: DraftFiles; restoreFiles(): void } | null>(null);
+  const mounted = useRef(true);
   // Private chat mentions identify peers in the text. Contacting a peer requires a bot tool call.
   const botId = useChatBotId();
+  const attachments = useAttachmentDraft(groupChat ? undefined : botId, threadId);
   const teammates = (useBotList().data ?? []).filter((bot) => bot.id !== botId && bot.runtime.kind === "cli");
   const botsById = new Map(teammates.map((bot) => [bot.id, bot]));
   const text = useAuiState((state) => state.composer.text);
   const pageReply = useContext(PageReplyContext);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const drop = useRef(attachments.add);
+  drop.current = attachments.add;
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState(0);
   const [pickerClosed, setPickerClosed] = useState(false);
@@ -85,6 +97,39 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
   const query = pickerClosed ? null : mentionQuery(text, caret);
   const options = query ? mentionOptions(teammates.map((bot) => ({ botId: bot.id, name: bot.name })), query.query, false) : [];
   const picking = options.length > 0;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      idleFallback.current?.restoreFiles();
+      idleFallback.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const chat = inputRef.current?.closest("[data-chat-drop]");
+    if (!chat || !attachments.enabled || loadingHistory) return;
+    const over = (event: Event) => {
+      const { dataTransfer } = event as DragEvent;
+      if (dataTransfer?.types.includes("Files")) {
+        event.preventDefault();
+        dataTransfer.dropEffect = "copy";
+      }
+    };
+    const dropped = (event: Event) => {
+      const files = (event as DragEvent).dataTransfer?.files;
+      if (!files?.length) return;
+      event.preventDefault();
+      drop.current(Array.from(files));
+    };
+    chat.addEventListener("dragover", over);
+    chat.addEventListener("drop", dropped);
+    return () => {
+      chat.removeEventListener("dragover", over);
+      chat.removeEventListener("drop", dropped);
+    };
+  }, [attachments.enabled, loadingHistory]);
 
   useLayoutEffect(() => {
     if (!pageReply) return;
@@ -145,17 +190,25 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
     if (aui.composer().getState().text === "") {
       aui.composer().setText(text);
       if (voiceTurn) voice?.markVoiceDraft();
-    } else setUnconfirmed(text);
+    } else setUnconfirmed({ text, files: [] });
   }
 
-  async function sendNormally(text: string, voiceTurn?: true) {
+  async function sendNormally(text: string, voiceTurn?: true, files: DraftFiles = []) {
+    const prepared = preparedChatAttachments(files);
+    const artifactIds = prepared.map(({ artifactId }) => artifactId);
     try {
-      await steerAway(voiceTurn ? {
-        role: "user", content: [{ type: "text", text }], metadata: { custom: { voice: true } }, runConfig: { custom: { voice: true } },
+      await steerAway(voiceTurn || artifactIds.length ? {
+        role: "user", content: [{ type: "text", text }],
+        metadata: { custom: { ...(voiceTurn ? { voice: true } : {}), ...(prepared.length ? { attachments: prepared } : {}) } },
+        runConfig: { custom: { ...(voiceTurn ? { voice: true } : {}), ...(artifactIds.length ? { artifactIds } : {}) } },
       } : text);
+      attachments.release(files);
     } catch (error) {
-      if (error instanceof RunNotAdmittedError) restoreDraft(text, voiceTurn);
-      else if (error instanceof RunAdmissionUnknownError) setUnconfirmed(text);
+      if (error instanceof RunNotAdmittedError) {
+        attachments.restore(files, (error.cause as { status?: unknown } | undefined)?.status === 404);
+        restoreDraft(text, voiceTurn);
+      } else if (error instanceof RunAdmissionUnknownError && mounted.current) setUnconfirmed({ text, files });
+      else attachments.release(files);
     }
   }
 
@@ -165,43 +218,55 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
     const fallback = idleFallback.current;
     if (!fallback || running) return;
     idleFallback.current = null;
-    if (fallback.threadId !== threadId) return;
+    if (fallback.threadId !== threadId) {
+      fallback.restoreFiles();
+      return;
+    }
     if (waiting) {
-      if (fallback.voice) voice?.markVoiceDraft();
+      attachments.restore(fallback.files);
+      restoreDraft(fallback.text, fallback.voice);
       setSteering(fallback.text);
     }
-    else void sendNormally(fallback.text, fallback.voice);
+    else void sendNormally(fallback.text, fallback.voice, fallback.files);
   });
 
   async function send(text: string, cancelApproval = false) {
-    if (submitting.current || idleFallback.current) return;
+    if (submitting.current || idleFallback.current || attachments.blocked) return;
     const id = aui.threadListItem().getState().remoteId;
     const queueOnHost = !cancelApproval && id && (busy || getActiveRun(id) || aui.thread().getState().isRunning);
-    if (queueOnHost && !EditChatMessageSchema.safeParse({ text }).success) {
+    const artifactIds = attachments.files.flatMap(({ artifactId }) => artifactId ?? []);
+    const messageId = queueOnHost ? crypto.randomUUID() : undefined;
+    if (queueOnHost && !EnqueueChatMessageSchema.safeParse({ messageId, text, artifactIds }).success) {
       setQueueError("Enter a message of at most 100,000 characters.");
       return;
     }
     if (aui.composer().getState().text === text) aui.composer().setText("");
     const voiceTurn = voice?.takeVoiceDraft();
+    const files = attachments.take();
     setQueueError(null);
     if (!id || !queueOnHost) {
-      await sendNormally(text, voiceTurn);
+      await sendNormally(text, voiceTurn, files);
       return;
     }
     submitting.current = true;
     try {
-      const next = voiceTurn ? await enqueueChatMessage(id, crypto.randomUUID(), text, voiceTurn) : await enqueueChatMessage(id, crypto.randomUUID(), text);
+      const next = artifactIds.length ? await enqueueChatMessage(id, messageId!, text, voiceTurn, undefined, artifactIds)
+        : voiceTurn ? await enqueueChatMessage(id, messageId!, text, voiceTurn) : await enqueueChatMessage(id, messageId!, text);
       if (next === "thread_idle") {
-        if (aui.thread().getState().isRunning) idleFallback.current = { threadId: id, text, voice: voiceTurn };
-        else void sendNormally(text, voiceTurn);
-      }
+        if (!mounted.current) attachments.restore(files);
+        else if (aui.thread().getState().isRunning) idleFallback.current = {
+          threadId: id, text, voice: voiceTurn, files, restoreFiles: () => attachments.restore(files),
+        };
+        else void sendNormally(text, voiceTurn, files);
+      } else attachments.release(files);
     } catch (error) {
       if (isRefusedRequest(error)) {
+        attachments.restore(files, (error as { status?: unknown }).status === 404);
         restoreDraft(text, voiceTurn);
         setQueueError("Could not queue the message.");
-      } else {
-        setUnconfirmed(text);
-      }
+      } else if (mounted.current) {
+        setUnconfirmed({ text, files });
+      } else attachments.release(files);
     } finally {
       submitting.current = false;
       void refreshQueue(id);
@@ -213,7 +278,7 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
     event.preventDefault();
     if (loadingHistory || (!busy && aui.thread().getState().isLoading)) return;
     const text = aui.composer().getState().text;
-    if (text.trim() === "") return;
+    if (attachments.blocked || (text.trim() === "" && !attachments.files.length)) return;
     if (waiting) setSteering(text);
     else void send(text);
   }
@@ -229,7 +294,7 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
       if (event.key === "Enter" || event.key === "Tab") { event.preventDefault(); pick(Math.min(active, options.length - 1)); return; }
       if (event.key === "Escape") { event.preventDefault(); setPickerClosed(true); return; }
     }
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || !busy) return;
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || (!busy && !attachments.files.length)) return;
     event.preventDefault();
     event.currentTarget.form?.requestSubmit();
   }
@@ -238,13 +303,15 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
     <>
       {unconfirmed !== null ? (
         <UnconfirmedMessage
-          text={unconfirmed}
+          text={unconfirmed.text}
+          files={unconfirmed.files.map(({ name }) => name)}
           onEdit={() => {
             const current = aui.composer().getState().text;
-            aui.composer().setText(current === "" ? unconfirmed : `${unconfirmed}\n${current}`);
+            aui.composer().setText(current === "" ? unconfirmed.text : `${unconfirmed.text}\n${current}`);
+            attachments.restore(unconfirmed.files);
             setUnconfirmed(null);
           }}
-          onDismiss={() => setUnconfirmed(null)}
+          onDismiss={() => { attachments.release(unconfirmed.files); setUnconfirmed(null); }}
         />
       ) : null}
       {queueError && <p role="alert" className="mb-2 text-sm text-muted-foreground">{queueError}</p>}
@@ -256,10 +323,42 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
       <QueuedMessages queue={queued} waiting={waiting}
         canSteer={canSteer && busy && !waiting} mode={busyMessageMode ?? DEFAULT_BUSY_MESSAGE_MODE}
         onAction={changeQueued} />
+      {attachments.files.length > 0 && <ul aria-label="Files to send" className="mb-2 flex flex-wrap gap-2">
+        {attachments.files.map((file) => <li key={file.id} className="flex max-w-full items-center gap-2 rounded-lg border border-border bg-background px-2 py-1 text-sm">
+          {file.preview ? <img src={file.preview} alt="" className="size-9 shrink-0 rounded object-cover" /> : <IconFile size={16} aria-hidden />}
+          <span className="min-w-0">
+            <span className="block truncate" title={file.name}>{file.name}</span>
+            <span className="text-xs text-muted-foreground">{fileSize(file.sizeBytes)}{file.state === "pending"
+              ? file.percent === undefined ? " · Uploading…" : ` · ${file.percent}%` : null}</span>
+            {file.error && <span className="block text-xs text-destructive">{file.error}</span>}
+          </span>
+          {file.state === "failed" && <Button type="button" variant="ghost" size="sm" aria-label={`Retry ${file.name}`}
+            onClick={() => attachments.retry(file.id)}>Retry</Button>}
+          <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${file.name}`}
+            onClick={() => attachments.remove(file.id)}>Remove</Button>
+        </li>)}
+      </ul>}
+      {attachments.error && <p role="alert" className="mb-2 break-words text-sm text-destructive">{attachments.error}</p>}
+      {attachments.blocked && <p id={`${listId}-files`} role="status" className="mb-2 text-sm text-muted-foreground">{attachments.blocked}</p>}
       <ComposerPrimitive.Root
         onSubmit={onSubmit}
+        onPasteCapture={(event) => {
+          if (!attachments.enabled || loadingHistory || !event.clipboardData.files.length) return;
+          event.preventDefault();
+          attachments.add(Array.from(event.clipboardData.files));
+        }}
         className="relative flex items-end gap-2 rounded-xl border border-input bg-background py-1.5 pr-1.5 pl-3.5 shadow-xs transition-colors has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-3 has-[textarea:focus-visible]:ring-ring/50 dark:bg-input/30"
       >
+        {attachments.enabled && <>
+          <input ref={fileInput} type="file" hidden multiple aria-label="Choose attachments"
+            accept={/\bAndroid\b/i.test(navigator.userAgent) ? undefined : pickerAccept}
+            onChange={(event) => {
+              attachments.add(Array.from(event.currentTarget.files ?? []));
+              event.currentTarget.value = "";
+            }} />
+          <Button type="button" variant="ghost" size="icon" aria-label="Attach files" disabled={loadingHistory}
+            onClick={() => fileInput.current?.click()}><IconPaperclip /></Button>
+        </>}
         {picking ? <MentionList id={listId} label="Mention a teammate" options={options} active={active} botsById={botsById} onPick={pick} /> : null}
         <ComposerPrimitive.Input
           ref={inputRef}
@@ -283,7 +382,7 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
           context={history.data.contextCompaction} busy={busy || waiting} />}
         {voice && <DictationControl voice={voice} disabled={loadingHistory} />}
         {busy && <>
-          <Button type="submit" variant="outline" aria-label="Queue message" size="icon">
+          <Button type="submit" variant="outline" aria-label="Queue message" size="icon" disabled={Boolean(attachments.blocked)}>
             <IconArrowUp />
           </Button>
           <Button aria-label="Stop generating" size="icon" onClick={() => void stop()}>
@@ -291,7 +390,7 @@ export default function Composer({ opening, canSteer, busyMessageMode }: { openi
           </Button>
         </>}
         {!busy && <>
-          <Button type="submit" aria-label="Send message" size="icon" disabled={loading}>
+          <Button type="submit" aria-label="Send message" size="icon" disabled={loading || Boolean(attachments.blocked)}>
             <IconArrowUp />
           </Button>
         </>}

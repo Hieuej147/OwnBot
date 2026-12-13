@@ -26,15 +26,44 @@ export function isInlineArtifactMedia(mediaType: string, kind?: "image" | "video
   return (kind === undefined || mediaType.startsWith(`${kind}/`)) && INLINE_ARTIFACT_MEDIA_TYPES.some((type) => type === mediaType);
 }
 
+export const ArtifactNameSchema = z.string().min(1).max(510).refine((name) =>
+  [...name].length <= 255 && Boolean(name.trim()) && name.trim() !== "." && name.trim() !== ".." && !/[\p{Cc}/\\]/u.test(name));
+export const ArtifactMediaTypeSchema = z.enum(ARTIFACT_MEDIA_TYPES);
+
 const fileFields = {
-  name: z.string().min(1).max(510).refine((name) => [...name].length <= 255 && name !== "." && name !== ".." && !/[\p{Cc}/\\]/u.test(name)),
-  mediaType: z.enum(ARTIFACT_MEDIA_TYPES),
+  name: ArtifactNameSchema,
+  mediaType: ArtifactMediaTypeSchema,
   sizeBytes: z.number().int().min(0).max(ARTIFACT_MAX_BYTES),
 };
 
 export const AttachmentSchema = z.object({ artifactId: z.string().uuid(), ...fileFields }).strict();
 export const AttachmentsSchema = z.array(AttachmentSchema).max(ATTACHMENTS_MAX_COUNT);
 export type Attachment = z.infer<typeof AttachmentSchema>;
+
+const MIME_BY_EXTENSION: Readonly<Record<string, Attachment["mediaType"]>> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", mp4: "video/mp4",
+  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  html: "text/html", htm: "text/html", json: "application/json", zip: "application/zip",
+  py: "text/plain", ts: "text/plain", js: "text/plain", sh: "text/plain", sql: "text/plain",
+  svg: "text/plain", tsv: "text/plain",
+  yaml: "text/plain", yml: "text/plain", xml: "text/plain", log: "text/plain", toml: "text/plain", ini: "text/plain",
+};
+export const ARTIFACT_FILE_EXTENSIONS = Object.keys(MIME_BY_EXTENSION).map((extension) => `.${extension}`);
+
+export function artifactMediaTypeForName(name: string): Attachment["mediaType"] | undefined {
+  const extension = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
+  return extension && Object.hasOwn(MIME_BY_EXTENSION, extension) ? MIME_BY_EXTENSION[extension] : undefined;
+}
+
+export const ChatArtifactIdsSchema = z.array(z.string().uuid().transform((id) => id.toLowerCase()))
+  .max(ATTACHMENTS_MAX_COUNT).refine((ids) => new Set(ids).size === ids.length);
+export const ChatUploadConfigSchema = z.object({ maxBytes: z.number().int().min(0).max(ARTIFACT_MAX_BYTES) }).strict();
+export const CHAT_UPLOAD_NAME_HEADER = "x-ownbot-file-name";
+export const CHAT_UPLOAD_OPERATION_PREFIX = "chat-upload:";
 
 export const ArtifactSummarySchema = z.object({
   id: z.string().uuid(),

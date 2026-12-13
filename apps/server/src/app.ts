@@ -238,7 +238,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
   app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
   app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
-  const artifacts = createArtifactService(deps.db, deps.artifactStore);
+  const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes);
   app.route("/api/artifacts", artifactRoutes(artifacts));
   app.route("/api/bots/:botId/policy-rules", policyRuleRoutes(createPolicyRuleService({ db: deps.db, registry: toolSources.toolRegistry, connectorTools: toolSources.connectorTools })));
   app.route("/api/bots/:botId/memories", botMemoryRoutes(createBotMemoryService({ db: deps.db, semanticMemoryEnabled })));

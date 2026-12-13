@@ -607,7 +607,7 @@ test("replaces an owned page with a new artifact under the original anchor and r
   const row = { id: surfaceId, userId, botId: artifact.botId, channelId: null, name: artifact.name,
     familyId: surfaceId, version: 1, mediaType: artifact.mediaType, sizeBytes: artifact.sizeBytes,
     sha256: artifact.sha256, storageKey: artifact.storageKey, operationKey: artifact.operationKey,
-    sourceThreadId: threadId, sourceRunId: artifact.source!.runId, sourceToolCallId: original, createdAt: new Date(0) };
+    sourceThreadId: threadId, sourceRunId: artifact.source!.runId, sourceToolCallId: original, createdAt: new Date(0), pendingChatUpload: false };
   const replacement = { ...page, html: "<p>Updated</p>", replace: { surfaceId, expectedRevision: 1 } };
   const attempt = async (call: string) => {
     ui.begin(call, JSON.stringify(replacement));

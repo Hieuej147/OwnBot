@@ -6,18 +6,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChangeFeed } from "../api/changes";
 import { foregroundRequest, type HostRequest } from "../api/host";
 import type { SavedChats } from "../saved/saved-chats";
+import type { createMobileAttachmentDrafts } from "../files/chat-upload-store";
 import type { ReactionMap } from "./reactions";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
 import { unsentText } from "./unsent-message";
 
 export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, foreground: AbortSignal | undefined, {
-  changes, saved, initial,
-}: { changes: ChangeFeed; saved: SavedChats; initial?: ThreadHistoryResponse }) {
+  changes, saved, initial, attachmentDrafts,
+}: { changes: ChangeFeed; saved: SavedChats; initial?: ThreadHistoryResponse; attachmentDrafts: ReturnType<typeof createMobileAttachmentDrafts> }) {
   const scope = useRef<AbortSignal | undefined>(undefined);
   const [synced, setSynced] = useState<AbortSignal>();
   const [historyVersion, setHistoryVersion] = useState(0);
-  const [readView, setReadView] = useState<Pick<ThreadHistoryResponse, "readPosition" | "readTarget" | "mailbox" | "headId">>();
+  const [readView, setReadView] = useState<Pick<ThreadHistoryResponse, "readPosition" | "readTarget" | "mailbox" | "headId" | "queue">>();
   const savedUnread = useRef<boolean | undefined>(undefined);
   const [reactions, setReactions] = useState<ReactionMap>(new Map());
   const [runId, setRunId] = useState<string>();
@@ -37,7 +38,8 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     const signal = scope.current;
     if (!signal || signal.aborted) throw new DOMException("Chat is in the background.", "AbortError");
     return foregroundRequest(request, signal)(path, init);
-  }, uuid.v4, setRunId));
+  }, uuid.v4, setRunId, undefined, (id, ids) => attachmentDrafts.sending(thread.id, id, ids),
+  (id) => attachmentDrafts.admitted(thread.id, id), (id) => attachmentDrafts.missing(thread.id, id)));
 
   const ready = !!foreground && synced === foreground && !missing;
   const runtime = useAgUiRuntime({
@@ -90,14 +92,15 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const history = parseThreadHistoryResponse(await response.json());
         if (signal.aborted) return;
-        const view = { readPosition: history.readPosition, readTarget: history.readTarget, mailbox: history.mailbox };
+        attachmentDrafts.reconcile(thread.id, [...history.messages, ...(history.queue ?? [])]);
+        const view = { readPosition: history.readPosition, readTarget: history.readTarget, mailbox: history.mailbox, queue: history.queue };
         const unread = history.readPosition?.unread;
         if (unread !== undefined && unread !== savedUnread.current) {
           savedUnread.current = unread;
           void saved.updateUnread(thread.id, unread, foreground);
         }
         if (busy()) {
-          if (view.readTarget) setReadView((previous) => ({ ...view, headId: previous?.headId ?? null }));
+          setReadView((previous) => ({ ...view, headId: previous?.headId ?? null }));
           sync.refresh();
           return;
         }
@@ -167,7 +170,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     };
     signal.addEventListener("abort", disconnect, { once: true });
     return () => closed.abort();
-  }, [agent, changes, foreground, request, runtime, saved, thread.id]);
+  }, [agent, attachmentDrafts, changes, foreground, request, runtime, saved, thread.id]);
 
   async function stop() {
     const signal = scope.current;

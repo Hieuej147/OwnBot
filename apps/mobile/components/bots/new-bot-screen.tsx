@@ -1,7 +1,7 @@
 import { uuid } from "expo";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, Text } from "react-native";
+import { ScrollView, Text } from "react-native";
 import { createBot } from "../../lib/bots/api";
 import { botBody, botForm, formProblem, keepsKey, saveProblem, type BotForm } from "../../lib/bots/form";
 import { useBotProviders, useBotsChanged, useMember } from "../../lib/bots/queries";
@@ -52,18 +52,16 @@ function NewBot() {
   }
 
   return <SafeArea className="flex-1 bg-background">
-    <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScreenHeader title="New bot" back={() => router.back()} />
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
-        {member && <Text className="text-muted-foreground">Your bot will be visible to you and host administrators.</Text>}
-        <GeneralFields form={form} disabled={saving} update={update} />
-        <RuntimeFields form={form} disabled={saving} update={update} creating locked={false} keyText={keyText} setKeyText={setKeyText} keySaved={keepsKey(blank, form)} />
-        <InstructionFields form={form} disabled={saving} update={update} lines={6} />
-        <Disclosure label="Look"><LookEditor look={look} name={form.name} disabled={saving} onChange={setLook} /></Disclosure>
-        <Disclosure label="Advanced"><BehaviorFields form={form} disabled={saving} update={update} /></Disclosure>
-        {error && <Text accessibilityRole="alert" testID="bot-error" className="text-destructive">{error}</Text>}
-        <Button label={saving ? "Creating…" : "Create bot"} testID="create-bot" disabled={saving} onPress={() => { void save(); }} />
-      </ScrollView>
-    </KeyboardAvoidingView>
+    <ScreenHeader title="New bot" back={() => router.back()} />
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
+      {member && <Text className="text-muted-foreground">Your bot will be visible to you and host administrators.</Text>}
+      <GeneralFields form={form} disabled={saving} update={update} />
+      <RuntimeFields form={form} disabled={saving} update={update} creating locked={false} keyText={keyText} setKeyText={setKeyText} keySaved={keepsKey(blank, form)} />
+      <InstructionFields form={form} disabled={saving} update={update} lines={6} />
+      <Disclosure label="Look"><LookEditor look={look} name={form.name} disabled={saving} onChange={setLook} /></Disclosure>
+      <Disclosure label="Advanced"><BehaviorFields form={form} disabled={saving} update={update} /></Disclosure>
+      {error && <Text accessibilityRole="alert" testID="bot-error" className="text-destructive">{error}</Text>}
+      <Button label={saving ? "Creating…" : "Create bot"} testID="create-bot" disabled={saving} onPress={() => { void save(); }} />
+    </ScrollView>
   </SafeArea>;
 }

@@ -3,18 +3,20 @@ import { botAccessCondition } from "./host-access.ts";
 import { and, eq, inArray, max, min, sql } from "drizzle-orm";
 import {
   backgroundJobKey, DEFAULT_BUSY_MESSAGE_MODE, STEERABLE_PROVIDERS,
-  type ChatQueueStatus, type JobReceipt, type PendingChatQueueItem, type RunScope,
+  type Attachment, type ChatQueueStatus, type JobReceipt, type PendingChatQueueItem, type RunScope,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { bots, chatQueue, messages, runs, threads, type Bot, type Thread } from "../schema.ts";
 import { RUN_STEER_CHANNEL } from "./bot-deliveries.ts";
 import { deferBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
+import { resolveChatAttachments } from "./chat-uploads.ts";
+import { channelThreadGuard } from "./threads.ts";
 
 type ThreadScope = Omit<RunScope, "runId">;
 type MessageScope = ThreadScope & { id: string };
 type QueueAction = { kind: "edit"; text: string } | { kind: "cancel" | "steer" | "move-first" };
-type QueueResult = ChatQueueStatus | "not_found" | "thread_idle" | "message_conflict" | "message_not_queued" | "steer_unavailable" | "thread_archived" | "bot_archived";
+type QueueResult = ChatQueueStatus | "not_found" | "thread_idle" | "message_conflict" | "message_not_queued" | "steer_unavailable" | "thread_archived" | "bot_archived" | "invalid_body";
 
 const pending = inArray(chatQueue.status, ["queued", "steering"]);
 
@@ -26,9 +28,9 @@ function steering(scope: RunScope) {
   return and(inThread(scope), eq(chatQueue.runId, scope.runId), eq(chatQueue.status, "steering"));
 }
 
-async function lockThread(tx: DbTransaction, scope: ThreadScope) {
+async function lockThread(tx: DbTransaction, scope: ThreadScope, directOnly = false) {
   const [thread] = await tx.select().from(threads).where(and(
-    eq(threads.userId, scope.userId), eq(threads.id, scope.threadId),
+    eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), directOnly ? channelThreadGuard() : undefined,
   )).for("update");
   return thread;
 }
@@ -57,9 +59,9 @@ function supportsSteer(bot: Bot, run: Awaited<ReturnType<typeof activeRun>>) {
   return runtimeKind === "cli" && provider !== null && provider !== undefined && STEERABLE_PROVIDERS.includes(provider);
 }
 
-export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: string; voice?: true | undefined }): Promise<QueueResult> {
+export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: string; voice?: true | undefined; artifactIds?: string[] }): Promise<QueueResult> {
   return db.transaction(async (tx) => {
-    const thread = await lockThread(tx, scope);
+    const thread = await lockThread(tx, scope, Boolean(scope.artifactIds?.length));
     if (!thread) return "not_found";
     // The owner can retry the same message after its run settles, without changing its contents.
     const existing = async () => {
@@ -72,6 +74,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     if (thread.archivedAt) return "thread_archived";
     const bot = await threadBot(tx, thread);
     if (!bot || bot.archivedAt) return "bot_archived";
+    const attachments = await resolveChatAttachments(tx, scope.userId, bot.id, scope.artifactIds ?? [], true);
     const [message] = await tx.select({ id: messages.id }).from(messages)
       .innerJoin(threads, and(eq(threads.id, messages.threadId), eq(threads.userId, scope.userId)))
       .where(and(eq(messages.threadId, thread.id), eq(messages.id, scope.id)));
@@ -81,14 +84,15 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     const cli = (run.executionIntent?.bot ?? bot).runtimeKind === "cli";
     const canSteer = supportsSteer(bot, run);
     // A voice follow-up starts a fresh turn so its per-turn instruction is applied.
-    const autoSteer = !scope.voice && canSteer && run.status === "running" && !run.stopRequestedAt
+    const autoSteer = !scope.voice && !attachments.length && canSteer && run.status === "running" && !run.stopRequestedAt
       && (bot.busyMessageMode ?? DEFAULT_BUSY_MESSAGE_MODE) === "steer";
     const [end] = await tx.select({ position: max(chatQueue.position) }).from(chatQueue)
       .where(and(inThread(scope), pending));
     const status = autoSteer ? "steering" : "queued";
     const [inserted] = await tx.insert(chatQueue).values({
-      ...scope, status, position: (end?.position ?? 0) + 1,
-      reason: cli && !canSteer ? "provider_unsupported" : null,
+      id: scope.id, userId: scope.userId, threadId: scope.threadId, text: scope.text, voice: scope.voice,
+      attachments: attachments.length ? attachments : null, status, position: (end?.position ?? 0) + 1,
+      reason: !attachments.length && cli && !canSteer ? "provider_unsupported" : null,
       runId: autoSteer ? run.id : null,
       createdAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()`,
     }).onConflictDoNothing().returning({ id: chatQueue.id });
@@ -111,6 +115,7 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
     const fields: Partial<typeof chatQueue.$inferInsert> = {};
     switch (action.kind) {
       case "edit":
+        if (!action.text.trim() && !item.attachments?.length) return "invalid_body";
         fields.text = action.text;
         break;
       case "cancel":
@@ -125,7 +130,7 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
         break;
       }
       case "steer": {
-        if (item.voice) return "steer_unavailable";
+        if (item.voice || item.attachments?.length) return "steer_unavailable";
         const bot = await threadBot(tx, thread);
         const run = await activeRun(tx, thread);
         if (!bot || bot.archivedAt || thread.archivedAt || !run || run.status !== "running"
@@ -145,10 +150,10 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
 
 export async function listPendingChatMessages(db: Db, scope: ThreadScope): Promise<PendingChatQueueItem[]> {
   const rows = await db.select({
-    id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice, status: chatQueue.status, reason: chatQueue.reason,
+    id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice, attachments: chatQueue.attachments, status: chatQueue.status, reason: chatQueue.reason,
   }).from(chatQueue).where(and(inThread(scope), pending)).orderBy(chatQueue.position, chatQueue.id);
-  return rows.flatMap(({ voice, status, ...row }) => status === "queued" || status === "steering"
-    ? [{ ...row, status, ...(voice ? { voice: true as const } : {}) }] : []);
+  return rows.flatMap(({ voice, status, attachments, ...row }) => status === "queued" || status === "steering"
+    ? [{ ...row, status, ...(voice ? { voice: true as const } : {}), ...(attachments ? { attachments } : {}) }] : []);
 }
 
 /** A normal transcript replay cannot claim an id that the host is already holding for dispatch. */
@@ -193,7 +198,7 @@ export async function stageChatQueue(tx: DbTransaction, scope: RunScope): Promis
 
 /** The receipt, messages and new run change together under the thread lock. */
 export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: JobReceipt, admit: (
-  tx: DbTransaction, input: { bot: Bot; thread: Thread; messages: { id: string; text: string; voice?: true }[] },
+  tx: DbTransaction, input: { bot: Bot; thread: Thread; messages: { id: string; text: string; voice?: true; attachments?: Attachment[] }[] },
 ) => Promise<string | undefined>): Promise<void> {
   if (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "chat.queue", payload: scope })) return;
   await db.transaction(async (tx) => {
@@ -201,12 +206,14 @@ export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: Job
     if (!(await isCurrentBackgroundJob(tx, receipt))) return;
     if (!await lockActorAccess(tx, scope.userId)) { await retireBackgroundJob(tx, receipt); return; }
     const queued = and(inThread(scope), eq(chatQueue.status, "queued"));
-    const items = await tx.select({ id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice }).from(chatQueue)
+    const items = await tx.select({ id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice, attachments: chatQueue.attachments }).from(chatQueue)
       .where(queued).orderBy(chatQueue.position, chatQueue.id).for("update");
     if (thread && items.length > 0) {
       const bot = await threadBot(tx, thread);
       const runId = bot && !bot.archivedAt && !thread.archivedAt
-        ? await admit(tx, { bot, thread, messages: items.map(({ voice, ...item }) => voice ? { ...item, voice: true } : item) })
+        ? await admit(tx, { bot, thread, messages: items.map(({ voice, attachments, ...item }) => ({
+          ...item, ...(voice ? { voice: true as const } : {}), ...(attachments ? { attachments } : {}),
+        })) })
         : undefined;
       if (!runId) {
         await deferBackgroundJob(tx, receipt);

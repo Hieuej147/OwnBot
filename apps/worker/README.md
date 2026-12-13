@@ -14,6 +14,8 @@ Prepare and migrate Postgres using [Development](../../docs/development.md#start
 
 Match the API’s database, secrets key, artifact directory, and relevant integration settings. Routine concurrency and event checkpoint settings are in [Configuration](../../docs/configuration.md#set-run-and-routine-limits).
 
+The maintenance sweep removes chat uploads left unsent for at least 24 hours. A queued message keeps its files until it runs or is removed. Files kept by sent messages remain available in chat history.
+
 ## Test
 
 Use `pnpm test:postgres` for background jobs, recovery, and routine dispatch. The end-to-end harness starts the worker with fake providers. See [Development](../../docs/development.md#test-changes) and [Architecture](../../docs/overview.md#admit-and-execute-a-run).

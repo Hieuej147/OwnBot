@@ -81,7 +81,7 @@ export default function Message() {
           <IconClick className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span className="min-w-0 whitespace-pre-wrap">{actionLabel}</span>
         </div>
-      ) : isUser ? (
+      ) : isUser ? (hasContent || botSender || voice) && (
         <div className={cn(TEXT, "max-w-[80%] rounded-2xl bg-bubble-user px-3.5 py-2 whitespace-pre-wrap text-bubble-user-foreground")}>
           {botSender && <BotMessageMarker origin={botSender} />}
           {voice && <span className="mb-1 flex items-center gap-1 text-xs opacity-75"><IconMicrophone className="size-3" aria-hidden="true" />Voice</span>}

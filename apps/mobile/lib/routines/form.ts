@@ -1,5 +1,5 @@
 import { cronFromPreset, defaultPreset, presetFromCron, type CronPreset } from "@ownbot/client-core";
-import type { CreateScheduleBody, MessagingProvider, Schedule, ThinkingLevel, UpdateScheduleBody } from "@ownbot/contracts";
+import type { CreateScheduleBody, MessagingProvider, RunStatus, Schedule, ThinkingLevel, UpdateScheduleBody } from "@ownbot/contracts";
 
 export type RoutineForm = {
   name: string; prompt: string; modelId: string; thinking: ThinkingLevel | ""; notify: boolean;
@@ -65,4 +65,11 @@ export function routinePatch(routine: Schedule, form: RoutineForm, accountTimezo
     ...(form.github !== before.github ? { githubEnabled: form.github } : {}),
     ...(form.messageProvider !== before.messageProvider ? { messageProvider: form.messageProvider || null } : {}),
   };
+}
+
+const ended: ReadonlySet<RunStatus> = new Set(["completed", "failed", "cancelled"]);
+
+/** How soon to ask for the runs again: only while one of them can still change. */
+export function runsPollMs(pages: readonly { runs: readonly { status: RunStatus }[] }[] | undefined): number | false {
+  return pages?.some((page) => page.runs.some(({ status }) => !ended.has(status))) ? 3_000 : false;
 }

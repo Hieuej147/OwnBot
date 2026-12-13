@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback } from "react";
 import { useSession } from "../session/session";
 import { listRoutineRuns, listRoutines, listWaits, readAccountTimezone } from "./api";
+import { runsPollMs } from "./form";
 
 const routinesKey = ["routines"] as const;
 
@@ -23,6 +24,7 @@ export function useRoutineRuns(id: string) {
   return useInfiniteQuery({
     queryKey: [...routinesKey, id, "runs"], enabled: !!foreground, refetchOnMount: "always", initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => listRoutineRuns(request, id, pageParam, signal), getNextPageParam: (page) => page.nextCursor ?? undefined,
+    refetchInterval: ({ state }) => runsPollMs(state.data?.pages),
   });
 }
 

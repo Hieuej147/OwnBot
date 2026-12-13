@@ -87,6 +87,7 @@ export function createThreadTitler(options: ThreadTitlerOptions): (job: ThreadTi
       const users = messages.filter((message) => message?.role === "user");
       // Only the first exchange is named: a later run of an untitled-by-AI thread does not try again.
       if (users.length !== 1) return;
+      if (!users[0]!.content.trim()) return;
       const reply = messages
         .flatMap((message) => (message?.role === "assistant" && message.content ? [message.content] : []))
         .join("\n");

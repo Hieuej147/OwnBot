@@ -70,6 +70,17 @@ describe("parseRunInput", () => {
     ).toThrow(RunInputError);
   });
 
+  test("accepts IDs beside voice for a file-only turn and refuses client file metadata", () => {
+    const artifactId = crypto.randomUUID();
+    const packet = body([{ id: "attached", role: "user", content: "" }]) as object;
+    const turn = (artifactIds: unknown) => ({ ...packet, forwardedProps: { runConfig: { voice: true, artifactIds } } });
+    expect(parseRunInput(turn([artifactId.toUpperCase()]))).toMatchObject({
+      artifactIds: [artifactId], userMessages: [{ id: "attached", text: "", voice: true }],
+    });
+    expect(() => parseRunInput(turn([{ artifactId, name: "notes.txt" }]))).toThrow("not_found");
+    expect(() => parseRunInput(turn([artifactId, artifactId]))).toThrow("invalid attachment list");
+  });
+
   test("rejects a malformed body", () => {
     expect(() => parseRunInput({ hello: "world" })).toThrow(RunInputError);
   });

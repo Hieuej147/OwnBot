@@ -5,6 +5,7 @@ import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { beginConnect, checkConnect, removeConnection } from "../../lib/settings/api";
 import { useConnections } from "../../lib/settings/queries";
+import { connectionsOff } from "../../lib/settings/text";
 import { openHttp } from "../content/primitives";
 import { Row, RowGroup, TextField } from "../shared/form";
 import { Failure, ListScreen } from "../shared/list-screen";
@@ -27,6 +28,7 @@ export function ConnectionsScreen() {
     { text: "Close", style: "cancel" }, { text: "Remove", style: "destructive", onPress: () => act(() => removeConnection(request, connection.id)) }]);
 
   return <ListScreen title="Connections" query={connections} failure="Could not load the connections.">{(data) => {
+    if (!data.config.enabled) return <Text className="text-muted-foreground">{connectionsOff}</Text>;
     const wanted = search.trim().toLowerCase();
     const apps = data.connectors.flatMap((connector) => connector.apps.map((app) => {
       const connection = data.connections.find((item) => item.connectorId === connector.id && item.app === app && item.status === "active");

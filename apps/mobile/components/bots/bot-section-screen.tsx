@@ -2,7 +2,7 @@ import type { BotOverview } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, Text } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { updateBot } from "../../lib/bots/api";
 import { botForm, botPatch, formProblem, keepsKey, saveProblem, type BotForm } from "../../lib/bots/form";
 import { lookOf, useBotsChanged, useMember } from "../../lib/bots/queries";
@@ -57,7 +57,7 @@ function Section({ bot, section }: { bot: BotOverview; section: BotSection }) {
     finally { setSaving(false); }
   }
 
-  return <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+  return <View className="flex-1">
     <ScreenHeader title={botSections[section].label} back={leave} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
       {section === "general" && <>
@@ -74,5 +74,5 @@ function Section({ bot, section }: { bot: BotOverview; section: BotSection }) {
         className={message.error ? "text-destructive" : "text-muted-foreground"}>{message.text}</Text>}
       <Button label={saving ? "Saving…" : "Save"} testID="bot-save" disabled={saving || !unsaved} onPress={() => { void save(); }} />
     </ScrollView>
-  </KeyboardAvoidingView>;
+  </View>;
 }

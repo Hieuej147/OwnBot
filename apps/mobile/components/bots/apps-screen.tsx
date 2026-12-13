@@ -5,6 +5,7 @@ import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { grantAllTools, removeGrant } from "../../lib/settings/api";
 import { useConnections, useGrants } from "../../lib/settings/queries";
+import { connectionsOff } from "../../lib/settings/text";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { ToggleField } from "../shared/form";
@@ -23,7 +24,7 @@ function Apps({ bot }: { bot: BotOverview }) {
   const { busy, error, run } = useAction(() => "Could not change this bot's apps. Try again.");
   return <>
     <ScreenHeader title="Apps" back={() => router.back()} />
-    <ListBody query={connections} failure="Could not load the connections.">{(data) => <>
+    <ListBody query={connections} failure="Could not load the connections.">{(data) => !data.config.enabled ? <Text className="text-muted-foreground">{connectionsOff}</Text> : <>
       <Text className="text-muted-foreground">{bot.runtime.kind === "agui_remote" ? "An external agent brings its own tools." : "Connected accounts this bot may use. It still asks before an action that changes something."}</Text>
       <Failure text={error ?? (grants.isError ? "Could not load this bot's apps." : undefined)} />
       {bot.runtime.kind !== "agui_remote" && grants.data && <View className="gap-2">{data.connections.filter(({ status }) => status === "active").map((connection) => {

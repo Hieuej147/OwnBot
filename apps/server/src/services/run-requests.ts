@@ -2,7 +2,7 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { randomUUID } from "node:crypto";
 import { RunCursorSchema, RunIdSchema, type AnswerApprovalBody } from "@ownbot/contracts";
 import { isSetupMessage, toAgUiMessage } from "@ownbot/core";
-import { getActorAccessEpoch, type Db, answerCliApproval, answerCliQuestion, findInterruptKind, getAccessibleBot, getRunForThreadUser, loadEventTailSnapshot, maxThreadSeq, requestRunStop, requireMembership } from "@ownbot/db";
+import { getActorAccessEpoch, type Db, answerCliApproval, answerCliQuestion, findInterruptKind, getAccessibleBot, getRunForThreadUser, isChannelExecutionThread, loadEventTailSnapshot, maxThreadSeq, requestRunStop, requireMembership, resolveChatAttachments } from "@ownbot/db";
 import { storedWireEvent } from "@ownbot/runner/agui/event-log.ts";
 import { parseRunInput } from "@ownbot/runner/agui/run-input.ts";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
@@ -62,10 +62,15 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       let body: unknown;
       try { body = await readBody(); } catch { throw new RunRequestError("invalid_json"); }
       const parsed = parseRunInput(body);
+      if (parsed.artifactIds) {
+        if (await isChannelExecutionThread(deps.db, { userId: actorId, threadId: parsed.threadId })) throw new RunRequestError("not_found");
+        parsed.userMessages.at(-1)!.attachments = await resolveChatAttachments(deps.db, actorId, bot.id, parsed.artifactIds);
+      }
       reserve();
       const thread = await resolveThreadForRun(deps.db, { threadId: parsed.threadId, userId: actorId, botId: bot.id, create: parsed.resume === null });
       if (!thread) throw new RunRequestError("unknown_interrupt");
-      const input = { actorId, bot, thread, runId: parsed.runId, userMessages: parsed.userMessages, resume: parsed.resume, webChat: parsed.resume === null };
+      const input = { actorId, bot, thread, runId: parsed.runId, userMessages: parsed.userMessages, resume: parsed.resume,
+        webChat: parsed.resume === null, ...(parsed.artifactIds ? { chatUploads: true as const } : {}) };
       if (deps.mode === "durable") {
         const epoch = await getActorAccessEpoch(deps.db, actorId);
         if (epoch === undefined) throw new RunRequestError("not_found");

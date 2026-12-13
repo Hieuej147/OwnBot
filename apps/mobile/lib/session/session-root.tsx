@@ -9,12 +9,14 @@ import { mobileBotsKey, mobileChatsKey } from "../inbox/inbox";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
 import type { SavedChats } from "../saved/saved-chats";
 import { createSessionController, SessionProvider } from "./session";
+import { createMobileAttachmentDrafts } from "../files/chat-upload-store";
 
 const storageKey = "ownbot.device-session.v1";
 const storeOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 type Controller = ReturnType<typeof createSessionController>;
 type AuthValue = { state: ReturnType<Controller["getState"]>; connect: Controller["connect"]; foreground?: AbortSignal };
-type Services = { changes: ChangeFeed; saved: SavedChats; drafts: Map<string, string>; lifetime: AbortSignal };
+type Services = { changes: ChangeFeed; saved: SavedChats; drafts: Map<string, string>;
+  attachmentDrafts: ReturnType<typeof createMobileAttachmentDrafts>; lifetime: AbortSignal };
 const AuthContext = createContext<AuthValue | null>(null);
 const ServicesContext = createContext<Services | null>(null);
 
@@ -40,7 +42,8 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   const origin = session?.origin;
   const userId = session?.userId;
   const services = useMemo(() => origin && userId && lifetime ? {
-    changes: createChangeFeed(), saved: savedChatsFor(origin, userId, lifetime), drafts: new Map<string, string>(), lifetime,
+    changes: createChangeFeed(), saved: savedChatsFor(origin, userId, lifetime), drafts: new Map<string, string>(),
+    attachmentDrafts: createMobileAttachmentDrafts(), lifetime,
   } : null, [origin, userId, lifetime]);
   const request = session?.request;
   const active = session?.foreground;

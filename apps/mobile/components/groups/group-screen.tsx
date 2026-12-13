@@ -2,7 +2,7 @@ import { stopTargets } from "@ownbot/client-core";
 import { ChannelIdSchema, plainMentionText, type ChannelMessage, type ChannelRecord } from "@ownbot/contracts";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Text, View, type ListRenderItem } from "react-native";
+import { ActivityIndicator, FlatList, Text, View, type ListRenderItem } from "react-native";
 import { HostResponseError } from "../../lib/api/json";
 import { dropTask, groupFailure, resumeTask, stopTask, updateGroup } from "../../lib/groups/api";
 import { useGroup, useGroupChanged, useGroupHistory, useGroupWork } from "../../lib/groups/queries";
@@ -91,7 +91,7 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
     replied={item.replyToMessageId ? byId.get(item.replyToMessageId) : undefined} hasMembers={workers.length > 0} nameOf={nameOf}
     onOptions={setSelected} onStop={stopOne} />, [bots, byId, nameOf, open, stopOne, stopping, workers.length]);
 
-  return <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+  return <View className="flex-1">
     <ScreenHeader title={group.name} back={() => router.back()}>
       <IconButton icon="settings" label="Group settings" testID="group-settings" onPress={() => router.push({ pathname: "/group/[groupId]/settings", params: { groupId: group.id } })} />
     </ScreenHeader>
@@ -101,7 +101,7 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
       ListFooterComponent={history.isFetchingNextPage ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading older messages" /> : undefined} />
     {history.isPending ? <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading messages" />
       : !history.messages.length && !history.isError && <Text className="px-5 py-3 text-muted-foreground">
-        {workers.length ? "Write to the group. Type @ to ask a bot." : "This group has no bots yet. Add some in its settings."}</Text>}
+        {workers.length ? "Write to the group. Start with @ to ask a bot." : "This group has no bots yet. Add some in its settings."}</Text>}
     {(history.isError || failed) && <View className="px-4 py-2"><Button label="Could not load everything. Try again" secondary onPress={() => { void changed(); }} /></View>}
     {error && <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">{error}</Text>}
     {group.archivedAt ? <View className="gap-2 border-t border-border p-4">
@@ -119,5 +119,5 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
       {!group.archivedAt && <SheetItem icon="back" label="Reply" testID="group-reply" onPress={() => { setReplyTo(selected); setSelected(undefined); }} />}
       <SheetItem icon="copy" label="Copy text" onPress={() => { if (selected) copyText(plainMentionText(selected.text)); setSelected(undefined); }} />
     </Sheet>
-  </KeyboardAvoidingView>;
+  </View>;
 }

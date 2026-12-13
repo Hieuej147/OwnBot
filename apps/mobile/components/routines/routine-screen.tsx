@@ -49,6 +49,7 @@ function Details({ routine, onEdit }: { routine: Schedule; onEdit: () => void })
   const changed = useRoutinesChanged();
   const runs = useRoutineRuns(routine.id);
   const [busy, setBusy] = useState(false);
+  const [pulled, setPulled] = useState(false);
   const [message, setMessage] = useState<{ error: boolean; text: string }>();
   const openChat = (threadId: string) => router.push({ pathname: "/chat/[threadId]", params: { threadId } });
 
@@ -69,7 +70,7 @@ function Details({ routine, onEdit }: { routine: Schedule; onEdit: () => void })
 
   return <>
     <ScreenHeader title={routine.name} back={() => router.back()} />
-    <ScrollView contentContainerClassName="gap-4 px-4 pb-6" refreshControl={<RefreshControl refreshing={runs.isRefetching} onRefresh={() => { void runs.refetch(); }} />}>
+    <ScrollView contentContainerClassName="gap-4 px-4 pb-6" refreshControl={<RefreshControl refreshing={pulled} onRefresh={() => { setPulled(true); void runs.refetch().finally(() => setPulled(false)); }} />}>
       <RoutineRow routine={routine} onOpen={routine.managed ? () => undefined : onEdit} />
       <Text className="px-1 text-foreground">{routine.prompt}</Text>
       {message && <Text accessibilityRole={message.error ? "alert" : undefined} accessibilityLiveRegion="polite"

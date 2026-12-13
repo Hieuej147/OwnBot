@@ -2,6 +2,8 @@
 
 The API and worker share this package to run bot turns, process events, and execute approved tools.
 
+At the start of a chat turn the runner prepares stored attachments. It sends supported parts to a permitted remote agent or copies files into the bot’s computer through the action gateway. The bot receives a reason for any file that could not be delivered.
+
 | Path | Responsibility |
 | --- | --- |
 | [`src/executor`](src/executor) | Run lifecycle, provider CLI, and remote AG-UI runtimes. |

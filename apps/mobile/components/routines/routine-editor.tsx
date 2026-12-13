@@ -1,7 +1,7 @@
 import { defaultPreset, localTimezone } from "@ownbot/client-core";
 import { ThinkingLevelSchema, type Schedule } from "@ownbot/contracts";
 import { useState } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { createRoutine, routineFailure, updateRoutine } from "../../lib/routines/api";
 import { createRoutineBody, fixedTiming, routineForm, routineFormProblem, routinePatch, type RoutineForm } from "../../lib/routines/form";
 import { useAccountTimezone, useRoutinesChanged } from "../../lib/routines/queries";
@@ -52,7 +52,7 @@ export function RoutineEditor({ routine, botId, channelId, onDone }: {
     } catch (cause) { setError(routineFailure(cause)); setSaving(false); }
   }
 
-  return <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+  return <View className="flex-1">
     <ScreenHeader title={routine ? "Edit routine" : "New routine"} back={leave} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
       <TextField label="Name" testID="routine-name" maxLength={200} editable={!saving} value={form.name} onChangeText={(name) => update({ name })} />
@@ -91,5 +91,5 @@ export function RoutineEditor({ routine, botId, channelId, onDone }: {
       {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
       <Button label={saving ? "Saving…" : "Save"} testID="routine-save" disabled={saving || (!!routine && !unsaved)} onPress={() => { void save(); }} />
     </ScrollView>
-  </KeyboardAvoidingView>;
+  </View>;
 }

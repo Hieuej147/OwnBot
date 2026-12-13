@@ -25,3 +25,5 @@ export function peopleFailure(error: unknown) {
   if (code === "offboarding_cleanup_pending") return "Access is revoked. Remove access again to finish stopping their work.";
   return "The change could not be saved. Try again.";
 }
+
+export const connectionsOff = "This host is not set up to connect apps. The owner can set it up on the server.";

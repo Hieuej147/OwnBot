@@ -53,11 +53,12 @@ function ReadMarker({ id, history }: { id: string; history: ThreadHistoryRespons
 }
 
 /** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
-export default function Chat({ bot, motion, threadId, waitingApproval }: {
+export default function Chat({ bot, motion, threadId, waitingApproval, groupChat }: {
   bot: Bot;
   motion: AvatarMotionId;
   threadId: string | undefined;
   waitingApproval?: boolean | undefined;
+  groupChat?: boolean;
 }) {
   const { data, isFetchedAfterMount, isError } = useChatHistory(threadId, false, true);
   const secretRequests = useSecretRequests();
@@ -69,7 +70,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval }: {
     ? motion : undefined;
   return (
     <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
-      <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
+      <ThreadPrimitive.Root data-chat-drop className="flex min-h-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <ThreadPrimitive.Viewport className="@container/chat-pane min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className={cn(CONTENT_WIDTH, "py-6")}>
@@ -101,7 +102,8 @@ export default function Chat({ bot, motion, threadId, waitingApproval }: {
             <SecretRequestCard key={request.id} request={request} answer={secretRequests.answer} />
           ))}
           <AwaitingReplies />
-          <Composer opening={opening} busyMessageMode={bot.busyMessageMode} canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
+          <Composer opening={opening} busyMessageMode={bot.busyMessageMode} groupChat={groupChat}
+            canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
         </div>
       </ThreadPrimitive.Root>
     </PageReplyContext.Provider></ThreadReactionsProvider>

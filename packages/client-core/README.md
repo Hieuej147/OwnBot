@@ -1,6 +1,6 @@
 # OwnBot Client Core
 
-The web app uses this package to normalize history and fold live and resumed events into conversation state. It depends on [Contracts](../contracts/README.md) and stays independent of the server and browser-specific components.
+The web and mobile apps use this package to normalize history and fold live and resumed events into conversation state. They also share file validation and upload messages here. Each app manages its own draft, picker, and transport. Client Core depends on [Contracts](../contracts/README.md).
 
 | Entry point | Responsibility |
 | --- | --- |

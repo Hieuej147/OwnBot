@@ -132,9 +132,10 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
 export async function apiFetch(
   input: string | Request | URL,
   init?: RequestInit,
+  transport?: FetchFn,
 ): Promise<Response> {
   const config = _config;
-  const fetchImpl = config.fetch ?? fetch;
+  const fetchImpl = config.fetch ?? transport ?? fetch;
 
   // Resolve relative string paths only; absolute and non-string inputs pass through unchanged.
   const isAbsoluteString = typeof input === "string"

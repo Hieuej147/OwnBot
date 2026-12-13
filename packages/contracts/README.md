@@ -42,6 +42,19 @@ When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the den
 
 Both chat lists include `unread` on each thread. Current chat history supplies `readPosition`. Send `{"action":"read","seq":<displayed sequence>}` once that position is visible. The server advances the read position monotonically and returns 400 for a sequence beyond the latest available position. To leave a reminder, send `{"action":"unread"}`. A later open can acknowledge that marker. Either action preserves the chat's list order.
 
+## Chat files
+
+| Method and path | Contract |
+| --- | --- |
+| `GET /api/artifacts/uploads/config` | `ChatUploadConfigSchema` gives the allowed bytes per file. Zero means upload storage is unavailable. |
+| `PUT /api/artifacts/uploads/:botId/:uploadId` | Send one raw file with its supported `Content-Type` and a percent-encoded name in `X-OwnBot-File-Name`. Parse the response with `AttachmentSchema`. Choose a UUID for each upload and reuse it for retries. |
+| `DELETE /api/artifacts/uploads/:botId/:uploadId` | Remove an upload that is still unused. A successful removal returns 204. |
+| `GET /api/artifacts/:id/content` | Download an owned file. Use `?inline=1` to display supported media inline. |
+
+Send up to ten artifact IDs in `forwardedProps.runConfig.artifactIds` on a run submission. They apply to the latest user message, which may have empty text. Submit the same list in `artifactIds` with `EnqueueChatMessageSchema` when queueing a follow-up. The host checks that the files belong to the sender and are scoped to the bot. History returns the name, media type, and size recorded at upload. Queued messages carrying files start a fresh turn.
+
+An invalid or unsupported file receives 400. A file over the byte limit receives 413. The host returns 404 for unknown IDs or files outside the caller’s scope. It returns 429 when the account already has four uploads in progress.
+
 ## Protected API keys
 
 With `OWNBOT_SECRETS_KEY` configured, ask a bot to connect an API. The chat card names the HTTPS origin and stores the supplied key for that bot. In **Settings → Vault**, replace the value, grant other bots access, or delete it. Saved values are never returned. Origin strings use canonical host spelling with the non-default port when present.

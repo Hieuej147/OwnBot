@@ -1,7 +1,7 @@
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition, publishThreadBotChange } from "./host-access.ts";
 import { and, eq, inArray, lte, or, sql } from "drizzle-orm";
-import { type ActionIntent, type AuditTarget, type BotMessageOrigin, type InitiatorKind, REMOTE_AGENT_TOOL, type RoutineHookPayload, type ThinkingLevel, storedCallTarget } from "@ownbot/contracts";
+import { type ActionIntent, type Attachment, type AuditTarget, type BotMessageOrigin, type InitiatorKind, REMOTE_AGENT_TOOL, type RoutineHookPayload, type ThinkingLevel, storedCallTarget } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { type Run, type RunInterrupt, auditEvents, bots, externalEffects, messages, routineTasks, runInterrupts, runs } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
@@ -12,6 +12,7 @@ import { createRun, transitionRun } from "./runs.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { publishSettledDeliveryChanges, stageRunOutcome } from "./run-outcome.ts";
 import { inheritChannelTaskRun } from "./channel-tasks.ts";
+import { keepChatAttachments } from "./chat-uploads.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -107,6 +108,7 @@ export interface BeginRunInput {
   fingerprint(argumentsText: string): string | null;
   /** Durable admission: all dependent writes commit with the queued run and its answers. */
   admission?: (tx: DbTransaction, begun: Extract<BeginRunResult, { ok: true }>) => Promise<void>;
+  chatAttachments?: { botId: string; files: Attachment[] };
 }
 
 /**
@@ -436,6 +438,7 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
       ? await tx.select({ modelId: routineTasks.modelId, thinkingLevel: routineTasks.thinkingLevel, untrustedPayload: routineTasks.untrustedPayload }).from(routineTasks).where(and(eq(routineTasks.id, run.taskId), eq(routineTasks.userId, input.userId), eq(routineTasks.threadId, input.threadId)))
       : [];
     const begun = { ok: true as const, run, resumed, remote, routine: routine ?? null };
+    if (input.chatAttachments) await keepChatAttachments(tx, input.userId, input.chatAttachments.botId, input.chatAttachments.files);
     await input.admission?.(tx, begun);
     await publishThreadBotChange(tx, scope);
     return begun;
