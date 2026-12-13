@@ -1,10 +1,10 @@
 import { createElement } from "react";
-import { MemoryRouter, Route, Routes, useOutletContext } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { expect, test, vi } from "vitest";
-import type { AppFrame } from "../app/use-app-frame";
 import { button, click, mount } from "../components/bots/connectors/test-dom";
 import AppLayout from "./app-layout";
 
+const command = vi.hoisted(() => ({ mutate: vi.fn(), reset: vi.fn() }));
 vi.mock("../app/use-app-frame", () => ({
   useAppFrameController: () => ({
     me: { id: "test-owner", role: "owner" }, isChat: true, isMobile: false, drawerOpen: false,
@@ -15,36 +15,40 @@ vi.mock("../lib/providers/queries", () => ({
   useProviderSettings: () => ({ data: { providers: [{
     id: "codex", status: "ready", version: "1.0.0", updateVersion: "1.1.0", versions: [], acceptsKey: false,
   }] } }),
-  useProviderCommand: () => ({ reset: vi.fn() }),
+  useProviderCommand: () => command,
   isProviderSettingsForbidden: () => false,
 }));
 vi.mock("../components/layout/app-sidebar", () => ({ default: () => null }));
 vi.mock("../components/layout/user-menu", () => ({ default: () => null }));
 vi.mock("../components/layout/provider-rail", () => ({ ProviderRail: () => null }));
 
-test("provider updates take up space in the chat layout and can be dismissed", async () => {
-  function ChatAndComputer() {
-    const { chatOverlay } = useOutletContext<AppFrame>();
-    return createElement("div", null,
-      createElement("section", { "aria-label": "Chat" }, chatOverlay),
-      createElement("section", { "aria-label": "Computer" }, createElement("button", null, "Start"), createElement("button", null, "Open")),
-    );
-  }
-  const mounted = await mount(createElement(MemoryRouter, null, createElement(Routes, null,
-    createElement(Route, { element: createElement(AppLayout) }, createElement(Route, { index: true, element: createElement(ChatAndComputer) })),
-  )));
+// jsdom draws no frames; Base UI waits for one before it ends a toast's exit.
+vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => setTimeout(() => run(0), 0));
+vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+vi.stubGlobal("localStorage", window.localStorage);
+
+function layout() {
+  return createElement(MemoryRouter, null, createElement(Routes, null,
+    createElement(Route, { element: createElement(AppLayout) },
+      createElement(Route, { index: true, element: createElement("section", { "aria-label": "Chat" }) })),
+  ));
+}
+const notices = () => document.querySelector<HTMLElement>("[aria-label='Notifications']")!;
+
+test("an update offer is a toast outside the chat, and closing it hides that version for good", async () => {
+  let mounted = await mount(layout());
   try {
-    const notice = mounted.container.querySelector<HTMLElement>("[aria-label='Provider updates']")!;
-    expect(notice.classList.contains("absolute")).toBe(false);
-    expect(notice.closest("[aria-label='Chat']")).not.toBeNull();
-    expect(notice.classList.contains("overflow-y-auto")).toBe(true);
-    const status = notice.querySelector("[role='status']")!;
-    expect(status.textContent).toContain("update available");
-    const panel = mounted.container.querySelector<HTMLElement>("[aria-label='Computer']")!;
-    expect(button(panel, "Start").disabled).toBe(false);
-    expect(button(panel, "Open").disabled).toBe(false);
-    await click(button(notice, "Dismiss Codex update"));
-    expect(notice.children).toHaveLength(0);
+    expect(notices().textContent).toContain("Codex update available");
+    expect(notices().textContent).toContain("v1.0.0 → v1.1.0");
+    expect(mounted.container.querySelector("[aria-label='Chat']")!.childElementCount).toBe(0);
+    expect(mounted.container.contains(notices())).toBe(false);
+    await click(button(notices(), "Update"));
+    expect(command.mutate).toHaveBeenCalledExactlyOnceWith({ action: "update", version: "1.1.0" });
+    await click(button(notices(), "Dismiss Codex update"));
+    expect(notices().querySelector("[role='dialog']:not([data-ending-style])")).toBeNull();
+    mounted.unmount();
+    mounted = await mount(layout());
+    expect(notices().textContent).not.toContain("Codex");
   } finally {
     mounted.unmount();
   }

@@ -10,6 +10,7 @@ import SidebarShell from "../components/layout/sidebar-shell";
 import UserMenu from "../components/layout/user-menu";
 import { ProviderUpdateToasts } from "../components/providers/provider-update-toasts";
 import { Button } from "../components/ui/button";
+import { Toaster } from "../components/ui/toast";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { isProviderSettingsForbidden, useProviderSettings } from "../lib/providers/queries";
 
@@ -69,14 +70,14 @@ export default function AppLayout() {
     />
   );
 
-  const chatOverlay = c.isChat && c.me?.role === "owner" && providers
-    ? <ProviderUpdateToasts providers={providers} viewerId={c.me.id} />
-    : undefined;
   return (
     <TooltipProvider delay={300}>
       <SidebarShell sidebar={sidebar} isMobile={c.isMobile} drawerOpen={c.drawerOpen} onDrawerOpenChange={c.setDrawerOpen}>
-        <Outlet context={{ ...c.frame, chatOverlay }} />
+        <Outlet context={c.frame} />
       </SidebarShell>
+      <Toaster>
+        {c.isChat && c.me?.role === "owner" && providers && <ProviderUpdateToasts providers={providers} viewerId={c.me.id} />}
+      </Toaster>
       {c.newBotOpen && (
         <Suspense fallback={<p role="status" className="p-4 text-sm">Loading new bot form…</p>}>
           <NewBotDialog open={c.newBotOpen} member={c.me?.role === "member"} onOpenChange={c.setNewBotOpen} onCreate={c.frame.createBot} onInstallTemplate={c.frame.installBotTemplate} onConnectProvider={c.frame.openProviderSettings} />

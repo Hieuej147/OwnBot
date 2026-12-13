@@ -97,11 +97,12 @@ test("renders accessible block status and copies the original code text", async 
     expect(view.container.querySelector("details")?.open).toBe(false);
     act(() => view.container.querySelector("summary")!.click());
     expect(view.container.querySelector("details")?.open).toBe(true);
-    expect(view.container.querySelector("code")?.textContent).toBe(code);
+    // The last newline would draw an empty line; the copy below keeps it.
+    expect(view.container.querySelector("code")?.textContent).toBe("  <example>");
     expect(view.container.querySelector("example")).toBeNull();
     await settled(() => button(view.container, "Copy code").click());
     expect(writeText).toHaveBeenCalledExactlyOnceWith(code);
-    expect(view.container.querySelector('[role="status"]')?.textContent).toBe("Code copied.");
+    expect([...view.container.querySelectorAll('[role="status"]')].map((status) => status.textContent)).toContain("Code copied.");
   } finally {
     view.unmount();
     if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);

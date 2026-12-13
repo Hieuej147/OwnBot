@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
@@ -21,7 +21,6 @@ import { adminPath, botChatPath, chatPath, groupPath, paths, settingsPath } from
 export interface AppFrame {
   /** Non-archived bots in roster order; undefined while loading. */
   bots: Bot[] | undefined;
-  chatOverlay?: ReactNode;
   now: number;
   motionFor: (bot: Pick<Bot, "id" | "lastActivityAt" | "pendingApprovals" | "activity">, now: number) => AvatarMotionId;
   onRunActivity: (botId: string, activity: RunActivity) => void;

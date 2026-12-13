@@ -15,7 +15,7 @@ import { artifactContentUrl } from "../../lib/chat/artifacts";
 import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
 import DataTable from "./a2ui-table";
-import { CodeBlock } from "./code-block";
+import { ChatCodeBlock } from "./code-block";
 import { HtmlFrame } from "./html-frame";
 
 const ChartPlot = lazy(() => import("./a2ui-chart"));
@@ -309,7 +309,7 @@ export const a2uiRenderers: CatalogRenderers = {
       <div className="mt-2 min-w-0">{renderChildren(children)}</div>
     </details>;
   },
-  Code: ({ component }) => <CodeBlock text={component.text} language={component.language} />,
+  Code: ({ component }) => <ChatCodeBlock text={component.text} language={component.language} />,
   Custom: CustomView,
   ...a2uiFormRenderers,
 };

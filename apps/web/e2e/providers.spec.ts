@@ -76,10 +76,14 @@ test("the shell shows provider usage and chat can install a pinned update", asyn
   await page.goBack();
   await createBot(page, "codex");
   const chatUrl = page.url();
-  const toasts = page.getByRole("region", { name: "Provider updates" });
+  const toasts = page.getByRole("region", { name: "Notifications" });
   const notice = toasts.getByText("Codex update available");
   await expect(notice).toBeVisible();
   await expect(toasts.getByText(`v${previous.version} → v${next.version}`)).toBeVisible();
+  // The toast floats below the header: the chat keeps its height and the message box stays free.
+  const toastBox = (await toasts.getByRole("dialog").boundingBox())!;
+  const messageBox = (await chat(page).getByRole("textbox", { name: "Message", exact: true }).boundingBox())!;
+  expect(toastBox.y + toastBox.height).toBeLessThan(messageBox.y);
   await toasts.getByRole("button", { name: "Update", exact: true }).click();
   const exchange = "Keep this earlier exchange";
   const draft = chat(page).getByRole("textbox", { name: "Message", exact: true });

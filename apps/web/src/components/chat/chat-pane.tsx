@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isHostManager } from "@ownbot/contracts";
 import { useAuiState } from "@assistant-ui/react";
 import { IconDots, IconLayoutSidebarRight, IconMail, IconMenu2, IconSettings } from "@tabler/icons-react";
@@ -46,7 +46,6 @@ interface ChatPaneProps {
   bot: Bot;
   /** The open chat; undefined for a new chat that has no thread yet. */
   threadId: string | undefined;
-  overlay?: ReactNode;
   now: number;
   /** Opens the chat list; given on mobile, where the list is a drawer. */
   onOpenSidebar?: (() => void) | undefined;
@@ -71,7 +70,6 @@ interface ChatPaneProps {
 export default function ChatPane({
   bot,
   threadId,
-  overlay,
   now,
   onOpenSidebar,
   openComputerFromLink,
@@ -176,7 +174,7 @@ export default function ChatPane({
             <Link to={groupPath(group.channelId)} className="font-medium underline">Open group</Link>
           </div>
         ) : null}
-        <Chat bot={bot} motion={profileMotion} threadId={threadId} overlay={overlay} waitingApproval={waitingApproval} />
+        <Chat bot={bot} motion={profileMotion} threadId={threadId} waitingApproval={waitingApproval} />
       </section>
       {manager && <RightPanel
         bot={bot}
