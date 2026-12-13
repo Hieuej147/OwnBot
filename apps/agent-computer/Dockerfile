@@ -122,6 +122,7 @@ COPY apps/supervisor/NOTICE apps/supervisor/scripts/LICENSE.rakazo /usr/share/do
 COPY --from=guard --chown=root:root /out/ownbot_guard.node /opt/ownbot/guard/ownbot_guard.node
 COPY --chown=root:root packages/contracts/src/sandbox.ts packages/contracts/src/artifacts.ts packages/contracts/src/bot-messaging.ts packages/contracts/src/sandbox-desktop.ts packages/contracts/src/sandbox-desktop.node.ts packages/contracts/src/sandbox-screen.ts packages/contracts/src/sandbox-owner.ts packages/contracts/src/screen-relay.node.ts packages/contracts/src/tool-catalog.ts /opt/ownbot/packages/contracts/src/
 COPY --chown=root:root packages/contracts/src/skills.ts packages/contracts/src/builtin-catalog.ts packages/contracts/src/a2ui.ts packages/contracts/src/step-label.ts packages/contracts/src/policy.ts packages/contracts/src/api-keys.ts packages/contracts/src/teach-task.ts packages/contracts/src/skill-learning.ts packages/contracts/src/providers.ts packages/contracts/src/approvals.ts packages/contracts/src/boundaries.ts packages/contracts/src/composio.ts packages/contracts/src/mcp.ts packages/contracts/src/events.ts packages/contracts/src/secrets.ts packages/contracts/src/reasoning.ts packages/contracts/src/interrupts.ts packages/contracts/src/message-content.ts packages/contracts/src/confirm-card.ts /opt/ownbot/packages/contracts/src/
+COPY --chown=root:root packages/contracts/src/provider-settings.ts packages/contracts/src/schedules.ts packages/contracts/src/run-status.ts /opt/ownbot/packages/contracts/src/
 COPY --chown=root:root apps/agent-computer/src/ /opt/ownbot/apps/agent-computer/src/
 COPY --chown=root:root apps/agent-computer/package.json /opt/ownbot/apps/agent-computer/package.json
 COPY --chown=root:root node_modules/ /opt/ownbot/node_modules/
@@ -144,5 +145,7 @@ RUN chmod 0755 /usr/local/bin/ownbot-* /usr/local/lib/ownbot/open-live-browser.p
 USER 1000:1000
 WORKDIR /workspace
 ENV NODE_ENV=production SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt LANG=C.UTF-8
+# Check that model discovery can load from the image without running a provider CLI.
+RUN --network=none node --disable-warning=ExperimentalWarning --input-type=module -e 'await import("/opt/ownbot/apps/agent-computer/src/list-models.ts")'
 EXPOSE 4100
 CMD ["node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/main.ts"]
