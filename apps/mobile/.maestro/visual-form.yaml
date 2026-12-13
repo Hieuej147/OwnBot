@@ -1,0 +1,25 @@
+appId: run.ownbot.mobile
+name: Edit and submit a plan visual
+---
+# Start from the signed-in chat on the fake-provider host.
+- assertVisible:
+    id: chat-input
+- tapOn:
+    id: chat-input
+- inputText: "Show the editable plans fixture."
+- tapOn:
+    id: chat-send
+- extendedWaitUntil:
+    visible:
+      id: a2ui-field-note
+    timeout: 15000
+- tapOn:
+    id: a2ui-field-note
+- inputText: "Annual plan"
+# Enter leaves the field. hideKeyboard goes back when no keyboard is on screen.
+- pressKey: Enter
+- tapOn:
+    id: a2ui-action-save
+- extendedWaitUntil:
+    visible: "The plan note was saved."
+    timeout: 15000

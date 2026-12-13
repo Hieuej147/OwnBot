@@ -238,8 +238,40 @@ export const hostDeviceKeys = pgTable("host_device_keys", {
   name: text("name").notNull(),
   keyHash: text("key_hash").notNull().unique(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [index("host_device_keys_user_idx").on(table.userId)]);
+
+export const mobilePushTokens = pgTable("mobile_push_tokens", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  deviceId: uuid("device_id").notNull().unique().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
+  token: text("token").notNull().unique(),
+});
+
+export const mobilePushEvents = pgTable("mobile_push_events", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+  subjectId: uuid("subject_id").notNull(),
+  kind: text("kind").$type<"waiting" | "reply" | "routine">().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("mobile_push_event_subject_unique").on(table.threadId, table.kind, table.subjectId),
+  index("mobile_push_event_user_created_idx").on(table.userId, table.createdAt),
+]);
+
+export const mobilePushDeliveries = pgTable("mobile_push_deliveries", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  eventId: uuid("event_id").notNull().references(() => mobilePushEvents.id, { onDelete: "cascade" }),
+  tokenId: uuid("token_id").notNull().references(() => mobilePushTokens.id, { onDelete: "cascade" }),
+  attempts: integer("attempts").notNull().default(0),
+  batchId: uuid("batch_id"),
+  ticketId: text("ticket_id"),
+}, (table) => [
+  unique("mobile_push_delivery_event_token_unique").on(table.eventId, table.tokenId),
+  index("mobile_push_delivery_token_idx").on(table.tokenId),
+  index("mobile_push_delivery_batch_idx").on(table.batchId),
+]);
 
 export const hostBotGrants = pgTable("host_bot_grants", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -358,6 +390,9 @@ export const threads = pgTable(
     memoryDelivered: jsonb("memory_delivered").$type<MemoryContext>(),
     contextCompaction: jsonb("context_compaction").$type<import("@ownbot/contracts").ContextCompactionState>(),
     resetSeq: bigint("reset_seq", { mode: "number" }).notNull().default(0),
+    readSeq: bigint("read_seq", { mode: "number" }).notNull().default(0),
+    replySeq: bigint("reply_seq", { mode: "number" }).notNull().default(0),
+    manualUnreadSeq: bigint("manual_unread_seq", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
@@ -368,6 +403,8 @@ export const threads = pgTable(
     // The chat sidebar (listThreadsForUser): one user's non-archived chats, newest activity first, keyset by
     // (updated_at, id). NULLS FIRST matches the query's ORDER BY ... DESC; drizzle's default NULLS LAST is not used.
     index("threads_user_id_updated_at_idx").on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst()).where(sql`${table.archivedAt} is null`),
+    index("threads_user_bot_unread_idx").on(table.userId, table.botId).where(sql`${table.archivedAt} is null
+      and greatest(${table.replySeq}, ${table.manualUnreadSeq}) > greatest(${table.readSeq}, ${table.resetSeq})`),
     unique("threads_id_user_bot_unique").on(table.id, table.userId, table.botId),
     check("threads_title_source_check", oneOf(table.titleSource, THREAD_TITLE_SOURCES)),
     // A title always has a source, and a source a title.

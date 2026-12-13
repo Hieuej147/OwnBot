@@ -8,6 +8,8 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /api/approvals/rules/:ruleId",
   "DELETE /api/bots/:id",
   "DELETE /api/me/devices/:id",
+  "DELETE /api/me/devices/current",
+  "DELETE /api/me/devices/current/push-token",
   "DELETE /api/mcp-servers/:serverId/credential",
   "DELETE /api/vault/keys/:id",
   "DELETE /api/routines/:id",
@@ -32,6 +34,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/mcp-servers/credentials",
   "GET /api/me",
   "GET /api/me/devices",
+  "GET /api/me/devices/current/push-token",
   "GET /api/me/timezone",
   "GET /api/notifications",
   "GET /api/routines",
@@ -85,6 +88,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/threads/:id/queue/:messageId/cancel",
   "POST /api/threads/:id/queue/:messageId/move-first",
   "POST /api/threads/:id/queue/:messageId/steer",
+  "POST /api/threads/:id/read-state",
   "POST /api/threads/:id/skill-questions/:questionId",
   "POST /api/threads/:id/surfaces/:surfaceId/actions",
   "POST /api/threads/:threadId/runs/:runId/stop",
@@ -92,6 +96,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/voice/:botId/transcribe",
   "POST /api/vault/requests/:interruptId/answer",
   "PUT /api/me/timezone",
+  "PUT /api/me/devices/current/push-token",
   "PUT /api/mcp-servers/:serverId/credential",
 ]);
 const BOT_PATH = /^\/api\/bots\/([^/]+)(?:\/|$)/;

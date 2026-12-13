@@ -28,6 +28,7 @@ Browser screen session --> API screen relay --> supervisor --> computer
 | Component | Responsibility |
 | --- | --- |
 | [Web](../apps/web/README.md) | Renders chats, groups, settings, approvals, screens, and other host state. Sends user intent and consumes live events. |
+| [Mobile](../apps/mobile/README.md) | Opens an existing chat, streams replies, and reconnects in the foreground. |
 | [API](../apps/server/README.md) | Authenticates requests, validates resources and contracts, admits runs, and serves HTTP and SSE. |
 | [Worker](../apps/worker/README.md) | Claims jobs, drives admitted runs, dispatches routines, and reconciles interrupted work. |
 | [Runner](../packages/runner/README.md) | Owns run execution, runtime adaptation, tools, and event persistence. |
@@ -145,7 +146,7 @@ The change stream carries invalidation hints. Fetch the authoritative record thr
 
 | Store | Role |
 | --- | --- |
-| Threads and messages | Conversation ownership, current head, branches, and materialized message content. |
+| Threads and messages | Conversation ownership, current head, branches, materialized message content, and private-chat read position. |
 | Events | Run frame log ordered by per-thread sequence. |
 | Runs and execution intents | Admission inputs, progress, stop requests, and durable terminal state. |
 | Interrupts | Questions and approvals, their identity, and their answers. |
@@ -272,7 +273,7 @@ Public deployment keeps the browser at the edge and the internal listeners on lo
 | `runner` | `contracts`, `core`, `db`, `adapter-kit`, `adapters` |
 | `server` | `contracts`, `core`, `db`, `adapter-kit`, `adapters`, `runner` |
 | `worker` | `contracts`, `db`, `adapter-kit`, `adapters`, `runner` |
-| `web` | `contracts`, `client-core` |
+| `web`, `mobile` | `contracts`, `client-core` |
 | `supervisor`, `agent-computer` | `contracts` |
 
 `testkit` can compose the server, web, runner, and lower-level packages for tests. Python Agent Kit and the egress proxy integrate through wire protocols and containers.

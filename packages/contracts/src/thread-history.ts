@@ -10,7 +10,7 @@ import { INTERRUPT_KINDS } from "./interrupts.ts";
 import { SUBAGENT_STATUSES } from "./message-content.ts";
 import { StoredReasoningSchema } from "./reasoning.ts";
 import { ContextCompactionMarkerSchema, ContextUsageSchema } from "./context-compaction.ts";
-import { ClearThreadContextResponseSchema, MessageIdSchema } from "./threads.ts";
+import { ClearThreadContextResponseSchema, MessageIdSchema, ThreadReadPositionSchema } from "./threads.ts";
 import { ThreadSkillLearningSchema } from "./skill-learning.ts";
 import { TeachDraftCardSchema } from "./teach-task.ts";
 
@@ -108,6 +108,12 @@ export type MemoryChangeThreadEvent = z.infer<typeof MemoryChangeThreadEventSche
 export const ThreadHistoryResponseSchema = z.object({
   messages: z.array(ThreadHistoryMessageSchema),
   headId: z.string().nullable(),
+  readPosition: ThreadReadPositionSchema.optional(),
+  readTarget: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("interrupt"), id: z.string().uuid() }),
+    z.object({ kind: z.literal("delivery"), id: z.string().uuid() }),
+    z.object({ kind: z.literal("message"), id: MessageIdSchema }),
+  ]).optional(),
   reset: ClearThreadContextResponseSchema.optional(),
   activeRun: ThreadHistoryActiveRunSchema.nullable().optional(),
   lastRunError: z.object({ runId: z.string(), message: z.string() }).optional(),

@@ -1,0 +1,120 @@
+import { BOT_DESCRIPTION_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH, BOT_NAME_MAX_LENGTH, BOT_TITLE_MAX_LENGTH, BusyMessageModeSchema, CLI_APPROVAL_LIMIT,
+  PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId } from "@ownbot/contracts";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import { testRemoteAgent } from "../../lib/bots/api";
+import { agentProblem, type BotForm } from "../../lib/bots/form";
+import { useBotProviders, useMember, useModels } from "../../lib/bots/queries";
+import { useSession } from "../../lib/session/session";
+import { Button } from "../shared/button";
+import { SelectField, TextField, ToggleField } from "../shared/form";
+
+interface FieldsProps { form: BotForm; disabled: boolean; update: (change: Partial<BotForm>) => void }
+
+export function GeneralFields({ form, disabled, update }: FieldsProps) {
+  return <>
+    <TextField label="Name" testID="bot-name" value={form.name} editable={!disabled} maxLength={BOT_NAME_MAX_LENGTH} onChangeText={(name) => update({ name })} />
+    {form.kind === "agui_remote" && <TextField label="Title" value={form.title} editable={!disabled} maxLength={BOT_TITLE_MAX_LENGTH}
+      note="The agent is told its name, title and description as its role with every message." onChangeText={(title) => update({ title })} />}
+    <TextField label="Description" testID="bot-description" lines={3} value={form.description} editable={!disabled} maxLength={BOT_DESCRIPTION_MAX_LENGTH}
+      placeholder="What this bot is for" onChangeText={(description) => update({ description })} />
+  </>;
+}
+
+export function InstructionFields({ form, disabled, update, lines }: FieldsProps & { lines: number }) {
+  return <TextField label="Instructions" testID="bot-instructions" lines={lines} value={form.instructions} editable={!disabled}
+    maxLength={BOT_INSTRUCTIONS_MAX_LENGTH} onChangeText={(instructions) => update({ instructions })}
+    note={form.kind === "agui_remote" ? "OwnBot sends these instructions to the external agent with every run." : undefined} />;
+}
+
+export function RuntimeFields({ form, disabled, update, creating, locked, botId, keyText, setKeyText, keySaved }: FieldsProps & {
+  creating: boolean;
+  /** A member's bot keeps the runtime the host gave it. */
+  locked: boolean;
+  botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
+}) {
+  const member = useMember();
+  const providers = useBotProviders(form.kind === "cli" && !locked);
+  const models = useModels(form.kind === "cli" ? form.provider : null);
+  const remote = form.kind === "agui_remote";
+  const offered = creating ? providers.data ?? [] : ProviderIdSchema.options;
+  const listed = form.provider && !offered.includes(form.provider) ? [form.provider, ...offered] : offered;
+  const model = models.data?.find((entry) => form.modelId ? entry.id === form.modelId : entry.isDefault);
+  const efforts = models.data?.length ? model?.efforts ?? [] : ThinkingLevelSchema.options;
+  // A catalog can stop listing a saved level. Keep showing it until the person changes it.
+  const levels = form.thinkingLevel && !efforts.includes(form.thinkingLevel) ? [form.thinkingLevel, ...efforts] : efforts;
+
+  function chooseModel(modelId: string) {
+    const next = models.data?.find((entry) => modelId ? entry.id === modelId : entry.isDefault);
+    update({ modelId, ...(form.thinkingLevel && !next?.efforts.includes(form.thinkingLevel) ? { thinkingLevel: "" as const } : {}) });
+  }
+
+  return <>
+    {!locked && !member && <SelectField label="Runs on" testID="bot-runtime" value={form.kind} disabled={disabled} onChange={(kind) => update({ kind })}
+      options={[{ value: "cli", label: "Provider CLI" }, { value: "agui_remote", label: "External AG-UI agent" }]} />}
+    {remote ? !locked && !member && <RemoteFields form={form} disabled={disabled} update={update} botId={botId}
+      keyText={keyText} setKeyText={setKeyText} keySaved={keySaved} /> : <>
+      {!locked && <SelectField label="Provider" testID="bot-provider" value={form.provider ?? ""} disabled={disabled || (creating && !providers.data?.length)}
+        options={listed.map((id) => ({ value: id as ProviderId | "", label: PROVIDER_NAMES[id] }))}
+        error={creating && providers.isError ? "Could not load providers. Check your connection." : undefined}
+        note={creating && providers.data?.length === 0
+          ? member ? "The host owner has not enabled a provider for private bots." : "No provider is ready. Connect one in OwnBot on the web."
+          : form.provider && PROVIDER_NATIVE_APPROVALS[form.provider] !== "enforced" ? CLI_APPROVAL_LIMIT : undefined}
+        onChange={(provider) => { if (provider && provider !== form.provider) update({ provider, modelId: "", thinkingLevel: "" }); }} />}
+      {models.data?.length ? <SelectField label="Model" testID="bot-model" value={form.modelId} disabled={disabled} onChange={chooseModel}
+        options={[{ value: "", label: "Provider default" },
+          ...(form.modelId && !models.data.some(({ id }) => id === form.modelId) ? [{ value: form.modelId, label: form.modelId }] : []),
+          ...models.data.map(({ id, name }) => ({ value: id, label: name }))]} />
+        : <TextField label="Model" testID="bot-model" value={form.modelId} editable={!disabled} autoCapitalize="none" autoCorrect={false} maxLength={200}
+          placeholder="Provider default" onChangeText={(modelId) => update({ modelId })}
+          note={models.isFetching ? "Loading models…" : "Enter a model ID, or leave it empty to use the provider's default."} />}
+      <SelectField label="Effort" testID="bot-effort" value={form.thinkingLevel} disabled={disabled || levels.length === 0}
+        note={levels.length === 0 ? "This model does not support effort settings." : undefined}
+        options={[{ value: "" as BotForm["thinkingLevel"], label: "Provider default" }, ...levels.map((level) => ({ value: level, label: level }))]}
+        onChange={(thinkingLevel) => update({ thinkingLevel })} />
+    </>}
+  </>;
+}
+
+export function BehaviorFields({ form, disabled, update }: FieldsProps) {
+  if (form.kind === "agui_remote") return null;
+  return <>
+    <ToggleField label="Show reasoning" value={form.showReasoning} disabled={disabled} onChange={(showReasoning) => update({ showReasoning })} />
+    <ToggleField label="Tables, charts and forms" value={form.richUi === "auto"} disabled={disabled} onChange={(on) => update({ richUi: on ? "auto" : "off" })} />
+    <ToggleField label="Remote files in pages" value={form.remoteFilesInPages} disabled={disabled}
+      note="A page that loads remote files can send its contents to those sites." onChange={(remoteFilesInPages) => update({ remoteFilesInPages })} />
+    <SelectField label="Messages while working" value={form.busyMessageMode} disabled={disabled}
+      options={[{ value: "" as BotForm["busyMessageMode"], label: "Default (steer)" }, ...BusyMessageModeSchema.options.map((value) => ({ value,
+        label: value === "steer" ? "Steer: read at the next step" : "Queue: wait for the next turn" }))]}
+      onChange={(busyMessageMode) => update({ busyMessageMode })} />
+  </>;
+}
+
+function RemoteFields({ form, disabled, update, botId, keyText, setKeyText, keySaved }: FieldsProps & {
+  botId: string | undefined; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
+}) {
+  const { request } = useSession();
+  const [test, setTest] = useState<{ ok?: boolean; text: string }>();
+  async function check() {
+    setTest({ text: "Testing…" });
+    try {
+      const result = await testRemoteAgent(request, { endpointUrl: form.endpointUrl.trim(), ...(botId ? { botId } : {}),
+        ...(keyText ? { credential: { header: form.secretHeader.trim(), value: keyText } } : {}) });
+      setTest(result.ok ? { ok: true, text: "The agent answered." } : { ok: false, text: agentProblem(result.reason) });
+    } catch { setTest({ ok: false, text: "Could not test the connection. Check your connection and try again." }); }
+  }
+  return <>
+    <TextField label="Agent address" testID="bot-endpoint" value={form.endpointUrl} editable={!disabled} inputMode="url" autoCapitalize="none" autoCorrect={false}
+      placeholder="https://agent.example.com/" note="The agent's AG-UI address. It picks its own model."
+      onChangeText={(endpointUrl) => { setTest(undefined); update({ endpointUrl }); }} />
+    <TextField label="Key" testID="bot-key" value={keyText} editable={!disabled} secureTextEntry autoCapitalize="none" autoCorrect={false} autoComplete="off" maxLength={4096}
+      placeholder={keySaved ? "Saved. Type to replace it." : "Optional"} onChangeText={setKeyText} />
+    {(keySaved || !!keyText) && <TextField label="Key header" value={form.secretHeader} editable={!disabled} autoCapitalize="none" autoCorrect={false} maxLength={128}
+      onChangeText={(secretHeader) => update({ secretHeader })} />}
+    {keySaved && <Button label="Remove the saved key" secondary disabled={disabled} onPress={() => update({ secretId: null })} />}
+    <View className="gap-1.5">
+      <Button label="Test connection" secondary disabled={disabled || !form.endpointUrl.trim() || test?.text === "Testing…"} onPress={() => { void check(); }} />
+      {test && <Text accessibilityLiveRegion="polite" className={test.ok === false ? "text-destructive" : "text-muted-foreground"}>{test.text}</Text>}
+    </View>
+  </>;
+}

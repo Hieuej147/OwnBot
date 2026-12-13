@@ -1,0 +1,192 @@
+/// <reference lib="es2024.promise" />
+
+import type { AppendMessage, ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react-native";
+import { historyRepository, parseThreadHistoryResponse, requestStopRun } from "@ownbot/client-core";
+import { describe, expect, test, vi } from "vitest";
+import { createHostRequest, foregroundRequest, type HostRequest } from "../api/host";
+import type { ScheduleFrame } from "./run-stream";
+import { ThreadAgent } from "./thread-agent";
+
+interface Controller {
+  __internal_load(): Promise<unknown>;
+  append(message: AppendMessage): Promise<void>;
+  getMessages(): readonly ThreadMessage[];
+  isRunning(): boolean;
+  resume(config: { parentId: string | null }): Promise<void>;
+  subscribe(listener: () => void): () => void;
+}
+
+// This is the pinned controller that backs useAgUiRuntime. Exercising the real repository
+// updates avoids needing a renderer or replacing the stream with a finished response.
+const { AgUiThreadController } = await import(new URL(
+  "./runtime/AgUiThreadController.js", import.meta.resolve("@assistant-ui/react-ag-ui"),
+).href) as { AgUiThreadController: new (options: {
+  agent: ThreadAgent;
+  showThinking: boolean;
+  logger: object;
+  history: { load: () => Promise<ExportedMessageRepository> };
+}) => Controller };
+
+const thread = { id: "00000000-0000-4000-8000-000000000001", botId: "00000000-0000-4000-8000-000000000002" };
+const runId = "00000000-0000-4000-8000-000000000003";
+const host = "https://ownbot.example";
+const key = `obd_${"a".repeat(43)}`;
+const user = { id: "stored-user", role: "user", content: "Stored question", parentId: null };
+const storedReply = { id: "stored-reply", role: "assistant", content: "Stored reply", parentId: user.id };
+const replyId = "live-reply";
+
+function history(...messages: Record<string, unknown>[]) {
+  return historyRepository(parseThreadHistoryResponse({
+    messages: messages.map((message) => ({ ...message, reactions: [], createdAt: "2026-01-01T00:00:00.000Z" })),
+    headId: messages.at(-1)?.id ?? null,
+  }));
+}
+
+function runStream() {
+  const cancelled = vi.fn();
+  const drained = Promise.withResolvers<void>();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(value) { controller = value; },
+    cancel: cancelled,
+    pull() { drained.resolve(); },
+  }, { highWaterMark: 0 });
+  const response = new Response(body, { headers: { "content-type": "text/event-stream" } });
+  const write = (...frames: object[]) => {
+    const bytes = new TextEncoder().encode(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    // Split across UTF-8 bytes, JSON tokens, and SSE boundaries.
+    for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+  };
+  return { response, cancelled, drained: drained.promise, write, close: () => controller.close() };
+}
+
+function replayPrefix(stream: ReturnType<typeof runStream>) {
+  stream.write(
+    { type: "RUN_STARTED", threadId: thread.id, runId },
+    { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Chào " },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "🌱" },
+  );
+}
+
+function frameGate() {
+  const frame = Promise.withResolvers<() => void>();
+  const schedule: ScheduleFrame = (flush) => {
+    frame.resolve(flush);
+    return () => undefined;
+  };
+  return { frame: frame.promise, schedule };
+}
+
+function waitForReply(controller: Controller, expected: string) {
+  const received = Promise.withResolvers<void>();
+  const unsubscribe = controller.subscribe(() => {
+    const reply = controller.getMessages().find((message) => message.id === replyId);
+    const text = reply?.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("");
+    if (text === expected) { unsubscribe(); received.resolve(); }
+  });
+  return received.promise;
+}
+
+function controllerFor(agent: ThreadAgent, repository: ExportedMessageRepository) {
+  return new AgUiThreadController({ agent, logger: {}, showThinking: false, history: { load: async () => repository } });
+}
+
+describe("the mobile chat runtime", () => {
+  test("shows a batched reply in assistant-ui before EOF and keeps the stored rows stable", async () => {
+    const stream = runStream();
+    const gate = frameGate();
+    const admitted = vi.fn();
+    const transport = vi.fn<HostRequest>(async () => stream.response);
+    const request = createHostRequest(host, key, transport);
+    const agent = new ThreadAgent(thread, request, () => runId, admitted, gate.schedule);
+    const controller = controllerFor(agent, history(user, storedReply));
+    await controller.__internal_load();
+    const stored = controller.getMessages().slice();
+    expect(stored.map((message) => message.id)).toEqual([user.id, storedReply.id]);
+
+    const sent = controller.append({ role: "user", content: [{ type: "text", text: "New question" }], attachments: [],
+      parentId: storedReply.id, sourceId: null, runConfig: {}, createdAt: new Date(0), metadata: { custom: {} } });
+    const received = waitForReply(controller, "Chào 🌱");
+    replayPrefix(stream);
+    await stream.drained;
+    (await gate.frame)();
+    await received;
+    expect(controller.isRunning()).toBe(true);
+    expect(controller.getMessages()[0]).toBe(stored[0]);
+    expect(controller.getMessages()[1]).toBe(stored[1]);
+    expect(admitted).toHaveBeenCalledWith(runId);
+    const [url, init] = transport.mock.calls[0]!;
+    expect(url).toBe(`${host}/api/agents/${thread.botId}/runs`);
+    expect(init).toMatchObject({ method: "POST", redirect: "error", credentials: "omit" });
+    expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${key}`);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ runId, threadId: thread.id });
+    stream.write({ type: "TEXT_MESSAGE_END", messageId: replyId }, { type: "RUN_FINISHED", threadId: thread.id, runId });
+    stream.close();
+    await sent;
+    expect(controller.isRunning()).toBe(false);
+  });
+
+  test("aborts the foreground replay and rebuilds the active reply by seq before stopping it", async () => {
+    const startSeq = 17;
+    const repository = history(user, storedReply, { id: "admitted", role: "user", content: "New question", parentId: storedReply.id });
+    const stream = runStream();
+    const reopenedStream = runStream();
+    const transport = vi.fn<HostRequest>()
+      .mockResolvedValueOnce(stream.response).mockResolvedValueOnce(reopenedStream.response)
+      .mockResolvedValueOnce(Response.json({ status: "stopping" }));
+    const request = createHostRequest(host, key, transport);
+    const foreground = new AbortController();
+    const gate = frameGate();
+    const agent = new ThreadAgent(thread, foregroundRequest(request, foreground.signal), () => runId, vi.fn(), gate.schedule);
+    agent.replay = { runId, startSeq };
+    const controller = controllerFor(agent, repository);
+    await controller.__internal_load();
+    const previous = controller.resume({ parentId: "admitted" }).catch(() => undefined);
+    const before = waitForReply(controller, "Chào 🌱");
+    replayPrefix(stream);
+    await stream.drained;
+    (await gate.frame)();
+    await before;
+    foreground.abort();
+    await agent.detachActiveRun();
+    await previous;
+    expect(stream.cancelled).toHaveBeenCalledOnce();
+    expect(transport.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+
+    const reopenedGate = frameGate();
+    const reopened = new ThreadAgent(thread, request, () => runId, vi.fn(), reopenedGate.schedule);
+    reopened.replay = { runId, startSeq };
+    const returned = controllerFor(reopened, repository);
+    await returned.__internal_load();
+    const resuming = returned.resume({ parentId: "admitted" }).catch(() => undefined);
+    const after = waitForReply(returned, "Chào 🌱");
+    replayPrefix(reopenedStream);
+    await reopenedStream.drained;
+    (await reopenedGate.frame)();
+    await after;
+    expect(returned.getMessages().map((message) => message.id)).toEqual([user.id, storedReply.id, "admitted", replyId]);
+    expect(transport.mock.calls[1]![0]).toBe(`${host}/api/threads/${thread.id}/events?after=16&runId=${runId}`);
+    await requestStopRun(thread.id, runId, request);
+    expect(transport.mock.calls[2]![0]).toBe(`${host}/api/threads/${thread.id}/runs/${runId}/stop`);
+    expect(transport.mock.calls[2]![1]?.method).toBe("POST");
+    reopenedStream.write({ type: "TEXT_MESSAGE_END", messageId: replyId }, { type: "RUN_ERROR", code: "cancelled", message: "Stopped" });
+    reopenedStream.close();
+    await resuming;
+    expect(returned.isRunning()).toBe(false);
+  });
+
+  test("reports a dropped HTTP stream before the run reaches a terminal event", async () => {
+    const stream = runStream();
+    const gate = frameGate();
+    const agent = new ThreadAgent(thread, async () => stream.response, () => runId, vi.fn(), gate.schedule);
+    const run = agent.runAgent();
+    const dropped = expect(run).rejects.toThrow(/connection closed before the run finished/);
+    replayPrefix(stream);
+    await stream.drained;
+    (await gate.frame)();
+    stream.close();
+    await dropped;
+    expect(agent.completed).toBe(false);
+  });
+});

@@ -1,0 +1,50 @@
+import * as Clipboard from "expo-clipboard";
+import { RichUiLinkUrlSchema } from "@ownbot/contracts";
+import { useState, type ReactNode } from "react";
+import { Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { Icon } from "../shared/icon";
+
+export function copyText(text: string) {
+  void Clipboard.setStringAsync(text).catch(() => undefined);
+}
+
+export function openHttp(url: string) {
+  if (RichUiLinkUrlSchema.safeParse(url).success) void Linking.openURL(url).catch(() => undefined);
+}
+
+export function WebLink({ label, url }: { label: string; url: string }) {
+  return <Pressable accessibilityRole="link" onPress={() => openHttp(url)} className="min-h-12 flex-row items-center gap-2 active:opacity-70">
+    <Icon name="link" size={18} className="text-muted-foreground" />
+    <Text className="shrink text-foreground underline">{label}</Text>
+  </Pressable>;
+}
+
+export function Disclosure({ label, children, initiallyOpen = false, testID }: {
+  label: string; children: ReactNode; initiallyOpen?: boolean; testID?: string | undefined;
+}) {
+  const [open, setOpen] = useState<boolean>();
+  const expanded = open ?? initiallyOpen;
+  return <View>
+    <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ expanded }}
+      onPress={() => setOpen(!expanded)} className="min-h-12 flex-row items-center gap-2 active:opacity-70">
+      <Icon name={expanded ? "down" : "right"} size={16} className="text-muted-foreground" />
+      <Text className="shrink font-medium text-muted-foreground">{label}</Text>
+    </Pressable>
+    {expanded && children}
+  </View>;
+}
+
+export function CodeBlock({ code, language, complete = true }: { code: string; language?: string | undefined; complete?: boolean }) {
+  return <View className="overflow-hidden rounded-lg border border-border bg-muted">
+    <View className="flex-row items-center pl-3">
+      <Text className="flex-1 text-muted-foreground">{language || "Code"}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Copy code" accessibilityState={{ disabled: !complete }}
+        disabled={!complete} onPress={() => copyText(code)} className="min-h-12 min-w-12 items-center justify-center active:opacity-70">
+        <Icon name="copy" className={complete ? "text-foreground" : "text-muted-foreground"} size={19} />
+      </Pressable>
+    </View>
+    <ScrollView horizontal keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+      <Text selectable className="px-3 pb-3 font-mono text-sm text-foreground">{code}</Text>
+    </ScrollView>
+  </View>;
+}

@@ -1,8 +1,7 @@
-import { agentRunPath } from "../../api/agents.js";
 import { EventType, FunctionMiddleware, HttpAgent } from "@ag-ui/client";
 import { catchError, filter, from, map, mergeMap, switchMap, tap, finalize, throwError } from "rxjs";
 import { apiFetch } from "../../api/client.js";
-import { createSnapshotNormalizer } from "@ownbot/client-core";
+import { agentRunPath, createSnapshotNormalizer } from "@ownbot/client-core";
 import { noteToolResult } from "./live-tool-errors.js";
 import { clearLiveReasoning, createReasoningVisibilityNormalizer, noteReasoningFrame } from "@ownbot/client-core";
 import { clearActiveRun, setActiveRun } from "./active-run.js";

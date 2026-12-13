@@ -115,6 +115,7 @@ export const HostSessionSchema = z.object({
   name: z.string().nullable(),
   createdAt: z.string().datetime(),
   expiresAt: z.string().datetime(),
+  lastUsedAt: z.string().datetime().nullable().optional(),
 });
 export const HostSessionsResponseSchema = z.object({ sessions: z.array(HostSessionSchema) });
 export const HostDeviceCreatedSchema = HostSessionSchema.extend({ key: z.string().regex(/^obd_[A-Za-z0-9_-]{43}$/) });

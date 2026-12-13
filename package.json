@@ -18,7 +18,7 @@
     "build:production": "pnpm --filter @ownbot/web build && NODE_ENV=production node --experimental-transform-types apps/server/production/check-build.mjs",
     "setup:worktree": "node packages/dev-tools/setup-worktree.mjs",
     "dev:all": "docker compose up -d --wait postgres && pnpm --filter @ownbot/db db:migrate && pnpm --parallel --filter @ownbot/server --filter @ownbot/worker --filter @ownbot/supervisor --filter @ownbot/web run dev",
-    "typecheck": "tsc -p packages/contracts/tsconfig.json && tsc -p packages/client-core/tsconfig.json && tsc -p packages/core/tsconfig.json && tsc -p packages/adapter-kit/tsconfig.json && tsc -p packages/adapters/tsconfig.json && tsc -p packages/db/tsconfig.json && tsc -p packages/runner/tsconfig.json && tsc -p apps/server/tsconfig.json && tsc -p apps/worker/tsconfig.json && tsc -p apps/supervisor/tsconfig.json && tsc -p apps/agent-computer/tsconfig.json && tsc -p packages/testkit/tsconfig.json && tsc -p apps/web/tsconfig.json"
+    "typecheck": "tsc -p packages/contracts/tsconfig.json && tsc -p packages/client-core/tsconfig.json && tsc -p packages/core/tsconfig.json && tsc -p packages/adapter-kit/tsconfig.json && tsc -p packages/adapters/tsconfig.json && tsc -p packages/db/tsconfig.json && tsc -p packages/runner/tsconfig.json && tsc -p apps/server/tsconfig.json && tsc -p apps/worker/tsconfig.json && tsc -p apps/supervisor/tsconfig.json && tsc -p apps/agent-computer/tsconfig.json && tsc -p packages/testkit/tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/mobile/tsconfig.json"
   },
   "devDependencies": {
     "@testcontainers/postgresql": "12.1.0",

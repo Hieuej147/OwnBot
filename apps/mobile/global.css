@@ -1,0 +1,41 @@
+@import "tailwindcss";
+@import "uniwind";
+
+/* Token names and values follow OwnBot web (apps/web/src/styles/index.css). React Native needs opaque borders. */
+@theme {
+  --font-mono: monospace;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 9px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 20px;
+}
+
+@layer theme {
+  :root {
+    @variant light {
+      --color-background: #fafafa;
+      --color-foreground: #0a0a0a;
+      --color-card: #ffffff;
+      --color-muted: #f2f2f2;
+      --color-muted-foreground: #636363;
+      --color-border: #e5e5e5;
+      --color-primary: #171717;
+      --color-primary-foreground: #fafafa;
+      --color-destructive: #b91c1c;
+    }
+
+    @variant dark {
+      --color-background: #0a0a0a;
+      --color-foreground: #fafafa;
+      --color-card: #171717;
+      --color-muted: #262626;
+      --color-muted-foreground: #a1a1a1;
+      --color-border: #303030;
+      --color-primary: #e5e5e5;
+      --color-primary-foreground: #171717;
+      --color-destructive: #fb7185;
+    }
+  }
+}

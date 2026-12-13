@@ -43,7 +43,7 @@ export interface BotRecord {
 }
 
 /** A bot in the list, with its latest chat preview and activity. */
-export type Bot = BotRecord & Pick<BotOverview, "lastActivityAt" | "lastMessagePreview" | "pendingApprovals" | "activity">;
+export type Bot = BotRecord & Pick<BotOverview, "lastActivityAt" | "lastMessagePreview" | "pendingApprovals" | "unreadChats" | "activity">;
 
 export interface BotInput {
   voice?: string | null;

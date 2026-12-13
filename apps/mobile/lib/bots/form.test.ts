@@ -1,0 +1,47 @@
+import { CreateBotBodySchema, UpdateBotBodySchema, type BotRecord } from "@ownbot/contracts";
+import { expect, test } from "vitest";
+import { HostResponseError } from "../api/json";
+import { botBody, botForm, botPatch, formProblem, keepsKey, saveProblem } from "./form";
+
+const record: BotRecord = {
+  id: "00000000-0000-4000-8000-000000000001", name: "Garden assistant", title: "", description: "Plants", instructions: "Be brief.",
+  color: "#123456", avatar: null, modelId: null, thinkingLevel: "high", reasoningDisplay: "on", pinned: false, position: 0, memoryLimit: 50,
+  memoryReviewInterval: 0, archivedAt: null, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+  runtime: { kind: "cli", provider: "claude" },
+} as BotRecord;
+const remote = { ...record, runtime: { kind: "agui_remote", endpointUrl: "https://agent.example.com/run",
+  secretId: "00000000-0000-4000-8000-000000000009", secretHeader: "Authorization" } } as BotRecord;
+
+test("builds bodies the server accepts for a provider bot and a remote agent", () => {
+  expect(CreateBotBodySchema.safeParse(botBody(botForm(record))).error).toBeUndefined();
+  expect(CreateBotBodySchema.safeParse(botBody(botForm(remote))).error).toBeUndefined();
+});
+
+test("sends only changed fields", () => {
+  const saved = botForm(record);
+  expect(botPatch(saved, { ...saved })).toEqual({});
+  const patch = botPatch(saved, { ...saved, name: " Garden ", thinkingLevel: "", provider: "codex" });
+  expect(patch).toEqual({ name: "Garden", thinkingLevel: null, runtime: { kind: "cli", provider: "codex" } });
+  expect(UpdateBotBodySchema.safeParse(patch).error).toBeUndefined();
+});
+
+test("a saved key is kept only for the origin it was saved for", () => {
+  const saved = botForm(remote);
+  expect(keepsKey(saved, { ...saved, endpointUrl: "https://agent.example.com/other" })).toBe(true);
+  expect(keepsKey(saved, { ...saved, endpointUrl: "https://elsewhere.example.com/run" })).toBe(false);
+  expect(keepsKey(saved, { ...saved, endpointUrl: "agent" })).toBe(false);
+  expect(keepsKey(saved, { ...saved, secretId: null })).toBe(false);
+});
+
+test("names what is missing before a save", () => {
+  expect(formProblem(botForm())).toBe("Enter a name.");
+  expect(formProblem({ ...botForm(), name: "A" })).toBe("Choose a provider to run this bot.");
+  expect(formProblem({ ...botForm(), name: "A", kind: "agui_remote" })).toBe("Enter the agent's address.");
+  expect(formProblem(botForm(record))).toBeUndefined();
+});
+
+test("explains a refused address without showing the server's text", () => {
+  expect(saveProblem(new HostResponseError(400, "invalid_endpoint_url", "fragment_not_allowed"))).toBe("Remove the part of the address after #.");
+  expect(saveProblem(new HostResponseError(400, "invalid_endpoint_url", "other"))).toBe("OwnBot refused this address.");
+  expect(saveProblem(new Error("socket"))).toBe("Could not save. Check your connection and try again.");
+});

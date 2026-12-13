@@ -10,7 +10,7 @@ import { Button } from "../../components/ui/button";
 import { SettingsGroup, SettingsRow } from "../../components/ui/settings-rows";
 import { Switch } from "../../components/ui/switch";
 import { useMe } from "../../lib/auth/queries";
-import { managedProviders } from "../../lib/providers/catalog";
+import { managedProviders } from "@ownbot/client-core";
 import { isProviderSettingsForbidden, useProviderSettings, useProviderUpdatePreference } from "../../lib/providers/queries";
 
 function ProviderUpdatePreference({ enabled }: { enabled: boolean }) {

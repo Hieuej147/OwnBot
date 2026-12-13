@@ -1,5 +1,5 @@
 import type { Bot } from "../../lib/bots/types";
-import type { mentionOptions } from "../../lib/mentions/mentions";
+import type { mentionOptions } from "@ownbot/client-core";
 import { cn } from "../../lib/utils";
 import { Avatar } from "../bots/bot-avatar";
 

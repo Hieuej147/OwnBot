@@ -1,21 +1,17 @@
 import {
   type ExportedMessageRepository as ExportedMessageRepositoryType,
-  ExportedMessageRepository,
   type ThreadHistoryAdapter,
 } from "@assistant-ui/core";
 import { EventType, runHttpRequest, transformHttpEventStream, type BaseEvent } from "@ag-ui/client";
 import type { QueryClient } from "@tanstack/react-query";
 import { from, mergeMap } from "rxjs";
 import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, readA2uiActivity, readRichUiPreview } from "@ownbot/contracts";
-import { createSnapshotNormalizer, foldResumeEvents, queryKeys, toThreadMessages } from "@ownbot/client-core";
+import { createSnapshotNormalizer, foldResumeEvents, historyRepository, queryKeys } from "@ownbot/client-core";
 import { loadHistory, resumeHistory, storeThreadHistory, type ThreadMessagesResponse } from "../lib/threads/history.js";
 import { clearActiveRun, setActiveRun } from "../lib/chat/active-run.js";
 import { clearLiveSteered, noteSteeredFrame } from "../lib/chat/live-steered.js";
 
-export function historyRepository(data: ThreadMessagesResponse): ExportedMessageRepositoryType {
-  const { messages, headId } = toThreadMessages(data.messages, data.headId);
-  return ExportedMessageRepository.fromBranchableArray(messages, { headId });
-}
+export { historyRepository };
 
 export function createHistoryAdapter({
   threadId,

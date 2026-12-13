@@ -1,7 +1,7 @@
 import { publishBotChanges } from "./host-access.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -196,6 +196,7 @@ const browserFields = {
 };
 const deviceFields = {
   id: hostDeviceKeys.id, userId: hostDeviceKeys.userId, name: hostDeviceKeys.name, createdAt: hostDeviceKeys.createdAt, expiresAt: hostDeviceKeys.expiresAt,
+  lastUsedAt: hostDeviceKeys.lastUsedAt,
 };
 
 export async function listHostSessions(db: Db, userId: string) {
@@ -225,10 +226,18 @@ export async function createHostDeviceKey(db: Db, userId: string, browserSession
 }
 
 export async function findDeviceUser(db: Db, key: string) {
-  const [row] = await db.select({ id: users.id, email: users.email, name: users.name }).from(hostDeviceKeys)
+  const [row] = await db.select({ id: users.id, email: users.email, name: users.name, deviceId: hostDeviceKeys.id, lastUsedAt: hostDeviceKeys.lastUsedAt }).from(hostDeviceKeys)
     .innerJoin(users, eq(users.id, hostDeviceKeys.userId))
     .where(and(eq(hostDeviceKeys.keyHash, digest(key)), gt(hostDeviceKeys.expiresAt, new Date())));
   return row;
+}
+
+export async function recordDeviceUse(db: Db, userId: string, deviceId: string, lastUsedAt: Date | null): Promise<void> {
+  const now = new Date();
+  const minuteAgo = new Date(now.getTime() - 60_000);
+  if (lastUsedAt && lastUsedAt >= minuteAgo) return;
+  await db.update(hostDeviceKeys).set({ lastUsedAt: now }).where(and(eq(hostDeviceKeys.id, deviceId),
+    eq(hostDeviceKeys.userId, userId), or(isNull(hostDeviceKeys.lastUsedAt), lt(hostDeviceKeys.lastUsedAt, minuteAgo))));
 }
 
 export async function revokeHostSession(db: Db, input: { actorId: string; userId: string; id: string; kind: "browser" | "device" }) {

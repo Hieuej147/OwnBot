@@ -40,7 +40,22 @@ export type ThreadContextReset = z.infer<typeof ClearThreadContextResponseSchema
 export const ThreadRecordSchema = z.object({
   id: z.string(), botId: z.string(), title: z.string().nullable(),
   createdAt: z.string(), updatedAt: z.string(), archivedAt: z.string().nullable(),
+  unread: z.boolean().default(false),
 });
+const ThreadEventPositionSchema = z.number().int().nonnegative().safe();
+export const THREAD_REPLY_EVENT = "ownbot.thread_reply";
+export const THREAD_MARKED_UNREAD_EVENT = "ownbot.thread_marked_unread";
+export const ThreadReadPositionSchema = z.object({
+  seq: ThreadEventPositionSchema,
+  manualUnreadSeq: ThreadEventPositionSchema,
+  unread: z.boolean(),
+});
+export const ThreadReadStateBodySchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("read"), seq: ThreadEventPositionSchema }).strict(),
+  z.object({ action: z.literal("unread") }).strict(),
+]);
+export type ThreadReadPosition = z.infer<typeof ThreadReadPositionSchema>;
+export type ThreadReadStateBody = z.infer<typeof ThreadReadStateBodySchema>;
 export const ThreadResponseSchema = z.object({ thread: ThreadRecordSchema });
 export const ThreadsResponseSchema = z.object({ threads: z.array(ThreadRecordSchema) });
 /** GET /api/threads: one page of the actor's chats across all their bots; nothing else is accepted. */

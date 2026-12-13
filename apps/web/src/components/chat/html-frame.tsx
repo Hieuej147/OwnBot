@@ -3,7 +3,8 @@ import { HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, type A2uiActionValue 
 import { useBotList } from "../../lib/bots/queries";
 import { useChatBotId } from "../../lib/chat/chat-bot";
 import { usePageMedia } from "../../lib/chat/use-page-media";
-import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, readCustomPageValue, readHtmlPageMessage } from "./html-page-document";
+import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, readCustomPageValue } from "@ownbot/client-core";
+import { readHtmlPageMessage } from "./html-page-document";
 import { PageReplyContext } from "./page-reply";
 
 const tokens = ["background", "foreground", "card", "card-foreground", "muted", "muted-foreground", "border",

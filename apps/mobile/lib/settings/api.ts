@@ -1,0 +1,67 @@
+import {
+  BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
+  ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
+  PeopleResponseSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema,
+  type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
+} from "@ownbot/contracts";
+import type { HostRequest } from "../api/host";
+import { hostEmpty, hostJson, jsonInit } from "../api/json";
+
+const id = encodeURIComponent;
+const bot = (botId: string) => `/api/bots/${id(botId)}`;
+const remove = { method: "DELETE" } as const;
+
+export const listProviderSettings = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/provider-settings", ProviderSettingsSchema, { signal });
+export const commandProvider = (request: HostRequest, provider: ProviderId, command: ProviderCommand) =>
+  hostJson(request, `/api/provider-settings/${provider}`, ProviderSettingSchema, jsonInit("POST", command));
+
+const person = (personId: string) => `/api/admin/people/${id(personId)}`;
+export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
+export const setPersonRole = (request: HostRequest, personId: string, role: UserRole) => hostEmpty(request, `${person(personId)}/role`, jsonInit("PUT", { role }));
+export const revokePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/revoke`, { method: "POST" });
+export const restorePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/restore`, { method: "POST" });
+export const listInvitations = async (request: HostRequest, signal: AbortSignal) =>
+  (await hostJson(request, "/api/admin/invitations", HostInvitesResponseSchema, { signal })).invitations;
+export const createInvitation = (request: HostRequest, email: string, role: "admin" | "member") =>
+  hostJson(request, "/api/admin/invitations", HostInviteCreatedSchema, jsonInit("POST", { email, role }));
+export const revokeInvitation = (request: HostRequest, invitationId: string) => hostEmpty(request, `/api/admin/invitations/${id(invitationId)}`, remove);
+
+export async function readConnections(request: HostRequest, signal: AbortSignal) {
+  const [config, state, catalog] = await Promise.all([
+    hostJson(request, "/api/config", ConnectionsConfigSchema, { signal }),
+    hostJson(request, "/api/connections", ConnectionsResponseSchema, { signal }),
+    // The names come from the connector. Without them the app's short name still works.
+    hostJson(request, "/api/connections/catalog", ConnectionCatalogSchema, { signal }).catch(() => ({ apps: [] })),
+  ]);
+  return { config, ...state, catalog: catalog.apps };
+}
+export const beginConnect = (request: HostRequest, body: BeginConnectBody) => hostJson(request, "/api/connections/connect", ConnectBeginSchema, jsonInit("POST", body));
+export const checkConnect = (request: HostRequest, body: BeginConnectBody) => hostJson(request, "/api/connections/connect/check", ConnectCheckSchema, jsonInit("POST", body));
+export const removeConnection = (request: HostRequest, connectionId: string) => hostEmpty(request, `/api/connections/${id(connectionId)}`, remove);
+export const listGrants = async (request: HostRequest, botId: string, signal: AbortSignal) =>
+  (await hostJson(request, `${bot(botId)}/connection-grants`, BotConnectionGrantsResponseSchema, { signal })).grants;
+export const grantAllTools = (request: HostRequest, botId: string, connectionId: string) =>
+  hostJson(request, `${bot(botId)}/connection-grants/${id(connectionId)}`, BotConnectionGrantResponseSchema, jsonInit("PUT", { allowAllTools: true, allowedTools: [] }));
+export const removeGrant = (request: HostRequest, botId: string, connectionId: string) => hostEmpty(request, `${bot(botId)}/connection-grants/${id(connectionId)}`, remove);
+
+export const readVault = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/vault", VaultResponseSchema, { signal, cache: "no-store" });
+export const updateVaultKey = (request: HostRequest, keyId: string, body: VaultApiKeyUpdate) =>
+  hostEmpty(request, `/api/vault/keys/${id(keyId)}`, { ...jsonInit("PATCH", body), redirect: "error" });
+export const deleteVaultKey = (request: HostRequest, keyId: string) => hostEmpty(request, `/api/vault/keys/${id(keyId)}`, remove);
+export const deleteWebsiteLogin = (request: HostRequest, botId: string, loginId: string) => hostEmpty(request, `${bot(botId)}/sandbox/website-logins/${id(loginId)}`, remove);
+
+type MemoryInput = { text?: string; inclusion?: BotMemoryInclusion; site?: string | null };
+export const listMemories = (request: HostRequest, botId: string, signal: AbortSignal) => hostJson(request, `${bot(botId)}/memories`, BotMemoryListSchema, { signal });
+export const createMemory = (request: HostRequest, botId: string, input: MemoryInput & { text: string }) =>
+  hostJson(request, `${bot(botId)}/memories`, BotMemoryResponseSchema, jsonInit("POST", input));
+export const updateMemory = (request: HostRequest, botId: string, memoryId: string, input: MemoryInput) =>
+  hostJson(request, `${bot(botId)}/memories/${id(memoryId)}`, BotMemoryResponseSchema, jsonInit("PATCH", input));
+export const deleteMemory = (request: HostRequest, botId: string, memoryId: string) => hostEmpty(request, `${bot(botId)}/memories/${id(memoryId)}`, remove);
+
+export async function readBotSkills(request: HostRequest, botId: string, signal: AbortSignal) {
+  const [library, bindings] = await Promise.all([
+    hostJson(request, "/api/skills", SkillListSchema, { signal }), hostJson(request, `${bot(botId)}/skills`, BotSkillListSchema, { signal }),
+  ]);
+  return { skills: library.skills, bindings: bindings.skills };
+}
+export const setBotSkill = (request: HostRequest, botId: string, skillId: string, body: SetBotSkill) => hostEmpty(request, `${bot(botId)}/skills/${id(skillId)}`, jsonInit("PUT", body));

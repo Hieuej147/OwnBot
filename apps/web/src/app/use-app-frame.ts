@@ -80,7 +80,7 @@ export function useAppFrameController() {
   function openCreatedBot(created: Awaited<ReturnType<typeof createBot>>) {
     queryClient.setQueryData<Bot[]>(queryKeys.bots, (current) => [
       ...(current ?? []),
-      { ...created, lastActivityAt: null, lastMessagePreview: null, pendingApprovals: 0, activity: { running: null, lastFailure: null } },
+      { ...created, lastActivityAt: null, lastMessagePreview: null, pendingApprovals: 0, unreadChats: 0, activity: { running: null, lastFailure: null } },
     ]);
     void queryClient.invalidateQueries({ queryKey: queryKeys.bots });
     onBotCreated(created.id);

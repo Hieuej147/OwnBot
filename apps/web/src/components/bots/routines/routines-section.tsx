@@ -9,7 +9,8 @@ import { Trace, TraceLine, TraceTitle } from "../../ui/trace";
 import RoutineForm from "./routine-form";
 import { IconClock, IconPlayerPause, IconPlayerPlay } from "@tabler/icons-react";
 import { stopRun } from "../../../lib/chat/stop-run";
-import { fireStatus, routineError, routinePauseText, routineSummary, runOutcome } from "../../../lib/routines/presentation";
+import { fireStatus, routinePauseText, routineSummary, runOutcome } from "@ownbot/client-core";
+import { routineError } from "../../../lib/routines/routine-error";
 import { useDraftState, useLeaveGuard } from "../../account/draft-guard";
 import { useBotWaits } from "../../../lib/routines/waits";
 

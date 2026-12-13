@@ -9,6 +9,7 @@ import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { archiveBotApiKeys } from "./api-keys.ts";
+import { unreadThread } from "./thread-read-state.ts";
 
 export interface BotFields {
   name: string;
@@ -70,6 +71,7 @@ interface BotActivity {
   lastMessageAt: Date | null;
   /** A bounded excerpt, or the full serialized A2UI action. Null without a message. */
   lastMessageText: string | null;
+  unreadChats: number;
 }
 
 /**
@@ -111,6 +113,8 @@ export async function listBotActivity(db: Db, input: { userId: string }): Promis
       botId: bots.id,
       lastMessageAt: latestMessage.createdAt,
       lastMessageText: latestMessage.text,
+      unreadChats: sql`(select count(*) from ${threads} where ${threads.userId} = ${input.userId}
+        and ${threads.botId} = ${bots.id} and ${threads.archivedAt} is null and ${channelThreadGuard()} and ${unreadThread})`.mapWith(Number),
     })
     .from(bots)
     .leftJoinLateral(latestThread, sql`true`)

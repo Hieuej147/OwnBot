@@ -9,6 +9,7 @@ import { type ThreadEventInput, insertEvents } from "./events.ts";
 import { insertInterruptInTransaction, pendingRunSecretRequest } from "./interrupts.ts";
 import { type RunBatch, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
+import { recordTerminalReply } from "./thread-read-state.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
 import { recordMemoryReviewTurn } from "./memory-review.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
@@ -209,6 +210,7 @@ export async function finishRun(
           createdAt: input.finishedAt,
         })
       : await insertEvents(tx, { threadId: input.threadId, events: input.events, createdAt: input.finishedAt });
+    await recordTerminalReply(tx, input, result.run, logged);
     for (const approval of input.approvals?.pending ?? []) {
       const scope = { userId: input.userId, botId: input.approvals!.botId, threadId: input.threadId, runId: input.runId };
       const effect = await recordEffect(tx, {
@@ -314,11 +316,12 @@ export async function settleRunningRuns(
         await cancelRunCliApprovals(tx, { ...owner, runId: run.id });
         if (result.run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.id, result.run.taskId), eq(routineTasks.userId, owner.userId), eq(routineTasks.threadId, owner.threadId)));
         const events = input.events({ threadId: owner.threadId, runId: run.id });
-        await insertEvents(tx, {
+        const logged = await insertEvents(tx, {
           threadId: owner.threadId,
           events: events.map((event) => ({ ...event, runId: run.id })),
           createdAt: input.finishedAt,
         });
+        await recordTerminalReply(tx, owner, result.run, logged);
         await stageRunOutcome(tx, owner.userId, result.run);
         count += 1;
       }

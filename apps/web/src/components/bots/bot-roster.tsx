@@ -7,6 +7,7 @@ import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { canMove } from "../../lib/bots/roster";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Avatar } from "./bot-avatar";
+import { UnreadChatCount } from "../threads/unread";
 import BotRosterMenu from "./bot-roster-menu";
 
 /** What the roster can change; the page wires it to the server (pin, order, archive). */
@@ -52,6 +53,7 @@ export default function BotRoster({ bots, roster, botHref, motionOf, canManage =
                     {bot.description || (bot.runtime.kind === "cli" ? (bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "Choose a provider") : "External AG-UI agent")}
                   </span>
                 </span>
+                <UnreadChatCount count={bot.unreadChats} />
               </Link>
               {canManage && <BotRosterMenu
                 bot={bot}

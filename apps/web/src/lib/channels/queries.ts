@@ -8,7 +8,8 @@ import {
 } from "../../api/channels";
 import { answerApproval } from "../../api/governance";
 import { allowToolForBot } from "../../api/policy-rules";
-import { historyMessages, isNotFound, isOpenTask, type SendAttempt } from "./channel-tasks";
+import { historyMessages, isOpenTask, type SendAttempt } from "@ownbot/client-core";
+import { isNotFound } from "./channel-errors";
 
 /** How often an open task is read again while its channel is on screen. */
 export const TASK_POLL_MS = 3_000;

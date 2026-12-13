@@ -15,7 +15,7 @@ import { stopRun } from "../../lib/chat/stop-run";
 import { QueuedMessages, UnconfirmedLeaveGuard, UnconfirmedMessage } from "./queued-messages";
 import { useBotList } from "../../lib/bots/queries";
 import { useChatBotId } from "../../lib/chat/chat-bot";
-import { insertMention, mentionOptions, mentionQuery } from "../../lib/mentions/mentions";
+import { insertMention, mentionOptions, mentionQuery } from "@ownbot/client-core";
 import MentionList from "../mentions/mention-list";
 import ContextMenu from "./context-menu";
 import DictationControl from "./dictation-control";

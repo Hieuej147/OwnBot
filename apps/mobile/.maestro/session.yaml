@@ -1,0 +1,47 @@
+appId: run.ownbot.mobile
+name: Sign in, open an existing chat, start a new chat, and sign out
+---
+- launchApp:
+    clearState: true
+- assertVisible: Connect to OwnBot
+- tapOn:
+    id: host-address
+- inputText: ${OWNBOT_MOBILE_HOST}
+- tapOn:
+    id: host-continue
+- assertVisible: Open device settings
+- tapOn:
+    id: device-key
+- inputText: ${OWNBOT_MOBILE_DEVICE_KEY}
+- hideKeyboard
+- tapOn:
+    id: connect
+- assertVisible:
+    id: chat-list
+- tapOn:
+    id: chat-row-${OWNBOT_MOBILE_CHAT_ID}
+- assertVisible:
+    id: chat-transcript
+- pressKey: Back
+- assertVisible:
+    id: chat-list
+- tapOn:
+    id: new-chat
+- tapOn:
+    id: new-chat-bot-${OWNBOT_MOBILE_BOT_ID}
+- assertVisible:
+    id: chat-input
+- tapOn:
+    id: chat-input
+- inputText: ${OWNBOT_MOBILE_PROMPT}
+- tapOn:
+    id: screen-back
+- assertVisible:
+    id: chat-list
+- tapOn:
+    id: settings
+- tapOn:
+    id: sign-out
+- tapOn: Sign out
+- assertVisible:
+    id: host-address

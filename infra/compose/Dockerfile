@@ -4,7 +4,7 @@ ARG CADDY_IMAGE=caddy:2@sha256:df7f1c2fb114453b951de51a98efc010db1655a92c2e86be6
 
 FROM ${NODE_BUILD} AS manifests
 WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc .pnpmfile.cjs ./
 RUN corepack enable && corepack install
 COPY apps/agent-computer/package.json apps/agent-computer/
 COPY apps/server/package.json apps/server/

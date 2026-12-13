@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { PROVIDER_NAMES, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
-import { isConnected, providerStatus } from "../../lib/providers/catalog";
+import { isConnected, providerStatus } from "@ownbot/client-core";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SettingsGroup, SettingsRow } from "../ui/settings-rows";

@@ -1,0 +1,15 @@
+appId: run.ownbot.mobile
+name: Show push availability in Settings
+---
+# Start from the signed-in chat list on a build without push support.
+- assertVisible:
+    id: chat-list
+- tapOn:
+    id: settings
+- assertVisible: This build has no push support.
+- assertVisible:
+    id: push-notifications
+- tapOn:
+    id: screen-back
+- assertVisible:
+    id: chat-list

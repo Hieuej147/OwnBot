@@ -2,6 +2,7 @@ import { mayManageHostRole } from "@ownbot/contracts";
 import {
   createHostDeviceKey, createHostInvitation, getUserRole, listHostAccess, listHostInvitations, listHostMemberProviders, listHostSessions,
   revokeHostInvitation, revokeHostSession, updateHostAccess, updateHostMemberProvider, type Db, type HostAccessChange,
+  mobilePushEnabled, mobilePushRegistration, registerMobilePush, unregisterMobilePush,
 } from "@ownbot/db";
 import { AuthRequestError } from "../auth/errors.ts";
 import type { Actor } from "../auth/app-auth.ts";
@@ -16,8 +17,8 @@ function dated<T extends { expiresAt: Date }>(row: T) {
   return { ...row, expiresAt: row.expiresAt.toISOString() };
 }
 
-function sessionResponse<T extends { expiresAt: Date; createdAt: Date }>(row: T) {
-  return { ...dated(row), createdAt: row.createdAt.toISOString() };
+function sessionResponse<T extends { expiresAt: Date; createdAt: Date; lastUsedAt?: Date | null }>(row: T) {
+  return { ...dated(row), createdAt: row.createdAt.toISOString(), lastUsedAt: row.lastUsedAt?.toISOString() ?? null };
 }
 
 export function createHostMembershipService(db: Db) {
@@ -72,6 +73,22 @@ export function createHostMembershipService(db: Db) {
       const device = await createHostDeviceKey(db, actor.id, browserSessionId, name);
       if (!device) throw new AuthRequestError("unauthorized");
       return sessionResponse(device);
+    },
+    async pushStatus(userId: string, deviceId: string) {
+      const enabled = mobilePushEnabled();
+      return { enabled, registrationId: enabled ? await mobilePushRegistration(db, userId, deviceId) : null };
+    },
+    async registerPush(userId: string, deviceId: string, token: string) {
+      if (!mobilePushEnabled()) throw new HostMembershipError("not_found");
+      const registrationId = await registerMobilePush(db, userId, deviceId, token).catch(() => {
+        throw new Error("Could not save mobile push registration");
+      });
+      if (!registrationId) throw new HostMembershipError("not_found");
+      return { registrationId };
+    },
+    async unregisterPush(userId: string, deviceId: string) {
+      if (!mobilePushEnabled()) throw new HostMembershipError("not_found");
+      await unregisterMobilePush(db, userId, deviceId);
     },
   };
 }

@@ -1,6 +1,7 @@
 import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
 import { isSetupMessage, readMessageContent, toAgUiMessage, withoutSetupMessages } from "@ownbot/core";
 import { A2uiSurfaceSchema, ARTIFACT_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader } from "@ownbot/contracts";
+import type { ThreadReadStateBody } from "@ownbot/contracts";
 import {
   type Db,
   type DbTransaction,
@@ -17,6 +18,7 @@ import {
   ensureLocalBotInbox,
   getAccessibleBot,
   getArtifacts,
+  getChatReadPosition,
   getRunForThreadUser,
   getThreadForUser,
   getThreadSurface,
@@ -38,6 +40,8 @@ import {
   removeReaction,
   renameThread,
   runStartSeq,
+  threadReadPosition,
+  updateThreadReadState,
   withIdleChatContext,
 } from "@ownbot/db";
 import { approvalInterrupt } from "@ownbot/runner/agui/interrupts.ts";
@@ -65,6 +69,7 @@ function threadResponse(thread: Thread): ThreadRecord {
     createdAt: thread.createdAt.toISOString(),
     updatedAt: thread.updatedAt.toISOString(),
     archivedAt: thread.archivedAt?.toISOString() ?? null,
+    unread: threadReadPosition(thread).unread,
   };
 }
 
@@ -285,6 +290,11 @@ export function createThreadService({ db, runRequests, artifacts }: {
     async get(userId: string, threadId: string): Promise<{ thread: ThreadRecord }> {
       return { thread: threadResponse(await ownedThread(userId, threadId)) };
     },
+    async readState(userId: string, threadId: string, action: ThreadReadStateBody) {
+      const position = await updateThreadReadState(db, { userId, threadId }, action);
+      if (!position) throw new ThreadError("not_found");
+      return position;
+    },
     async surface(userId: string, threadId: string, surfaceId: string) {
       const thread = await ownedThread(userId, threadId);
       const row = await getThreadSurface(db, { userId, threadId, surfaceId });
@@ -377,6 +387,8 @@ export function createThreadService({ db, runRequests, artifacts }: {
       return chatQueueResponse(await changeChatMessage(db, { userId, threadId, id }, action));
     },
     async history(userId: string, threadId: string, query: ThreadHistoryQuery): Promise<ThreadHistoryResponse> {
+      // Capture the cursor before loading content so a concurrent reply cannot be acknowledged by an older history.
+      const readState = query.scope === "current" ? await getChatReadPosition(db, { userId, threadId }) : undefined;
       const [history, counts, open, expired, mailbox, queue, routineEvents, memoryEvents, context, contextMarkers, skillLearning] = await Promise.all([
         runRequests.history(threadId, userId, query.scope),
         listReactionCounts(db, { threadId, userId }),
@@ -394,6 +406,18 @@ export function createThreadService({ db, runRequests, artifacts }: {
         ? { runId: history.runId, startSeq: await runStartSeq(db, { threadId, userId, runId: history.runId }) }
         : null;
       const assembled = assembleThreadHistory(history, counts, open, expired, activeRun, query);
+      let readTarget = readState?.readTarget;
+      if (readTarget?.kind === "interrupt" && !open.some(({ id }) => id === readTarget?.id)) readTarget = undefined;
+      if (readTarget?.kind === "delivery") {
+        const delivered = assembled.messages.find(({ botMessage }) => botMessage?.deliveryId === readTarget?.id);
+        if (delivered) readTarget = { kind: "message", id: delivered.id };
+      }
+      if (readState?.replyRunId) {
+        const reply = assembled.messages.filter((message) => message.runId === readState.replyRunId &&
+          message.role === "assistant" && !message.subagentRunId &&
+          (message.content.trim() || message.attachments?.length || message.surfaces?.length)).at(-1);
+        if (reply) readTarget = { kind: "message", id: reply.id };
+      }
       const failure = history.lastRunFailure;
       const event = failure?.event;
       const errorFrame = event?.payload && typeof event.payload === "object" ? toWireEvent(event) : null;
@@ -416,6 +440,8 @@ export function createThreadService({ db, runRequests, artifacts }: {
       });
       const result = {
         ...assembled,
+        ...(readState ? { readPosition: readState.readPosition } : {}),
+        ...(readTarget ? { readTarget } : {}),
         ...(skillLearning ? { skillLearning } : {}),
         ...(lastRunError ? { lastRunError } : {}),
         // A chat whose bot cannot compact and that never compacted keeps the history response it had.

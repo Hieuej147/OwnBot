@@ -1,9 +1,8 @@
 import type { DictationAdapter, SpeechSynthesisAdapter } from "@assistant-ui/core";
 import { VOICE_MAX_RECORDING_MS, VOICE_MAX_TEXT } from "@ownbot/contracts";
-import { speakableText, speechChunks, splitSpeech } from "@ownbot/client-core";
+import { createPlayback, rms, speakableText, speechChunks, splitSpeech } from "@ownbot/client-core";
 import { speakVoice, transcribeVoice } from "../../api/voice";
-import { createOutput, microphoneError, openAudio, openMicrophone, rms, speechError, wavRecording } from "./audio";
-import { createPlayback } from "./playback";
+import { createOutput, microphoneError, openAudio, openMicrophone, speechError, wavRecording } from "./audio";
 
 const idle = { mode: "idle", level: 0, elapsed: 0, error: null } as const;
 type Meter = { mode: "idle" | "opening" | "recording" | "transcribing"; level: number; elapsed: number; error: string | null };

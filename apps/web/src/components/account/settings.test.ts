@@ -42,7 +42,7 @@ notifyManager.setScheduler(queueMicrotask);
 const id = "22222222-2222-4222-8222-222222222222";
 const botId = "33333333-3333-4333-8333-333333333333";
 const at = "2099-11-07T09:00:00.000Z";
-const bot: Bot = { id: botId, name: "Assistant", description: "Daily helper", instructions: "Be helpful", modelId: null, thinkingLevel: "high", reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, pendingApprovals: 0 };
+const bot: Bot = { id: botId, name: "Assistant", description: "Daily helper", instructions: "Be helpful", modelId: null, thinkingLevel: "high", reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0 };
 const routine = { id, botId, threadId: id, name: "Morning", prompt: "Summarize", cron: "0 9 * * *", timezone: "UTC", triggers: [{ type: "cron", cron: "0 9 * * *", timezone: "UTC" }], modelId: null, thinkingLevel: null, webhookEnabled: true, enabled: true, nextRunAt: at, createdAt: at, updatedAt: at };
 let mounted: Mounted | undefined;
 let client: QueryClient;

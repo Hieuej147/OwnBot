@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { Bot } from "../api/bots";
 import { chatTarget, mainChatBot } from "./use-chat-controller";
 
-const bot = (id: string, lastActivityAt: string | null = null): Bot => ({ id, name: id, description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt, lastMessagePreview: null, activity: { running: null, lastFailure: null }, pendingApprovals: 0 });
+const bot = (id: string, lastActivityAt: string | null = null): Bot => ({ id, name: id, description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt, lastMessagePreview: null, activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0 });
 const bots = [bot("other"), bot("recent", "2026-11-01T00:00:00.000Z"), bot("older", "2026-10-01T00:00:00.000Z")];
 const base = { locationKey: "k1", bots, adopted: undefined, lookup: "loading" as const };
 

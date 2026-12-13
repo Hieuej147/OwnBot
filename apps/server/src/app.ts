@@ -189,9 +189,10 @@ export function createApp(deps: AppDeps): Hono {
   // Public sign-in and invitation acceptance come before membership enforcement.
   // Browser writes require a trusted origin; device credentials are authenticated first.
   const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
+  const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
   const checkRequestBudget = createRequestLimits();
   app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
-  app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget));
+  app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget, publicUrl));
   app.use("/api/*", trustedOriginOnly(auth));
   const guard = guardHostResources(deps.db);
   app.use("/api/*", (c, next) => guard(c, async () => {
@@ -265,7 +266,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/notifications", notificationRoutes(notifications));
   app.route("/api/worker-status", workerStatusRoutes(notifications));
   app.route("/api/secrets", secretRoutes(createSecretService(secrets)));
-  app.route("/api/vault", vaultRoutes(createVaultService(deps.db, secretsKey)));
+  app.route("/api/vault", vaultRoutes(createVaultService(deps.db, secretsKey), publicUrl));
   // One entry per managed connector that is on (rakazo integration providers); off: no route, no tool, no SDK.
   const connectors = { ...(composio && composioClient ? { composio: composioManagedConnector(composio, composioClient) } : {}) };
   const connections = createConnectionService({ db: deps.db, connectors });

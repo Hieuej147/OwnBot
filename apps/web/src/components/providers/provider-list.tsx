@@ -3,7 +3,7 @@ import { IconChevronRight } from "@tabler/icons-react";
 import { PROVIDER_NAMES, type ProviderSetting } from "@ownbot/contracts";
 import { Link } from "react-router-dom";
 import { providerSettingsPath } from "../../app/routes";
-import { providerStatus } from "../../lib/providers/catalog";
+import { providerStatus } from "@ownbot/client-core";
 import { Input } from "../ui/input";
 import { Badge, SettingsGroup } from "../ui/settings-rows";
 import { ProviderMark } from "./provider-mark";

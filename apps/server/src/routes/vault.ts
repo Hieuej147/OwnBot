@@ -23,12 +23,12 @@ async function protectedBody<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
   return parsed.data;
 }
 
-function requireProtectedTransport(c: Context) {
-  const origin = c.get("credential") === "device" ? c.req.url : requestOrigin(c.req.raw.headers) ?? c.req.url;
-  if (!origin.startsWith("https:") && reachOf(origin) !== "loopback") throw new RequestError("protected_transport_required");
+function requireProtectedTransport(c: Context, publicUrl: string | undefined) {
+  const origin = c.get("credential") === "device" ? publicUrl : requestOrigin(c.req.raw.headers) ?? c.req.url;
+  if (!origin || (!origin.startsWith("https:") && reachOf(origin) !== "loopback")) throw new RequestError("protected_transport_required");
 }
 
-export function vaultRoutes(vault: VaultService): Hono {
+export function vaultRoutes(vault: VaultService, publicUrl: string | undefined): Hono {
   const app = new Hono();
   app.get("/", async (c) => {
     c.header("cache-control", "no-store");
@@ -43,7 +43,7 @@ export function vaultRoutes(vault: VaultService): Hono {
     const userId = c.get("actorId");
     const id = vaultId(c.req.param("interruptId"));
     await vault.requireRequest(userId, id);
-    requireProtectedTransport(c);
+    requireProtectedTransport(c, publicUrl);
     await vault.answer(userId, id, await protectedBody(c, AnswerSecretBodySchema));
     return c.body(null, 204);
   });
@@ -52,7 +52,7 @@ export function vaultRoutes(vault: VaultService): Hono {
     const userId = c.get("actorId");
     const id = vaultId(c.req.param("id"));
     await vault.requireKey(userId, id);
-    requireProtectedTransport(c);
+    requireProtectedTransport(c, publicUrl);
     await vault.update(userId, id, await protectedBody(c, VaultApiKeyUpdateSchema));
     return c.body(null, 204);
   });

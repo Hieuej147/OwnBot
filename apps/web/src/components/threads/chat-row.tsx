@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { THREAD_TITLE_MAX_LENGTH } from "@ownbot/contracts";
-import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
+import { IconDots, IconMail, IconPencil, IconTrash } from "@tabler/icons-react";
 import type { Bot } from "../../lib/bots/types";
 import type { Thread } from "../../lib/threads/queries";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { useDeleteChat, useRenameChat } from "../../lib/threads/mutations";
+import { useMarkChatUnread } from "../../lib/threads/read-state";
 import { formatRelativeTime } from "../../lib/time/relative-time";
 import { cn } from "../../lib/utils";
 import { Avatar } from "../bots/bot-avatar";
@@ -14,6 +15,7 @@ import { ConfirmDialog } from "../ui/confirm-dialog";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { Input } from "../ui/input";
+import { UnreadDot } from "./unread";
 
 interface ChatRowProps {
   thread: Thread;
@@ -39,6 +41,7 @@ export default function ChatRow({ thread, bot, href, active, now, motion, wiggle
   const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
   const rename = useRenameChat();
   const remove = useDeleteChat();
+  const unread = useMarkChatUnread(thread.id);
 
   function submitRename(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -53,7 +56,8 @@ export default function ChatRow({ thread, bot, href, active, now, motion, wiggle
         {bot ? <Avatar bot={bot} size="sm" className="size-8" motion={motion} wiggle={wiggle} /> : <span aria-hidden="true" className="size-8 shrink-0 rounded-full bg-muted" />}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-baseline gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+            {thread.unread && <UnreadDot />}
+            <span className={cn("min-w-0 flex-1 truncate text-sm", thread.unread ? "font-bold" : "font-medium")}>{title}</span>
             <time dateTime={thread.updatedAt} className="shrink-0 text-xs text-muted-foreground">{formatRelativeTime(thread.updatedAt, now)}</time>
           </span>
           <span className="truncate text-xs text-muted-foreground">{bot?.name ?? " "}</span>
@@ -66,10 +70,12 @@ export default function ChatRow({ thread, bot, href, active, now, motion, wiggle
           <IconDots />
         </DropdownMenuTrigger>
         <DropdownMenuContent>
+          <DropdownMenuItem disabled={unread.isPending} onClick={() => unread.mutate()}><IconMail />Mark as unread</DropdownMenuItem>
           <DropdownMenuItem onClick={() => { rename.reset(); setMode("rename"); }}><IconPencil />Rename…</DropdownMenuItem>
           <DropdownMenuItem variant="destructive" onClick={() => { remove.reset(); setMode("delete"); }}><IconTrash />Delete…</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {unread.isError && <p role="alert" className="sr-only">Could not mark the chat unread.</p>}
       {mode === "rename" && (
         <Dialog open onOpenChange={(open) => { if (!open && !rename.isPending) setMode("view"); }}>
           <DialogContent className="max-w-md">

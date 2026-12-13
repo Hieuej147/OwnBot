@@ -5,6 +5,8 @@ import { TEST_AUTH_SECRET } from "../../../packages/testkit/src/test-auth-env.ts
 import { createAppAuth } from "../../server/src/index.ts";
 import { assertE2eDatabaseUrl } from "./environment.ts";
 
+test.use({ trace: "off", screenshot: "off", video: "off" });
+
 test("an invited member signs in and sees only the granted bot", async ({ browser, baseURL }) => {
   const databaseUrl = process.env.DATABASE_URL;
   assertE2eDatabaseUrl(databaseUrl);
@@ -97,6 +99,26 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await member.reload();
     await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toHaveCount(1);
     await expect(member.getByRole("link", { name: hidden.name })).toHaveCount(0);
+
+    await test.step("A member issues and revokes a personal device key", async () => {
+      await member.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await member.goto("/settings/devices");
+      await expect(member.getByRole("heading", { name: "Devices" })).toBeVisible();
+      await member.getByLabel("Device name").fill("Test phone");
+      await member.getByRole("button", { name: "Create device key" }).click();
+      const key = member.getByRole("textbox", { name: "New device key" });
+      await expect(key).toBeVisible();
+      await member.getByRole("button", { name: "Copy key" }).click();
+      await expect(member.getByText("Device key copied.")).toBeVisible();
+      expect(await key.evaluate(async (input: HTMLInputElement) => input.value === await navigator.clipboard.readText())).toBe(true);
+      await member.getByRole("button", { name: "Done" }).click();
+      await expect(key).toHaveCount(0);
+      await member.reload();
+      await expect(key).toHaveCount(0);
+      await member.getByRole("button", { name: "Revoke Test phone" }).click();
+      await member.getByRole("alertdialog").getByRole("button", { name: "Revoke device" }).click();
+      await expect(member.getByRole("button", { name: "Revoke Test phone" })).toHaveCount(0);
+    });
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
     await harness.close();

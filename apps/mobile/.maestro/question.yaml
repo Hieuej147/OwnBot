@@ -1,0 +1,20 @@
+appId: run.ownbot.mobile
+name: Answer a live question
+---
+# Start from the signed-in chat on the fake-provider host.
+- assertVisible:
+    id: chat-input
+- tapOn:
+    id: chat-input
+- inputText: "Ask me which colour"
+- tapOn:
+    id: chat-send
+- extendedWaitUntil:
+    visible: "Which colour?"
+    timeout: 15000
+- tapOn: "Blue"
+- extendedWaitUntil:
+    visible: "You chose Blue."
+    timeout: 15000
+- assertNotVisible:
+    id: question-card

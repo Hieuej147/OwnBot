@@ -3,6 +3,8 @@ import {
   canReplaceA2uiSurface, readA2uiActivity,
   MESSAGE_ATTACHMENTS_EVENT,
   MESSAGE_LINKED_EVENT,
+  THREAD_MARKED_UNREAD_EVENT,
+  THREAD_REPLY_EVENT,
   BotMessageOriginSchema,
   AttachmentsSchema,
   SANDBOX_COMMAND_ACTIVITY,
@@ -108,6 +110,8 @@ const LANE_NEUTRAL_TYPES: ReadonlySet<string> = new Set([
   "ACTIVITY_DELTA",
   "REASONING_ENCRYPTED_VALUE",
   "SUBAGENT_STARTED",
+  THREAD_REPLY_EVENT,
+  THREAD_MARKED_UNREAD_EVENT,
 ]);
 
 /**
