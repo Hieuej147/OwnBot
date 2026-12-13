@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { isIPv4 } from "node:net";
 import type Docker from "dockerode";
 
+const PROBE_START_TIMEOUT_MS = 10_000;
+const PROBE_RESULT_TIMEOUT_MS = 5_000;
+
 // Adapted from Rakazo's gateway and metadata probes. See ../NOTICE.
 // The forwarded canary requires a reset from our rules as positive evidence:
 // an unreachable gateway and absent metadata alone do not prove installation.
@@ -23,6 +26,24 @@ const PROBE_SCRIPT = `
       metadata !== "connected" && canary === "ECONNREFUSED" && adjacent === "timeout" ? 0 : 1;
   });
 `;
+
+async function withProbeTimeout<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      run(controller.signal),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(undefined);
+          controller.abort();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function verifyWebAccessFirewall(docker: Docker, network: string, bridgeName: string, image: string): Promise<boolean> {
   const info = await docker.getNetwork(network).inspect();
@@ -46,15 +67,16 @@ export async function verifyWebAccessFirewall(docker: Docker, network: string, b
       LogConfig: { Type: "none", Config: {} },
     },
   });
-  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await Promise.race([
-      probe.start().then(() => probe.wait()),
-      new Promise<undefined>((resolve) => { deadline = setTimeout(() => resolve(undefined), 5_000); }),
-    ]);
+    // Give the socket checks their full deadline after Docker starts the container.
+    const started = await withProbeTimeout(PROBE_START_TIMEOUT_MS, async (abortSignal) => {
+      await probe.start({ abortSignal });
+      return true;
+    });
+    if (!started) return false;
+    const result = await withProbeTimeout(PROBE_RESULT_TIMEOUT_MS, (abortSignal) => probe.wait({ abortSignal }));
     return result?.StatusCode === 0 && !result.Error?.Message;
   } finally {
-    clearTimeout(deadline);
     await probe.remove({ force: true });
   }
 }
