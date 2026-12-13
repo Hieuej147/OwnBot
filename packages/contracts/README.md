@@ -6,6 +6,14 @@ See the [contract rules](AGENTS.md) for compatibility and test requirements.
 
 ## Device authentication
 
+### Browser sign-in from the mobile app
+
+1. Send `POST /api/device-sign-in/begin` with the device name using `MobileSignInStartSchema`. The host returns `201` with `MobileSignInPendingSchema`. Save the verifier with the flow ID and the host origin in secure storage, then open `/mobile-sign-in#flow=<flowId>` on that origin in the system browser. The request expires in ten minutes.
+2. The browser signs in with the host's identity provider if prompted. It reads the name with `POST /api/me/devices/sign-in/request` and `MobileSignInFlowSchema`. On **Allow** or **Cancel**, it sends `POST /api/me/devices/sign-in/decision` with `MobileSignInDecisionSchema`. Both endpoints require a current browser session and a trusted origin. The browser uses the `MobileSignInReturnSchema` response to open `ownbot://mobile-sign-in?code=<code>`.
+3. If the code belongs to the saved flow, send it and the verifier to `POST /api/device-sign-in/exchange` on the saved host using `MobileSignInExchangeSchema`. A successful exchange consumes the code and returns `201` with `HostDeviceCreatedSchema` and `Cache-Control: no-store`. Expired, cancelled, already used, or otherwise invalid credentials return `404 {"error":"not_found"}`. A browser cancellation can return to the app through the same link, with a code that receives the same 404. The app can also cancel with `POST /api/device-sign-in/cancel` and `MobileSignInPendingSchema` (204).
+
+### Manual key creation and key use
+
 1. Sign in through the host's browser UI with the configured identity provider. Complete the invitation if the host requires one.
 2. From that authenticated browser session, send `POST /api/me/devices` with `{"name":"My phone"}`, a trusted `Origin` and the session cookie. The request uses `HostDeviceBodySchema`. The response is `201` with `HostDeviceCreatedSchema` and `Cache-Control: no-store`.
 3. Store the returned `key` in the device's credential store. It is returned only on creation and expires after 90 days. Use `Authorization: Bearer <key>` for JSON requests and SSE connections. For example, validate the key with `GET /api/me` and parse `MeResponseSchema`.

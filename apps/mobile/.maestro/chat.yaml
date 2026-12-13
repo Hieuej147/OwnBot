@@ -7,7 +7,7 @@ name: Open, send, and stop an OwnBot chat
     id: host-address
 - inputText: ${OWNBOT_MOBILE_HOST}
 - tapOn:
-    id: host-continue
+    id: use-device-key
 - tapOn:
     id: device-key
 - inputText: ${OWNBOT_MOBILE_DEVICE_KEY}

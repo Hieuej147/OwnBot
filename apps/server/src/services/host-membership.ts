@@ -3,6 +3,7 @@ import {
   createHostDeviceKey, createHostInvitation, getUserRole, listHostAccess, listHostInvitations, listHostMemberProviders, listHostSessions,
   revokeHostInvitation, revokeHostSession, updateHostAccess, updateHostMemberProvider, type Db, type HostAccessChange,
   mobilePushEnabled, mobilePushRegistration, registerMobilePush, unregisterMobilePush,
+  beginMobileSignIn, cancelMobileSignIn, decideMobileSignIn, exchangeMobileSignIn, getMobileSignInRequest,
 } from "@ownbot/db";
 import { AuthRequestError } from "../auth/errors.ts";
 import type { Actor } from "../auth/app-auth.ts";
@@ -72,6 +73,23 @@ export function createHostMembershipService(db: Db) {
     async createDeviceKey(actor: Actor, browserSessionId: string, name: string) {
       const device = await createHostDeviceKey(db, actor.id, browserSessionId, name);
       if (!device) throw new AuthRequestError("unauthorized");
+      return sessionResponse(device);
+    },
+    beginMobileSignIn: (name: string) => beginMobileSignIn(db, name),
+    cancelMobileSignIn: (flowId: string, verifier: string) => cancelMobileSignIn(db, flowId, verifier),
+    async mobileSignInRequest(flowId: string) {
+      const request = await getMobileSignInRequest(db, flowId);
+      if (!request) throw new HostMembershipError("not_found");
+      return request;
+    },
+    async decideMobileSignIn(actor: Actor, browserSessionId: string, flowId: string, decision: "allow" | "cancel") {
+      const result = await decideMobileSignIn(db, { userId: actor.id, browserSessionId, flowId, decision });
+      if (!result) throw new HostMembershipError("not_found");
+      return result;
+    },
+    async exchangeMobileSignIn(code: string, verifier: string) {
+      const device = await exchangeMobileSignIn(db, code, verifier);
+      if (!device) throw new HostMembershipError("not_found");
       return sessionResponse(device);
     },
     async pushStatus(userId: string, deviceId: string) {

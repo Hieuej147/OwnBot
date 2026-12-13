@@ -73,11 +73,15 @@ export function trustedOriginOnly(auth: AppAuth): MiddlewareHandler {
 
 const DEVICE_AUTH = /^Bearer (obd_[A-Za-z0-9_-]{43})$/i;
 
+export function deviceKeysEnabled(auth: AppAuth, publicUrl?: string): boolean {
+  if (auth.mode !== "providers") return false;
+  const origin = publicUrl ?? auth.settings.baseUrl;
+  return origin.startsWith("https://") || reachOf(origin) === "loopback";
+}
+
 /** Resolves the live role on every request for cookie sessions and per-device credentials. */
 export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget, publicUrl?: string): MiddlewareHandler {
-  const origin = publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : "");
-  const allowsDeviceKeys = auth.mode === "providers"
-    && (origin.startsWith("https://") || reachOf(origin) === "loopback");
+  const allowsDeviceKeys = deviceKeysEnabled(auth, publicUrl);
   return async (c, next) => {
     let actor = SINGLE_USER;
     let credential: "single_user" | "browser" | "device" = "single_user";

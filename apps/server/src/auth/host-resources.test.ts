@@ -160,6 +160,9 @@ const BEFORE_GUARD = [
   "POST /api/auth/*",
   "POST /api/bots/:botId/github",
   "POST /api/bots/:botId/webhook",
+  "POST /api/device-sign-in/begin",
+  "POST /api/device-sign-in/cancel",
+  "POST /api/device-sign-in/exchange",
   "POST /api/invitations/accept",
   "POST /api/messaging/:provider/:integrationId",
 ];

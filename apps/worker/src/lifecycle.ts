@@ -1,4 +1,4 @@
-import { heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type Db } from "@ownbot/db";
+import { heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type Db } from "@ownbot/db";
 import type { ArtifactStore } from "@ownbot/adapter-kit";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -51,6 +51,9 @@ export function createWorkerLifecycle(deps: {
       });
     }
     await publish();
+    await purgeExpiredMobileSignIns(db).catch(() => {
+      logEvent({ event: "auth.mobile_sign_in_cleanup_failed" });
+    });
     if (artifactStore) {
       try {
         const expired = await listExpiredChatUploads(db, new Date(Date.now() - 24 * 60 * 60 * 1000));

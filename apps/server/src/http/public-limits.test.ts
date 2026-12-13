@@ -172,6 +172,17 @@ test.each([
   expect((await send("127.0.0.1", "203.0.113.2")).status).toBe(401);
 });
 
+test("mobile sign-in shares an IP limit across its public endpoints", async () => {
+  const app = setup();
+  const peer = socket("198.51.100.10");
+  for (let i = 0; i < 30; i++) {
+    const refused = await app.request("/api/device-sign-in/begin", post(), peer);
+    expect(refused.status).toBe(404);
+  }
+  expect((await app.request("/api/device-sign-in/exchange", post(), peer)).status).toBe(429);
+  expect((await app.request("/api/device-sign-in/cancel", post(), socket("198.51.100.11"))).status).toBe(404);
+});
+
 test.each([
   ["/api/bots", 2 * 1024 * 1024], ["/api/auth/sign-in/social", 64 * 1024], ["/api/invitations/accept", 4 * 1024],
   [`/api/agents/${id}/runs`, 16 * 1024 * 1024], ["/api/skills/import/preview", 11 * 1024 * 1024],

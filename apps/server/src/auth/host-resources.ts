@@ -73,6 +73,8 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/bots/:botId/threads",
   "POST /api/bots/:botId/threads/inbox",
   "POST /api/me/devices",
+  "POST /api/me/devices/sign-in/decision",
+  "POST /api/me/devices/sign-in/request",
   "POST /api/me/leave",
   "POST /api/me/timezone/adopt",
   "POST /api/routines",

@@ -1,4 +1,7 @@
-import { HostDeviceBodySchema, HostDeviceCreatedSchema, HostSessionsResponseSchema } from "@ownbot/contracts";
+import {
+  HostDeviceBodySchema, HostDeviceCreatedSchema, HostSessionsResponseSchema, MobileSignInDecisionSchema,
+  MobileSignInFlowSchema, MobileSignInReturnSchema, MobileSignInStartSchema,
+} from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 export async function listDevices() {
@@ -14,4 +17,18 @@ export async function createDevice(name: string) {
 
 export async function revokeDevice(id: string): Promise<void> {
   await apiNoContent(`/api/me/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function mobileSignInRequest(flowId: string) {
+  const body = MobileSignInFlowSchema.parse({ flowId });
+  return MobileSignInStartSchema.parse(await apiJson("/api/me/devices/sign-in/request", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), cache: "no-store",
+  }));
+}
+
+export async function decideMobileSignIn(flowId: string, decision: "allow" | "cancel") {
+  const body = MobileSignInDecisionSchema.parse({ flowId, decision });
+  return MobileSignInReturnSchema.parse(await apiJson("/api/me/devices/sign-in/decision", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), cache: "no-store",
+  }));
 }

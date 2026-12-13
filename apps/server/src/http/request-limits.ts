@@ -34,6 +34,7 @@ export function createRequestLimits(): CheckRequestBudget {
   const send = requestBudget(30, 60_000);
   // Invitation code attempts should be infrequent. An upload often uses two requests: preview and save.
   const invite = requestBudget(10, 15 * 60_000);
+  const mobileSignIn = requestBudget(30, 60_000);
   const skill = requestBudget(12, 60_000);
   const transcription = requestBudget(30, 60_000);
   const speech = requestBudget(120, 60_000);
@@ -46,6 +47,11 @@ export function createRequestLimits(): CheckRequestBudget {
     ["POST /api/channels/:id/tasks", send],
     ["POST /api/channels/:id/tasks/:taskId/resume", send],
     ["POST /api/invitations/accept", invite],
+    ["POST /api/device-sign-in/begin", mobileSignIn],
+    ["POST /api/device-sign-in/exchange", mobileSignIn],
+    ["POST /api/device-sign-in/cancel", mobileSignIn],
+    ["POST /api/me/devices/sign-in/request", mobileSignIn],
+    ["POST /api/me/devices/sign-in/decision", mobileSignIn],
     ["POST /api/skills/import/preview", skill],
     ["POST /api/skills/import/save", skill],
     ["POST /api/skills/import/github", skill],

@@ -14,6 +14,8 @@ const apiCaps = new Map([
   ["/api/skills/import/save", SKILL_UPLOAD_MAX_BYTES],
   ["/api/admin/voice", 16 * 1024],
   ["/api/admin/voice/test", 16 * 1024],
+  ["/api/me/devices/sign-in/request", 1024],
+  ["/api/me/devices/sign-in/decision", 1024],
 ]);
 
 type BodySource = Pick<ReadableStream<Uint8Array>, "cancel">;

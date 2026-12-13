@@ -119,3 +119,17 @@ export const HostSessionSchema = z.object({
 });
 export const HostSessionsResponseSchema = z.object({ sessions: z.array(HostSessionSchema) });
 export const HostDeviceCreatedSchema = HostSessionSchema.extend({ key: z.string().regex(/^obd_[A-Za-z0-9_-]{43}$/) });
+
+export const MOBILE_SIGN_IN_PAGE = "/mobile-sign-in";
+export const MOBILE_SIGN_IN_RETURN = "ownbot://mobile-sign-in";
+export const MobileSignInStartSchema = HostDeviceBodySchema.extend({
+  name: HostDeviceBodySchema.shape.name.refine((name) => !/[\u0000-\u001f\u007f]/.test(name)),
+});
+export const MobileSignInFlowSchema = z.object({ flowId: z.string().uuid() }).strict();
+const mobileSignInVerifier = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+export const MobileSignInPendingSchema = MobileSignInFlowSchema.extend({ verifier: mobileSignInVerifier });
+export const MobileSignInDecisionSchema = MobileSignInFlowSchema.extend({ decision: z.enum(["allow", "cancel"]) });
+const mobileSignInCode = z.string().regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/)
+  .refine((code) => MobileSignInFlowSchema.shape.flowId.safeParse(code.slice(0, 36)).success);
+export const MobileSignInReturnSchema = z.object({ code: mobileSignInCode }).strict();
+export const MobileSignInExchangeSchema = MobileSignInReturnSchema.extend({ verifier: mobileSignInVerifier });

@@ -14,7 +14,7 @@ export function hostOrigin(address: string, development: boolean): string {
   return url.origin;
 }
 
-export function createHostRequest(origin: string, key: string, transport: HostRequest): HostRequest {
+export function createHostRequest(origin: string, key: string | undefined, transport: HostRequest): HostRequest {
   return async (path, init) => {
     // All callers use server API paths. Validate again before handling any credentials.
     if (!path.startsWith("/api/") || /[\\\u0000-\u001f]/.test(path)) throw new Error("Invalid OwnBot API path.");
@@ -23,7 +23,8 @@ export function createHostRequest(origin: string, key: string, transport: HostRe
     const headers = new Headers(init?.headers);
     headers.delete("cookie");
     headers.set("Cache-Control", "no-store");
-    headers.set("Authorization", `Bearer ${key}`);
+    if (key) headers.set("Authorization", `Bearer ${key}`);
+    else headers.delete("Authorization");
     const response = await transport(url.href, { ...init, headers, redirect: "error", credentials: "omit" });
     if (response.redirected || (response.status >= 300 && response.status < 400) ||
       (response.url && new URL(response.url).origin !== origin)) {
