@@ -32,6 +32,8 @@ OwnBot can return opaque `encryptedValue` state to the same endpoint origin that
 
 Connected agents can receive bot instructions, memory, skills, file attachments, screenshots, and Teach evidence passed into the conversation. Use an endpoint you trust with that data.
 
+When the host permits attachments for an endpoint, a direct chat can send file parts with a new user message. Inline parts share a 4 MiB budget per turn. When the bot has a computer, the runner also tries to copy the files into its workspace. If delivery fails, the message tells the agent which file it could not receive.
+
 ## Stream a response
 
 Return `Content-Type: text/event-stream`. Emit JSON AG-UI events as SSE data records. Open with `RUN_STARTED`, stream messages and tool activity, then finish with `RUN_FINISHED` or `RUN_ERROR`. Keep start, delta, and end frames in order. Use the message or call ID from the corresponding start event. The host validates ordering, scope, and size.

@@ -5,11 +5,13 @@ import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { createBotThreadRuntimeHook } from "../../lib/chat/use-bot-thread-runtime";
 import { createVoiceWorkspace, VoiceWorkspaceProvider } from "../../lib/voice/workspace";
+import { AttachmentDraftKey } from "../../lib/chat/attachment-drafts";
 
 interface ChatWorkspaceProps {
   botId: string;
   /** A thread to open instead of a new chat; it is looked up among this bot's threads only. */
   initialThreadId?: string | undefined;
+  draftKey?: string;
   /** The open thread's id, or undefined for a chat that has no thread yet. */
   onThreadIdChange?: ((threadId: string | undefined) => void) | undefined;
   children: ReactNode;
@@ -22,6 +24,7 @@ interface ChatWorkspaceProps {
 export default function ChatWorkspace({
   botId,
   initialThreadId,
+  draftKey,
   onThreadIdChange,
   children,
 }: ChatWorkspaceProps) {
@@ -41,7 +44,9 @@ export default function ChatWorkspace({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatBotProvider botId={botId}>
-        <RunErrorProvider store={runErrors}><VoiceWorkspaceProvider workspace={voice}>{children}</VoiceWorkspaceProvider></RunErrorProvider>
+        <AttachmentDraftKey.Provider value={draftKey}>
+          <RunErrorProvider store={runErrors}><VoiceWorkspaceProvider workspace={voice}>{children}</VoiceWorkspaceProvider></RunErrorProvider>
+        </AttachmentDraftKey.Provider>
       </ChatBotProvider>
     </AssistantRuntimeProvider>
   );

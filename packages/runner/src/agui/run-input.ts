@@ -1,4 +1,5 @@
-import { ApprovalAnswerSchema, RunSubmissionSchema, VoiceTurnSchema, type Attachment, type BotMessageOrigin } from "@ownbot/contracts";
+import { ApprovalAnswerSchema, ChatArtifactIdsSchema, RunSubmissionSchema, VoiceTurnSchema, type Attachment, type BotMessageOrigin } from "@ownbot/contracts";
+import { ArtifactError } from "@ownbot/db";
 import type { ResumeAnswer } from "@ownbot/db";
 
 const UUID_PATTERN =
@@ -34,6 +35,7 @@ export interface ParsedRunInput {
   threadId: string;
   runId: string;
   userMessages: ParsedUserMessage[];
+  artifactIds?: string[];
   droppedNonUser: number;
   /** The answers to the thread's pending interrupts; null when the input has none. */
   resume: ParsedResume[] | null;
@@ -60,7 +62,8 @@ export function parseRunInput(raw: unknown): ParsedRunInput {
 
   const { threadId, runId, messages } = parsed.data;
   const resume = parseResume(parsed.data.resume);
-  const voice = VoiceTurnSchema.safeParse((parsed.data.forwardedProps as { runConfig?: { voice?: unknown } } | undefined)?.runConfig?.voice);
+  const config = (parsed.data.forwardedProps as { runConfig?: { voice?: unknown; artifactIds?: unknown } } | undefined)?.runConfig;
+  const voice = VoiceTurnSchema.safeParse(config?.voice);
   if (!voice.success) throw new RunInputError("invalid voice turn flag");
   if (voice.data && resume?.some(({ answer }) => answer !== "cancelled")) {
     throw new RunInputError("voice turns cannot answer approvals");
@@ -88,7 +91,13 @@ export function parseRunInput(raw: unknown): ParsedRunInput {
 
   const latest = userMessages.at(-1);
   if (voice.data && latest) latest.voice = true;
-  return { threadId, runId, userMessages, droppedNonUser, resume };
+  const artifacts = ChatArtifactIdsSchema.optional().safeParse(config?.artifactIds);
+  if (!artifacts.success) {
+    if (artifacts.error.issues.some(({ path }) => typeof path[0] === "number")) throw new ArtifactError("not_found");
+    throw new RunInputError("invalid attachment list");
+  }
+  if (artifacts.data?.length && !latest) throw new RunInputError("attachments require a user message");
+  return { threadId, runId, userMessages, droppedNonUser, resume, ...(artifacts.data?.length ? { artifactIds: artifacts.data } : {}) };
 }
 
 /**

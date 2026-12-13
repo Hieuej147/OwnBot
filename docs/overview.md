@@ -166,13 +166,13 @@ Artifact IDs identify stored versions. Postgres records file identity, content t
 
 | Input or output | How it crosses the boundary |
 | --- | --- |
-| File from a person | Upload it to the bot computer workspace during a control session. |
+| File from a person | Upload it to the host from a direct chat and attach it to the message. The runner copies it to the bot's workspace through the governed attachment path when a computer is available. |
 | File from a bot computer | Read it from the scoped workspace and use the governed attachment path to publish it into the conversation. |
 | Remote runtime input | Build attachment content and context on the host. Send the parts supported by the receiving runtime. |
 | A2UI surface | Validate the component catalog and data. Persist the rendered surface and validate user actions against it. |
 | HTML page | Serve the page in a sandboxed viewer. Check file references and the bot’s access before loading artifact media. |
 
-The browser gets separate actions for previewing and downloading files. A file on a computer stays scoped to that computer until an allowed transfer makes it available in chat.
+The browser gets separate actions for previewing and downloading files. A file on a computer stays scoped to that computer until an allowed transfer makes it available in chat. The server resolves each attachment using the sender’s account and bot. The queue keeps file references until dispatch and delivers them at the start of a turn. The worker removes unsent uploads after 24 hours.
 
 ### Preserve conversation context
 

@@ -2,8 +2,8 @@ import {
   HttpAgent, runHttpRequest, transformHttpEventStream,
   type AgentSubscriber, type RunAgentInput, type RunAgentParameters,
 } from "@ag-ui/client";
-import { agentRunPath, threadReplayPath } from "@ownbot/client-core";
-import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, type ThreadHistoryActiveRun, type ThreadRecord } from "@ownbot/contracts";
+import { agentRunPath, omitChatAttachmentMetadata, threadReplayPath } from "@ownbot/client-core";
+import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ChatArtifactIdsSchema, type ThreadHistoryActiveRun, type ThreadRecord } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { ATTACHMENTS_ACTIVITY } from "../content/surface-events";
 import { frameRunResponse, type ScheduleFrame } from "./run-stream";
@@ -12,6 +12,7 @@ export class ThreadAgent extends HttpAgent {
   replay: ThreadHistoryActiveRun | null = null;
   completed = false;
   private submittingRunId: string | undefined;
+  private submittingArtifactMessageId: string | undefined;
 
   constructor(
     private readonly thread: Pick<ThreadRecord, "id" | "botId">,
@@ -19,20 +20,29 @@ export class ThreadAgent extends HttpAgent {
     private readonly createRunId: () => string,
     private readonly onAdmitted: (runId: string) => void,
     private readonly schedule?: ScheduleFrame,
+    private readonly onSubmitArtifacts?: (messageId: string, artifactIds: string[]) => void,
+    private readonly onAdmitArtifacts?: (messageId: string) => void,
+    private readonly onMissingArtifacts?: (messageId: string) => void,
   ) {
     super({ agentId: thread.id, threadId: thread.id, url: agentRunPath(thread.botId), fetch: request, debug: false });
     this.fetch = async (path, init) => {
       const signal = this.abortController.signal;
       const history = this.messages;
       const runId = this.submittingRunId;
+      const messageId = this.submittingArtifactMessageId;
       const response = await request(path, init);
-      if (runId && response.ok && !signal.aborted) this.onAdmitted(runId);
+      if (runId && response.ok && !signal.aborted) {
+        if (messageId) this.onAdmitArtifacts?.(messageId);
+        this.onAdmitted(runId);
+      }
+      if (messageId && response.status === 404 && !signal.aborted) this.onMissingArtifacts?.(messageId);
       return this.frameResponse(response, signal, history);
     };
   }
 
   override runAgent(parameters?: RunAgentParameters, subscriber?: AgentSubscriber) {
     this.completed = false;
+    this.submittingArtifactMessageId = undefined;
     const runId = this.createRunId();
     this.submittingRunId = runId;
     return super.runAgent({ ...parameters, runId }, subscriber);
@@ -65,7 +75,14 @@ export class ThreadAgent extends HttpAgent {
 
   protected override requestInit(input: RunAgentInput): RequestInit {
     const messages = input.messages.filter((message) => message.role !== "activity" ||
-      ![A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ATTACHMENTS_ACTIVITY].includes(message.activityType));
+      ![A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ATTACHMENTS_ACTIVITY].includes(message.activityType)).map(omitChatAttachmentMetadata);
+    const config = input.forwardedProps as { runConfig?: { artifactIds?: unknown } } | undefined;
+    const files = ChatArtifactIdsSchema.safeParse(config?.runConfig?.artifactIds);
+    const latest = messages.filter((message) => message.role === "user").at(-1);
+    if (latest && files.success && files.data.length) {
+      this.submittingArtifactMessageId = latest.id;
+      this.onSubmitArtifacts?.(latest.id, files.data);
+    }
     return super.requestInit({ ...input, messages });
   }
 

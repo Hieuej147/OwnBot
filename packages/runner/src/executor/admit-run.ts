@@ -1,6 +1,6 @@
 import { EventType } from "@ag-ui/core";
 import { ExecutionIntentSchema, shortThreadTitle } from "@ownbot/contracts";
-import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
+import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, keepChatAttachments, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
 import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
@@ -71,10 +71,14 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
       const ids = new Set(linked.inserted.map((message) => message.id));
       if (input.botMessage && ids.size !== input.userMessages.length) throw new Error("Bot dispatch did not insert every message");
       intent.userMessages = intent.userMessages.filter((message) => ids.has(message.id));
+      if (input.chatUploads || options?.fromChatQueue) {
+        await keepChatAttachments(tx, scope.userId, input.bot.id, intent.userMessages.flatMap(({ attachments }) => attachments ?? []));
+      }
       intent.admitted = true;
       // A setup message is never seen, so it never names the chat.
       if (thread.title === null && thread.headMessageId === null && intent.userMessages.length > 0 && !intent.userMessages[0]!.setup) {
-        const title = shortThreadTitle(intent.userMessages[0]!.text);
+        const first = intent.userMessages[0]!;
+        const title = shortThreadTitle(first.text) ?? shortThreadTitle(first.attachments?.[0]?.name ?? "");
         if (title !== undefined) await setFirstMessageTitle(tx, { ...scope, title });
       }
       await storeExecutionIntent(tx, scope, intent);

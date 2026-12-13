@@ -1,7 +1,7 @@
 import { botAccessCondition } from "./host-access.ts";
 import { randomUUID } from "node:crypto";
-import { ATTACHMENTS_MAX_COUNT, type Attachment, type RunLease, type RunScope } from "@ownbot/contracts";
-import { and, asc, desc, eq, getTableColumns, inArray, like, sql } from "drizzle-orm";
+import { ATTACHMENTS_MAX_COUNT, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type RunLease, type RunScope } from "@ownbot/contracts";
+import { and, asc, desc, eq, getTableColumns, inArray, like, notLike, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { artifacts, bots, channels, runs, threads } from "../schema.ts";
 import { ArtifactError } from "./artifact-media.ts";
@@ -91,9 +91,11 @@ async function insertVersion(tx: DbTransaction, input: ArtifactVersionInput) {
     ));
     if (!run) throw new ArtifactError("not_found");
   }
-  const [latest] = await tx.select({ familyId: artifacts.familyId, version: artifacts.version }).from(artifacts).where(and(
+  const chatUpload = operationKey.startsWith(CHAT_UPLOAD_OPERATION_PREFIX);
+  const [latest] = chatUpload ? [] : await tx.select({ familyId: artifacts.familyId, version: artifacts.version }).from(artifacts).where(and(
     eq(artifacts.userId, userId), eq(artifacts.botId, botId),
     sql`${artifacts.channelId} is not distinct from ${channelId}::uuid`, sql`lower(${artifacts.name}) = lower(${name}::text)`,
+    notLike(artifacts.operationKey, `${CHAT_UPLOAD_OPERATION_PREFIX}%`),
   )).orderBy(desc(artifacts.version)).limit(1);
   input.signal?.throwIfAborted();
   if (lease && (lease.userId !== userId || lease.threadId !== source?.threadId || lease.runId !== source?.runId ||
@@ -109,7 +111,9 @@ async function insertVersion(tx: DbTransaction, input: ArtifactVersionInput) {
   const [row] = await tx.insert(artifacts).values({
     id, userId, familyId: latest?.familyId ?? id, version: (latest?.version ?? 0) + 1, botId, channelId,
     name, mediaType: input.mediaType, sizeBytes: input.sizeBytes, sha256: input.sha256, storageKey: input.storageKey, operationKey,
+    pendingChatUpload: chatUpload,
     sourceThreadId: source?.threadId, sourceRunId: source?.runId, sourceToolCallId: source?.toolCallId,
   }).returning();
+  input.signal?.throwIfAborted();
   return row!;
 }

@@ -11,6 +11,7 @@ import type { GovernedToolSet } from "../tools/governed.ts";
 import type { RemoteResume, RunInput, RunMessage } from "./agent-runtime.ts";
 import { remoteDial } from "./remote-runtime.ts";
 import type { ExecuteRunInput, RunExecutorDeps } from "./run-executor.ts";
+import { branchTo } from "./run-history.ts";
 import { type UsageWriter, createRunUsageRecorder, createUsageRecorder } from "./usage-recorder.ts";
 
 export function messageText(content: unknown): string {
@@ -84,6 +85,7 @@ export function createRunInput(options: {
   remoteAnswers: readonly RemoteResumed[];
   signal: AbortSignal;
   remote: boolean;
+  replayingUserTurn: boolean;
   remoteData?: ReadonlySet<RemoteDataKind> | undefined;
   tools: GovernedToolSet;
   offered: ReadonlySet<string>;
@@ -114,7 +116,14 @@ export function createRunInput(options: {
       messages: runtimeMessages(history.slice(anchor + 1)),
       signal: signal,
     };
-    const incoming = input.userMessages.filter((message) => message.attachments?.length);
+    const incoming = options.replayingUserTurn ? [] : input.userMessages.filter((message) => message.attachments?.length);
+    if (options.replayingUserTurn && input.webChat && !input.resume?.length) {
+      const latest = branchTo(history, thread.headMessageId).filter((message) => message.role === "user").at(-1);
+      if (latest) {
+        const { text, attachments, botMessage, setup } = readMessageContent(latest.content);
+        if (attachments?.length && !botMessage && !setup) incoming.push({ id: latest.id, text, attachments });
+      }
+    }
     if (incoming.length) {
       // A stored delivery authorizes the transfer. Explicit policy rules still apply to the write.
       const deliveryGateway = createActionGateway({ mode: "always_allow", policies: createDbPolicySource(db), audit: createDbAuditStore(db, deps.lease), verify: verifyLease });
@@ -128,10 +137,11 @@ export function createRunInput(options: {
         const message = byId.get(item.id);
         if (!message) continue;
         const attached = parts?.get(item.id);
-        if (attached?.length) message.remoteAttachments = attached;
+        if (attached?.length) message.remoteAttachments = attached.map(({ part }) => part);
         const files = await describeIncomingAttachments(item.attachments!, {
           db, storage: deps.attachmentStorage, gateway: deliveryGateway,
-          scope: { ...actionScope, threadId: thread.id, runId }, signal, remote: remote && !shareFiles, provider: input.bot.provider ?? undefined,
+          scope: { ...actionScope, threadId: thread.id, runId }, signal, remote, workspaceAllowed: !remote || Boolean(shareFiles),
+          sentParts: new Set(attached?.map(({ artifactId }) => artifactId)), provider: input.bot.provider ?? undefined,
         });
         message.text += `\n\n${files}`;
       }

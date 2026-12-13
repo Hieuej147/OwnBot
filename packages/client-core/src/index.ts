@@ -8,6 +8,7 @@ export * from "./voice-playback.ts";
 export * from "./voice-recording.ts";
 export * from "./voice-call.ts";
 export * from "./chat-api.ts";
+export * from "./chat-uploads.ts";
 export * from "./thread-read.ts";
 export * from "./run-error.ts";
 export * from "./a2ui-table.ts";

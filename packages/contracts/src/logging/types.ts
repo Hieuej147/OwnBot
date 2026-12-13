@@ -45,7 +45,7 @@ export type ServerLogEvent =
   | { event: "http.request_refused"; method: string; route: string; status: number; code: string; reason?: string; fields?: string[] }
   | { event: "voice.completed"; status: number; bytes: number; durationMs: number }
   | { event: "health.db_unavailable"; error: unknown }
-  | { event: "artifact.blob_missing" | "artifact.storage_unavailable" }
+  | { event: "artifact.blob_missing" | "artifact.storage_unavailable" | "artifact.upload_failed" | "artifact.upload_cleanup_failed" }
   | ({ event: "run.failed" | "run.cancelled"; phase: string; errorName: string; durationMs: number } & RunRef)
   | ({ event: "run.illegal_transition"; from: RunStatus | null; to: RunStatus } & RunRef)
   | ({ event: "run.internal_error"; errorName: string; message: string; stack?: string } & RunRef)

@@ -19,17 +19,17 @@ export async function remoteAttachmentParts(
   { db, store, userId, signal }: { db: Db; store: ArtifactStore; userId: string; signal: AbortSignal },
 ) {
   let remaining = REMOTE_ATTACHMENT_MAX_BYTES;
-  const result = new Map<string, ContentPart[]>();
+  const result = new Map<string, { artifactId: string; part: ContentPart }[]>();
   for (const message of messages) {
     for (const { artifactId, sizeBytes, mediaType } of message.attachments ?? []) {
       signal.throwIfAborted();
       if (sizeBytes > remaining) continue;
       const artifact = await getArtifact(db, userId, artifactId);
       if (!artifact || artifact.mediaType !== mediaType || artifact.sizeBytes !== sizeBytes) continue;
-      const blob = await store.get({ userId, storageKey: artifact.storageKey });
+      const blob = await store.get({ userId, storageKey: artifact.storageKey }).catch(() => null);
       if (!blob) continue;
       if (blob.sizeBytes !== sizeBytes) {
-        await blob.stream.cancel();
+        await blob.stream.cancel().catch(() => {});
         continue;
       }
       const reader = blob.stream.getReader();
@@ -45,6 +45,9 @@ export async function remoteAttachmentParts(
           bytes += value.byteLength;
           if (bytes <= sizeBytes) chunks.push(value);
         }
+      } catch {
+        signal.throwIfAborted();
+        continue;
       } finally {
         signal.removeEventListener("abort", abort);
         await reader.cancel().catch(() => {});
@@ -62,8 +65,9 @@ export async function remoteAttachmentParts(
         : mediaType.startsWith("video/") ? "video" : "document";
       const part: ContentPart = { type, source: { type: "data", value: content.toString("base64"), mimeType: mediaType } };
       const parts = result.get(message.id);
-      if (parts) parts.push(part);
-      else result.set(message.id, [part]);
+      const delivered = { artifactId, part };
+      if (parts) parts.push(delivered);
+      else result.set(message.id, [delivered]);
     }
   }
   return result;
@@ -71,13 +75,17 @@ export async function remoteAttachmentParts(
 
 export async function describeIncomingAttachments(
   attachments: Attachment[],
-  deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal; remote: boolean; provider?: string },
+  deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal;
+    workspaceAllowed: boolean; remote?: boolean; sentParts?: ReadonlySet<string>; provider?: string },
 ): Promise<string> {
   const { scope, storage, gateway, signal } = deps;
   const copy = async ({ artifactId, name, sizeBytes }: Attachment): Promise<string> => {
-    if (deps.remote || !storage?.sandbox) return "not copied: this bot has no computer";
-    const { sandbox, store } = storage;
+    if (!deps.workspaceAllowed) return "could not be delivered: the agent is not allowed to receive attachments";
+    const { sandbox, store } = storage ?? {};
     if (!store) return "could not be copied: artifact storage is unavailable";
+    if (!sandbox) return deps.remote
+      ? "could not be delivered: the file is unavailable or exceeds the agent’s transfer limit"
+      : "could not be delivered: this bot has no computer";
     const path = `attachments/${artifactId.slice(0, 8)}/${name}`;
     try {
       const artifact = await getArtifact(deps.db, scope.userId, artifactId);
@@ -114,7 +122,10 @@ export async function describeIncomingAttachments(
   };
   const lines: string[] = [];
   for (const attachment of attachments) {
-    lines.push(`- ${JSON.stringify(attachment.name)} (${attachment.mediaType}, ${attachment.sizeBytes} bytes), ${await copy(attachment)}`);
+    const included = deps.sentParts?.has(attachment.artifactId);
+    const statuses: string[] = included ? ["included with this message"] : [];
+    if (!included || (storage?.sandbox && deps.workspaceAllowed)) statuses.push(await copy(attachment));
+    lines.push(`- ${JSON.stringify(attachment.name)} (${attachment.mediaType}, ${attachment.sizeBytes} bytes), ${statuses.join(", ")}`);
   }
   return `Attachments:\n${lines.join("\n")}`;
 }

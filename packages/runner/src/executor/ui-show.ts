@@ -155,7 +155,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     const attachments = artifactFields(input);
     if (attachments.length) {
       const ids = [...new Set(attachments.map(({ id }) => id))];
-      const owned = new Map((await getArtifacts(db, userId, ids)).map(({ id, mediaType }) => [id, mediaType]));
+      const owned = new Map((await getArtifacts(db, userId, ids)).filter((row) => !row.pendingChatUpload).map(({ id, mediaType }) => [id, mediaType]));
       const missing = attachments.find(({ id, kind }) => !isInlineArtifactMedia(owned.get(id) ?? "", kind));
       if (missing) return {
         code: "invalid_arguments" as const, retriesLeft: retriesLeft(),

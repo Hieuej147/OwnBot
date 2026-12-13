@@ -44,6 +44,7 @@ export default function ChatPage({ chat }: { chat: ChatUrl }) {
       <ChatWorkspace
         key={`${target.bot.id}:${target.session}`}
         botId={target.bot.id}
+        draftKey={target.session}
         initialThreadId={target.threadId}
         onThreadIdChange={(id) => c.onThreadId(target.session, target.bot.id, id)}
       >

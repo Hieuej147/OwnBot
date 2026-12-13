@@ -65,6 +65,7 @@ export * from "./repos/bot-waits.ts";
 export * from "./repos/channel-summary.ts";
 export * from "./repos/memory-review.ts";
 export * from "./repos/artifacts.ts";
+export * from "./repos/chat-uploads.ts";
 export * from "./repos/skills.ts";
 export * from "./repos/skill-learning.ts";
 export * from "./repos/teach-sessions.ts";

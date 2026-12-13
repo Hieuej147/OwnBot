@@ -4,6 +4,8 @@ Postgres stores host accounts and access, chat and run history, tool policy and 
 
 Private chats keep their read position on the thread row. Reply positions use the thread event sequence, and a separate backfill starts upgraded chats as read.
 
+Chat uploads use artifact rows with independent version families. Admission links the files to the user message and marks them kept in the same transaction. Pending queue entries protect their uploads from deletion.
+
 | Path | What lives there |
 | --- | --- |
 | [`src/schema.ts`](src/schema.ts), [`src/repos`](src/repos) | Drizzle schema and scoped repository operations. |

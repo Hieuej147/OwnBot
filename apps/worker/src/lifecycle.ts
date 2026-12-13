@@ -1,4 +1,5 @@
-import { heartbeatWorker, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, reconcileRoutineNotifications, repairRoutineWakeups, type Db } from "@ownbot/db";
+import { heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type Db } from "@ownbot/db";
+import type { ArtifactStore } from "@ownbot/adapter-kit";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import type { createJobReconciler } from "@ownbot/runner/services/background-jobs.ts";
@@ -23,9 +24,10 @@ export function createWorkerLifecycle(deps: {
   messaging: Pick<ReturnType<typeof createMessagingDeliveryService>, "reconcile" | "stop">;
   sandbox?: Pick<SandboxLifecycle, "reapIdle">;
   auditRetentionDays?: number;
+  artifactStore?: ArtifactStore;
   report(): void;
 }) {
-  const { db, workerId, worker, outbox, messaging, sandbox, auditRetentionDays, report } = deps;
+  const { db, workerId, worker, outbox, messaging, sandbox, auditRetentionDays, artifactStore, report } = deps;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let publicationTimer: ReturnType<typeof setInterval> | undefined;
   let publishing: Promise<void> | undefined;
@@ -49,6 +51,18 @@ export function createWorkerLifecycle(deps: {
       });
     }
     await publish();
+    if (artifactStore) {
+      try {
+        const expired = await listExpiredChatUploads(db, new Date(Date.now() - 24 * 60 * 60 * 1000));
+        for (const upload of expired) {
+          await removePendingChatUpload(db, upload, (blob) => artifactStore.remove(blob)).catch(() => {
+            logEvent({ event: "artifact.upload_cleanup_failed" });
+          });
+        }
+      } catch {
+        logEvent({ event: "artifact.upload_cleanup_failed" });
+      }
+    }
     if (auditRetentionDays !== undefined) {
       try {
         const { count, cutoff } = await purgeExpiredAuditEvents(db, auditRetentionDays);

@@ -55,7 +55,7 @@ import { threadSkillLearning } from "./skill-learning.ts";
 
 export class ThreadError extends Error {
   constructor(readonly code: "not_found" | "bot_archived" | "thread_archived" | "thread_inbox" | "thread_idle" | "message_conflict" | "message_not_queued" | "steer_unavailable" | "compaction_unsupported" |
-    "stale_surface" | "unknown_action" | "invalid_action_values" | "idempotency_conflict") {
+    "stale_surface" | "unknown_action" | "invalid_action_values" | "idempotency_conflict" | "invalid_body") {
     super(code);
     this.name = "ThreadError";
   }
@@ -380,8 +380,8 @@ export function createThreadService({ db, runRequests, artifacts }: {
       if (result.status !== "queued") throw new ThreadError(result.status);
       return { runId: result.runId, startSeq: result.startSeq };
     },
-    async enqueue(userId: string, threadId: string, id: string, text: string, voice?: true) {
-      return chatQueueResponse(await enqueueChatMessage(db, { userId, threadId, id, text, voice }));
+    async enqueue(userId: string, threadId: string, id: string, text: string, voice?: true, artifactIds?: string[]) {
+      return chatQueueResponse(await enqueueChatMessage(db, { userId, threadId, id, text, voice, artifactIds }));
     },
     async changeQueue(userId: string, threadId: string, id: string, action: Parameters<typeof changeChatMessage>[2]) {
       return chatQueueResponse(await changeChatMessage(db, { userId, threadId, id }, action));

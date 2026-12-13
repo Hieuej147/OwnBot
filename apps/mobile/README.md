@@ -60,7 +60,9 @@ Open **Computer** in a bot's settings to watch or control its screen, browse its
 
 Use the web app to open a computer's terminal, manage its backups, edit the skill library, set up a routine's webhook, and choose which bots a member can use.
 
-The session keeps a draft for each chat. Bot replies support Markdown, tool steps expand on tap, and attachments show their names and sizes.
+The session keeps a draft for each chat. Tap **Attach files** in a direct chat to choose from the photo library, take a photo, or browse files. The camera requests permission when you use it. Uploads stop when you leave the chat or the app. You can retry them when you return. Picked files stay in the session draft until you send or remove them. You can send files on their own or with a message.
+
+Bot replies support Markdown, tool steps expand on tap, and attachments show their names and sizes.
 
 The **Needs you** list opens chats with pending requests. Answer approvals, questions, confirmations, and API key requests above the composer. Visuals support forms, charts, and sortable tables. Custom visuals and HTML pages open inside the app.
 

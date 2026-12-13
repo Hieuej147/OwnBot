@@ -3,9 +3,9 @@ import { ApiError, apiJson } from "./client.js";
 
 const headers = { "content-type": "application/json" };
 
-export async function enqueueChatMessage(threadId: string, messageId: string, text: string, voice?: true, signal?: AbortSignal): Promise<"accepted" | "thread_idle"> {
+export async function enqueueChatMessage(threadId: string, messageId: string, text: string, voice?: true, signal?: AbortSignal, artifactIds?: string[]): Promise<"accepted" | "thread_idle"> {
   try {
-    const body = EnqueueChatMessageSchema.parse({ messageId, text, voice });
+    const body = EnqueueChatMessageSchema.parse({ messageId, text, voice, artifactIds });
     ChatQueueResponseSchema.parse(await apiJson<unknown>(`/api/threads/${threadId}/queue`, {
       method: "POST", headers, body: JSON.stringify(body), signal,
     }));

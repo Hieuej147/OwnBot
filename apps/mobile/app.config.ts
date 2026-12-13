@@ -17,6 +17,8 @@ const config: ExpoConfig = {
     ...(googleServicesFile ? { googleServicesFile } : {}),
     softwareKeyboardLayoutMode: "resize",
     allowBackup: false,
+    blockedPermissions: ["android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE",
+      "android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_AUDIO"],
   },
   ios: { bundleIdentifier: "run.ownbot.mobile" },
   extra: {
@@ -26,6 +28,9 @@ const config: ExpoConfig = {
     "expo-router",
     ["expo-secure-store", { configureAndroidBackup: false, faceIDPermission: false }],
     "@react-native-community/datetimepicker",
+    ["expo-image-picker", { photosPermission: "OwnBot uses the photos you choose as chat attachments.",
+      cameraPermission: "OwnBot uses the camera to take a photo for your chat.",
+      microphonePermission: "OwnBot uses the microphone for dictation and voice calls with your bots." }],
     // Voice works only while the app is open, so it needs no background service.
     ["expo-audio", { microphonePermission: "OwnBot uses the microphone for dictation and voice calls with your bots.",
       enableBackgroundPlayback: false, enableBackgroundRecording: false }],

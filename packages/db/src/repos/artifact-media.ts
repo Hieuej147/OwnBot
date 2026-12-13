@@ -1,4 +1,4 @@
-import type { Attachment } from "@ownbot/contracts";
+import { artifactMediaTypeForName, type Attachment } from "@ownbot/contracts";
 
 export class ArtifactError extends Error {
   constructor(readonly code: "not_found" | "too_large" | "too_many_files" | "unsupported_type" | "invalid_name" | "storage_unavailable") {
@@ -8,25 +8,11 @@ export class ArtifactError extends Error {
 }
 
 type MediaType = Attachment["mediaType"];
-const MIME_BY_EXTENSION: Readonly<Record<string, MediaType>> = {
-  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
-  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", mp4: "video/mp4",
-  pdf: "application/pdf", txt: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv",
-  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  html: "text/html", htm: "text/html", json: "application/json", zip: "application/zip",
-  py: "text/plain", ts: "text/plain", js: "text/plain", sh: "text/plain", sql: "text/plain",
-  svg: "text/plain", tsv: "text/plain",
-  yaml: "text/plain", yml: "text/plain", xml: "text/plain", log: "text/plain", toml: "text/plain", ini: "text/plain",
-};
-
 export function artifactNameAndType(input: string, head?: Uint8Array): { name: string; mediaType: MediaType } {
   const cleaned = input.normalize("NFC").replace(/[\p{Cc}/\\]/gu, "").trim();
   let name = [...cleaned].slice(0, 255).join("");
   if (!name || name === "." || name === "..") throw new ArtifactError("invalid_name");
-  const extension = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
-  const declared = extension && Object.hasOwn(MIME_BY_EXTENSION, extension) ? MIME_BY_EXTENSION[extension] : undefined;
+  const declared = artifactMediaTypeForName(name);
   const image = head && sniffArtifactImage(head);
   if (image && image !== declared) {
     const suffix = image === "image/jpeg" ? ".jpg" : `.${image.slice("image/".length)}`;

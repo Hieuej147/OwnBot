@@ -1,7 +1,7 @@
 import { EventType, FunctionMiddleware, HttpAgent } from "@ag-ui/client";
 import { catchError, filter, from, map, mergeMap, switchMap, tap, finalize, throwError } from "rxjs";
 import { apiFetch } from "../../api/client.js";
-import { agentRunPath, createSnapshotNormalizer } from "@ownbot/client-core";
+import { agentRunPath, createSnapshotNormalizer, omitChatAttachmentMetadata } from "@ownbot/client-core";
 import { noteToolResult } from "./live-tool-errors.js";
 import { clearLiveReasoning, createReasoningVisibilityNormalizer, noteReasoningFrame } from "@ownbot/client-core";
 import { clearActiveRun, setActiveRun } from "./active-run.js";
@@ -53,7 +53,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
           if (!UUID_PATTERN.test(input.runId)) input.runId = crypto.randomUUID();
           const runId = input.runId;
           input.messages = input.messages.filter((message) => message.role !== "activity" ||
-            ![A2UI_DISPLAY_ACTIVITY, A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY].includes(message.activityType));
+            ![A2UI_DISPLAY_ACTIVITY, A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY].includes(message.activityType)).map(omitChatAttachmentMetadata);
           const last = input.messages.at(-1);
           sent = { threadId, runId, userMessageId: last?.role === "user" ? last.id : undefined };
           setActiveRun(threadId, runId);

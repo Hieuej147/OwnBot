@@ -25,6 +25,8 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "voice.completed": "info",
   "health.db_unavailable": "error",
   "artifact.blob_missing": "warn",
+  "artifact.upload_failed": "warn",
+  "artifact.upload_cleanup_failed": "warn",
   "artifact.storage_unavailable": "warn",
   "run.internal_error": "error",
   "run.provider_failed": "error",

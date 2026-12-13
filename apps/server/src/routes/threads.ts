@@ -107,8 +107,12 @@ export function threadRoutes(service: ThreadService): Hono {
     const id = threadId(c.req.param("id"));
     const userId = c.get("actorId");
     await service.get(userId, id);
-    const body = await parseBody(c, EnqueueChatMessageSchema);
-    return c.json(await service.enqueue(userId, id, body.messageId, body.text, body.voice), 202);
+    const body = await parseBody(c, EnqueueChatMessageSchema).catch((error: unknown) => {
+      if (error instanceof RequestError && Array.isArray(error.details.issues) &&
+        error.details.issues.some(({ path }) => path === "messageId" || /^artifactIds\.\d+$/.test(path))) throw new RequestError("not_found");
+      throw error;
+    });
+    return c.json(await service.enqueue(userId, id, body.messageId, body.text, body.voice, body.artifactIds), 202);
   });
   app.patch("/:id/queue/:messageId", async (c) => {
     const id = threadId(c.req.param("id"));

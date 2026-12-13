@@ -176,7 +176,7 @@ export default function ChatPane({
             <Link to={groupPath(group.channelId)} className="font-medium underline">Open group</Link>
           </div>
         ) : null}
-        <Chat bot={bot} motion={profileMotion} threadId={threadId} overlay={overlay} waitingApproval={waitingApproval} />
+        <Chat bot={bot} motion={profileMotion} threadId={threadId} overlay={overlay} waitingApproval={waitingApproval} groupChat={!!group} />
       </section>
       {manager && <RightPanel
         bot={bot}

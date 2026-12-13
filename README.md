@@ -31,7 +31,7 @@ Open a bot to start a direct conversation. See its reply as it streams, inspect 
 
 A dot and bold title identify unread chats, and each bot shows how many of its chats are unread. Open a chat to read the latest reply, or use **Mark as unread** in the chat menu to come back to it later. Read status follows your account across devices.
 
-A bot with a computer can save a file in its workspace and use a governed tool to attach it to its reply. To give a bot a file, take control of its computer and upload the file in **Files**. File records are stored in Postgres and their bytes live in shared artifact storage.
+A bot with a computer can attach files to its replies. To send a file in a direct chat, choose **Attach files** in the composer. On the web you can also drop or paste files into the chat. On mobile you can choose photos, take a photo, or browse files. You can send files on their own or with a message. File records are stored in Postgres and their bytes live in shared artifact storage.
 
 | When you want to | Use |
 | --- | --- |
@@ -40,7 +40,7 @@ A bot with a computer can save a file in its workspace and use a governed tool t
 | Clear the current context | Use the thread’s context controls. Earlier messages can remain in history. |
 | Find old work | Use search or open the thread list. |
 
-A reply can carry up to 10 attachments. The deployment can lower the artifact limit from 25 MiB per file. Use **Clear context** when you want to keep the thread but start a fresh working context. The app also offers **Compact context** where the runtime supports it.
+A chat message or reply can carry up to 10 attachments. The deployment can lower the artifact limit from 25 MiB per file. Files upload before you send. A follow-up with files waits in the queue until the current turn ends. Use **Clear context** when you want to keep the thread but start a fresh working context. The app also offers **Compact context** where the runtime supports it.
 
 ![A bot reply with a downloadable Markdown file attached](docs/images/chat.png)
 

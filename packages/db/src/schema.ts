@@ -1,4 +1,4 @@
-import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
+import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
 import { SKILL_MAX_BYTES, type SkillApprovalPreview, type SkillFiles, type SkillGithubSource, type SkillSource } from "@ownbot/contracts";
@@ -638,6 +638,7 @@ export const chatQueue = pgTable("chat_queue", {
   threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
   text: text("text").notNull(),
   voice: boolean("voice"),
+  attachments: jsonb("attachments").$type<Attachment[]>(),
   status: text("status").$type<ChatQueueStatus>().notNull(),
   position: integer("position").notNull(),
   reason: text("reason").$type<ChatQueueReason>(),
@@ -650,7 +651,8 @@ export const chatQueue = pgTable("chat_queue", {
   check("chat_queue_status_check", oneOf(table.status, CHAT_QUEUE_STATUSES)),
   check("chat_queue_reason_check", sql`${table.reason} is null or (${table.status} = 'queued' and ${oneOf(table.reason, CHAT_QUEUE_REASONS)})`),
   check("chat_queue_run_check", sql`(${table.runId} is not null) = (${table.status} in ('steering', 'steered', 'sent'))`),
-  check("chat_queue_text_check", sql`char_length(${table.text}) between 1 and ${sql.raw(String(BOT_MESSAGE_MAX_CHARACTERS))}`),
+  check("chat_queue_text_check", sql`char_length(${table.text}) <= ${sql.raw(String(BOT_MESSAGE_MAX_CHARACTERS))}
+    and (char_length(${table.text}) > 0 or coalesce(jsonb_array_length(${table.attachments}), 0) > 0)`),
   index("chat_queue_pending_idx").on(table.userId, table.threadId, table.position).where(sql`${table.status} in ('queued', 'steering')`),
 ]);
 
@@ -1435,18 +1437,20 @@ export const artifacts = pgTable("artifacts", {
   sourceToolCallId: text("source_tool_call_id"),
   operationKey: text("operation_key").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  pendingChatUpload: boolean("pending_chat_upload").notNull().default(false),
 }, (table) => [
   unique("artifacts_user_id_id_unique").on(table.userId, table.id),
   foreignKey({ name: "artifacts_family_fk", columns: [table.userId, table.familyId], foreignColumns: [table.userId, table.id] }).onDelete("cascade"),
   foreignKey({ name: "artifacts_channel_fk", columns: [table.channelId, table.userId], foreignColumns: [channels.id, channels.userId] }),
   foreignKey({ name: "artifacts_source_run_fk", columns: [table.sourceThreadId, table.sourceRunId], foreignColumns: [runs.threadId, runs.id] }).onDelete("set null"),
   unique("artifacts_family_version_unique").on(table.familyId, table.version),
-  uniqueIndex("artifacts_family_name_unique").on(table.userId, sql`coalesce(${table.botId}, ${nilArtifactDimension})`, sql`coalesce(${table.channelId}, ${nilArtifactDimension})`, sql`lower(${table.name})`).where(sql`${table.version} = 1`),
+  uniqueIndex("artifacts_family_name_unique").on(table.userId, sql`coalesce(${table.botId}, ${nilArtifactDimension})`, sql`coalesce(${table.channelId}, ${nilArtifactDimension})`, sql`lower(${table.name})`).where(sql`${table.version} = 1 and ${table.operationKey} not like '${sql.raw(CHAT_UPLOAD_OPERATION_PREFIX)}%'`),
   unique("artifacts_user_operation_unique").on(table.userId, table.operationKey),
   index("artifacts_list_idx").on(table.userId, table.createdAt.desc(), table.id.desc()),
   index("artifacts_bot_list_idx").on(table.userId, table.botId, table.createdAt.desc(), table.id.desc()),
   index("artifacts_family_idx").on(table.familyId, table.version.desc()),
   index("artifacts_channel_idx").on(table.userId, table.channelId),
+  index("artifacts_pending_chat_upload_idx").on(table.createdAt, table.id).where(sql`${table.pendingChatUpload}`),
   check("artifacts_version_check", sql`${table.version} >= 1`),
   check("artifacts_root_check", sql`(${table.version} = 1) = (${table.familyId} = ${table.id})`),
   check("artifacts_size_check", sql`${table.sizeBytes} between 0 and ${sql.raw(String(ARTIFACT_MAX_BYTES))}`),

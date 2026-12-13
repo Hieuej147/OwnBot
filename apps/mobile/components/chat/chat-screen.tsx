@@ -111,8 +111,8 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   onBack: () => void;
   initial?: ThreadHistoryResponse;
 }) {
-  const { changes, saved } = useSessionServices();
-  const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial });
+  const { changes, saved, attachmentDrafts } = useSessionServices();
+  const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
   const [samples, setSamples] = useState(false);
   const [options, setOptions] = useState(false);
   const [calling, setCalling] = useState(false);
@@ -159,7 +159,8 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
           <Text className="text-foreground">{chat.error.hint}</Text>
         </View>
       )}
-      <ChatComposer thread={thread} composer={chat.runtime.thread.composer} ready={chat.ready} historyVersion={chat.historyVersion}
+      <ChatComposer thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion}
+        foreground={foreground} queue={chat.readView?.queue}
         canStop={chat.canStop} stop={() => { void chat.stop(); }} />
     </AssistantRuntimeProvider>
   );
