@@ -1,17 +1,18 @@
 import { publishBotChanges } from "./host-access.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, schedules, sessions, threads, users, userRoles } from "../schema.ts";
+import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, threads, users, userRoles } from "../schema.ts";
 import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 
 const INVITATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const DEVICE_LIFETIME_MS = 90 * INVITATION_LIFETIME_MS;
+const MOBILE_SIGN_IN_MINUTES = 10;
 const newSecret = () => randomBytes(32).toString("base64url");
 const digest = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
@@ -209,20 +210,92 @@ export async function listHostSessions(db: Db, userId: string) {
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 }
 
-export async function createHostDeviceKey(db: Db, userId: string, browserSessionId: string, name: string) {
+async function lockDeviceBrowser(tx: DbTransaction, userId: string, browserSessionId: string) {
+  const [user] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).for("update");
+  return Boolean(user && !await isEmailRevoked(tx, user.email) && await getUserRole(tx, userId)
+    && await hasBrowserSession(tx, userId, browserSessionId));
+}
+
+async function insertDeviceKey(tx: DbTransaction, userId: string, name: string) {
   const key = "obd_" + newSecret();
-  return db.transaction(async (tx) => {
-    const [user] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).for("update");
-    if (!user || await isEmailRevoked(tx, user.email) || !await getUserRole(tx, userId)) return undefined;
-    if (!await hasBrowserSession(tx, userId, browserSessionId)) return undefined;
-    const [row] = await tx.insert(hostDeviceKeys).values({
-      userId, name, keyHash: digest(key), expiresAt: new Date(Date.now() + DEVICE_LIFETIME_MS),
-    }).returning(deviceFields);
-    await recordAuthEvent(tx, {
-      type: "session.device_key_created", userId, personId: userId, target: { sessionId: row!.id },
-    });
-    return { ...row!, kind: "device" as const, key };
+  const [row] = await tx.insert(hostDeviceKeys).values({
+    userId, name, keyHash: digest(key), expiresAt: new Date(Date.now() + DEVICE_LIFETIME_MS),
+  }).returning(deviceFields);
+  await recordAuthEvent(tx, {
+    type: "session.device_key_created", userId, personId: userId, target: { sessionId: row!.id },
   });
+  return { ...row!, kind: "device" as const, key };
+}
+
+export async function createHostDeviceKey(db: Db, userId: string, browserSessionId: string, name: string) {
+  return db.transaction(async (tx) => {
+    if (await lockDeviceBrowser(tx, userId, browserSessionId)) return insertDeviceKey(tx, userId, name);
+  });
+}
+
+const mobileSignInOpen = (flowId: string) => and(eq(mobileSignInRequests.id, flowId),
+  gt(mobileSignInRequests.expiresAt, sql`clock_timestamp()`));
+const mobileSignInPending = (flowId: string) => and(mobileSignInOpen(flowId), isNull(mobileSignInRequests.codeHash));
+
+export async function beginMobileSignIn(db: Db, name: string) {
+  const verifier = newSecret();
+  const [row] = await db.insert(mobileSignInRequests).values({
+    name, verifierHash: digest(verifier),
+    expiresAt: sql`clock_timestamp() + ${MOBILE_SIGN_IN_MINUTES} * interval '1 minute'`,
+  }).returning({ flowId: mobileSignInRequests.id });
+  return { flowId: row!.flowId, verifier };
+}
+
+export async function getMobileSignInRequest(db: Db, flowId: string) {
+  const [row] = await db.select({ name: mobileSignInRequests.name }).from(mobileSignInRequests)
+    .where(mobileSignInPending(flowId));
+  return row;
+}
+
+export async function decideMobileSignIn(db: Db, input: {
+  flowId: string; userId: string; browserSessionId: string; decision: "allow" | "cancel";
+}) {
+  const { flowId, userId, browserSessionId, decision } = input;
+  return db.transaction(async (tx) => {
+    const [request] = await tx.select({ id: mobileSignInRequests.id }).from(mobileSignInRequests)
+      .where(mobileSignInPending(flowId)).for("update");
+    if (!request || !await lockDeviceBrowser(tx, userId, browserSessionId)) return undefined;
+    const code = `${flowId}.${newSecret()}`;
+    const [changed] = decision === "cancel"
+      ? await tx.delete(mobileSignInRequests).where(mobileSignInPending(flowId)).returning({ id: mobileSignInRequests.id })
+      : await tx.update(mobileSignInRequests).set({
+        codeHash: digest(code), approvedUserId: userId, approvedSessionId: browserSessionId,
+      }).where(mobileSignInPending(flowId)).returning({ id: mobileSignInRequests.id });
+    if (!changed) return undefined;
+    await recordAuthEvent(tx, {
+      type: decision === "allow" ? "session.mobile_sign_in_approved" : "session.mobile_sign_in_cancelled",
+      userId, personId: userId,
+    });
+    // A cancelled browser flow still returns to the phone, with a code that cannot be exchanged.
+    return { code };
+  });
+}
+
+export async function cancelMobileSignIn(db: Db, flowId: string, verifier: string) {
+  await db.delete(mobileSignInRequests).where(and(mobileSignInOpen(flowId),
+    eq(mobileSignInRequests.verifierHash, digest(verifier))));
+}
+
+export async function exchangeMobileSignIn(db: Db, code: string, verifier: string) {
+  const flowId = code.slice(0, 36);
+  return db.transaction(async (tx) => {
+    const [request] = await tx.select().from(mobileSignInRequests).where(and(mobileSignInOpen(flowId),
+      eq(mobileSignInRequests.codeHash, digest(code)), eq(mobileSignInRequests.verifierHash, digest(verifier)),
+    )).for("update");
+    if (!request?.approvedUserId || !request.approvedSessionId
+      || !await lockDeviceBrowser(tx, request.approvedUserId, request.approvedSessionId)) return undefined;
+    const [used] = await tx.delete(mobileSignInRequests).where(mobileSignInOpen(flowId)).returning({ name: mobileSignInRequests.name });
+    if (used) return insertDeviceKey(tx, request.approvedUserId, used.name);
+  });
+}
+
+export async function purgeExpiredMobileSignIns(db: Db) {
+  await db.delete(mobileSignInRequests).where(lte(mobileSignInRequests.expiresAt, sql`clock_timestamp()`));
 }
 
 export async function findDeviceUser(db: Db, key: string) {

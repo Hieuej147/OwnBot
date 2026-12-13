@@ -242,6 +242,17 @@ export const hostDeviceKeys = pgTable("host_device_keys", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [index("host_device_keys_user_idx").on(table.userId)]);
 
+export const mobileSignInRequests = pgTable("mobile_sign_in_requests", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  verifierHash: text("verifier_hash").notNull(),
+  codeHash: text("code_hash").unique(),
+  // Keep the approval's identity even if the session or user is removed before exchange.
+  approvedUserId: uuid("approved_user_id"),
+  approvedSessionId: uuid("approved_session_id"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [index("mobile_sign_in_requests_expiry_idx").on(table.expiresAt)]);
+
 export const mobilePushTokens = pgTable("mobile_push_tokens", {
   id: uuid("id").primaryKey().defaultRandom(),
   deviceId: uuid("device_id").notNull().unique().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),

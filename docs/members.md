@@ -30,4 +30,6 @@ Open a person’s access settings in **People** to manage which bots they can us
 
 Use **People** to change a role, revoke access, or restore a revoked person. Review the account’s active sessions and device keys before revoking an individual credential. **Sign-in activity** shows recent sign-ins and refusals. Use the audit view for governance actions.
 
-Members can create and revoke their own keys under **Settings → Devices**. Give the key a name, then copy the one-time value into the OwnBot app. The list shows when each active key was created and last used. See [Client API contracts](../packages/contracts/README.md#device-authentication) for device authentication.
+To sign in on a phone, enter your host address in the OwnBot app and tap **Sign in**. Sign in to the host in your browser if prompted, then check the device name and tap **Allow**. The app keeps the host address for next time.
+
+Browser sign-in creates a device key that lasts 90 days. **Settings → Devices** shows when each active key was created and last used and lets you revoke it. You can also create a key there, copy its one-time value, and choose **Use a device key** in the app. See [Client API contracts](../packages/contracts/README.md#device-authentication) for device authentication.

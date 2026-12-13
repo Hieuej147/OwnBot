@@ -2,7 +2,9 @@
 
 OwnBot mobile opens chats from your OwnBot host and streams new replies.
 
-Use an OwnBot host with provider sign-in. In the web app, open **Settings → Devices**, name the phone, and copy the device key into the app. Enter the host's HTTPS origin. A device key is displayed once. Sign out on the phone or revoke the device on the web to end access and remove its push registration.
+Use an OwnBot host with provider sign-in. Enter its HTTPS origin and tap **Sign in**. In your browser, sign in to the host if prompted, check the device name and tap **Allow**. If your browser stays open, tap **Return to OwnBot**. The app remembers the host address and saves the device key in secure storage.
+
+To enter a key manually, create one in the web app under **Settings → Devices**, then choose **Use a device key** in the mobile app. Device keys expire after 90 days. Sign out on the phone or revoke the device on the web to end access and remove its push registration.
 
 ## Build a signed Android APK
 
@@ -40,7 +42,7 @@ EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 EXPO_NO_DOTENV=1 pnpm --filter @ownbot/mobile
 pnpm --filter @ownbot/mobile android
 ```
 
-Enter the host's HTTPS origin and tap **Continue**. Open **Device settings** on your host to create a key, paste it into the app, and tap **Connect**. Open a chat from the list or use **New chat** to pick a bot. In development, `http://10.0.2.2:<port>` reaches a local host from the standard Android emulator. The host must accept Bearer device keys. Development builds may also connect to HTTP loopback.
+Sign in and open a chat from the list, or use **New chat** to pick a bot. In development, `http://10.0.2.2:<port>` reaches a local host from the standard Android emulator. The host must accept Bearer device keys. Development builds may also connect to HTTP loopback. A single-user host without an identity provider shows a message when you try browser sign-in.
 
 The Maestro flows in `.maestro/` expect a test host and seeded chat, with a fresh test device key for the flow that signs out. The streaming flow also expects a fixture reply and a second prompt that keeps a run open long enough to stop it.
 

@@ -13,7 +13,9 @@ const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
  */
 export function requestCorrelation(): MiddlewareHandler {
   return async (c, next) => {
-    const sent = c.req.header("x-request-id");
+    // Use a server ID on the sign-in endpoints so a misplaced credential cannot become a log field.
+    const mobileSignIn = c.req.path.startsWith("/api/device-sign-in/") || c.req.path.startsWith("/api/me/devices/sign-in/");
+    const sent = mobileSignIn ? undefined : c.req.header("x-request-id");
     const correlationId = sent !== undefined && REQUEST_ID.test(sent) ? sent : crypto.randomUUID();
     await runWithLogContext({ correlationId }, next);
     // After next(): a route may return its own Response, which only then is c.res.

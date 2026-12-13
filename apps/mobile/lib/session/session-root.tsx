@@ -9,12 +9,19 @@ import { mobileBotsKey, mobileChatsKey } from "../inbox/inbox";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
 import type { SavedChats } from "../saved/saved-chats";
 import { createSessionController, SessionProvider } from "./session";
+import { createBrowserSignIn } from "./browser-sign-in";
+import { pendingBrowserSignIn } from "./browser-sign-in-link";
 import { createMobileAttachmentDrafts } from "../files/chat-upload-store";
 
 const storageKey = "ownbot.device-session.v1";
+const browserStorageKey = "ownbot.browser-sign-in.v1";
 const storeOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 type Controller = ReturnType<typeof createSessionController>;
-type AuthValue = { state: ReturnType<Controller["getState"]>; connect: Controller["connect"]; foreground?: AbortSignal };
+type BrowserSignIn = ReturnType<typeof createBrowserSignIn>;
+type AuthValue = {
+  state: ReturnType<Controller["getState"]>; connect: Controller["connect"]; foreground?: AbortSignal;
+  browserSignIn: BrowserSignIn; browserState: ReturnType<BrowserSignIn["getState"]>;
+};
 type Services = { changes: ChangeFeed; saved: SavedChats; drafts: Map<string, string>;
   attachmentDrafts: ReturnType<typeof createMobileAttachmentDrafts>; lifetime: AbortSignal };
 const AuthContext = createContext<AuthValue | null>(null);
@@ -35,11 +42,33 @@ export function SessionRoot({ children }: { children: ReactNode }) {
     clearData: async () => { client.clear(); await clearSavedChats(); },
   }));
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
+  const [browserSignIn] = useState(() => createBrowserSignIn({
+    transport: expoFetch, development: __DEV__, connect: controller.connect,
+    read: () => SecureStore.getItemAsync(browserStorageKey, storeOptions),
+    write: (value) => SecureStore.setItemAsync(browserStorageKey, value, storeOptions),
+  }));
+  const browserState = useSyncExternalStore(browserSignIn.subscribe, browserSignIn.getState);
+  const callback = useSyncExternalStore(pendingBrowserSignIn.subscribe, pendingBrowserSignIn.current);
   const foreground = useForeground();
   useEffect(() => { controller.setForeground(foreground); }, [controller, foreground]);
+  useEffect(() => { void browserSignIn.restore(); }, [browserSignIn]);
+  useEffect(() => {
+    if (!callback || state.status === "loading" || !foreground || foreground.aborted) return;
+    const code = pendingBrowserSignIn.take();
+    if (code && state.status === "signed-out") void browserSignIn.complete(code, foreground);
+  }, [browserSignIn, callback, foreground, state.status]);
   const session = state.status === "signed-in" ? state.session : undefined;
   const lifetime = state.status === "signed-in" ? state.lifetime : undefined;
   const origin = session?.origin;
+  useEffect(() => {
+    if (!origin) return;
+    let current = true;
+    void browserSignIn.restore().then(() => {
+      const remembered = browserSignIn.getState();
+      if (current && (remembered.origin !== origin || remembered.pending)) return browserSignIn.rememberHost(origin);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [browserSignIn, origin]);
   const userId = session?.userId;
   const services = useMemo(() => origin && userId && lifetime ? {
     changes: createChangeFeed(), saved: savedChatsFor(origin, userId, lifetime), drafts: new Map<string, string>(),
@@ -67,7 +96,7 @@ export function SessionRoot({ children }: { children: ReactNode }) {
 
   return (
     <QueryClientProvider client={client}>
-      <AuthContext.Provider value={{ state, connect: controller.connect, foreground }}>
+      <AuthContext.Provider value={{ state, connect: controller.connect, foreground, browserSignIn, browserState }}>
         <SessionProvider value={session}>
           <ServicesContext.Provider value={services}>{children}</ServicesContext.Provider>
         </SessionProvider>

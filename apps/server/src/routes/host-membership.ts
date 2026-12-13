@@ -1,12 +1,16 @@
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import type { ZodType } from "zod";
 import {
   HostAccessBodySchema, HostAccessResponseSchema, HostDeviceBodySchema, HostDeviceCreatedSchema,
   HostInviteBodySchema, HostInviteCreatedSchema, HostInvitesResponseSchema, HostSessionSchema, HostSessionsResponseSchema,
   HostBotAccessBodySchema, HostMemberProvidersSchema, ProviderIdSchema,
   MobilePushBodySchema, MobilePushRegistrationSchema, MobilePushStatusSchema,
+  MobileSignInDecisionSchema, MobileSignInExchangeSchema, MobileSignInFlowSchema, MobileSignInPendingSchema,
+  MobileSignInReturnSchema, MobileSignInStartSchema,
 } from "@ownbot/contracts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { limitRequestBody } from "../http/request-body-limit.ts";
+import type { CheckRequestBudget } from "../http/request-limits.ts";
 import { HostMembershipError, type HostMembershipService } from "../services/host-membership.ts";
 import { requireAdmin } from "./admin-guard.ts";
 import { parseBody, parseBotId } from "./bots.ts";
@@ -102,6 +106,15 @@ export function deviceRoutes(service: HostMembershipService): Hono {
     c.header("Cache-Control", "no-store");
     return c.json(HostDeviceCreatedSchema.parse(await service.createDeviceKey(c.get("actor"), sessionId, name)), 201);
   });
+  app.post("/sign-in/request", mobileSignInBrowser, async (c) => {
+    const { flowId } = await mobileSignInBody(c, MobileSignInFlowSchema);
+    return c.json(MobileSignInStartSchema.parse(await service.mobileSignInRequest(flowId)));
+  });
+  app.post("/sign-in/decision", mobileSignInBrowser, async (c) => {
+    const { flowId, decision } = await mobileSignInBody(c, MobileSignInDecisionSchema);
+    const result = await service.decideMobileSignIn(c.get("actor"), c.get("browserSessionId")!, flowId, decision);
+    return c.json(MobileSignInReturnSchema.parse(result));
+  });
   app.delete("/current", async (c) => {
     const actor = c.get("actor");
     await service.revokeSession(actor, actor.id, currentDevice(c), "device");
@@ -125,6 +138,46 @@ export function deviceRoutes(service: HostMembershipService): Hono {
   app.delete("/:id", async (c) => {
     const actor = c.get("actor");
     await service.revokeSession(actor, actor.id, id(c.req.param("id")), "device");
+    return c.body(null, 204);
+  });
+  return app;
+}
+
+const mobileSignInBrowser: MiddlewareHandler = async (c, next) => {
+  c.header("Cache-Control", "no-store");
+  if (c.get("credential") !== "browser" || !c.get("browserSessionId")) throw new AuthRequestError("forbidden");
+  await next();
+};
+
+async function mobileSignInBody<T>(c: Context, schema: ZodType<T>): Promise<T> {
+  const mediaType = c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") throw new HostMembershipError("not_found");
+  const input = schema.safeParse(await c.req.json().catch(() => undefined));
+  if (!input.success) throw new HostMembershipError("not_found");
+  return input.data;
+}
+
+/** Uses the flow credentials in the request body, without browser cookies or a device key. */
+export function publicMobileSignInRoutes(service: HostMembershipService, enabled: boolean, checkBudget: CheckRequestBudget): Hono {
+  const app = new Hono();
+  const limit: MiddlewareHandler = async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    checkBudget(c);
+    if (!enabled) throw new HostMembershipError("not_found");
+    c.req.raw = await limitRequestBody(c.req.raw, 1024);
+    await next();
+  };
+  app.post("/begin", limit, async (c) => {
+    const { name } = await mobileSignInBody(c, MobileSignInStartSchema);
+    return c.json(MobileSignInPendingSchema.parse(await service.beginMobileSignIn(name)), 201);
+  });
+  app.post("/exchange", limit, async (c) => {
+    const { code, verifier } = await mobileSignInBody(c, MobileSignInExchangeSchema);
+    return c.json(HostDeviceCreatedSchema.parse(await service.exchangeMobileSignIn(code, verifier)), 201);
+  });
+  app.post("/cancel", limit, async (c) => {
+    const { flowId, verifier } = await mobileSignInBody(c, MobileSignInPendingSchema);
+    await service.cancelMobileSignIn(flowId, verifier);
     return c.body(null, 204);
   });
   return app;

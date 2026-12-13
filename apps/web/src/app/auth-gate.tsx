@@ -2,7 +2,11 @@ import { type ComponentProps, type ReactNode, useEffect, useState, useSyncExtern
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconAlertCircle, IconArrowUpRight, IconBrandGoogle, IconBrandWindows, IconKey, IconLoader2, IconMailForward, IconShieldLock } from "@tabler/icons-react";
 import { queryKeys } from "@ownbot/client-core";
-import { HOST_INVITATION_REQUIRED, HostInviteCodeSchema, type AuthProviderId } from "@ownbot/contracts";
+import {
+  HOST_INVITATION_REQUIRED, HostInviteCodeSchema, MOBILE_SIGN_IN_PAGE, MOBILE_SIGN_IN_RETURN,
+  MobileSignInFlowSchema, type AuthProviderId,
+} from "@ownbot/contracts";
+import { decideMobileSignIn, mobileSignInRequest } from "../api/devices";
 import { acceptInvitation, ApiError, getAuthConfig, getMe, onUnauthorized, startSignIn } from "../lib/auth/queries";
 import { Avatar } from "../components/bots/bot-avatar";
 import { Button } from "../components/ui/button";
@@ -10,7 +14,7 @@ import { Input } from "../components/ui/input";
 import { ONE_SHOT_MS, type AvatarMotionId } from "../lib/avatar/avatar-motion";
 import { useChangeEvents } from "../lib/use-change-events";
 import { AttachmentDraftsProvider } from "../lib/chat/attachment-drafts";
-import { invitationCode, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
+import { browserPath, invitationCode, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
 
 /** Where the browser goes to sign in; tests replace it. */
 export type Navigate = (url: string) => void;
@@ -96,6 +100,13 @@ function AuthNotice({ children }: { children: ReactNode }) {
   );
 }
 
+function mobileSignInFlow() {
+  if (browserPath() !== MOBILE_SIGN_IN_PAGE) return undefined;
+  return MobileSignInFlowSchema.shape.flowId.safeParse(
+    new URLSearchParams(window.location.hash.slice(1)).get("flow"),
+  ).data;
+}
+
 /**
  * Shows the app to a signed-in person (or the single user) and the sign-in page otherwise.
  * Any 401 later (session ended elsewhere, revoked, expired) brings the sign-in
@@ -106,6 +117,7 @@ export default function AuthGate({ children, navigate = navigateAway }: { childr
   const [signedOut, setSignedOut] = useState(false);
   const me = useQuery({ queryKey: queryKeys.me, queryFn: getMe, retry: false, staleTime: Infinity });
   const invite = useSyncExternalStore(subscribeToInvitationLocation, invitationCode);
+  const mobileFlow = useSyncExternalStore(subscribeToInvitationLocation, mobileSignInFlow);
   useEffect(() => {
     if (me.isSuccess) return onUnauthorized(() => setSignedOut(true));
   }, [me.isSuccess]);
@@ -125,19 +137,76 @@ export default function AuthGate({ children, navigate = navigateAway }: { childr
       </div>
     </AuthScreen>
   );
+  if (browserPath() === MOBILE_SIGN_IN_PAGE) return <MobileSignInApproval key={mobileFlow} flowId={mobileFlow} navigate={navigate} />;
   return <AuthenticatedAppFrame>{children}</AuthenticatedAppFrame>;
+}
+
+function MobileSignInApproval({ flowId, navigate }: { flowId?: string; navigate: Navigate }) {
+  const request = useQuery({
+    queryKey: ["mobileSignIn", flowId], queryFn: () => mobileSignInRequest(flowId!),
+    enabled: Boolean(flowId), retry: false, gcTime: 0,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<"expired" | "failed">();
+  const [result, setResult] = useState<{ decision: "allow" | "cancel"; url: string }>();
+
+  async function decide(decision: "allow" | "cancel") {
+    if (!flowId || busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const { code } = await decideMobileSignIn(flowId, decision);
+      const url = `${MOBILE_SIGN_IN_RETURN}?code=${encodeURIComponent(code)}`;
+      setResult({ decision, url });
+      try { navigate(url); } catch { /* The return link also works with a direct click. */ }
+    } catch (failure) {
+      setError(failure instanceof ApiError && failure.status === 404 ? "expired" : "failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (result) return (
+    <AuthScreen title={result.decision === "allow" ? "Device approved" : "Sign-in cancelled"}>
+      <a href={result.url} rel="noreferrer"
+        className="flex min-h-12 items-center justify-center rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/80">
+        Return to OwnBot
+      </a>
+    </AuthScreen>
+  );
+  const expired = !flowId || error === "expired" || (request.error instanceof ApiError && request.error.status === 404);
+  return (
+    <AuthScreen title="Allow this device?" motion={expired ? "failed" : "idle"}>
+      {expired ? <AuthNotice>This request has expired or is no longer available. Start again in the OwnBot app.</AuthNotice>
+        : request.isError ? <div className="space-y-3">
+          <AuthNotice>Could not check this device request.</AuthNotice>
+          <Button type="button" variant="outline" onClick={() => void request.refetch()}>Try again</Button>
+        </div>
+        : request.data ? <div className="space-y-4">
+          <p className="text-center text-sm text-muted-foreground">
+            Allow <bdi className="break-all font-semibold text-foreground">{request.data.name}</bdi> to sign in to this host.
+          </p>
+          {error === "failed" && <AuthNotice>Could not finish this request. Try again.</AuthNotice>}
+          <div className="grid grid-cols-2 gap-3">
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void decide("cancel")}>Cancel</Button>
+            <Button type="button" disabled={busy} onClick={() => void decide("allow")}>Allow</Button>
+          </div>
+        </div>
+        : <AuthStatus>Checking this device request…</AuthStatus>}
+    </AuthScreen>
+  );
 }
 
 function SignInPage({ invited, navigate }: { invited: boolean; navigate: Navigate }) {
   const config = useQuery({ queryKey: queryKeys.authConfig, queryFn: getAuthConfig, retry: false });
   const [busy, setBusy] = useState<AuthProviderId | null>(null);
   const [failed, setFailed] = useState(false);
-  const { error, returnTo } = signInLocation();
+  const { error } = signInLocation();
   const signIn = async (provider: AuthProviderId) => {
     setBusy(provider);
     setFailed(false);
     try {
-      await startSignIn(provider, returnTo, navigate);
+      await startSignIn(provider, signInLocation().returnTo, navigate);
     } catch {
       setFailed(true);
       setBusy(null);
@@ -200,7 +269,7 @@ function AcceptInvitation({ fromLink }: { fromLink: string }) {
     setError(null);
     try {
       await acceptInvitation(invitation.data.code);
-      replaceBrowserLocation(paths.root);
+      replaceBrowserLocation(browserPath() === MOBILE_SIGN_IN_PAGE ? signInLocation().returnTo : paths.root);
     } catch (failure) {
       setError(failure instanceof ApiError && failure.status === 404
         ? "This invitation is unavailable for your account. Check your email address or ask the host owner for a new link."

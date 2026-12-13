@@ -8,7 +8,7 @@ name: Sign in, open an existing chat, start a new chat, and sign out
     id: host-address
 - inputText: ${OWNBOT_MOBILE_HOST}
 - tapOn:
-    id: host-continue
+    id: use-device-key
 - assertVisible: Open device settings
 - tapOn:
     id: device-key
@@ -47,4 +47,4 @@ name: Sign in, open an existing chat, start a new chat, and sign out
     id: sign-out
 - tapOn: Sign out
 - assertVisible:
-    id: host-address
+    id: browser-sign-in

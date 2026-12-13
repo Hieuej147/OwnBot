@@ -41,6 +41,10 @@ export function describeAuthEvent(event: AuthEvent): string {
       return `${who(event.actor)} revoked a session for ${who(event.person)}`;
     case "session.device_key_created":
       return `${who(event.actor)} created a device key`;
+    case "session.mobile_sign_in_approved":
+      return `${who(event.actor)} approved a mobile sign-in`;
+    case "session.mobile_sign_in_cancelled":
+      return `${who(event.actor)} cancelled a mobile sign-in`;
     case "person.access_restored":
       return `${who(event.actor)} restored access for ${who(event.person)}`;
   }

@@ -63,6 +63,8 @@ export const AUTH_AUDIT_EVENT_TYPES = [
   "person.mcp_access_changed",
   "session.revoked",
   "session.device_key_created",
+  "session.mobile_sign_in_approved",
+  "session.mobile_sign_in_cancelled",
 ] as const;
 export type AuthAuditEventType = (typeof AUTH_AUDIT_EVENT_TYPES)[number];
 

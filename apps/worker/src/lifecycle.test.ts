@@ -1,4 +1,4 @@
-import { heartbeatWorker, purgeExpiredAuditEvents, type Db } from "@ownbot/db";
+import { heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, type Db } from "@ownbot/db";
 import { SANDBOX_IDLE_MS } from "@ownbot/contracts";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeSandboxProvider } from "@ownbot/adapters";
@@ -16,6 +16,7 @@ vi.mock("@ownbot/db", () => ({
   heartbeatWorker: vi.fn(async () => {}),
   promoteQueuedRoutineExecutions: vi.fn(async () => {}),
   purgeExpiredAuditEvents: vi.fn(async () => ({ count: 0, cutoff: new Date("2026-01-01T00:00:00Z") })),
+  purgeExpiredMobileSignIns: vi.fn(async () => {}),
   reconcileRoutineNotifications: vi.fn(async () => {}),
   repairRoutineWakeups: vi.fn(async () => {}),
 }));
@@ -43,7 +44,9 @@ test("audit retention is disabled for unset and empty settings", async () => {
   const { lifecycle } = fixture(undefined, readAuditRetentionDays(""));
   try {
     await lifecycle.start();
+    expect(purgeExpiredMobileSignIns).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(30_000);
+    expect(purgeExpiredMobileSignIns).toHaveBeenCalledTimes(2);
     expect(purgeExpiredAuditEvents).not.toHaveBeenCalled();
   } finally {
     await lifecycle.stop();

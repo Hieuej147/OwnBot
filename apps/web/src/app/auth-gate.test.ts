@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act, createElement } from "react";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
+import { MOBILE_SIGN_IN_PAGE, MOBILE_SIGN_IN_RETURN } from "@ownbot/contracts";
 import { alerts, button, click, field, mount, settled, submit, type, type Mounted } from "../components/bots/connectors/test-dom";
 import { ONE_SHOT_MS } from "../lib/avatar/avatar-motion";
 import { getMe } from "../lib/auth/queries";
@@ -144,6 +145,60 @@ test("no session: the sign-in page lists the deployment's providers, and a click
   expect(start[1]).toMatchObject({ method: "POST", credentials: "same-origin" });
   expect(JSON.parse(String(start[1]!.body))).toMatchObject({ provider: "oidc", callbackURL: "http://localhost/" });
   expect(navigate).toHaveBeenCalledWith("https://accounts.example/authorize?state=s");
+});
+
+const flowId = "11111111-1111-4111-8111-111111111112";
+const mobileSignInPage = `${MOBILE_SIGN_IN_PAGE}#flow=${flowId}`;
+const mobileRequest = "/api/me/devices/sign-in/request";
+const mobileDecision = "/api/me/devices/sign-in/decision";
+
+test("signing in with the provider returns the browser to the same device approval", async () => {
+  window.history.replaceState(null, "", mobileSignInPage);
+  answers["/api/me"] = { status: 401, body: { error: "unauthorized" } };
+  const page = await show();
+  await click(button(page, "Continue with Google"));
+  const request = fetchMock.mock.calls.find(([url]) => url === "/api/auth/sign-in/social")?.[1];
+  expect(JSON.parse(String(request?.body))).toMatchObject({
+    callbackURL: `http://localhost${mobileSignInPage}`,
+  });
+  expect(fetchMock.mock.calls.some(([url]) => url === mobileRequest)).toBe(false);
+});
+
+test.each([
+  { buttonName: "Allow", decision: "allow", heading: "Device approved" },
+  { buttonName: "Cancel", decision: "cancel", heading: "Sign-in cancelled" },
+])("renders the device name as plain text and returns to the app after $buttonName", async ({ buttonName, decision, heading }) => {
+  const name = '<img src=x onerror="alert(1)"> 📱';
+  const code = `${flowId}.${"c".repeat(43)}`;
+  window.history.replaceState(null, "", mobileSignInPage);
+  answers["/api/me"] = { status: 200, body: ME };
+  answers[mobileRequest] = { status: 200, body: { name } };
+  answers[mobileDecision] = { status: 200, body: { code } };
+  const page = await show();
+  expect(page.querySelector("bdi")?.textContent).toBe(name);
+  expect(page.querySelector("bdi img")).toBeNull();
+  expect(fetchMock.mock.calls.some(([url]) => url === mobileDecision)).toBe(false);
+
+  await click(button(page, buttonName));
+  const request = fetchMock.mock.calls.find(([url]) => url === mobileDecision)?.[1];
+  expect(JSON.parse(String(request?.body))).toEqual({ flowId, decision });
+  expect(page.querySelector("h1")?.textContent).toBe(heading);
+  const returned = `${MOBILE_SIGN_IN_RETURN}?code=${code}`;
+  expect(navigate).toHaveBeenCalledWith(returned);
+  expect(page.querySelector("a")?.getAttribute("href")).toBe(returned);
+});
+
+test.each(["before opening", "while deciding"])("an approval request that expires %s asks the person to restart", async (when) => {
+  window.history.replaceState(null, "", mobileSignInPage);
+  answers["/api/me"] = { status: 200, body: ME };
+  const expired = { status: 404, body: { error: "not_found" } };
+  answers[mobileRequest] = when === "before opening" ? expired : { status: 200, body: { name: "My phone" } };
+  answers[mobileDecision] = expired;
+  const page = await show();
+  if (when === "while deciding") await click(button(page, "Allow"));
+  expect(alerts(page)).toContain("This request has expired or is no longer available. Start again in the OwnBot app.");
+  expect(page.querySelector("button")).toBeNull();
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 test("a provider request failure is announced and a retry returns the avatar to Waiting", async () => {
