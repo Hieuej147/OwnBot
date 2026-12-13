@@ -42,7 +42,7 @@ pnpm --filter @ownbot/mobile android
 
 Enter the host's HTTPS origin and tap **Continue**. Open **Device settings** on your host to create a key, paste it into the app, and tap **Connect**. Open a chat from the list or use **New chat** to pick a bot. In development, `http://10.0.2.2:<port>` reaches a local host from the standard Android emulator. The host must accept Bearer device keys. Development builds may also connect to HTTP loopback.
 
-Use **Show 500 samples** in a development build to exercise the message list with local sample rows. The Maestro flows in `.maestro/` expect a test host and seeded chat, with a fresh test device key for the flow that signs out. The streaming flow also expects a fixture reply and a second prompt that keeps a run open long enough to stop it.
+The Maestro flows in `.maestro/` expect a test host and seeded chat, with a fresh test device key for the flow that signs out. The streaming flow also expects a fixture reply and a second prompt that keeps a run open long enough to stop it.
 
 ## Code layout
 

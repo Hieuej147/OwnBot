@@ -34,7 +34,11 @@ export function Disclosure({ label, children, initiallyOpen = false, testID }: {
   </View>;
 }
 
-export function CodeBlock({ code, language, complete = true }: { code: string; language?: string | undefined; complete?: boolean }) {
+/** `wrap` shows long lines in full. Use it where a person decides from the text, so that nothing is hidden past the edge. */
+export function CodeBlock({ code, language, complete = true, wrap = false }: {
+  code: string; language?: string | undefined; complete?: boolean; wrap?: boolean;
+}) {
+  const text = <Text selectable className="px-3 pb-3 font-mono text-sm text-foreground">{code}</Text>;
   return <View className="overflow-hidden rounded-lg border border-border bg-muted">
     <View className="flex-row items-center pl-3">
       <Text className="flex-1 text-muted-foreground">{language || "Code"}</Text>
@@ -43,8 +47,6 @@ export function CodeBlock({ code, language, complete = true }: { code: string; l
         <Icon name="copy" className={complete ? "text-foreground" : "text-muted-foreground"} size={19} />
       </Pressable>
     </View>
-    <ScrollView horizontal keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-      <Text selectable className="px-3 pb-3 font-mono text-sm text-foreground">{code}</Text>
-    </ScrollView>
+    {wrap ? text : <ScrollView horizontal keyboardShouldPersistTaps="handled" nestedScrollEnabled>{text}</ScrollView>}
   </View>;
 }
