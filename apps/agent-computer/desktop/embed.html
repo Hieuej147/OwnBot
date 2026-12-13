@@ -3,6 +3,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OwnBot computer</title>
     <style>
       html,
@@ -187,7 +188,7 @@
       if (!viewCapability) {
         window.addEventListener("message", (event) => {
           if (event.source === window.parent && typeof event.data?.ownbotScreenInput === "boolean") {
-            rfb.viewOnly = !event.data.ownbotScreenInput;
+            setInput(event.data.ownbotScreenInput);
           }
         });
       }
@@ -195,13 +196,24 @@
       rfb.clipViewport = false;
       attachRemoteClipboardCopy(rfb);
       if (!viewCapability) attachHostClipboardPaste(rfb);
-      if (!viewCapability && (isTouchBrowser() || window.__ownbotNativeKeys)) {
+      let detachTouchControls;
+      // The controls refuse a view-only connection, so they attach only once the app allows input.
+      function setInput(on) {
+        rfb.viewOnly = !on;
+        if (!on) {
+          detachTouchControls?.();
+          detachTouchControls = undefined;
+        } else if (!detachTouchControls && (isTouchBrowser() || window.__ownbotNativeKeys)) {
+          detachTouchControls = attachTouchControls();
+        }
+      }
+      function attachTouchControls() {
         const keyboardInput = document.getElementById("mobile-keyboard-input");
-        attachMobilePaste(rfb, {
+        const detachPaste = attachMobilePaste(rfb, {
           button: document.getElementById("mobile-paste"),
           fallbackFocus: keyboardInput,
         });
-        attachMobileKeyboard(rfb, {
+        const detachKeyboard = attachMobileKeyboard(rfb, {
           button: document.getElementById("mobile-keyboard"),
           input: keyboardInput,
           keyBar: document.getElementById("mobile-key-bar"),
@@ -210,10 +222,19 @@
           lookupKeysym: keysyms.lookup,
           pasteText: (text) => pasteHostText(rfb, text),
         });
-        attachMobileTrackpad(rfb, {
+        const detachTrackpad = attachMobileTrackpad(rfb, {
           button: document.getElementById("mobile-trackpad"),
           surface: document.getElementById("screen"),
         });
+        return () => {
+          detachPaste();
+          detachKeyboard();
+          detachTrackpad();
+          keyboardInput.blur();
+          for (const id of ["mobile-paste", "mobile-keyboard", "mobile-trackpad", "mobile-key-bar"]) {
+            document.getElementById(id).hidden = true;
+          }
+        };
       }
     </script>
   </head>

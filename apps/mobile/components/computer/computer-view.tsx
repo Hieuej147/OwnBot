@@ -28,6 +28,8 @@ export function ComputerView({ session, busy, onRetry }: { session: ScreenSessio
     if (nativeEvent.data === "connected") {
       setConnection("connected");
       view.current?.injectJavaScript(allowInput(control));
+      // The page handles every touch itself, so Android never focuses the view. Without focus the keyboard stays closed.
+      if (control) view.current?.requestFocus();
     } else if (nativeEvent.data === "disconnected") setConnection("failed");
   }
   if (!uri) return <View className="flex-1 items-center justify-center bg-muted p-5">
