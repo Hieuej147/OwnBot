@@ -9,6 +9,7 @@ The web app uses this package to normalize history and fold live and resumed eve
 | [src/resume-fold.ts](src/resume-fold.ts) | Fold resumed events into the current view. |
 | [src/normalize-snapshots.ts](src/normalize-snapshots.ts) | Normalize snapshots before rendering. |
 | [src/query-keys.ts](src/query-keys.ts) | Shared query cache keys. |
+| [src/thread-read.ts](src/thread-read.ts) | Choose which displayed chat position to mark read during a visit. |
 
 This library has no runtime settings or package scripts. Verify changes from the root.
 

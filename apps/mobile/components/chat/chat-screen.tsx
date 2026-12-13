@@ -1,12 +1,16 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react-native";
+import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
 import { useThreadRuntime } from "../../lib/chat/use-thread-runtime";
+import { useChatRead } from "../../lib/chat/use-chat-read";
+import { useApprovalInbox, useSecretRequests } from "../../lib/approvals/queries";
+import { foregroundRequest } from "../../lib/api/host";
 import { parseThreadId } from "../../lib/inbox/chat-link";
 import { getChat, mobileChatsKey } from "../../lib/inbox/inbox";
 import type { SavedChats } from "../../lib/saved/saved-chats";
@@ -45,7 +49,10 @@ function OpenChat({ id }: { id: string }) {
   const { saved, lifetime, changes } = useSessionServices();
   const [cached, setCached] = useState<Awaited<ReturnType<SavedChats["readChat"]>>>();
   const chat = useQuery({ queryKey: ["mobile", "chat", id], enabled: focused && !!foreground,
-    queryFn: ({ signal }) => getChat(request, id, signal), staleTime: 30_000 });
+    queryFn: ({ signal }) => {
+      if (!foreground) throw new DOMException("The app is in the background.", "AbortError");
+      return getChat(foregroundRequest(request, foreground), id, signal);
+    }, staleTime: 30_000 });
   const { refetch } = chat;
   const denied = chat.error instanceof HostResponseError && (chat.error.status === 404 || chat.error.status === 403);
 
@@ -68,13 +75,14 @@ function OpenChat({ id }: { id: string }) {
 
   function back() { if (router.canGoBack()) router.back(); else router.replace("/"); }
 
-  const listed = client.getQueryData<ThreadPage>(mobileChatsKey)?.threads.find((thread) => thread.id === id);
+  const listed = client.getQueryData<InfiniteData<ThreadPage>>(mobileChatsKey)?.pages
+    .flatMap(({ threads }) => threads).find((thread) => thread.id === id);
   const thread = chat.data ?? listed ?? cached?.thread;
   return (
     <SafeArea className="flex-1 bg-background">
       <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
         {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
-          onBack={back} initial={cached?.history} /> : <>
+          focused={focused} onBack={back} initial={cached?.history} /> : <>
           <ScreenHeader title="Chat" back={back} />
           {chat.isError ? <View className="gap-2 px-4 py-2">
             <Text accessibilityRole="alert" className="text-destructive">
@@ -88,10 +96,18 @@ function OpenChat({ id }: { id: string }) {
   );
 }
 
-export function ChatScreen({ thread, request, foreground, onBack, initial }: {
+function VisibleRunInterrupt({ id, onVisible }: { id: string | undefined; onVisible: (id: string | undefined) => void }) {
+  const interrupts = useAgUiInterrupts();
+  const visible = id && interrupts.some((interrupt) => interrupt.id === id) ? id : undefined;
+  useLayoutEffect(() => { onVisible(visible); }, [onVisible, visible]);
+  return null;
+}
+
+export function ChatScreen({ thread, request, foreground, focused, onBack, initial }: {
   thread: ThreadRecord;
   request: HostRequest;
   foreground: AbortSignal | undefined;
+  focused: boolean;
   onBack: () => void;
   initial?: ThreadHistoryResponse;
 }) {
@@ -100,20 +116,36 @@ export function ChatScreen({ thread, request, foreground, onBack, initial }: {
   const [samples, setSamples] = useState(false);
   const [options, setOptions] = useState(false);
   const [calling, setCalling] = useState(false);
+  const [visibleSeq, setVisibleSeq] = useState<number>();
+  const [visibleInterruptId, setVisibleInterruptId] = useState<string>();
+  const approvals = useApprovalInbox();
+  const secrets = useSecretRequests();
+  const target = chat.readView?.readTarget;
+  const interruptId = target?.kind === "interrupt" ? target.id : undefined;
+  const waiting = !!interruptId && (visibleInterruptId === interruptId ||
+    approvals.data?.some((item) => item.interruptId === interruptId) ||
+    secrets.data?.some((item) => item.id === interruptId));
+  const delivery = target?.kind === "delivery" ? chat.readView?.mailbox?.find((item) => item.deliveryId === target.id) : undefined;
+  const readPosition = chat.readView?.readPosition;
+  const displayed = interruptId ? !!waiting : readPosition !== undefined && visibleSeq === readPosition.seq;
+  const suppressRead = useChatRead(thread.id, readPosition, focused, foreground, request, displayed && !options && !calling);
   const endCall = useCallback(() => setCalling(false), []);
   const voice = useVoiceStatus().data?.enabled === true;
 
   return (
     <AssistantRuntimeProvider runtime={chat.runtime}>
+      <VisibleRunInterrupt id={interruptId} onVisible={setVisibleInterruptId} />
       <ScreenHeader title={thread.title || "Chat"} back={onBack}>
         {voice && chat.ready && <IconButton icon="phone" label="Start voice call" testID="chat-call" onPress={() => { void allowMicrophone().then((granted) => { if (granted) setCalling(true); }); }} />}
         <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />
       </ScreenHeader>
-      {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} />}
+      {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead} />}
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
       {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
-        <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} />
+        <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} delivery={delivery}
+          readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
+          readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
       </MessageMenuProvider>
       {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
         chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">

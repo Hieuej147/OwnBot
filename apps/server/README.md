@@ -17,6 +17,8 @@ Follow [Development](../../docs/development.md#start-the-stack) to prepare Postg
 
 The API defaults to port `3000`. `GET /health` checks database connectivity. Use the [configuration reference](../../docs/configuration.md) for auth, storage, and relay settings. The [client guide](../../packages/contracts/README.md) lists HTTP and event contracts.
 
+Chat lists include unread state and the bot overview counts unread chats for the signed-in person. Clients update that state using the position from displayed history. A successful change refreshes other devices through the authenticated change feed.
+
 ## Test
 
 ```bash

@@ -11,10 +11,11 @@ export type { Thread, ThreadMessagesResponse };
 const ACTIVE_HISTORY_POLL_MS = 30_000;
 const IDLE_HISTORY_POLL_MS = 60_000;
 
-export function useChatHistory(threadId: string | undefined, poll = false) {
+export function useChatHistory(threadId: string | undefined, poll = false, freshOnMount = false) {
   return useQuery({
     ...threadMessagesQuery(threadId ?? ""),
     enabled: !!threadId,
+    refetchOnMount: freshOnMount ? "always" : true,
     refetchInterval: poll ? (query) => query.state.data?.activeRun ? ACTIVE_HISTORY_POLL_MS : IDLE_HISTORY_POLL_MS : false,
   });
 }

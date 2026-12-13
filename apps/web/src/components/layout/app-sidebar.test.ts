@@ -11,7 +11,7 @@ vi.mock("../bots/bot-avatar", () => ({ Avatar: () => createElement("span", { "da
 notifyManager.setScheduler(queueMicrotask);
 
 const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
-const bot = (n: number, name: string, extra: Partial<Bot> = {}): Bot => ({ id: id(n), name, description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, pendingApprovals: 0, ...extra });
+const bot = (n: number, name: string, extra: Partial<Bot> = {}): Bot => ({ id: id(n), name, description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0, ...extra });
 const bots = [bot(1, "Research", { lastActivityAt: "2026-11-12T00:00:00.000Z", lastMessagePreview: "Found three papers" }), bot(2, "Writer", { pendingApprovals: 2 })];
 const group = { id: id(7), name: "Launch", members: [{ botId: id(1), name: "Research", addedAt: "2026-11-01T00:00:00.000Z" }], instructions: "", leadBotId: null, archivedAt: null, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-12T00:00:00.000Z" };
 const requested: string[] = [];

@@ -390,6 +390,9 @@ export const threads = pgTable(
     memoryDelivered: jsonb("memory_delivered").$type<MemoryContext>(),
     contextCompaction: jsonb("context_compaction").$type<import("@ownbot/contracts").ContextCompactionState>(),
     resetSeq: bigint("reset_seq", { mode: "number" }).notNull().default(0),
+    readSeq: bigint("read_seq", { mode: "number" }).notNull().default(0),
+    replySeq: bigint("reply_seq", { mode: "number" }).notNull().default(0),
+    manualUnreadSeq: bigint("manual_unread_seq", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
@@ -400,6 +403,8 @@ export const threads = pgTable(
     // The chat sidebar (listThreadsForUser): one user's non-archived chats, newest activity first, keyset by
     // (updated_at, id). NULLS FIRST matches the query's ORDER BY ... DESC; drizzle's default NULLS LAST is not used.
     index("threads_user_id_updated_at_idx").on(table.userId, table.updatedAt.desc().nullsFirst(), table.id.desc().nullsFirst()).where(sql`${table.archivedAt} is null`),
+    index("threads_user_bot_unread_idx").on(table.userId, table.botId).where(sql`${table.archivedAt} is null
+      and greatest(${table.replySeq}, ${table.manualUnreadSeq}) > greatest(${table.readSeq}, ${table.resetSeq})`),
     unique("threads_id_user_bot_unique").on(table.id, table.userId, table.botId),
     check("threads_title_source_check", oneOf(table.titleSource, THREAD_TITLE_SOURCES)),
     // A title always has a source, and a source a title.

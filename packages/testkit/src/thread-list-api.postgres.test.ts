@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { eq } from "drizzle-orm";
-import { ThreadPageSchema, ThreadResponseSchema } from "@ownbot/contracts";
-import { deleteUsersByIds, threads } from "@ownbot/db";
+import { BotsResponseSchema, ThreadHistoryResponseSchema, ThreadPageSchema, ThreadReadPositionSchema, ThreadResponseSchema, ThreadsResponseSchema } from "@ownbot/contracts";
+import { appendMessages, deleteUsersByIds, threads } from "@ownbot/db";
 import { type AgentHarness, asUser, createAgentHarness, seedActor } from "@ownbot/testkit";
 
 const enabled = process.env.VERIFY_DATABASE === "1";
@@ -144,6 +144,60 @@ describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
       const hidden = await api(userId, "GET", path);
       expect(hidden.status, path).toBe(404);
       expect(await hidden.json()).toEqual({ error: "not_found" });
+    }
+  });
+
+  test("both lists and the bot count use the displayed cursor without moving the chat", async () => {
+    const owner = await makeActor();
+    const botId = await bot(owner, "Unread");
+    const id = await thread(owner, botId, "Sample chat", 10);
+    const scope = { userId: owner, threadId: id };
+    const path = `/api/threads/${id}`;
+    const read = async (seq: number) => ThreadReadPositionSchema.parse(await (await api(owner, "POST", `${path}/read-state`, { action: "read", seq })).json());
+    const counts = async () => {
+      const { bots } = BotsResponseSchema.parse(await (await api(owner, "GET", "/api/bots")).json());
+      return bots.find((row) => row.id === botId)?.unreadChats;
+    };
+    const { createdAt } = await appendMessages(harness.db, {
+      ...scope, parentId: null, createdAt: new Date(), messages: [{ id: "answer-one", role: "assistant", content: "First reply" }],
+    });
+    const older = ThreadHistoryResponseSchema.parse(await (await api(owner, "GET", `${path}/messages`)).json()).readPosition!;
+    await appendMessages(harness.db, {
+      ...scope, parentId: "answer-one", createdAt, messages: [{ id: "answer-two", role: "assistant", content: "Second reply" }],
+    });
+    const later = ThreadHistoryResponseSchema.parse(await (await api(owner, "GET", `${path}/messages`)).json()).readPosition!;
+    const newerChat = await thread(owner, botId, "Another chat", 0);
+    const before = ThreadPageSchema.parse(await (await api(owner, "GET", "/api/threads")).json()).threads;
+    expect(before.map((row) => [row.id, row.unread])).toEqual([[newerChat, false], [id, true]]);
+    expect(await counts()).toBe(1);
+    expect(await read(older.seq)).toEqual(later);
+    expect(await read(later.seq)).toEqual({ ...later, unread: false });
+    expect(await read(older.seq)).toEqual({ ...later, unread: false });
+    expect(await counts()).toBe(0);
+    expect((await api(owner, "POST", `${path}/read-state`, { action: "read", seq: later.seq + 1 })).status).toBe(400);
+    const manual = ThreadReadPositionSchema.parse(await (await api(owner, "POST", `${path}/read-state`, { action: "unread" })).json());
+    expect(manual).toEqual({ seq: manual.seq, manualUnreadSeq: manual.seq, unread: true });
+    expect(manual.seq).toBeGreaterThan(later.seq);
+    expect(await read(later.seq)).toEqual(manual);
+    expect(await counts()).toBe(1);
+    const perBot = ThreadsResponseSchema.parse(await (await api(owner, "GET", `/api/bots/${botId}/threads`)).json()).threads;
+    expect(perBot.map((row) => [row.id, row.unread])).toEqual([[newerChat, false], [id, true]]);
+    expect(ThreadPageSchema.parse(await (await api(owner, "GET", "/api/threads")).json()).threads).toEqual(before);
+  });
+
+  test("read mutations hide malformed, missing and foreign chats and validate positions", async () => {
+    const owner = await makeActor();
+    const other = await makeActor();
+    const id = await thread(owner, await bot(owner, "Private"), "Private chat", 0);
+    for (const action of [{ action: "unread" }, { action: "read", seq: 0 }, { action: "read", seq: -1 }]) {
+      for (const [actor, candidate] of [[owner, "invalid"], [owner, crypto.randomUUID()], [other, id]] as const) {
+        const reply = await api(actor, "POST", `/api/threads/${candidate}/read-state`, action);
+        expect(reply.status).toBe(404);
+        expect(await reply.json()).toEqual({ error: "not_found" });
+      }
+    }
+    for (const seq of [-1, 0.5, "1", Number.MAX_SAFE_INTEGER + 1]) {
+      expect((await api(owner, "POST", `/api/threads/${id}/read-state`, { action: "read", seq })).status).toBe(400);
     }
   });
 });

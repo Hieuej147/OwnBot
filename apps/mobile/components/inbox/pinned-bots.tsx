@@ -29,9 +29,13 @@ export function PinnedBots({ bots, openChat }: { bots: Inbox["bots"]; openChat: 
 
   return <View className="gap-1 pb-2">
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-1">
-      {pinned.map((bot) => <Pressable key={bot.id} accessibilityRole="button" accessibilityLabel={`Open ${bot.name}`} testID={`pinned-bot-${bot.id}`}
+      {pinned.map((bot) => <Pressable key={bot.id} accessibilityRole="button"
+        accessibilityLabel={`Open ${bot.name}${bot.unreadChats ? `, ${bot.unreadChats} unread ${bot.unreadChats === 1 ? "chat" : "chats"}` : ""}`} testID={`pinned-bot-${bot.id}`}
         disabled={!foreground} onPress={() => { void open(bot.id); }} className="w-20 items-center gap-1 rounded-lg py-2 active:bg-muted">
-        <BotAvatar bot={bot} size={56} />
+        <View>
+          <BotAvatar bot={bot} size={56} />
+          {bot.unreadChats > 0 && <Text className="absolute -right-2 -top-1 rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground">{bot.unreadChats}</Text>}
+        </View>
         <Text numberOfLines={1} className="px-1 text-sm text-foreground">{bot.name}</Text>
       </Pressable>)}
     </ScrollView>

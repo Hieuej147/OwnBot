@@ -84,7 +84,7 @@ const bot: Bot = {
   lastActivityAt: null,
   lastMessagePreview: null,
   activity: { running: null, lastFailure: null },
-  pendingApprovals: 0,
+  unreadChats: 0, pendingApprovals: 0,
 };
 
 let mobileMatches = false;

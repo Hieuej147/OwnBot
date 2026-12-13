@@ -4,18 +4,20 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { HostResponseError } from "../../lib/api/json";
-import { archiveChat, mobileChatsKey, renameChat } from "../../lib/inbox/inbox";
+import { archiveChat, cacheChatUnread, mobileChatsKey, renameChat, updateChatReadState } from "../../lib/inbox/inbox";
 import { useSession } from "../../lib/session/session";
 import { useSessionServices } from "../../lib/session/session-root";
 import { Button } from "../shared/button";
 import { Sheet, SheetItem, TextField } from "../shared/form";
 
 /** Rename, bot settings and archive for one chat. */
-export function ChatActions({ thread, onClose, onArchived }: { thread: ThreadRecord; onClose: () => void; onArchived: () => void }) {
+export function ChatActions({ thread, onClose, onArchived, onMarkUnread }: {
+  thread: ThreadRecord; onClose: () => void; onArchived: () => void; onMarkUnread?: () => void;
+}) {
   const router = useRouter();
   const client = useQueryClient();
-  const { request } = useSession();
-  const { saved } = useSessionServices();
+  const { request, foreground } = useSession();
+  const { changes, saved } = useSessionServices();
   const [title, setTitle] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,6 +46,16 @@ export function ChatActions({ thread, onClose, onArchived }: { thread: ThreadRec
     onClose();
     onArchived();
   }, "Could not archive the chat. Try again.");
+  const markUnread = () => run(async () => {
+    if (!foreground || foreground.aborted) return;
+    onMarkUnread?.();
+    const state = await updateChatReadState(request, thread.id, { action: "unread" }, foreground);
+    if (foreground.aborted) return;
+    cacheChatUnread(client, thread.id, state.unread);
+    void saved.updateUnread(thread.id, state.unread, foreground);
+    changes.publish({ topic: "thread", id: thread.id });
+    onClose();
+  }, "Could not mark the chat unread. Try again.");
 
   return <Sheet title={thread.title || "New chat"} open onClose={onClose}>
     {title !== undefined ? <View className="gap-3 px-3 py-1">
@@ -55,6 +67,7 @@ export function ChatActions({ thread, onClose, onArchived }: { thread: ThreadRec
       <Button label="Cancel" secondary disabled={busy} onPress={onClose} />
     </View> : <>
       <SheetItem icon="file" label="Rename" testID="chat-rename" onPress={() => setTitle(thread.title ?? "")} />
+      <SheetItem icon="chat" label="Mark as unread" testID="chat-mark-unread" disabled={busy || !foreground} onPress={() => { void markUnread(); }} />
       <SheetItem icon="settings" label="Bot settings" testID="chat-bot-settings"
         onPress={() => { onClose(); router.push({ pathname: "/bot/[botId]", params: { botId: thread.botId } }); }} />
       <SheetItem icon="computer" label="Bot's computer" testID="chat-computer"

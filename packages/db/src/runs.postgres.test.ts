@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { RUN_STATUSES, type RunStatus } from "@ownbot/contracts";
+import { RUN_STATUSES, THREAD_REPLY_EVENT, type RunStatus } from "@ownbot/contracts";
 import { createDb, type DatabaseHandle } from "./client.ts";
 import { events, externalEffects, runInterrupts, runs, users } from "./schema.ts";
 import { appendMessages } from "./repos/messages.ts";
@@ -326,7 +326,8 @@ describe.skipIf(!enabled)("run transitions (compare-and-set)", () => {
       );
       expect(interrupts.every((row) => effects.some((effect) => effect.id === row.effectId && effect.toolCallId === row.toolCallId))).toBe(true);
       expect((await statusOf(run))?.status).toBe("waiting_input");
-      expect(await loggedTypes(run.threadId)).toEqual(["RUN_FINISHED"]);
+      // Each waiting request marks the chat as having something new to read.
+      expect(await loggedTypes(run.threadId)).toEqual(["RUN_FINISHED", THREAD_REPLY_EVENT, THREAD_REPLY_EVENT]);
     });
 
     test("an interrupt that cannot be recorded rolls back the terminal: nothing is written, the run still runs", async () => {

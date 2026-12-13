@@ -133,7 +133,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot mailbox persis
     expect(await getBotDeliveryForThread(handle.db, { userId, threadId: inbox.id, messageId: committed.receipt.deliveries[0]!.messageId })).toMatchObject({
       senderBotId: senderId, senderName: "Sender", sourceThreadId: sourceId, text: "Please review this.", expectsReply: false,
     });
-    expect(await loadThreadEvents(handle.db, { userId, threadId: inbox.id })).toEqual([]);
+    expect(await loadThreadEvents(handle.db, { userId, threadId: inbox.id })).toEqual([
+      expect.objectContaining({ type: "ownbot.thread_reply", seq: 1,
+        payload: { kind: "delivery", id: committed.receipt.deliveries[0]!.messageId } }),
+    ]);
     expect(await getThreadForUser(handle.db, { userId, threadId: inbox.id })).toMatchObject({ headMessageId: null });
     await transitionEffect(handle.db, { userId, threadId: sourceId, effectId: data.effectId, to: "uncertain" });
     expect(await requestRunStop(handle.db, { userId, threadId: sourceId, runId: data.lease.runId })).toBe("requested");

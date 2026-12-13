@@ -2,6 +2,8 @@
 
 The React app renders conversations, bots, groups, approvals, integrations, and live computers. The API resolves authorization and stores state. The browser sends user intent and folds the host’s live events.
 
+Unread chats have a dot and bold title. Bots show their unread chat counts. The web app marks a reply read when the chat displays it in the focused tab. **Mark as unread** keeps the chat unread until you reopen it.
+
 | Entry point | Responsibility |
 | --- | --- |
 | [src/app](src/app) | Route handling, app shell, and sign-in views. |

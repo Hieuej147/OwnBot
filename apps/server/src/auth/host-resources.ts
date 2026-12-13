@@ -88,6 +88,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/threads/:id/queue/:messageId/cancel",
   "POST /api/threads/:id/queue/:messageId/move-first",
   "POST /api/threads/:id/queue/:messageId/steer",
+  "POST /api/threads/:id/read-state",
   "POST /api/threads/:id/skill-questions/:questionId",
   "POST /api/threads/:id/surfaces/:surfaceId/actions",
   "POST /api/threads/:threadId/runs/:runId/stop",

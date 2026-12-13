@@ -1,10 +1,13 @@
 import { AuiIf, ThreadPrimitive, useAuiState } from "@assistant-ui/react";
-import { useRef, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
+import { historyRepository } from "@ownbot/client-core";
+import type { ThreadHistoryResponse } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
 import { STEERABLE_PROVIDERS } from "@ownbot/contracts";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { cn } from "../../lib/utils";
 import { useChatHistory } from "../../lib/threads/queries";
+import { useReadVisibleChat } from "../../lib/threads/read-state";
 import { ThreadReactionsProvider } from "../reactions/thread-reactions";
 import ChatSkeleton from "./chat-skeleton";
 import Composer from "./composer";
@@ -20,9 +23,34 @@ import WaitingForYou from "../approvals/waiting";
 import SkillQuestionCard from "./skill-question-card";
 import { SecretRequestCard } from "../approvals/secret-request-card";
 import { useSecretRequests } from "../../lib/governance/vault-queries";
+import { useApprovalInboxQuery } from "../../lib/governance/queries";
 import { PageReplyContext, type SuggestPageReply } from "./page-reply";
 
 const CONTENT_WIDTH = "mx-auto w-full max-w-3xl px-4 md:px-6";
+
+function ReadMarker({ id, history }: { id: string; history: ThreadHistoryResponse | undefined }) {
+  const head = useMemo(() => history ? historyRepository(history).headId ?? null : null, [history]);
+  const target = history?.readTarget;
+  const approvals = useApprovalInboxQuery().data;
+  const secrets = useSecretRequests().requests;
+  const fixedCardVisible = target?.kind === "interrupt" &&
+    (approvals?.some((item) => item.live && item.interruptId === target.id) || secrets.some((item) => item.id === target.id));
+  const messageId = target?.kind === "interrupt"
+    ? history?.messages.find((message) => message.interrupts?.some((item) => item.id === target.id))?.id
+    : target?.kind === "message" ? target.id : undefined;
+  const anchorSelector = messageId !== undefined ? `[data-chat-message-id="${CSS.escape(messageId)}"]`
+    : target?.kind === "delivery" ? `[data-chat-delivery-id="${target.id}"]` : undefined;
+  const rendered = useAuiState(({ thread, threadListItem }) => {
+    if (!history || threadListItem.remoteId !== id || thread.isLoading) return false;
+    if (messageId !== undefined) return (target?.kind === "interrupt" || !!history.activeRun || !thread.isRunning)
+      && thread.messages.some((message) => message.id === messageId);
+    if (target?.kind === "interrupt" && !fixedCardVisible) return false;
+    if (history.activeRun) return head === null || thread.messages.some((message) => message.id === head);
+    return !thread.isRunning && (thread.messages.at(-1)?.id ?? null) === head;
+  });
+  const end = useReadVisibleChat(id, history?.readPosition, rendered, anchorSelector, !!fixedCardVisible);
+  return <div ref={end} className="h-px" aria-hidden="true" />;
+}
 
 /** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
 export default function Chat({ bot, motion, threadId, overlay, waitingApproval }: {
@@ -32,7 +60,7 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
   overlay?: ReactNode;
   waitingApproval?: boolean | undefined;
 }) {
-  const { data } = useChatHistory(threadId);
+  const { data, isFetchedAfterMount, isError } = useChatHistory(threadId, false, true);
   const secretRequests = useSecretRequests();
   const pageReply = useRef<SuggestPageReply | null>(null);
   // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
@@ -64,6 +92,7 @@ export default function Chat({ bot, motion, threadId, overlay, waitingApproval }
                 <ThreadActivity bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
               </TurnStepsProvider>
               <RunErrorNotice />
+              {threadId && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
             </div>
           </ThreadPrimitive.Viewport>
         </div>

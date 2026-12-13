@@ -3,9 +3,9 @@ import { chatRows, inboxRows, orderedChats, type Inbox } from "./inbox";
 
 const bot: Inbox["bots"][number] = {
   id: "00000000-0000-4000-8000-000000000001", name: "Garden assistant", color: "#123456", avatar: null,
-  archivedAt: null, pinned: false, activity: { running: null, lastFailure: null },
+  unreadChats: 0, archivedAt: null, pinned: false, activity: { running: null, lastFailure: null },
 };
-const chat = (id: string, title: string | null, updatedAt: string) => ({ id, botId: bot.id, title, updatedAt, createdAt: updatedAt, archivedAt: null });
+const chat = (id: string, title: string | null, updatedAt: string) => ({ id, botId: bot.id, title, updatedAt, createdAt: updatedAt, archivedAt: null, unread: false });
 const older = chat("a", "Planning", "2026-10-01T00:00:00.000Z");
 const newer = chat("b", null, "2026-10-02T00:00:00.000Z");
 const newest = chat("c", "Notes", "2026-10-03T00:00:00.000Z");
@@ -23,7 +23,7 @@ test("matches chat titles or bot names without case or extra spaces", () => {
 });
 
 test("groups take their place among the chats and answer the search by name", () => {
-  const chat = (id: string, updatedAt: string) => ({ thread: { id, botId: "bot", title: null, createdAt: updatedAt, updatedAt, archivedAt: null } });
+  const chat = (id: string, updatedAt: string) => ({ thread: { id, botId: "bot", title: null, createdAt: updatedAt, updatedAt, archivedAt: null, unread: false } });
   const chats = [chat("a", "2026-12-03T00:00:00.000Z"), chat("b", "2026-12-01T00:00:00.000Z")];
   const group = { id: "g", name: "Launch team", updatedAt: "2026-12-02T00:00:00.000Z" };
   expect(inboxRows(chats, [group], "").map(({ key }) => key)).toEqual(["a", "g", "b"]);

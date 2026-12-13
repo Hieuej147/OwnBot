@@ -6,7 +6,7 @@ import { createSavedChats, createSavedQueue, type SavedFiles } from "./saved-cha
 
 const uuid = (number: number) => `00000000-0000-4000-8000-${number.toString().padStart(12, "0")}`;
 const at = "2026-10-01T00:00:00.000Z";
-const thread = (number: number): ThreadRecord => ({ id: uuid(number), botId: uuid(0), title: null, createdAt: at, updatedAt: at, archivedAt: null });
+const thread = (number: number): ThreadRecord => ({ id: uuid(number), botId: uuid(0), title: null, createdAt: at, updatedAt: at, archivedAt: null, unread: false });
 const message = (number: number, content = "A sample"): ThreadHistoryMessage => ({
   id: `message-${number}`, parentId: number > 0 ? `message-${number - 1}` : null,
   role: number % 2 ? "assistant" : "user", content, reactions: [], createdAt: at,
@@ -80,6 +80,20 @@ test("replaces the saved copy with server history and drops a broken or mismatch
   corrupt(`chat-${thread(1).id}.1.json`, JSON.stringify({ thread: thread(2), history: { messages: [], headId: null } }));
   expect(await cache.readChat(thread(1).id)).toBeUndefined();
   expect(files.size).toBe(0);
+});
+
+test("remembers unread state in the saved inbox and chat without keeping a read cursor", async () => {
+  const { backend } = storage();
+  const cache = createSavedChats(backend, new AbortController().signal);
+  const row = thread(1);
+  await cache.writeInbox({ bots: [], threads: [row] });
+  await cache.writeChat(row, { messages: [], headId: null, readPosition: { seq: 1, manualUnreadSeq: 0, unread: true } });
+  await cache.updateUnread(row.id, true);
+  expect((await cache.readInbox())?.threads[0]).toEqual({ ...row, unread: true });
+  expect(await cache.readChat(row.id)).toEqual({ thread: { ...row, unread: true }, history: { messages: [], headId: null } });
+  await cache.updateUnread(row.id, false);
+  expect((await cache.readInbox())?.threads[0]).toEqual(row);
+  expect((await cache.readChat(row.id))?.thread).toEqual(row);
 });
 
 test("an old generation gated in a write cannot repopulate a new session's saved scope", async () => {

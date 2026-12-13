@@ -160,6 +160,7 @@ export const BotOverviewSchema = BotRecordSchema.extend({
   lastActivityAt: z.string().nullable(), lastMessagePreview: z.string().nullable(),
   /** Open, unexpired interrupts, including approvals and questions. */
   pendingApprovals: z.number(),
+  unreadChats: z.number().int().nonnegative().default(0),
   activity: BotRunActivitySchema,
 });
 export const BotResponseSchema = z.object({ bot: BotRecordSchema });

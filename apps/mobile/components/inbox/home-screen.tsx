@@ -64,19 +64,22 @@ function InboxScreen() {
     const name = bot?.name ?? "OwnBot";
     return (
       <Pressable testID={`chat-row-${thread.id}`} accessibilityRole="button"
-        accessibilityLabel={[title, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
+        accessibilityLabel={[title, thread.unread ? "Unread" : null, name, time, running ? "Bot is running" : null].filter(Boolean).join(", ")}
         onPress={() => openChat(thread.id)} onLongPress={() => setSelected(thread)}
         accessibilityActions={[{ name: "longpress", label: "Chat options" }]}
         onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "longpress") setSelected(thread); }}
         className="min-h-18 flex-row items-center gap-3 rounded-lg px-1.5 py-2 active:bg-muted">
         <BotAvatar bot={bot ?? { name, avatar: null }} size={52} />
         <View className="flex-1 gap-0.5">
-          <Text numberOfLines={1} className="text-lg font-semibold text-foreground">{title}</Text>
+          <View className="flex-row items-center gap-2">
+            {thread.unread && <View className="size-2 shrink-0 rounded-full bg-primary" />}
+            <Text numberOfLines={1} className={thread.unread ? "shrink text-lg font-bold text-foreground" : "shrink text-lg font-medium text-foreground"}>{title}</Text>
+          </View>
           <Text numberOfLines={1} className="text-muted-foreground">{name}</Text>
         </View>
         <View className="shrink items-end gap-1.5">
           <Text className="text-muted-foreground">{time}</Text>
-          {running && <View className="size-2 rounded-full bg-primary" />}
+          {running && <View className="size-2 rounded-full bg-muted-foreground" />}
         </View>
       </Pressable>
     );

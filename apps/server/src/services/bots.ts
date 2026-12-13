@@ -146,6 +146,7 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
             lastActivityAt: latest?.lastMessageAt?.toISOString() ?? null,
             lastMessagePreview: botPreview(latest?.lastMessageText ?? null),
             pendingApprovals: pendingByBot.get(bot.id) ?? 0,
+            unreadChats: latest?.unreadChats ?? 0,
             activity: runActivityByBot.get(bot.id) ?? { running: null, lastFailure: null },
           };
         }),

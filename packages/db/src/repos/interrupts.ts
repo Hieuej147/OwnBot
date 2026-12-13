@@ -4,6 +4,8 @@ import type { ConfirmBlock, InterruptDecision, InterruptKind, InterruptOriginKin
 import type { Db, DbTransaction } from "../client.ts";
 import { type RunInterrupt, auditEvents, bots, externalEffects, runInterrupts, runs, threads, messages } from "../schema.ts";
 import { stageMobilePush } from "./mobile-push.ts";
+import { recordThreadReply } from "./thread-read-state.ts";
+import { lockThreadForWrite } from "./threads.ts";
 
 /** The pending OwnBot approval's tool call, resolved from the server's stored assistant message. */
 export async function pendingToolCallForRule(db: Db, input: { userId: string; botId: string; interruptId: string }) {
@@ -62,6 +64,7 @@ export function insertInterrupt(db: Db, input: InsertInterruptInput): Promise<Ru
 
 export async function insertInterruptInTransaction(tx: DbTransaction, input: InsertInterruptInput): Promise<RunInterrupt> {
   await requireMembership(tx, input);
+  await lockThreadForWrite(tx, input);
   if (input.effectId !== null) {
     const [effect] =
       input.toolCallId === null
@@ -85,6 +88,7 @@ export async function insertInterruptInTransaction(tx: DbTransaction, input: Ins
     .insert(runInterrupts)
     .values({ ...input, origin: input.origin ?? "ownbot", status: "pending" })
     .returning();
+  await recordThreadReply(tx, input, { kind: "interrupt", id: row!.id });
   await publishThreadBotChange(tx, row!);
   await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: row!.id, kind: "waiting" });
   return row!;

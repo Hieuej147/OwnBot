@@ -9,6 +9,7 @@ export * from "./repos/bot-memories.ts";
 export * from "./repos/bot-memory-embeddings.ts";
 export * from "./repos/bot-welcome.ts";
 export * from "./repos/threads.ts";
+export { getChatReadPosition, threadReadPosition, updateThreadReadState } from "./repos/thread-read-state.ts";
 export * from "./repos/channels.ts";
 export * from "./repos/channel-tasks.ts";
 export * from "./repos/messages.ts";

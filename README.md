@@ -29,6 +29,8 @@ Read the [architecture guide](docs/overview.md) for the request flow and data bo
 
 Open a bot to start a direct conversation. See its reply as it streams, inspect tool activity, and answer questions or approvals in the thread. Stop a run from the conversation when needed.
 
+A dot and bold title identify unread chats, and each bot shows how many of its chats are unread. Open a chat to read the latest reply, or use **Mark as unread** in the chat menu to come back to it later. Read status follows your account across devices.
+
 A bot with a computer can save a file in its workspace and use a governed tool to attach it to its reply. To give a bot a file, take control of its computer and upload the file in **Files**. File records are stored in Postgres and their bytes live in shared artifact storage.
 
 | When you want to | Use |

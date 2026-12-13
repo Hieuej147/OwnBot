@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isHostManager } from "@ownbot/contracts";
 import { useAuiState } from "@assistant-ui/react";
-import { IconLayoutSidebarRight, IconMenu2, IconSettings } from "@tabler/icons-react";
+import { IconDots, IconLayoutSidebarRight, IconMail, IconMenu2, IconSettings } from "@tabler/icons-react";
 import { Link } from "react-router-dom";
 import { type AccountSection, type BotSection, groupPath, settingsPath } from "../../app/routes";
 import type { AppearancePatch } from "../../lib/avatar/avatar";
@@ -13,16 +13,34 @@ import { useRunActivity, type RunActivity } from "../../lib/chat/use-run-activit
 import { useOnRunFinished } from "../../lib/chat/use-run-finished";
 import { useApprovalInboxQuery } from "../../lib/governance/queries";
 import { type PanelOpenRequest, availablePanelFaces, useSidePanelState } from "../../lib/panel/side-panel-state";
-import { useDefaultThread } from "../../lib/threads/queries";
+import { useChatHistory, useDefaultThread } from "../../lib/threads/queries";
+import { useMarkChatUnread } from "../../lib/threads/read-state";
 import { Avatar } from "../bots/bot-avatar";
 import ExportMenu from "../export/export-menu";
 import { RightPanel } from "../panel/right-panel";
 import { IconButton } from "../ui/icon-button";
+import { Button } from "../ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import Chat from "./chat";
 import ChatTabs from "./chat-tabs";
 import ClearContextButton from "./clear-context-button";
 import VoiceCall from "./voice-call";
 import { useVoiceStatus } from "../../lib/voice/queries";
+
+function ChatReadMenu({ id }: { id: string }) {
+  const history = useChatHistory(id);
+  const unread = useMarkChatUnread(id);
+  if (!history.data?.readPosition) return null;
+  return <>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Chat options" className="shrink-0" />}><IconDots /></DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem disabled={unread.isPending} onClick={() => unread.mutate()}><IconMail />Mark as unread</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {unread.isError && <p role="alert" className="sr-only">Could not mark the chat unread.</p>}
+  </>;
+}
 
 interface ChatPaneProps {
   bot: Bot;
@@ -133,6 +151,7 @@ export default function ChatPane({
           {threadId && mainThread.data === threadId && <ClearContextButton
             key={threadId} threadId={threadId} disabled={phase !== "idle" || waitingApproval}
           />}
+          {threadId && <ChatReadMenu key={`read-${threadId}`} id={threadId} />}
           {manager && <>
             <IconButton
               label={panel.open ? "Close panel" : "Open panel"}

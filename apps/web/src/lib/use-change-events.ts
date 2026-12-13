@@ -3,6 +3,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
 import { ChangeEventSchema } from "@ownbot/contracts";
 import { CHANGE_EVENTS_URL } from "../api/events";
+import { refreshChatReadState } from "./threads/read-state";
 
 const [threadKey, , currentHistoryKey] = queryKeys.threadMessages("");
 const [, , earlierHistoryKey] = queryKeys.earlierThreadMessages("", 0);
@@ -34,7 +35,7 @@ export function subscribeToChanges(client: QueryClient): (() => void) | undefine
       case "thread":
         void client.invalidateQueries({ queryKey: queryKeys.threadMessages(change.id) });
         void client.invalidateQueries({ predicate: ({ queryKey: [root, id, kind] }) => root === threadKey && id === change.id && kind === earlierHistoryKey });
-        void client.invalidateQueries({ queryKey: queryKeys.chatList });
+        refreshChatReadState(client, change.id);
         break;
     }
   });

@@ -146,7 +146,7 @@ The change stream carries invalidation hints. Fetch the authoritative record thr
 
 | Store | Role |
 | --- | --- |
-| Threads and messages | Conversation ownership, current head, branches, and materialized message content. |
+| Threads and messages | Conversation ownership, current head, branches, materialized message content, and private-chat read position. |
 | Events | Run frame log ordered by per-thread sequence. |
 | Runs and execution intents | Admission inputs, progress, stop requests, and durable terminal state. |
 | Interrupts | Questions and approvals, their identity, and their answers. |

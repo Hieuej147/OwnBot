@@ -5,27 +5,32 @@ import {
   ThreadsResponseSchema,
   ThreadResponseSchema,
   ThreadPageSchema,
+  ThreadIdSchema,
+  ThreadReadPositionSchema,
+  ThreadReadStateBodySchema,
   ThreadSurfaceBodySchema,
   type A2uiActionRequest,
   type ThreadHistoryMessage,
   type ThreadPage,
   type ThreadHistoryResponse,
+  type ThreadRecord,
+  type ThreadReadStateBody,
 } from "@ownbot/contracts";
 import { apiFetch, apiJson } from "./client.js";
 import { InvalidThreadHistoryResponseError, parseThreadHistoryResponse, queryKeys, threadMessagesPath, threadReplayPath } from "@ownbot/client-core";
 
-export interface Thread {
-  id: string;
-  botId: string;
-  title: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export type Thread = Pick<ThreadRecord, "id" | "botId" | "title" | "createdAt" | "updatedAt" | "unread">;
 
 export type ThreadMessageRow = ThreadHistoryMessage;
 export type ThreadMessagesResponse = ThreadHistoryResponse;
 
 const JSON_HEADERS = { "content-type": "application/json" };
+
+export async function updateReadState(id: string, action: ThreadReadStateBody) {
+  return ThreadReadPositionSchema.parse(await apiJson<unknown>(`/api/threads/${ThreadIdSchema.parse(id)}/read-state`, {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify(ThreadReadStateBodySchema.parse(action)),
+  }));
+}
 
 /** Non-archived threads of one bot, most recently active first. */
 export async function listThreads(botId: string): Promise<Thread[]> {

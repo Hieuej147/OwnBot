@@ -9,6 +9,7 @@ import { lockThreadForWrite } from "./threads.ts";
 import { markChatMessageSteered } from "./chat-queue.ts";
 import { insertArtifactVersions, type ArtifactVersionInput } from "./artifacts.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
+import { recordStandaloneReply } from "./thread-read-state.ts";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool" | "reasoning";
 const { contextSeq: _contextSeq, remoteSurfaceKey: _remoteSurfaceKey, remoteSurfaceWireId: _remoteSurfaceWireId, ...messageColumns } = getTableColumns(messages);
@@ -137,6 +138,7 @@ export async function appendMessages(
     }
     const createdAt = await nextMessageTime(tx, input.threadId, input.createdAt);
     const inserted: LinkedMessage[] = [];
+    const standaloneReplies: string[] = [];
     let addedOutsideRun = false;
     let parentId = input.parentId;
     for (const [index, message] of input.messages.entries()) {
@@ -157,6 +159,7 @@ export async function appendMessages(
         .returning({ id: messages.id });
       if (rows.length === 0) continue;
       if (message.runId == null) addedOutsideRun = true;
+      if (message.runId == null && message.role === "assistant") standaloneReplies.push(message.id);
       inserted.push({ id: message.id, parentId });
       parentId = message.id;
     }
@@ -202,6 +205,7 @@ export async function appendMessages(
       )).returning({ id: messages.id });
       if (!bound) throw new Error("Remote surface scope changed before commit.");
     }
+    await recordStandaloneReply(tx, input, standaloneReplies);
     if (addedOutsideRun) await publishThreadChanges(tx, [input.threadId]);
     return { inserted, createdAt, events: logged };
   });

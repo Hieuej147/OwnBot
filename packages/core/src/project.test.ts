@@ -1,4 +1,4 @@
-import { A2UI_ACTIVITY, A2UI_CATALOG, MESSAGE_ATTACHMENTS_EVENT, type A2uiSurface } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, MESSAGE_ATTACHMENTS_EVENT, THREAD_MARKED_UNREAD_EVENT, THREAD_REPLY_EVENT, type A2uiSurface } from "@ownbot/contracts";
 import { describe, expect, test } from "vitest";
 import { isSubagentMessage, readMessageContent, toMessageContent } from "./message.ts";
 import { type StoredEvent, projectMessages, touchedMessageContents } from "./project.ts";
@@ -19,6 +19,16 @@ function log(rows: Array<[string, unknown] | [string, unknown, string | null]>, 
     createdAt: at(first + index),
   }));
 }
+
+test("thread read markers leave streamed text chunks in the same message", () => {
+  const rows = log([
+    ["TEXT_MESSAGE_CHUNK", { messageId: "reply", role: "assistant", delta: "First " }],
+    [THREAD_REPLY_EVENT, null, null],
+    [THREAD_MARKED_UNREAD_EVENT, null, null],
+    ["TEXT_MESSAGE_CHUNK", { delta: "and last." }],
+  ]);
+  expect(projectMessages(rows)).toEqual([expect.objectContaining({ id: "reply", text: "First and last." })]);
+});
 
 test("a reply attachment event updates only the assistant message in its own run", () => {
   const file = { artifactId: T, name: "report.txt", mediaType: "text/plain", sizeBytes: 5 };

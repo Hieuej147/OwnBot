@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { IconPlus, IconRobot, IconUsersGroup, IconX } from "@tabler/icons-react";
 import { PROVIDER_NAMES } from "@ownbot/contracts";
+import { UnreadChatCount } from "../threads/unread";
 import type { Bot } from "../../lib/bots/types";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { useChannelList } from "../../lib/channels/queries";
@@ -97,6 +98,7 @@ export default function AppSidebar(props: AppSidebarProps) {
                       {bot.lastMessagePreview ?? (bot.runtime.kind === "cli" ? (bot.runtime.provider ? PROVIDER_NAMES[bot.runtime.provider] : "Choose a provider") : "Remote bot")}
                     </span>
                   </span>
+                  <UnreadChatCount count={bot.unreadChats} />
                   {bot.pendingApprovals > 0 ? <span aria-label={`${bot.pendingApprovals} waiting for approval`} className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{bot.pendingApprovals}</span> : null}
                 </Link>
               );

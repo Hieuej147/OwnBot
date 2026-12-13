@@ -9,7 +9,7 @@ import ChatTabs from "./chat-tabs.tsx";
 
 notifyManager.setScheduler(queueMicrotask);
 
-const bot: Bot = { id: "b1", name: "Research", description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, pendingApprovals: 0 };
+const bot: Bot = { id: "b1", name: "Research", description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on", runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null, activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0 };
 const thread = (id: string, title: string | null) => ({ id, botId: "b1", title, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-12T00:00:00.000Z", archivedAt: null });
 let chats = [thread("inbox", null), thread("t1", "Plan"), thread("t2", "Notes")];
 const requested: string[] = [];

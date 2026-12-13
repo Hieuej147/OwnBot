@@ -11,6 +11,7 @@ import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { createThread } from "./threads.ts";
 import { transitionEffect } from "./effects.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
+import { recordThreadReply } from "./thread-read-state.ts";
 
 type InboxScope = { userId: string; botId: string };
 
@@ -240,6 +241,7 @@ export async function queueBotDelivery(tx: DbTransaction, input: {
     });
     // Only a reply can conflict (one reply per request), and a reply has one recipient.
     if (!delivery) return { ok: false, reason: "already_replied" };
+    await recordThreadReply(tx, { userId, threadId: delivery.recipientThreadId }, { kind: "delivery", id: delivery.id });
     deliveries.push(delivery);
   }
   if (!(await transitionEffect(tx, { ...scope, from: ["executing"], to: "completed" })).ok) {
@@ -284,7 +286,10 @@ export async function relayBotReply(db: Db, scope: ReplyScope, jobReceipt: JobRe
           sourceThreadId: endpoints.source.id, sourceRunId: scope.runId, recipientBotId: request.senderBotId,
           recipientThreadId: endpoints.targets.get(request.senderBotId)!.id, replyToMessageId: request.id, text, expectsReply: false,
         });
-        if (reply) await publishDeliveryChanges(tx, [reply]);
+        if (reply) {
+          await recordThreadReply(tx, { userId: scope.userId, threadId: reply.recipientThreadId }, { kind: "delivery", id: reply.id });
+          await publishDeliveryChanges(tx, [reply]);
+        }
       }
     }
     if (!(await retireBackgroundJob(tx, jobReceipt))) throw new Error("Bot reply job was replaced during relay");
@@ -353,6 +358,7 @@ export async function dispatchBotDelivery(db: Db, scope: DeliveryScope, jobRecei
     const fallbackThread = endpoints.find((row) => row.id === fallback?.threadId && row.id !== thread.id && !row.archivedAt);
     if (bot && thread.archivedAt && fallbackThread?.botId === bot.id) {
       await tx.update(botDeliveries).set({ recipientThreadId: fallbackThread.id, redirectedFromThreadId: thread.id }).where(deliveryKey(scope));
+      await recordThreadReply(tx, { userId: scope.userId, threadId: fallbackThread.id }, { kind: "delivery", id: delivery.id });
       await deferBackgroundJob(tx, jobReceipt);
       await publishThreadChanges(tx, [delivery.sourceThreadId, thread.id, fallbackThread.id]);
       return;

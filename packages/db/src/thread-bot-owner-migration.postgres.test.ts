@@ -128,7 +128,7 @@ describe.skipIf(!enabled)("thread bot owner FK on existing, consistent data", ()
 
   test("a new thread cannot use another user's bot", async () => {
     expect(
-      await rejection(handle.db.insert(threads).values({ userId: a.userId, botId: b.botIds[0]! })),
+      await rejection(insertThread(handle, a.userId, b.botIds[0]!, null)),
     ).toEqual({ code: "23503", constraint: OWNER_FK });
   });
 
@@ -150,7 +150,7 @@ describe.skipIf(!enabled)("thread bot owner FK on existing, consistent data", ()
 
   test("a thread can still move between bots of the same user", async () => {
     await handle.db.update(threads).set({ botId: a.botIds[1]! }).where(eq(threads.id, threadA1));
-    const [row] = await handle.db.select().from(threads).where(eq(threads.id, threadA1));
+    const [row] = await handle.db.select({ botId: threads.botId }).from(threads).where(eq(threads.id, threadA1));
     expect(row?.botId).toBe(a.botIds[1]);
   });
 
@@ -161,8 +161,8 @@ describe.skipIf(!enabled)("thread bot owner FK on existing, consistent data", ()
     await handle.db.delete(users).where(eq(users.id, c.userId));
 
     expect(await handle.db.select({ id: bots.id }).from(bots).where(eq(bots.userId, c.userId))).toEqual([]);
-    expect(await handle.db.select().from(threads).where(eq(threads.userId, c.userId))).toEqual([]);
-    expect(await handle.db.select().from(threads).where(eq(threads.id, threadB))).toHaveLength(1);
+    expect(await handle.db.select({ id: threads.id }).from(threads).where(eq(threads.userId, c.userId))).toEqual([]);
+    expect(await handle.db.select({ id: threads.id }).from(threads).where(eq(threads.id, threadB))).toHaveLength(1);
   });
 });
 

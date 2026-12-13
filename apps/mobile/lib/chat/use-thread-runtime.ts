@@ -17,6 +17,8 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const scope = useRef<AbortSignal | undefined>(undefined);
   const [synced, setSynced] = useState<AbortSignal>();
   const [historyVersion, setHistoryVersion] = useState(0);
+  const [readView, setReadView] = useState<Pick<ThreadHistoryResponse, "readPosition" | "readTarget" | "mailbox" | "headId">>();
+  const savedUnread = useRef<boolean | undefined>(undefined);
   const [reactions, setReactions] = useState<ReactionMap>(new Map());
   const [runId, setRunId] = useState<string>();
   const [error, setError] = useState<ReturnType<typeof describeRunError>>();
@@ -61,6 +63,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     const closed = new AbortController();
     const signal = AbortSignal.any([foreground, closed.signal]);
     scope.current = signal;
+    savedUnread.current = undefined;
     const scopedRequest = foregroundRequest(request, signal);
     const threadRuntime = runtime.thread;
     const busy = () => threadRuntime.getState().isRunning;
@@ -69,10 +72,12 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     const sync = startThreadSync({
       signal,
       busy,
+      inspectWhileBusy: true,
       async load() {
         const response = await scopedRequest(threadMessagesPath(thread.id));
         if (response.status === 404 || response.status === 403) {
           if (signal.aborted) return;
+          if (busy()) { sync.refresh(); return; }
           hasServerHistory.current = true;
           threadRuntime.import(historyRepository({ messages: [], headId: null }));
           void saved.removeChat(thread.id);
@@ -85,16 +90,27 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const history = parseThreadHistoryResponse(await response.json());
         if (signal.aborted) return;
-        if (busy()) { sync.refresh(); return; }
+        const view = { readPosition: history.readPosition, readTarget: history.readTarget, mailbox: history.mailbox };
+        const unread = history.readPosition?.unread;
+        if (unread !== undefined && unread !== savedUnread.current) {
+          savedUnread.current = unread;
+          void saved.updateUnread(thread.id, unread, foreground);
+        }
+        if (busy()) {
+          if (view.readTarget) setReadView((previous) => ({ ...view, headId: previous?.headId ?? null }));
+          sync.refresh();
+          return;
+        }
         const unsent = checkUnsent.current ? unsentText(threadRuntime.getState().messages, history.messages) : undefined;
         checkUnsent.current = false;
         const repository = historyRepository(history);
         hasServerHistory.current = true;
         threadRuntime.import(repository);
-        void saved.writeChat(latestThread.current, history);
+        void saved.writeChat({ ...latestThread.current, unread: history.readPosition?.unread ?? latestThread.current.unread }, history);
         setShowingSaved(false);
         setMissing(false);
         setHistoryVersion((version) => version + 1);
+        setReadView({ ...view, headId: repository.headId ?? null });
         setReactions(new Map(history.messages.map((message) => [message.id, message.reactions])));
         if (unsent !== undefined) {
           sendFailed.current = true;
@@ -174,5 +190,6 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     setReactions((current) => new Map(current).set(messageId, next));
   }
 
-  return { runtime, ready, historyVersion, reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
+  return { runtime, ready, historyVersion, readView: ready ? readView : undefined,
+    reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
 }

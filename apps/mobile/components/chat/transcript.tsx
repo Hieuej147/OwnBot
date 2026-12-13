@@ -1,6 +1,7 @@
 import { fromThreadMessageLike, type ThreadMessage, type ThreadRuntime } from "@assistant-ui/react-native";
+import type { BotMailboxEntry } from "@ownbot/contracts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, FlatList, Text, type ListRenderItem, type ListViewToken } from "react-native";
+import { AccessibilityInfo, FlatList, Text, View, type ListRenderItem, type ListViewToken } from "react-native";
 import { createFramedStore } from "../../lib/chat/framed-store";
 import { createViewport } from "../../lib/chat/viewport";
 import { projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/transcript-parts";
@@ -25,7 +26,16 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
   return undefined;
 }
 
-export const Transcript = memo(function Transcript({ thread, threadId, samples }: { thread: ThreadRuntime; threadId: string; samples: boolean }) {
+export const Transcript = memo(function Transcript({ thread, threadId, samples, delivery, readHead, readMessageId, readSeq, onVisibleSeq }: {
+  thread: ThreadRuntime;
+  threadId: string;
+  samples: boolean;
+  delivery: BotMailboxEntry | undefined;
+  readHead: string | null | undefined;
+  readMessageId: string | undefined;
+  readSeq: number | undefined;
+  onVisibleSeq: (seq: number | undefined) => void;
+}) {
   const store = useMemo(() => createFramedStore(() => thread.getState().messages, thread.subscribe, scheduleFrame), [thread]);
   const messages = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const running = useSyncExternalStore(thread.subscribe, () => thread.getState().isRunning);
@@ -66,7 +76,18 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples }
   }, []);
   const forms = useMemo(() => new Map<string, SurfaceForm>(), [threadId]);
   const viewport = useMemo(createViewport, []);
+  const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set());
+  useLayoutEffect(() => {
+    if (readMessageId !== undefined) {
+      onVisibleSeq(visibleKeys.has(readMessageId) ? readSeq : undefined);
+      return;
+    }
+    const imported = readHead === null || messages.some((message) => message.id === readHead);
+    const newest = data[0];
+    onVisibleSeq(imported && (!newest || visibleKeys.has(messageKey(newest))) ? readSeq : undefined);
+  }, [data, messages, onVisibleSeq, readHead, readMessageId, readSeq, visibleKeys]);
   const viewChanged = useCallback(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
+    setVisibleKeys(new Set(viewableItems.map(({ key }) => key)));
     const indices = viewableItems.flatMap(({ index }) => typeof index === "number" ? [index] : []);
     if (!indices.length) { viewport.update([]); return; }
     const neighbors = latest.current.slice(Math.max(0, Math.min(...indices) - 2), Math.max(...indices) + 3);
@@ -79,7 +100,10 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples }
     data={data} renderItem={renderMessage} keyExtractor={messageKey} inverted windowSize={9}
     viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
     maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
-    ListHeaderComponent={thinking ? Thinking : undefined} />;
+    ListHeaderComponent={delivery ? <View className="gap-1 rounded-lg border border-border p-3">
+      <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
+      <Text className="text-foreground">{delivery.text}</Text>
+    </View> : thinking ? Thinking : undefined} />;
 });
 
 function Thinking() {

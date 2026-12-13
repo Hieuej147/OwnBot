@@ -7,6 +7,7 @@ import { useBotChats, useDefaultThread } from "../../lib/threads/queries";
 import { useThreadTabs, visibleTabs, withoutTab } from "../../lib/threads/thread-tabs";
 import { cn } from "../../lib/utils";
 import ChatRow from "../threads/chat-row";
+import { UnreadDot } from "../threads/unread";
 import { Button } from "../ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
@@ -53,14 +54,19 @@ export default function ChatTabs({ bot, activeThreadId, activeTitle, now }: {
   return (
     <nav aria-label={`Chats with ${bot.name}`} className="flex h-9 shrink-0 items-end gap-0.5 overflow-x-auto border-b border-border px-2 [scrollbar-width:none]">
       <Link to={botChatPath(bot.id)} aria-current={onMain ? "page" : undefined} className={tabClass(onMain)}>
-        <span className="truncate">Main</span>
+        {mainId && byId.get(mainId)?.unread && <UnreadDot />}
+        <span className={cn("truncate", mainId && byId.get(mainId)?.unread && "font-bold")}>Main</span>
       </Link>
       {shown.map((id) => {
         const title = byId.get(id)?.title ?? (id === activeThreadId ? activeTitle : undefined) ?? "New chat";
         const current = id === activeThreadId;
+        const unread = byId.get(id)?.unread;
         return (
           <span key={id} className={cn(tabClass(current), "pr-1")}>
-            <Link to={chatPath(id)} aria-current={current ? "page" : undefined} className="min-w-0 truncate outline-none">{title}</Link>
+            <Link to={chatPath(id)} aria-current={current ? "page" : undefined} className="flex min-w-0 items-center gap-1 outline-none">
+              {unread && <UnreadDot />}
+              <span className={cn("truncate", unread && "font-bold")}>{title}</span>
+            </Link>
             <button type="button" aria-label={`Close ${title}`} onClick={() => closeTab(id)}
               className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
               <IconX className="size-3.5" />

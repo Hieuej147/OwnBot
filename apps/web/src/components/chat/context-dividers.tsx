@@ -33,7 +33,7 @@ function ChatMessage({ markers, routineRows, threadId, target }: {
   useEffect(() => {
     if (id === target) anchor.current?.scrollIntoView?.({ block: "center" });
   }, [id, target]);
-  return <div ref={anchor}>
+  return <div ref={anchor} data-chat-message-id={id}>
     <Message />
     <Dividers markers={markers.get(id)} />
     <RoutineRows rows={routineRows.get(id)} threadId={threadId} />

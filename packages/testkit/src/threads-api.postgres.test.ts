@@ -106,7 +106,7 @@ describe.skipIf(!enabled)("thread API scoped by user and bot", () => {
     expect(created.status).toBe(201);
     const text = await created.text();
     const { thread } = JSON.parse(text) as { thread: ThreadJson };
-    const expected = { id: thread.id, botId, title: "Title", createdAt: thread.createdAt, updatedAt: thread.updatedAt, archivedAt: null };
+    const expected = { id: thread.id, botId, title: "Title", createdAt: thread.createdAt, updatedAt: thread.updatedAt, archivedAt: null, unread: false };
     expect(text).toBe(JSON.stringify({ thread: expected }));
     const listed = await api(userId, "GET", `/api/bots/${botId}/threads`);
     expect(listed.status).toBe(200);
@@ -118,7 +118,9 @@ describe.skipIf(!enabled)("thread API scoped by user and bot", () => {
     expect(renamedText).toBe(JSON.stringify({ thread: { ...expected, title: "Changed", updatedAt: changed.thread.updatedAt } }));
     const history = await getMessages(harness.app, { userId, threadId: thread.id });
     expect(history.status).toBe(200);
-    expect(await history.text()).toBe(JSON.stringify({ messages: [], headId: null, activeRun: null, queue: [] }));
+    expect(await history.json()).toEqual({
+      messages: [], headId: null, activeRun: null, queue: [], readPosition: { seq: 0, manualUnreadSeq: 0, unread: false },
+    });
   });
 
   test("a thread of bot X never appears under bot Y", async () => {

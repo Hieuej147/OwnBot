@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "./migration-test-db.ts";
-import { createBot } from "./repos/bots.ts";
+import { createBot, listBotActivity } from "./repos/bots.ts";
 import { listThreadsForUser } from "./repos/threads.ts";
 import * as schema from "./schema.ts";
 
@@ -22,6 +22,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("sidebar thread index", () 
       select ${userId}::uuid, ${bot.id}::uuid,
         timestamptz '2026-01-01' + n * interval '1 second'
       from generate_series(1, 5000) as n
+    `);
+    await scratch.handle.db.execute(sql`
+      update threads set reply_seq = 1 where user_id = ${userId} and updated_at < timestamptz '2026-01-01 00:00:11+00'
     `);
     await scratch.handle.db.execute(sql`analyze threads`);
     await scratch.handle.db.execute(sql`analyze bots`);
@@ -68,6 +71,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("sidebar thread index", () 
         expect(scan!["Index Cond"]).toContain("user_id");
         if (page === 1) expect(scan!["Index Cond"]).toContain("ROW(updated_at, id)");
       }
+      expect(await listBotActivity(db, { userId })).toEqual([expect.objectContaining({ unreadChats: 10 })]);
+      const count = queries.at(-1)!;
+      const plan = await client.unsafe(`EXPLAIN (FORMAT JSON) ${count.query}`, count.params as Array<number | string>);
+      expect(JSON.stringify(plan)).toContain("threads_user_bot_unread_idx");
     } finally {
       await client.end({ timeout: 5 });
     }

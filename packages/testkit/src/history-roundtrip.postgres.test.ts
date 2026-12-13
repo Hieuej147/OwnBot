@@ -134,14 +134,16 @@ describe.skipIf(!enabled)("history round-trip", () => {
       rows[1]!.id,
       "u2",
     ]);
-    expect(text).toBe(JSON.stringify({
+    expect(body).toEqual({
       messages: rows.map((row, index) => ({
         id: row.id, parentId: row.parentId, runId: row.runId, role: row.role,
         content: index < 2 ? (index === 0 ? "text of u1" : "Echo: text of u1") : (index === 2 ? "text of u2" : "Echo: text of u2"),
         createdAt: row.createdAt.toISOString(), reactions: [],
       })),
       headId: rows[3]!.id, activeRun: null, queue: [],
-    }));
+      readPosition: { seq: expect.any(Number), manualUnreadSeq: 0, unread: true },
+      readTarget: { kind: "message", id: rows[3]!.id },
+    });
     expect(body.headId).toBe(rows[3]!.id);
     expect(body.headId).toBe((await getThreadForUser(harness.db, { threadId, userId }))?.headMessageId);
   });

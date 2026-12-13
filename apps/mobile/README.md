@@ -52,6 +52,8 @@ Style components with Tailwind classes through [Uniwind](https://docs.uniwind.de
 
 The app keeps its device key in secure storage. It can open the saved chat list and recently used chats offline. Cached messages are read-only until the host syncs. The app checks for changes and resumes active runs in the foreground. Sign out from **Settings** to remove the local key and saved chats.
 
+The inbox uses a dot and bold title for unread chats. Pinned bots show their unread chat counts. A chat is marked read after the latest reply is displayed in the foreground, including when you open it from a push alert. **Mark as unread** in chat options keeps it unread until you reopen the chat. Offline copies show the last known unread status.
+
 Create and edit bots, groups and routines from the app. Dictate a message, have a reply read aloud, or call a bot when the host has a speech service. A call keeps the screen on and ends when you leave the app. The phone asks for the microphone the first time. Press **Stop and talk** to interrupt a spoken reply.
 
 Open **Computer** in a bot's settings to watch or control its screen, browse its files and read its activity. **Settings** covers connections, the vault, archived groups and, for owners and administrators, providers and people. Memory, skills and app access are in each bot's settings. The app sends secrets only over HTTPS.

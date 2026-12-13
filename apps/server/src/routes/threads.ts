@@ -5,6 +5,7 @@ import {
   EditChatMessageSchema, EnqueueChatMessageSchema, RunIdSchema,
   ThreadIdSchema, MessageIdSchema, CreateThreadBodySchema, RenameThreadBodySchema,
   ClearThreadContextResponseSchema, CompactThreadResponseSchema,
+  ThreadReadPositionSchema, ThreadReadStateBodySchema,
   AddReactionBodySchema, ReactionEmojiSchema, ExportQuerySchema, ThreadListQuerySchema, ThreadHistoryQuerySchema, type ExportFormat,
 } from "@ownbot/contracts";
 import { RequestError } from "../http/errors.ts";
@@ -59,6 +60,17 @@ export function threadRoutes(service: ThreadService): Hono {
     return c.json(await service.list(c.get("actorId"), query.data));
   });
   app.get("/:id", async (c) => c.json(await service.get(c.get("actorId"), threadId(c.req.param("id")))));
+  app.post("/:id/read-state", async (c) => {
+    const id = threadId(c.req.param("id"));
+    const userId = c.get("actorId");
+    const body = await parseBody(c, ThreadReadStateBodySchema).catch(async (error: unknown) => {
+      await service.get(userId, id);
+      throw error;
+    });
+    const result = await service.readState(userId, id, body);
+    if (result === "past_end") throw new RequestError("invalid_body");
+    return c.json(ThreadReadPositionSchema.parse(result));
+  });
   app.get("/:id/messages", async (c) => {
     const id = threadId(c.req.param("id"));
     const query = ThreadHistoryQuerySchema.safeParse(c.req.query());

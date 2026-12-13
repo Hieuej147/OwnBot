@@ -47,3 +47,27 @@ test("a change hint bypasses a pending retry and abort cancels the next attempt"
     expect(load).toHaveBeenCalledTimes(2);
   } finally { scope.abort(); vi.useRealTimers(); }
 });
+
+test("can inspect a waiting reply during the run and defer a failed inspection until it settles", async () => {
+  const scope = new AbortController();
+  let busy = true;
+  let reject!: (error: Error) => void;
+  const inspection = new Promise<void>((_resolve, failure) => { reject = failure; });
+  let reloaded!: () => void;
+  const settled = new Promise<void>((resolve) => { reloaded = resolve; });
+  const load = vi.fn().mockReturnValueOnce(inspection).mockImplementation(async () => { reloaded(); });
+  const onLoadError = vi.fn();
+  const sync = startThreadSync({ signal: scope.signal, busy: () => busy, inspectWhileBusy: true, load, onLoadError });
+  sync.refresh();
+  expect(load).not.toHaveBeenCalled();
+  sync.changed();
+  expect(load).toHaveBeenCalledOnce();
+  reject(new Error("Temporary connection failure"));
+  await inspection.catch(() => undefined);
+  busy = false;
+  sync.settled(true);
+  await settled;
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(onLoadError).not.toHaveBeenCalled();
+  scope.abort();
+});

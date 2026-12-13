@@ -19,6 +19,7 @@ import { stageRunOutcome } from "./run-outcome.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
 import { pendingRunSecretRequest } from "./interrupts.ts";
 import { hasActiveBotAccess, publishThreadBotChange } from "./host-access.ts";
+import { recordTerminalReply } from "./thread-read-state.ts";
 export { hasRunLease } from "./run-fence.ts";
 
 export const RUN_EVENT_CHANNEL = "ownbot_events";
@@ -182,13 +183,14 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       if (protectedRequest) await releaseChatSteers(tx, scope);
       if (run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
       const history = await tx.select().from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq);
-      await logRunEvents(tx, { ...scope, createdAt: now, project: options.project ?? (() => []), events: [
+      const logged = await logRunEvents(tx, { ...scope, createdAt: now, project: options.project ?? (() => []), events: [
         ...(!event ? [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId, input: { threadId: scope.threadId, runId: scope.runId, messages: [] } } }] : []),
         ...(options.repair?.(history, now) ?? []),
         protectedRequest
           ? { runId: scope.runId, type: "RUN_FINISHED", payload: { type: "RUN_FINISHED", threadId: scope.threadId, runId: scope.runId } }
           : { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: cancelled ? "cancelled" : "interrupted", message: cancelled ? "The run was cancelled." : INTERRUPTED_RUN_ERROR_MESSAGE } },
       ] });
+      await recordTerminalReply(tx, scope, settled.run, logged);
       await cancelBackgroundJob(tx, job);
       if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run);
       await tx.execute(sql`select pg_notify(${RUN_EVENT_CHANNEL}, ${scope.threadId})`);

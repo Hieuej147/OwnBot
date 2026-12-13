@@ -1,13 +1,14 @@
 import { BotIdSchema, BotOverviewSchema, BotsResponseSchema, ThreadIdSchema, ThreadPageSchema, ThreadRecordSchema, ThreadResponseSchema,
-  type ThreadPage, type ThreadRecord } from "@ownbot/contracts";
+  ThreadReadPositionSchema, ThreadReadStateBodySchema, type ThreadPage, type ThreadReadStateBody, type ThreadRecord } from "@ownbot/contracts";
 import { z } from "zod";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
 
 export const mobileBotsKey = ["mobile", "bots"] as const;
 export const mobileChatsKey = ["mobile", "chats"] as const;
 
-const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true, pinned: true })
+const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true, pinned: true, unreadChats: true })
   // Saved copies from before pinned bots were shown have no value.
   .extend({ id: BotIdSchema, pinned: z.boolean().default(false) });
 export const inboxThreadSchema = ThreadRecordSchema.extend({ id: ThreadIdSchema, botId: BotIdSchema });
@@ -43,6 +44,20 @@ export async function createChat(request: HostRequest, botId: string, signal: Ab
 
 export async function renameChat(request: HostRequest, threadId: string, title: string): Promise<ThreadRecord> {
   return (await hostJson(request, `/api/threads/${ThreadIdSchema.parse(threadId)}`, ThreadResponseSchema, jsonInit("PATCH", { title }))).thread;
+}
+
+export function updateChatReadState(request: HostRequest, threadId: string, action: ThreadReadStateBody, signal: AbortSignal) {
+  return hostJson(request, `/api/threads/${ThreadIdSchema.parse(threadId)}/read-state`, ThreadReadPositionSchema,
+    jsonInit("POST", ThreadReadStateBodySchema.parse(action), signal));
+}
+
+export function cacheChatUnread(client: QueryClient, id: string, unread: boolean) {
+  client.setQueryData<ThreadRecord>(["mobile", "chat", id], (thread) => thread && { ...thread, unread });
+  client.setQueryData<InfiniteData<ThreadPage>>(mobileChatsKey, (data) => data && ({
+    ...data, pages: data.pages.map((page) => ({
+      ...page, threads: page.threads.map((thread) => thread.id === id ? { ...thread, unread } : thread),
+    })),
+  }));
 }
 
 /** The chat leaves the list. The host keeps its history. */
