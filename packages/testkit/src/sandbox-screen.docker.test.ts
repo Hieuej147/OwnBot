@@ -171,8 +171,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       "-e", "FIXTURE_TLS_DIR=/fixture-tls", "-v", `${fixtureDirectory}:/fixture-tls:ro`,
       "--entrypoint", "node", fixtureImage, "/fixture.mjs");
     const computers = createComputerService({
-      config, engine, revokeScreen: (id) => screens.revokeControl(id),
-      screenInUse: (id, generation, activity): boolean => screens.inUse(id, generation, activity),
+      config, engine, revokeScreen: (_botId, owner) => screens.revokeControl(owner),
+      screenInUse: (_botId, generation, activity, owner): boolean => screens.inUse(owner, generation, activity),
     });
     const screens = createSupervisorScreens(config, engine, key, Date.now, computers.isClosing);
     const app = createSupervisorApp({ token, computers, healthy: async () => true, screens });
