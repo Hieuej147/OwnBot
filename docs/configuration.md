@@ -27,6 +27,9 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `SIGNIN_ALLOWED_EMAIL_DOMAINS` | Unset | Optional comma-separated list of exact email domains. With Microsoft sign-in, use a tenant tied to your directory when this restriction is enabled. |
 | `TRUSTED_ORIGINS` | Derived | Comma-separated HTTP(S) origins. Overrides the default for browser writes. Provider mode defaults to the auth origin and adds the Vite origins for local development. Single-user mode defaults to the Vite origins and the public app origin when set. |
 | `OWNBOT_PUBLIC_URL` | Unset. Development template sets `http://localhost:5173/`. | Browser-facing HTTP(S) URL for notification links, device transport checks, and single-user origin checks. Device transport falls back to `BETTER_AUTH_URL`. Omit credentials, query, and fragment. |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP addresses or CIDR ranges, separated by commas, of proxies that may report the visitor’s address. Set `none` to use the connecting address. Keep the default with the bundled Caddy. List only proxies you control, because a trusted peer can choose the address used for request limits. |
+| `CLIENT_IP_HEADER` | `x-forwarded-for` | Header the trusted proxies use for the visitor’s address. |
+| `AUTH_RATE_LIMIT_ENABLED` | On in production, otherwise off | `true` or `false`. Limits repeated sign-in requests. The production Compose file always uses the default. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Google sign-in. |
 | `MICROSOFT_OAUTH_CLIENT_ID`, `MICROSOFT_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Microsoft sign-in. |
 | `MICROSOFT_OAUTH_TENANT_ID` | `common` | Microsoft tenant identifier. Use your organization’s directory GUID to restrict sign-in to that directory. |
@@ -98,6 +101,7 @@ See [Remote agents](remote-agents.md) for the data sent and how to implement the
 | --- | --- | --- |
 | `MCP_ORIGINS` | Empty | Comma-separated exact HTTP(S) origins. An empty list permits no MCP endpoints. |
 | `MCP_PRIVATE_ORIGINS` | Empty | Subset of `MCP_ORIGINS` permitted to use plain HTTP or resolve to private or loopback addresses. |
+| `VOICE_PRIVATE_ORIGINS` | Unset | Comma-separated exact origins of private OpenAI-compatible speech servers. See [Voice](voice.md). |
 | `COMPOSIO_API_KEY` | Unset | Project API key without whitespace. Enables Composio and requires a toolkit list. |
 | `COMPOSIO_BASE_URL` | `https://backend.composio.dev` | One service origin. HTTPS, or HTTP on loopback for local testing. |
 | `COMPOSIO_TOOLKITS` | Unset | Comma-separated toolkit slugs, such as `gmail,github`. Requires the API key. |
