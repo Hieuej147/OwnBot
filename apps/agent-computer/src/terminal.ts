@@ -7,6 +7,9 @@ import { SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
 import { screenSocketHandshake } from "../../../packages/contracts/src/screen-relay.node.ts";
 import { COMMAND_ENV, terminalBridges } from "./shell.ts";
 
+// Match the websockify heartbeat in desktop/start.sh.
+const HEARTBEAT_MS = 30_000;
+
 export function isTerminalUser(uid = process.getuid?.(), gid = process.getgid?.()): boolean {
   return uid === 1000 && gid === 1000;
 }
@@ -124,6 +127,14 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
   child.once("spawn", () => {
     if (socket.destroyed) return;
     socket.write(handshake.response);
+    const ping = frame(9, Buffer.alloc(0));
+    const heartbeat = setInterval(() => {
+      if (!socket.destroyed && !socket.writableEnded && !socket.writableNeedDrain) socket.write(ping);
+    }, HEARTBEAT_MS);
+    heartbeat.unref();
+    const stopHeartbeat = () => clearInterval(heartbeat);
+    socket.once("close", stopHeartbeat);
+    socket.once("finish", stopHeartbeat);
     if (head.length) receive(head);
     socket.on("data", receive);
   });

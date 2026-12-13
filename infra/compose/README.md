@@ -55,6 +55,25 @@ Substitute your configured hostname in the health request. Check the successful 
 
 Install the [host firewall rules](../../docs/computers.md#install-the-host-firewall) before enabling Web access on a computer.
 
+## Enable the Cloudflare proxy
+
+1. Deploy [directly](#pull-and-start) with the DNS record set to **DNS only**. Verify the public HTTPS health check first so Caddy has a valid certificate.
+2. Set `OWNBOT_EDGE_PROXY=cloudflare` in `infra/compose/.env`. Run `c up -d --no-deps caddy` and check `c ps caddy`. Compose recreates Caddy with the new value.
+3. Turn on the orange cloud for the DNS record as soon as Caddy starts. This order lets Caddy recognize visitors' addresses as soon as Cloudflare sends traffic. Direct visitors may be refused while cached DNS answers expire.
+4. Choose **Full (strict)** TLS in Cloudflare. Leave port 80 open to Cloudflare and let `/.well-known/acme-challenge/*` pass through without caching, redirects, or challenges. Caddy handles HTTP-01 before applying the application allowlist.
+5. Verify `curl -fsS https://bot.example.com/health` from outside the host, then try sign-in, chat, live updates, and a screen and terminal if computers are enabled. The host health timer and live smoke check use loopback in either mode.
+
+Cloudflare decrypts traffic and can see its content. The free plan limits request bodies to 100 MB. Keep caching and bot challenges off for `/api` and `/api/*` because the mobile app needs raw API responses. Idle chat streams send comments every 15 seconds. Screen and terminal WebSockets send pings every 30 seconds. See the [self-hosting guide](../../docs/self-hosting.md#put-cloudflare-in-front-of-ownbot) for verification details.
+
+You can also limit inbound TCP 80 and 443 in the VPS provider's firewall to the [Cloudflare IPv4 and IPv6 ranges](https://www.cloudflare.com/ips/). When Cloudflare changes the ranges, recheck the [list baked into the edge image](Caddyfile.cloudflare) and the firewall. To return to direct access, reopen the firewall if needed, set `OWNBOT_EDGE_PROXY=direct`, run `c up -d --no-deps caddy`, and turn off the orange cloud. Verify public HTTPS after the DNS change takes effect.
+
+To verify a local edge image on a Linux Docker test host, preload the helper image pinned as `NODE_RUNTIME` in the [Dockerfile](Dockerfile), then run the [proxy smoke check](edge-proxy-smoke.py) from the checkout root. The smoke check uses an isolated network for each test subnet and local certificates.
+
+```bash
+docker pull "$(sed -n 's/^ARG NODE_RUNTIME=//p' infra/compose/Dockerfile)"
+python3 -B infra/compose/edge-proxy-smoke.py --edge-image ownbot-local-edge:dev
+```
+
 ## Service and port map
 
 | Service | Image and listener |

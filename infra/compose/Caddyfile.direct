@@ -1,0 +1,7 @@
+{
+	import edge_options
+}
+
+{$OWNBOT_HOST} {
+	import application
+}

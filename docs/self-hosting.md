@@ -64,6 +64,20 @@ curl -fsS https://bot.example.com/health
 4. Create a bot and send a test message. For a CLI bot, install and connect a [provider](providers.md) first.
 5. Open **People** to issue invitations. Send each invitation link to its intended recipient. See [Members](members.md).
 
+## Put Cloudflare in front of OwnBot
+
+1. Deploy directly with the DNS record set to **DNS only**. Follow [Start and verify](#start-and-verify) and check that Caddy has a valid HTTPS certificate.
+2. Set `OWNBOT_EDGE_PROXY=cloudflare` in `infra/compose/.env` and recreate Caddy with `c up -d --no-deps caddy`. Use the `c` command from the [Compose runbook](../infra/compose/README.md#pull-and-start).
+3. Turn on the orange cloud for the app's DNS record right after Caddy starts. Switch Caddy first so it can identify visitors as soon as Cloudflare begins sending traffic. Visitors reaching the origin directly may be refused until their DNS caches pick up the change.
+4. In Cloudflare's **SSL/TLS** settings, choose **Full (strict)**. Keep HTTP on port 80 and let `/.well-known/acme-challenge/*` reach Caddy without a Cloudflare redirect, cache rule, or challenge so Caddy can renew the certificate. Keep WebSockets enabled if you use computers.
+5. From outside the host, open `https://bot.example.com/health` through Cloudflare and check for HTTP 200. Sign in, send a chat, and verify live updates. With computers enabled, open a screen and terminal. A direct HTTPS request to the origin from outside Cloudflare should be dropped.
+
+Cloudflare decrypts requests and responses and can see their content. Its free plan limits request bodies to [100 MB](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/). Keep caching off for `/api` and `/api/*`. Bot challenges on those paths break the mobile app. Chat streams send a comment every 15 seconds when idle. Screen and terminal WebSockets send a ping every 30 seconds.
+
+As a second layer, you can restrict inbound TCP ports 80 and 443 in your VPS provider's firewall to the [published Cloudflare IPv4 and IPv6 ranges](https://www.cloudflare.com/ips/) once the proxied hostname works. Keep port 80 reachable through Cloudflare for HTTP-01. When Cloudflare changes its ranges, recheck the [list shipped with OwnBot](../infra/compose/Caddyfile.cloudflare) and any firewall rules. Update to an edge image with the current ranges.
+
+To go back, reopen ports 80 and 443 to direct traffic if you restricted them. Set `OWNBOT_EDGE_PROXY=direct` and recreate Caddy, then turn off the orange cloud for the DNS record. Check HTTPS again after the DNS change takes effect.
+
 ## Upgrade
 
 On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, takes a quiesced backup, pulls the pinned images, and lets Compose run the migration before application startup. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
