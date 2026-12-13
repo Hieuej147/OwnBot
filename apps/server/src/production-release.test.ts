@@ -72,7 +72,10 @@ test("production Postgres and Caddy have bounded resources and explicit writable
   expect(caddy).toContain("/config:uid=10001,gid=10001");
   expect(caddy).toContain("caddy_data:/data");
   const edge = read("infra/compose/Dockerfile").split(" AS edge\n")[1];
-  expect(edge).toContain('ENTRYPOINT ["/usr/local/bin/ownbot-caddy-start"]');
+  expect(edge).toContain('ENTRYPOINT ["/usr/local/bin/ownbot-caddy-entrypoint"]');
+  expect(edge).toContain("COPY --chmod=0755 infra/compose/caddy-entrypoint.sh /usr/local/bin/ownbot-caddy-entrypoint");
+  expect(edge).toContain("COPY --from=edge-launcher /usr/local/bin/ownbot-caddy-start /usr/local/bin/ownbot-caddy-start");
+  expect(read("infra/compose/caddy-entrypoint.sh")).toMatch(/^exec ownbot-caddy-start "\$@"$/m);
   expect(edge).toContain("chown 10001:10001 /data /config");
 });
 

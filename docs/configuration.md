@@ -156,6 +156,7 @@ Build or pull both pinned images before startup. See [Computers](computers.md) f
 | --- | --- |
 | `OWNBOT_IMAGE_PREFIX` and `OWNBOT_APP_DIGEST`, `OWNBOT_EDGE_DIGEST`, `OWNBOT_SUPERVISOR_DIGEST`, `OWNBOT_AGENT_COMPUTER_DIGEST`, `OWNBOT_EGRESS_PROXY_DIGEST` | One complete set from the release manifest. Each digest starts with `sha256:`. The last three are for the computer overlay. |
 | `OWNBOT_HOST` | Public hostname served by Caddy, such as `bot.example.com`. Compose uses it for the auth, app, and screen origins. |
+| `OWNBOT_EDGE_PROXY` | `direct` when unset or empty. Set `cloudflare` for a Cloudflare-proxied DNS record. Caddy then accepts the published Cloudflare peer ranges and loopback. An unsupported value stops Caddy from starting. |
 | `POSTGRES_PASSWORD`, `OWNBOT_DB_PASSWORD` | Separate passwords for the bootstrap and application database roles. Generate hex values with `openssl rand -hex 32` for use in the Compose database URL. |
 | `OWNBOT_POSTGRES_MEMORY_LIMIT` | Optional container memory limit. Defaults to `1g`. |
 | `OWNBOT_CADDY_MEMORY_LIMIT` | Optional container memory limit. Defaults to `256m`. |
@@ -164,6 +165,8 @@ Build or pull both pinned images before startup. See [Computers](computers.md) f
 | `SANDBOX_SUPERVISOR_TOKEN`, `SUPERVISOR_MASTER_KEY`, `SANDBOX_SCREEN_KEY` | Independent, stable values of at least 32 characters for the computer overlay. |
 
 Use [Self-hosting](self-hosting.md) for the deployment sequence. See the [Compose files and runbook](../infra/compose/README.md) for the service environment and port map.
+
+Deploy and verify in direct mode first. Then set `OWNBOT_EDGE_PROXY=cloudflare`, recreate Caddy, turn on the DNS record's orange cloud, choose **Full (strict)** TLS, and verify the proxied hostname. Direct visitors may be refused during the switch. To go back, reopen the origin firewall if needed, set `OWNBOT_EDGE_PROXY=direct`, recreate Caddy, and turn off the orange cloud. See [Cloudflare setup](self-hosting.md#put-cloudflare-in-front-of-ownbot) for the exact steps, renewal requirements, and proxy limits.
 
 ## Configure host alerts
 

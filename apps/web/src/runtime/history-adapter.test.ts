@@ -208,7 +208,7 @@ describe("history adapter message cache", () => {
     queryClient.clear();
   });
 
-  test("resume shows streamed text before the run ends", async () => {
+  test("resume shows streamed text before the run ends and skips SSE comments", async () => {
     const encoder = new TextEncoder();
     const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
     let pulls = 0;
@@ -222,6 +222,7 @@ describe("history adapter message cache", () => {
         if (pulls === 1) {
           controller.enqueue(frame({ type: "TEXT_MESSAGE_START", messageId: "assistant-1", role: "assistant" }));
           controller.enqueue(frame({ type: "TEXT_MESSAGE_CONTENT", messageId: "assistant-1", delta: "Hel" }));
+          controller.enqueue(encoder.encode(": keepalive\n\n"));
           return;
         }
         // The client has read everything sent so far and waits for more: the run is still going.

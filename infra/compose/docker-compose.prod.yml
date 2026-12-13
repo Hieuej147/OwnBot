@@ -183,6 +183,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m
     environment:
       OWNBOT_HOST: ${OWNBOT_HOST:?Set OWNBOT_HOST}
+      OWNBOT_EDGE_PROXY: ${OWNBOT_EDGE_PROXY:-direct}
     volumes:
       - caddy_data:/data
     depends_on:

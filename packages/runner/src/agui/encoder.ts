@@ -2,6 +2,8 @@ import type { BaseEvent } from "@ag-ui/core";
 import { EventEncoder } from "@ag-ui/encoder";
 import { storedSeqOf } from "./event-log.ts";
 
+const KEEPALIVE_MS = 15_000;
+
 export function sseHeaders(): Record<string, string> {
   const encoder = new EventEncoder();
   return {
@@ -12,9 +14,8 @@ export function sseHeaders(): Record<string, string> {
 }
 
 /**
- * The events as an SSE body, read one event per pull (the reader's pace). Aborting the request or
- * cancelling the body returns the iterator, which detaches a run attachment. A frame read from
- * a stored row carries `id: <seq>`; AG-UI clients read only the `data:` line.
+ * Stream one event at a time. While a read waits for an event, send SSE comments without IDs.
+ * Aborting or cancelling returns the iterator and detaches the run attachment.
  */
 export function encodeSseStream(
   events: AsyncIterable<BaseEvent>, onClose?: () => void, signal?: AbortSignal,
@@ -24,15 +25,41 @@ export function encodeSseStream(
   const iterator = events[Symbol.asyncIterator]();
   let finished = false;
   let onAbort: (() => void) | undefined;
+  let reading = false;
+  let frame: Uint8Array | undefined;
+  let wakeReader: (() => void) | undefined;
   function finish(): boolean {
     if (finished) return false;
     finished = true;
+    frame = undefined;
+    wakeReader?.();
     if (onAbort) signal?.removeEventListener("abort", onAbort);
     onClose?.();
     return true;
   }
   async function detach() {
     await iterator.return?.();
+  }
+  async function readNext(controller: ReadableStreamDefaultController<Uint8Array>) {
+    reading = true;
+    try {
+      const next = await iterator.next();
+      if (finished) return;
+      if (next.done) {
+        finish();
+        controller.close();
+        return;
+      }
+      const seq = storedSeqOf(next.value);
+      const id = seq === undefined ? "" : `id: ${seq}\n`;
+      frame = utf8.encode(id + encoder.encodeSSE(next.value));
+      wakeReader?.();
+    } catch {
+      // The source failed: the stream ends where it is.
+      if (!finish()) return;
+      controller.close();
+      await detach().catch(() => {});
+    }
   }
   return new ReadableStream<Uint8Array>(
     {
@@ -47,22 +74,24 @@ export function encodeSseStream(
         else signal.addEventListener("abort", onAbort, { once: true });
       },
       async pull(controller) {
-        try {
-          const next = await iterator.next();
-          if (finished) return;
-          if (next.done) {
-            finish();
-            controller.close();
-          } else {
-            const seq = storedSeqOf(next.value);
-            const id = seq === undefined ? "" : `id: ${seq}\n`;
-            controller.enqueue(utf8.encode(id + encoder.encodeSSE(next.value)));
-          }
-        } catch {
-          // The source failed: the stream ends where it is.
-          if (!finish()) return;
-          controller.close();
-          await detach();
+        // After a comment, the next pull keeps waiting on the same iterator read.
+        if (!reading) void readNext(controller);
+        if (!frame && !finished) await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => wakeReader?.(), KEEPALIVE_MS);
+          timer.unref();
+          wakeReader = () => {
+            clearTimeout(timer);
+            wakeReader = undefined;
+            resolve();
+          };
+        });
+        if (finished) return;
+        if (frame) {
+          controller.enqueue(frame);
+          frame = undefined;
+          reading = false;
+        } else {
+          controller.enqueue(utf8.encode(": keepalive\n\n"));
         }
       },
       async cancel() {
