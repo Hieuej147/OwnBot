@@ -39,7 +39,7 @@ export function CodeBlock({ code, language, complete = true, wrap = false }: {
   code: string; language?: string | undefined; complete?: boolean; wrap?: boolean;
 }) {
   const text = <Text selectable className="px-3 pb-3 font-mono text-sm text-foreground">{code}</Text>;
-  return <View className="overflow-hidden rounded-lg border border-border bg-muted">
+  return <View className={`overflow-hidden rounded-lg bg-muted ${wrap ? "" : "border border-border"}`}>
     <View className="flex-row items-center pl-3">
       <Text className="flex-1 text-muted-foreground">{language || "Code"}</Text>
       <Pressable accessibilityRole="button" accessibilityLabel="Copy code" accessibilityState={{ disabled: !complete }}

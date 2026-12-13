@@ -7,8 +7,9 @@ import { Text, TextInput, View, type TextInputInstance, type TextInputProps } fr
 import { Checkable } from "../content/checkable";
 import { Button } from "../shared/button";
 
+/** One request. It has no frame of its own, because the panel around it is already one. */
 export function Card({ title, children, testID }: { title: string; children: ReactNode; testID: string }) {
-  return <View testID={testID} className="gap-2 rounded-xl border border-border bg-card p-3">
+  return <View testID={testID} className="gap-2 px-1 pb-1">
     <Text accessibilityRole="header" className="text-base font-semibold text-foreground">{title}</Text>
     {children}
   </View>;
