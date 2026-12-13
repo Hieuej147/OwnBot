@@ -14,6 +14,10 @@ CopilotKit (MIT License)
   Copyright (c) Atai Barkai
   Source attributions and full permission notice: THIRD_PARTY_NOTICES
 
+shadcn/ui (MIT License)
+  Copyright (c) 2023 shadcn
+  Source attributions and full permission notice: THIRD_PARTY_NOTICES
+
 Built-in skills (see also THIRD_PARTY_NOTICES)
   pstack by Lauren Tan (MIT): packages/db/builtin-catalog/third-party/pstack/NOTICE.md
   OpenAI skills (Apache-2.0): packages/db/builtin-catalog/third-party/openai/NOTICE.md

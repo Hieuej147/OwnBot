@@ -1,70 +1,68 @@
-import { useEffect, useMemo, useState } from "react";
-import { IconX } from "@tabler/icons-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PROVIDER_NAMES, type ProviderSetting } from "@ownbot/contracts";
 import { useProviderCommand } from "../../lib/providers/queries";
 import { dismissProviderUpdate, isProviderUpdateDismissed } from "../../lib/providers/update-dismissals";
-import { Button } from "../ui/button";
-import { ProviderMark } from "./provider-mark";
+import { useToastManager } from "../ui/toast";
 
+/** An offer leaves by itself; Settings > Providers keeps it. Only its close button hides it for good. */
+const OFFER_MS = 10_000;
+
+/** Mirrors one provider's update into a toast. */
 function ProviderUpdateToast({ setting, viewerId }: { setting: ProviderSetting; viewerId: string }) {
   const { id, status, version, updateVersion } = setting;
   const name = PROVIDER_NAMES[id];
+  const toastId = `provider-update:${id}`;
+  const { add, update, close } = useToastManager();
   const { mutate, isPending, isError, isSuccess, data, variables, reset } = useProviderCommand(id);
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const savedDismissal = useMemo(() => updateVersion && isProviderUpdateDismissed(viewerId, id, updateVersion), [viewerId, id, updateVersion]);
   const attemptedVersion = variables?.action === "update" ? variables.version : undefined;
   const completedVersion = isSuccess && attemptedVersion === data.version ? attemptedVersion : undefined;
+  const availableVersion = updateVersion && !savedDismissal && !hidden.has(updateVersion) ? updateVersion : undefined;
+  const offeredVersion = isPending ? attemptedVersion : availableVersion;
+  const failed = Boolean(!isPending && offeredVersion && offeredVersion === attemptedVersion && (isError || (isSuccess && !completedVersion)));
+  const canUpdate = status !== "connecting";
+
+  const hide = useCallback((hiddenVersion: string) => {
+    setHidden((previous) => new Set([...previous, hiddenVersion]));
+  }, []);
 
   useEffect(() => {
-    if (!completedVersion) return;
-    const timer = window.setTimeout(reset, 5000);
-    return () => window.clearTimeout(timer);
-  }, [completedVersion, reset]);
-
-  const availableVersion = updateVersion && !savedDismissal && !dismissed.has(updateVersion) ? updateVersion : undefined;
-  const offeredVersion = isPending ? attemptedVersion : availableVersion;
-  const failed = !isPending && offeredVersion && offeredVersion === attemptedVersion && (isError || (isSuccess && !completedVersion));
-  if (!offeredVersion && !completedVersion) return null;
-
-  function dismiss() {
-    if (offeredVersion) {
-      dismissProviderUpdate(viewerId, id, offeredVersion);
-      setDismissed((previous) => new Set([...previous, offeredVersion]));
+    if (isPending && offeredVersion) {
+      // `add` with a known id updates that toast, so every field of the state before is set again.
+      add({ id: toastId, type: "loading", title: `Updating ${name} to v${offeredVersion}…`, description: undefined,
+        actionProps: undefined, data: {}, onClose: undefined });
+    } else if (offeredVersion) {
+      add({
+        id: toastId, type: failed ? "error" : "offer", timeout: failed ? 0 : OFFER_MS,
+        title: failed ? `Could not update ${name}.` : `${name} update available`,
+        description: version ? `v${version} → v${offeredVersion}` : `v${offeredVersion}`,
+        actionProps: canUpdate
+          ? { children: failed ? "Retry update" : "Update", onClick: () => mutate({ action: "update", version: offeredVersion }) }
+          : undefined,
+        data: { closeProps: { "aria-label": `Dismiss ${name} update`, onClick: () => dismissProviderUpdate(viewerId, id, offeredVersion) } },
+        onClose: () => { hide(offeredVersion); if (failed) reset(); },
+      });
+    } else if (completedVersion) {
+      add({ id: toastId, type: "success", timeout: 5000, title: `${name} updated to v${completedVersion}.`, description: undefined,
+        actionProps: undefined, data: {}, onClose: reset });
+    } else {
+      close(toastId);
     }
-    reset();
-  }
+  }, [add, close, toastId, name, id, viewerId, version, offeredVersion, completedVersion, isPending, failed, canUpdate, mutate, reset, hide]);
 
-  return (
-    <div className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 rounded-xl border bg-card p-3 text-sm text-card-foreground">
-      <span className="mt-0.5 grid size-7 place-items-center rounded-md bg-muted"><ProviderMark id={id} /></span>
-      <div className="grid gap-1">
-        <p role="status" className="font-medium">{isPending
-          ? `Updating ${name} to v${attemptedVersion}…`
-          : offeredVersion ? `${name} update available` : `${name} updated to v${completedVersion}.`}</p>
-        {offeredVersion && <p className="text-xs text-muted-foreground tabular-nums wrap-anywhere">
-          {version ? `v${version} → v${offeredVersion}` : `v${offeredVersion}`}
-        </p>}
-        {isPending && <progress aria-label={`Updating ${name}`} className="mt-1 h-1 w-full accent-primary" />}
-        {failed && <p role="alert" className="text-xs text-destructive">Could not update {name}.</p>}
-        {offeredVersion && (
-          <Button size="sm" className="mt-1 justify-self-start" disabled={isPending || status === "connecting"}
-            onClick={() => mutate({ action: "update", version: offeredVersion })}>
-            {isPending ? "Updating…" : failed ? "Retry update" : "Update"}
-          </Button>
-        )}
-      </div>
-      <Button size="icon-xs" variant="ghost" aria-label={`Dismiss ${name} update`}
-        disabled={isPending} onClick={dismiss}><IconX /></Button>
-    </div>
-  );
+  // Leaving the chat takes the toast away without counting as a dismissal.
+  useEffect(() => () => {
+    update(toastId, { onClose: undefined });
+    close(toastId);
+  }, [update, close, toastId]);
+
+  return null;
 }
 
+/** Offers provider updates as toasts. Needs a `Toaster` above it. */
 export function ProviderUpdateToasts({ providers, viewerId }: { providers: readonly ProviderSetting[]; viewerId: string }) {
-  return (
-    <section aria-label="Provider updates" className="flex max-h-[min(28dvh,12rem)] w-full max-w-sm shrink-0 flex-col gap-2 self-end overflow-y-auto px-3 py-2 empty:hidden">
-      {providers.filter(({ version, updateVersion }) => version || updateVersion).map((setting) => (
-        <ProviderUpdateToast key={`${viewerId}:${setting.id}`} setting={setting} viewerId={viewerId} />
-      ))}
-    </section>
-  );
+  return providers.filter(({ version, updateVersion }) => version || updateVersion).map((setting) => (
+    <ProviderUpdateToast key={`${viewerId}:${setting.id}`} setting={setting} viewerId={viewerId} />
+  ));
 }

@@ -50,7 +50,6 @@ export default function ChatPage({ chat }: { chat: ChatUrl }) {
         <ChatPane
           bot={target.bot}
           threadId={target.threadId}
-          overlay={frame.chatOverlay}
           now={frame.now}
           onOpenSidebar={frame.openSidebar}
           openComputerFromLink={c.computerOpen}

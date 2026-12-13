@@ -1,36 +1,52 @@
-import { useState, type ComponentProps } from "react";
-import { IconCheck, IconCopy } from "@tabler/icons-react";
+import { useState } from "react";
+import { IconDownload, IconFileCode, IconTextWrap } from "@tabler/icons-react";
+import { useHighlightedCode } from "../../hooks/use-highlighted-code";
+import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import {
+  CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle,
+} from "../ui/code-block";
 
-export function CodePre(props: ComponentProps<"pre">) {
-  return <pre {...props}
-    className="my-2 overflow-x-auto rounded-md bg-bubble-bot-muted p-3 text-sm [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-inherit" />;
+/** File endings for languages whose name is not already one. */
+const EXTENSIONS: Record<string, string> = {
+  bash: "sh", shell: "sh", zsh: "sh", javascript: "js", typescript: "ts", python: "py", markdown: "md",
+  yaml: "yml", ruby: "rb", rust: "rs", kotlin: "kt", csharp: "cs", text: "txt", plaintext: "txt",
+};
+
+function fileName(language: string) {
+  const name = language.toLowerCase();
+  // The bot chooses the language; only a plain short name may become a file ending.
+  return `code.${Object.hasOwn(EXTENSIONS, name) ? EXTENSIONS[name] : (/^[a-z0-9]{1,8}$/.test(name) ? name : "txt")}`;
 }
 
-export function CodeBlock({ text, language }: { text: string; language?: string | undefined }) {
-  const [copied, setCopied] = useState<string>();
-  const [error, setError] = useState(false);
+function download(text: string, name: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(text);
-      setError(false);
-    } catch {
-      setError(true);
-    }
-  }
-
-  return <div className="min-w-0 rounded-md border border-border bg-bubble-bot-muted p-2">
-    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-      <span className="min-w-0 text-xs text-muted-foreground wrap-anywhere">{language}</span>
-      <Button type="button" size="sm" variant="ghost" className="h-auto min-h-7 max-w-full whitespace-normal" onClick={() => void copy()}>
-        {copied === text ? <IconCheck aria-hidden="true" /> : <IconCopy aria-hidden="true" />} Copy code
-      </Button>
-    </div>
-    <span role="status" className={error ? "px-1 text-xs text-destructive" : "sr-only"}>
-      {error ? "Could not copy code." : copied === text ? "Code copied." : ""}
-    </span>
-    <CodePre tabIndex={0} aria-label={language ? `${language} code` : "Code"}><code className="font-mono">{text}</code></CodePre>
-  </div>;
+/** A block of code in a message: its language, and buttons to wrap, download and copy it. */
+export function ChatCodeBlock({ text, language = "", className }: { text: string; language?: string | undefined; className?: string }) {
+  const [wrap, setWrap] = useState(false);
+  const lines = useHighlightedCode(text, language);
+  return (
+    <CodeBlock className={cn("bg-card", className)}>
+      <CodeBlockHeader>
+        <CodeBlockTitle><IconFileCode aria-hidden="true" />{language || "Code"}</CodeBlockTitle>
+        <CodeBlockActions>
+          <Button variant="ghost" size="icon-xs" aria-label="Wrap lines" aria-pressed={wrap}
+            className="aria-pressed:bg-muted aria-pressed:text-foreground" onClick={() => setWrap(!wrap)}><IconTextWrap /></Button>
+          <Button variant="ghost" size="icon-xs" aria-label="Download code"
+            onClick={() => download(text, fileName(language))}><IconDownload /></Button>
+          <CodeBlockCopyButton value={text} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CodeBlockContent wrap={wrap} lineNumbers={lines.length > 1} aria-label={language ? `${language} code` : "Code"}>
+        {lines.map((line, index) => <CodeBlockLine key={index}>{line}</CodeBlockLine>)}
+      </CodeBlockContent>
+    </CodeBlock>
+  );
 }

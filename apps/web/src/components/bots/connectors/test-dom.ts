@@ -12,6 +12,7 @@ Object.assign(globalThis, {
   // Base UI positions popups with floating-ui, which checks nodes against these constructors.
   Element: dom.window.Element,
   Node: dom.window.Node,
+  MutationObserver: dom.window.MutationObserver,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 // Browsers have the Web Animations API; jsdom does not, and Base UI scroll areas query it.
