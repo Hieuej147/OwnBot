@@ -27,8 +27,10 @@ export const createInvitation = (request: HostRequest, email: string, role: "adm
 export const revokeInvitation = (request: HostRequest, invitationId: string) => hostEmpty(request, `/api/admin/invitations/${id(invitationId)}`, remove);
 
 export async function readConnections(request: HostRequest, signal: AbortSignal) {
-  const [config, state, catalog] = await Promise.all([
-    hostJson(request, "/api/config", ConnectionsConfigSchema, { signal }),
+  const config = await hostJson(request, "/api/config", ConnectionsConfigSchema, { signal });
+  // Without a connector the host does not serve the other routes.
+  if (!config.enabled) return { config, connections: [], connectors: [], catalog: [] };
+  const [state, catalog] = await Promise.all([
     hostJson(request, "/api/connections", ConnectionsResponseSchema, { signal }),
     // The names come from the connector. Without them the app's short name still works.
     hostJson(request, "/api/connections/catalog", ConnectionCatalogSchema, { signal }).catch(() => ({ apps: [] })),

@@ -3,7 +3,7 @@ import { queryKeys } from "@ownbot/client-core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useIsFocused, useRouter } from "expo-router";
 import { useState } from "react";
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { createGroup, groupFailure } from "../../lib/groups/api";
 import { useBots } from "../../lib/inbox/use-inbox";
 import { useSession } from "../../lib/session/session";
@@ -45,31 +45,29 @@ function NewGroup() {
   }
 
   return <SafeArea className="flex-1 bg-background">
-    <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScreenHeader title="New group" back={() => router.back()} />
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
-        <TextField label="Name" testID="group-name" maxLength={CHANNEL_NAME_MAX_LENGTH} editable={!busy} value={name} onChangeText={setName} />
-        <View className="gap-1">
-          <Text accessibilityRole="header" className="font-medium text-foreground">Bots ({chosen.length}/{CHANNEL_MEMBER_MAX})</Text>
-          {bots.isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading bots" />}
-          {bots.isError && <Button label="Could not load bots. Try again" secondary onPress={() => { void bots.refetch(); }} />}
-          {bots.data?.map((bot) => {
-            const checked = chosen.includes(bot.id);
-            const disabled = busy || (full && !checked);
-            return <Pressable key={bot.id} accessibilityRole="checkbox" accessibilityLabel={bot.name} accessibilityState={{ checked, disabled }} disabled={disabled}
-              testID={`group-bot-${bot.id}`} onPress={() => setChosen(checked ? chosen.filter((id) => id !== bot.id) : [...chosen, bot.id])}
-              className="min-h-14 flex-row items-center gap-3 rounded-lg px-1 active:bg-muted disabled:opacity-50">
-              <BotAvatar bot={bot} size={40} />
-              <Text numberOfLines={1} className="flex-1 text-base text-foreground">{bot.name}</Text>
-              <View className={`size-6 items-center justify-center rounded-full border ${checked ? "border-primary bg-primary" : "border-border"}`}>
-                {checked && <Icon name="check" size={16} className="text-primary-foreground" />}
-              </View>
-            </Pressable>;
-          })}
-        </View>
-        {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
-        <Button label={busy ? "Creating…" : "Create group"} testID="group-create" disabled={busy || !name.trim()} onPress={() => { void create(); }} />
-      </ScrollView>
-    </KeyboardAvoidingView>
+    <ScreenHeader title="New group" back={() => router.back()} />
+    <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
+      <TextField label="Name" testID="group-name" maxLength={CHANNEL_NAME_MAX_LENGTH} editable={!busy} value={name} onChangeText={setName} />
+      <View className="gap-1">
+        <Text accessibilityRole="header" className="font-medium text-foreground">Bots ({chosen.length}/{CHANNEL_MEMBER_MAX})</Text>
+        {bots.isPending && <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Loading bots" />}
+        {bots.isError && <Button label="Could not load bots. Try again" secondary onPress={() => { void bots.refetch(); }} />}
+        {bots.data?.map((bot) => {
+          const checked = chosen.includes(bot.id);
+          const disabled = busy || (full && !checked);
+          return <Pressable key={bot.id} accessibilityRole="checkbox" accessibilityLabel={bot.name} accessibilityState={{ checked, disabled }} disabled={disabled}
+            testID={`group-bot-${bot.id}`} onPress={() => setChosen(checked ? chosen.filter((id) => id !== bot.id) : [...chosen, bot.id])}
+            className="min-h-14 flex-row items-center gap-3 rounded-lg px-1 active:bg-muted disabled:opacity-50">
+            <BotAvatar bot={bot} size={40} />
+            <Text numberOfLines={1} className="flex-1 text-base text-foreground">{bot.name}</Text>
+            <View className={`size-6 items-center justify-center rounded-full border ${checked ? "border-primary bg-primary" : "border-border"}`}>
+              {checked && <Icon name="check" size={16} className="text-primary-foreground" />}
+            </View>
+          </Pressable>;
+        })}
+      </View>
+      {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
+      <Button label={busy ? "Creating…" : "Create group"} testID="group-create" disabled={busy || !name.trim()} onPress={() => { void create(); }} />
+    </ScrollView>
   </SafeArea>;
 }

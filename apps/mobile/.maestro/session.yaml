@@ -40,6 +40,9 @@ name: Sign in, open an existing chat, start a new chat, and sign out
     id: chat-list
 - tapOn:
     id: settings
+- scrollUntilVisible:
+    element:
+      id: sign-out
 - tapOn:
     id: sign-out
 - tapOn: Sign out

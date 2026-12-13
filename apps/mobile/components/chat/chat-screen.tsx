@@ -4,7 +4,7 @@ import type { ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/co
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Text, View } from "react-native";
+import { ActivityIndicator, Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
 import { useThreadRuntime } from "../../lib/chat/use-thread-runtime";
@@ -80,18 +80,16 @@ function OpenChat({ id }: { id: string }) {
   const thread = chat.data ?? listed ?? cached?.thread;
   return (
     <SafeArea className="flex-1 bg-background">
-      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
-        {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
-          focused={focused} onBack={back} initial={cached?.history} /> : <>
-          <ScreenHeader title="Chat" back={back} />
-          {chat.isError ? <View className="gap-2 px-4 py-2">
-            <Text accessibilityRole="alert" className="text-destructive">
-              {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
-            </Text>
-            {!denied && <Button label="Retry" onPress={() => { void refetch(); }} secondary disabled={!foreground} />}
-          </View> : <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening chat" />}
-        </>}
-      </KeyboardAvoidingView>
+      {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
+        focused={focused} onBack={back} initial={cached?.history} /> : <>
+        <ScreenHeader title="Chat" back={back} />
+        {chat.isError ? <View className="gap-2 px-4 py-2">
+          <Text accessibilityRole="alert" className="text-destructive">
+            {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
+          </Text>
+          {!denied && <Button label="Retry" onPress={() => { void refetch(); }} secondary disabled={!foreground} />}
+        </View> : <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening chat" />}
+      </>}
     </SafeArea>
   );
 }

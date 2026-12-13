@@ -39,7 +39,7 @@ export function taskStatusText(task: Pick<ChannelMessageTask, "status" | "discar
 export function routingText(routing: ChannelRoutingState | null, hasMembers: boolean): string | null {
   switch (routing) {
     case "lead_pending": return "The lead is choosing who answers…";
-    case "note": return hasMembers ? "No bot was asked. Mention a bot with @ to ask it." : null;
+    case "note": return hasMembers ? "No bot was asked. Start the message with @ and the name of a bot to ask it." : null;
     default: return null;
   }
 }
@@ -64,7 +64,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   task_ended: "This task already ended.",
   task_not_stopped: "This work is no longer stopped.",
   already_asked: "That bot was already asked in the same message.",
-  lead_required: "This group has no lead to choose who answers. Mention a bot with @, or choose a lead in the group settings.",
+  lead_required: "This group has no lead to choose who answers. Start the message with @ and the name of a bot, or choose a lead in the group settings.",
 };
 
 /** A refused group call, in words; `code` is the server's identifier. */

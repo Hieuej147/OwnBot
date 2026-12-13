@@ -2,6 +2,8 @@ import "../global.css";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useSyncExternalStore } from "react";
+import { KeyboardAvoidingView } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../lib/appearance/theme";
 import { parseChatLink, pendingChatLink, redirectChatLink } from "../lib/inbox/chat-link";
 import { MobilePushProvider } from "../lib/notifications/push";
@@ -67,5 +69,8 @@ function Routes() {
 }
 
 export default function Layout() {
-  return <SessionRoot><Routes /></SessionRoot>;
+  const { bottom } = useSafeAreaInsets();
+  // Android does not resize an edge-to-edge window for the keyboard, so make room for it here for every screen.
+  // Each screen already keeps clear of the system bar, which the keyboard covers.
+  return <KeyboardAvoidingView className="flex-1 bg-background" behavior="padding" keyboardVerticalOffset={-bottom}><SessionRoot><Routes /></SessionRoot></KeyboardAvoidingView>;
 }

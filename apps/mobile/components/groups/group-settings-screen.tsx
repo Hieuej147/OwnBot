@@ -2,7 +2,7 @@ import { CHANNEL_INSTRUCTIONS_MAX_LENGTH, CHANNEL_MEMBER_MAX, CHANNEL_MEMORY_LIM
   type ChannelRecord } from "@ownbot/contracts";
 import { useIsFocused, useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, Text, View } from "react-native";
 import { addGroupMemory, addMember, deleteGroupMemory, groupFailure, removeMember, resetGroup, updateGroup } from "../../lib/groups/api";
 import { useGroupChanged, useGroupMemories } from "../../lib/groups/queries";
 import { useBots } from "../../lib/inbox/use-inbox";
@@ -50,7 +50,7 @@ function GroupSettings({ group }: { group: ChannelRecord }) {
     { text: "Cancel", style: "cancel" }, { text: label, style: "destructive", onPress: work },
   ]);
 
-  return <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
+  return <View className="flex-1">
     <ScreenHeader title="Group settings" back={leave} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-5 px-5 pb-6">
       <View className="gap-4">
@@ -79,7 +79,7 @@ function GroupSettings({ group }: { group: ChannelRecord }) {
             "Running work stops. The history and the members are kept.", "Archive", () => { void act(() => updateGroup(request, group.id, { archived: true })); })} />}
       </RowGroup>
     </ScrollView>
-  </KeyboardAvoidingView>;
+  </View>;
 }
 
 function Members({ group, busy, onAdd, onRemove }: { group: ChannelRecord; busy: boolean; onAdd: (botId: string) => void; onRemove: (botId: string, name: string) => void }) {

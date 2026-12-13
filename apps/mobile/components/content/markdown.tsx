@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import { EnrichedMarkdownText, type MarkdownRenderers } from "react-native-enriched-markdown";
 import { Text } from "react-native";
 import { useTheme } from "../../lib/appearance/theme";
+import { markdownStyle } from "../../lib/content/markdown-style";
 import { CodeBlock, openHttp } from "./primitives";
 
 const resolveImageSource = () => ({ uri: "" });
@@ -21,17 +22,7 @@ export const BotMarkdown = memo(function BotMarkdown({ text, copyMessage, menuLa
   text: string; copyMessage: () => void; menuLabel?: string; animate?: boolean;
 }) {
   const theme = useTheme();
-  const style = useMemo(() => ({
-    paragraph: { color: theme.text, fontSize: 16, lineHeight: 24 },
-    h1: { color: theme.text }, h2: { color: theme.text }, h3: { color: theme.text }, h4: { color: theme.text },
-    h5: { color: theme.text }, h6: { color: theme.text },
-    link: { color: theme.primary, underline: true },
-    code: { color: theme.text, backgroundColor: theme.muted },
-    blockquote: { color: theme.secondary, borderColor: theme.border },
-    table: { color: theme.text, headerTextColor: theme.text, headerBackgroundColor: theme.muted,
-      borderColor: theme.border, rowEvenBackgroundColor: theme.card, rowOddBackgroundColor: theme.background },
-    list: { bulletColor: theme.secondary, markerColor: theme.secondary },
-  }), [theme]);
+  const style = useMemo(() => markdownStyle(theme), [theme]);
   const menu = useMemo(() => [{ text: menuLabel, onPress: copyMessage }], [copyMessage, menuLabel]);
   return <EnrichedMarkdownText markdown={text} flavor="github" markdownStyle={style} md4cFlags={flags}
     selectable allowFontScaling spoilerOverlay="solid" enableTaskListItemToggle={false} enableLinkPreview={false}

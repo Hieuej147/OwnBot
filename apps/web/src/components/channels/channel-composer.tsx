@@ -122,7 +122,7 @@ export default function ChannelComposer({ channelId, members, botsById, replyTo,
       <label htmlFor={ids.text} className="sr-only">Message</label>
       <Textarea ref={box} id={ids.text} value={current.text} maxLength={CHANNEL_MESSAGE_MAX_CHARACTERS} rows={2} disabled={disabled}
         role="combobox" aria-expanded={picking} aria-controls={picking ? ids.list : undefined} aria-autocomplete="list"
-        placeholder={disabled ? "This group is archived." : members.length > 1 ? "Message the group. Type @ to ask a bot." : "Message the group"}
+        placeholder={disabled ? "This group is archived." : members.length > 1 ? "Message the group. Start with @ to ask a bot." : "Message the group"}
         className="resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
         onChange={(event) => { edit({ text: event.target.value }); setCaret(event.target.selectionStart); setPickerClosed(false); setActive(0); }}
         onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
@@ -135,7 +135,7 @@ export default function ChannelComposer({ channelId, members, botsById, replyTo,
       ) : null}
       <div className="flex items-center gap-2 px-1">
         <p className="flex-1 text-xs text-pretty text-muted-foreground">
-          {members.length === 0 ? "Add a CLI bot to this group to ask it." : "@ a bot to ask it. Replies go to the bot you reply to."}
+          {members.length === 0 ? "Add a CLI bot to this group to ask it." : "Start with @ to ask a bot. Replies go to the bot you reply to."}
         </p>
         {onStop ? <Button type="button" size="icon-sm" variant="outline" aria-label="Stop all work" onClick={onStop}><IconPlayerStopFilled className="fill-current" /></Button> : null}
         <Button type="submit" size="icon-sm" aria-label="Send" disabled={send.isPending || blank || disabled}><IconArrowUp /></Button>

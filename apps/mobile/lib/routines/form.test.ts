@@ -1,7 +1,7 @@
 import { defaultPreset } from "@ownbot/client-core";
-import { CreateScheduleBodySchema, ScheduleSchema, UpdateScheduleBodySchema } from "@ownbot/contracts";
+import { CreateScheduleBodySchema, ScheduleSchema, UpdateScheduleBodySchema, type RunStatus } from "@ownbot/contracts";
 import { expect, test } from "vitest";
-import { createRoutineBody, fixedTiming, routineForm, routineFormProblem, routinePatch } from "./form";
+import { createRoutineBody, fixedTiming, routineForm, routineFormProblem, routinePatch, runsPollMs } from "./form";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const cron = (expression: string, timezone = "UTC") => ({ type: "cron" as const, cron: expression, timezone });
@@ -44,4 +44,13 @@ test("keeps the timing of a one-time reminder and of mixed time zones", () => {
   expect(routineFormProblem(routineForm(once), once)).toBeUndefined();
   expect(routinePatch(once, { ...routineForm(once), name: "Later" }, "UTC")).toEqual({ name: "Later" });
   expect(fixedTiming(routine({ triggers: [cron("0 9 * * *"), cron("0 10 * * *", "Asia/Tokyo")] }))).toBe("zones");
+});
+
+test("asks again only while a run is unfinished", () => {
+  const page = (...statuses: RunStatus[]) => ({ runs: statuses.map((status) => ({ status })) });
+  expect(runsPollMs(undefined)).toBe(false);
+  expect(runsPollMs([page()])).toBe(false);
+  expect(runsPollMs([page("completed", "failed")])).toBe(false);
+  expect(runsPollMs([page("queued", "completed")])).toBe(3_000);
+  expect(runsPollMs([page("completed"), page("running")])).toBe(3_000);
 });
