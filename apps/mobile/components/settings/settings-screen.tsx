@@ -19,7 +19,7 @@ export function SettingsScreen() {
 
   function confirm(changeHost: boolean) {
     const label = changeHost ? "Change host" : "Sign out";
-    Alert.alert(label, "This removes the saved chats and device key from this phone.", [
+    Alert.alert(label, "This removes the saved chats from this phone and revokes its device key. You need a new key to connect again.", [
       { text: "Cancel", style: "cancel" }, { text: label, style: "destructive", onPress: signOut },
     ]);
   }

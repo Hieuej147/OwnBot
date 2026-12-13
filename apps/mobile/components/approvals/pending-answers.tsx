@@ -62,7 +62,7 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
   }
 
   return <ScrollView testID="pending-answers" className="max-h-[50vh] shrink grow-0"
-    contentContainerClassName="gap-2" nestedScrollEnabled keyboardShouldPersistTaps="handled">
+    contentContainerClassName="gap-5" nestedScrollEnabled keyboardShouldPersistTaps="handled">
     {unavailable && <Text accessibilityRole="alert" className="text-destructive">Could not check all pending requests.</Text>}
     {error && !ids.includes(error.id) && <Text accessibilityRole="alert" className="text-destructive">{error.message}</Text>}
     {ids.map((id) => {
@@ -130,12 +130,12 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
             {handOff && <Text selectable className="text-foreground">{item?.message ?? origin?.handOffReason ?? interrupt?.message ?? title}</Text>}
             {title !== name && <Text selectable className="text-muted-foreground">{name}</Text>}
             {!handOff && !args && interrupt?.message && <Text selectable className="text-foreground">{interrupt.message}</Text>}
-            {args && <CodeBlock code={formatArguments(args)} language="Arguments" />}
+            {args && <CodeBlock code={formatArguments(args)} language="Arguments" wrap />}
             {skill && <Disclosure label={`Skill details · ${skill.name}`}>
               <View className="gap-1.5">
                 <Text selectable className="text-foreground">{skill.description}</Text>
                 {skill.files.map(({ path, size }) => <Text key={path} selectable className="text-muted-foreground">{path} · {size} B</Text>)}
-                <CodeBlock code={skill.content} language="SKILL.md" />
+                <CodeBlock code={skill.content} language="SKILL.md" wrap />
               </View>
             </Disclosure>}
             <View className={answerActions}>

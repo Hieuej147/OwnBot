@@ -1,4 +1,4 @@
-import { fromThreadMessageLike, type ThreadMessage, type ThreadRuntime } from "@assistant-ui/react-native";
+import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry } from "@ownbot/contracts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, FlatList, Text, View, type ListRenderItem, type ListViewToken } from "react-native";
@@ -8,11 +8,6 @@ import { projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
 
-const sampleMessages = () => Array.from({ length: 500 }, (_, index) => fromThreadMessageLike({
-  role: index % 2 ? "assistant" : "user",
-  content: `Sample message ${index + 1}. A plain paragraph for measuring chat scrolling.`,
-}, `sample-${index}`, { type: "complete", reason: "unknown" }));
-const emptyMessages: ThreadMessage[] = [];
 const anchor = { minIndexForVisible: 0, autoscrollToTopThreshold: 80 };
 const visibility = { viewAreaCoveragePercentThreshold: 1 };
 const messageKey = ({ message }: TranscriptRow) => message.id;
@@ -26,10 +21,9 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
   return undefined;
 }
 
-export const Transcript = memo(function Transcript({ thread, threadId, samples, delivery, readHead, readMessageId, readSeq, onVisibleSeq }: {
+export const Transcript = memo(function Transcript({ thread, threadId, delivery, readHead, readMessageId, readSeq, onVisibleSeq }: {
   thread: ThreadRuntime;
   threadId: string;
-  samples: boolean;
   delivery: BotMailboxEntry | undefined;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
@@ -42,10 +36,9 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples, 
   const newest = messages.at(-1);
   const thinking = running && (newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text ||
     part.type === "tool-call" || part.type === "data"));
-  const fixtures = useMemo(() => __DEV__ && samples ? sampleMessages() : emptyMessages, [samples]);
   const previous = useRef<ReadonlyMap<string, TranscriptRow>>(new Map());
   const data = useMemo(() => {
-    const projected = projectTranscript(fixtures.length ? [...fixtures, ...messages] : messages);
+    const projected = projectTranscript(messages);
     return projected.filter(({ message, surfaces, steps, attachments }) => message.role !== "system" &&
       (surfaces.length > 0 || steps.length > 0 || attachments.length > 0 ||
         message.content.some((part) => part.type === "text" && part.text))).map((row) => {
@@ -53,7 +46,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, samples, 
           return old?.message === row.message && sameList(old.steps, row.steps) && sameList(old.surfaces, row.surfaces)
             && sameList(old.attachments, row.attachments) ? old : row;
         }).reverse();
-  }, [fixtures, messages]);
+  }, [messages]);
   const latest = useRef(data);
   useLayoutEffect(() => {
     previous.current = new Map(data.map((row) => [row.message.id, row]));

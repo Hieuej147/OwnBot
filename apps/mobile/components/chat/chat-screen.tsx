@@ -111,7 +111,6 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
 }) {
   const { changes, saved, attachmentDrafts } = useSessionServices();
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
-  const [samples, setSamples] = useState(false);
   const [options, setOptions] = useState(false);
   const [calling, setCalling] = useState(false);
   const [visibleSeq, setVisibleSeq] = useState<number>();
@@ -139,9 +138,8 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       </ScreenHeader>
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead} />}
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
-      {__DEV__ && <Button label={samples ? "Clear samples" : "Show 500 samples"} onPress={() => setSamples(!samples)} secondary />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
-        <Transcript thread={chat.runtime.thread} threadId={thread.id} samples={samples} delivery={delivery}
+        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery}
           readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
           readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
       </MessageMenuProvider>
