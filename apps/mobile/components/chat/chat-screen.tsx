@@ -4,9 +4,10 @@ import type { ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/co
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
+import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { useThreadRuntime } from "../../lib/chat/use-thread-runtime";
 import { useChatRead } from "../../lib/chat/use-chat-read";
 import { useApprovalInbox, useSecretRequests } from "../../lib/approvals/queries";
@@ -20,6 +21,7 @@ import { ChatActions } from "../inbox/chat-actions";
 import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
+import { Skeleton } from "../shared/skeleton";
 import { ChatComposer } from "./chat-composer";
 import { VoiceCallScreen } from "../voice/voice-call";
 import { allowMicrophone } from "../../lib/voice/audio";
@@ -88,7 +90,7 @@ function OpenChat({ id }: { id: string }) {
             {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
           </Text>
           {!denied && <Button label="Retry" onPress={() => { void refetch(); }} secondary disabled={!foreground} />}
-        </View> : <ActivityIndicator colorClassName="accent-muted-foreground" accessibilityLabel="Opening chat" />}
+        </View> : showInitialLoading(chat) && <Skeleton className="flex-1 justify-end px-4 py-3" label="Opening chat" layout="messages" />}
       </>}
     </SafeArea>
   );
@@ -128,6 +130,10 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   const suppressRead = useChatRead(thread.id, readPosition, focused, foreground, request, displayed && !options && !calling);
   const endCall = useCallback(() => setCalling(false), []);
   const voice = useVoiceStatus().data?.enabled === true;
+  const loading = showInitialLoading({
+    isPending: !!foreground && !chat.ready && !chat.error && !chat.missing,
+    hasContent: initial !== undefined || chat.showingSaved || chat.historyVersion > 0,
+  });
 
   return (
     <AssistantRuntimeProvider runtime={chat.runtime}>
@@ -139,16 +145,14 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead} />}
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
-        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery}
+        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading}
           readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
           readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
       </MessageMenuProvider>
       {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
         chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
           {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
-        </Text> : !chat.ready && !chat.error && foreground ? (
-          <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">Loading chat…</Text>
-        ) : null}
+        </Text> : null}
       {chat.error && !chat.showingSaved && (
         <View accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="gap-2 px-4 py-2">
           <Text className="font-semibold text-destructive">{chat.error.title}</Text>

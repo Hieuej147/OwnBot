@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import { showInitialLoading } from "../appearance/initial-loading";
 import { useSession } from "../session/session";
 import { useSessionServices } from "../session/session-root";
 import { listBots, listChats, mobileBotsKey, mobileChatsKey, orderedChats, type Inbox } from "./inbox";
@@ -77,7 +78,8 @@ export function useInbox(focused: boolean) {
     [bots.data, loaded, savedInbox]);
   return {
     inbox,
-    loading: !available && chats.isPending,
+    loading: showInitialLoading({ isPending: chats.isPending, hasContent: available, refreshing: manual }),
+    pending: !available && chats.isPending,
     offline: (chats.isError && !chats.isFetchNextPageError) || bots.isError,
     showingSaved: !loaded && !!savedInbox,
     cursor: chats.hasNextPage, loadMore, paging: chats.isFetchingNextPage, pageError: chats.isFetchNextPageError, refresh, manual,

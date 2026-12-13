@@ -2,16 +2,16 @@ import { getStringAsync } from "expo-clipboard";
 import Constants from "expo-constants";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, BackHandler, Linking, Platform, ScrollView, Text, TextInput, View } from "react-native";
+import { BackHandler, Linking, Platform, ScrollView, Text, TextInput, View } from "react-native";
 import { hostOrigin } from "../../lib/api/host";
 import { useAuth } from "../../lib/session/session-root";
+import { signInLoading } from "../../lib/session/sign-in-loading";
 import { IconButton } from "../inbox/screen-header";
-import { BotAvatar } from "../shared/bot-avatar";
+import { AvatarLoading } from "../shared/avatar-loading";
 import { Button } from "../shared/button";
 import { SafeArea } from "../shared/safe-area";
 
 const field = "min-h-12 rounded-lg border border-border bg-card px-3 text-base text-foreground";
-const logo = { name: "OwnBot", color: "#487965", avatar: { seed: null, shape: "bun", face: "bar", accessory: "leaf" } } as const;
 
 export function SessionScreen() {
   const { state, foreground, connect, browserSignIn, browserState } = useAuth();
@@ -111,6 +111,7 @@ export function SessionScreen() {
   }
 
   const notice = error ?? browserState.notice ?? (state.status === "signed-out" ? state.notice : undefined);
+  const loading = signInLoading({ manual, working, pending: browserState.pending, busy: browserState.busy, failed: !!notice });
   return (
     <SafeArea className="flex-1 bg-background">
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="grow justify-center p-6">
@@ -119,7 +120,7 @@ export function SessionScreen() {
             <IconButton icon="back" label={manual ? "Back to sign in" : "Change host address"} onPress={manual ? hideManual : changeHost} />
           </View>}
           <View className="items-center gap-2 pb-4">
-            <BotAvatar bot={logo} size={96} animated />
+            <AvatarLoading {...loading} />
             <Text accessibilityRole="header" className="text-center text-3xl font-bold text-foreground">Connect to OwnBot</Text>
             <Text className="text-center text-base text-muted-foreground">{origin ?? "Enter the address of your OwnBot host."}</Text>
           </View>
@@ -138,16 +139,10 @@ export function SessionScreen() {
               accessibilityLabel="Device key" testID="device-key" enterKeyHint="go" onSubmitEditing={() => { void submit(); }} />
             <Button label="Paste device key" secondary onPress={() => { void paste(); }} disabled={working} />
             <Button label={working ? "Connecting…" : "Connect"} testID="connect" onPress={() => { void submit(); }} disabled={working || !foreground} />
-          </> : browserState.pending ? <>
-            <Text className="text-center text-muted-foreground">
-              {browserState.busy ? "Finishing sign-in…" : "Approve this device in your browser to continue."}
-            </Text>
-            <Button label="Cancel sign-in" secondary onPress={() => browserSignIn.cancel()} />
-          </> : <>
+          </> : browserState.pending ? <Button label="Cancel sign-in" secondary onPress={() => browserSignIn.cancel()} /> : <>
             <Button label="Sign in" testID="browser-sign-in" onPress={() => { void signIn(); }} disabled={browserState.busy || !foreground} />
             <Button label="Use a device key" testID="use-device-key" secondary onPress={() => { void openKeyEntry(); }} disabled={browserState.busy} />
           </>}
-          {(working || browserState.busy) && <ActivityIndicator accessibilityLabel="Signing in" colorClassName="accent-muted-foreground" />}
           {notice && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" className="text-destructive">{notice}</Text>}
         </View>
       </ScrollView>

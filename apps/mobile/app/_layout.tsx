@@ -1,18 +1,30 @@
 import "../global.css";
-import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
+import { ErrorBoundary as RouterErrorBoundary, Stack, useIsFocused, useNavigationContainerRef, usePathname, useRouter, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useSyncExternalStore } from "react";
-import { KeyboardAvoidingView } from "react-native";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { KeyboardAvoidingView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { hideNativeSplash } from "../lib/appearance/native-splash";
 import { useTheme } from "../lib/appearance/theme";
+import { useReducedMotion } from "../lib/avatar/use-reduced-motion";
 import { parseChatLink, pendingChatLink, redirectChatLink } from "../lib/inbox/chat-link";
 import { MobilePushProvider } from "../lib/notifications/push";
 import { SessionRoot, useAuth } from "../lib/session/session-root";
-import { useReducedMotion } from "../lib/avatar/use-reduced-motion";
 
 export const unstable_settings = { anchor: "index" };
 
 const openChat = (threadId: string) => { redirectChatLink({ path: `/chat/${threadId}`, initial: false }); };
+
+function ScreenFrame({ children }: { children: ReactNode }) {
+  const focused = useIsFocused();
+  const laidOut = useRef(false);
+  useEffect(() => { if (focused && laidOut.current) hideNativeSplash(); }, [focused]);
+
+  return <View className="flex-1" onLayout={({ nativeEvent: { layout } }) => {
+    laidOut.current = layout.width > 0 && layout.height > 0;
+    if (focused && laidOut.current) hideNativeSplash();
+  }}>{children}</View>;
+}
 
 function Routes() {
   const theme = useTheme();
@@ -24,7 +36,7 @@ function Routes() {
   const pending = useSyncExternalStore(pendingChatLink.subscribe, pendingChatLink.current);
   const signedIn = state.status === "signed-in";
   useEffect(() => {
-    if (!signedIn || path === "/sign-in" || !pending) return;
+    if (!signedIn || !pending) return;
     function open() {
       if (!navigation.isReady()) return;
       const threadId = pendingChatLink.take();
@@ -32,14 +44,15 @@ function Routes() {
     }
     if (navigation.isReady()) open();
     else return navigation.addListener("state", open);
-  }, [navigation, path, pending, router, signedIn]);
+  }, [navigation, pending, router, signedIn]);
 
   return (
     <MobilePushProvider session={signedIn ? state.session : undefined} openThreadId={parseChatLink(path)} onOpen={openChat}>
       <StatusBar style="auto" />
-      <Stack screenOptions={{ headerShown: false, animation: reducedMotion ? "none" : "default", contentStyle: { backgroundColor: theme.background } }}>
-        <Stack.Protected guard={state.status !== "signed-out"}><Stack.Screen name="index" /></Stack.Protected>
-        <Stack.Protected guard={state.status === "signed-out"}><Stack.Screen name="sign-in" /></Stack.Protected>
+      <Stack screenLayout={({ children }) => <ScreenFrame>{children}</ScreenFrame>}
+        screenOptions={{ headerShown: false, animation: reducedMotion ? "none" : "default", contentStyle: { backgroundColor: theme.background } }}>
+        {/* The home route also renders sign-in, so resolving startup updates the same native screen. */}
+        <Stack.Screen name="index" />
         <Stack.Protected guard={signedIn}>
           <Stack.Screen name="chat/[threadId]" />
           <Stack.Screen name="new-chat" />
@@ -66,6 +79,11 @@ function Routes() {
       </Stack>
     </MobilePushProvider>
   );
+}
+
+export function ErrorBoundary(props: ErrorBoundaryProps) {
+  useEffect(hideNativeSplash, []);
+  return <RouterErrorBoundary {...props} />;
 }
 
 export default function Layout() {
