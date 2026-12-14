@@ -3,7 +3,10 @@ import type { ChangeEvent } from "@ownbot/contracts";
 import { sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { databaseUrl } from "./database-url.ts";
 import * as schema from "./schema.ts";
+
+export { databaseUrl } from "./database-url.ts";
 
 export type Db = PostgresJsDatabase<typeof schema>;
 export type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -50,19 +53,6 @@ type RunPreviewChannel = "ownbot_ui_previews" | "ownbot_ui_preview_requests";
 export async function notifyRunPreview(db: Db, channel: RunPreviewChannel, payloads: readonly string[]): Promise<void> {
   const values = sql.join(payloads.map((payload) => sql`(${payload}::text)`), sql`, `);
   if (payloads.length > 0) await db.execute(sql`select pg_notify(${channel}, payload) from (values ${values}) as batch(payload)`);
-}
-
-/**
- * There is deliberately no default URL: a process without DATABASE_URL must fail at startup
- * instead of silently talking to whatever listens on localhost. Tests get theirs from
- * packages/testkit/src/pin-test-env.ts.
- */
-export function databaseUrl(): string {
-  const url = process.env.DATABASE_URL;
-  if (!url) {
-    throw new Error("DATABASE_URL is required (see .env.example)");
-  }
-  return url;
 }
 
 export function createDb(connectionString: string = databaseUrl()): DatabaseHandle {

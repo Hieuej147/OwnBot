@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./worker-health": "./src/worker-health.ts",
     "./migration-test-db": "./src/migration-test-db.ts",
     "./test-seed": "./src/test-seed.ts"
   },
