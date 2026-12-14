@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { botIntegrations, jobOutbox, messages, messagingBindings, messagingDeliveries, messagingInbound, messagingRunOrigins, messageSearchText, routineNotifications, runs, scheduleFires, schedules, threads, workerHeartbeats } from "../schema.ts";
+import { readyWorkerCountSql } from "../worker-health.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 
 // Approval continuations retain their original task; the occurrence ledger keeps the first run.
@@ -69,7 +70,7 @@ export async function heartbeatWorker(db: Db, id: string, ready: boolean) {
   await db.delete(workerHeartbeats).where(sql`${workerHeartbeats.heartbeatAt} < clock_timestamp() - interval '1 day'`);
 }
 export async function countReadyWorkers(db: Db): Promise<number> {
-  const [workers] = await db.select({ n: sql<number>`count(*)::int` }).from(workerHeartbeats).where(and(eq(workerHeartbeats.ready, true), sql`${workerHeartbeats.heartbeatAt} > clock_timestamp() - interval '15 seconds'`));
+  const [workers] = await db.execute<{ n: number }>(sql.raw(readyWorkerCountSql));
   return workers!.n;
 }
 export async function readWorkerStatus(db: Db, userId: string) {
