@@ -83,7 +83,7 @@ const statePaths = {
 };
 
 function exec(container: string, args: string[]): string {
-  const result = spawnSync("docker", ["exec", "--user", "1000:1000", container, ...args], { encoding: "utf8", timeout: 18_000 });
+  const result = spawnSync("docker", ["exec", "--workdir", "/workspace", "--user", "1000:1000", container, ...args], { encoding: "utf8", timeout: 18_000 });
   if (result.status !== 0) throw new Error(result.error?.message ?? result.stderr);
   return result.stdout.trim();
 }
