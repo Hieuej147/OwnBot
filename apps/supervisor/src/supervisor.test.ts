@@ -488,6 +488,32 @@ test("starts the private desktop once per boot with a distinct key and keeps its
   await expect(computers.ensure(BOT, ensureOf(2, 3, STRANGER))).rejects.toMatchObject({ code: "conflict" });
 });
 
+test("a headless provider catalog computer keeps its proxy and starts a fresh runtime for desktop use", async () => {
+  const memory = memoryEngine();
+  const names = resourceNames(config, BOT);
+  const health = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+    ready: true, guard: true, offline: true, proxy: true, workspace: true,
+    ...(memory.containers.get(names.container)?.desktopStdin ? { desktop: true } : {}),
+  }));
+  try {
+    const computers = createComputerService({ config, engine: memory.engine, proxyReady: async () => true });
+    const catalog = await computers.ensure(BOT, ensureOf(1, 1), { desktop: false });
+    expect(memory.calls).not.toContain(`startDesktop ${names.container}`);
+    expect(memory.containers.get(names.proxy)?.running).toBe(true);
+    expect((memory.containers.get(names.container)?.spec as ComputerSpec).body.Env)
+      .toContain("HTTPS_PROXY=http://egress-proxy:4750");
+    expect((memory.containers.get(names.container)?.spec as ComputerSpec).body.Env)
+      .not.toContain("OWNBOT_MANAGED_DESKTOP=1");
+
+    const desktop = await computers.ensure(BOT, ensureOf(1, 2));
+    expect(desktop.specHash).not.toBe(catalog.specHash);
+    expect(memory.calls).toContain(`startDesktop ${names.container}`);
+    expect(health).toHaveBeenCalledTimes(2);
+  } finally {
+    health.mockRestore();
+  }
+});
+
 test("a failed desktop launch removes both containers before returning unavailable", async () => {
   const memory = memoryEngine({ desktopStarts: false });
   await expect(service(memory.engine).ensure(BOT, ensureOf(1, 1))).rejects.toMatchObject({ code: "unavailable" });
