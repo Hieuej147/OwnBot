@@ -1449,6 +1449,16 @@ describe("supervisor settings", () => {
     expect(() => readSupervisorSettings({ ...base, SUPERVISOR_MEMORY_MB: "0" })).toThrow();
     expect(() => readSupervisorSettings({ ...base, SUPERVISOR_PIDS: "100000" })).toThrow();
   });
+
+  test("firewall probe timeouts keep the defaults and fit within the provisioning deadline", () => {
+    expect(readSupervisorSettings(base).egressProbeTimeouts).toEqual({ startMs: 10_000, resultMs: 5_000 });
+    expect(readSupervisorSettings({
+      ...base, SUPERVISOR_EGRESS_PROBE_START_TIMEOUT_MS: "20000", SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS: "10000",
+    }).egressProbeTimeouts).toEqual({ startMs: 20_000, resultMs: 10_000 });
+    expect(() => readSupervisorSettings({
+      ...base, SUPERVISOR_EGRESS_PROBE_START_TIMEOUT_MS: "20001", SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS: "10000",
+    })).toThrow(/SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS/);
+  });
 });
 
 test("Web access fails closed before starting a bot computer when the firewall check fails", async () => {

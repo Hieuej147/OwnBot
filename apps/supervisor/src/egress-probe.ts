@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 import { isIPv4 } from "node:net";
 import type Docker from "dockerode";
 
-const PROBE_START_TIMEOUT_MS = 10_000;
-const PROBE_RESULT_TIMEOUT_MS = 5_000;
+export interface EgressProbeTimeouts {
+  startMs: number;
+  resultMs: number;
+}
+
+export const DEFAULT_EGRESS_PROBE_TIMEOUTS: Readonly<EgressProbeTimeouts> = {
+  startMs: 10_000,
+  resultMs: 5_000,
+};
 
 // Adapted from Rakazo's gateway and metadata probes. See ../NOTICE.
 // The forwarded canary requires a reset from our rules as positive evidence:
@@ -45,7 +52,10 @@ async function withProbeTimeout<T>(timeoutMs: number, run: (signal: AbortSignal)
   }
 }
 
-export async function verifyWebAccessFirewall(docker: Docker, network: string, bridgeName: string, image: string): Promise<boolean> {
+export async function verifyWebAccessFirewall(
+  docker: Docker, network: string, bridgeName: string, image: string,
+  timeouts: Readonly<EgressProbeTimeouts> = DEFAULT_EGRESS_PROBE_TIMEOUTS,
+): Promise<boolean> {
   const info = await docker.getNetwork(network).inspect();
   const gateway = info.IPAM?.Config?.find((entry) => isIPv4(entry.Gateway ?? ""))?.Gateway;
   if (!gateway || info.Driver !== "bridge" || info.Internal !== false || info.EnableIPv6 !== false ||
@@ -69,12 +79,12 @@ export async function verifyWebAccessFirewall(docker: Docker, network: string, b
   });
   try {
     // Give the socket checks their full deadline after Docker starts the container.
-    const started = await withProbeTimeout(PROBE_START_TIMEOUT_MS, async (abortSignal) => {
+    const started = await withProbeTimeout(timeouts.startMs, async (abortSignal) => {
       await probe.start({ abortSignal });
       return true;
     });
     if (!started) return false;
-    const result = await withProbeTimeout(PROBE_RESULT_TIMEOUT_MS, (abortSignal) => probe.wait({ abortSignal }));
+    const result = await withProbeTimeout(timeouts.resultMs, (abortSignal) => probe.wait({ abortSignal }));
     return result?.StatusCode === 0 && !result.Error?.Message;
   } finally {
     await probe.remove({ force: true });

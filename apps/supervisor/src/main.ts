@@ -23,7 +23,7 @@ import { createWorkspaceBackups } from "./workspace-backups.ts";
 function main(): void {
   const settings = readSupervisorSettings(process.env);
   const docker = new Docker();
-  const engine = createDockerEngine(docker);
+  const engine = createDockerEngine(docker, settings.egressProbeTimeouts);
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
   const store = createUpdateState(join(state, "provider-updates.json"));
   const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));

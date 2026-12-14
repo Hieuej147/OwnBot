@@ -1,5 +1,7 @@
 import type Docker from "dockerode";
 import { expect, test, vi } from "vitest";
+import { readSupervisorSettings } from "./config.ts";
+import { createDockerEngine } from "./docker-engine.ts";
 import { verifyWebAccessFirewall } from "./egress-probe.ts";
 
 const bridge = "ownbot-crABC123";
@@ -61,6 +63,39 @@ test("a slow Docker start leaves the running firewall probe its own deadline", a
 
     await expect(verification).resolves.toBe(true);
     expect(fake.probe.remove).toHaveBeenCalledWith({ force: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("configured deadlines let a slow probe finish without accepting a failed check", async () => {
+  vi.useFakeTimers();
+  try {
+    const settings = readSupervisorSettings({
+      SUPERVISOR_TOKEN: "t".repeat(32),
+      SUPERVISOR_MASTER_KEY: "k".repeat(32),
+      SUPERVISOR_IMAGE: `sha256:${"a".repeat(64)}`,
+      SUPERVISOR_PROXY_IMAGE: `sha256:${"b".repeat(64)}`,
+      SUPERVISOR_EGRESS_PROBE_START_TIMEOUT_MS: "15000",
+      SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS: "10000",
+    });
+    for (const StatusCode of [0, 1]) {
+      const fake = fakeDocker();
+      const started = gate<void>();
+      const exited = gate<{ StatusCode: number }>();
+      fake.probe.start.mockReturnValue(started.promise);
+      fake.probe.wait.mockReturnValue(exited.promise);
+      const engine = createDockerEngine(fake.docker, settings.egressProbeTimeouts);
+      const verification = engine.verifyWebAccessFirewall("bot-network", bridge, settings.image);
+
+      await vi.advanceTimersByTimeAsync(12_000);
+      started.open();
+      await vi.advanceTimersByTimeAsync(6_000);
+      exited.open({ StatusCode });
+
+      await expect(verification).resolves.toBe(StatusCode === 0);
+      expect(fake.probe.remove).toHaveBeenCalledTimes(1);
+    }
   } finally {
     vi.useRealTimers();
   }
