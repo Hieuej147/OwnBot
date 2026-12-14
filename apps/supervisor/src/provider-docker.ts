@@ -138,13 +138,13 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     const remove = () => computers.stop(botId, scope).catch(() => {});
     return {
       remove,
-      async ensure() {
+      async ensure(desktop = true) {
         await remove();
         const skills = emptySkillSnapshot(release.id);
         const ref = await computers.ensure(botId, {
           ...scope, profile: "agent", agentProvider: release.id, agentVersion: release.version,
           egress: { revision: 1, hosts: [...release.hosts] }, ...(skills ? { skills } : {}),
-        });
+        }, { desktop });
         return docker.getContainer(ref.providerRef);
       },
     };
@@ -448,7 +448,8 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     async models(release) {
       const account = accountComputer(release);
       try {
-        const container = await account.ensure();
+        // OpenCode's ACP model discovery only needs the CLI and its scoped proxy.
+        const container = await account.ensure(release.id !== "opencode");
         const { protocol, args } = release.catalog;
         const command = await container.exec({
           Cmd: ["node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],

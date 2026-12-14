@@ -161,7 +161,7 @@ export interface ComputerSpec {
  * and log, only its own bot network, nothing published, no host mount, device or namespace.
  * The token is the only secret it gets, on stdin (the API makes itself undumpable before reading it).
  */
-export function computerSpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, profile: SandboxProfile = "tool", release?: ReturnType<typeof inspectProviderRelease>, webAccess = false, skillMounts: readonly ReadOnlyMount[] = [], names = resourceNames(config, botId), team?: TeamWorkspace): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
+export function computerSpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, profile: SandboxProfile = "tool", release?: ReturnType<typeof inspectProviderRelease>, webAccess = false, skillMounts: readonly ReadOnlyMount[] = [], names = resourceNames(config, botId), team?: TeamWorkspace, desktop = true): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
     { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },
@@ -223,7 +223,10 @@ export function computerSpec(config: SupervisorConfig, ownerKey: string, botId: 
     },
   };
   // The hash covers the spec without the secret or the generation: a changed spec replaces the computer.
-  const desktopEnv = ["OWNBOT_MANAGED_DESKTOP=1", `HTTPS_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, `HTTP_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, "NO_PROXY="];
+  const desktopEnv = [
+    ...(desktop ? ["OWNBOT_MANAGED_DESKTOP=1"] : []),
+    `HTTPS_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, `HTTP_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, "NO_PROXY=",
+  ];
   const webEnv = webAccess ? ["OWNBOT_WEB_ACCESS=true"] : [];
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];

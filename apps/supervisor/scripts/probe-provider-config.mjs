@@ -4,13 +4,15 @@ import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-// The Docker-gated test supplies the pinned CLI and mounts fresh home and workspace volumes.
+// The updater and Docker-gated test run this in a networkless container with fresh state.
 const { id, entry, args, environment, mode, protocol } = JSON.parse(process.argv[1]);
-const cwd = "/workspace";
+const cwd = process.cwd();
 const env = { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", ...Object.fromEntries(environment.map((pair) => {
   const equal = pair.indexOf("=");
   return [pair.slice(0, equal), pair.slice(equal + 1)];
 })) };
+// Antigravity needs an authenticated session even when the probe sends no model request.
+if (id === "antigravity") env.GEMINI_API_KEY = "ownbot-offline-probe";
 const stateConfig = id === "cursor" ? join(env.HOME, ".cursor/cli-config.json")
   : id === "antigravity" ? join(env.HOME, "antigravity-acp/settings.json") : undefined;
 function stateConfigStat() {
@@ -104,8 +106,18 @@ if (id === "opencode" && mode !== "protocol") {
         layers: result.layers?.map(({ name, disabledReason }) => ({ name, disabledReason })),
       }));
     } else {
-      send({ id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
-      const result = await receive(2) ?? { unresolved: "Empty session response" };
+      const params = { cwd, mcpServers: [] };
+      send({ id: 2, method: "session/new", params });
+      let result = await receive(2) ?? { unresolved: "Empty session response" };
+      if (id === "antigravity" && result.unresolved === -32000
+        && initialized.authMethods?.some(({ id }) => id === "gemini-api-key")) {
+        send({ id: 3, method: "authenticate", params: { methodId: "gemini-api-key" } });
+        const authenticated = await receive(3);
+        if (authenticated && authenticated.unresolved === undefined) {
+          send({ id: 4, method: "session/new", params });
+          result = await receive(4) ?? { unresolved: "Empty session response" };
+        }
+      }
       console.log(JSON.stringify({ ...(result.unresolved !== undefined ? result : {
         sessionCreated: typeof result.sessionId === "string",
         mode: result.modes?.currentModeId,

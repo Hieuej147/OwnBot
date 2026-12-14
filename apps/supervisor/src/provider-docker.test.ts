@@ -232,8 +232,11 @@ test.each([
   }
 });
 
-test("model discovery uses the provider account computer and removes it after success or failure", async () => {
-  const release = inspectProviderRelease("cursor")!;
+test.each([
+  { provider: "cursor", entry: "cursor-agent", desktop: true },
+  { provider: "opencode", entry: "bin/opencode", desktop: false },
+] as const)("$provider model discovery uses a scoped account computer and cleans it up", async ({ provider, entry, desktop }) => {
+  const release = inspectProviderRelease(provider)!;
   const catalog = { models: [{ id: "one", name: "One", efforts: ["medium"] }] };
   const exec = vi.fn(async () => ({
     start: async () => Readable.from([JSON.stringify(catalog)]),
@@ -253,11 +256,12 @@ test("model discovery uses the provider account computer and removes it after su
     deployment: "test", image: "computer", proxyImage: "proxy", egressDns: [], masterKey: "master", limits: DEFAULT_LIMITS,
   }, {} as DockerEngine, computers, docker);
   expect(await storage.models(release)).toEqual(catalog);
-  const [botId, scope] = computers.ensure.mock.calls[0]!;
-  expect(scope).toMatchObject({ profile: "agent", agentProvider: "cursor", egress: { revision: 1, hosts: release.hosts } });
+  const [botId, scope, boot] = computers.ensure.mock.calls[0]!;
+  expect(scope).toMatchObject({ profile: "agent", agentProvider: provider, egress: { revision: 1, hosts: release.hosts } });
+  expect(boot?.desktop ?? true).toBe(desktop);
   expect(exec).toHaveBeenCalledWith(expect.objectContaining({
     Cmd: ["node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/list-models.ts",
-      "acp", "/opt/ownbot/provider-runtime/cursor-agent", "acp"],
+      "acp", `/opt/ownbot/provider-runtime/${entry}`, ...release.catalog.args],
     AttachStdin: false, AttachStderr: false,
   }));
   exec.mockRejectedValueOnce(new Error("private diagnostic"));

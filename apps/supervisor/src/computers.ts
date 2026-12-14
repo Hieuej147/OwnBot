@@ -41,7 +41,7 @@ const BROWSER_CLOSE_TIMEOUT_MS = 7_000;
 const TEAM_RUNTIME_LIMIT = 2;
 
 export interface ComputerService {
-  ensure(botId: string, request: EnsureRequest): Promise<EnsureResponse>;
+  ensure(botId: string, request: EnsureRequest, boot?: { desktop: boolean }): Promise<EnsureResponse>;
   stop(botId: string, request: StopRequest): Promise<void>;
   workspace?(botId: string, request: WorkspaceRequest, signal: AbortSignal): Promise<unknown>;
   job?(botId: string, request: SupervisorJobRequest, signal: AbortSignal): Promise<Response>;
@@ -72,7 +72,7 @@ export function createComputerService(options: {
   resolveProviderRuntime?: ProviderRuntimeCatalog["resolveInstalled"];
   prepareTeamLogin?: (release: NonNullable<ReturnType<typeof inspectProviderRelease>>) => Promise<boolean>;
   /** Whether the computer at host:port answers ready (its /health, proxy included); tests replace it. */
-  ready?: (host: string, port: number, signal: AbortSignal, team: boolean) => Promise<boolean>;
+  ready?: (host: string, port: number, signal: AbortSignal, team: boolean, desktop: boolean) => Promise<boolean>;
   /** Whether the proxy at host:port accepts connections; tests replace it. */
   proxyReady?: Probe;
   revokeScreen?: (botId: string, ownerKey: string) => void;
@@ -238,7 +238,7 @@ export function createComputerService(options: {
     }
   }
 
-  const ensure = async (botId: string, request: EnsureRequest, team?: TeamWorkspace): Promise<EnsureResponse> => {
+  const ensure = async (botId: string, request: EnsureRequest, desktop: boolean, team?: TeamWorkspace): Promise<EnsureResponse> => {
     const names = resourceNames(config, botId, request.sharedWorkspace ? request.ownerKey : undefined);
     if (request.generation <= (revokedGenerations.get(`${request.ownerKey}:${botId}`) ?? 0)) throw new SupervisorError("conflict");
     await checkMaintenanceFence(botId, request);
@@ -338,7 +338,7 @@ export function createComputerService(options: {
       logEvent({ event: "supervisor.proxy_started", botId, generation: request.generation, egressRevision: egress.revision, hosts: egress.hosts.length });
     }
 
-    const spec = computerSpec(config, request.ownerKey, botId, request.generation, request.profile, release, webAccess, skillPlan?.mounts, names, team);
+    const spec = computerSpec(config, request.ownerKey, botId, request.generation, request.profile, release, webAccess, skillPlan?.mounts, names, team, desktop);
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
     const current = replaced ? null : existing;
     let fresh = true;
@@ -380,7 +380,7 @@ export function createComputerService(options: {
       if (spec.credentialMount) {
         await engine.verifyReadOnlyMounts(names.container, [{ ...spec.credentialMount, directory: true }]).catch(() => { throw new ProviderConfigError(); });
       }
-      if (fresh) {
+      if (fresh && desktop) {
         await engine.startDesktop(names.container, desktopKey(token), closeKey(botId, request.ownerKey, request.generation));
       }
     } catch (error) {
@@ -389,7 +389,7 @@ export function createComputerService(options: {
       throw error;
     }
     const started = await engine.inspectContainer(names.container);
-    if (!started?.running || !started.ip || (fresh && !(await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined)))) {
+    if (!started?.running || !started.ip || (fresh && !(await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, desktop)))) {
       // It never became ready (guard missing, kernel without openat2, no proxy, ...): nothing is left running.
       await engine.removeContainer(names.container);
       await engine.removeContainer(names.proxy);
@@ -572,10 +572,10 @@ export function createComputerService(options: {
   };
 
   return {
-    ensure(botId, request) {
+    ensure(botId, request, boot) {
       return serial(botId, () => guarded(() => {
-        if (!request.teamKey) return ensure(botId, request);
-        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, team));
+        if (!request.teamKey) return ensure(botId, request, boot?.desktop ?? true);
+        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, true, team));
       }));
     },
     stop(botId, request) {
@@ -651,15 +651,15 @@ async function waitForBrowserClose(signal: AbortSignal, run: () => Promise<boole
   }
 }
 
-/** Polls computer readiness, including proof that the image started its managed desktop. */
-async function waitReady(host: string, port: number, signal: AbortSignal, team: boolean): Promise<boolean> {
+/** Polls computer readiness, including managed desktop readiness when requested. */
+async function waitReady(host: string, port: number, signal: AbortSignal, team: boolean, requireDesktop: boolean): Promise<boolean> {
   while (!signal.aborted) {
     try {
       const response = await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]) });
       const parsed = ComputerHealthSchema.safeParse(await response.json());
       if (response.ok && parsed.success) {
         const { ready, guard, proxy, workspace, desktop, teamWorkspace, teamIsolation } = parsed.data;
-        if (ready && guard && proxy && workspace && desktop && (!team || (teamWorkspace && teamIsolation))) return true;
+        if (ready && guard && proxy && workspace && (!requireDesktop || desktop) && (!team || (teamWorkspace && teamIsolation))) return true;
       }
     } catch {
       // Not listening yet.

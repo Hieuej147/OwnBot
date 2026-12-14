@@ -1,14 +1,18 @@
+import { DEFAULT_EGRESS_PROBE_TIMEOUTS, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { DEFAULT_LIMITS, LIMIT_CEILINGS, type SupervisorConfig } from "./spec.ts";
 
 export interface SupervisorSettings extends SupervisorConfig {
   token: string;
   port: number;
+  egressProbeTimeouts: EgressProbeTimeouts;
   screenKey?: string;
 }
 
 /** A pushed image by digest, or a locally built one by its image id (sha256:...): never a moving tag. */
 const PINNED = /^(?:[a-z0-9][a-z0-9._\/:-]*@)?sha256:[0-9a-f]{64}$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+// Leave half of the caller's 60-second ensure deadline for the rest of computer provisioning.
+const MAX_EGRESS_PROBE_TOTAL_MS = 30_000;
 
 const integer = (value: string | undefined, fallback: number, min: number, max: number, name: string): number => {
   if (value === undefined || value.trim() === "") return fallback;
@@ -38,6 +42,11 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
   if (!PINNED.test(image)) throw new Error("SUPERVISOR_IMAGE must be pinned: name@sha256:<digest> or sha256:<image id>");
   if (!PINNED.test(proxyImage)) throw new Error("SUPERVISOR_PROXY_IMAGE must be pinned: name@sha256:<digest> or sha256:<image id>");
   if (egressDns.length > 3 || egressDns.some((address) => !IPV4.test(address))) throw new Error("SUPERVISOR_EGRESS_DNS must be up to 3 IPv4 addresses");
+  const { startMs: defaultStart, resultMs: defaultResult } = DEFAULT_EGRESS_PROBE_TIMEOUTS;
+  const startMs = integer(env.SUPERVISOR_EGRESS_PROBE_START_TIMEOUT_MS, defaultStart, defaultStart,
+    MAX_EGRESS_PROBE_TOTAL_MS - defaultResult, "SUPERVISOR_EGRESS_PROBE_START_TIMEOUT_MS");
+  const resultMs = integer(env.SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS, defaultResult, defaultResult,
+    MAX_EGRESS_PROBE_TOTAL_MS - startMs, "SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS");
   return {
     token,
     masterKey,
@@ -46,6 +55,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     image,
     proxyImage,
     egressDns,
+    egressProbeTimeouts: { startMs, resultMs },
     port: integer(env.SUPERVISOR_PORT, 4300, 1024, 65_535, "SUPERVISOR_PORT"),
     limits: {
       memoryBytes: integer(env.SUPERVISOR_MEMORY_MB, DEFAULT_LIMITS.memoryBytes / 1024 / 1024, 64, LIMIT_CEILINGS.memoryBytes / 1024 / 1024, "SUPERVISOR_MEMORY_MB") * 1024 * 1024,

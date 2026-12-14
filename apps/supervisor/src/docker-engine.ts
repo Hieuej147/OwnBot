@@ -3,7 +3,7 @@ import { finished } from "node:stream/promises";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
-import { verifyWebAccessFirewall } from "./egress-probe.ts";
+import { verifyWebAccessFirewall, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
 import { COMPUTER_UID, DESKTOP_UID, labelsMatch } from "./spec.ts";
 import { CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks } from "./read-only-volumes.ts";
@@ -195,7 +195,7 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
  * The DockerEngine over the local Docker socket. Only the supervisor holds the socket.
  * Images are never pulled or built here, and removing a container keeps its volumes.
  */
-export function createDockerEngine(docker: Docker = new Docker()): DockerEngine {
+export function createDockerEngine(docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>): DockerEngine {
   return {
     ping: () => engineCall(async () => void (await docker.ping())),
     imageExists: async (reference) => (await orNull(() => docker.getImage(reference).inspect())) !== null,
@@ -313,7 +313,7 @@ export function createDockerEngine(docker: Docker = new Docker()): DockerEngine 
           },
         })),
       ),
-    verifyWebAccessFirewall: (network, bridgeName, image) => verifyWebAccessFirewall(docker, network, bridgeName, image),
+    verifyWebAccessFirewall: (network, bridgeName, image) => verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts),
     removeNetwork: async (name) => void (await orNull(() => docker.getNetwork(name).remove())),
     connectNetwork: (network, container) => engineCall(async () => void (await docker.getNetwork(network).connect({ Container: container }))),
     async inspectContainer(name) {
