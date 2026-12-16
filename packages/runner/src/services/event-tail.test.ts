@@ -1,6 +1,6 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { A2UI_ACTIVITY, A2UI_CATALOG, readRichUiPreview, type RichUiPreview } from "@ownbot/contracts";
-import { type DatabaseHandle, type Db, loadThreadEventsAfter, notifyRunPreview } from "@ownbot/db";
+import { type DatabaseHandle, type Db, getRunForThreadUser, loadThreadEventsAfter, notifyRunPreview } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
 import { sseResponse } from "../agui/encoder.ts";
 import { createEventTail } from "./event-tail.ts";
@@ -10,7 +10,7 @@ vi.mock("@ownbot/db", () => ({
   ACTOR_REVOKED_CHANNEL: "ownbot_actor_revoked",
   loadEventTailSnapshot: async () => ({}),
   loadThreadEventsAfter: vi.fn(),
-  getRunForThreadUser: async () => ({ status: "running" }),
+  getRunForThreadUser: vi.fn(async () => ({ status: "running" })),
   runStartSeq: async () => 1,
   notifyRunPreview: vi.fn(),
 }));
@@ -68,6 +68,66 @@ test("revocation between SSE reads suppresses the remaining frames in the fetche
     expect(await reader.read()).toEqual({ done: true, value: undefined });
   } finally {
     await reader.cancel();
+  }
+});
+
+test.each([
+  { subscribed: true, reads: 3 },
+  { subscribed: false, reads: 41 },
+])("an idle tail reads $reads times in ten seconds when subscribed is $subscribed", async ({ subscribed, reads }) => {
+  vi.useFakeTimers();
+  const load = vi.mocked(loadThreadEventsAfter).mockReset().mockResolvedValue([]);
+  let notify: ((payload: string) => void) | undefined;
+  const listen: DatabaseHandle["listen"] = async (channel, callback) => {
+    if (channel === "ownbot_events") {
+      if (!subscribed) throw new Error("Listener unavailable");
+      notify = callback;
+    }
+    return { unlisten: async () => {} };
+  };
+  const tail = await createEventTail({ db: {} as Db, userId: "user", threadId: "thread", runId: "run", listen });
+  const next = tail.next();
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(load).toHaveBeenCalledTimes(reads);
+    if (notify) {
+      notify("thread");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(load).toHaveBeenCalledTimes(reads + 1);
+    }
+  } finally {
+    await tail.return?.();
+    await next;
+    load.mockReset();
+    vi.useRealTimers();
+  }
+});
+
+test.each([false, true])("the tail replays a long run in order (commits after first read: %s)", async (lateCommit) => {
+  const scope = { userId: "user", threadId: "thread", runId: "run" };
+  const rows = Array.from({ length: 1101 }, (_, index) => {
+    const type = index === 1100 ? EventType.RUN_FINISHED : EventType.TEXT_MESSAGE_CONTENT;
+    return { seq: index + 1, runId: scope.runId, type, payload: { type, delta: String(index), ...scope } };
+  });
+  const load = vi.mocked(loadThreadEventsAfter).mockReset().mockImplementation(async (_db, input) => {
+    const remaining = rows.slice(input.afterSeq);
+    return remaining.slice(0, input.limit) as Awaited<ReturnType<typeof loadThreadEventsAfter>>;
+  });
+  if (lateCommit) {
+    load.mockResolvedValueOnce([]);
+    vi.mocked(getRunForThreadUser).mockResolvedValueOnce({
+      status: "completed",
+    } as NonNullable<Awaited<ReturnType<typeof getRunForThreadUser>>>);
+  }
+  const tail = await createEventTail({ db: {} as Db, ...scope });
+  try {
+    const frames = [];
+    for await (const frame of tail) frames.push(frame);
+    expect(frames).toEqual(rows.map(({ payload }) => payload));
+    expect(load.mock.calls.map(([, input]) => input.afterSeq)).toEqual(lateCommit ? [0, 0, 500, 1000] : [0, 500, 1000]);
+  } finally {
+    await tail.return?.();
+    load.mockReset();
   }
 });
 

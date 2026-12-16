@@ -8,6 +8,10 @@ import { listenForRunPreviews } from "./run-preview-notifications.ts";
 
 export type SubscribeRunEvents = DatabaseHandle["listen"];
 
+const FALLBACK_POLL_MS = 250;
+const NOTIFICATION_CATCH_UP_MS = 5_000;
+const EVENT_PAGE_SIZE = 500;
+
 /** Subscribe before taking the snapshot; notification delivery is never a cursor or authority. */
 export async function createEventTail(input: {
   db: Db; userId: string; threadId: string; runId?: string; after?: number;
@@ -26,8 +30,10 @@ export async function createEventTail(input: {
   try {
     subscription = await input.listen?.("ownbot_events", (threadId) => { if (threadId === input.threadId) notify(); }, notify);
   } catch {
-    // The polling path reads the same durable log, including after a listener disconnects.
+    // Poll the durable log if the subscription could not be established.
   }
+  // A ready listener also wakes the tail on reconnect. Keep a bounded read-back for missed hints.
+  const pollMs = input.pollMs ?? (subscription ? NOTIFICATION_CATCH_UP_MS : FALLBACK_POLL_MS);
   let closing: Promise<void> | undefined;
   const cleanup = () => closing ??= (async () => {
     abort.abort();
@@ -73,10 +79,11 @@ export async function createEventTail(input: {
       // The cursor filters the prefix from older runs. Replay the target from its start so a
       // reconnect can fold deltas, open tool calls and reasoning from the same base as a live run.
       let cursor = (await runStartSeq(input.db, { ...scope, runId: target })) - 1;
+      let draining = false;
       for (;;) {
         if (!await mayStream()) return;
         const seen = version;
-        const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor });
+        const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor, limit: EVENT_PAGE_SIZE });
         if (input.authorize && !await mayStream()) return;
         for (const row of rows) {
           if (abort.signal.aborted) return;
@@ -95,6 +102,8 @@ export async function createEventTail(input: {
           }
           if (row.type === "RUN_FINISHED" || row.type === "RUN_ERROR") return;
         }
+        if (rows.length === EVENT_PAGE_SIZE) continue;
+        if (draining) return;
         const latest = [...pendingPreviews.values()];
         pendingPreviews.clear();
         for (const frame of latest) {
@@ -103,22 +112,13 @@ export async function createEventTail(input: {
         }
         const run = await getRunForThreadUser(input.db, { ...scope, runId: target });
         if (!run || !["queued", "leased", "running"].includes(run.status)) {
-          // A terminal can commit between reading rows and reading status. Read once more.
-          const last = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor });
-          if (input.authorize && !await mayStream()) return;
-          for (const row of last) {
-            if (abort.signal.aborted) return;
-            if (row.runId !== target) continue;
-            const frame = storedWireEvent(row);
-            if (!frame) continue;
-            if (input.authorize && !await mayStream()) return;
-            yield frame;
-          }
-          return;
+          // A terminal can commit between reading rows and reading status. Drain every remaining page.
+          draining = true;
+          continue;
         }
         if (seen !== version) continue;
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, input.pollMs ?? 250);
+          const timer = setTimeout(done, pollMs);
           function done() { clearTimeout(timer); wake = undefined; resolve(); }
           wake = done;
           if (abort.signal.aborted || seen !== version) done();

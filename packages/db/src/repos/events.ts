@@ -110,14 +110,15 @@ export async function loadRunEventsThrough(
 /** The user's thread's events with seq > `afterSeq`, in seq order; empty when the thread is not the user's. */
 export async function loadThreadEventsAfter(
   db: Db | DbTransaction,
-  input: { threadId: string; userId: string; afterSeq: number },
+  input: { threadId: string; userId: string; afterSeq: number; limit?: number },
 ): Promise<Event[]> {
-  return db
+  const query = db
     .select(getTableColumns(events))
     .from(events)
     .innerJoin(threads, eq(events.threadId, threads.id))
     .where(and(eq(events.threadId, input.threadId), eq(threads.userId, input.userId), gt(events.seq, input.afterSeq)))
     .orderBy(asc(events.seq));
+  return input.limit === undefined ? query : query.limit(input.limit);
 }
 
 /** The highest seq of the user's thread's events; 0 when it has none or is not the user's. */
