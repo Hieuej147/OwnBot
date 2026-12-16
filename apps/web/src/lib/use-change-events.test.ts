@@ -15,14 +15,27 @@ class TestEventSource extends EventTarget {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function connect() {
+function connect(onReady?: (ready: boolean) => void) {
   vi.stubGlobal("EventSource", TestEventSource);
   const client = new QueryClient();
   const invalidate = vi.spyOn(client, "invalidateQueries");
-  const close = subscribeToChanges(client);
+  const close = subscribeToChanges(client, onReady);
   const source = TestEventSource.current;
   return { client, invalidate, close, source };
 }
+
+test("the feed reports readiness after the server confirms the stream and clears it on disconnect", () => {
+  const ready = vi.fn<(ready: boolean) => void>();
+  const { source, close } = connect(ready);
+  expect(ready).not.toHaveBeenCalled();
+  source.dispatchEvent(new Event("open"));
+  expect(ready).not.toHaveBeenCalled();
+  source.dispatchEvent(new Event("ready"));
+  source.dispatchEvent(new Event("error"));
+  source.dispatchEvent(new Event("ready"));
+  close?.();
+  expect(ready.mock.calls).toEqual([[true], [false], [true], [false]]);
+});
 
 test("bot, channel and computer activity events invalidate the matching queries", () => {
   const { source, invalidate, close } = connect();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
@@ -11,6 +11,7 @@ import type { AppearancePatch } from "../lib/avatar/avatar";
 import type { AvatarMotionId } from "../lib/avatar/avatar-motion";
 import { botsWithNewMessages } from "../lib/bots/bot-activity";
 import { useBotMotion } from "../lib/bots/use-bot-motion";
+import { ChangeFeedReady } from "../lib/use-change-events";
 import type { RunActivity } from "../lib/chat/use-run-activity";
 import { useNow } from "../hooks/use-now";
 import { useSidebarDrawer } from "../hooks/use-sidebar-drawer";
@@ -45,10 +46,11 @@ export interface AppFrame {
 /** The frame's state: the bot list, the sidebar, avatars in motion and the New bot dialog. */
 export function useAppFrameController() {
   const queryClient = useQueryClient();
+  const liveChanges = useContext(ChangeFeedReady);
   const bots = useQuery({
     queryKey: queryKeys.bots,
     queryFn: listBots,
-    refetchInterval: 30_000,
+    refetchInterval: liveChanges ? 5 * 60_000 : 30_000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });

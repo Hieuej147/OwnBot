@@ -14,6 +14,7 @@ import {
   listBotRunActivity,
   listBots,
   listPendingInterrupts,
+  publishBotChanges,
   queueBotWelcome,
   updateBot,
   writeBotSkill,
@@ -167,6 +168,7 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
           if (result !== "saved") throw new SkillError(result);
         }
         if (body.welcome) await queueBotWelcome(tx, { ...scope, text: welcomePrompt(bot) });
+        await publishBotChanges(tx, [bot.id]);
         return { bot: botResponse(bot, "manage", member) };
       });
     },

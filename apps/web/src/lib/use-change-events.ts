@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { createContext, useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
 import { ChangeEventSchema } from "@ownbot/contracts";
@@ -7,8 +7,9 @@ import { refreshChatReadState } from "./threads/read-state";
 
 const [threadKey, , currentHistoryKey] = queryKeys.threadMessages("");
 const [, , earlierHistoryKey] = queryKeys.earlierThreadMessages("", 0);
+export const ChangeFeedReady = createContext(false);
 
-export function subscribeToChanges(client: QueryClient): (() => void) | undefined {
+export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolean) => void): (() => void) | undefined {
   if (typeof EventSource === "undefined") return;
   const source = new EventSource(CHANGE_EVENTS_URL, { withCredentials: true });
   source.addEventListener("changed", (event) => {
@@ -40,16 +41,23 @@ export function subscribeToChanges(client: QueryClient): (() => void) | undefine
     }
   });
   source.addEventListener("ready", () => {
+    onReady?.(true);
     void client.invalidateQueries({ queryKey: queryKeys.bots });
     void client.invalidateQueries({ queryKey: queryKeys.channels });
     void client.invalidateQueries({ queryKey: queryKeys.computerActivities });
     void client.invalidateQueries({ predicate: ({ queryKey: [root, , kind] }) => root === threadKey && (kind === currentHistoryKey || kind === earlierHistoryKey) });
     void client.invalidateQueries({ queryKey: queryKeys.chatList });
   });
-  return () => source.close();
+  source.addEventListener("error", () => onReady?.(false));
+  return () => {
+    source.close();
+    onReady?.(false);
+  };
 }
 
 export function useChangeEvents() {
   const client = useQueryClient();
-  useEffect(() => subscribeToChanges(client), [client]);
+  const [ready, setReady] = useState(false);
+  useEffect(() => subscribeToChanges(client, setReady), [client]);
+  return ready;
 }

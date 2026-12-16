@@ -12,7 +12,7 @@ import { Avatar } from "../components/bots/bot-avatar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { ONE_SHOT_MS, type AvatarMotionId } from "../lib/avatar/avatar-motion";
-import { useChangeEvents } from "../lib/use-change-events";
+import { ChangeFeedReady, useChangeEvents } from "../lib/use-change-events";
 import { AttachmentDraftsProvider } from "../lib/chat/attachment-drafts";
 import { browserPath, invitationCode, mobileSignInFlow, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
 
@@ -20,8 +20,8 @@ import { browserPath, invitationCode, mobileSignInFlow, navigateAway, paths, rel
 export type Navigate = (url: string) => void;
 
 function AuthenticatedAppFrame({ children }: { children: ReactNode }) {
-  useChangeEvents();
-  return <AttachmentDraftsProvider>{children}</AttachmentDraftsProvider>;
+  const ready = useChangeEvents();
+  return <ChangeFeedReady value={ready}><AttachmentDraftsProvider>{children}</AttachmentDraftsProvider></ChangeFeedReady>;
 }
 
 const providerIcons = {

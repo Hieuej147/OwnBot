@@ -2,6 +2,7 @@ import { and, eq, ne } from "drizzle-orm";
 import type { Db } from "../client.ts";
 import { type BotSandboxEgressRow, botComputers, botSandboxEgress, bots } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
+import { publishBotChanges } from "./host-access.ts";
 
 const where = (scope: { userId: string; botId: string }) => and(eq(botSandboxEgress.userId, scope.userId), eq(botSandboxEgress.botId, scope.botId));
 
@@ -21,6 +22,7 @@ export async function putBotWebAccess(db: Db, input: { userId: string; botId: st
     }
 
     await tx.update(bots).set({ webAccess: input.webAccess, updatedAt: new Date() }).where(botScope);
+    await publishBotChanges(tx, [input.botId]);
     const [computer] = await tx.update(botComputers).set({ dirty: true }).where(computerScope).returning({ generation: botComputers.generation });
     await insertAuditEvent(tx, {
       userId: input.userId,

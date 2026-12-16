@@ -6,7 +6,7 @@ import {
 import {
   InvalidSkillSnapshotError, builtinBotTemplates, builtinSkill, createBot, createSchedule, createSkill, databaseNow, enabledLocalSkillSize,
   findSkillRevisionByDigest, getBotForUser, getSkillBySlug, inReadOnlyTransaction, isBuiltinSlug, listSchedules,
-  lockSkillLibrary, queueBotWelcome, readEnabledSkills, writeBotSkill, type Db,
+  lockSkillLibrary, publishBotChanges, queueBotWelcome, readEnabledSkills, writeBotSkill, type Db,
 } from "@ownbot/db";
 import { InvalidScheduleError, resolveScheduleTriggers } from "@ownbot/runner/services/schedule-timing.ts";
 import { BotError, botResponse } from "./bots.ts";
@@ -186,6 +186,7 @@ export function createBotTemplateService({ db, readyProviders }: { db: Db; ready
             nextRunAt: null, enabled: false, notify: false });
           if (typeof result === "string") throw new BotTemplateError([templateProblem(result === "limit" ? "routine_limit" : result === "duplicate_name" ? "duplicate_routine" : "invalid_routine")], 409);
         }
+        await publishBotChanges(tx, [bot.id]);
         return { bot: botResponse(bot) };
       });
     },

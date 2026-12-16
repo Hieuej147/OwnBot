@@ -180,6 +180,22 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     }
     const threadChange = { topic: "thread", id: thread.id } as const;
     const botsChange = { topic: "bots" } as const;
+    const botHeaders = { ...asUser(hostOwner), "content-type": "application/json" };
+    const created = await app.request("/api/bots", {
+      method: "POST", headers: botHeaders, body: JSON.stringify({ name: "New host bot" }),
+    });
+    expect(created.status).toBe(201);
+    await expectChanges(hostOwner, managerNext, [botsChange]);
+    await expectChanges(outsider, outsiderNext, []);
+    const updated = await app.request(`/api/bots/${bot.id}`, {
+      method: "PATCH", headers: botHeaders, body: JSON.stringify({ name: "Renamed shared bot" }),
+    });
+    expect(updated.status).toBe(200);
+    await expectChanges(owner, ownerNext, [botsChange]);
+    await expectChanges(member, memberNext, [botsChange]);
+    await expectChanges(hostOwner, managerNext, [botsChange]);
+    await expectChanges(outsider, outsiderNext, []);
+
     async function expectThreadChange(withBots = false, withMember = withBots) {
       await expectChanges(owner, ownerNext, withBots ? [botsChange, threadChange] : [threadChange]);
       await expectChanges(hostOwner, managerNext, withBots ? [botsChange] : []);
