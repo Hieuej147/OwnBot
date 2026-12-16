@@ -6,6 +6,9 @@ import type { createJobReconciler } from "@ownbot/runner/services/background-job
 import type { createMessagingDeliveryService } from "@ownbot/runner/services/messaging-delivery.ts";
 import type { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 
+// The readiness query accepts heartbeats from the last 15 seconds.
+const WORKER_HEARTBEAT_MS = 5_000;
+
 export function readAuditRetentionDays(value: string | undefined): number | undefined {
   const raw = value?.trim();
   if (!raw) return undefined;
@@ -30,8 +33,10 @@ export function createWorkerLifecycle(deps: {
   const { db, workerId, worker, outbox, messaging, sandbox, auditRetentionDays, artifactStore, report } = deps;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let publicationTimer: ReturnType<typeof setInterval> | undefined;
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let publishing: Promise<void> | undefined;
   let sweeping: Promise<void> | undefined;
+  let heartbeating: Promise<void> | undefined;
   let starting: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
 
@@ -39,8 +44,10 @@ export function createWorkerLifecycle(deps: {
     await messaging.reconcile();
     await reconcileRoutineNotifications(db);
     await outbox.reconcile();
-    await heartbeatWorker(db, workerId, true);
   })().finally(() => { publishing = undefined; });
+
+  const heartbeat = () => heartbeating ??= heartbeatWorker(db, workerId, true)
+    .finally(() => { heartbeating = undefined; });
 
   const sweep = () => sweeping ??= (async () => {
     await promoteQueuedRoutineExecutions(db);
@@ -82,6 +89,9 @@ export function createWorkerLifecycle(deps: {
       return starting ??= (async () => {
         await worker.start();
         if (stopping) return;
+        await heartbeat();
+        if (stopping) return;
+        heartbeatTimer = setInterval(() => { void heartbeat().catch(() => report()); }, WORKER_HEARTBEAT_MS);
         await sweep();
         if (stopping) return;
         // Graphile owns job timing. Keep outbox repair independent of messaging or sweep failures.
@@ -94,10 +104,12 @@ export function createWorkerLifecycle(deps: {
       return stopping ??= (async () => {
         if (sweepTimer) clearInterval(sweepTimer);
         if (publicationTimer) clearInterval(publicationTimer);
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
         // Let startup finish before stopping its host or releasing process-owned resources.
         await starting?.catch(() => undefined);
         await sweeping?.catch(() => report());
         await publishing?.catch(() => report());
+        await heartbeating?.catch(() => report());
         await heartbeatWorker(db, workerId, false).catch(() => report());
         await outbox.stop().catch(() => report());
         messaging.stop();

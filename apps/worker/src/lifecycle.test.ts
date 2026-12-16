@@ -166,3 +166,24 @@ test("shutdown drains in-flight publication even when it rejects and clears its 
   expect(worker.stop).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("worker readiness renews every five seconds even while publication is blocked", async () => {
+  vi.useFakeTimers();
+  const { lifecycle, messaging } = fixture();
+  const release = barrier();
+  await lifecycle.start();
+  messaging.reconcile.mockImplementationOnce(() => release.waiting);
+  try {
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(messaging.reconcile).toHaveBeenCalledTimes(2);
+    expect(heartbeatWorker).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(messaging.reconcile).toHaveBeenCalledTimes(2);
+    expect(heartbeatWorker).toHaveBeenCalledTimes(3);
+    expect(heartbeatWorker).toHaveBeenLastCalledWith(expect.anything(), "test-worker", true);
+  } finally {
+    release.open();
+    await lifecycle.stop();
+  }
+  expect(heartbeatWorker).toHaveBeenLastCalledWith(expect.anything(), "test-worker", false);
+});
