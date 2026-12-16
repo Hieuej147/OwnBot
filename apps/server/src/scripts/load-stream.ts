@@ -253,17 +253,28 @@ export async function loadStream(options: { runs: number; seconds: number; rate:
           }),
         );
         if (response.status !== 200 || !response.body) throw new Error(`run failed to start: ${response.status}`);
+        let nextToken = 0;
+        let finished = false;
         await readSse(response.body, (frame) => {
           if (frame.type === "TEXT_MESSAGE_CONTENT" && frame.delta !== undefined) {
             const deliveredAt = performance.now();
-            for (const token of frame.delta.matchAll(/w\d+ /g)) {
-              const at = emittedAt.get(`${runId}:${token[0]}`);
-              if (at !== undefined) latencies.push(deliveredAt - at);
+            const pieces = frame.delta.match(/w\d+ /g) ?? [];
+            if (finished || pieces.join("") !== frame.delta) throw new Error("Unexpected text in the measured stream");
+            for (const piece of pieces) {
+              const at = emittedAt.get(`${runId}:${piece}`);
+              if (piece !== `w${nextToken} ` || at === undefined) throw new Error("A measured delta was missed, repeated or reordered");
+              latencies.push(deliveredAt - at);
+              nextToken += 1;
             }
           }
           if (frame.type === "RUN_ERROR") throw new Error("A measured run failed");
-          if (frame.type === "RUN_FINISHED") completedRuns += 1;
+          if (frame.type === "RUN_FINISHED") {
+            if (finished || nextToken !== tokens) throw new Error("Unexpected completion in the measured stream");
+            finished = true;
+          }
         });
+        if (!finished) throw new Error("The measured stream closed before completion");
+        completedRuns += 1;
       };
       await Promise.all(Array.from({ length: options.runs }, runOne));
       wallSeconds = (performance.now() - started) / 1000;
