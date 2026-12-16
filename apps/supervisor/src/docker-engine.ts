@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { verifyWebAccessFirewall, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { COMPUTER_UID, DESKTOP_UID, labelsMatch } from "./spec.ts";
+import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch } from "./spec.ts";
 import { CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks } from "./read-only-volumes.ts";
 import { OWNER_FILE_MAX_BYTES, OwnerFileListSchema } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { WorkspaceBackupError } from "./workspace-backups.ts";
@@ -101,6 +101,21 @@ async function engineCall<T>(run: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (statusOf(error) === undefined) throw new EngineUnavailableError();
     throw error;
+  }
+}
+
+/** Defense in depth for the specs created by the computer and proxy services. */
+function checkManagedContainer(options: Docker.ContainerCreateOptions): void {
+  const host = options.HostConfig;
+  if (!host || (options.User !== COMPUTER_UID && options.User !== PROXY_UID) ||
+    host.Privileged !== false || host.ReadonlyRootfs !== true || !host.CapDrop?.includes("ALL") || host.CapAdd?.length ||
+    host.SecurityOpt?.length !== 1 || host.SecurityOpt[0] !== "no-new-privileges:true" ||
+    host.Binds?.length || host.VolumesFrom?.length || host.Devices?.length || host.DeviceRequests?.length ||
+    host.Mounts?.some((mount) => mount.Type !== "volume" || !/^[a-z0-9][a-z0-9_.-]+$/i.test(mount.Source ?? "") || mount.VolumeOptions?.DriverConfig) ||
+    !host.NetworkMode?.startsWith("ownbot-") || host.IpcMode !== "private" ||
+    host.PidMode === "host" || host.UsernsMode === "host" ||
+    host.PublishAllPorts !== false || Object.keys(host.PortBindings ?? {}).length) {
+    throw new EngineUnavailableError();
   }
 }
 
@@ -325,7 +340,11 @@ export function createDockerEngine(docker: Docker = new Docker(), egressProbeTim
       const instance = createHash("sha256").update(`${found.Id}:${found.State?.StartedAt}`).digest("hex");
       return { instance, labels: found.Config?.Labels ?? {}, running: found.State?.Running === true, ip: Object.values(networks)[0] ?? null, networks };
     },
-    createContainer: (spec) => engineCall(async () => void (await docker.createContainer({ name: spec.name, ...spec.body } as Docker.ContainerCreateOptions))),
+    createContainer: (spec) => engineCall(async () => {
+      const options = { name: spec.name, ...spec.body } as Docker.ContainerCreateOptions;
+      checkManagedContainer(options);
+      await docker.createContainer(options);
+    }),
     startContainer: (name, stdin) =>
       engineCall(async () => {
         const container = docker.getContainer(name);
