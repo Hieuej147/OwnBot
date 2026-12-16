@@ -160,14 +160,13 @@ export async function maxThreadSeq(db: Db | DbTransaction, input: { threadId: st
  * RUN_STARTED will take (the thread's next: only the running run writes to its thread).
  */
 export async function runStartSeq(db: Db | DbTransaction, input: { threadId: string; userId: string; runId: string }): Promise<number> {
+  // Build the subqueries separately so Drizzle does not strip the outer thread qualifier.
+  const firstRunEvent = db.select({ seq: sql`min(${events.seq} - case when ${events.compactedTextHead} is null then 0 else 1 end)` })
+    .from(events).where(and(eq(events.threadId, threads.id), eq(events.runId, input.runId)));
+  const nextThreadEvent = db.select({ seq: sql`${events.seq} + 1` })
+    .from(events).where(eq(events.threadId, threads.id)).orderBy(desc(events.seq)).limit(1);
   const [row] = await db
-    .select({
-      seq: sql`coalesce(
-        (select min(${events.seq} - case when ${events.compactedTextHead} is null then 0 else 1 end)
-          from ${events} where ${events.threadId} = ${threads.id} and ${events.runId} = ${input.runId}),
-        (select ${events.seq} + 1 from ${events} where ${events.threadId} = ${threads.id} order by ${events.seq} desc limit 1),
-        1)`.mapWith(Number),
-    })
+    .select({ seq: sql`coalesce((${firstRunEvent}), (${nextThreadEvent}), 1)`.mapWith(Number) })
     .from(threads)
     .where(and(eq(threads.id, input.threadId), eq(threads.userId, input.userId)));
   return row?.seq ?? 1;

@@ -37,10 +37,14 @@ test("a member transfers its group task and the new owner answers in the group",
   const [writer, reviewer] = await groupWith(page, 2);
   await sendToGroup(page, `@${writer!.name} transfer to ${reviewer!.id}`);
   const main = page.getByRole("main");
-  await expect(main.getByText("Please review part 1", { exact: false })).toBeVisible({ timeout: 30_000 });
+  const history = main.getByRole("list", { name: "Group history", exact: true });
+  await expect(history.getByText(`@${reviewer!.name} Please review part 1`, { exact: true })).toBeVisible({ timeout: 30_000 });
   // The new owner answers; the transferring turn's own text is not posted.
   // The fake echoes its turn, which ends with the brief: "Expected result: Short notes."
-  await expect(main.getByText("Expected result: Short notes.", { exact: true })).toBeVisible({ timeout: 30_000 });
+  const reviewerMessages = history.getByRole("listitem").filter({
+    has: page.getByRole("button", { name: `Reply to ${reviewer!.name}`, exact: true }),
+  });
+  await expect(reviewerMessages.getByText("Expected result: Short notes.", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(main.getByText("Handed it over.")).toHaveCount(0);
 });
 

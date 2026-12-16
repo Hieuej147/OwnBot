@@ -1,6 +1,6 @@
 import { type ScriptedTurns, type ScriptedStep, scriptTurns } from "../fixtures/scripted-turns.ts";
 import type { BaseEvent } from "@ag-ui/core";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import { deleteUsersByIds, loadThreadEvents, maxThreadSeq } from "@ownbot/db";
 import { framesOf as framedRuntime } from "@ownbot/runner/executor/internal-runtime.ts";
 import {
@@ -54,12 +54,17 @@ describe.skipIf(!enabled)("connect to a thread (Postgres)", () => {
   const actors: string[] = [];
   const emulators: ScriptedTurns[] = [];
   const harnesses: AgentHarness[] = [];
+  const heldReplies: Array<() => void> = [];
 
   beforeAll(() => {
     scripted = scriptedRuntime();
     // Checkpoints off: a delta waits in memory until the next boundary, so a connect mid-run gets
     // stored rows, frames not stored yet, and live frames.
     harness = createAgentHarness({ runtime: scripted.runtime, eventPipeline: { checkpointMs: 0, batchMaxBytes: 64 * 1024, batchMaxFrames: 512 } });
+  });
+
+  afterEach(() => {
+    for (const release of heldReplies.splice(0)) release();
   });
 
   afterAll(async () => {
@@ -86,6 +91,7 @@ describe.skipIf(!enabled)("connect to a thread (Postgres)", () => {
   function heldReply(): { release: () => void; messageId: string } {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
+    heldReplies.push(release);
     const messageId = crypto.randomUUID();
     scripted.next(async ({ threadId, runId }, events) => {
       await events({ type: "thread.message.created", payload: { threadId, runId, messageId, role: "assistant" } });
