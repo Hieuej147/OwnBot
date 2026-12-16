@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { type EgressPolicy, type SandboxProfile, SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_EGRESS_PROXY_URL, TEAM_CLI_LOGIN, TEAM_COMPUTER_BOTS, TEAM_COMPUTER_SHARED } from "../../../packages/contracts/src/sandbox.ts";
-import { PROVIDER_HOME, PROVIDER_RUNTIME, TEAM_LOGIN_SUBPATH, type inspectProviderRelease, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
+import { PROVIDER_HOME, PROVIDER_RUNTIME, TEAM_LOGIN_SUBPATH, type ProviderRelease, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
 import { planProviderConfigMounts } from "./provider-config.ts";
 import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./read-only-volumes.ts";
 
@@ -155,13 +155,28 @@ export interface ComputerSpec {
   };
 }
 
+interface ComputerSpecInput {
+  ownerKey: string;
+  botId: string;
+  generation: number;
+  profile?: SandboxProfile;
+  release?: ProviderRelease;
+  webAccess?: boolean;
+  skillMounts?: readonly ReadOnlyMount[];
+  names?: ReturnType<typeof resourceNames>;
+  team?: TeamWorkspace;
+  desktop?: boolean;
+}
+
 /**
  * The computer of `botId` at `generation`: UID 1000, no capability, no new privileges, default
  * seccomp, read-only rootfs, scoped workspace and desktop volumes, noexec tmpfs, bounded memory/CPU/pids
  * and log, only its own bot network, nothing published, no host mount, device or namespace.
  * The token is the only secret it gets, on stdin (the API makes itself undumpable before reading it).
  */
-export function computerSpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, profile: SandboxProfile = "tool", release?: ReturnType<typeof inspectProviderRelease>, webAccess = false, skillMounts: readonly ReadOnlyMount[] = [], names = resourceNames(config, botId), team?: TeamWorkspace, desktop = true): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
+export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
+  const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
+    skillMounts = [], names = resourceNames(config, botId), team, desktop = true } = input;
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
     { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },

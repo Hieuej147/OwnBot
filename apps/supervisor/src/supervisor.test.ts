@@ -25,6 +25,7 @@ import { type ComputerSpec, type ContainerSpec, DEFAULT_LIMITS, LABEL, PROXY_UID
 const BOT = "11111111-1111-4111-8111-111111111111";
 const OTHER_BOT = "22222222-2222-4222-8222-222222222222";
 const OWNER = createHash("sha256").update(`ownbot.owner.v1|test|${OTHER_BOT}|${BOT}`).digest("hex");
+const specTarget = { ownerKey: OWNER, botId: BOT, generation: 1 };
 const STRANGER = "b".repeat(64);
 const TOKEN = "t".repeat(40);
 const config: SupervisorConfig = { deployment: "test", image: `sha256:${"c".repeat(64)}`, proxyImage: `sha256:${"f".repeat(64)}`, egressDns: ["192.0.2.53"], masterKey: "m".repeat(40), limits: DEFAULT_LIMITS };
@@ -369,7 +370,7 @@ test("a failed close removes the runtime and proxy, and direct revocation bypass
 
 describe("computer isolation and resource settings", () => {
   test("masks the Codex config and saved rules while keeping its home writable", () => {
-    const spec = computerSpec(config, OWNER, BOT, 1, "agent", inspectProviderRelease("codex"));
+    const spec = computerSpec(config, { ...specTarget, profile: "agent", release: inspectProviderRelease("codex") });
     expect(spec.body.HostConfig.Mounts).toEqual(expect.arrayContaining([
       expect.objectContaining({ Target: "/opt/ownbot/provider-home", ReadOnly: false }),
       expect.objectContaining({ Target: "/opt/ownbot/provider-home/config.toml", ReadOnly: true, VolumeOptions: { NoCopy: true, Subpath: "config.toml" } }),
@@ -385,7 +386,7 @@ describe("computer isolation and resource settings", () => {
       antigravity: ["/workspace/.agents", "/workspace/.agent", "/workspace/_agents", "/workspace/_agent", "/workspace/.gemini"],
       cursor: ["/workspace/.cursor", "/workspace/.agents", `${PROVIDER_HOME}/.agents`],
     };
-    const spec = computerSpec(config, OWNER, BOT, 1, "agent", release);
+    const spec = computerSpec(config, { ...specTarget, profile: "agent", release });
     expect(spec.providerConfig?.mounts.map(({ Target }) => Target)).toEqual(targets[release.id] ?? []);
     for (const mount of spec.providerConfig?.mounts ?? []) {
       expect(mount).toMatchObject({ Type: "volume", ReadOnly: true, VolumeOptions: { NoCopy: true } });
@@ -395,18 +396,18 @@ describe("computer isolation and resource settings", () => {
 
   test("changes the computer hash when protected contents or launch settings change", () => {
     const release = inspectProviderRelease("codex")!;
-    const spec = computerSpec(config, OWNER, BOT, 1, "agent", release);
+    const spec = computerSpec(config, { ...specTarget, profile: "agent", release });
     const mounts = release.isolation.mounts.map((entry) => entry.file
       ? { ...entry, file: { ...entry.file, content: `${entry.file.content}\n# Changed content` } } : entry);
-    const updated = computerSpec(config, OWNER, BOT, 1, "agent", { ...release, isolation: { ...release.isolation, mounts } });
+    const updated = computerSpec(config, { ...specTarget, profile: "agent", release: { ...release, isolation: { ...release.isolation, mounts } } });
     expect(updated.specHash).not.toBe(spec.specHash);
     expect(updated.providerConfig?.mounts[0]?.Source).not.toBe(spec.providerConfig?.mounts[0]?.Source);
-    expect(computerSpec(config, OWNER, BOT, 1, "agent", { ...release, home: [] }).specHash).not.toBe(spec.specHash);
+    expect(computerSpec(config, { ...specTarget, profile: "agent", release: { ...release, home: [] } }).specHash).not.toBe(spec.specHash);
   });
 
   test("an agent profile increases resources and keeps its own token and network", () => {
-    const tool = computerSpec(config, OWNER, BOT, 1);
-    const agent = computerSpec(config, OWNER, BOT, 1, "agent");
+    const tool = computerSpec(config, specTarget);
+    const agent = computerSpec(config, { ...specTarget, profile: "agent" });
     expect(agent.specHash).not.toBe(tool.specHash);
     expect(agent.body.HostConfig).toMatchObject({
       Memory: 2 * 1024 ** 3, MemorySwap: 2 * 1024 ** 3, NanoCpus: 2_000_000_000,
@@ -415,7 +416,7 @@ describe("computer isolation and resource settings", () => {
     });
     expect(agent.body.Env).toEqual([...tool.body.Env, "OWNBOT_SANDBOX_PROFILE=agent"]);
     expect(JSON.stringify(agent)).not.toContain(computerToken(config, OWNER, BOT, 1));
-    const claude = computerSpec(config, OWNER, BOT, 1, "agent", inspectProviderRelease("claude"));
+    const claude = computerSpec(config, { ...specTarget, profile: "agent", release: inspectProviderRelease("claude") });
     // How to start the locked CLI, and nothing secret: the sign-in stays in the home volume.
     expect(claude.body.Env).toEqual(expect.arrayContaining([
       "OWNBOT_AGENT_PROVIDER=claude", "OWNBOT_AGENT_ENTRY=/opt/ownbot/provider-runtime/claude", "OWNBOT_AGENT_KEY_ENV=ANTHROPIC_API_KEY",
@@ -429,13 +430,13 @@ describe("computer isolation and resource settings", () => {
 
   test("passes the locked sign-in file to the agent computer and includes it in the spec hash", () => {
     const release = inspectProviderRelease("antigravity")!;
-    const spec = computerSpec(config, OWNER, BOT, 1, "agent", release);
+    const spec = computerSpec(config, { ...specTarget, profile: "agent", release });
     expect(spec.body.Env).toContain(`OWNBOT_AGENT_SIGNED_IN_FILE=${release.signedInFile}`);
-    expect(spec.specHash).not.toBe(computerSpec(config, OWNER, BOT, 1, "agent", { ...release, signedInFile: undefined }).specHash);
+    expect(spec.specHash).not.toBe(computerSpec(config, { ...specTarget, profile: "agent", release: { ...release, signedInFile: undefined } }).specHash);
   });
 
   test("UID 1000, no capability, no new privileges, read-only rootfs, own volume and internal network, bounded, nothing published", () => {
-    const spec = computerSpec(config, OWNER, BOT, 3);
+    const spec = computerSpec(config, { ...specTarget, generation: 3 });
     const host = spec.body.HostConfig;
     expect(spec.body.User).toBe("1000:1000");
     expect(host).toMatchObject({
@@ -469,8 +470,20 @@ describe("computer isolation and resource settings", () => {
   test("tokens differ by owner, bot and generation; the spec hash does not depend on the token", () => {
     const tokens = new Set([computerToken(config, OWNER, BOT, 1), computerToken(config, OWNER, BOT, 2), computerToken(config, STRANGER, BOT, 1), computerToken(config, OWNER, OTHER_BOT, 1)]);
     expect(tokens.size).toBe(4);
-    expect(computerSpec(config, OWNER, BOT, 1).specHash).toBe(computerSpec(config, OWNER, BOT, 2).specHash);
-    expect(computerSpec(config, OWNER, BOT, 1).specHash).not.toBe(computerSpec({ ...config, image: `sha256:${"d".repeat(64)}` }, OWNER, BOT, 1).specHash);
+    expect(computerSpec(config, specTarget).specHash).toBe(computerSpec(config, { ...specTarget, generation: 2 }).specHash);
+    expect(computerSpec(config, specTarget).specHash).not.toBe(computerSpec({ ...config, image: `sha256:${"d".repeat(64)}` }, specTarget).specHash);
+  });
+
+  test("the computer spec hashes are stable for existing tool and agent computers", () => {
+    const tool = computerSpec(config, specTarget);
+    const release = inspectProviderRelease("codex");
+    const agent = computerSpec(config, { ...specTarget, profile: "agent", release, webAccess: true, desktop: false });
+    expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
+      {
+        "agent": "e2bb3d8532ef5cb5b73a35d45099ec3dd63ce5438fb397d83ae9db400b2ecad9",
+        "tool": "7655f2a77860b66a59fb93a5f27e73e18170cb91abb47078fa2262b2712309c7",
+      }
+    `);
   });
 });
 
@@ -1055,7 +1068,7 @@ describe("ensure / stop (owner, generation)", () => {
     const computers = service(memory.engine);
     await computers.ensure(BOT, ensureOf(4, 1));
     const listed = await computers.list();
-    expect(listed).toEqual([{ providerRef: resourceNames(config, BOT).container, botId: BOT, ownerHash: OWNER, generation: 4, state: "running", specHash: computerSpec(config, OWNER, BOT, 4).specHash }]);
+    expect(listed).toEqual([{ providerRef: resourceNames(config, BOT).container, botId: BOT, ownerHash: OWNER, generation: 4, state: "running", specHash: computerSpec(config, { ...specTarget, generation: 4 }).specHash }]);
     expect(JSON.stringify(listed)).not.toContain(computerToken(config, OWNER, BOT, 4));
   });
 });
@@ -1097,7 +1110,7 @@ describe("Team Computer", () => {
     expect(memberPrivate.size).toBe(3);
     expect(member.HostConfig.Mounts.some(({ Source }) => ownerPrivate.has(Source))).toBe(false);
     expect(owner.HostConfig.Mounts.some(({ Source }) => memberPrivate.has(Source))).toBe(false);
-    expect(computerSpec(config, OWNER, BOT, 1, "agent", release).body.HostConfig.Mounts)
+    expect(computerSpec(config, { ...specTarget, profile: "agent", release }).body.HostConfig.Mounts)
       .toContainEqual({ Type: "volume", Source: provider.home, Target: PROVIDER_HOME, ReadOnly: false });
     await expect(computers.ensure(nextBot, peer)).rejects.toMatchObject({ code: "busy" });
   });
