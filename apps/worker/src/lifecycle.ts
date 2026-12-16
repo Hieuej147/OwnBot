@@ -12,18 +12,19 @@ const ROUTINE_REPAIR_MS = 30_000;
 const DELTA_COMPACTION_INTERVAL_MS = 5 * 60_000;
 
 export function readAuditRetentionDays(value: string | undefined): number | undefined {
-  return readRetentionDays(value, "AUDIT_RETENTION_DAYS", "audit.retention_invalid");
+  return readRetentionDays(value, "AUDIT_RETENTION_DAYS");
 }
 
 export function readEventDeltaRetentionDays(value: string | undefined): number | undefined {
-  return readRetentionDays(value, "EVENT_DELTA_RETENTION_DAYS", "event.delta_retention_invalid");
+  return readRetentionDays(value, "EVENT_DELTA_RETENTION_DAYS");
 }
 
-function readRetentionDays(value: string | undefined, name: string, invalidEvent: "audit.retention_invalid" | "event.delta_retention_invalid"): number | undefined {
+function readRetentionDays(value: string | undefined, name: "AUDIT_RETENTION_DAYS" | "EVENT_DELTA_RETENTION_DAYS"): number | undefined {
   const raw = value?.trim();
   if (!raw) return undefined;
   if (!/^[1-9][0-9]{0,4}$/.test(raw) || Number(raw) > 36500) {
-    logEvent({ event: invalidEvent });
+    if (name === "AUDIT_RETENTION_DAYS") logEvent({ event: "audit.retention_invalid" });
+    else logEvent({ event: "event.delta_retention_invalid" });
     throw new Error(`${name} must be a whole number from 1 to 36500`);
   }
   return Number(raw);
