@@ -102,6 +102,9 @@ test("remote routine tools follow service availability and the routine update re
   );
   const routine = names(runTools({ ...options, initiator: "routine", base: scheduled }));
   expect(routine).toEqual(expect.arrayContaining(routineTools));
+  expect(routine).toContain("report_outcome");
+  expect(names(runTools({ ...options, initiator: "person", base: scheduled }))).not.toContain("report_outcome");
+  expect(names(runTools({ ...options, initiator: "routine", messagingTurn: true, base: scheduled }))).not.toContain("report_outcome");
   expect(routine).not.toContain("schedule_update");
 });
 

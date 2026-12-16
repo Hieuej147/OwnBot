@@ -1247,6 +1247,20 @@
       "when": 1797424439753,
       "tag": "0177_compacted_text_deltas",
       "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "7",
+      "when": 1797425532348,
+      "tag": "0178_routine_reported_outcomes",
+      "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1797425676528,
+      "tag": "0179_routine_notification_digests",
+      "breakpoints": true
     }
   ]
 }

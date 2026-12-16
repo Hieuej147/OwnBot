@@ -52,6 +52,7 @@ export * from "./repos/cli-questions.ts";
 export * from "./repos/begin-run.ts";
 export * from "./repos/messaging-delivery.ts";
 export * from "./repos/notifications.ts";
+export * from "./repos/routine-outcomes.ts";
 export * from "./repos/auth.ts";
 export { ACTOR_REVOKED_CHANNEL, ActorAccessRevokedError, getActorAccessEpoch, hasActorAccess, lockActorAccess } from "./repos/actor-access.ts";
 export * from "./repos/host-access.ts";

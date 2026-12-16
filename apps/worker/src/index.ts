@@ -20,13 +20,14 @@ import { createMcpMemberCredentialStore } from "@ownbot/runner/services/mcp-memb
 import { createWebsiteLoginStore } from "@ownbot/runner/services/website-logins.ts";
 
 import { createMessagingDeliveryService } from "@ownbot/runner/services/messaging-delivery.ts";
-import { createWorkerLifecycle, readAuditRetentionDays, readEventDeltaRetentionDays } from "./lifecycle.ts";
+import { createWorkerLifecycle, readAuditRetentionDays, readEventDeltaRetentionDays, readRoutineDigestUtcHour } from "./lifecycle.ts";
 import type { GuardedFetch } from "@ownbot/adapters";
 import { createMobilePushJobs } from "./mobile-push.ts";
 
 export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle, vaultFetch?: GuardedFetch): Promise<void> {
   const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);
   const eventDeltaRetentionDays = readEventDeltaRetentionDays(process.env.EVENT_DELTA_RETENTION_DAYS);
+  const routineDigestUtcHour = readRoutineDigestUtcHour(process.env.ROUTINE_DIGEST_UTC_HOUR);
   const handle = createDb();
   const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
   const remoteCredential = createRemoteCredentialLoader(handle.db, secrets);
@@ -87,7 +88,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   });
   const lifecycle = createWorkerLifecycle({
     db: handle.db, listen: handle.listen, workerId, worker, outbox: reconciler, messaging, sandbox,
-    auditRetentionDays, eventDeltaRetentionDays, artifactStore: store, report,
+    auditRetentionDays, eventDeltaRetentionDays, routineDigestUtcHour, artifactStore: store, report,
   });
   let stopping: Promise<void> | undefined;
   function shutdown(): Promise<void> {

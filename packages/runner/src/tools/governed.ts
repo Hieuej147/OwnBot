@@ -5,6 +5,7 @@ import {
   type ActionIntent,
   type AuditTarget,
   ASK_USER_TOOL,
+  REPORT_ROUTINE_OUTCOME_TOOL,
   REQUEST_SECRET_TOOL,
   SECRET_REQUEST_TOOL,
   FORGET_SECRET_TOOL,
@@ -115,7 +116,8 @@ export function runTools(input: {
   /** Fake CLI processes have no native workspace, so tests exercise the governed MCP file tool. */
   fixtureFileWrites?: boolean;
 }): RunToolContext {
-  const configured = input.base ?? toolRegistry;
+  const configured = (input.base ?? toolRegistry).filter(({ name }) => name !== REPORT_ROUTINE_OUTCOME_TOOL ||
+    (input.initiator === "routine" && !input.channelTask && !input.messagingTurn));
   const remoteTools: readonly string[] = [
     "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, ...HISTORY_TOOLS,
     ...(input.remoteData?.has("memory") ? BOT_MEMORY_TOOLS : []),
@@ -125,7 +127,7 @@ export function runTools(input: {
     ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS,
     ...(input.remoteData?.has("memory") ? MESSAGING_MEMORY_TOOLS : []),
     ...(input.remoteData?.has("screenshots") ? ["computer_observe", "computer_save_screenshot"] : []),
-    "schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait",
+    "schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait", REPORT_ROUTINE_OUTCOME_TOOL,
   ];
   const base = input.remote ? configured.filter(({ name }) => remoteTools.includes(name)) : configured;
   return createRunToolContext({

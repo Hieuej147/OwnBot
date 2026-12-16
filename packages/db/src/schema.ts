@@ -614,6 +614,7 @@ export const runs = pgTable(
     status: text("status").$type<RunStatus>().notNull(),
     initiator: text("initiator").$type<InitiatorKind>().notNull().default("person"),
     taskId: uuid("task_id"),
+    routineOutcome: jsonb("routine_outcome").$type<import("@ownbot/contracts").RoutineOutcome>(),
     retryOfRunId: uuid("retry_of_run_id"),
     leaseOwner: uuid("lease_owner"),
     executionIntent: jsonb("execution_intent").$type<import("@ownbot/contracts").ExecutionIntent>(),
@@ -917,9 +918,13 @@ export const routineNotifications = pgTable("routine_notifications", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull(), botId: uuid("bot_id").notNull(),
   threadId: uuid("thread_id").notNull(), runId: uuid("run_id").notNull(), outcome: text("outcome").$type<RunStatus>().notNull(),
   title: text("title").notNull(), preview: text("preview").notNull().default(""), read: boolean("read").notNull().default(false), externalSkipped: integer("external_skipped").notNull().default(0),
+  digestAt: timestamp("digest_at", { withTimezone: true }),
+  digestMember: boolean("digest_member").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique("routine_notifications_run_outcome_unique").on(table.userId, table.threadId, table.runId, table.outcome),
+  uniqueIndex("routine_notifications_digest_unique").on(table.userId, table.botId, table.digestAt)
+    .where(sql`${table.digestAt} is not null and not ${table.digestMember}`),
   foreignKey({ name: "routine_notifications_thread_context_fk", columns: [table.threadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),
   foreignKey({ name: "routine_notifications_run_fk", columns: [table.threadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
   index("routine_notifications_user_created_idx").on(table.userId, table.createdAt, table.id),

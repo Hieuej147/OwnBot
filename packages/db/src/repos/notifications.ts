@@ -3,6 +3,7 @@ import { ROUTINE_OUTCOME_CHANNEL, type Db, type DbTransaction } from "../client.
 import { botIntegrations, jobOutbox, messages, messagingBindings, messagingDeliveries, messagingInbound, messagingRunOrigins, messageSearchText, routineNotifications, runs, scheduleFires, schedules, threads, workerHeartbeats } from "../schema.ts";
 import { readyWorkerCountSql } from "../worker-health.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
+import { stageMobilePush } from "./mobile-push.ts";
 
 // Approval continuations retain their original task; the occurrence ledger keeps the first run.
 const matchesRoutineRun = () => and(sql`${runs.threadId} = coalesce(${scheduleFires.runThreadId}, ${schedules.threadId})`, or(eq(runs.id, scheduleFires.runId), sql`${runs.taskId} is not null and ${runs.taskId} = (select source_run.task_id from ${runs} as source_run where source_run.thread_id = coalesce(${scheduleFires.runThreadId}, ${schedules.threadId}) and source_run.id = ${scheduleFires.runId})`));
@@ -21,14 +22,24 @@ export async function validNotificationBindings(tx: DbTransaction, userId: strin
 }
 
 /** At most 100 distinct owned run outcomes. The notification/outbox transaction is the cursor. */
-export async function reconcileRoutineNotifications(db: Db) {
-  const candidates = await db.selectDistinct({ userId: scheduleFires.userId, threadId: runs.threadId, runId: runs.id, outcome: runs.status, botId: schedules.botId }).from(scheduleFires)
+export async function reconcileRoutineNotifications(db: Db, digestUtcHour = 8) {
+  const finished = sql`coalesce(${runs.finishedAt}, ${runs.createdAt})`;
+  const todayDigest = sql`date_trunc('day', ${finished}, 'UTC') + ${digestUtcHour} * interval '1 hour'`;
+  const digestAt = sql`case when ${runs.status} = 'completed' and ${runs.routineOutcome}->>'urgency' = 'digest' then
+    case when ${finished} <= ${todayDigest} then ${todayDigest} else ${todayDigest} + interval '1 day' end end`
+    .mapWith((value: string | null) => value === null ? null : new Date(value));
+  const candidates = await db.selectDistinct({ userId: scheduleFires.userId, threadId: runs.threadId, runId: runs.id, outcome: runs.status, botId: schedules.botId,
+    digestAt,
+    summary: sql<string | null>`case when ${runs.status} = 'completed' then ${runs.routineOutcome}->>'summary' end` }).from(scheduleFires)
     .innerJoin(schedules, and(eq(schedules.id, scheduleFires.scheduleId), eq(schedules.userId, scheduleFires.userId), eq(schedules.notify, true)))
     .innerJoin(runs, matchesRoutineRun())
     .innerJoin(threads, and(eq(threads.id, runs.threadId), eq(threads.userId, scheduleFires.userId), eq(threads.botId, schedules.botId)))
-    .where(and(inArray(runs.status, ["completed", "failed", "cancelled", "waiting_input", "waiting_takeover"]), sql`coalesce(${runs.finishedAt}, ${runs.createdAt}) >= ${schedules.notifyAfter}`, sql`not exists (select 1 from ${routineNotifications} where ${routineNotifications.userId} = ${scheduleFires.userId} and ${routineNotifications.threadId} = ${runs.threadId} and ${routineNotifications.runId} = ${runs.id} and ${routineNotifications.outcome} = ${runs.status})`))
+    .where(and(inArray(runs.status, ["completed", "failed", "cancelled", "waiting_input", "waiting_takeover"]), sql`coalesce(${runs.finishedAt}, ${runs.createdAt}) >= ${schedules.notifyAfter}`,
+      sql`not (${runs.status} = 'completed' and coalesce(${runs.routineOutcome}->>'notify' = 'false' or ${runs.routineOutcome}->>'urgency' = 'none', false))`,
+      sql`(${digestAt} is null or ${digestAt} <= clock_timestamp())`,
+      sql`not exists (select 1 from ${routineNotifications} where ${routineNotifications.userId} = ${scheduleFires.userId} and ${routineNotifications.threadId} = ${runs.threadId} and ${routineNotifications.runId} = ${runs.id} and ${routineNotifications.outcome} = ${runs.status})`))
     .orderBy(scheduleFires.userId, runs.threadId, runs.id).limit(100);
-  for (const scope of candidates) await db.transaction(async (tx) => {
+  for (const { summary, digestAt, ...scope } of candidates) await db.transaction(async (tx) => {
     const links = await tx.select({ routine: schedules }).from(scheduleFires).innerJoin(schedules, and(eq(schedules.id, scheduleFires.scheduleId), eq(schedules.userId, scope.userId), eq(schedules.notify, true)))
       .innerJoin(runs, matchesRoutineRun())
       .where(and(eq(scheduleFires.userId, scope.userId), eq(runs.id, scope.runId), eq(runs.threadId, scope.threadId), sql`coalesce(${runs.finishedAt}, ${runs.createdAt}) >= ${schedules.notifyAfter}`)).orderBy(schedules.id).limit(5);
@@ -40,7 +51,11 @@ export async function reconcileRoutineNotifications(db: Db) {
       .innerJoin(threads, and(eq(threads.id, messages.threadId), eq(threads.userId, scope.userId)))
       .where(and(eq(messages.threadId, scope.threadId), eq(messages.runId, scope.runId), eq(messages.role, "assistant"), sql`${fallback} is not null`))
       .orderBy(sql`case when ${text} <> '' then 0 else 1 end`, desc(messages.createdAt), desc(messages.id)).limit(1);
-    const preview = reply?.preview ?? "";
+    const preview = summary?.slice(0, 180) ?? reply?.preview ?? "";
+    if (digestAt) {
+      await addToRoutineDigest(tx, { ...scope, title, preview }, digestAt);
+      return;
+    }
     const [notification] = await tx.insert(routineNotifications).values({ ...scope, title, preview }).onConflictDoNothing().returning();
     if (!notification) return;
     if (scope.outcome === "completed" && !preview) return;
@@ -63,13 +78,37 @@ export async function reconcileRoutineNotifications(db: Db) {
   });
 }
 
+type RoutineNotice = Pick<typeof routineNotifications.$inferInsert, "userId" | "botId" | "threadId" | "runId" | "outcome" | "title" | "preview">;
+
+async function addToRoutineDigest(tx: DbTransaction, notice: RoutineNotice, digestAt: Date) {
+  const scope = `ownbot.routine.digest:${notice.userId}:${notice.botId}:${digestAt.toISOString()}`;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${scope}::text, 0))`);
+  const [digest] = await tx.select({ id: routineNotifications.id }).from(routineNotifications)
+    .where(and(eq(routineNotifications.userId, notice.userId), eq(routineNotifications.botId, notice.botId),
+      eq(routineNotifications.digestAt, digestAt), eq(routineNotifications.digestMember, false)));
+  const line = notice.preview ? `${notice.title}\n${notice.preview}` : notice.title;
+  if (!digest) {
+    const [added] = await tx.insert(routineNotifications)
+      .values({ ...notice, digestAt, title: "Routine digest", preview: line }).onConflictDoNothing().returning({ id: routineNotifications.id });
+    if (added) await stageMobilePush(tx, { userId: notice.userId, threadId: notice.threadId, subjectId: notice.runId, kind: "routine" });
+    return;
+  }
+  const [member] = await tx.insert(routineNotifications).values({ ...notice, digestAt, digestMember: true })
+    .onConflictDoNothing().returning({ id: routineNotifications.id });
+  if (member) await tx.update(routineNotifications)
+    .set({ preview: sql`left(${routineNotifications.preview} || E'\\n\\n' || ${line}, 4000)`, read: false })
+    .where(and(eq(routineNotifications.id, digest.id), eq(routineNotifications.userId, notice.userId)));
+}
+
 export async function listRoutineNotifications(db: Db, input: { userId: string; botId?: string; limit: number; cursor?: string }) {
-  const rows = await db.select().from(routineNotifications).where(and(eq(routineNotifications.userId, input.userId), input.botId ? eq(routineNotifications.botId, input.botId) : undefined, input.cursor ? sql`(${routineNotifications.createdAt}, ${routineNotifications.id}) < (select created_at, id from ${routineNotifications} where id = ${input.cursor} and user_id = ${input.userId} ${input.botId ? sql`and bot_id = ${input.botId}` : sql``})` : undefined)).orderBy(desc(routineNotifications.createdAt), desc(routineNotifications.id)).limit(input.limit + 1);
-  const [unread] = await db.select({ count: sql<number>`count(*)::int` }).from(routineNotifications).where(and(eq(routineNotifications.userId, input.userId), input.botId ? eq(routineNotifications.botId, input.botId) : undefined, eq(routineNotifications.read, false)));
+  const visible = and(eq(routineNotifications.userId, input.userId), eq(routineNotifications.digestMember, false), input.botId ? eq(routineNotifications.botId, input.botId) : undefined);
+  const rows = await db.select().from(routineNotifications).where(and(visible, input.cursor ? sql`(${routineNotifications.createdAt}, ${routineNotifications.id}) < (select created_at, id from ${routineNotifications} where id = ${input.cursor} and user_id = ${input.userId} and not digest_member ${input.botId ? sql`and bot_id = ${input.botId}` : sql``})` : undefined)).orderBy(desc(routineNotifications.createdAt), desc(routineNotifications.id)).limit(input.limit + 1);
+  const [unread] = await db.select({ count: sql<number>`count(*)::int` }).from(routineNotifications).where(and(visible, eq(routineNotifications.read, false)));
   return { notifications: rows.slice(0, input.limit).map((row) => ({ id: row.id, botId: row.botId, threadId: row.threadId, runId: row.runId, title: row.title, preview: row.preview, outcome: row.outcome, read: row.read, externalSkipped: row.externalSkipped, createdAt: row.createdAt.toISOString() })), unread: unread!.count, nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null };
 }
 export async function markRoutineNotification(db: Db, userId: string, id: string, read: boolean): Promise<boolean> {
-  return (await db.update(routineNotifications).set({ read }).where(and(eq(routineNotifications.userId, userId), eq(routineNotifications.id, id))).returning({ id: routineNotifications.id })).length > 0;
+  return (await db.update(routineNotifications).set({ read }).where(and(eq(routineNotifications.userId, userId),
+    eq(routineNotifications.digestMember, false), eq(routineNotifications.id, id))).returning({ id: routineNotifications.id })).length > 0;
 }
 export async function heartbeatWorker(db: Db, id: string, ready: boolean) {
   await db.insert(workerHeartbeats).values({ id, ready }).onConflictDoUpdate({ target: workerHeartbeats.id, set: { ready, heartbeatAt: sql`clock_timestamp()` } });

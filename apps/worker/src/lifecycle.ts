@@ -19,6 +19,13 @@ export function readEventDeltaRetentionDays(value: string | undefined): number |
   return readRetentionDays(value, "EVENT_DELTA_RETENTION_DAYS");
 }
 
+export function readRoutineDigestUtcHour(value: string | undefined): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (!/^(?:[01]?[0-9]|2[0-3])$/.test(raw)) throw new Error("ROUTINE_DIGEST_UTC_HOUR must be a whole hour from 0 to 23");
+  return Number(raw);
+}
+
 function readRetentionDays(value: string | undefined, name: "AUDIT_RETENTION_DAYS" | "EVENT_DELTA_RETENTION_DAYS"): number | undefined {
   const raw = value?.trim();
   if (!raw) return undefined;
@@ -40,6 +47,7 @@ export function createWorkerLifecycle(deps: {
   sandbox?: Pick<SandboxLifecycle, "reapIdle">;
   auditRetentionDays?: number;
   eventDeltaRetentionDays?: number;
+  routineDigestUtcHour?: number;
   artifactStore?: ArtifactStore;
   report(): void;
 }) {
@@ -70,7 +78,7 @@ export function createWorkerLifecycle(deps: {
       try {
         do {
           routineWakeup = false;
-          await reconcileRoutineNotifications(db);
+          await reconcileRoutineNotifications(db, deps.routineDigestUtcHour);
         } while (routineWakeup && !stopping);
       } finally { reconcilingRoutines = undefined; }
     })();

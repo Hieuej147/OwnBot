@@ -15,6 +15,7 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `OWNBOT_SECRETS_KEY` | Unset | Stable passphrase with at least 32 characters after trimming. Protects stored secrets. Generate with `openssl rand -base64 32`. Keep the original with your backups. A missing or different key can prevent startup once secrets have been stored. |
 | `AUDIT_RETENTION_DAYS` | Unset or blank keeps audit events indefinitely. | Set a whole number from 1 to 36500 in the worker environment. Each day is 24 hours. The worker removes expired events in bounded batches. See [Audit retention](self-hosting.md#retain-audit-events). |
 | `EVENT_DELTA_RETENTION_DAYS` | Unset or blank disables text delta compaction. | Set a whole number from 1 to 36500 in the worker environment to combine adjacent text deltas from completed runs older than that many days. Full message text and replay cursor positions are preserved. |
+| `ROUTINE_DIGEST_UTC_HOUR` | `8` (08:00 UTC). | Set a whole hour from 0 to 23 in the worker environment. Routines that report a digest appear in a single daily notification per bot. |
 | `LOG_COLOR` | Auto | `on` forces colored level names and `off` disables colors. Otherwise colors depend on whether stdout is a terminal. Compose sets `off`. |
 
 ## Configure sign-in

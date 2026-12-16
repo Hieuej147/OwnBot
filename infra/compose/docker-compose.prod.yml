@@ -160,6 +160,7 @@ services:
       <<: *app-env
       AUDIT_RETENTION_DAYS:
       EVENT_DELTA_RETENTION_DAYS:
+      ROUTINE_DIGEST_UTC_HOUR:
       OWNBOT_EXPO_ACCESS_TOKEN:
     healthcheck:
       test: [CMD, node, apps/worker/src/healthcheck.ts]
