@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useContext } from "react";
 import { queryKeys } from "@ownbot/client-core";
 import type { AnswerQuestionBody, ApprovalPreferences, BoundaryMode, CreateApprovalRuleBody, TeamApprovalSettings, UpdateApprovalRuleBody } from "@ownbot/contracts";
 import { type AuditScope, listAudit } from "../../api/audit";
@@ -20,6 +21,7 @@ import {
 } from "../../api/governance";
 import { allowToolForBot } from "../../api/policy-rules";
 import type { AuditFilters } from "../../app/routes";
+import { ChangeFeedReady } from "../use-change-events";
 
 export function useBoundaries() {
   return useQuery({ queryKey: queryKeys.boundaries, queryFn: getBoundaries });
@@ -64,7 +66,8 @@ export function useApprovalMutations(layer: RuleLayer) {
 
 /** "Waiting for you": refreshed while the page is open, as approvals arrive from runs. */
 export function useApprovalInboxQuery() {
-  return useQuery({ queryKey: queryKeys.approvalInbox, queryFn: getApprovalInbox, refetchInterval: 5_000 });
+  const liveChanges = useContext(ChangeFeedReady);
+  return useQuery({ queryKey: queryKeys.approvalInbox, queryFn: getApprovalInbox, refetchInterval: liveChanges ? 30_000 : 5_000 });
 }
 
 export function useApprovalInbox() {

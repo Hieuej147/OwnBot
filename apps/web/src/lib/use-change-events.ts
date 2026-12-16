@@ -34,6 +34,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
         void client.invalidateQueries({ queryKey: queryKeys.computerActivity(change.id) });
         break;
       case "thread":
+        void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
         void client.invalidateQueries({ queryKey: queryKeys.threadMessages(change.id) });
         void client.invalidateQueries({ predicate: ({ queryKey: [root, id, kind] }) => root === threadKey && id === change.id && kind === earlierHistoryKey });
         refreshChatReadState(client, change.id);
@@ -42,6 +43,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
   });
   source.addEventListener("ready", () => {
     onReady?.(true);
+    void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
     void client.invalidateQueries({ queryKey: queryKeys.bots });
     void client.invalidateQueries({ queryKey: queryKeys.channels });
     void client.invalidateQueries({ queryKey: queryKeys.computerActivities });
