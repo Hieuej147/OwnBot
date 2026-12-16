@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, SKILL_WRITE_TOOLS, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -42,6 +42,7 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   ask_user: { questions: [{ question: "Which colour?" }] },
   ask_ui: { block: { type: "confirm", title: "Publish?", actions: [{ id: "publish", label: "Publish" }] } },
   rename_thread: { title: "Kế hoạch tuần 🚀" },
+  [REPORT_ROUTINE_OUTCOME_TOOL]: { notify: true, urgency: "now", summary: "The report is ready." },
   remember: { text: "Người dùng thích câu trả lời ngắn" },
   forget_memory: { memoryId: "10000000-0000-4000-8000-0000000000aa" },
   search_memories: { query: "cà phê" },
@@ -125,7 +126,7 @@ function memoryLedger() {
   return { ledger, effects };
 }
 
-function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false) {
+function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person") {
   const rows: Array<AuditRecord & { id: string }> = [];
   const audit: AuditStore = {
     async append(record) {
@@ -143,7 +144,7 @@ function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet
     cli,
     messagingTurn,
     gateway,
-    scope,
+    scope: { ...scope, initiator },
     lease: { userId: scope.userId, threadId: scope.threadId, runId: scope.runId, owner: "20000000-0000-4000-8000-000000000001", fence: 1 },
     // No tool in these tests reaches the database: rename_thread's execute is stubbed when it runs.
     db: {} as Db,
@@ -263,9 +264,10 @@ describe("governedTools", () => {
   test("offers the registry tools for each context with their descriptions and input schemas", () => {
     const regular = setup(defaultPolicy());
     const messaging = setup(defaultPolicy(), undefined, undefined, false, true);
+    const routine = setup(defaultPolicy(), undefined, undefined, false, false, "routine");
     expect(toolRegistry.map((entry) => entry.name).sort()).toEqual(Object.keys(SAMPLE_INPUT).sort());
     for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name))) {
-      const { tool } = MESSAGING_MEMORY_TOOLS.includes(entry.name) ? messaging : regular;
+      const { tool } = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? routine : MESSAGING_MEMORY_TOOLS.includes(entry.name) ? messaging : regular;
       expect(tool(entry.name)).toMatchObject({ description: entry.description, inputSchema: entry.inputSchema });
     }
   });
@@ -435,7 +437,8 @@ describe("governedTools", () => {
     await fc.assert(
       fc.asyncProperty(fc.constantFrom(...toolRegistry), fc.nat(4), async (entry, which) => {
         const policyIndex = SKILL_WRITE_TOOLS.includes(entry.name) && which < 2 ? which + 2 : which;
-        const { rows, tool, spy } = setup(policies(entry.name, entry.intent)[policyIndex]!, spiedRegistry(), undefined, inputTools.includes(entry.name), MESSAGING_MEMORY_TOOLS.includes(entry.name));
+        const initiator = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? "routine" : "person";
+        const { rows, tool, spy } = setup(policies(entry.name, entry.intent)[policyIndex]!, spiedRegistry(), undefined, inputTools.includes(entry.name), MESSAGING_MEMORY_TOOLS.includes(entry.name), initiator);
         const outcome = await tool(entry.name)
           .execute(SAMPLE_INPUT[entry.name], { toolCallId: "call-p" })
           .catch((e: unknown) => e);
@@ -632,7 +635,8 @@ describe("governedTools offered", () => {
 
   test("with no offered set, tools still respect the run context", () => {
     const { set } = setup(defaultPolicy({ personalRules: [rule("a", "allow")] }));
-    expect(set.tools.map((entry) => entry.name).sort()).toEqual(toolRegistry.filter(({ name }) => !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name)).map((entry) => entry.name).sort());
+    expect(set.tools.map((entry) => entry.name).sort()).toEqual(toolRegistry.filter(({ name }) =>
+      !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name) && name !== REPORT_ROUTINE_OUTCOME_TOOL).map((entry) => entry.name).sort());
   });
 });
 

@@ -61,6 +61,7 @@ export { ToolCallError, createComposioToolListing, logComposioFailure, createMcp
 // `channelTask` undefined: the registry was already chosen for the run (runTools), so it is kept.
 const PRIVATE_MESSAGING_TOOLS = [SEND_BOT_MESSAGE_TOOL, LIST_BOT_PEERS_TOOL, INTERRUPT_AGENT_TOOL];
 type RuntimeToolContext = {
+  initiator: InitiatorKind;
   hasLease?: boolean;
   channelTask?: boolean;
   messagingTurn?: boolean;
@@ -70,7 +71,7 @@ type RuntimeToolContext = {
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { hasLease, channelTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
   const outside: readonly string[] = [
@@ -87,6 +88,7 @@ function runtimeRegistry(registry: ToolRegistry, { hasLease, channelTask, messag
     // its owner.
     ...(messagingTurn ? BOT_MEMORY_TOOLS : MESSAGING_MEMORY_TOOLS),
     ...(messagingTurn ? [ATTACH_FILES_TOOL, ...SKILL_WRITE_TOOLS] : []),
+    ...(initiator === "routine" && !channelTask && !messagingTurn ? [] : [REPORT_ROUTINE_OUTCOME_TOOL]),
     // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
     ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL]),
   ];
@@ -116,8 +118,7 @@ export function runTools(input: {
   /** Fake CLI processes have no native workspace, so tests exercise the governed MCP file tool. */
   fixtureFileWrites?: boolean;
 }): RunToolContext {
-  const configured = (input.base ?? toolRegistry).filter(({ name }) => name !== REPORT_ROUTINE_OUTCOME_TOOL ||
-    (input.initiator === "routine" && !input.channelTask && !input.messagingTurn));
+  const configured = input.base ?? toolRegistry;
   const remoteTools: readonly string[] = [
     "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, ...HISTORY_TOOLS,
     ...(input.remoteData?.has("memory") ? BOT_MEMORY_TOOLS : []),
@@ -438,14 +439,15 @@ export function permittedToolNames(
   initiator: InitiatorKind,
   registry: ToolRegistry = toolRegistry,
 ): ReadonlySet<string> {
-  return visibleToolNames(policy, initiator, registry.filter(({ name }) => !MESSAGING_MEMORY_TOOLS.includes(name)));
+  return visibleToolNames(policy, initiator, registry.filter(({ name }) => !MESSAGING_MEMORY_TOOLS.includes(name) &&
+    (initiator === "routine" || name !== REPORT_ROUTINE_OUTCOME_TOOL)));
 }
 
 export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
   const { gateway, scope } = options;
   // The run already chose its collaboration tools in runTools for its channel context.
   const registry = runtimeRegistry(options.registry ?? toolRegistry, {
-    ...options, hasLease: !!options.lease,
+    ...options, initiator: scope.initiator, hasLease: !!options.lease,
   });
   const effects = options.effects ?? createDbEffectLedger(options.db, scope, options.lease);
   const logFailure = (tool: string, toolCallId: string, error: unknown): void =>
