@@ -1,4 +1,4 @@
-import { ROUTINE_OUTCOME_CHANNEL, heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type DatabaseHandle, type Db } from "@ownbot/db";
+import { ROUTINE_OUTCOME_CHANNEL, compactExpiredTextDeltas, heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type DatabaseHandle, type Db } from "@ownbot/db";
 import type { ArtifactStore } from "@ownbot/adapter-kit";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -9,13 +9,22 @@ import type { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 // The readiness query accepts heartbeats from the last 15 seconds.
 const WORKER_HEARTBEAT_MS = 5_000;
 const ROUTINE_REPAIR_MS = 30_000;
+const DELTA_COMPACTION_INTERVAL_MS = 5 * 60_000;
 
 export function readAuditRetentionDays(value: string | undefined): number | undefined {
+  return readRetentionDays(value, "AUDIT_RETENTION_DAYS", "audit.retention_invalid");
+}
+
+export function readEventDeltaRetentionDays(value: string | undefined): number | undefined {
+  return readRetentionDays(value, "EVENT_DELTA_RETENTION_DAYS", "event.delta_retention_invalid");
+}
+
+function readRetentionDays(value: string | undefined, name: string, invalidEvent: "audit.retention_invalid" | "event.delta_retention_invalid"): number | undefined {
   const raw = value?.trim();
   if (!raw) return undefined;
   if (!/^[1-9][0-9]{0,4}$/.test(raw) || Number(raw) > 36500) {
-    logEvent({ event: "audit.retention_invalid" });
-    throw new Error("AUDIT_RETENTION_DAYS must be a whole number from 1 to 36500");
+    logEvent({ event: invalidEvent });
+    throw new Error(`${name} must be a whole number from 1 to 36500`);
   }
   return Number(raw);
 }
@@ -29,10 +38,11 @@ export function createWorkerLifecycle(deps: {
   messaging: Pick<ReturnType<typeof createMessagingDeliveryService>, "reconcile" | "stop">;
   sandbox?: Pick<SandboxLifecycle, "reapIdle">;
   auditRetentionDays?: number;
+  eventDeltaRetentionDays?: number;
   artifactStore?: ArtifactStore;
   report(): void;
 }) {
-  const { db, workerId, worker, outbox, messaging, sandbox, auditRetentionDays, artifactStore, report } = deps;
+  const { db, workerId, worker, outbox, messaging, sandbox, auditRetentionDays, eventDeltaRetentionDays, artifactStore, report } = deps;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let publicationTimer: ReturnType<typeof setInterval> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -43,6 +53,7 @@ export function createWorkerLifecycle(deps: {
   let heartbeating: Promise<void> | undefined;
   let reconcilingRoutines: Promise<void> | undefined;
   let routineWakeup = false;
+  let nextDeltaCompaction = 0;
   let starting: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
 
@@ -101,6 +112,12 @@ export function createWorkerLifecycle(deps: {
       } catch {
         logEvent({ event: "audit.retention_failed" });
       }
+    }
+    if (eventDeltaRetentionDays !== undefined && Date.now() >= nextDeltaCompaction) {
+      nextDeltaCompaction = Date.now() + DELTA_COMPACTION_INTERVAL_MS;
+      await compactExpiredTextDeltas(db, eventDeltaRetentionDays).catch(() => {
+        logEvent({ event: "event.delta_compaction_failed" });
+      });
     }
   })().finally(() => { sweeping = undefined; });
 

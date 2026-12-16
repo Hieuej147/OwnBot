@@ -1,10 +1,10 @@
-import { heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, type DatabaseHandle, type Db } from "@ownbot/db";
+import { compactExpiredTextDeltas, heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, type DatabaseHandle, type Db } from "@ownbot/db";
 import { SANDBOX_IDLE_MS } from "@ownbot/contracts";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeSandboxProvider } from "@ownbot/adapters";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
-import { createWorkerLifecycle, readAuditRetentionDays } from "./lifecycle.ts";
+import { createWorkerLifecycle, readAuditRetentionDays, readEventDeltaRetentionDays } from "./lifecycle.ts";
 
 const storage = vi.hoisted(() => ({
   claimIdleBotComputers: vi.fn(),
@@ -14,6 +14,7 @@ const storage = vi.hoisted(() => ({
 vi.mock("@ownbot/db", () => ({
   ...storage,
   ROUTINE_OUTCOME_CHANNEL: "ownbot_routine_outcomes",
+  compactExpiredTextDeltas: vi.fn(async () => 0),
   heartbeatWorker: vi.fn(async () => {}),
   promoteQueuedRoutineExecutions: vi.fn(async () => {}),
   purgeExpiredAuditEvents: vi.fn(async () => ({ count: 0, cutoff: new Date("2026-01-01T00:00:00Z") })),
@@ -28,12 +29,12 @@ function barrier() {
   return { open, waiting };
 }
 
-function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number, listen?: DatabaseHandle["listen"]) {
+function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number, listen?: DatabaseHandle["listen"], eventDeltaRetentionDays?: number) {
   const worker = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
   const outbox = { reconcile: vi.fn(async () => {}), start: vi.fn(), stop: vi.fn(async () => {}) };
   const messaging = { reconcile: vi.fn(async () => {}), stop: vi.fn() };
   const report = vi.fn();
-  const deps = { db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, listen, report };
+  const deps = { db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, listen, eventDeltaRetentionDays, report };
   const lifecycle = createWorkerLifecycle(deps);
   return { lifecycle, worker, outbox, messaging, report };
 }
@@ -80,6 +81,20 @@ test("audit retention runs one batch per maintenance sweep and retries after a f
 
 test.each(["0", "-1", "1.5", "1e2", "36501", "invalid"])("audit retention refuses invalid days (%s)", (value) => {
   expect(() => readAuditRetentionDays(value)).toThrow("AUDIT_RETENTION_DAYS");
+});
+
+test.each([undefined, "", "30"])("delta compaction is opt-in (%s)", async (setting) => {
+  vi.useFakeTimers();
+  const days = readEventDeltaRetentionDays(setting);
+  const { lifecycle } = fixture(undefined, undefined, undefined, days);
+  try {
+    await lifecycle.start();
+    expect(compactExpiredTextDeltas).toHaveBeenCalledTimes(setting ? 1 : 0);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(compactExpiredTextDeltas).toHaveBeenCalledTimes(setting ? 2 : 0);
+  } finally {
+    await lifecycle.stop();
+  }
 });
 
 test("shutdown during worker bootstrap waits for the host, then skips maintenance", async () => {

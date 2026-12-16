@@ -1,0 +1,1 @@
+ALTER TABLE "events" ADD COLUMN "compacted_text_head" jsonb;

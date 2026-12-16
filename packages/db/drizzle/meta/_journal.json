@@ -1240,6 +1240,13 @@
       "when": 1797158351746,
       "tag": "0176_mobile_sign_in",
       "breakpoints": true
+    },
+    {
+      "idx": 177,
+      "version": "7",
+      "when": 1797424439753,
+      "tag": "0177_compacted_text_deltas",
+      "breakpoints": true
     }
   ]
 }

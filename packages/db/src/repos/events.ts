@@ -11,6 +11,25 @@ export interface ThreadEventInput {
   payload: unknown;
 }
 
+function throughEventSeq(seq: number) {
+  return or(lte(events.seq, seq), and(eq(events.seq, seq + 1), isNotNull(events.compactedTextHead)));
+}
+
+function sliceCompactedText(row: Event, after?: number, through?: number): Event {
+  const head = row.compactedTextHead;
+  if (!head) return row;
+  const headSeq = row.seq - 1;
+  const payload = row.payload as { delta: string };
+  if (headSeq === through) {
+    return { ...row, id: head.id, seq: headSeq, createdAt: new Date(head.createdAt),
+      payload: { ...payload, delta: payload.delta.slice(0, head.length) }, compactedTextHead: null };
+  }
+  if (headSeq === after) {
+    return { ...row, payload: { ...payload, delta: payload.delta.slice(head.length) }, compactedTextHead: null };
+  }
+  return row;
+}
+
 /**
  * Inserts events in order with the next seqs of their thread, in one statement: the thread's max
  * seq is read once and the rows numbered from it. The caller must hold the thread row lock
@@ -72,9 +91,9 @@ export async function replayEvents(
   let afterSeq: number | null = null;
   if (input.lastSeenEventId) {
     const [seen] = await db
-      .select({ seq: events.seq })
+      .select({ seq: sql`case when ${events.id}::text = ${input.lastSeenEventId} then ${events.seq} else ${events.seq} - 1 end`.mapWith(Number) })
       .from(events)
-      .where(and(eq(events.threadId, input.threadId), eq(events.id, input.lastSeenEventId)))
+      .where(and(eq(events.threadId, input.threadId), or(eq(events.id, input.lastSeenEventId), sql`${events.compactedTextHead}->>'id' = ${input.lastSeenEventId}`)))
       .limit(1);
     afterSeq = seen?.seq ?? null;
   }
@@ -84,7 +103,8 @@ export async function replayEvents(
       ? eq(events.threadId, input.threadId)
       : and(eq(events.threadId, input.threadId), gt(events.seq, afterSeq));
 
-  return db.select().from(events).where(where).orderBy(asc(events.seq));
+  const rows = await db.select().from(events).where(where).orderBy(asc(events.seq));
+  return rows.map((row) => sliceCompactedText(row, afterSeq ?? undefined));
 }
 
 /** One run's events of the user's thread with seq <= `maxSeq`, in seq order; empty when the thread is not the user's. */
@@ -92,7 +112,7 @@ export async function loadRunEventsThrough(
   db: Db,
   input: { threadId: string; userId: string; runId: string; maxSeq: number },
 ): Promise<Event[]> {
-  return db
+  const rows = await db
     .select(getTableColumns(events))
     .from(events)
     .innerJoin(threads, eq(events.threadId, threads.id))
@@ -101,10 +121,11 @@ export async function loadRunEventsThrough(
         eq(events.threadId, input.threadId),
         eq(threads.userId, input.userId),
         eq(events.runId, input.runId),
-        lte(events.seq, input.maxSeq),
+        throughEventSeq(input.maxSeq),
       ),
     )
     .orderBy(asc(events.seq));
+  return rows.map((row) => sliceCompactedText(row, undefined, input.maxSeq));
 }
 
 /** The user's thread's events with seq > `afterSeq`, in seq order; empty when the thread is not the user's. */
@@ -112,14 +133,16 @@ export async function loadThreadEventsAfter(
   db: Db | DbTransaction,
   input: { threadId: string; userId: string; afterSeq: number; throughSeq?: number; limit?: number },
 ): Promise<Event[]> {
+  if (input.throughSeq !== undefined && input.afterSeq >= input.throughSeq) return [];
   const query = db
     .select(getTableColumns(events))
     .from(events)
     .innerJoin(threads, eq(events.threadId, threads.id))
     .where(and(eq(events.threadId, input.threadId), eq(threads.userId, input.userId), gt(events.seq, input.afterSeq),
-      input.throughSeq === undefined ? undefined : lte(events.seq, input.throughSeq)))
+      input.throughSeq === undefined ? undefined : throughEventSeq(input.throughSeq)))
     .orderBy(asc(events.seq));
-  return input.limit === undefined ? query : query.limit(input.limit);
+  const rows = await (input.limit === undefined ? query : query.limit(input.limit));
+  return rows.map((row) => sliceCompactedText(row, input.afterSeq, input.throughSeq));
 }
 
 /** The highest seq of the user's thread's events; 0 when it has none or is not the user's. */
@@ -140,7 +163,8 @@ export async function runStartSeq(db: Db | DbTransaction, input: { threadId: str
   const [row] = await db
     .select({
       seq: sql`coalesce(
-        (select min(${events.seq}) from ${events} where ${events.threadId} = ${threads.id} and ${events.runId} = ${input.runId}),
+        (select min(${events.seq} - case when ${events.compactedTextHead} is null then 0 else 1 end)
+          from ${events} where ${events.threadId} = ${threads.id} and ${events.runId} = ${input.runId}),
         (select ${events.seq} + 1 from ${events} where ${events.threadId} = ${threads.id} order by ${events.seq} desc limit 1),
         1)`.mapWith(Number),
     })

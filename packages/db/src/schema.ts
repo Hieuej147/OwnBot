@@ -566,6 +566,8 @@ export const events = pgTable(
     type: text("type").notNull(),
     payload: jsonb("payload"),
     seq: bigint("seq", { mode: "number" }).notNull(),
+    // Identity and split point of the preceding text delta folded into this row.
+    compactedTextHead: jsonb("compacted_text_head").$type<{ id: string; createdAt: string; length: number }>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

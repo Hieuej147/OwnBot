@@ -16,7 +16,7 @@ test("consecutive checkpoints project their new rows without rereading older eve
   const project = vi.fn(() => []);
   for (let seq = 1; seq <= 2_000; seq++) {
     const data = { runId: scope.runId, type: "TEXT_MESSAGE_CONTENT", payload: { delta: "a", messageId: "message" } };
-    const row: Event = { ...data, id: String(seq), threadId: scope.threadId, seq, createdAt: new Date(0) };
+    const row: Event = { ...data, id: String(seq), threadId: scope.threadId, seq, createdAt: new Date(0), compactedTextHead: null };
     written = row;
     vi.mocked(insertEvents).mockResolvedValueOnce([row]);
     const batch = { ...scope, events: [data], project, projectSinceSeq: seq - 1 };

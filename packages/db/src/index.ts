@@ -14,6 +14,7 @@ export * from "./repos/channels.ts";
 export * from "./repos/channel-tasks.ts";
 export * from "./repos/messages.ts";
 export * from "./repos/events.ts";
+export * from "./repos/event-delta-retention.ts";
 export * from "./repos/runs.ts";
 export * from "./repos/chat-queue.ts";
 export * from "./repos/run-batch.ts";

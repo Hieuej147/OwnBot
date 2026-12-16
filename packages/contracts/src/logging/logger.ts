@@ -15,6 +15,8 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "audit.retention_purged": "info",
   "audit.retention_failed": "error",
   "audit.retention_invalid": "error",
+  "event.delta_compaction_failed": "error",
+  "event.delta_retention_invalid": "error",
   "schedule.fired": "info",
   "schedule.skipped": "info",
   "schedule.run_now": "info",
