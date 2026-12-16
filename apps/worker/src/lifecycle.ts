@@ -1,4 +1,4 @@
-import { heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type Db } from "@ownbot/db";
+import { ROUTINE_OUTCOME_CHANNEL, heartbeatWorker, listExpiredChatUploads, promoteQueuedRoutineExecutions, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, removePendingChatUpload, repairRoutineWakeups, type DatabaseHandle, type Db } from "@ownbot/db";
 import type { ArtifactStore } from "@ownbot/adapter-kit";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -8,6 +8,7 @@ import type { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 
 // The readiness query accepts heartbeats from the last 15 seconds.
 const WORKER_HEARTBEAT_MS = 5_000;
+const ROUTINE_REPAIR_MS = 30_000;
 
 export function readAuditRetentionDays(value: string | undefined): number | undefined {
   const raw = value?.trim();
@@ -21,6 +22,7 @@ export function readAuditRetentionDays(value: string | undefined): number | unde
 
 export function createWorkerLifecycle(deps: {
   db: Db;
+  listen?: DatabaseHandle["listen"];
   workerId: string;
   worker: Pick<ReturnType<typeof createRunWorker>, "start" | "stop">;
   outbox: ReturnType<typeof createJobReconciler>;
@@ -34,17 +36,36 @@ export function createWorkerLifecycle(deps: {
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let publicationTimer: ReturnType<typeof setInterval> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let routineTimer: ReturnType<typeof setInterval> | undefined;
+  let outcomeSubscription: { unlisten(): Promise<void> } | undefined;
   let publishing: Promise<void> | undefined;
   let sweeping: Promise<void> | undefined;
   let heartbeating: Promise<void> | undefined;
+  let reconcilingRoutines: Promise<void> | undefined;
+  let routineWakeup = false;
   let starting: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
 
   const publish = () => publishing ??= (async () => {
     await messaging.reconcile();
-    await reconcileRoutineNotifications(db);
     await outbox.reconcile();
   })().finally(() => { publishing = undefined; });
+
+  function reconcileRoutines() {
+    if (stopping) return reconcilingRoutines;
+    routineWakeup = true;
+    return reconcilingRoutines ??= (async () => {
+      try {
+        do {
+          routineWakeup = false;
+          await reconcileRoutineNotifications(db);
+        } while (routineWakeup && !stopping);
+      } finally { reconcilingRoutines = undefined; }
+    })();
+  }
+  function wakeRoutines() {
+    void reconcileRoutines()?.catch(() => report());
+  }
 
   const heartbeat = () => heartbeating ??= heartbeatWorker(db, workerId, true)
     .finally(() => { heartbeating = undefined; });
@@ -92,6 +113,15 @@ export function createWorkerLifecycle(deps: {
         await heartbeat();
         if (stopping) return;
         heartbeatTimer = setInterval(() => { void heartbeat().catch(() => report()); }, WORKER_HEARTBEAT_MS);
+        let wasListening = false;
+        outcomeSubscription = await deps.listen?.(ROUTINE_OUTCOME_CHANNEL, wakeRoutines, () => {
+          if (wasListening) wakeRoutines();
+          wasListening = true;
+        }).catch(() => { report(); return undefined; });
+        if (stopping) return;
+        await reconcileRoutines();
+        if (stopping) return;
+        routineTimer = setInterval(wakeRoutines, ROUTINE_REPAIR_MS);
         await sweep();
         if (stopping) return;
         // Graphile owns job timing. Keep outbox repair independent of messaging or sweep failures.
@@ -105,11 +135,14 @@ export function createWorkerLifecycle(deps: {
         if (sweepTimer) clearInterval(sweepTimer);
         if (publicationTimer) clearInterval(publicationTimer);
         if (heartbeatTimer) clearInterval(heartbeatTimer);
+        if (routineTimer) clearInterval(routineTimer);
         // Let startup finish before stopping its host or releasing process-owned resources.
         await starting?.catch(() => undefined);
+        await outcomeSubscription?.unlisten().catch(() => report());
         await sweeping?.catch(() => report());
         await publishing?.catch(() => report());
         await heartbeating?.catch(() => report());
+        await reconcilingRoutines?.catch(() => report());
         await heartbeatWorker(db, workerId, false).catch(() => report());
         await outbox.stop().catch(() => report());
         messaging.stop();

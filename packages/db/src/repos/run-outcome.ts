@@ -9,6 +9,7 @@ import { stageBotReply } from "./bot-deliveries.ts";
 import { stageChannelTaskResult } from "./channel-tasks.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { stageMobilePush } from "./mobile-push.ts";
+import { notifyRoutineOutcome } from "./notifications.ts";
 
 /** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
 export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
@@ -23,6 +24,7 @@ export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { 
  */
 export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Run): Promise<void> {
   const routine = run.initiator === "routine" || run.taskId !== null;
+  if (routine) await notifyRoutineOutcome(tx);
   // A run that only handles another bot's message is not a reply to the person.
   const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
   if (!internal && (run.status === "completed" || run.status === "failed")) {

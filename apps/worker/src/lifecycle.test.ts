@@ -1,4 +1,4 @@
-import { heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, type Db } from "@ownbot/db";
+import { heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, type DatabaseHandle, type Db } from "@ownbot/db";
 import { SANDBOX_IDLE_MS } from "@ownbot/contracts";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeSandboxProvider } from "@ownbot/adapters";
@@ -13,6 +13,7 @@ const storage = vi.hoisted(() => ({
 }));
 vi.mock("@ownbot/db", () => ({
   ...storage,
+  ROUTINE_OUTCOME_CHANNEL: "ownbot_routine_outcomes",
   heartbeatWorker: vi.fn(async () => {}),
   promoteQueuedRoutineExecutions: vi.fn(async () => {}),
   purgeExpiredAuditEvents: vi.fn(async () => ({ count: 0, cutoff: new Date("2026-01-01T00:00:00Z") })),
@@ -27,12 +28,13 @@ function barrier() {
   return { open, waiting };
 }
 
-function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number) {
+function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number, listen?: DatabaseHandle["listen"]) {
   const worker = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
   const outbox = { reconcile: vi.fn(async () => {}), start: vi.fn(), stop: vi.fn(async () => {}) };
   const messaging = { reconcile: vi.fn(async () => {}), stop: vi.fn() };
   const report = vi.fn();
-  const lifecycle = createWorkerLifecycle({ db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, report });
+  const deps = { db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, listen, report };
+  const lifecycle = createWorkerLifecycle(deps);
   return { lifecycle, worker, outbox, messaging, report };
 }
 
@@ -186,4 +188,36 @@ test("worker readiness renews every five seconds even while publication is block
     await lifecycle.stop();
   }
   expect(heartbeatWorker).toHaveBeenLastCalledWith(expect.anything(), "test-worker", false);
+});
+
+test("routine notifications check immediately on a wakeup and periodically for missed wakeups", async () => {
+  vi.useFakeTimers();
+  let notify!: (payload: string) => void;
+  const unlisten = vi.fn(async () => {});
+  const listen: DatabaseHandle["listen"] = async (_channel, callback) => {
+    notify = callback;
+    return { unlisten };
+  };
+  const { lifecycle } = fixture(undefined, undefined, listen);
+  try {
+    await lifecycle.start();
+    expect(reconcileRoutineNotifications).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(2);
+    const publishing = barrier();
+    vi.mocked(reconcileRoutineNotifications).mockImplementationOnce(() => publishing.waiting);
+    notify("");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(3);
+    notify("");
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(3);
+    publishing.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(4);
+  } finally {
+    await lifecycle.stop();
+  }
+  expect(unlisten).toHaveBeenCalledOnce();
 });

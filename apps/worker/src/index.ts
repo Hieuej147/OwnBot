@@ -85,7 +85,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     }),
   });
   const lifecycle = createWorkerLifecycle({
-    db: handle.db, workerId, worker, outbox: reconciler, messaging, sandbox, auditRetentionDays, artifactStore: store, report,
+    db: handle.db, listen: handle.listen, workerId, worker, outbox: reconciler, messaging, sandbox, auditRetentionDays, artifactStore: store, report,
   });
   let stopping: Promise<void> | undefined;
   function shutdown(): Promise<void> {

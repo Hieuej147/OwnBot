@@ -1,11 +1,17 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
-import type { Db, DbTransaction } from "../client.ts";
+import { ROUTINE_OUTCOME_CHANNEL, type Db, type DbTransaction } from "../client.ts";
 import { botIntegrations, jobOutbox, messages, messagingBindings, messagingDeliveries, messagingInbound, messagingRunOrigins, messageSearchText, routineNotifications, runs, scheduleFires, schedules, threads, workerHeartbeats } from "../schema.ts";
 import { readyWorkerCountSql } from "../worker-health.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 
 // Approval continuations retain their original task; the occurrence ledger keeps the first run.
 const matchesRoutineRun = () => and(sql`${runs.threadId} = coalesce(${scheduleFires.runThreadId}, ${schedules.threadId})`, or(eq(runs.id, scheduleFires.runId), sql`${runs.taskId} is not null and ${runs.taskId} = (select source_run.task_id from ${runs} as source_run where source_run.thread_id = coalesce(${scheduleFires.runThreadId}, ${schedules.threadId}) and source_run.id = ${scheduleFires.runId})`));
+
+/** A wakeup only. The worker still reconciles outcomes from committed rows. */
+export async function notifyRoutineOutcome(tx: DbTransaction): Promise<void> {
+  await tx.execute(sql`select pg_notify(${ROUTINE_OUTCOME_CHANNEL}, '')`);
+}
+
 
 export async function validNotificationBindings(tx: DbTransaction, userId: string, botId: string, ids: readonly string[]): Promise<boolean> {
   if (!ids.length) return true;

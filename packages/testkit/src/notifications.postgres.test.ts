@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { NotificationListSchema, WorkerStatusSchema } from "@ownbot/contracts";
-import { createRun, createSchedule, heartbeatWorker, reconcileRoutineNotifications, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
+import { ROUTINE_OUTCOME_CHANNEL, createRun, createSchedule, finishRun, heartbeatWorker, reconcileRoutineNotifications, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor } from "./harness.ts";
@@ -80,5 +80,26 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine notifications and 
     await db().update(runs).set({ finishedAt: new Date(3000) }).where(and(eq(runs.threadId, row.threadId), eq(runs.id, run.id)));
     await reconcileRoutineNotifications(db());
     expect(await db().select().from(routineNotifications).where(eq(routineNotifications.runId, run.id))).toHaveLength(1);
+  });
+
+  test("a committed routine outcome wakes notification repair", async () => {
+    const row = await routine();
+    const run = await createRun(db(), { threadId: row.threadId, initiator: "routine", status: "running" });
+    await db().insert(scheduleFires).values({ userId, scheduleId: row.id, runId: run.id, scheduledFor: new Date(), kind: "cron", status: "started" });
+    let wake!: () => void;
+    const woken = new Promise<void>((resolve) => { wake = resolve; });
+    const subscription = await scratch.handle.listen(ROUTINE_OUTCOME_CHANNEL, wake);
+    try {
+      const finished = await finishRun(db(), {
+        userId, threadId: row.threadId, runId: run.id, from: ["running"], to: "failed", finishedAt: new Date(),
+        events: [{ runId: run.id, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "internal" } }],
+      });
+      expect(finished.ok).toBe(true);
+      await woken;
+      await reconcileRoutineNotifications(db());
+      expect(await db().select().from(routineNotifications).where(eq(routineNotifications.runId, run.id))).toHaveLength(1);
+    } finally {
+      await subscription.unlisten();
+    }
   });
 });
