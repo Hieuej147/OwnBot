@@ -8,6 +8,10 @@ import { listenForRunPreviews } from "./run-preview-notifications.ts";
 
 export type SubscribeRunEvents = DatabaseHandle["listen"];
 
+const FALLBACK_POLL_MS = 250;
+const NOTIFICATION_CATCH_UP_MS = 5_000;
+const EVENT_PAGE_SIZE = 500;
+
 /** Subscribe before taking the snapshot; notification delivery is never a cursor or authority. */
 export async function createEventTail(input: {
   db: Db; userId: string; threadId: string; runId?: string; after?: number;
@@ -26,8 +30,10 @@ export async function createEventTail(input: {
   try {
     subscription = await input.listen?.("ownbot_events", (threadId) => { if (threadId === input.threadId) notify(); }, notify);
   } catch {
-    // The polling path reads the same durable log, including after a listener disconnects.
+    // Poll the durable log if the subscription could not be established.
   }
+  // A ready listener also wakes the tail on reconnect. Keep a bounded read-back for missed hints.
+  const pollMs = input.pollMs ?? (subscription ? NOTIFICATION_CATCH_UP_MS : FALLBACK_POLL_MS);
   let closing: Promise<void> | undefined;
   const cleanup = () => closing ??= (async () => {
     abort.abort();
@@ -36,13 +42,14 @@ export async function createEventTail(input: {
   })();
   let target: string | undefined;
   let first: BaseEvent[] = [];
+  let replayThrough: number | undefined;
   try {
     if (input.authorize) {
       revocations = await input.listen?.(ACTOR_REVOKED_CHANNEL, (userId) => {
         if (userId === input.userId) { abort.abort(); notify(); }
       }, notify).catch(() => undefined);
     }
-    const snapshot = await loadEventTailSnapshot(input.db, input);
+    const snapshot = await loadEventTailSnapshot(input.db, { ...input, pageReplay: true });
     target = input.runId ?? snapshot.active?.id;
     if (target && input.listen) {
       previews = await listenForRunPreviews(input.db, input.listen, { ...scope, runId: target }, (frame) => {
@@ -56,9 +63,7 @@ export async function createEventTail(input: {
         const history = withoutRuns(snapshot.rows, snapshot.thread.headMessageId, new Set(target ? [target] : []));
         const messages = branchTo(history.rows, history.headId).flatMap((row) => isSetupMessage(row) ? [] : toAgUiMessage(row) ?? []);
         first = [{ type: EventType.MESSAGES_SNAPSHOT, messages } as BaseEvent];
-      } else {
-        first = snapshot.events.filter((row) => row.runId !== target).flatMap((row) => storedWireEvent(row) ?? []);
-      }
+      } else replayThrough = snapshot.replayThrough;
     }
   } catch (error) { await cleanup(); throw error; }
   const mayStream = async () => !abort.signal.aborted && (!input.authorize || await input.authorize()) && !abort.signal.aborted;
@@ -69,14 +74,32 @@ export async function createEventTail(input: {
         if (input.authorize ? !await mayStream() : abort.signal.aborted) return;
         yield frame;
       }
+      if (input.after !== undefined && replayThrough !== undefined) {
+        let afterSeq = input.after;
+        while (afterSeq < replayThrough) {
+          const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq, throughSeq: replayThrough, limit: EVENT_PAGE_SIZE });
+          if (input.authorize && !await mayStream()) return;
+          for (const row of rows) {
+            if (abort.signal.aborted) return;
+            if (row.runId === target) continue;
+            const frame = storedWireEvent(row);
+            if (!frame) continue;
+            if (input.authorize && !await mayStream()) return;
+            yield frame;
+          }
+          if (rows.length < EVENT_PAGE_SIZE) break;
+          afterSeq = rows.at(-1)!.seq;
+        }
+      }
       if (!target) return;
       // The cursor filters the prefix from older runs. Replay the target from its start so a
       // reconnect can fold deltas, open tool calls and reasoning from the same base as a live run.
       let cursor = (await runStartSeq(input.db, { ...scope, runId: target })) - 1;
+      let draining = false;
       for (;;) {
         if (!await mayStream()) return;
         const seen = version;
-        const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor });
+        const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor, limit: EVENT_PAGE_SIZE });
         if (input.authorize && !await mayStream()) return;
         for (const row of rows) {
           if (abort.signal.aborted) return;
@@ -95,6 +118,8 @@ export async function createEventTail(input: {
           }
           if (row.type === "RUN_FINISHED" || row.type === "RUN_ERROR") return;
         }
+        if (rows.length === EVENT_PAGE_SIZE) continue;
+        if (draining) return;
         const latest = [...pendingPreviews.values()];
         pendingPreviews.clear();
         for (const frame of latest) {
@@ -103,22 +128,13 @@ export async function createEventTail(input: {
         }
         const run = await getRunForThreadUser(input.db, { ...scope, runId: target });
         if (!run || !["queued", "leased", "running"].includes(run.status)) {
-          // A terminal can commit between reading rows and reading status. Read once more.
-          const last = await loadThreadEventsAfter(input.db, { ...scope, afterSeq: cursor });
-          if (input.authorize && !await mayStream()) return;
-          for (const row of last) {
-            if (abort.signal.aborted) return;
-            if (row.runId !== target) continue;
-            const frame = storedWireEvent(row);
-            if (!frame) continue;
-            if (input.authorize && !await mayStream()) return;
-            yield frame;
-          }
-          return;
+          // A terminal can commit between reading rows and reading status. Drain every remaining page.
+          draining = true;
+          continue;
         }
         if (seen !== version) continue;
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(done, input.pollMs ?? 250);
+          const timer = setTimeout(done, pollMs);
           function done() { clearTimeout(timer); wake = undefined; resolve(); }
           wake = done;
           if (abort.signal.aborted || seen !== version) done();

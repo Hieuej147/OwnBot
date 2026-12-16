@@ -11,6 +11,7 @@ import { type RunBatch, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { recordTerminalReply } from "./thread-read-state.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
+import { notifyRoutineOutcome } from "./notifications.ts";
 import { recordMemoryReviewTurn } from "./memory-review.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
 import { lockActorAccess } from "./actor-access.ts";
@@ -207,6 +208,7 @@ export async function finishRun(
           runId: input.runId,
           events: [...batch.pending.map((event) => ({ ...event, runId: input.runId })), ...input.events],
           project: batch.project,
+          projectSinceSeq: batch.projectSinceSeq,
           createdAt: input.finishedAt,
         })
       : await insertEvents(tx, { threadId: input.threadId, events: input.events, createdAt: input.finishedAt });
@@ -269,6 +271,8 @@ export async function finishRun(
     }
     else if (["failed", "cancelled"].includes(input.to)) await discardRunMemoryChanges(tx, input);
     if (["completed", "failed", "cancelled"].includes(input.to)) await stageRunOutcome(tx, input.userId, result.run);
+    else if ((input.to === "waiting_input" || input.to === "waiting_takeover") &&
+      (result.run.initiator === "routine" || result.run.taskId !== null)) await notifyRoutineOutcome(tx);
     await publishThreadBotChange(tx, input);
     return { ...result, events: logged };
   });

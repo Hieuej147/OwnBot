@@ -21,7 +21,7 @@ export interface ProviderRelease {
   artifacts: Record<"x64" | "arm64", ProviderArtifact>;
   entry: string;
   strip: number;
-  catalog: { protocol: "acp" | "codex" | "claude" | "pi" | "muse"; args: readonly string[] };
+  catalog: { protocol: "acp" | "codex" | "claude" | "pi" | "muse"; args: readonly string[]; headless?: true; settleMs?: number };
   /** The CLI's own sign-in command (run in a TTY of the account computer); absent: key or ACP sign-in only. */
   login?: readonly string[];
   /** The ACP sign-in of an agent without a sign-in command (apps/agent-computer acp-sign-in.ts). */
@@ -60,7 +60,7 @@ export interface ProviderRelease {
   key?: string;
   /** This release can run with just the owner-managed API key and an empty, separate home. */
   teamKeyOnly?: true;
-  isolation: { mounts: readonly ProviderConfigMount[] };
+  isolation: { mounts: readonly ProviderConfigMount[]; probe?: "codex-config" | "opencode-permissions" | "acp-mode" };
 }
 
 export function claudeArtifactUrl(arch: "x64" | "arm64", packageVersion: string) {
@@ -123,7 +123,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       ...codexFlags, "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
       "app-server",
     ] },
-    isolation: { mounts: [
+    isolation: { probe: "codex-config", mounts: [
       {
         targets: [`${PROVIDER_HOME}/config.toml`],
         file: { name: "config.toml", content: '# OwnBot manages CLI settings.\napproval_policy = "on-request"\n[projects."/workspace"]\ntrust_level = "untrusted"\n' },
@@ -138,10 +138,10 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     id: "opencode", version: "2.4.4", entry: "bin/opencode", strip: 1,
     // Disable project and Claude compatibility discovery. Global .agents is independent.
     // https://github.com/anomalyco/opencode/blob/v2.4.4/packages/cli/src/server-process.ts#L117-L139
-    isolation: { mounts: [
+    isolation: { probe: "opencode-permissions", mounts: [
       { targets: [OPENCODE_CONFIG, `${PROVIDER_HOME}/.agents`] },
     ] },
-    catalog: acpCatalog("opencode"),
+    catalog: { ...acpCatalog("opencode"), headless: true, settleMs: 3_200 },
     artifacts: {
       x64: { url: "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.4.4.tgz", sha256: "199f7fedf5d86784d2143a1d2315a38dd1f1f98431acac2caf96e01391fed251" },
       arm64: { url: "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.4.tgz", sha256: "442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45" },
@@ -166,7 +166,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     id: "cursor", version: "2026.09.28-64d2043", entry: "cursor-agent", strip: 1, skipVersionCheck: true,
     // https://forum.cursor.com/t/granular-approval-options-for-terminal-commands-and-mcp-tool-calls/163631/5
     // https://forum.cursor.com/t/skills-in-agents-skills-are-not-loaded-by-the-cli/155358/11
-    isolation: { mounts: [
+    isolation: { probe: "acp-mode", mounts: [
       { targets: ["/workspace/.cursor", "/workspace/.agents", `${PROVIDER_HOME}/.agents`] },
     ] },
     catalog: acpCatalog("cursor"),
@@ -240,7 +240,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   {
     id: "mistral", version: "3.1.0", entry: "vibe-acp", strip: 1,
     isolation: { mounts: [] },
-    catalog: acpCatalog("mistral"),
+    catalog: { ...acpCatalog("mistral"), settleMs: 600 },
     artifacts: {
       x64: { url: "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-x86_64-3.1.0.tar.gz", sha256: "31e03174516ddc1b8dc2a229a3085ba59a50f4b380753a510ebb204730da4def" },
       arm64: { url: "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-aarch64-3.1.0.tar.gz", sha256: "96276b6d7cc49473e48a79f95c397a05dc7f8b1d5c459893562e0dd533112074" },
@@ -265,7 +265,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
   },
   {
     id: "antigravity", version: "1.5.4", entry: "antigravity", strip: 0,
-    isolation: { mounts: [
+    isolation: { probe: "acp-mode", mounts: [
       { targets: ["/workspace/.agents", "/workspace/.agent", "/workspace/_agents", "/workspace/_agent", "/workspace/.gemini"] },
     ] },
     catalog: acpCatalog("antigravity"),

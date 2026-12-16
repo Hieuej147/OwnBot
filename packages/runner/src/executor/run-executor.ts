@@ -58,7 +58,7 @@ import {
   classifyFrame,
   readMessageContent,
   toMessageContent,
-  touchedMessageContents,
+  createRunMessageProjection,
 } from "@ownbot/core";
 import {
   type Bot,
@@ -453,10 +453,11 @@ function playRun(
   });
 
   const logged = (frames: readonly BaseEvent[]) => frames.map((frame) => loggedFrame(runId, frame));
+  const projectMessages = createRunMessageProjection();
   const batchOf = (pending: readonly Frame[]): RunBatch => ({
     ...(deps.lease ? { lease: deps.lease } : {}),
     pending: logged(pending as BaseEvent[]),
-    project: touchedMessageContents,
+    ...projectMessages(pipeline.committedThrough),
   });
   const logFenced = (current: RunStatus | null): void => {
     logEvent({ event: "run.fenced", threadId: thread.id, runId, current });
@@ -933,7 +934,7 @@ function playRun(
         }
         case EventType.MESSAGES_SNAPSHOT: {
           // The gate kept the run's own messages and new ones: the new ones are inserted with it,
-          // and every kept message's content is rebuilt from the log (touchedMessageContents).
+          // and each kept message's content is written from the event projection.
           const kept = (frame as unknown as {
             messages: Array<{ id: string; role: "assistant" | "tool"; toolCalls?: Array<{ id: string; function: { name: string } }> }>;
           }).messages;

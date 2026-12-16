@@ -21,6 +21,12 @@ Ask a bot for a one-time reminder in chat when you need a single run. The form d
 
 A routine runs with its owner’s access. It follows the same tool and approval checks as other turns. An empty or `NO_RESPONSE` result can suppress a routine reply.
 
+An agent can use `report_outcome` to finish quietly, include a short summary in the usual notification, or ask for a daily digest. Give the routine a criterion for each outcome in its instructions. A quiet report suppresses notifications for a successful run. Failure and approval alerts still follow the normal rules.
+
+Digest reports reach the app in one daily notification per bot. The host can set the delivery hour in UTC with `ROUTINE_DIGEST_UTC_HOUR`. See [Configuration](configuration.md).
+
+For work that needs your sign-off, the agent can request completion in an immediate report. Open **Needs you** to see completion proposals from all your chats and confirm the ones you have reviewed.
+
 ## Run on an event
 
 Use the bot’s integration settings to set up a webhook or Git event. Store the generated secret securely and configure the sender. Enable the matching trigger on the routine. Webhook and Git event runs use the bot’s model and thinking settings.

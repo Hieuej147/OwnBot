@@ -1,6 +1,6 @@
 import { useAgUiSubmitInterruptResponses, type AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 import { useAui, type ThreadMessage, type ToolCallMessagePart } from "@assistant-ui/react-native";
-import { alwaysAllowRule } from "@ownbot/client-core";
+import { alwaysAllowRule, approvalDetails } from "@ownbot/client-core";
 import {
   InterruptOriginSchema, SECRET_REQUEST_TOOL, stepLabel,
   type AnswerApprovalBody, type ApprovalInboxItem, type SecretRequestCard, type ThreadRecord,
@@ -79,6 +79,7 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
       const tool = findTool(aui.thread.getState().messages, interrupt?.toolCallId ?? origin?.toolCallId);
       const name = tool?.toolName ?? item?.toolName ?? origin?.toolName ?? "Requested action";
       const args = item?.arguments ?? tool?.argsText;
+      const details = !handOff && args && origin?.kind !== "remote_approval" ? approvalDetails({ name, arguments: args }) : [];
       const skill = item?.skillPreview ?? origin?.skillPreview;
       const rule = origin?.kind === "remote_approval" || !args && !item ? undefined
         : alwaysAllowRule({ name, arguments: args ?? "" }, { handOff, remoteApproval: false });
@@ -130,7 +131,10 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
             {handOff && <Text selectable className="text-foreground">{item?.message ?? origin?.handOffReason ?? interrupt?.message ?? title}</Text>}
             {title !== name && <Text selectable className="text-muted-foreground">{name}</Text>}
             {!handOff && !args && interrupt?.message && <Text selectable className="text-foreground">{interrupt.message}</Text>}
-            {args && <CodeBlock code={formatArguments(args)} language="Arguments" wrap />}
+            {details.length > 0 ? details.map(({ label, value }) => <View key={label}>
+              <Text className="text-xs text-muted-foreground">{label}</Text>
+              <Text selectable className="text-foreground">{value}</Text>
+            </View>) : args && <CodeBlock code={formatArguments(args)} language="Arguments" wrap />}
             {skill && <Disclosure label={`Skill details · ${skill.name}`}>
               <View className="gap-1.5">
                 <Text selectable className="text-foreground">{skill.description}</Text>

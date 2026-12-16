@@ -1,8 +1,8 @@
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { NotificationListSchema, WorkerStatusSchema } from "@ownbot/contracts";
-import { createRun, createSchedule, heartbeatWorker, reconcileRoutineNotifications, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
+import { NotificationListSchema, WorkerStatusSchema, type RoutineOutcome } from "@ownbot/contracts";
+import { ROUTINE_OUTCOME_CHANNEL, createRun, createSchedule, finishRun, heartbeatWorker, listRoutineNotifications, reconcileRoutineNotifications, recordRoutineOutcome, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor } from "./harness.ts";
@@ -80,5 +80,76 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine notifications and 
     await db().update(runs).set({ finishedAt: new Date(3000) }).where(and(eq(runs.threadId, row.threadId), eq(runs.id, run.id)));
     await reconcileRoutineNotifications(db());
     expect(await db().select().from(routineNotifications).where(eq(routineNotifications.runId, run.id))).toHaveLength(1);
+  });
+
+  test("a committed routine outcome wakes notification repair", async () => {
+    const row = await routine();
+    const run = await createRun(db(), { threadId: row.threadId, initiator: "routine", status: "running" });
+    await db().insert(scheduleFires).values({ userId, scheduleId: row.id, runId: run.id, scheduledFor: new Date(), kind: "cron", status: "started" });
+    let wake!: () => void;
+    const woken = new Promise<void>((resolve) => { wake = resolve; });
+    const subscription = await scratch.handle.listen(ROUTINE_OUTCOME_CHANNEL, wake);
+    try {
+      const finished = await finishRun(db(), {
+        userId, threadId: row.threadId, runId: run.id, from: ["running"], to: "failed", finishedAt: new Date(),
+        events: [{ runId: run.id, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "internal" } }],
+      });
+      expect(finished.ok).toBe(true);
+      await woken;
+      await reconcileRoutineNotifications(db());
+      expect(await db().select().from(routineNotifications).where(eq(routineNotifications.runId, run.id))).toHaveLength(1);
+    } finally {
+      await subscription.unlisten();
+    }
+  });
+
+  test("routine reports keep quiet runs silent and combine two digest results", async () => {
+    const row = await routine();
+    await db().update(schedules).set({ notifyAfter: new Date(0) }).where(eq(schedules.id, row.id));
+    const finishedAt = new Date(Date.now() - 2 * 86_400_000);
+    async function report(outcome: RoutineOutcome, offset: number, to: "completed" | "failed" = "completed") {
+      const run = await createRun(db(), { threadId: row.threadId, initiator: "routine", status: "running" });
+      const scope = { userId, threadId: row.threadId, runId: run.id };
+      await db().insert(scheduleFires).values({ userId, scheduleId: row.id, runId: run.id,
+        scheduledFor: new Date(finishedAt.getTime() + offset), kind: "cron", status: "started" });
+      expect(await recordRoutineOutcome(db(), scope, outcome)).toBe(true);
+      expect(await finishRun(db(), { ...scope, from: ["running"], to, finishedAt, events: [] })).toMatchObject({ ok: true });
+      expect(await recordRoutineOutcome(db(), scope, outcome)).toBe(false);
+    }
+    await report({ notify: false, urgency: "none", summary: "Nothing changed" }, 1);
+    await report({ notify: true, urgency: "digest", summary: "First result" }, 2);
+    await report({ notify: true, urgency: "digest", summary: "Second result" }, 3);
+    await report({ notify: false, urgency: "none" }, 4, "failed");
+    await Promise.all([reconcileRoutineNotifications(db()), reconcileRoutineNotifications(db())]);
+    const { notifications, unread } = await listRoutineNotifications(db(), { userId, botId: row.botId, limit: 10 });
+    expect(unread).toBe(2);
+    expect(notifications).toHaveLength(2);
+    expect(notifications.find((item) => item.outcome === "failed")).toBeDefined();
+    const digest = notifications.find((item) => item.title === "Routine digest");
+    expect(digest?.preview).toContain("First result");
+    expect(digest?.preview).toContain("Second result");
+    expect(digest?.preview).not.toContain("Nothing changed");
+  });
+
+  test("only the notification owner can confirm a routine completion proposal", async () => {
+    const row = await routine();
+    const run = await createRun(db(), { threadId: row.threadId, initiator: "routine", status: "running" });
+    const scope = { userId, threadId: row.threadId, runId: run.id };
+    await db().insert(scheduleFires).values({ userId, scheduleId: row.id, runId: run.id, scheduledFor: new Date(), kind: "cron", status: "started" });
+    expect(await recordRoutineOutcome(db(), scope, { notify: true, urgency: "now", proposeDone: true, summary: "The report is ready." })).toBe(true);
+    expect(await finishRun(db(), { ...scope, from: ["running"], to: "completed", finishedAt: new Date(), events: [] })).toMatchObject({ ok: true });
+    await reconcileRoutineNotifications(db());
+    const app = createApp({ db: db() });
+    const pending = async () => NotificationListSchema.parse(await (await app.request("/api/notifications?completion=proposed_done", { headers: asUser(userId) })).json());
+    const [proposal] = (await pending()).notifications;
+    expect(proposal).toMatchObject({ runId: run.id, completion: "proposed_done" });
+    const path = `/api/notifications/${proposal!.id}/complete`;
+    expect((await app.request(path, { method: "POST", headers: asUser(otherId) })).status).toBe(404);
+    expect((await pending()).notifications).toHaveLength(1);
+    expect((await app.request(path, { method: "POST", headers: asUser(userId) })).status).toBe(204);
+    expect((await app.request(path, { method: "POST", headers: asUser(userId) })).status).toBe(204);
+    expect((await pending()).notifications).toEqual([]);
+    expect((await listRoutineNotifications(db(), { userId, botId: row.botId, limit: 10 })).notifications)
+      .toMatchObject([{ id: proposal!.id, completion: "done", read: true }]);
   });
 });

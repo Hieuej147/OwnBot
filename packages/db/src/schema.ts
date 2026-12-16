@@ -566,11 +566,13 @@ export const events = pgTable(
     type: text("type").notNull(),
     payload: jsonb("payload"),
     seq: bigint("seq", { mode: "number" }).notNull(),
+    // Identity and split point of the preceding text delta folded into this row.
+    compactedTextHead: jsonb("compacted_text_head").$type<{ id: string; createdAt: string; length: number }>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex("events_thread_id_seq_unique").on(table.threadId, table.seq),
-    // A run's rows: every batch write re-reads them to rebuild the run's messages (logRunEvents).
+    // A run's rows for replay, recovery, and projection catch-up (logRunEvents).
     index("events_thread_id_run_id_idx").on(table.threadId, table.runId),
   ],
 );
@@ -612,6 +614,7 @@ export const runs = pgTable(
     status: text("status").$type<RunStatus>().notNull(),
     initiator: text("initiator").$type<InitiatorKind>().notNull().default("person"),
     taskId: uuid("task_id"),
+    routineOutcome: jsonb("routine_outcome").$type<import("@ownbot/contracts").RoutineOutcome>(),
     retryOfRunId: uuid("retry_of_run_id"),
     leaseOwner: uuid("lease_owner"),
     executionIntent: jsonb("execution_intent").$type<import("@ownbot/contracts").ExecutionIntent>(),
@@ -915,9 +918,15 @@ export const routineNotifications = pgTable("routine_notifications", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull(), botId: uuid("bot_id").notNull(),
   threadId: uuid("thread_id").notNull(), runId: uuid("run_id").notNull(), outcome: text("outcome").$type<RunStatus>().notNull(),
   title: text("title").notNull(), preview: text("preview").notNull().default(""), read: boolean("read").notNull().default(false), externalSkipped: integer("external_skipped").notNull().default(0),
+  digestAt: timestamp("digest_at", { withTimezone: true }),
+  digestMember: boolean("digest_member").notNull().default(false),
+  completion: text("completion").$type<import("@ownbot/contracts").NotificationCompletion>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique("routine_notifications_run_outcome_unique").on(table.userId, table.threadId, table.runId, table.outcome),
+  check("routine_notifications_completion_check", sql`${table.completion} is null or ${table.completion} in ('proposed_done', 'done')`),
+  uniqueIndex("routine_notifications_digest_unique").on(table.userId, table.botId, table.digestAt)
+    .where(sql`${table.digestAt} is not null and not ${table.digestMember}`),
   foreignKey({ name: "routine_notifications_thread_context_fk", columns: [table.threadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),
   foreignKey({ name: "routine_notifications_run_fk", columns: [table.threadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
   index("routine_notifications_user_created_idx").on(table.userId, table.createdAt, table.id),
@@ -2259,6 +2268,8 @@ export const jobOutbox = pgTable("job_outbox", {
 }, (table) => [
   unique("job_outbox_user_key_unique").on(table.userId, table.key),
   index("job_outbox_scan_idx").on(table.createdAt, table.id),
+  index("job_outbox_pending_idx").on(table.createdAt, table.id)
+    .where(sql`${table.publishedRevision} is distinct from ${table.revision}`),
   check("job_outbox_operation_check", sql`${table.operation} in ('enqueue', 'cancel')`),
   check("job_outbox_revision_check", sql`${table.revision} > 0 and (${table.publishedRevision} is null or ${table.publishedRevision} between 1 and ${table.revision})`),
   check("job_outbox_attempts_check", sql`${table.maxAttempts} between 1 and 25`),

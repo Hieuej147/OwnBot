@@ -36,6 +36,7 @@ export type ServerLogEvent =
   | { event: "worker.ready" }
   | { event: "audit.retention_purged"; count: number; cutoff: string }
   | { event: "audit.retention_failed" | "audit.retention_invalid" }
+  | { event: "event.delta_compaction_failed" | "event.delta_retention_invalid" }
   | { event: "auth.mobile_sign_in_cleanup_failed" }
   | { event: "schedule.fired"; scheduleId: string; runId: string }
   | { event: "schedule.skipped"; scheduleId: string; reason: string; count?: number }

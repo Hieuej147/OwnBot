@@ -1,9 +1,9 @@
 import { queryKeys } from "@ownbot/client-core";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { foregroundRequest } from "../api/host";
 import { useSession } from "../session/session";
-import { getApprovalInbox, getSecretRequests } from "./api";
+import { confirmRoutineCompletion, getApprovalInbox, getSecretRequests, listRoutineCompletions } from "./api";
 
 export function useApprovalInbox() {
   const { request, foreground } = useSession();
@@ -25,6 +25,24 @@ export function useSecretRequests() {
       return getSecretRequests(foregroundRequest(request, foreground), signal);
     },
   });
+}
+export function useRoutineCompletions() {
+  const { request, foreground } = useSession();
+  const client = useQueryClient();
+  const pending = useQuery({ queryKey: queryKeys.routineCompletions, enabled: !!foreground && !foreground.aborted, retry: false,
+    queryFn: ({ signal }) => {
+      if (!foreground) throw new Error("The app is in the background.");
+      return listRoutineCompletions(foregroundRequest(request, foreground), signal);
+    },
+  });
+  const confirm = useMutation({
+    mutationFn: (id: string) => {
+      if (!foreground || foreground.aborted) throw new Error("The app is in the background.");
+      return confirmRoutineCompletion(foregroundRequest(request, foreground), id);
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.routineCompletions }),
+  });
+  return { pending, confirm };
 }
 
 export function useExpiryClock(items: readonly { expiresAt?: string | undefined }[]) {

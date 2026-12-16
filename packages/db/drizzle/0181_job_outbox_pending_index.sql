@@ -1,0 +1,1 @@
+CREATE INDEX "job_outbox_pending_idx" ON "job_outbox" USING btree ("created_at","id") WHERE "job_outbox"."published_revision" is distinct from "job_outbox"."revision";

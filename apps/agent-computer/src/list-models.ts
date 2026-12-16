@@ -255,8 +255,9 @@ async function acpModels(cli: Peer, env: NodeJS.ProcessEnv) {
     return open();
   });
   let probe = acpSetup(setup, cli);
-  if (env.OWNBOT_AGENT_PROVIDER === "opencode" || env.OWNBOT_AGENT_PROVIDER === "mistral") {
-    await delay(env.OWNBOT_AGENT_PROVIDER === "opencode" ? 3200 : 600);
+  const settleMs = Number(env.OWNBOT_MODEL_CATALOG_SETTLE_MS);
+  if (Number.isInteger(settleMs) && settleMs > 0 && settleMs <= 5_000) {
+    await delay(settleMs);
     probe = acpSetup(setup, cli);
     const repeated = await open(5000).then((result) => acpSetup(result, cli)).catch(() => undefined);
     if (repeated && repeated.entries.length >= probe.entries.length) probe = repeated;

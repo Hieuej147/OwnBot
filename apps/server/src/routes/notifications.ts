@@ -19,6 +19,7 @@ export function notificationRoutes(service: NotificationService): Hono {
     return c.json(await service.list(c.get("actorId"), undefined, query.data));
   });
   app.patch("/:id", async (c) => { await service.mark(c.get("actorId"), id(c.req.param("id")), (await parseBody(c, NotificationReadBodySchema)).read); return c.body(null, 204); });
+  app.post("/:id/complete", async (c) => { await service.complete(c.get("actorId"), id(c.req.param("id"))); return c.body(null, 204); });
   return app;
 }
 export function workerStatusRoutes(service: NotificationService): Hono {

@@ -1,10 +1,10 @@
-import { heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, type Db } from "@ownbot/db";
+import { compactExpiredTextDeltas, heartbeatWorker, purgeExpiredAuditEvents, purgeExpiredMobileSignIns, reconcileRoutineNotifications, type DatabaseHandle, type Db } from "@ownbot/db";
 import { SANDBOX_IDLE_MS } from "@ownbot/contracts";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeSandboxProvider } from "@ownbot/adapters";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
-import { createWorkerLifecycle, readAuditRetentionDays } from "./lifecycle.ts";
+import { createWorkerLifecycle, readAuditRetentionDays, readEventDeltaRetentionDays } from "./lifecycle.ts";
 
 const storage = vi.hoisted(() => ({
   claimIdleBotComputers: vi.fn(),
@@ -13,6 +13,8 @@ const storage = vi.hoisted(() => ({
 }));
 vi.mock("@ownbot/db", () => ({
   ...storage,
+  ROUTINE_OUTCOME_CHANNEL: "ownbot_routine_outcomes",
+  compactExpiredTextDeltas: vi.fn(async () => 0),
   heartbeatWorker: vi.fn(async () => {}),
   promoteQueuedRoutineExecutions: vi.fn(async () => {}),
   purgeExpiredAuditEvents: vi.fn(async () => ({ count: 0, cutoff: new Date("2026-01-01T00:00:00Z") })),
@@ -27,12 +29,13 @@ function barrier() {
   return { open, waiting };
 }
 
-function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number) {
+function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number, listen?: DatabaseHandle["listen"], eventDeltaRetentionDays?: number) {
   const worker = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
-  const outbox = { reconcile: vi.fn(async () => {}), start: vi.fn(), stop: vi.fn(async () => {}) };
+  const outbox = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
   const messaging = { reconcile: vi.fn(async () => {}), stop: vi.fn() };
   const report = vi.fn();
-  const lifecycle = createWorkerLifecycle({ db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, report });
+  const deps = { db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, listen, eventDeltaRetentionDays, report };
+  const lifecycle = createWorkerLifecycle(deps);
   return { lifecycle, worker, outbox, messaging, report };
 }
 
@@ -78,6 +81,20 @@ test("audit retention runs one batch per maintenance sweep and retries after a f
 
 test.each(["0", "-1", "1.5", "1e2", "36501", "invalid"])("audit retention refuses invalid days (%s)", (value) => {
   expect(() => readAuditRetentionDays(value)).toThrow("AUDIT_RETENTION_DAYS");
+});
+
+test.each([undefined, "", "30"])("delta compaction is opt-in (%s)", async (setting) => {
+  vi.useFakeTimers();
+  const days = readEventDeltaRetentionDays(setting);
+  const { lifecycle } = fixture(undefined, undefined, undefined, days);
+  try {
+    await lifecycle.start();
+    expect(compactExpiredTextDeltas).toHaveBeenCalledTimes(setting ? 1 : 0);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(compactExpiredTextDeltas).toHaveBeenCalledTimes(setting ? 2 : 0);
+  } finally {
+    await lifecycle.stop();
+  }
 });
 
 test("shutdown during worker bootstrap waits for the host, then skips maintenance", async () => {
@@ -138,13 +155,13 @@ test("the worker sweeps expired claims and suspends a clean desktop at the ten-m
   }
 });
 
-test("shutdown drains in-flight publication even when it rejects and clears its timers", async () => {
+test("shutdown drains in-flight messaging publication even when it rejects and clears its timers", async () => {
   vi.useFakeTimers();
   const { lifecycle, outbox, messaging, worker, report } = fixture();
   const entered = barrier();
   const release = barrier();
   await lifecycle.start();
-  outbox.reconcile.mockImplementationOnce(async () => {
+  messaging.reconcile.mockImplementationOnce(async () => {
     entered.open();
     await release.waiting;
     throw new Error("Publication unavailable");
@@ -154,7 +171,7 @@ test("shutdown drains in-flight publication even when it rejects and clears its 
 
   const stop = lifecycle.stop();
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(outbox.reconcile).toHaveBeenCalledTimes(2);
+  expect(messaging.reconcile).toHaveBeenCalledTimes(2);
   expect(worker.stop).not.toHaveBeenCalled();
   release.open();
   await stop;
@@ -165,4 +182,57 @@ test("shutdown drains in-flight publication even when it rejects and clears its 
   expect(messaging.stop).toHaveBeenCalledOnce();
   expect(worker.stop).toHaveBeenCalledOnce();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("worker readiness renews every five seconds even while publication is blocked", async () => {
+  vi.useFakeTimers();
+  const { lifecycle, messaging } = fixture();
+  const release = barrier();
+  await lifecycle.start();
+  messaging.reconcile.mockImplementationOnce(() => release.waiting);
+  try {
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(messaging.reconcile).toHaveBeenCalledTimes(2);
+    expect(heartbeatWorker).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(messaging.reconcile).toHaveBeenCalledTimes(2);
+    expect(heartbeatWorker).toHaveBeenCalledTimes(3);
+    expect(heartbeatWorker).toHaveBeenLastCalledWith(expect.anything(), "test-worker", true);
+  } finally {
+    release.open();
+    await lifecycle.stop();
+  }
+  expect(heartbeatWorker).toHaveBeenLastCalledWith(expect.anything(), "test-worker", false);
+});
+
+test("routine notifications check immediately on a wakeup and periodically for missed wakeups", async () => {
+  vi.useFakeTimers();
+  let notify!: (payload: string) => void;
+  const unlisten = vi.fn(async () => {});
+  const listen: DatabaseHandle["listen"] = async (_channel, callback) => {
+    notify = callback;
+    return { unlisten };
+  };
+  const { lifecycle } = fixture(undefined, undefined, listen);
+  try {
+    await lifecycle.start();
+    expect(reconcileRoutineNotifications).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(2);
+    const publishing = barrier();
+    vi.mocked(reconcileRoutineNotifications).mockImplementationOnce(() => publishing.waiting);
+    notify("");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(3);
+    notify("");
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(3);
+    publishing.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconcileRoutineNotifications).toHaveBeenCalledTimes(4);
+  } finally {
+    await lifecycle.stop();
+  }
+  expect(unlisten).toHaveBeenCalledOnce();
 });

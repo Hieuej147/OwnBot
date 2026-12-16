@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "routine_outcome" jsonb;

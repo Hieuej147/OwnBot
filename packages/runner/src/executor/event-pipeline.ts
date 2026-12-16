@@ -108,6 +108,10 @@ export class RunEventPipeline {
     return this.haltedBy;
   }
 
+  get committedThrough(): number {
+    return this.lastSeq;
+  }
+
   /**
    * Adds a listener, synchronously with a snapshot of what it missed: the run is the stored rows
    * with seq <= lastSeq, then `tail`, then every frame sent to the listener, each frame exactly

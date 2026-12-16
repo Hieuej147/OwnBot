@@ -20,12 +20,14 @@ import { createMcpMemberCredentialStore } from "@ownbot/runner/services/mcp-memb
 import { createWebsiteLoginStore } from "@ownbot/runner/services/website-logins.ts";
 
 import { createMessagingDeliveryService } from "@ownbot/runner/services/messaging-delivery.ts";
-import { createWorkerLifecycle, readAuditRetentionDays } from "./lifecycle.ts";
+import { createWorkerLifecycle, readAuditRetentionDays, readEventDeltaRetentionDays, readRoutineDigestUtcHour } from "./lifecycle.ts";
 import type { GuardedFetch } from "@ownbot/adapters";
 import { createMobilePushJobs } from "./mobile-push.ts";
 
 export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle, vaultFetch?: GuardedFetch): Promise<void> {
   const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);
+  const eventDeltaRetentionDays = readEventDeltaRetentionDays(process.env.EVENT_DELTA_RETENTION_DAYS);
+  const routineDigestUtcHour = readRoutineDigestUtcHour(process.env.ROUTINE_DIGEST_UTC_HOUR);
   const handle = createDb();
   const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
   const remoteCredential = createRemoteCredentialLoader(handle.db, secrets);
@@ -37,7 +39,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   };
   const pool = createBackgroundJobPool({ connectionString: databaseUrl(), maxConnections: 4, report });
   const publisher = new GraphileJobPublisher(pool, report);
-  const reconciler = createJobReconciler({ db: handle.db, publisher, leadership: createPostgresReconciliationLeadership(pool) });
+  const reconciler = createJobReconciler({ db: handle.db, publisher, leadership: createPostgresReconciliationLeadership(pool), listen: handle.listen });
   const runs = new RunRegistry({ db: handle.db });
   // Off (undefined) unless SANDBOX_PROVIDER is set: then no sandbox tool and no supervisor call.
   const sandbox = makeSandbox(handle.db, env.sandbox);
@@ -85,7 +87,8 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     }),
   });
   const lifecycle = createWorkerLifecycle({
-    db: handle.db, workerId, worker, outbox: reconciler, messaging, sandbox, auditRetentionDays, artifactStore: store, report,
+    db: handle.db, listen: handle.listen, workerId, worker, outbox: reconciler, messaging, sandbox,
+    auditRetentionDays, eventDeltaRetentionDays, routineDigestUtcHour, artifactStore: store, report,
   });
   let stopping: Promise<void> | undefined;
   function shutdown(): Promise<void> {

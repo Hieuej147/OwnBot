@@ -3,6 +3,7 @@ export * from "./live-reasoning.ts";
 export * from "./normalize-snapshots.ts";
 export * from "./history-messages.ts";
 export * from "./query-keys.ts";
+export * from "./approval-details.ts";
 export * from "./voice.ts";
 export * from "./voice-playback.ts";
 export * from "./voice-recording.ts";

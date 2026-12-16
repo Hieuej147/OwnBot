@@ -1,5 +1,21 @@
 import { z } from "zod";
 import { RUN_STATUSES } from "./run-status.ts";
+export const REPORT_ROUTINE_OUTCOME_TOOL = "report_outcome";
+export const RoutineOutcomeSchema = z.object({
+  notify: z.boolean().describe("Whether this routine has an update worth surfacing."),
+  urgency: z.enum(["now", "digest", "none"]).describe("Show the update now, include it in the next daily digest, or finish quietly."),
+  summary: z.string().trim().min(1).max(500).optional().describe("A short summary for the notification."),
+  proposeDone: z.boolean().optional().describe("Ask the owner to confirm that the reported work is complete."),
+}).strict().refine((outcome) => !outcome.proposeDone || (outcome.notify && outcome.urgency === "now"), {
+  message: "A completion proposal needs an immediate notification",
+  path: ["proposeDone"],
+});
+export type RoutineOutcome = z.infer<typeof RoutineOutcomeSchema>;
+
+export function routineOutcomeIsQuiet(outcome: RoutineOutcome | null): boolean {
+  return outcome !== null && (!outcome.notify || outcome.urgency === "none");
+}
+
 
 export const AccountTimezoneSchema = z.object({ timezone: z.string().max(100).refine((zone) => {
   try { new Intl.DateTimeFormat("en", { timeZone: zone }); return true; } catch { return false; }

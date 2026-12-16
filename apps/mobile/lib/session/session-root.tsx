@@ -77,6 +77,9 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   const request = session?.request;
   const active = session?.foreground;
   useEffect(() => services?.changes.subscribe((change) => {
+    if (change.topic === "thread" || change.topic === "ready") {
+      void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
+    }
     if (change.topic === "thread" || change.topic === "bots" || change.topic === "ready") {
       void client.invalidateQueries({ queryKey: mobileChatsKey, refetchType: "none" });
       void client.invalidateQueries({ queryKey: mobileBotsKey, refetchType: "none" });

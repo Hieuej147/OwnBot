@@ -114,6 +114,19 @@ const LANE_NEUTRAL_TYPES: ReadonlySet<string> = new Set([
   THREAD_MARKED_UNREAD_EVENT,
 ]);
 
+function projectionState() {
+  return {
+    byId: new Map<string, ProjectedMessage>(),
+    // A snapshot can replace the calls in a message; check the owner on use.
+    toolCallOwners: new Map<string, ProjectedMessage>(),
+    chunkLanes: new Map<string, string>(),
+    reasoningSpans: new Map<string, { lane: string; messageId?: string }>(),
+    // Sandbox command activities are also indexed by the call whose result takes them.
+    activities: new Map<string, StoredActivity>(),
+    activityOfCall: new Map<string, string>(),
+  };
+}
+
 /**
  * Rebuilds a thread's messages from its event log (rows in seq order). Pure: the caller loads the
  * rows, scoped to a thread the actor owns.
@@ -146,15 +159,13 @@ const LANE_NEUTRAL_TYPES: ReadonlySet<string> = new Set([
  * Messages come out in the order the log opened them; an id is opened once.
  */
 export function projectMessages(events: readonly StoredEvent[]): ProjectedMessage[] {
-  const byId = new Map<string, ProjectedMessage>();
-  /** The message holding each tool call, checked on use (a snapshot may have replaced its calls). */
-  const toolCallOwners = new Map<string, ProjectedMessage>();
-  /** Message id each lane is assembling from TEXT_MESSAGE_CHUNK. */
-  const chunkLanes = new Map<string, string>();
-  const reasoningSpans = new Map<string, { lane: string; messageId?: string }>();
-  /** Activities by their message id, and the one each tool call's result takes (sandbox.command only). */
-  const activities = new Map<string, StoredActivity>();
-  const activityOfCall = new Map<string, string>();
+  const state = projectionState();
+  applyMessageEvents(events, state);
+  return [...state.byId.values()];
+}
+
+function applyMessageEvents(events: readonly StoredEvent[], state: ReturnType<typeof projectionState>): void {
+  const { byId, toolCallOwners, chunkLanes, reasoningSpans, activities, activityOfCall } = state;
 
   const open =(message: ProjectedMessage): ProjectedMessage => {
     const existing = byId.get(message.id);
@@ -507,8 +518,26 @@ export function projectMessages(events: readonly StoredEvent[]): ProjectedMessag
         break;
     }
   }
+}
 
-  return [...byId.values()];
+/** Reuse one run's projection across writes. Discard speculative state after a rollback. */
+export function createRunMessageProjection() {
+  let state = projectionState();
+  let projectedThrough = 0;
+  return (committedThrough: number) => {
+    if (projectedThrough > committedThrough) {
+      state = projectionState();
+      projectedThrough = 0;
+    }
+    return {
+      projectSinceSeq: projectedThrough,
+      project(events: readonly StoredEvent[], written: readonly StoredEvent[]) {
+        projectedThrough = written.at(-1)?.seq ?? projectedThrough;
+        applyMessageEvents(events, state);
+        return touchedProjectedContents(state.byId.values(), written);
+      },
+    };
+  };
 }
 
 /**
@@ -523,6 +552,10 @@ export function touchedMessageContents(
   runEvents: readonly StoredEvent[],
   written: readonly StoredEvent[],
 ): Array<{ id: string; content: unknown }> {
+  return touchedProjectedContents(projectMessages(runEvents), written);
+}
+
+function touchedProjectedContents(messages: Iterable<ProjectedMessage>, written: readonly StoredEvent[]) {
   const messageIds = new Set<string>();
   const toolCallIds = new Set<string>();
   const subagentRunIds = new Set<string>();
@@ -550,7 +583,7 @@ export function touchedMessageContents(
     const subagentRunId = event.type.startsWith("SUBAGENT_") ? stringField(event.payload, "subagentRunId") : undefined;
     if (subagentRunId !== undefined) subagentRunIds.add(subagentRunId);
   }
-  return projectMessages(runEvents)
+  return [...messages]
     .filter(
       (message) =>
         message.role !== "user" &&

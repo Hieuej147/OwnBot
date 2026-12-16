@@ -7,7 +7,7 @@ import { recoverWorkerLeases } from "@ownbot/runner/executor/lease-recovery.ts";
 import { executionSnapshot } from "@ownbot/runner/executor/admit-run.ts";
 import type { BaseEvent } from "@ag-ui/core";
 import { type RunLease, type RunScope, defaultPolicy } from "@ownbot/contracts";
-import { type DatabaseHandle, RunLeaseLostError, RunStopRequestedError, appendMessages, appendRunBatch, claimRunLease, createDb, createRun, createThread, deleteUsersByIds, externalEffects, finishRun, getThreadForUser, heartbeatRunLease, isCurrentBackgroundJob, loadThreadEvents, recordEffect, recoverExpiredRunLeases, requestRunStop, runs, stageBackgroundJob, transitionRun } from "@ownbot/db";
+import { type DatabaseHandle, RunLeaseLostError, RunStopRequestedError, appendMessages, appendRunBatch, claimRunLease, createDb, createRun, createThread, deleteUsersByIds, externalEffects, finishRun, getThreadForUser, heartbeatRunLease, isCurrentBackgroundJob, loadThreadEvents, readRunLease, recordEffect, recoverExpiredRunLeases, requestRunStop, runs, stageBackgroundJob, transitionRun } from "@ownbot/db";
 import { createActionGateway, createRunLeaseGuard } from "@ownbot/runner/gateway/gateway.ts";
 import { createDbEffectLedger } from "@ownbot/runner/tools/governed.ts";
 import { startClaimedRun } from "@ownbot/runner/executor/run-executor.ts";
@@ -180,6 +180,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
   test("expiry fences late messages, checkpoints and terminals, and a heartbeat cannot revive it", async () => {
     const token = await lease();
     await handle.db.update(runs).set({ leaseUntil: new Date(0) }).where(and(eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId)));
+    expect(await readRunLease(handle.db, token)).toBeUndefined();
     expect(await heartbeatRunLease(handle.db, token, 60_000)).toBeUndefined();
     expect(await start(token)).toEqual({ ok: false, current: null });
     await expect(appendMessages(handle.db, { ...scope, parentId: null, createdAt: new Date(), messages: [{ id: crypto.randomUUID(), role: "assistant", content: { text: "late" } }], events: () => [], batch: { ...batch, runId: scope.runId, lease: token } })).rejects.toMatchObject({ name: "RunNotRunningError" });
@@ -191,12 +192,17 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
 
   test("stop is durable and idempotent, and reaches the owning worker through its heartbeat", async () => {
     const token = await lease();
+    const leaseUntil = (await readRun()).leaseUntil;
+    expect(await readRunLease(handle.db, token)).toEqual({ stopRequested: false });
+    expect(await readRunLease(handle.db, { ...token, fence: token.fence + 1 })).toBeUndefined();
     const effect = await recordEffect(handle.db, { ...scope, botId, toolCallId: "in-flight", tool: "probe", intent: "write", argsFingerprint: "a".repeat(64), status: "executing", decidedAuditId: crypto.randomUUID() });
     expect(await requestRunStop(handle.db, scope)).toBe("requested");
     const requested = (await readRun()).stopRequestedAt;
     expect(requested).toBeInstanceOf(Date);
     expect(await requestRunStop(handle.db, scope)).toBe("requested");
     expect((await readRun()).stopRequestedAt).toEqual(requested);
+    expect(await readRunLease(handle.db, token)).toEqual({ stopRequested: true });
+    expect((await readRun()).leaseUntil).toEqual(leaseUntil);
     expect(await heartbeatRunLease(handle.db, token, 60_000)).toEqual({ stopRequested: true });
     expect(await finishRun(handle.db, { ...scope, from: ["running"], to: "cancelled", finishedAt: new Date(), events: [], batch: { ...batch, lease: token } })).toMatchObject({ ok: true });
     expect(await readRun()).toMatchObject({ status: "cancelled", leaseOwner: null, leaseUntil: null, leaseFence: token.fence });

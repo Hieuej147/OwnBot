@@ -338,7 +338,8 @@ export function createComputerService(options: {
       logEvent({ event: "supervisor.proxy_started", botId, generation: request.generation, egressRevision: egress.revision, hosts: egress.hosts.length });
     }
 
-    const spec = computerSpec(config, request.ownerKey, botId, request.generation, request.profile, release, webAccess, skillPlan?.mounts, names, team, desktop);
+    const spec = computerSpec(config, { ownerKey: request.ownerKey, botId, generation: request.generation,
+      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop });
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
     const current = replaced ? null : existing;
     let fresh = true;

@@ -1,17 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { DEV_USER_ID, type DatabaseHandle, type Db, createDb, ensureSingleUser } from "@ownbot/db";
+import { createBackgroundJobPool, createPostgresReconciliationLeadership, GraphileJobPublisher, GraphileJobWorkerHost } from "@ownbot/adapters";
+import { DEV_USER_ID, type DatabaseHandle, type Db, createDb, ensureSingleUser, isCurrentBackgroundJob } from "@ownbot/db";
 import { seedBot } from "@ownbot/db/test-seed";
 import { createApp } from "../app.ts";
 import { createAppAuth } from "../auth/app-auth.ts";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
+import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { createLogger, setLogger } from "@ownbot/runner/logging/logger.ts";
 import { redactedErrorMessage } from "@ownbot/runner/logging/redact.ts";
+import { createJobReconciler } from "@ownbot/runner/services/background-jobs.ts";
+import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 
 /**
- * Load test of the run event pipeline. Not run in CI.
+ * Load test of the run event pipeline. The Postgres CI job compares durable checkpoints.
  *
  *   EVENT_CHECKPOINT_MS=2000 tsx apps/server/src/scripts/load-stream.ts [--runs 50] [--seconds 10] [--rate 30]
+ *   tsx apps/server/src/scripts/load-stream.ts --durable --checkpoint-ms 25 --runs 8
  *
  * Creates a throwaway database ownbot_load_<random> on the server LOAD_ADMIN_URL names (default:
  * the docker compose Postgres, maintenance database "postgres"; only CREATE/DROP DATABASE run
@@ -19,9 +25,9 @@ import { redactedErrorMessage } from "@ownbot/runner/logging/redact.ts";
  * its own thread, and reads their SSE streams. The runtime emits --rate tokens per second for
  * --seconds seconds. Prints the xact_commit delta, events rows by type and emit→SSE latency
  * (p50/p95) as JSON, then drops the database. xact_commit counts every committed transaction,
- * read-only statements included; `appCalls` splits what the app started on its database handle:
- * explicit transactions, autocommit writes (insert/update/delete) and autocommit reads. Uses only APIs that main (ce62a4a) also has, so the
- * same file measures both.
+ * read-only statements included. `appCallsPerRun` counts explicit transactions, autocommit
+ * writes and autocommit reads through the measured database handles. Durable mode includes
+ * the worker and outbox; Graphile's own connections are included only in xact_commit.
  */
 
 const DEFAULT_ADMIN_URL = "postgres://postgres:postgres@localhost:5432/postgres";
@@ -115,6 +121,7 @@ async function readSse(body: ReadableStream<Uint8Array>, onFrame: (frame: { type
 
 export interface LoadReport {
   database: string;
+  mode: "in_process" | "durable";
   eventCheckpointMs: string;
   runs: number;
   tokensPerRun: number;
@@ -129,23 +136,63 @@ export interface LoadReport {
   wallSeconds: number;
 }
 
-export async function loadStream(options: { runs: number; seconds: number; rate: number; adminUrl: string }): Promise<LoadReport> {
+async function startMeasuredWorker(input: { url: string; runtime: ReturnType<typeof framesOf>; checkpointMs: number; calls: AppCalls; abort: AbortController }) {
+  const handle = createDb(input.url);
+  const db = countingDb(handle.db, input.calls);
+  const report = () => {};
+  const pool = createBackgroundJobPool({ connectionString: input.url, report });
+  const publisher = new GraphileJobPublisher(pool, report);
+  const reconciler = createJobReconciler({ db, publisher, leadership: createPostgresReconciliationLeadership(pool), listen: handle.listen });
+  const worker = createRunWorker({
+    db, runtime: input.runtime, listen: handle.listen, runs: new RunRegistry({ db }),
+    host: new GraphileJobWorkerHost(pool, { isCurrent: (receipt) => isCurrentBackgroundJob(db, receipt), report,
+      concurrency: 8, onFatal: () => input.abort.abort() }),
+    eventPipeline: { checkpointMs: input.checkpointMs, batchMaxBytes: 65_536, batchMaxFrames: 512 },
+  });
+  const close = async () => {
+    try { await reconciler.stop(); }
+    finally {
+      try { await worker.stop(); }
+      finally {
+        try { await publisher.close(); }
+        finally { await Promise.all([pool.end(), handle.close()]); }
+      }
+    }
+  };
+  try {
+    await publisher.initialize();
+    await worker.start();
+    await reconciler.start();
+    return close;
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+export async function loadStream(options: { runs: number; seconds: number; rate: number; adminUrl: string; durable?: boolean; checkpointMs?: number }): Promise<LoadReport> {
+  const checkpointMs = options.checkpointMs ?? 25;
+  if (!Number.isSafeInteger(checkpointMs) || checkpointMs < 1) throw new Error("--checkpoint-ms must be a positive integer");
   const database = `ownbot_load_${randomUUID().replaceAll("-", "")}`;
   assertLoadDatabaseName(database);
   const url = new URL(options.adminUrl);
   url.pathname = `/${database}`;
   const admin = createDb(options.adminUrl);
-  await admin.db.execute(`create database ${database}`);
+  let created = false;
   try {
+    await admin.db.execute(`create database ${database}`);
+    created = true;
     const setup = createDb(url.toString());
-    const [connected] = await setup.db.execute<{ name: string }>("select current_database() as name");
-    assertLoadDatabaseName(connected!.name);
-    await applyMigrations(setup);
-    // The single-user mode: no session lookup in the measured requests, only the run's own work.
     const userId = DEV_USER_ID;
-    await ensureSingleUser(setup.db);
-    const bot = await seedBot(setup.db, { userId });
-    await setup.close();
+    const bot = await (async () => {
+      try {
+        const [connected] = await setup.db.execute<{ name: string }>("select current_database() as name");
+        assertLoadDatabaseName(connected!.name);
+        await applyMigrations(setup);
+        await ensureSingleUser(setup.db);
+        return await seedBot(setup.db, { userId });
+      } finally { await setup.close(); }
+    })();
 
     const tokens = Math.round(options.rate * options.seconds);
     const interval = 1000 / options.rate;
@@ -167,23 +214,31 @@ export async function loadStream(options: { runs: number; seconds: number; rate:
       },
     });
 
-    // Stats of the setup connections are flushed when they exit; let them land first.
-    await sleep(1500);
-    const stats = createDb(url.toString());
-    const before = await xactCommit(stats);
-    const appDb = createDb(url.toString());
     const calls: AppCalls = { transactions: 0, writes: 0, reads: 0 };
-    const app = createApp({ durable: false, db: countingDb(appDb.db, calls), runtime, auth: createAppAuth(appDb.db, { mode: "single_user", trustedOrigins: [LOAD_ORIGIN] }) });
+    const abort = new AbortController();
+    const stopWorker = options.durable ? await startMeasuredWorker({ url: url.toString(), runtime, calls, checkpointMs, abort }) : undefined;
+    const appDb = createDb(url.toString());
+    const stats = createDb(url.toString());
     const latencies: number[] = [];
     let completedRuns = 0;
-    const started = performance.now();
-    await Promise.all(
-      Array.from({ length: options.runs }, async () => {
+    let before: number;
+    let wallSeconds: number;
+    try {
+      // Stats of the setup connections are flushed when they exit; let them land first.
+      await sleep(1500);
+      before = await xactCommit(stats);
+      Object.assign(calls, { transactions: 0, writes: 0, reads: 0 });
+      const app = createApp({ durable: options.durable ?? false, db: countingDb(appDb.db, calls), runtime,
+        listen: options.durable ? appDb.listen : undefined,
+        auth: createAppAuth(appDb.db, { mode: "single_user", trustedOrigins: [LOAD_ORIGIN] }) });
+      const started = performance.now();
+      const runOne = async () => {
         const threadId = randomUUID();
         const runId = randomUUID();
         const response = await app.fetch(
           new Request(`http://load.invalid/api/agents/${bot.id}/runs`, {
             method: "POST",
+            signal: AbortSignal.any([abort.signal, AbortSignal.timeout(600_000)]),
             headers: { "content-type": "application/json", origin: LOAD_ORIGIN },
             body: JSON.stringify({
               threadId,
@@ -197,23 +252,55 @@ export async function loadStream(options: { runs: number; seconds: number; rate:
           }),
         );
         if (response.status !== 200 || !response.body) throw new Error(`run failed to start: ${response.status}`);
+        let nextToken = 0;
+        let finished = false;
         await readSse(response.body, (frame) => {
           if (frame.type === "TEXT_MESSAGE_CONTENT" && frame.delta !== undefined) {
-            const at = emittedAt.get(`${runId}:${frame.delta}`);
-            if (at !== undefined) latencies.push(performance.now() - at);
+            const deliveredAt = performance.now();
+            const pieces = frame.delta.match(/w\d+ /g) ?? [];
+            if (finished || pieces.join("") !== frame.delta) throw new Error("Unexpected text in the measured stream");
+            for (const piece of pieces) {
+              const at = emittedAt.get(`${runId}:${piece}`);
+              if (piece !== `w${nextToken} ` || at === undefined) throw new Error("A measured delta was missed, repeated or reordered");
+              latencies.push(deliveredAt - at);
+              nextToken += 1;
+            }
           }
-          if (frame.type === "RUN_FINISHED") completedRuns += 1;
+          if (frame.type === "RUN_ERROR") throw new Error("A measured run failed");
+          if (frame.type === "RUN_FINISHED") {
+            if (finished || nextToken !== tokens) throw new Error("Unexpected completion in the measured stream");
+            finished = true;
+          }
         });
-      }),
-    );
-    const wallSeconds = (performance.now() - started) / 1000;
-    await appDb.close();
+        if (!finished) throw new Error("The measured stream closed before completion");
+        completedRuns += 1;
+      };
+      await Promise.all(Array.from({ length: options.runs }, runOne));
+      wallSeconds = (performance.now() - started) / 1000;
+      if (completedRuns !== options.runs || latencies.length !== options.runs * tokens) {
+        throw new Error("The benchmark did not observe every run and emitted delta");
+      }
+    } catch (error) {
+      abort.abort();
+      await stats.close();
+      throw error;
+    } finally {
+      try {
+        try { await stopWorker?.(); }
+        finally { await appDb.close(); }
+      } catch (error) {
+        await stats.close();
+        throw error;
+      }
+    }
     await sleep(1500);
-    const after = await xactCommit(stats);
-    const rows = await stats.db.execute<{ type: string; count: string }>(
-      "select type, count(*)::text as count from events group by type order by type",
-    );
-    await stats.close();
+    const [after, rows] = await (async () => {
+      try {
+        return [await xactCommit(stats), await stats.db.execute<{ type: string; count: string }>(
+          "select type, count(*)::text as count from events group by type order by type",
+        )] as const;
+      } finally { await stats.close(); }
+    })();
 
     const eventsByType = Object.fromEntries(rows.map((row) => [row.type, Number(row.count)]));
     const totalEvents = Object.values(eventsByType).reduce((sum, count) => sum + count, 0);
@@ -221,7 +308,8 @@ export async function loadStream(options: { runs: number; seconds: number; rate:
     const round = (value: number) => Math.round(value * 10) / 10;
     return {
       database,
-      eventCheckpointMs: process.env.EVENT_CHECKPOINT_MS ?? "(unset)",
+      mode: options.durable ? "durable" : "in_process",
+      eventCheckpointMs: options.durable ? String(checkpointMs) : process.env.EVENT_CHECKPOINT_MS ?? "(unset)",
       runs: options.runs,
       tokensPerRun: tokens,
       completedRuns,
@@ -244,8 +332,8 @@ export async function loadStream(options: { runs: number; seconds: number; rate:
       wallSeconds: round(wallSeconds),
     };
   } finally {
-    await admin.db.execute(`drop database if exists ${database} with (force)`);
-    await admin.close();
+    try { if (created) await admin.db.execute(`drop database if exists ${database} with (force)`); }
+    finally { await admin.close(); }
   }
 }
 
@@ -254,12 +342,16 @@ async function main(): Promise<void> {
     runs: option("runs", 50),
     seconds: option("seconds", 10),
     rate: option("rate", 30),
+    durable: process.argv.includes("--durable"),
+    checkpointMs: option("checkpoint-ms", 25),
     adminUrl: process.env.LOAD_ADMIN_URL || DEFAULT_ADMIN_URL,
   });
   console.log(JSON.stringify(report, null, 2));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Keep the benchmark report on stdout and send the redacted application logs to stderr.
+  setLogger(createLogger({ sink: { write: (record) => { process.stderr.write(`${JSON.stringify(record)}\n`); } } }));
   main().catch((error: unknown) => {
     console.error(redactedErrorMessage(error));
     process.exit(1);

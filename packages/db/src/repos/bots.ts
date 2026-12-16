@@ -240,7 +240,7 @@ export async function updateBot(
       } : {}),
       ...(input.memberActorId ? { memberEdited: true } : {}),
     }).where(and(scope, input.memberActorId ? botAccessCondition(input.memberActorId, "manage") : undefined)).returning();
-    if (revokedUsers.length) await publishBotChanges(tx, [input.botId], { also: revokedUsers });
+    if (bot || revokedUsers.length) await publishBotChanges(tx, [input.botId], { also: revokedUsers });
     if (bot && (input.fields.provider !== undefined || input.fields.modelId !== undefined || input.fields.runtimeKind !== undefined)) {
       await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
     }
@@ -261,6 +261,7 @@ export async function liftBotRestriction(db: Db, input: { actorId: string; botId
     if (bot.updatedAt.toISOString() !== input.updatedAt) return "bot_changed";
     const [reviewed] = await tx.update(bots).set({ memberEdited: false, updatedAt: new Date() }).where(scope).returning();
     if (!reviewed) return undefined;
+    await publishBotChanges(tx, [reviewed.id]);
     await insertAuditEvent(tx, {
       userId: input.actorId, botId: bot.id, threadId: null, runId: null, toolCallId: null, initiatorKind: "person",
       eventType: "bot.restriction_lifted", action: "bot.restriction_lifted", intent: "write", target: { botId: bot.id },

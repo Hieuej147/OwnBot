@@ -1,15 +1,18 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { approvalDetails } from "@ownbot/client-core";
 import { isHostManager, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
 import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
 import { alwaysAllow, alwaysAllowRule, secretRequestSummary } from "../../lib/chat/tool-card";
 import { useApprovalInbox } from "../../lib/governance/queries";
+import { useRoutineCompletions } from "../../lib/notifications/use-notifications";
 import { usePendingTakeovers } from "../../lib/panel/computer-queries";
 import { Button } from "../ui/button";
 import { SettingsGroup } from "../ui/settings-rows";
 import { QuestionCard } from "./question-card";
 import { ConfirmCard } from "./confirm-card";
+import { ApprovalDetails } from "./approval-details";
 import { SkillPackageDetails } from "../skills/skill-package-details";
 
 type AllowTool = ReturnType<typeof useApprovalInbox>["allowTool"];
@@ -35,14 +38,15 @@ function ApprovalArguments({ toolName, raw }: { toolName: string; raw: string })
   return <pre className={codeStyle}>{raw}</pre>;
 }
 
-function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
-  item: ApprovalInboxItem; botName: string; busy: boolean; inChat: boolean;
+function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool }: {
+  item: ApprovalInboxItem; botName: string; recipientName: (id: string) => string; busy: boolean; inChat: boolean;
   onAnswer: (approved: boolean) => Promise<void>; allowTool: AllowTool;
 }) {
   const handOff = item.kind === "hand_off";
   const title = item.toolName === SECRET_REQUEST_TOOL ? "Call an API with a saved key"
     : STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, {}) : item.toolName;
   const rule = alwaysAllowRule({ name: item.toolName, arguments: item.arguments ?? "" }, { handOff });
+  const details = !handOff && item.arguments ? approvalDetails({ name: item.toolName, arguments: item.arguments }, recipientName) : [];
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<"not_saved" | "not_sent" | null>(null);
   const disabled = busy || saving;
@@ -71,7 +75,8 @@ function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
         {title !== item.toolName && <code className="break-words text-xs text-muted-foreground">{item.toolName}</code>}
         <p className="break-words text-xs text-muted-foreground">{handOff ? item.message : `Waiting since ${new Date(item.createdAt).toLocaleString()}`}</p>
         {item.skillPreview && <div className="mt-2"><SkillPackageDetails {...item.skillPreview} /></div>}
-        {(item.live || item.toolName === "run_command" || item.toolName === SECRET_REQUEST_TOOL) && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
+        {details.length > 0 ? <ApprovalDetails details={details} />
+          : (item.live || item.toolName === "run_command" || item.toolName === SECRET_REQUEST_TOOL) && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
         {failure && <p role="alert" className="mt-2 text-xs">{failure === "not_saved"
           ? "Always allow could not be saved. Try again."
           : "Always allow was saved. Try sending your answer again."}</p>}
@@ -105,12 +110,24 @@ export default function WaitingForYou({ botName, liveThreadId }: { botName: (id:
   const me = useMe();
   const showTakeovers = !liveThreadId && isHostManager(me.data?.role);
   const takeovers = usePendingTakeovers(showTakeovers);
+  const completions = useRoutineCompletions(!liveThreadId);
+  const proposed = liveThreadId ? [] : completions.pending.data ?? [];
+  const completionError = !liveThreadId && (completions.pending.isError || completions.confirm.isError);
   const pendingTakeovers = showTakeovers ? takeovers.data?.items ?? [] : [];
   const items = (inbox.data ?? []).filter((item) => !liveThreadId || (item.live && item.threadId === liveThreadId));
   const takeoverError = showTakeovers && takeovers.isError;
-  if (items.length === 0 && pendingTakeovers.length === 0 && !takeoverError) return null;
+  if (items.length === 0 && pendingTakeovers.length === 0 && proposed.length === 0 && !takeoverError && !completionError) return null;
   return (
     <SettingsGroup title="Needs you">
+      {proposed.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+        <div className="min-w-0">
+          <p>{botName(item.botId)} proposes that this work is complete.</p>
+          {item.preview && <p className="break-words whitespace-pre-wrap">{item.preview}</p>}
+          <Link className="underline" to={chatPath(item.threadId)}>Open run thread</Link>
+        </div>
+        <Button size="sm" disabled={completions.confirm.isPending} onClick={() => completions.confirm.mutate(item.id)}>Confirm completion</Button>
+      </div>)}
+      {completionError && <p role="alert" className="px-4 py-2 text-sm">Could not refresh completion requests.</p>}
       {pendingTakeovers.map((item) => <div key={item.takeoverId} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
         <p>{botName(item.botId)} asks you to take over its computer.</p>
         <Link className="underline" to={botComputerPath(item.botId)}>Open computer</Link>
@@ -123,7 +140,8 @@ export default function WaitingForYou({ botName, liveThreadId }: { botName: (id:
         <QuestionCard key={item.interruptId} botName={botName(item.botId)} questions={item.question} busy={answer.isPending}
           onAnswer={(questionAnswer) => answer.mutate({ interruptId: item.interruptId, questionAnswer })} />
       ) : (
-        <Item key={item.interruptId} item={item} botName={botName(item.botId)} busy={answer.isPending} inChat={liveThreadId === item.threadId} allowTool={allowTool}
+        <Item key={item.interruptId} item={item} botName={botName(item.botId)} recipientName={botName}
+          busy={answer.isPending} inChat={liveThreadId === item.threadId} allowTool={allowTool}
           onAnswer={async (approved) => { await answer.mutateAsync({
             interruptId: item.interruptId, approved,
             ...(item.live && item.kind === "hand_off" ? { liveHandOff: true } : {}),

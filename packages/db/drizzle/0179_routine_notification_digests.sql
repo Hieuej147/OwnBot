@@ -1,0 +1,3 @@
+ALTER TABLE "routine_notifications" ADD COLUMN "digest_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "routine_notifications" ADD COLUMN "digest_member" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "routine_notifications_digest_unique" ON "routine_notifications" USING btree ("user_id","bot_id","digest_at") WHERE "routine_notifications"."digest_at" is not null and not "routine_notifications"."digest_member";

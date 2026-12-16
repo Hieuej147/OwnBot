@@ -13,11 +13,13 @@ export type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export interface DatabaseHandle {
   db: Db;
-  listen(channel: "ownbot_events" | "ownbot_stop" | "ownbot_actor_revoked" | "ownbot_steer" | typeof CHANGE_CHANNEL | RunPreviewChannel, notify: (payload: string) => void, ready?: () => void): Promise<{ unlisten(): Promise<void> }>;
+  listen(channel: "ownbot_events" | "ownbot_stop" | "ownbot_actor_revoked" | "ownbot_steer" | typeof CHANGE_CHANNEL | typeof ROUTINE_OUTCOME_CHANNEL | typeof JOB_OUTBOX_CHANNEL | RunPreviewChannel, notify: (payload: string) => void, ready?: () => void): Promise<{ unlisten(): Promise<void> }>;
   close(): Promise<void>;
 }
 
 export const CHANGE_CHANNEL = "ownbot_changes";
+export const ROUTINE_OUTCOME_CHANNEL = "ownbot_routine_outcomes";
+export const JOB_OUTBOX_CHANNEL = "ownbot_job_outbox";
 const CHANGE_PAYLOAD_MAX_BYTES = 7_000;
 
 export async function publishChanges(tx: DbTransaction, changes: readonly { userIds: readonly string[]; change: ChangeEvent }[]): Promise<void> {

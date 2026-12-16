@@ -22,6 +22,7 @@ import { createAttachFiles } from "./builtin/message-attachments.ts";
 import { createSandboxTools } from "./builtin/sandbox.ts";
 import { createDesktopTools } from "./builtin/desktop.ts";
 import { createScheduleTools } from "./builtin/schedule.ts";
+import { reportRoutineOutcome } from "./builtin/routine-outcome.ts";
 import { awaitEvent, closeWait, listWaits } from "./builtin/waits.ts";
 import { renameCurrentThread } from "./builtin/thread.ts";
 import { getCurrentTime } from "./builtin/time.ts";
@@ -59,6 +60,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
 } = {}): ToolRegistry {
   return Object.freeze([
     getCurrentTime,
+    reportRoutineOutcome,
     askUser,
     askUi,
     ...(secretsKey ? createVaultTools(secretsKey, vaultFetch) : []),

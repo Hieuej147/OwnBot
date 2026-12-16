@@ -147,11 +147,12 @@ function loginPrompt(release: Release, text: string): Login | undefined {
 export type ProviderService = ReturnType<typeof createProviderService>;
 
 const READY_REUSE_MS = 30_000;
+const MODEL_CATALOG_REUSE_MS = 60_000;
 
 export function createProviderService(storage: ProviderStorage, runtime: ProviderRuntimeCatalog = createProviderRuntimeCatalog(storage.installed)) {
   const active = new Map<string, { process: ProviderLoginProcess; login?: Login; answered?: boolean }>();
   const running = new Set<string>();
-  const catalogs = new Map<string, { value: ProviderModels; expiresAt: number }>();
+  const catalogs = new Map<string, { value: ProviderModels; version: string; expiresAt: number }>();
   const probes = new Map<string, Promise<ProviderModels>>();
   const readiness = new Map<string, Promise<boolean>>();
   const lastReady = new Map<string, { value: boolean; version: string; at: number; stale?: true }>();
@@ -169,6 +170,7 @@ export function createProviderService(storage: ProviderStorage, runtime: Provide
     if (existing) return existing;
     const probe = Promise.resolve().then(() => storage.ready(release)).then((value) => {
       lastReady.set(id, { value, version: release.version, at: Date.now() });
+      if (!value && !release.signInOptional && catalogs.get(id)?.version === release.version) catalogs.delete(id);
       return value;
     }).finally(() => readiness.delete(id));
     readiness.set(id, probe);
@@ -191,6 +193,8 @@ export function createProviderService(storage: ProviderStorage, runtime: Provide
 
   async function status(id: ProviderSetting["id"]): Promise<ProviderSetting> {
     const { latest, active: installed, offered, previous, updateVersion, update, installTask } = await runtime.state(id);
+    const cached = catalogs.get(id);
+    if (cached && cached.version !== installed?.version) catalogs.delete(id);
     if (!latest) return { id, version: null, versions: [], status: "unavailable", acceptsKey: false };
     const release = installed ?? latest;
     const attempt = active.get(id);
@@ -263,6 +267,9 @@ export function createProviderService(storage: ProviderStorage, runtime: Provide
     },
     async models(id: ProviderSetting["id"]): Promise<ProviderModels> {
       if (active.has(id) || running.has(id)) throw new ProviderRefusal("conflict");
+      // Resolving the installed release and checking sign-in both start containers.
+      const cached = catalogs.get(id);
+      if (cached && cached.expiresAt > Date.now()) return cached.value;
       const existing = probes.get(id);
       if (existing) return existing;
       const probe = (async () => {
@@ -273,11 +280,9 @@ export function createProviderService(storage: ProviderStorage, runtime: Provide
             catalogs.delete(id);
             throw new ProviderRefusal("conflict");
           }
-          const cached = catalogs.get(id);
-          if (cached && cached.expiresAt > Date.now()) return cached.value;
           const value = await storage.models(release);
           if (!value.models.length) throw new ProviderRefusal("unavailable");
-          catalogs.set(id, { value, expiresAt: Date.now() + 60_000 });
+          catalogs.set(id, { value, version: release.version, expiresAt: Date.now() + MODEL_CATALOG_REUSE_MS });
           return value;
         } finally {
           probes.delete(id);

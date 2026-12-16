@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { PROVIDER_RUN_ERROR_MESSAGES as provider } from "@ownbot/contracts";
+import { PROVIDER_RUN_ERROR_MESSAGES as provider, routineOutcomeIsQuiet } from "@ownbot/contracts";
 import { botDeliveries, events, routineTasks, schedules, threads } from "../schema.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 import type { DbTransaction } from "../client.ts";
@@ -9,6 +9,7 @@ import { stageBotReply } from "./bot-deliveries.ts";
 import { stageChannelTaskResult } from "./channel-tasks.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { stageMobilePush } from "./mobile-push.ts";
+import { notifyRoutineOutcome } from "./notifications.ts";
 
 /** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
 export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
@@ -23,9 +24,12 @@ export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { 
  */
 export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Run): Promise<void> {
   const routine = run.initiator === "routine" || run.taskId !== null;
+  if (routine) await notifyRoutineOutcome(tx);
   // A run that only handles another bot's message is not a reply to the person.
   const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
-  if (!internal && (run.status === "completed" || run.status === "failed")) {
+  const report = routine && run.status === "completed" ? run.routineOutcome : null;
+  const notifyNow = !routineOutcomeIsQuiet(report) && report?.urgency !== "digest";
+  if (!internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
     await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
   }
   if (run.taskId && (run.status === "failed" || run.status === "completed")) {

@@ -15,14 +15,27 @@ class TestEventSource extends EventTarget {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function connect() {
+function connect(onReady?: (ready: boolean) => void) {
   vi.stubGlobal("EventSource", TestEventSource);
   const client = new QueryClient();
   const invalidate = vi.spyOn(client, "invalidateQueries");
-  const close = subscribeToChanges(client);
+  const close = subscribeToChanges(client, onReady);
   const source = TestEventSource.current;
   return { client, invalidate, close, source };
 }
+
+test("the feed reports readiness after the server confirms the stream and clears it on disconnect", () => {
+  const ready = vi.fn<(ready: boolean) => void>();
+  const { source, close } = connect(ready);
+  expect(ready).not.toHaveBeenCalled();
+  source.dispatchEvent(new Event("open"));
+  expect(ready).not.toHaveBeenCalled();
+  source.dispatchEvent(new Event("ready"));
+  source.dispatchEvent(new Event("error"));
+  source.dispatchEvent(new Event("ready"));
+  close?.();
+  expect(ready.mock.calls).toEqual([[true], [false], [true], [false]]);
+});
 
 test("bot, channel and computer activity events invalidate the matching queries", () => {
   const { source, invalidate, close } = connect();
@@ -79,11 +92,11 @@ test("a thread event invalidates its histories and the chat list", () => {
   const earlier = queryKeys.earlierThreadMessages(threadId, 5);
   const other = queryKeys.threadMessages(crypto.randomUUID());
   const botChats = queryKeys.botChats(crypto.randomUUID());
-  for (const key of [current, earlier, other, queryKeys.chatList, botChats]) client.setQueryData(key, {});
+  for (const key of [current, earlier, other, queryKeys.chatList, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) client.setQueryData(key, {});
 
   source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: threadId }) }));
 
-  for (const key of [current, earlier, queryKeys.chatList, botChats]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  for (const key of [current, earlier, queryKeys.chatList, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   close?.();
 });
