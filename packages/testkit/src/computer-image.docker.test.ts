@@ -15,7 +15,7 @@ const config = {
   deployment: `s2${Date.now().toString(36)}`, image, proxyImage: "unused", egressDns: [],
   masterKey: "m".repeat(48), limits: DEFAULT_LIMITS,
 };
-const spec = computerSpec(config, "a".repeat(64), botId, 1);
+const spec = computerSpec(config, { ownerKey: "a".repeat(64), botId, generation: 1 });
 const { volume: workspace, browserProfile } = resourceNames(config, botId);
 
 function docker(args: string[], input?: string) {

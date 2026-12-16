@@ -100,7 +100,7 @@ test.skipIf(process.env.VERIFY_PROVIDER_CONFIG !== "1").each(providers)("isolate
   if (runtimeDeployment) {
     expect(await engine.inspectVolume(runtimeSource)).toMatchObject({ labels: providerVolumeLabels(runtimeDeployment, id, "runtime") });
   }
-  const spec = computerSpec(config, owner, botId, 1, "agent", release);
+  const spec = computerSpec(config, { ownerKey: owner, botId, generation: 1, profile: "agent", release });
   const plan = spec.providerConfig!;
   const volumes = [home, names.volume, names.browserProfile, ...(!runtimeDeployment ? [runtime] : [])];
   const start = async (protectedPaths: boolean) => {
