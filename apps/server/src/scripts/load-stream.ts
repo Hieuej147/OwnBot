@@ -8,12 +8,13 @@ import { createApp } from "../app.ts";
 import { createAppAuth } from "../auth/app-auth.ts";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { createLogger, setLogger } from "@ownbot/runner/logging/logger.ts";
 import { redactedErrorMessage } from "@ownbot/runner/logging/redact.ts";
 import { createJobReconciler } from "@ownbot/runner/services/background-jobs.ts";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 
 /**
- * Load test of the run event pipeline. Not run in CI.
+ * Load test of the run event pipeline. The Postgres CI job compares durable checkpoints.
  *
  *   EVENT_CHECKPOINT_MS=2000 tsx apps/server/src/scripts/load-stream.ts [--runs 50] [--seconds 10] [--rate 30]
  *   tsx apps/server/src/scripts/load-stream.ts --durable --checkpoint-ms 25 --runs 8
@@ -351,6 +352,8 @@ async function main(): Promise<void> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  // Keep the benchmark report on stdout and send the redacted application logs to stderr.
+  setLogger(createLogger({ sink: { write: (record) => { process.stderr.write(`${JSON.stringify(record)}\n`); } } }));
   main().catch((error: unknown) => {
     console.error(redactedErrorMessage(error));
     process.exit(1);
