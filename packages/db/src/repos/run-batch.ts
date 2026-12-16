@@ -1,5 +1,5 @@
 import { lockActorAccess } from "./actor-access.ts";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
 import { canReplaceA2uiSurface, readA2uiActivity, RichUiSurfaceSchema, type ContextCompactionState, type RunLease, type RunStatus } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { events, messages, runs, threads, type Event } from "../schema.ts";
@@ -8,9 +8,8 @@ import { lockThreadForWrite } from "./threads.ts";
 import { hasRunLease } from "./run-fence.ts";
 
 /**
- * The new content of the run's messages that `written` touched, rebuilt from all of the run's
- * rows (`runEvents`, `written` included, in seq order). Supplied by the caller: db does not
- * depend on core, where projectMessages lives.
+ * The new content of the run's messages that `written` touched. The caller can supply a
+ * projection cursor to receive only the run's rows past that cursor, including its new writes.
  */
 export type ProjectRunMessages = (
   runEvents: readonly Event[],
@@ -23,6 +22,7 @@ export interface RunBatch {
   /** Frames already sent (coalesced), logged before the write's own events, in order. */
   pending: readonly ThreadEventInput[];
   project: ProjectRunMessages;
+  projectSinceSeq?: number;
 }
 
 /** The run is not running (or not in the thread): its write was refused and nothing was written. */
@@ -68,16 +68,21 @@ export async function logRunEvents(
     runId: string;
     events: readonly ThreadEventInput[];
     project: ProjectRunMessages;
+    projectSinceSeq?: number;
     createdAt?: Date;
   },
 ): Promise<Event[]> {
   const logged = await insertEvents(tx, input);
   if (logged.length === 0) return logged;
-  const runEvents = await tx
+  const { projectSinceSeq } = input;
+  const firstWritten = logged[0]!.seq;
+  const previousRows = projectSinceSeq === firstWritten - 1 ? [] : await tx
     .select()
     .from(events)
-    .where(and(eq(events.threadId, input.threadId), eq(events.runId, input.runId)))
+    .where(and(eq(events.threadId, input.threadId), eq(events.runId, input.runId),
+      projectSinceSeq === undefined ? undefined : and(gt(events.seq, projectSinceSeq), lt(events.seq, firstWritten))))
     .orderBy(asc(events.seq));
+  const runEvents = projectSinceSeq === undefined ? previousRows : [...previousRows, ...logged.filter((row) => row.runId === input.runId)];
   for (const update of input.project(runEvents, logged)) {
     await tx
       .update(messages)
@@ -184,6 +189,7 @@ export async function appendRunBatch(
       runId: input.runId,
       events: input.pending.map((event) => ({ ...event, runId: input.runId })),
       project: input.project,
+      projectSinceSeq: input.projectSinceSeq,
     });
     return { ok: true, events: logged };
   });

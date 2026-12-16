@@ -1,7 +1,7 @@
 import { A2UI_ACTIVITY, A2UI_CATALOG, MESSAGE_ATTACHMENTS_EVENT, THREAD_MARKED_UNREAD_EVENT, THREAD_REPLY_EVENT, type A2uiSurface } from "@ownbot/contracts";
 import { describe, expect, test } from "vitest";
 import { isSubagentMessage, readMessageContent, toMessageContent } from "./message.ts";
-import { type StoredEvent, projectMessages, touchedMessageContents } from "./project.ts";
+import { createRunMessageProjection, type StoredEvent, projectMessages, touchedMessageContents } from "./project.ts";
 
 const T = "11111111-1111-4111-8111-111111111111";
 const R = "22222222-2222-4222-8222-222222222222";
@@ -628,6 +628,32 @@ describe("touchedMessageContents", () => {
     frame("TEXT_MESSAGE_CONTENT", { messageId: "a2", delta: "xong 😀" }),
   ]);
   const rows = (...seqs: number[]) => run.filter((event) => seqs.includes(event.seq));
+
+  test("incremental checkpoints write the same message contents as full replay", () => {
+    for (let size = 1; size <= run.length; size++) {
+      const prepare = createRunMessageProjection();
+      for (let start = 0; start < run.length; start += size) {
+        const written = run.slice(start, start + size);
+        const { projectSinceSeq, project } = prepare(run[start - 1]?.seq ?? 0);
+        expect(projectSinceSeq).toBe(start);
+        expect(project(written, written)).toEqual(touchedMessageContents(run.slice(0, start + size), written));
+      }
+    }
+  });
+
+  test("a retry rebuilds the projection after a speculative checkpoint rolls back", () => {
+    const prepare = createRunMessageProjection();
+    const prefix = run.slice(0, 3);
+    prepare(0).project(prefix, prefix);
+    const speculative = [{ ...prefix[2]!, seq: 4, payload: { messageId: "a1", delta: "discarded" } }];
+    expect(prepare(3).project(speculative, speculative)).toEqual([{ id: "a1", content: { text: "Đây discarded" } }]);
+
+    const retry = prepare(3);
+    expect(retry.projectSinceSeq).toBe(0);
+    const accepted = [{ ...speculative[0]!, payload: { messageId: "a1", delta: "accepted" } }];
+    expect(retry.project([...prefix, ...accepted], accepted)).toEqual([{ id: "a1", content: { text: "Đây accepted" } }]);
+    expect(prepare(4).projectSinceSeq).toBe(4);
+  });
 
   test("a MESSAGES_SNAPSHOT touches every message it names (never a user message)", () => {
     const snapshot = log(

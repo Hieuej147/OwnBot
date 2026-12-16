@@ -570,7 +570,7 @@ export const events = pgTable(
   },
   (table) => [
     uniqueIndex("events_thread_id_seq_unique").on(table.threadId, table.seq),
-    // A run's rows: every batch write re-reads them to rebuild the run's messages (logRunEvents).
+    // A run's rows for replay, recovery, and projection catch-up (logRunEvents).
     index("events_thread_id_run_id_idx").on(table.threadId, table.runId),
   ],
 );

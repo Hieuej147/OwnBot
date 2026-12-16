@@ -187,6 +187,7 @@ export async function appendMessages(
           runId: batch.runId,
           events: [...batch.pending.map((event) => ({ ...event, runId: batch.runId })), ...own],
           project: batch.project,
+          projectSinceSeq: batch.projectSinceSeq,
           createdAt,
         })
       : await insertEvents(tx, { threadId: input.threadId, events: own, createdAt });

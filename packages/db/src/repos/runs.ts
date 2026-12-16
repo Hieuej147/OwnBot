@@ -207,6 +207,7 @@ export async function finishRun(
           runId: input.runId,
           events: [...batch.pending.map((event) => ({ ...event, runId: input.runId })), ...input.events],
           project: batch.project,
+          projectSinceSeq: batch.projectSinceSeq,
           createdAt: input.finishedAt,
         })
       : await insertEvents(tx, { threadId: input.threadId, events: input.events, createdAt: input.finishedAt });
