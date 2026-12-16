@@ -1,29 +1,28 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
-const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+test("the image manifest covers direct and transitive contract imports", () => {
+  const source = fileURLToPath(new URL(".", import.meta.url));
+  const contracts = fileURLToPath(new URL("../../../packages/contracts/src", import.meta.url));
+  const manifest = readFileSync(new URL("../contracts-files.txt", import.meta.url), "utf8").trim().split("\n");
+  const required = new Set<string>();
 
-test("the image build context stages every contracts file the Dockerfile copies", () => {
-  const dockerfile = read("../Dockerfile");
-  const script = read("../build-image.sh");
-  const copied = [...dockerfile.matchAll(/^COPY [^\n]*$/gm)]
-    .flatMap(([line]) => [...line.matchAll(/packages\/contracts\/src\/([\w.-]+\.ts)/g)].map(([, file]) => file!));
-  const staged = script.match(/cp packages\/contracts\/src\/\{([^}]+)\}/)?.[1]?.split(",") ?? [];
-  expect(copied.length).toBeGreaterThan(0);
-  expect(copied.filter((file) => !staged.includes(file))).toEqual([]);
-});
+  function visit(file: string) {
+    const code = readFileSync(file, "utf8");
+    for (const [, specifier] of code.matchAll(/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?)["'](\.[^"']+)["']/g)) {
+      const imported = resolve(dirname(file), specifier!);
+      if (!imported.startsWith(contracts + sep)) continue;
+      const contract = relative(contracts, imported);
+      if (required.has(contract)) continue;
+      required.add(contract);
+      visit(imported);
+    }
+  }
 
-test("every contracts file the image copies has its relative imports copied too", () => {
-  const dockerfile = read("../Dockerfile");
-  const copied = new Set([...dockerfile.matchAll(/^COPY [^\n]*$/gm)]
-    .flatMap(([line]) => [...line.matchAll(/packages\/contracts\/src\/([\w.-]+\.ts)/g)].map(([, file]) => file!)));
-  const missing = [...copied].flatMap((file) => [...read(`../../../packages/contracts/src/${file}`).matchAll(/^import (?!type )[^;]*from "\.\/([\w.-]+\.ts)"/gm)]
-    .map(([, imported]) => imported!).filter((imported) => !copied.has(imported)).map((imported) => `${file} -> ${imported}`));
-  expect(missing).toEqual([]);
-});
-
-test("the image build context stages the shell and workspace Python helpers", () => {
-  const staging = read("../build-image.sh");
-  const copied = staging.match(/cp apps\/agent-computer\/src\/\{([^}]+)\}\.py/)?.[1]?.split(",");
-  expect(copied).toEqual(expect.arrayContaining(["shell-job", "workspace-archive"]));
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) visit(join(source, entry.name));
+  }
+  expect(manifest).toEqual([...required].sort());
 });

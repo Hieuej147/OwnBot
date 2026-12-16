@@ -33,7 +33,10 @@ if [[ "$INCLUDE_TEST_AGENT" == 1 ]]; then
 else
   cp apps/agent-computer/agent-catalog.json "$context/apps/agent-computer/"
 fi
-cp packages/contracts/src/{sandbox.ts,artifacts.ts,bot-messaging.ts,sandbox-desktop.ts,sandbox-desktop.node.ts,sandbox-screen.ts,sandbox-owner.ts,screen-relay.node.ts,tool-catalog.ts,skills.ts,builtin-catalog.ts,a2ui.ts,step-label.ts,policy.ts,api-keys.ts,teach-task.ts,skill-learning.ts,providers.ts,provider-settings.ts,schedules.ts,run-status.ts,approvals.ts,boundaries.ts,composio.ts,mcp.ts,events.ts,secrets.ts,reasoning.ts,interrupts.ts,message-content.ts,confirm-card.ts} "$context/packages/contracts/src/"
+while IFS= read -r file; do
+  [[ "$file" =~ ^[a-z][a-z0-9.-]*\.ts$ ]] || { echo 'Invalid contract filename' >&2; exit 1; }
+  cp "packages/contracts/src/$file" "$context/packages/contracts/src/"
+done < apps/agent-computer/contracts-files.txt
 cp -RL apps/agent-computer/node_modules/zod "$context/node_modules/zod"
 
 options=(--file apps/agent-computer/Dockerfile --build-arg NODE_IMAGE="$NODE_IMAGE"
