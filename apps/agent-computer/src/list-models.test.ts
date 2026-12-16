@@ -24,7 +24,7 @@ test.each([
     { id: "actual-model", name: "Actual", efforts: ["none", "high"], defaultEffort: "high", isDefault: true },
     { id: "small", name: "Small", efforts: [] },
   ]],
-  ["acp", { OWNBOT_AGENT_PROVIDER: "mistral" }, [
+  ["acp", { OWNBOT_MODEL_CATALOG_SETTLE_MS: "600" }, [
     { id: "local", name: "local", efforts: ["none"], defaultEffort: "none", isDefault: true },
     { id: "large", name: "large", efforts: ["xhigh"], defaultEffort: "xhigh", isDefault: false },
   ]],

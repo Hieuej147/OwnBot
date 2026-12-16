@@ -233,9 +233,10 @@ test.each([
 });
 
 test.each([
-  { provider: "cursor", entry: "cursor-agent", desktop: true },
-  { provider: "opencode", entry: "bin/opencode", desktop: false },
-] as const)("$provider model discovery uses a scoped account computer and cleans it up", async ({ provider, entry, desktop }) => {
+  { provider: "cursor", entry: "cursor-agent", desktop: true, settleMs: undefined },
+  { provider: "opencode", entry: "bin/opencode", desktop: false, settleMs: 3_200 },
+  { provider: "mistral", entry: "vibe-acp", desktop: true, settleMs: 600 },
+] as const)("$provider model discovery uses a scoped account computer and cleans it up", async ({ provider, entry, desktop, settleMs }) => {
   const release = inspectProviderRelease(provider)!;
   const catalog = { models: [{ id: "one", name: "One", efforts: ["medium"] }] };
   const exec = vi.fn(async () => ({
@@ -263,6 +264,7 @@ test.each([
     Cmd: ["node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/list-models.ts",
       "acp", `/opt/ownbot/provider-runtime/${entry}`, ...release.catalog.args],
     AttachStdin: false, AttachStderr: false,
+    ...(settleMs === undefined ? {} : { Env: expect.arrayContaining([`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`]) }),
   }));
   exec.mockRejectedValueOnce(new Error("private diagnostic"));
   await expect(storage.models(release)).rejects.toMatchObject({ code: "failed", message: "failed" });

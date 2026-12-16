@@ -308,13 +308,14 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         // Some CLIs print "name v1.2.3": a word boundary alone would not match after the "v".
         && ![...version.matchAll(/(?<![\w.])v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/g)].some(([, found]) => found === release.version))) throw new ProviderRefusal("failed");
       if (!full) return;
-      if (["codex", "opencode", "cursor", "antigravity"].includes(release.id)) {
+      const isolationProbe = release.isolation.probe;
+      if (isolationProbe) {
         stage("isolation");
         const result = await inspect("isolation");
-        const safe = release.id === "codex"
+        const safe = isolationProbe === "codex-config"
           ? Array.isArray(result.mcpServers) && result.mcpServers.length === 0 && result.approvalPolicy !== "never"
             && ["hooks", "plugins", "apps"].every((key) => result.features?.[key] === false)
-          : release.id === "opencode"
+          : isolationProbe === "opencode-permissions"
             ? ["shell", "edit"].every((action) => result.permissions?.some((item: { action: string; resource: string; effect: string }) =>
               item.action === action && item.resource === "*" && item.effect === "ask"))
               && result.permissions.every((item: { effect: string }) => item.effect !== "allow") && result.mcpServers?.length === 0
@@ -448,12 +449,11 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     async models(release) {
       const account = accountComputer(release);
       try {
-        // OpenCode's ACP model discovery only needs the CLI and its scoped proxy.
-        const container = await account.ensure(release.id !== "opencode");
-        const { protocol, args } = release.catalog;
+        const { protocol, args, headless, settleMs } = release.catalog;
+        const container = await account.ensure(!headless);
         const command = await container.exec({
           Cmd: ["node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
-          Env: [...env(release), ...PROXY_ENV],
+          Env: [...env(release), ...PROXY_ENV, ...(settleMs === undefined ? [] : [`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`])],
           AttachStdout: true, AttachStderr: false, AttachStdin: false, Tty: true,
         });
         const stream = await command.start({ hijack: true, stdin: false, Tty: true }) as Duplex;
