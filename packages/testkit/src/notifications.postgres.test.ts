@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { NotificationListSchema, WorkerStatusSchema, type RoutineOutcome } from "@ownbot/contracts";
 import { ROUTINE_OUTCOME_CHANNEL, createRun, createSchedule, finishRun, heartbeatWorker, listRoutineNotifications, reconcileRoutineNotifications, recordRoutineOutcome, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -10,8 +10,13 @@ import { seedBot } from "@ownbot/db/test-seed";
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine notifications and owned worker queue status", () => {
   let scratch: ScratchDatabase;
-  const userId = crypto.randomUUID(); const otherId = crypto.randomUUID();
-  beforeAll(async () => { scratch = await createScratchDatabase(); await migrate(scratch.handle.db, { migrationsFolder }); for (const id of [userId, otherId]) await seedActor(scratch.handle.db, id); });
+  let userId: string;
+  let otherId: string;
+  beforeAll(async () => { scratch = await createScratchDatabase(); await migrate(scratch.handle.db, { migrationsFolder }); });
+  beforeEach(async () => {
+    userId = await seedActor(scratch.handle.db);
+    otherId = await seedActor(scratch.handle.db);
+  });
   afterAll(async () => { await scratch?.drop(); });
   const db = () => scratch.handle.db;
   async function routine(owner = userId, notify = true) {

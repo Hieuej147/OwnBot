@@ -127,11 +127,14 @@ describe.skipIf(!enabled)("migration 0019 on a database with an existing log", (
     const seeded = await seedThreadWithEvent(scratch.handle, "migrated");
     // Before 0019 an UPDATE still goes through (the trigger is what this migration adds).
     await db.update(events).set({ type: "CUSTOM" }).where(eq(events.id, seeded.eventId));
-    const before = await db.select().from(events).where(eq(events.id, seeded.eventId));
+    // Compare the columns present before 0019 even when later migrations add to the event schema.
+    const columns = { id: events.id, threadId: events.threadId, runId: events.runId,
+      type: events.type, payload: events.payload, seq: events.seq, createdAt: events.createdAt };
+    const before = await db.select(columns).from(events).where(eq(events.id, seeded.eventId));
 
     await migrate(db, { migrationsFolder });
 
-    expect(await db.select().from(events).where(eq(events.id, seeded.eventId))).toEqual(before);
+    expect(await db.select(columns).from(events).where(eq(events.id, seeded.eventId))).toEqual(before);
     await expectNoUpdate(scratch.handle, seeded.eventId);
   });
 });
