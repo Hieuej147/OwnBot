@@ -113,6 +113,16 @@ export async function withRunLease<T>(db: Db, lease: RunLease, scope: { userId: 
   });
 }
 
+const currentLease = (lease: RunLease) => and(ownedRun(lease), eq(runs.status, "running"),
+  eq(runs.leaseOwner, lease.owner), eq(runs.leaseFence, lease.fence), gt(runs.leaseUntil, sql`clock_timestamp()`));
+
+/** Observe stop and revocation between renewals without taking a row lock. */
+export async function readRunLease(db: Db, input: RunLease): Promise<{ stopRequested: boolean } | undefined> {
+  const lease = RunLeaseSchema.parse(input);
+  const [row] = await db.select({ stop: runs.stopRequestedAt }).from(runs).where(currentLease(lease));
+  return row ? { stopRequested: row.stop !== null || !await hasActorAccess(db, lease.userId) } : undefined;
+}
+
 /** An expired lease is never revived by a delayed heartbeat. */
 export async function heartbeatRunLease(db: Db, input: RunLease, durationMs: number): Promise<{ stopRequested: boolean } | undefined> {
   const lease = RunLeaseSchema.parse(input);
@@ -121,7 +131,7 @@ export async function heartbeatRunLease(db: Db, input: RunLease, durationMs: num
     const [locked] = await tx.select({ id: runs.id }).from(runs).where(and(ownedRun(lease), eq(runs.leaseOwner, lease.owner), eq(runs.leaseFence, lease.fence))).for("update");
     if (!locked) return undefined;
     // Check the database clock after obtaining the row lock, including a delayed heartbeat.
-    const [row] = await tx.update(runs).set({ leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${durationMs} * interval '1 millisecond'` }).where(and(ownedRun(lease), eq(runs.status, "running"), eq(runs.leaseOwner, lease.owner), eq(runs.leaseFence, lease.fence), gt(runs.leaseUntil, sql`clock_timestamp()`))).returning({ stop: runs.stopRequestedAt });
+    const [row] = await tx.update(runs).set({ leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${durationMs} * interval '1 millisecond'` }).where(currentLease(lease)).returning({ stop: runs.stopRequestedAt });
     return row ? { stopRequested: row.stop !== null || !await hasActorAccess(tx, lease.userId) } : undefined;
   });
 }

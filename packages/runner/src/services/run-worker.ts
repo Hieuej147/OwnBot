@@ -2,7 +2,7 @@ import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, deferBackgroundJob, getThreadForUser, heartbeatRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, deferBackgroundJob, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
 import { admitRun } from "../executor/admit-run.ts";
@@ -32,6 +32,8 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
   const handlers: BackgroundJobHandlers = {
     "run.continue": async (scope, receipt) => {
+      const renewInterval = leaseMs / 3;
+      let renewAt = performance.now() + renewInterval;
       const lease = await claimRunLease(deps.db, { ...scope, owner, durationMs: leaseMs, receipt, maxConcurrent: env.routines.maxConcurrent });
       if (lease === "busy") { await deferBackgroundJob(deps.db, receipt); return; }
       if (lease === "stopping") {
@@ -47,7 +49,10 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
       let checking: Promise<void> | undefined;
       const check = () => checking ??= (async () => {
         try {
-          const state = await heartbeatRunLease(deps.db, lease, leaseMs);
+          const now = performance.now();
+          const renew = now >= renewAt;
+          const state = renew ? await heartbeatRunLease(deps.db, lease, leaseMs) : await readRunLease(deps.db, lease);
+          if (renew) renewAt = now + renewInterval;
           const access = state && await hasActiveBotAccess(deps.db, { ...scope, botId: thread.botId });
           const hostOwner = access && intent.bot.provider ? await getHostOwnerId(deps.db) : undefined;
           const sharedCli = !hostOwner || hostOwner === scope.userId || await hasSharedCliAccess(deps.db, { ...scope, botId: thread.botId });
