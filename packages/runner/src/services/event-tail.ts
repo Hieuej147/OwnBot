@@ -42,13 +42,14 @@ export async function createEventTail(input: {
   })();
   let target: string | undefined;
   let first: BaseEvent[] = [];
+  let replayThrough: number | undefined;
   try {
     if (input.authorize) {
       revocations = await input.listen?.(ACTOR_REVOKED_CHANNEL, (userId) => {
         if (userId === input.userId) { abort.abort(); notify(); }
       }, notify).catch(() => undefined);
     }
-    const snapshot = await loadEventTailSnapshot(input.db, input);
+    const snapshot = await loadEventTailSnapshot(input.db, { ...input, pageReplay: true });
     target = input.runId ?? snapshot.active?.id;
     if (target && input.listen) {
       previews = await listenForRunPreviews(input.db, input.listen, { ...scope, runId: target }, (frame) => {
@@ -62,9 +63,7 @@ export async function createEventTail(input: {
         const history = withoutRuns(snapshot.rows, snapshot.thread.headMessageId, new Set(target ? [target] : []));
         const messages = branchTo(history.rows, history.headId).flatMap((row) => isSetupMessage(row) ? [] : toAgUiMessage(row) ?? []);
         first = [{ type: EventType.MESSAGES_SNAPSHOT, messages } as BaseEvent];
-      } else {
-        first = snapshot.events.filter((row) => row.runId !== target).flatMap((row) => storedWireEvent(row) ?? []);
-      }
+      } else replayThrough = snapshot.replayThrough;
     }
   } catch (error) { await cleanup(); throw error; }
   const mayStream = async () => !abort.signal.aborted && (!input.authorize || await input.authorize()) && !abort.signal.aborted;
@@ -74,6 +73,23 @@ export async function createEventTail(input: {
       for (const frame of first) {
         if (input.authorize ? !await mayStream() : abort.signal.aborted) return;
         yield frame;
+      }
+      if (input.after !== undefined && replayThrough !== undefined) {
+        let afterSeq = input.after;
+        while (afterSeq < replayThrough) {
+          const rows = await loadThreadEventsAfter(input.db, { ...scope, afterSeq, throughSeq: replayThrough, limit: EVENT_PAGE_SIZE });
+          if (input.authorize && !await mayStream()) return;
+          for (const row of rows) {
+            if (abort.signal.aborted) return;
+            if (row.runId === target) continue;
+            const frame = storedWireEvent(row);
+            if (!frame) continue;
+            if (input.authorize && !await mayStream()) return;
+            yield frame;
+          }
+          if (rows.length < EVENT_PAGE_SIZE) break;
+          afterSeq = rows.at(-1)!.seq;
+        }
       }
       if (!target) return;
       // The cursor filters the prefix from older runs. Replay the target from its start so a

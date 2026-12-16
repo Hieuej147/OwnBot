@@ -1,6 +1,6 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { A2UI_ACTIVITY, A2UI_CATALOG, readRichUiPreview, type RichUiPreview } from "@ownbot/contracts";
-import { type DatabaseHandle, type Db, getRunForThreadUser, loadThreadEventsAfter, notifyRunPreview } from "@ownbot/db";
+import { type DatabaseHandle, type Db, getRunForThreadUser, loadEventTailSnapshot, loadThreadEventsAfter, notifyRunPreview } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
 import { sseResponse } from "../agui/encoder.ts";
 import { createEventTail } from "./event-tail.ts";
@@ -8,7 +8,7 @@ import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 
 vi.mock("@ownbot/db", () => ({
   ACTOR_REVOKED_CHANNEL: "ownbot_actor_revoked",
-  loadEventTailSnapshot: async () => ({}),
+  loadEventTailSnapshot: vi.fn(async () => ({})),
   loadThreadEventsAfter: vi.fn(),
   getRunForThreadUser: vi.fn(async () => ({ status: "running" })),
   runStartSeq: async () => 1,
@@ -125,6 +125,29 @@ test.each([false, true])("the tail replays a long run in order (commits after fi
     for await (const frame of tail) frames.push(frame);
     expect(frames).toEqual(rows.map(({ payload }) => payload));
     expect(load.mock.calls.map(([, input]) => input.afterSeq)).toEqual(lateCommit ? [0, 0, 500, 1000] : [0, 500, 1000]);
+  } finally {
+    await tail.return?.();
+    load.mockReset();
+  }
+});
+
+test("cursor reconnect reads bounded history pages up to the snapshot boundary", async () => {
+  const rows = Array.from({ length: 1003 }, (_, index) => ({
+    seq: index + 1, runId: "old-run", type: EventType.TEXT_MESSAGE_CONTENT,
+    payload: { type: EventType.TEXT_MESSAGE_CONTENT, delta: String(index) },
+  }));
+  vi.mocked(loadEventTailSnapshot).mockResolvedValueOnce({
+    events: rows.slice(0, 1001), replayThrough: 1001,
+  } as Awaited<ReturnType<typeof loadEventTailSnapshot>>);
+  const load = vi.mocked(loadThreadEventsAfter).mockReset().mockImplementation(async (_db, input) => {
+    return rows.slice(input.afterSeq, input.throughSeq).slice(0, input.limit) as Awaited<ReturnType<typeof loadThreadEventsAfter>>;
+  });
+  const tail = await createEventTail({ db: {} as Db, userId: "user", threadId: "thread", after: 0 });
+  try {
+    const frames = [];
+    for await (const frame of tail) frames.push(frame);
+    expect(frames).toEqual(rows.slice(0, 1001).map(({ payload }) => payload));
+    expect(load.mock.calls.map(([, input]) => input.afterSeq)).toEqual([0, 500, 1000]);
   } finally {
     await tail.return?.();
     load.mockReset();

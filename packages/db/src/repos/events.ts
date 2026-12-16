@@ -110,19 +110,20 @@ export async function loadRunEventsThrough(
 /** The user's thread's events with seq > `afterSeq`, in seq order; empty when the thread is not the user's. */
 export async function loadThreadEventsAfter(
   db: Db | DbTransaction,
-  input: { threadId: string; userId: string; afterSeq: number; limit?: number },
+  input: { threadId: string; userId: string; afterSeq: number; throughSeq?: number; limit?: number },
 ): Promise<Event[]> {
   const query = db
     .select(getTableColumns(events))
     .from(events)
     .innerJoin(threads, eq(events.threadId, threads.id))
-    .where(and(eq(events.threadId, input.threadId), eq(threads.userId, input.userId), gt(events.seq, input.afterSeq)))
+    .where(and(eq(events.threadId, input.threadId), eq(threads.userId, input.userId), gt(events.seq, input.afterSeq),
+      input.throughSeq === undefined ? undefined : lte(events.seq, input.throughSeq)))
     .orderBy(asc(events.seq));
   return input.limit === undefined ? query : query.limit(input.limit);
 }
 
 /** The highest seq of the user's thread's events; 0 when it has none or is not the user's. */
-export async function maxThreadSeq(db: Db, input: { threadId: string; userId: string }): Promise<number> {
+export async function maxThreadSeq(db: Db | DbTransaction, input: { threadId: string; userId: string }): Promise<number> {
   const [row] = await db
     .select({ max: sql`coalesce(max(${events.seq}), 0)`.mapWith(Number) })
     .from(events)
@@ -138,13 +139,13 @@ export async function maxThreadSeq(db: Db, input: { threadId: string; userId: st
 export async function runStartSeq(db: Db | DbTransaction, input: { threadId: string; userId: string; runId: string }): Promise<number> {
   const [row] = await db
     .select({
-      seq: sql`coalesce(min(${events.seq}) filter (where ${events.runId} = ${input.runId}), coalesce(max(${events.seq}), 0) + 1)`.mapWith(
-        Number,
-      ),
+      seq: sql`coalesce(
+        (select min(${events.seq}) from ${events} where ${events.threadId} = ${threads.id} and ${events.runId} = ${input.runId}),
+        (select ${events.seq} + 1 from ${events} where ${events.threadId} = ${threads.id} order by ${events.seq} desc limit 1),
+        1)`.mapWith(Number),
     })
-    .from(events)
-    .innerJoin(threads, eq(events.threadId, threads.id))
-    .where(and(eq(events.threadId, input.threadId), eq(threads.userId, input.userId)));
+    .from(threads)
+    .where(and(eq(threads.id, input.threadId), eq(threads.userId, input.userId)));
   return row?.seq ?? 1;
 }
 
