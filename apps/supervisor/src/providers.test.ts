@@ -326,13 +326,17 @@ test("the fake OpenCode CLI stores account state after its approval marker", () 
 });
 
 test("model discovery requires readiness and caches a successful probe until the account changes", async () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(0);
+  onTestFinished(() => now.mockRestore());
   let installed = false;
   let ready = false;
+  const inspectInstallation = vi.fn(async () => installed);
+  const inspectReadiness = vi.fn(async () => ready);
   const catalog: ProviderModels = { models: [{ id: "sonnet", name: "Sonnet", efforts: ["high"] }] };
   const models = vi.fn(async () => catalog);
   const service = createProviderService({
-    installed: async () => installed,
-    ready: async () => ready,
+    installed: inspectInstallation,
+    ready: inspectReadiness,
     install: async () => { installed = true; },
     connect: async () => { throw new Error("unexpected connect"); },
     models,
@@ -359,12 +363,22 @@ test("model discovery requires readiness and caches a successful probe until the
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual(catalog);
   }
+  inspectInstallation.mockClear();
+  inspectReadiness.mockClear();
   expect(await (await get()).json()).toEqual(catalog);
   expect(models).toHaveBeenCalledTimes(1);
+  expect(inspectInstallation).not.toHaveBeenCalled();
+  expect(inspectReadiness).not.toHaveBeenCalled();
+
+  now.mockReturnValue(60_001);
+  expect(await (await get()).json()).toEqual(catalog);
+  expect(inspectInstallation).toHaveBeenCalledOnce();
+  expect(inspectReadiness).toHaveBeenCalledOnce();
+  expect(models).toHaveBeenCalledTimes(2);
 
   await service.command("claude", { action: "key", key: "second-key" });
   expect((await get()).status).toBe(200);
-  expect(models).toHaveBeenCalledTimes(2);
+  expect(models).toHaveBeenCalledTimes(3);
   await service.command("claude", { action: "disconnect" });
   expect((await get()).status).toBe(409);
 });
