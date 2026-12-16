@@ -125,6 +125,14 @@ describe("ToolCard Trace", () => {
     expect(respond.mock.calls).toEqual([[{ approved: true }], [{ approved: false }], [{ approved: true }]]);
     expect(mocks.save).toHaveBeenCalledOnce();
   });
+  it("shows the destination next to the approval actions", async () => {
+    mounted = await mount(<Card {...part({
+      toolName: "fetch_url", argsText: '{"url":"https://docs.example.test/guide"}',
+      approval: { id: "approval", prompt: "Allow?" },
+    } as Partial<ToolCallMessagePartProps>)} />);
+    expect(mounted.container.querySelector("dl")?.textContent).toContain("https://docs.example.test");
+    expect(button(mounted.container, "Approve")).toBeTruthy();
+  });
 
   it("saves always allow for an MCP tool with its interrupt, so the server can check the exact tool", async () => {
     mocks.save.mockResolvedValue(undefined);

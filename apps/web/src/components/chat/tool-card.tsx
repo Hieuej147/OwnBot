@@ -20,7 +20,8 @@ import { type BatchOutcome, approvalBatch, asksFromSubagent, isAgentApproval, is
 import { Button } from "../ui/button";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
 import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
-import { ACTIVITY_PART_NAME, reasoningFlags } from "@ownbot/client-core";
+import { ACTIVITY_PART_NAME, approvalDetails, reasoningFlags } from "@ownbot/client-core";
+import { ApprovalDetails } from "../approvals/approval-details";
 import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
 import { useNow } from "../../hooks/use-now";
 import { liveToolError } from "../../lib/chat/live-tool-errors";
@@ -263,6 +264,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
   const [noted, setNoted] = useState(() => (part.approval ? approvalBatch.noted(part.approval.id) !== undefined : false));
   const noteId = useId();
   const rule = alwaysAllowRule({ name: part.toolName, arguments: part.argsText }, { handOff, remoteApproval });
+  const details = handOff || remoteApproval ? [] : approvalDetails({ name: part.toolName, arguments: part.argsText });
   const fetchHost = rule?.host;
   const savedKey = rule?.tool === SECRET_REQUEST_TOOL;
 
@@ -298,6 +300,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
   const disabled = sending || running || noted;
   return (
     <div className="mt-2 flex flex-col gap-2">
+      <ApprovalDetails details={details} />
       {/* An approval row: the question on the left, the answers on the right. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {part.approval?.prompt && <p className="min-w-0 grow basis-40 break-words">{part.approval.prompt}</p>}

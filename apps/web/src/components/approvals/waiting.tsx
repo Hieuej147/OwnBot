@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { approvalDetails } from "@ownbot/client-core";
 import { isHostManager, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
 import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
@@ -10,6 +11,7 @@ import { Button } from "../ui/button";
 import { SettingsGroup } from "../ui/settings-rows";
 import { QuestionCard } from "./question-card";
 import { ConfirmCard } from "./confirm-card";
+import { ApprovalDetails } from "./approval-details";
 import { SkillPackageDetails } from "../skills/skill-package-details";
 
 type AllowTool = ReturnType<typeof useApprovalInbox>["allowTool"];
@@ -35,14 +37,15 @@ function ApprovalArguments({ toolName, raw }: { toolName: string; raw: string })
   return <pre className={codeStyle}>{raw}</pre>;
 }
 
-function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
-  item: ApprovalInboxItem; botName: string; busy: boolean; inChat: boolean;
+function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool }: {
+  item: ApprovalInboxItem; botName: string; recipientName: (id: string) => string; busy: boolean; inChat: boolean;
   onAnswer: (approved: boolean) => Promise<void>; allowTool: AllowTool;
 }) {
   const handOff = item.kind === "hand_off";
   const title = item.toolName === SECRET_REQUEST_TOOL ? "Call an API with a saved key"
     : STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, {}) : item.toolName;
   const rule = alwaysAllowRule({ name: item.toolName, arguments: item.arguments ?? "" }, { handOff });
+  const details = !handOff && item.arguments ? approvalDetails({ name: item.toolName, arguments: item.arguments }, recipientName) : [];
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<"not_saved" | "not_sent" | null>(null);
   const disabled = busy || saving;
@@ -71,7 +74,8 @@ function Item({ item, botName, busy, inChat, onAnswer, allowTool }: {
         {title !== item.toolName && <code className="break-words text-xs text-muted-foreground">{item.toolName}</code>}
         <p className="break-words text-xs text-muted-foreground">{handOff ? item.message : `Waiting since ${new Date(item.createdAt).toLocaleString()}`}</p>
         {item.skillPreview && <div className="mt-2"><SkillPackageDetails {...item.skillPreview} /></div>}
-        {(item.live || item.toolName === "run_command" || item.toolName === SECRET_REQUEST_TOOL) && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
+        {details.length > 0 ? <ApprovalDetails details={details} />
+          : (item.live || item.toolName === "run_command" || item.toolName === SECRET_REQUEST_TOOL) && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
         {failure && <p role="alert" className="mt-2 text-xs">{failure === "not_saved"
           ? "Always allow could not be saved. Try again."
           : "Always allow was saved. Try sending your answer again."}</p>}
@@ -123,7 +127,8 @@ export default function WaitingForYou({ botName, liveThreadId }: { botName: (id:
         <QuestionCard key={item.interruptId} botName={botName(item.botId)} questions={item.question} busy={answer.isPending}
           onAnswer={(questionAnswer) => answer.mutate({ interruptId: item.interruptId, questionAnswer })} />
       ) : (
-        <Item key={item.interruptId} item={item} botName={botName(item.botId)} busy={answer.isPending} inChat={liveThreadId === item.threadId} allowTool={allowTool}
+        <Item key={item.interruptId} item={item} botName={botName(item.botId)} recipientName={botName}
+          busy={answer.isPending} inChat={liveThreadId === item.threadId} allowTool={allowTool}
           onAnswer={async (approved) => { await answer.mutateAsync({
             interruptId: item.interruptId, approved,
             ...(item.live && item.kind === "hand_off" ? { liveHandOff: true } : {}),
