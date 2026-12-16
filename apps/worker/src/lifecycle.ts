@@ -42,7 +42,7 @@ export function createWorkerLifecycle(deps: {
   listen?: DatabaseHandle["listen"];
   workerId: string;
   worker: Pick<ReturnType<typeof createRunWorker>, "start" | "stop">;
-  outbox: ReturnType<typeof createJobReconciler>;
+  outbox: Pick<ReturnType<typeof createJobReconciler>, "start" | "stop">;
   messaging: Pick<ReturnType<typeof createMessagingDeliveryService>, "reconcile" | "stop">;
   sandbox?: Pick<SandboxLifecycle, "reapIdle">;
   auditRetentionDays?: number;
@@ -66,10 +66,7 @@ export function createWorkerLifecycle(deps: {
   let starting: Promise<void> | undefined;
   let stopping: Promise<void> | undefined;
 
-  const publish = () => publishing ??= (async () => {
-    await messaging.reconcile();
-    await outbox.reconcile();
-  })().finally(() => { publishing = undefined; });
+  const publish = () => publishing ??= messaging.reconcile().finally(() => { publishing = undefined; });
 
   function reconcileRoutines() {
     if (stopping) return reconcilingRoutines;
@@ -148,12 +145,12 @@ export function createWorkerLifecycle(deps: {
         await reconcileRoutines();
         if (stopping) return;
         routineTimer = setInterval(wakeRoutines, ROUTINE_REPAIR_MS);
+        await outbox.start();
+        if (stopping) return;
         await sweep();
         if (stopping) return;
-        // Graphile owns job timing. Keep outbox repair independent of messaging or sweep failures.
         sweepTimer = setInterval(() => { void sweep().catch(() => report()); }, 30_000);
         publicationTimer = setInterval(() => { void publish().catch(() => report()); }, 1000);
-        outbox.start();
       })();
     },
     stop(): Promise<void> {

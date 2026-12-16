@@ -1,9 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Pool } from "pg";
 import { type BackgroundJob, type BackgroundJobHandlers, type JobReceipt, backgroundJobKey } from "@ownbot/adapter-kit";
-import { type DatabaseHandle, cancelBackgroundJob, createDb, deleteUsersByIds, isCurrentBackgroundJob, jobOutbox, publishJobOutboxBatch, stageBackgroundJob } from "@ownbot/db";
+import { JOB_OUTBOX_CHANNEL, type DatabaseHandle, cancelBackgroundJob, createDb, deleteUsersByIds, isCurrentBackgroundJob, jobOutbox, publishJobOutboxBatch, stageBackgroundJob } from "@ownbot/db";
 import { type ScratchDatabase, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { createJobReconciler } from "@ownbot/runner/services/background-jobs.ts";
 import { assertTestDatabaseUrl, testDatabaseUrl } from "./test-database.ts";
@@ -192,6 +192,54 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     await entered.promise;
     await worker.stop();
     expect(received).toEqual([sentinelJob.payload.runId]);
+  });
+
+  test("only committed job revisions wake the relay; publication acknowledgements stay silent", async () => {
+    const received: string[] = [];
+    const initial = deferred();
+    const barrier = deferred();
+    const listener = await handle.listen(JOB_OUTBOX_CHANNEL, (payload) => {
+      received.push(payload);
+      if (payload === "") initial.resolve();
+      if (payload === "barrier") barrier.resolve();
+    });
+    try {
+      await expect(handle.db.transaction(async (tx) => {
+        await stageBackgroundJob(tx, { job: job(), availableAt: future });
+        throw new Error("rollback");
+      })).rejects.toThrow("rollback");
+      await stage();
+      await initial.promise;
+      await publish();
+      await handle.db.execute(sql`select pg_notify(${JOB_OUTBOX_CHANNEL}, 'barrier')`);
+      await barrier.promise;
+      expect(received).toEqual(["", "barrier"]);
+    } finally { await listener.unlisten(); }
+  });
+
+  test("an acknowledged job can be repaired with its current receipt after a stale replay", async () => {
+    const input = job();
+    const stale = await stage(input, new Date(0));
+    const current = await stage(input, new Date(0));
+    await publish();
+    await publisher.cancel(current.receipt);
+    expect(await queueRow(current.receipt.key)).toBeUndefined();
+    // Re-offering a stale payload must not make the old receipt current again.
+    await publisher.enqueue(stale, { availableAt: new Date(0), maxAttempts: 10 });
+    expect(await isCurrentBackgroundJob(handle.db, stale.receipt)).toBe(false);
+    const pending = await publishJobOutboxBatch(handle.db, { pendingOnly: true, publish: async () => {
+      throw new Error("The acknowledged revision should be handled by repair");
+    } });
+    expect(pending.count).toBe(0);
+    expect(await queueRow(current.receipt.key)).toMatchObject({ payload: stale });
+
+    const leadership = createPostgresReconciliationLeadership(pool, Math.floor(Math.random() * 1_000_000));
+    const reconciler = createJobReconciler({ db: handle.db, publisher, leadership, listen: handle.listen });
+    stops.push(() => reconciler.stop());
+    await reconciler.reconcile();
+    expect(await queueRow(current.receipt.key)).toMatchObject({ payload: current });
+    expect(await isCurrentBackgroundJob(handle.db, current.receipt)).toBe(true);
+    expect((await outbox(current.receipt)).publishedRevision).toBe(current.receipt.revision);
   });
 
   test("reconciliation repairs a lost due queue row and publishes bounded cursor pages", async () => {

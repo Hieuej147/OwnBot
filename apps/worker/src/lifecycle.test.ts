@@ -31,7 +31,7 @@ function barrier() {
 
 function fixture(sandbox?: Parameters<typeof createWorkerLifecycle>[0]["sandbox"], auditRetentionDays?: number, listen?: DatabaseHandle["listen"], eventDeltaRetentionDays?: number) {
   const worker = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
-  const outbox = { reconcile: vi.fn(async () => {}), start: vi.fn(), stop: vi.fn(async () => {}) };
+  const outbox = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
   const messaging = { reconcile: vi.fn(async () => {}), stop: vi.fn() };
   const report = vi.fn();
   const deps = { db: {} as Db, workerId: "test-worker", worker, outbox, messaging, sandbox, auditRetentionDays, listen, eventDeltaRetentionDays, report };
@@ -155,13 +155,13 @@ test("the worker sweeps expired claims and suspends a clean desktop at the ten-m
   }
 });
 
-test("shutdown drains in-flight publication even when it rejects and clears its timers", async () => {
+test("shutdown drains in-flight messaging publication even when it rejects and clears its timers", async () => {
   vi.useFakeTimers();
   const { lifecycle, outbox, messaging, worker, report } = fixture();
   const entered = barrier();
   const release = barrier();
   await lifecycle.start();
-  outbox.reconcile.mockImplementationOnce(async () => {
+  messaging.reconcile.mockImplementationOnce(async () => {
     entered.open();
     await release.waiting;
     throw new Error("Publication unavailable");
@@ -171,7 +171,7 @@ test("shutdown drains in-flight publication even when it rejects and clears its 
 
   const stop = lifecycle.stop();
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(outbox.reconcile).toHaveBeenCalledTimes(2);
+  expect(messaging.reconcile).toHaveBeenCalledTimes(2);
   expect(worker.stop).not.toHaveBeenCalled();
   release.open();
   await stop;

@@ -39,7 +39,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   };
   const pool = createBackgroundJobPool({ connectionString: databaseUrl(), maxConnections: 4, report });
   const publisher = new GraphileJobPublisher(pool, report);
-  const reconciler = createJobReconciler({ db: handle.db, publisher, leadership: createPostgresReconciliationLeadership(pool) });
+  const reconciler = createJobReconciler({ db: handle.db, publisher, leadership: createPostgresReconciliationLeadership(pool), listen: handle.listen });
   const runs = new RunRegistry({ db: handle.db });
   // Off (undefined) unless SANDBOX_PROVIDER is set: then no sandbox tool and no supervisor call.
   const sandbox = makeSandbox(handle.db, env.sandbox);

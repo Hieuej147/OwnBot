@@ -1268,6 +1268,20 @@
       "when": 1797426010388,
       "tag": "0180_routine_completion_proposals",
       "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1797441201221,
+      "tag": "0181_job_outbox_pending_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1797441202849,
+      "tag": "0182_job_outbox_notify",
+      "breakpoints": true
     }
   ]
 }

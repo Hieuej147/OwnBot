@@ -1,4 +1,4 @@
-import { and, asc, eq, getTableColumns, gt, isNull, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, gt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { BackgroundJobSchema, JobReceiptSchema, backgroundJobKey, type BackgroundJob, type JobReceipt } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { jobOutbox } from "../schema.ts";
@@ -84,20 +84,23 @@ export async function publishJobOutboxBatch(db: Db, input: {
   publish(publication: OutboxPublication): Promise<void>;
   cursor?: OutboxCursor | null;
   batchSize?: number;
+  pendingOnly?: boolean;
 }): Promise<{ count: number; cursor: OutboxCursor | null }> {
   const batchSize = input.batchSize ?? 100;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new Error("Invalid outbox batch size");
   return db.transaction(async (tx) => {
+    const pending = sql`${jobOutbox.publishedRevision} is distinct from ${jobOutbox.revision}`;
     const rows = await tx.select({ ...getTableColumns(jobOutbox), cursorAt: sql<string>`${jobOutbox.createdAt}::text` }).from(jobOutbox).where(and(
-      or(isNull(jobOutbox.publishedRevision), ne(jobOutbox.publishedRevision, jobOutbox.revision), and(eq(jobOutbox.operation, "enqueue"), lte(jobOutbox.availableAt, sql`clock_timestamp() + interval '60 seconds'`))),
+      input.pendingOnly ? pending : or(pending, and(eq(jobOutbox.operation, "enqueue"), lte(jobOutbox.availableAt, sql`clock_timestamp() + interval '60 seconds'`))),
       input.cursor ? or(gt(jobOutbox.createdAt, sql`${input.cursor.at}::timestamptz`), and(eq(jobOutbox.createdAt, sql`${input.cursor.at}::timestamptz`), gt(jobOutbox.id, input.cursor.id))) : undefined,
     )).orderBy(asc(jobOutbox.createdAt), asc(jobOutbox.id)).limit(batchSize).for("update", { skipLocked: true });
     for (const row of rows) {
       const job = BackgroundJobSchema.parse(row.job);
       // Accept cancellation records for legacy keys that omit the thread ID.
       if ((row.operation === "enqueue" && backgroundJobKey(job) !== row.key) || job.payload.userId !== row.userId || !row.key.startsWith(`${row.userId}:`)) throw new Error("Invalid stored job scope");
-      await input.publish({ job, receipt: { userId: row.userId, key: row.key, revision: row.revision }, operation: row.operation, availableAt: row.availableAt, maxAttempts: row.maxAttempts, repair: row.publishedRevision === row.revision });
-      await tx.update(jobOutbox).set({ publishedRevision: row.revision }).where(and(eq(jobOutbox.userId, row.userId), eq(jobOutbox.id, row.id), eq(jobOutbox.revision, row.revision)));
+      const repair = row.publishedRevision === row.revision;
+      await input.publish({ job, receipt: { userId: row.userId, key: row.key, revision: row.revision }, operation: row.operation, availableAt: row.availableAt, maxAttempts: row.maxAttempts, repair });
+      if (!repair) await tx.update(jobOutbox).set({ publishedRevision: row.revision }).where(and(eq(jobOutbox.userId, row.userId), eq(jobOutbox.id, row.id), eq(jobOutbox.revision, row.revision)));
     }
     const last = rows.at(-1);
     return { count: rows.length, cursor: rows.length === batchSize && last ? { at: last.cursorAt, id: last.id } : null };

@@ -142,16 +142,14 @@ async function startMeasuredWorker(input: { url: string; runtime: ReturnType<typ
   const report = () => {};
   const pool = createBackgroundJobPool({ connectionString: input.url, report });
   const publisher = new GraphileJobPublisher(pool, report);
-  const reconciler = createJobReconciler({ db, publisher, leadership: createPostgresReconciliationLeadership(pool) });
+  const reconciler = createJobReconciler({ db, publisher, leadership: createPostgresReconciliationLeadership(pool), listen: handle.listen });
   const worker = createRunWorker({
     db, runtime: input.runtime, listen: handle.listen, runs: new RunRegistry({ db }),
     host: new GraphileJobWorkerHost(pool, { isCurrent: (receipt) => isCurrentBackgroundJob(db, receipt), report,
       concurrency: 8, onFatal: () => input.abort.abort() }),
     eventPipeline: { checkpointMs: input.checkpointMs, batchMaxBytes: 65_536, batchMaxFrames: 512 },
   });
-  let timer: ReturnType<typeof setInterval> | undefined;
   const close = async () => {
-    if (timer) clearInterval(timer);
     try { await reconciler.stop(); }
     finally {
       try { await worker.stop(); }
@@ -164,7 +162,7 @@ async function startMeasuredWorker(input: { url: string; runtime: ReturnType<typ
   try {
     await publisher.initialize();
     await worker.start();
-    timer = setInterval(() => { void reconciler.reconcile().catch(() => input.abort.abort()); }, 1000);
+    await reconciler.start();
     return close;
   } catch (error) {
     await close();

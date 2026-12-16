@@ -2268,6 +2268,8 @@ export const jobOutbox = pgTable("job_outbox", {
 }, (table) => [
   unique("job_outbox_user_key_unique").on(table.userId, table.key),
   index("job_outbox_scan_idx").on(table.createdAt, table.id),
+  index("job_outbox_pending_idx").on(table.createdAt, table.id)
+    .where(sql`${table.publishedRevision} is distinct from ${table.revision}`),
   check("job_outbox_operation_check", sql`${table.operation} in ('enqueue', 'cancel')`),
   check("job_outbox_revision_check", sql`${table.revision} > 0 and (${table.publishedRevision} is null or ${table.publishedRevision} between 1 and ${table.revision})`),
   check("job_outbox_attempts_check", sql`${table.maxAttempts} between 1 and 25`),
