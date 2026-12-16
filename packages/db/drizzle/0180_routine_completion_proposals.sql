@@ -1,0 +1,2 @@
+ALTER TABLE "routine_notifications" ADD COLUMN "completion" text;--> statement-breakpoint
+ALTER TABLE "routine_notifications" ADD CONSTRAINT "routine_notifications_completion_check" CHECK ("routine_notifications"."completion" is null or "routine_notifications"."completion" in ('proposed_done', 'done'));

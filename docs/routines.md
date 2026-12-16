@@ -25,6 +25,8 @@ An agent can use `report_outcome` to finish quietly, include a short summary in 
 
 Digest reports reach the app in one daily notification per bot. The host can set the delivery hour in UTC with `ROUTINE_DIGEST_UTC_HOUR`. See [Configuration](configuration.md).
 
+For work that needs your sign-off, the agent can request completion in an immediate report. Open **Needs you** to see completion proposals from all your chats and confirm the ones you have reviewed.
+
 ## Run on an event
 
 Use the bot’s integration settings to set up a webhook or Git event. Store the generated secret securely and configure the sender. Enable the matching trigger on the routine. Webhook and Git event runs use the bot’s model and thinking settings.

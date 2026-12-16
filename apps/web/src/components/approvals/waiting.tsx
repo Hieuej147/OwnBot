@@ -6,6 +6,7 @@ import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
 import { alwaysAllow, alwaysAllowRule, secretRequestSummary } from "../../lib/chat/tool-card";
 import { useApprovalInbox } from "../../lib/governance/queries";
+import { useRoutineCompletions } from "../../lib/notifications/use-notifications";
 import { usePendingTakeovers } from "../../lib/panel/computer-queries";
 import { Button } from "../ui/button";
 import { SettingsGroup } from "../ui/settings-rows";
@@ -109,12 +110,24 @@ export default function WaitingForYou({ botName, liveThreadId }: { botName: (id:
   const me = useMe();
   const showTakeovers = !liveThreadId && isHostManager(me.data?.role);
   const takeovers = usePendingTakeovers(showTakeovers);
+  const completions = useRoutineCompletions(!liveThreadId);
+  const proposed = liveThreadId ? [] : completions.pending.data ?? [];
+  const completionError = !liveThreadId && (completions.pending.isError || completions.confirm.isError);
   const pendingTakeovers = showTakeovers ? takeovers.data?.items ?? [] : [];
   const items = (inbox.data ?? []).filter((item) => !liveThreadId || (item.live && item.threadId === liveThreadId));
   const takeoverError = showTakeovers && takeovers.isError;
-  if (items.length === 0 && pendingTakeovers.length === 0 && !takeoverError) return null;
+  if (items.length === 0 && pendingTakeovers.length === 0 && proposed.length === 0 && !takeoverError && !completionError) return null;
   return (
     <SettingsGroup title="Needs you">
+      {proposed.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+        <div className="min-w-0">
+          <p>{botName(item.botId)} proposes that this work is complete.</p>
+          {item.preview && <p className="break-words whitespace-pre-wrap">{item.preview}</p>}
+          <Link className="underline" to={chatPath(item.threadId)}>Open run thread</Link>
+        </div>
+        <Button size="sm" disabled={completions.confirm.isPending} onClick={() => completions.confirm.mutate(item.id)}>Confirm completion</Button>
+      </div>)}
+      {completionError && <p role="alert" className="px-4 py-2 text-sm">Could not refresh completion requests.</p>}
       {pendingTakeovers.map((item) => <div key={item.takeoverId} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
         <p>{botName(item.botId)} asks you to take over its computer.</p>
         <Link className="underline" to={botComputerPath(item.botId)}>Open computer</Link>

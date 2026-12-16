@@ -92,11 +92,11 @@ test("a thread event invalidates its histories and the chat list", () => {
   const earlier = queryKeys.earlierThreadMessages(threadId, 5);
   const other = queryKeys.threadMessages(crypto.randomUUID());
   const botChats = queryKeys.botChats(crypto.randomUUID());
-  for (const key of [current, earlier, other, queryKeys.chatList, botChats, queryKeys.approvalInbox]) client.setQueryData(key, {});
+  for (const key of [current, earlier, other, queryKeys.chatList, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) client.setQueryData(key, {});
 
   source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: threadId }) }));
 
-  for (const key of [current, earlier, queryKeys.chatList, botChats, queryKeys.approvalInbox]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  for (const key of [current, earlier, queryKeys.chatList, botChats, queryKeys.approvalInbox, queryKeys.routineCompletions]) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   close?.();
 });

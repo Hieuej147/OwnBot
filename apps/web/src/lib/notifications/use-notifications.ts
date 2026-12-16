@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
 import { listBots } from "../../api/bots";
-import { listNotifications, markNotification, workerStatus } from "../../api/notifications";
+import { confirmRoutineCompletion, listNotifications, listRoutineCompletions, markNotification, workerStatus } from "../../api/notifications";
 
 export function useNotifications(botId?: string) {
   const client = useQueryClient();
@@ -14,4 +14,11 @@ export function useNotifications(botId?: string) {
   const bots = useQuery({ queryKey: queryKeys.bots, queryFn: listBots, enabled: botId === undefined });
   const mark = useMutation({ mutationFn: ({ id, read }: { id: string; read: boolean }) => markNotification(id, read), onSuccess: () => client.invalidateQueries({ queryKey: ["notifications"] }) });
   return { page, health, bots: bots.data ?? [], mark, refresh: () => { void page.refetch(); void health.refetch(); } };
+}
+
+export function useRoutineCompletions(enabled: boolean) {
+  const client = useQueryClient();
+  const pending = useQuery({ queryKey: queryKeys.routineCompletions, queryFn: listRoutineCompletions, enabled, refetchInterval: 30_000 });
+  const confirm = useMutation({ mutationFn: confirmRoutineCompletion, onSettled: () => client.invalidateQueries({ queryKey: ["notifications"] }) });
+  return { pending, confirm };
 }

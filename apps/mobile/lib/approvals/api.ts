@@ -1,5 +1,5 @@
 import { AllowRuleResponseSchema, AnswerApprovalBodySchema, ApprovalInboxAnswerResponseSchema, ApprovalInboxSchema,
-  SecretRequestsResponseSchema, type AnswerApprovalBody, type AnswerSecretBody } from "@ownbot/contracts";
+  NotificationListSchema, SecretRequestsResponseSchema, type AnswerApprovalBody, type AnswerSecretBody } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 
 export class AnswerError extends Error {
@@ -20,6 +20,15 @@ export async function getSecretRequests(request: HostRequest, signal: AbortSigna
   const response = await request("/api/vault/requests", { signal });
   if (!response.ok) throw new Error("Could not check API key requests.");
   return SecretRequestsResponseSchema.parse(await response.json()).requests;
+}
+export async function listRoutineCompletions(request: HostRequest, signal: AbortSignal) {
+  const response = await request("/api/notifications?completion=proposed_done&limit=100", { signal });
+  if (!response.ok) throw new Error("Could not check completion requests.");
+  return NotificationListSchema.parse(await response.json()).notifications;
+}
+export async function confirmRoutineCompletion(request: HostRequest, id: string) {
+  const response = await request(`/api/notifications/${encodeURIComponent(id)}/complete`, { method: "POST" });
+  if (!response.ok) throw new Error("Could not confirm completion.");
 }
 
 export async function answerInbox(request: HostRequest, id: string, body: AnswerApprovalBody) {

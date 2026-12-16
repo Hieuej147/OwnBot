@@ -130,4 +130,26 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine notifications and 
     expect(digest?.preview).toContain("Second result");
     expect(digest?.preview).not.toContain("Nothing changed");
   });
+
+  test("only the notification owner can confirm a routine completion proposal", async () => {
+    const row = await routine();
+    const run = await createRun(db(), { threadId: row.threadId, initiator: "routine", status: "running" });
+    const scope = { userId, threadId: row.threadId, runId: run.id };
+    await db().insert(scheduleFires).values({ userId, scheduleId: row.id, runId: run.id, scheduledFor: new Date(), kind: "cron", status: "started" });
+    expect(await recordRoutineOutcome(db(), scope, { notify: true, urgency: "now", proposeDone: true, summary: "The report is ready." })).toBe(true);
+    expect(await finishRun(db(), { ...scope, from: ["running"], to: "completed", finishedAt: new Date(), events: [] })).toMatchObject({ ok: true });
+    await reconcileRoutineNotifications(db());
+    const app = createApp({ db: db() });
+    const pending = async () => NotificationListSchema.parse(await (await app.request("/api/notifications?completion=proposed_done", { headers: asUser(userId) })).json());
+    const [proposal] = (await pending()).notifications;
+    expect(proposal).toMatchObject({ runId: run.id, completion: "proposed_done" });
+    const path = `/api/notifications/${proposal!.id}/complete`;
+    expect((await app.request(path, { method: "POST", headers: asUser(otherId) })).status).toBe(404);
+    expect((await pending()).notifications).toHaveLength(1);
+    expect((await app.request(path, { method: "POST", headers: asUser(userId) })).status).toBe(204);
+    expect((await app.request(path, { method: "POST", headers: asUser(userId) })).status).toBe(204);
+    expect((await pending()).notifications).toEqual([]);
+    expect((await listRoutineNotifications(db(), { userId, botId: row.botId, limit: 10 })).notifications)
+      .toMatchObject([{ id: proposal!.id, completion: "done", read: true }]);
+  });
 });

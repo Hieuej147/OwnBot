@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
-import { ROUTINE_OUTCOME_CHANNEL, type Db, type DbTransaction } from "../client.ts";
+import { ROUTINE_OUTCOME_CHANNEL, publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { botIntegrations, jobOutbox, messages, messagingBindings, messagingDeliveries, messagingInbound, messagingRunOrigins, messageSearchText, routineNotifications, runs, scheduleFires, schedules, threads, workerHeartbeats } from "../schema.ts";
 import { readyWorkerCountSql } from "../worker-health.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
@@ -30,6 +30,8 @@ export async function reconcileRoutineNotifications(db: Db, digestUtcHour = 8) {
     .mapWith((value: string | null) => value === null ? null : new Date(value));
   const candidates = await db.selectDistinct({ userId: scheduleFires.userId, threadId: runs.threadId, runId: runs.id, outcome: runs.status, botId: schedules.botId,
     digestAt,
+    completion: sql<"proposed_done" | null>`case when ${runs.status} = 'completed' and ${runs.routineOutcome}->>'proposeDone' = 'true'
+      then 'proposed_done' end`,
     summary: sql<string | null>`case when ${runs.status} = 'completed' then ${runs.routineOutcome}->>'summary' end` }).from(scheduleFires)
     .innerJoin(schedules, and(eq(schedules.id, scheduleFires.scheduleId), eq(schedules.userId, scheduleFires.userId), eq(schedules.notify, true)))
     .innerJoin(runs, matchesRoutineRun())
@@ -39,7 +41,7 @@ export async function reconcileRoutineNotifications(db: Db, digestUtcHour = 8) {
       sql`(${digestAt} is null or ${digestAt} <= clock_timestamp())`,
       sql`not exists (select 1 from ${routineNotifications} where ${routineNotifications.userId} = ${scheduleFires.userId} and ${routineNotifications.threadId} = ${runs.threadId} and ${routineNotifications.runId} = ${runs.id} and ${routineNotifications.outcome} = ${runs.status})`))
     .orderBy(scheduleFires.userId, runs.threadId, runs.id).limit(100);
-  for (const { summary, digestAt, ...scope } of candidates) await db.transaction(async (tx) => {
+  for (const { summary, digestAt, completion, ...scope } of candidates) await db.transaction(async (tx) => {
     const links = await tx.select({ routine: schedules }).from(scheduleFires).innerJoin(schedules, and(eq(schedules.id, scheduleFires.scheduleId), eq(schedules.userId, scope.userId), eq(schedules.notify, true)))
       .innerJoin(runs, matchesRoutineRun())
       .where(and(eq(scheduleFires.userId, scope.userId), eq(runs.id, scope.runId), eq(runs.threadId, scope.threadId), sql`coalesce(${runs.finishedAt}, ${runs.createdAt}) >= ${schedules.notifyAfter}`)).orderBy(schedules.id).limit(5);
@@ -56,8 +58,9 @@ export async function reconcileRoutineNotifications(db: Db, digestUtcHour = 8) {
       await addToRoutineDigest(tx, { ...scope, title, preview }, digestAt);
       return;
     }
-    const [notification] = await tx.insert(routineNotifications).values({ ...scope, title, preview }).onConflictDoNothing().returning();
+    const [notification] = await tx.insert(routineNotifications).values({ ...scope, title, preview, completion }).onConflictDoNothing().returning();
     if (!notification) return;
+    if (completion) await publishChanges(tx, [{ userIds: [scope.userId], change: { topic: "thread", id: scope.threadId } }]);
     if (scope.outcome === "completed" && !preview) return;
     const bindingIds = [...new Set(links.flatMap(({ routine }) => routine.notificationBindingIds))];
     let skipped = 0;
@@ -100,15 +103,32 @@ async function addToRoutineDigest(tx: DbTransaction, notice: RoutineNotice, dige
     .where(and(eq(routineNotifications.id, digest.id), eq(routineNotifications.userId, notice.userId)));
 }
 
-export async function listRoutineNotifications(db: Db, input: { userId: string; botId?: string; limit: number; cursor?: string }) {
-  const visible = and(eq(routineNotifications.userId, input.userId), eq(routineNotifications.digestMember, false), input.botId ? eq(routineNotifications.botId, input.botId) : undefined);
-  const rows = await db.select().from(routineNotifications).where(and(visible, input.cursor ? sql`(${routineNotifications.createdAt}, ${routineNotifications.id}) < (select created_at, id from ${routineNotifications} where id = ${input.cursor} and user_id = ${input.userId} and not digest_member ${input.botId ? sql`and bot_id = ${input.botId}` : sql``})` : undefined)).orderBy(desc(routineNotifications.createdAt), desc(routineNotifications.id)).limit(input.limit + 1);
+export async function listRoutineNotifications(db: Db, input: { userId: string; botId?: string; limit: number; cursor?: string; completion?: "proposed_done" }) {
+  const visible = and(eq(routineNotifications.userId, input.userId), eq(routineNotifications.digestMember, false),
+    input.botId ? eq(routineNotifications.botId, input.botId) : undefined,
+    input.completion ? eq(routineNotifications.completion, input.completion) : undefined);
+  const rows = await db.select().from(routineNotifications).where(and(visible, input.cursor ? sql`(${routineNotifications.createdAt}, ${routineNotifications.id}) < (select created_at, id from ${routineNotifications} where id = ${input.cursor} and ${visible})` : undefined)).orderBy(desc(routineNotifications.createdAt), desc(routineNotifications.id)).limit(input.limit + 1);
   const [unread] = await db.select({ count: sql<number>`count(*)::int` }).from(routineNotifications).where(and(visible, eq(routineNotifications.read, false)));
-  return { notifications: rows.slice(0, input.limit).map((row) => ({ id: row.id, botId: row.botId, threadId: row.threadId, runId: row.runId, title: row.title, preview: row.preview, outcome: row.outcome, read: row.read, externalSkipped: row.externalSkipped, createdAt: row.createdAt.toISOString() })), unread: unread!.count, nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null };
+  return { notifications: rows.slice(0, input.limit).map((row) => ({ id: row.id, botId: row.botId, threadId: row.threadId, runId: row.runId, title: row.title, preview: row.preview, outcome: row.outcome, read: row.read, externalSkipped: row.externalSkipped, completion: row.completion ?? undefined, createdAt: row.createdAt.toISOString() })), unread: unread!.count, nextCursor: rows.length > input.limit ? rows[input.limit - 1]!.id : null };
 }
 export async function markRoutineNotification(db: Db, userId: string, id: string, read: boolean): Promise<boolean> {
   return (await db.update(routineNotifications).set({ read }).where(and(eq(routineNotifications.userId, userId),
     eq(routineNotifications.digestMember, false), eq(routineNotifications.id, id))).returning({ id: routineNotifications.id })).length > 0;
+}
+
+export async function confirmRoutineCompletion(db: Db, userId: string, id: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const scope = and(eq(routineNotifications.userId, userId), eq(routineNotifications.id, id));
+    const [updated] = await tx.update(routineNotifications).set({ completion: "done", read: true })
+      .where(and(scope, eq(routineNotifications.completion, "proposed_done"))).returning({ threadId: routineNotifications.threadId });
+    if (updated) {
+      await publishChanges(tx, [{ userIds: [userId], change: { topic: "thread", id: updated.threadId } }]);
+      return true;
+    }
+    const [confirmed] = await tx.select({ id: routineNotifications.id }).from(routineNotifications)
+      .where(and(scope, eq(routineNotifications.completion, "done")));
+    return Boolean(confirmed);
+  });
 }
 export async function heartbeatWorker(db: Db, id: string, ready: boolean) {
   await db.insert(workerHeartbeats).values({ id, ready }).onConflictDoUpdate({ target: workerHeartbeats.id, set: { ready, heartbeatAt: sql`clock_timestamp()` } });

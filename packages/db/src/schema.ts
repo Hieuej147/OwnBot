@@ -920,9 +920,11 @@ export const routineNotifications = pgTable("routine_notifications", {
   title: text("title").notNull(), preview: text("preview").notNull().default(""), read: boolean("read").notNull().default(false), externalSkipped: integer("external_skipped").notNull().default(0),
   digestAt: timestamp("digest_at", { withTimezone: true }),
   digestMember: boolean("digest_member").notNull().default(false),
+  completion: text("completion").$type<import("@ownbot/contracts").NotificationCompletion>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique("routine_notifications_run_outcome_unique").on(table.userId, table.threadId, table.runId, table.outcome),
+  check("routine_notifications_completion_check", sql`${table.completion} is null or ${table.completion} in ('proposed_done', 'done')`),
   uniqueIndex("routine_notifications_digest_unique").on(table.userId, table.botId, table.digestAt)
     .where(sql`${table.digestAt} is not null and not ${table.digestMember}`),
   foreignKey({ name: "routine_notifications_thread_context_fk", columns: [table.threadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),

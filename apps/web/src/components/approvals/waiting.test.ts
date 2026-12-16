@@ -7,6 +7,7 @@ import WaitingForYou from "./waiting";
 
 const mocks = vi.hoisted(() => ({
   items: [] as ApprovalInboxItem[], takeovers: [] as { botId: string; takeoverId: string }[],
+  proposals: [] as { id: string; botId: string; threadId: string; preview: string }[], complete: vi.fn(),
   role: "owner" as UserRole, pollTakeovers: vi.fn(), save: vi.fn(), answer: vi.fn(),
 }));
 vi.mock("../../lib/auth/queries", () => ({ useMe: () => ({ data: { role: mocks.role } }) }));
@@ -19,6 +20,24 @@ vi.mock("../../lib/panel/computer-queries", () => ({
     return { data: { items: mocks.takeovers } };
   },
 }));
+vi.mock("../../lib/notifications/use-notifications", () => ({
+  useRoutineCompletions: () => ({ pending: { data: mocks.proposals }, confirm: { mutate: mocks.complete } }),
+}));
+
+test("the global inbox asks the person to confirm a completion proposal from another thread", async () => {
+  mocks.items = [];
+  mocks.proposals = [{ id: "notice", botId: "bot", threadId: "other-thread", preview: "The report is ready." }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    expect(mounted.container.textContent).toContain("The report is ready.");
+    expect(mounted.container.querySelector("a")?.getAttribute("href")).toContain("other-thread");
+    await click(button(mounted.container, "Confirm completion"));
+    expect(mocks.complete).toHaveBeenCalledExactlyOnceWith("notice");
+  } finally {
+    mocks.proposals = [];
+    mounted.unmount();
+  }
+});
 
 test.each([
   ["run_command", "approval_required", undefined, "Always allow"],

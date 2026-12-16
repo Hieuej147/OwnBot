@@ -5,7 +5,11 @@ export const RoutineOutcomeSchema = z.object({
   notify: z.boolean().describe("Whether this routine has an update worth surfacing."),
   urgency: z.enum(["now", "digest", "none"]).describe("Show the update now, include it in the next daily digest, or finish quietly."),
   summary: z.string().trim().min(1).max(500).optional().describe("A short summary for the notification."),
-}).strict();
+  proposeDone: z.boolean().optional().describe("Ask the owner to confirm that the reported work is complete."),
+}).strict().refine((outcome) => !outcome.proposeDone || (outcome.notify && outcome.urgency === "now"), {
+  message: "A completion proposal needs an immediate notification",
+  path: ["proposeDone"],
+});
 export type RoutineOutcome = z.infer<typeof RoutineOutcomeSchema>;
 
 export function routineOutcomeIsQuiet(outcome: RoutineOutcome | null): boolean {
