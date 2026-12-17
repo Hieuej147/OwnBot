@@ -1,8 +1,7 @@
 import { createInterface } from "node:readline";
 import { createReadStream, writeFileSync, writeSync } from "node:fs";
 
-const protocol = process.argv[2];
-const eofReceipt = process.argv[3];
+const [protocol, scenario] = process.argv.slice(2);
 const send = (message) => writeSync(1, `${JSON.stringify(message)}\n`);
 const rpc = (id, result) => send({ jsonrpc: "2.0", id, result });
 const choice = (value) => ({ value, name: value });
@@ -32,6 +31,8 @@ for await (const line of createInterface({ input: createReadStream("", { fd: 0, 
           defaultReasoningEffort: "high", token: "sensitive-token" }], nextCursor: "next" });
     }
   } else if (protocol === "acp") {
+    const publishConfigUpdate = scenario === "publish-config-update";
+    const models = publishConfigUpdate ? ["local", "large", "plain"] : ["local", "large"];
     const config = (current, listed) => [
       select("provider", "model", "service", [choice("service")]),
       select("model", "model", current, [{ group: "picked", name: "Picked", options: listed.map(choice) }]),
@@ -42,12 +43,27 @@ for await (const line of createInterface({ input: createReadStream("", { fd: 0, 
       if (frame.params.mcpServers.length) throw Error("Discovery cannot connect tools");
       opening++;
       rpc(frame.id, {
-        sessionId: `probe-${opening}`, configOptions: config("local", opening === 1 ? ["local"] : ["local", "large"]),
-        models: { currentModelId: "local", availableModels: opening === 1 ? [{ modelId: "local", name: "Local" }] : [] },
+        sessionId: `probe-${opening}`, configOptions: config("local", opening === 1 ? ["local"] : models),
+        models: { currentModelId: "local", availableModels: opening === 1 ? [{ modelId: "local", name: "Local" }]
+          : publishConfigUpdate ? [
+            { modelId: "local", name: "local" },
+            { modelId: "large", name: "large" },
+            { modelId: "plain", name: "Plain", _meta: { supportsReasoningEffort: false, reasoningEfforts: ["high"] } },
+          ] : [] },
       });
     } else if (frame.method === "session/set_config_option") {
       if (frame.params.configId !== "model") throw Error("Wrong model option");
-      rpc(frame.id, { configOptions: config(frame.params.value, ["local", "large"]) });
+      if (frame.params.value === "plain") throw Error("Unexpected switch to a model without effort support");
+      const configOptions = config(frame.params.value, models);
+      if (publishConfigUpdate) {
+        send({ jsonrpc: "2.0", method: "session/update", params: {
+          sessionId: frame.params.sessionId,
+          update: { sessionUpdate: "config_option_update", configOptions },
+        } });
+        rpc(frame.id, {});
+      } else {
+        rpc(frame.id, { configOptions });
+      }
     }
   } else if (protocol === "pi") {
     let data;
@@ -75,8 +91,8 @@ for await (const line of createInterface({ input: createReadStream("", { fd: 0, 
     }
   }
 }
-if (eofReceipt) {
+if (protocol === "claude" && scenario) {
   const diagnostic = `${"x".repeat(1023)}\n`;
   for (let i = 0; i < 1024; i++) writeSync(1, diagnostic);
-  writeFileSync(eofReceipt, "stdin closed");
+  writeFileSync(scenario, "stdin closed");
 }

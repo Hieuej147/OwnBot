@@ -151,6 +151,7 @@ export {
   FETCH_URL_TOOL, WEB_SEARCH_TOOL, TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL, providerWebTool, reportsProviderUsage, HTML_RENDER_ARGUMENT_MAX_BYTES,
   SKILL_PROVIDER_RESPONSE_MAX_BYTES, SKILL_READ_TOOLS, A2UI_TOOLS, UI_SHOW_TOOL, HTML_RENDER_TOOL, storedCallTarget,
 } from "@ownbot/contracts";
+export { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "@ownbot/contracts";
 export type { OwnBotToolNamespace, ProviderId, ThinkingLevel } from "@ownbot/contracts";
 export { providerCompaction } from "@ownbot/contracts";
 export { CLAUDE_QUESTION_TOOL, InterruptQuestionsSchema, type InterruptQuestions, type CliQuestionResult } from "@ownbot/contracts";

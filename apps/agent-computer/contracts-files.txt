@@ -1,4 +1,5 @@
 a2ui.ts
+acp-configuration.ts
 api-keys.ts
 approvals.ts
 artifacts.ts

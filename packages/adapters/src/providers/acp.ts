@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type Client, type McpServer, type SessionConfigOption, type SessionModeState, type ToolCallUpdate } from "@agentclientprotocol/sdk";
+import { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "@ownbot/adapter-kit";
 import { AgentStdioError, CliSessionMissingError, SandboxRequestError, SandboxUnavailableError, FETCH_URL_TOOL, HTML_RENDER_ARGUMENT_MAX_BYTES, RUN_AGENT_TOOL, WEB_SEARCH_TOOL, contextUsage, isProviderMcpLoadFailure, ownBotToolNamespace, providerWebTool, PROVIDER_RUN_ERROR_MESSAGES, type ProviderEvent, type ProviderProcess, type ProviderSession, type ProviderSessionFactory, type ProviderStart, type ThinkingLevel } from "@ownbot/adapter-kit";
 import { providerMcpEndpoints, streamedRichUiTool } from "../provider-mcp.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
@@ -24,22 +25,14 @@ type Setup = {
 };
 type EffortChoice = string | { value?: string; reasoningEffort?: string };
 
-function selectOptions(options: SessionConfigOption[], ...categories: string[]) {
-  return options.flatMap((option) => {
-    if (option.type !== "select" || !categories.includes(option.category ?? option.id)) return [];
-    const values = option.options.flatMap((item) => "options" in item ? item.options.map((value) => value.value) : [item.value]);
-    return [{ id: option.id, current: option.currentValue, values }];
-  });
-}
-
 async function configureAskingMode(connection: ClientSideConnection, sessionId: string, setup: Setup, mode: string) {
   // ACP mode ids are agent-defined. Use the configurable mode first, then the legacy mode API.
-  const configured = selectOptions(setup.configOptions ?? [], "mode")[0];
+  const configured = acpSelectOptions(setup.configOptions ?? [], "mode")[0];
   if (configured) {
     if (configured.current === mode) return;
-    if (!configured.values.includes(mode)) throw new Error("The ACP agent did not offer its asking mode");
+    if (!configured.choices.some(({ value }) => value === mode)) throw new Error("The ACP agent did not offer its asking mode");
     const result = await connection.setSessionConfigOption({ sessionId, configId: configured.id, value: mode });
-    if (!selectOptions(result.configOptions, "mode").some(({ id, current }) => id === configured.id && current === mode)) {
+    if (!acpSelectOptions(result.configOptions, "mode").some(({ id, current }) => id === configured.id && current === mode)) {
       throw new Error("The ACP agent did not apply its asking mode");
     }
   } else if (setup.modes && setup.modes.currentModeId !== mode) {
@@ -48,14 +41,10 @@ async function configureAskingMode(connection: ClientSideConnection, sessionId: 
   }
 }
 
-function effortValue(values: unknown, level: ThinkingLevel) {
-  if (!Array.isArray(values)) return;
-  const wires = values.filter((value): value is string => typeof value === "string");
-  const aliases: Partial<Record<ThinkingLevel, string[]>> = {
-    none: ["off"], high: ["thinking"], xhigh: ["extra_high", "very_high"],
-  };
+function effortValue(wires: readonly string[] | undefined, level: ThinkingLevel) {
+  if (!wires) return;
   return wires.find((value) => value.toLowerCase() === level)
-    ?? wires.find((value) => aliases[level]?.includes(value.toLowerCase().replaceAll("-", "_")));
+    ?? wires.find((value) => acpThinkingLevel(value) === level);
 }
 
 /** The selected model is not among the models the agent offers (an account change can drop it). */
@@ -69,14 +58,14 @@ class AcpModelUnavailableError extends Error {
 async function configureSession(connection: ClientSideConnection, sessionId: string, setup: Setup,
   getConfig: () => SessionConfigOption[] | undefined, model?: string | null, effort?: ThinkingLevel | null) {
   let config = getConfig() ?? setup.configOptions ?? [];
-  const modelOptions = selectOptions(config, "model");
-  const modelOption = model ? modelOptions.find((option) => option.values.includes(model))
+  const modelOptions = acpSelectOptions(config, "model");
+  const modelOption = model ? modelOptions.find((option) => option.choices.some(({ value }) => value === model))
     ?? (!setup.models?.availableModels?.length ? modelOptions.find((option) => option.id === "model") : undefined) : undefined;
   let current = setup.models?.currentModelId ?? modelOptions[0]?.current;
   // Only an agent that lists its models can say a model is gone; one that lists none keeps the old path.
   const offered = [
     ...(setup.models?.availableModels ?? []).map((entry) => entry.modelId),
-    ...modelOptions.flatMap((option) => option.values),
+    ...modelOptions.flatMap((option) => option.choices.map(({ value }) => value)),
   ];
   if (model && offered.length && model !== current && !offered.includes(model)) throw new AcpModelUnavailableError();
   const setLegacyModel = (modelId: string, wire?: string) => connection.request<Setup>("session/set_model", {
@@ -87,8 +76,7 @@ async function configureSession(connection: ClientSideConnection, sessionId: str
     const result = modelOption
       ? await connection.setSessionConfigOption({ sessionId, configId: modelOption.id, value: model })
       : await setLegacyModel(model);
-    const published = getConfig();
-    config = result?.configOptions ?? (published !== previousConfig ? published : undefined) ?? [];
+    config = acpConfigAfterChange(result?.configOptions, previousConfig, getConfig()) ?? [];
     current = model;
   } else if (model) {
     current = model;
@@ -99,14 +87,13 @@ async function configureSession(connection: ClientSideConnection, sessionId: str
   const metadata = entry?._meta;
   if (metadata?.supportsReasoningEffort !== false) {
     const perModel = metadata?.reasoningEfforts ?? entry?.supportedReasoningEfforts;
-    const advertised = Array.isArray(perModel) ? perModel.map((value) => typeof value === "string" ? value : value?.value ?? value?.reasoningEffort) : [];
-    const modelEffort = current && effortValue(advertised, effort);
+    const modelEffort = current && effortValue(acpReasoningValues(perModel), effort);
     if (current && modelEffort) {
       await setLegacyModel(current, modelEffort);
       return;
     }
-    const thought = selectOptions(config, "thought_level", "effort", "reasoning_effort")[0];
-    const value = effortValue(thought?.values, effort);
+    const thought = acpSelectOptions(config, ...ACP_REASONING_CATEGORIES)[0];
+    const value = effortValue(thought?.choices.map((choice) => choice.value), effort);
     if (thought && value) {
       if (thought.current !== value) await connection.setSessionConfigOption({ sessionId, configId: thought.id, value });
       return;

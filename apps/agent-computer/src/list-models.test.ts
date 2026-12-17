@@ -48,6 +48,15 @@ test("a repeated Codex pagination cursor fails without forwarding provider outpu
   await expect(discover("codex", "loop")).rejects.toMatchObject({ code: 1, stdout: "", stderr: "" });
 });
 
+test("ACP discovery reads model effort from a configuration update before the switch result", async () => {
+  const { stdout } = await discover("acp", "acp", { OWNBOT_MODEL_CATALOG_SETTLE_MS: "20" }, ["publish-config-update"]);
+  expect(ProviderModelsSchema.parse(JSON.parse(stdout)).models).toEqual([
+    { id: "local", name: "local", efforts: ["none"], defaultEffort: "none", isDefault: true },
+    { id: "large", name: "large", efforts: ["xhigh"], defaultEffort: "xhigh", isDefault: false },
+    { id: "plain", name: "Plain", efforts: [], isDefault: false },
+  ]);
+});
+
 test("a successful model probe lets the CLI finish cleanup after stdin closes", async () => {
   const dir = await mkdtemp(join(process.cwd(), ".model-probe-"));
   const receipt = join(dir, "eof");
