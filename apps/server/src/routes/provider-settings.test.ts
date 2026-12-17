@@ -39,7 +39,7 @@ test("provider settings allow host managers to send a login code", async () => {
   expect((await preferences()).status).toBe(403);
   expect(configureUpdates).not.toHaveBeenCalled();
   const runtimeActions = [
-    { action: "check" }, { action: "install", version: "2.1.263" }, { action: "update", version: "2.1.264" },
+    { action: "check" }, { action: "refresh_models" }, { action: "install", version: "2.1.263" }, { action: "update", version: "2.1.264" },
     { action: "rollback", version: "2.1.262" }, { action: "skip", version: "2.1.264" },
   ];
   const runtimeAction = (body: object) => app.request("/api/provider-settings/claude", {

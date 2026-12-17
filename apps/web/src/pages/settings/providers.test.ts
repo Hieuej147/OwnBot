@@ -125,10 +125,12 @@ test("runtime actions depend on the host role independently of the update prefer
   const codex: ProviderSetting = { ...ordinary, id: "codex", updateVersion: "9.9.9", previousVersion: "0.160.0" };
   const container = await render([codex], "#provider-codex");
   expect(button(container, "Update").disabled).toBe(false);
+  expect(button(container, "Refresh models").disabled).toBe(false);
 
   useMe.mockReturnValue({ data: { role: "admin" } });
   await mounted!.rerender(page("#provider-codex"));
   expect(() => button(container, "Update")).toThrow("no button named Update");
+  expect(() => button(container, "Refresh models")).toThrow("no button named Refresh models");
   expect(() => button(container, "Roll back to v0.160.0")).toThrow("no button named Roll back");
   expect(button(container, "Disconnect").disabled).toBe(false);
 });
