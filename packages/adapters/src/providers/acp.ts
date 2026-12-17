@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ClientSideConnection, PROTOCOL_VERSION, ndJsonStream, type Client, type McpServer, type SessionConfigOption, type SessionModeState, type ToolCallUpdate } from "@agentclientprotocol/sdk";
 import { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "@ownbot/adapter-kit";
-import { AgentStdioError, CliSessionMissingError, SandboxRequestError, SandboxUnavailableError, FETCH_URL_TOOL, HTML_RENDER_ARGUMENT_MAX_BYTES, RUN_AGENT_TOOL, WEB_SEARCH_TOOL, contextUsage, isProviderMcpLoadFailure, ownBotToolNamespace, providerWebTool, PROVIDER_RUN_ERROR_MESSAGES, type ProviderEvent, type ProviderProcess, type ProviderSession, type ProviderSessionFactory, type ProviderStart, type ThinkingLevel } from "@ownbot/adapter-kit";
+import { AgentStdioError, CliSessionMissingError, SandboxRequestError, SandboxUnavailableError, FETCH_URL_TOOL, HTML_RENDER_ARGUMENT_MAX_BYTES, RUN_AGENT_TOOL, WEB_SEARCH_TOOL, contextUsage, isProviderMcpLoadFailure, providerPlan, ownBotToolNamespace, providerWebTool, PROVIDER_RUN_ERROR_MESSAGES, type ProviderEvent, type ProviderProcess, type ProviderSession, type ProviderSessionFactory, type ProviderStart, type ThinkingLevel } from "@ownbot/adapter-kit";
 import { providerMcpEndpoints, streamedRichUiTool } from "../provider-mcp.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
 
@@ -321,6 +321,10 @@ export function acpSession(args: readonly string[], options: {
           if (!mcpFailed) answer(update.content.text);
         }
         else if (update.sessionUpdate === "agent_thought_chunk" && update.content.type === "text") events.push({ type: "reasoning", delta: update.content.text });
+        else if (update.sessionUpdate === "plan") {
+          const plan = providerPlan(update.entries, "content", "status");
+          if (plan) events.push(plan);
+        }
         else if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
           const id = update.toolCallId;
           const previous = richCalls.get(id);

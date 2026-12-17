@@ -4,6 +4,7 @@ import { z } from "zod";
 import { RichUiSurfaceHeaderSchema } from "./a2ui.ts";
 import { AttachmentsSchema } from "./artifacts.ts";
 import { StoredActivitySchema } from "./activity.ts";
+import { PlanActivitySchema } from "./plan.ts";
 import { BotMemoryChangeSchema } from "./bot-memories.ts";
 import { BotMailboxEntrySchema, BotMessageViewSchema } from "./bot-messaging.ts";
 import { INTERRUPT_KINDS } from "./interrupts.ts";
@@ -78,6 +79,8 @@ export const ThreadHistoryMessageSchema = z.object({
   attachments: AttachmentsSchema.optional(),
   toolCalls: z.array(StoredToolCallSchema).optional(),
   surfaces: z.array(RichUiSurfaceHeaderSchema).optional(),
+  /** Assistant, the first of its run: the latest plan the run showed (AG-UI PLAN activity). */
+  plan: PlanActivitySchema.optional(),
   teachDraft: TeachDraftCardSchema.optional(),
   toolCallId: z.string().optional(),
   error: z.string().optional(),

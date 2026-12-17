@@ -35,6 +35,16 @@ export function fakeCodexAppServer(send, log) {
       send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
       return;
     }
+    if (text === "plan") {
+      const plan = (steps) => send({ method: "turn/plan/updated", params: { ...scope, explanation: null, plan: steps } });
+      plan([{ step: "Thu thập số liệu", status: "inProgress" }, { step: "Viết báo cáo", status: "pending" }]);
+      // Another turn's plan is not this run's.
+      send({ method: "turn/plan/updated", params: { threadId, turnId: "turn-other", explanation: null, plan: [{ step: "Other", status: "pending" }] } });
+      plan([{ step: "Thu thập số liệu", status: "completed" }, { step: "Viết báo cáo", status: "completed" }, { step: "", status: "pending" }]);
+      send({ method: "item/agentMessage/delta", params: { ...scope, itemId: "m1", delta: "Done." } });
+      send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+      return;
+    }
     const item = (method, item) => send({ method, params: { ...scope, item } });
     item("item/started", { type: "reasoning", id: "r1", summary: [], content: [] });
     send({ method: "item/reasoning/summaryTextDelta", params: { ...scope, itemId: "r1", delta: "planning", summaryIndex: 0 } });

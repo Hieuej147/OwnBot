@@ -54,4 +54,22 @@ describe("foldResumeEvents", () => {
       { type: EventType.RUN_FINISHED, threadId: "thread-1", runId: "run-1", outcome: { type: "interrupt", interrupts: [{ id: "i", reason: "approved" }] } },
     ] as BaseEvent[]).status).toEqual({ type: "complete", reason: "unknown" });
   });
+
+  test("a plan is one part where it first showed, replaced by each snapshot; a subagent plan is not the run's", () => {
+    const snapshot = (statuses: string[], extra: Record<string, unknown> = {}) => ({ type: EventType.ACTIVITY_SNAPSHOT, messageId: "plan-1", activityType: "PLAN", replace: true,
+      content: { steps: statuses.map((status, index) => ({ title: `Bước ${index + 1}`, status })) }, ...extra });
+    const result = foldResumeEvents([
+      snapshot(["in_progress", "pending"]),
+      { type: EventType.TEXT_MESSAGE_START, messageId: "assistant-1", role: "assistant" },
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "assistant-1", delta: "Working" },
+      snapshot(["completed", "in_progress"]),
+      snapshot(["pending"], { subagentRunId: "sub-1", messageId: "plan-sub" }),
+      { ...snapshot(["completed"]), content: { steps: [] } },
+      { type: EventType.RUN_FINISHED, threadId: "thread-1", runId: "run-1", outcome: { type: "success" } },
+    ] as BaseEvent[]);
+    expect(result.content).toEqual([
+      { type: "data", name: "agui-activity/PLAN", data: { steps: [{ title: "Bước 1", status: "completed" }, { title: "Bước 2", status: "in_progress" }] } },
+      { type: "text", text: "Working" },
+    ]);
+  });
 });

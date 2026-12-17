@@ -1,4 +1,4 @@
-import { ContextCompactedSchema, ContextUsageSchema, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
+import { ContextCompactedSchema, ContextUsageSchema, planFromEntries, type PlanActivity, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
 import { setTimeout as delay } from "node:timers/promises";
 
 export const CLI_HAND_OFF_DONE = "The person did this themselves. Do not repeat this action.";
@@ -37,10 +37,22 @@ export type ProviderEvent =
   | { type: "tool-result"; requestId: string; content: string; failed: boolean }
   | { type: "activity"; id: string; tool: string; input?: unknown; phase: "started" | "completed" | "failed" | "blocked"; output?: unknown }
   | { type: "session"; sessionId: string }
+  /** The provider's whole plan or todo list, replacing the previous one (contracts plan.ts). */
+  | { type: "plan"; plan: PlanActivity }
   | { type: "usage"; usage: ProviderUsage }
   | ({ type: "context_usage" } & ContextUsage)
   | ({ type: "compacted" } & ContextCompacted)
   | { type: "done" };
+
+/** A plan event from a provider's list of entries, as its own fields name them; undefined when no entry is usable. */
+export function providerPlan(entries: unknown, title: string, status: string): Extract<ProviderEvent, { type: "plan" }> | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  const plan = planFromEntries(entries.map((entry: unknown) => {
+    const fields = typeof entry === "object" && entry !== null ? entry as Record<string, unknown> : {};
+    return { title: fields[title], status: fields[status] };
+  }));
+  return plan ? { type: "plan", plan } : undefined;
+}
 
 export function contextUsage(usedTokens: unknown, contextWindow: unknown): Extract<ProviderEvent, { type: "context_usage" }> | undefined {
   const parsed = ContextUsageSchema.safeParse({ usedTokens, contextWindow });
@@ -154,5 +166,5 @@ export {
 export { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "@ownbot/contracts";
 export type { OwnBotToolNamespace, ProviderId, ThinkingLevel } from "@ownbot/contracts";
 export { providerCompaction } from "@ownbot/contracts";
-export { CLAUDE_QUESTION_TOOL, InterruptQuestionsSchema, type InterruptQuestions, type CliQuestionResult } from "@ownbot/contracts";
+export { CLAUDE_QUESTION_TOOL, CLAUDE_TODO_TOOL, InterruptQuestionsSchema, type InterruptQuestions, type CliQuestionResult } from "@ownbot/contracts";
 export type { CompactionCapability } from "@ownbot/contracts";

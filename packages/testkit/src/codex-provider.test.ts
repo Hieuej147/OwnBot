@@ -243,3 +243,18 @@ test("Codex reasoning timing includes time before the first delta", async () => 
     clock.mockRestore();
   }
 });
+
+test("Codex plan updates of the running turn become whole plans", async () => {
+  const signal = new AbortController().signal;
+  const session = await codex({ launch: fakeLaunch(), tools: recordingTools(), signal });
+  const plans = [];
+  try {
+    for await (const event of session.turn({ signal, text: "plan" })) if (event.type === "plan") plans.push(event.plan);
+  } finally {
+    await session.close();
+  }
+  expect(plans).toEqual([
+    { steps: [{ title: "Thu thập số liệu", status: "in_progress" }, { title: "Viết báo cáo", status: "pending" }] },
+    { steps: [{ title: "Thu thập số liệu", status: "completed" }, { title: "Viết báo cáo", status: "completed" }] },
+  ]);
+});

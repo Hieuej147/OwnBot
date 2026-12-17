@@ -9,6 +9,9 @@ import {
   AttachmentsSchema,
   SANDBOX_COMMAND_ACTIVITY,
   SandboxCommandActivitySchema,
+  PLAN_ACTIVITY,
+  PlanActivitySchema,
+  type PlanActivity,
   type StoredActivity,
   type StoredProviderState,
   applySandboxCommandPatch,
@@ -124,6 +127,8 @@ function projectionState() {
     // Sandbox command activities are also indexed by the call whose result takes them.
     activities: new Map<string, StoredActivity>(),
     activityOfCall: new Map<string, string>(),
+    // The latest PLAN snapshot of each run; it goes on the run's first assistant message.
+    plans: new Map<string, PlanActivity>(),
   };
 }
 
@@ -165,7 +170,7 @@ export function projectMessages(events: readonly StoredEvent[]): ProjectedMessag
 }
 
 function applyMessageEvents(events: readonly StoredEvent[], state: ReturnType<typeof projectionState>): void {
-  const { byId, toolCallOwners, chunkLanes, reasoningSpans, activities, activityOfCall } = state;
+  const { byId, toolCallOwners, chunkLanes, reasoningSpans, activities, activityOfCall, plans } = state;
 
   const open =(message: ProjectedMessage): ProjectedMessage => {
     const existing = byId.get(message.id);
@@ -399,6 +404,11 @@ function applyMessageEvents(events: readonly StoredEvent[], state: ReturnType<ty
         break;
       }
       case "ACTIVITY_SNAPSHOT": {
+        if (stringField(payload, "activityType") === PLAN_ACTIVITY) {
+          const plan = PlanActivitySchema.safeParse(field(payload, "content"));
+          if (plan.success && event.runId !== null && stringField(payload, "subagentRunId") === undefined) plans.set(event.runId, plan.data);
+          break;
+        }
         if (stringField(payload, "activityType") === A2UI_ACTIVITY) {
           const surface = readA2uiActivity({
             activityType: A2UI_ACTIVITY, messageId: field(payload, "messageId"),
@@ -518,6 +528,17 @@ function applyMessageEvents(events: readonly StoredEvent[], state: ReturnType<ty
         break;
     }
   }
+  if (plans.size) {
+    // Messages come out in open order: the first top-level assistant message of a run takes its plan.
+    const anchored = new Set<string>();
+    for (const message of byId.values()) {
+      if (message.role !== "assistant" || message.runId === null || message.subagentRunId !== undefined || anchored.has(message.runId)) continue;
+      const plan = plans.get(message.runId);
+      if (!plan) continue;
+      anchored.add(message.runId);
+      message.plan = plan;
+    }
+  }
 }
 
 /** Reuse one run's projection across writes. Discard speculative state after a rollback. */
@@ -559,11 +580,13 @@ function touchedProjectedContents(messages: Iterable<ProjectedMessage>, written:
   const messageIds = new Set<string>();
   const toolCallIds = new Set<string>();
   const subagentRunIds = new Set<string>();
+  const planRuns = new Set<string>();
   for (const event of written) {
     for (const name of ["messageId", "parentMessageId"]) {
       const id = stringField(event.payload, name);
       if (id !== undefined) messageIds.add(id);
     }
+    if (event.type === "ACTIVITY_SNAPSHOT" && stringField(event.payload, "activityType") === PLAN_ACTIVITY && event.runId !== null) planRuns.add(event.runId);
     if (event.type === "ACTIVITY_SNAPSHOT" && stringField(event.payload, "activityType") === A2UI_ACTIVITY) {
       const anchor = stringField(field(event.payload, "content"), "anchorMessageId");
       if (anchor !== undefined) messageIds.add(anchor);
@@ -587,7 +610,7 @@ function touchedProjectedContents(messages: Iterable<ProjectedMessage>, written:
     .filter(
       (message) =>
         message.role !== "user" &&
-        (messageIds.has(message.id) ||
+        (messageIds.has(message.id) || (message.plan !== undefined && message.runId !== null && planRuns.has(message.runId)) ||
           (message.toolCalls ?? []).some((call) => toolCallIds.has(call.id)) ||
           (message.subagents ?? []).some((subagent) => subagentRunIds.has(subagent.subagentRunId))),
     )

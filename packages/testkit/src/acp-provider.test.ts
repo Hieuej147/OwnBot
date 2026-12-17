@@ -540,3 +540,11 @@ test("ACP uses session/set_model and the advertised effort spelling for legacy m
     { model: { sessionId: session.sessionId, modelId: "large", _meta: { reasoningEffort: "off" } } },
   ]);
 });
+
+test("ACP plan updates become whole plans", async () => {
+  const { events } = await runFakeTurn("plan", true);
+  expect(events.flatMap((event) => event.type === "plan" ? [event.plan] : [])).toEqual([
+    { steps: [{ title: "Đọc ghi chú", status: "in_progress" }, { title: "Tóm tắt", status: "pending" }] },
+    { steps: [{ title: "Đọc ghi chú", status: "completed" }, { title: "Tóm tắt", status: "completed" }] },
+  ]);
+});

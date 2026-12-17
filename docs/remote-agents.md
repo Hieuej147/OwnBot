@@ -55,6 +55,8 @@ data: {"type":"RUN_FINISHED","threadId":"thread-id-from-request","runId":"run-id
 
 OwnBot also accepts validated reasoning, activity, tool, and interrupt events supported by its [ingress](../packages/runner/src/agui/ingress.ts). Rich UI uses the host’s catalog. See [Agent Kit A2UI helpers](../packages/agent-kit/README.md#render-a-surface).
 
+To show a step plan, send an `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`, a stable `messageId`, and `content: {"steps":[{"title":"…","status":"pending"}]}`. A status is `pending`, `in_progress`, `completed`, or `cancelled`. A plan has 1 to 50 steps, and each title has at most 500 characters. Send the whole plan again with the same `messageId` when it changes. OwnBot refuses a `PLAN` delta, and it refuses an invalid plan before the run continues. The chat shows the latest plan at the start of the answer and stores it with the reply.
+
 ## Call a host tool
 
 1. Choose a tool advertised in `tools`. Stream `TOOL_CALL_START`, `TOOL_CALL_ARGS`, and `TOOL_CALL_END` with a unique call ID.

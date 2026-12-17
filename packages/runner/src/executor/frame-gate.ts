@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventType, type ActivitySnapshotEvent, type BaseEvent } from "@ag-ui/core";
-import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_TOOL, TOOL_CALL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, UiShowResultSchema, isRichUiTool, isA2uiTombstone, readA2uiActivity, readA2uiSurfaceInput, type InternalMessageRole, type UiShowInput, type UiShowResult, PROVIDER_STATE_MAX_BYTES, TOOL_RESULT_MAX_BYTES } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, PLAN_ACTIVITY, PlanActivitySchema, HTML_RENDER_TOOL, TOOL_CALL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, UiShowResultSchema, isRichUiTool, isA2uiTombstone, readA2uiActivity, readA2uiSurfaceInput, type InternalMessageRole, type UiShowInput, type UiShowResult, PROVIDER_STATE_MAX_BYTES, TOOL_RESULT_MAX_BYTES } from "@ownbot/contracts";
 import { canonicalJson, readProviderState } from "@ownbot/core";
 import type { PendingRemoteApproval, RemoteResumed, ResumedCall } from "@ownbot/db";
 import { approvalInterrupt } from "../agui/interrupts.ts";
@@ -295,6 +295,11 @@ export function createFrameGate(options: {
         // Native remote snapshots are consumed by admitRemoteA2ui before the generic frame path.
         // Here only the local command reporter can send activity, up to its call's result.
         if (fields.activityType === A2UI_ACTIVITY || fields.activityType === A2UI_PREVIEW_ACTIVITY) throw new FrameRefusedError("unknown_activity");
+        // A plan is a whole snapshot, from the CLI runner or a remote agent; it has no deltas.
+        if (fields.activityType === PLAN_ACTIVITY) {
+          if (frame.type !== EventType.ACTIVITY_SNAPSHOT || !PlanActivitySchema.safeParse((frame as unknown as { content?: unknown }).content).success) throw new FrameRefusedError("unknown_activity");
+          return frame;
+        }
         const activity = activities.get(fieldOf(frame, "messageId"));
         if (remote || !activity) throw new FrameRefusedError("unknown_activity");
         if (resultsSent.has(activity.toolCallId)) return null;

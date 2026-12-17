@@ -174,3 +174,37 @@ test("the Muse status check asks the host for its account and exits 0 only when 
   // Only the account is read: no device code is asked for.
   expect(signedOut.stdout).toBe("");
 });
+
+test("Muse todo lists of the session become whole plans, and an emptied list is no plan", async () => {
+  const signal = new AbortController().signal;
+  const session = await muse({
+    launch: async () => memoryProviderProcess((send) => (frame) => {
+      if (frame.id === undefined) return;
+      if (frame.method === "initialize") {
+        send({ jsonrpc: "2.0", id: frame.id, result: { schema: { version: 1, fingerprint: "fake" }, grantedCapabilities: [] } });
+      } else if (frame.method === "session/start") {
+        send({ jsonrpc: "2.0", id: frame.id, result: { status: "accepted" } });
+      } else if (frame.method === "turn/start") {
+        const { sessionId, commandId: turnId } = frame.params as { sessionId: string; commandId: string };
+        send({ jsonrpc: "2.0", id: frame.id, result: { status: "accepted", turnId } });
+        const todos = (items: unknown[], id = sessionId) => send({ jsonrpc: "2.0", method: "session/todoListChanged", params: { sessionId: id, items, revision: 1 } });
+        todos([{ text: "Đọc yêu cầu", status: "inProgress", activeForm: "Reading" }, { text: "Trả lời", status: "pending" }]);
+        todos([{ text: "Other session", status: "pending" }], "another-session");
+        todos([{ text: "Đọc yêu cầu", status: "completed" }, { text: "Trả lời", status: "cancelled" }]);
+        todos([]);
+        send({ jsonrpc: "2.0", method: "turn/completed", params: { sessionId, turnId, terminal: "completed" } });
+      }
+    }),
+    tools: recordingTools(), signal,
+  });
+  const plans: unknown[] = [];
+  try {
+    for await (const event of session.turn({ text: "hello", signal })) if (event.type === "plan") plans.push(event.plan);
+  } finally {
+    await session.close();
+  }
+  expect(plans).toEqual([
+    { steps: [{ title: "Đọc yêu cầu", status: "in_progress" }, { title: "Trả lời", status: "pending" }] },
+    { steps: [{ title: "Đọc yêu cầu", status: "completed" }, { title: "Trả lời", status: "cancelled" }] },
+  ]);
+});

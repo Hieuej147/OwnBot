@@ -1,4 +1,4 @@
-import { createReasoningGate, ReasoningSequenceError, RunSubmissionSchema } from "@ownbot/contracts";
+import { createReasoningGate, PLAN_ACTIVITY, ReasoningSequenceError, RunSubmissionSchema } from "@ownbot/contracts";
 import { type BaseEvent, contentHasMedia, contentToText, EventType, type ContentPart, type TokenUsage } from "@ag-ui/core";
 import { EventSchema } from "@ag-ui/core/schemas";
 import { transformChunks, verifyEvents } from "@ag-ui/client";
@@ -462,6 +462,14 @@ export function createIngress(ids: { threadId: string; runId: string }, wireIds?
         // The frame gate validates the entire payload. A malformed surface must not fail the
         // run or claim a message ID in the AG-UI sequence verifier.
         return [{ type: raw.type, ...pick(raw, ["activityType", "messageId", "replace", "content", "patch"]) } as BaseEvent];
+      }
+      // A remote agent's plan (AG-UI PLAN activity). The frame gate checks it is a whole, valid snapshot.
+      if (raw.type === EventType.ACTIVITY_SNAPSHOT && (raw as Fields).activityType === PLAN_ACTIVITY) {
+        if (!started || typeof (raw as Fields).messageId !== "string") {
+          drop(raw.type);
+          return [];
+        }
+        return [{ type: raw.type, ...pick(raw, ["activityType", "messageId", "replace", "content"]) } as BaseEvent];
       }
       if (LEGACY_THINKING_TYPES.has(raw.type) || (!modern && raw.type === EventType.RAW)) {
         drop(raw.type);

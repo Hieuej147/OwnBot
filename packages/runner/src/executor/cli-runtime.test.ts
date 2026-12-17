@@ -1,6 +1,6 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CliSessionMissingError, type ProviderEvent, type ProviderToolResult } from "@ownbot/adapter-kit";
-import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_CHARS, UI_SHOW_ARGUMENT_MAX_BYTES, messagingMemoryContextBlock, PROVIDER_ACTIVITY_TOOL, TOOL_RESULT_MAX_BYTES, type AgentStdioOutput } from "@ownbot/contracts";
+import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_CHARS, UI_SHOW_ARGUMENT_MAX_BYTES, messagingMemoryContextBlock, PLAN_ACTIVITY, PROVIDER_ACTIVITY_TOOL, TOOL_RESULT_MAX_BYTES, type AgentStdioOutput } from "@ownbot/contracts";
 import { expect, test, vi } from "vitest";
 import { createCliRuntime, STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import { openProviderProcess } from "./provider-process.ts";
@@ -189,6 +189,38 @@ test("native activity closes output, emits redacted bounded results and records 
   expect(observe).toHaveBeenCalledExactlyOnceWith({ tool: "Read", toolCallId: call.toolCallId, provider: "claude" });
   expect(permission).toHaveBeenCalledTimes(1);
   expect(answerPermission).toHaveBeenCalledExactlyOnceWith("allow", true);
+  expect(frames.at(-1)?.type).toBe(EventType.RUN_FINISHED);
+});
+
+test("a provider plan becomes one PLAN activity whose snapshots replace each other, with redacted titles", async () => {
+  const token = "sk-ant-" + "x".repeat(40);
+  const observe = vi.fn(async () => {});
+  const frames: Array<BaseEvent & { messageId?: string; activityType?: string; content?: unknown; replace?: boolean }> = [];
+  const runtime = createCliRuntime({
+    provider: "codex",
+    start: async () => ({
+      async *turn(): AsyncGenerator<ProviderEvent> {
+        yield { type: "plan", plan: { steps: [{ title: `Rotate ${token}`, status: "in_progress" }, { title: "Báo cáo", status: "pending" }] } };
+        yield { type: "text", delta: "Working " };
+        yield { type: "plan", plan: { steps: [{ title: "Rotate key", status: "completed" }, { title: "Báo cáo", status: "completed" }] } };
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    cli: { permission: vi.fn(), observe, ask: vi.fn(), approve: async () => null, launch: vi.fn() },
+  }, async (frame) => { frames.push(frame); });
+  const plans = frames.filter((frame) => frame.type === EventType.ACTIVITY_SNAPSHOT);
+  expect(plans.map(({ activityType, content, replace }) => ({ activityType, content, replace }))).toEqual([
+    { activityType: PLAN_ACTIVITY, replace: true, content: { steps: [{ title: "Rotate [redacted]", status: "in_progress" }, { title: "Báo cáo", status: "pending" }] } },
+    { activityType: PLAN_ACTIVITY, replace: true, content: { steps: [{ title: "Rotate key", status: "completed" }, { title: "Báo cáo", status: "completed" }] } },
+  ]);
+  expect(new Set(plans.map(({ messageId }) => messageId)).size).toBe(1);
+  // A plan is shown, not run: no tool call and no observation.
+  expect(frames.some((frame) => frame.type === EventType.TOOL_CALL_START)).toBe(false);
+  expect(observe).not.toHaveBeenCalled();
   expect(frames.at(-1)?.type).toBe(EventType.RUN_FINISHED);
 });
 

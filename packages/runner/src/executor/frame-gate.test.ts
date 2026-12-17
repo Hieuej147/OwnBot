@@ -1,5 +1,5 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY, PLAN_ACTIVITY } from "@ownbot/contracts";
 import type { Thread } from "@ownbot/db";
 import { expect, test } from "vitest";
 import { createFrameGate } from "./frame-gate.ts";
@@ -142,4 +142,17 @@ test.each([EventType.ACTIVITY_SNAPSHOT, EventType.ACTIVITY_DELTA])("a remote %s 
     expect(() => frameGate.admit({ type, activityType, messageId: foreign, replace: true, content: {}, patch: [] } as BaseEvent))
       .toThrow(FrameRefusedError);
   }
+});
+
+test("a whole, valid plan snapshot passes; a plan delta or a malformed plan is refused", () => {
+  const frameGate = gate();
+  const plan = { type: EventType.ACTIVITY_SNAPSHOT, activityType: PLAN_ACTIVITY, messageId: "plan-1", replace: true, content: { steps: [{ title: "Ship", status: "in_progress" }] } } as BaseEvent;
+  expect(frameGate.admit(plan)).toEqual(plan);
+  expect(frameGate.admit({ ...plan, content: { steps: [{ title: "Ship", status: "completed" }] } } as BaseEvent)).toMatchObject({ messageId: "plan-1" });
+  for (const refused of [
+    { type: EventType.ACTIVITY_DELTA, activityType: PLAN_ACTIVITY, messageId: "plan-1", patch: [{ op: "replace", path: "/steps/0/status", value: "completed" }] },
+    { ...plan, content: { steps: [] } },
+    { ...plan, content: { steps: [{ title: "Ship", status: "blocked" }] } },
+    { ...plan, content: { steps: [{ title: "Ship", status: "pending" }], script: "x" } },
+  ]) expect(() => frameGate.admit(refused as BaseEvent)).toThrow(FrameRefusedError);
 });

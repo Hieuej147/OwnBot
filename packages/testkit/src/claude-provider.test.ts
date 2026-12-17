@@ -303,3 +303,20 @@ test("a Claude turn fails when the connection to its CLI is lost mid-turn", asyn
     })()).rejects.toThrow();
   } finally { await session.close(); }
 });
+
+test("a Claude TodoWrite list also becomes the plan", async () => {
+  const signal = new AbortController().signal;
+  const session = await claude({ launch: fakeLaunch([]), tools: recordingTools(), signal });
+  const events: ProviderEvent[] = [];
+  try {
+    for await (const event of session.turn({ text: "auto-run todo", signal })) {
+      events.push(event);
+      if (event.type === "permission") await session.answerPermission(event.request.requestId, true);
+    }
+  } finally {
+    await session.close();
+  }
+  expect(events.flatMap((event) => event.type === "plan" ? [event.plan] : [])).toEqual([
+    { steps: [{ title: "Đọc ghi chú", status: "completed" }, { title: "Trả lời", status: "in_progress" }] },
+  ]);
+});

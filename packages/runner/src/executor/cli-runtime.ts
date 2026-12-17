@@ -2,7 +2,7 @@ import { withInboundPayload } from "./inbound-payload.ts";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { CLI_HAND_OFF_DONE, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import type { RelayHandler } from "./provider-process.ts";
-import { ASK_UI_TOOL, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
+import { ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
 import { createAgUiMapper, runErrorFrame, toolResultFrame } from "../agui/mapper.ts";
 import { cliToolFailure, cliToolResult, cliQuestionToolResult, isApprovalPending, isQuestionPending, QuestionPending, safeCliJson, ToolCallError, truncateUtf8, type ApprovalPending, type ToolOutcome } from "../tools/governed.ts";
@@ -161,6 +161,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
       const requestedSteps = new Set<string>();
       const steps = new Map<string, { tool: string; toolCallId: string }>();
       const finishedSteps = new Set<string>();
+      let planMessageId: string | undefined;
       const emit = async (frames: BaseEvent[]) => {
         for (const frame of frames) await push(frame);
       };
@@ -607,6 +608,13 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
               if (phase !== "blocked") await observeStep(step);
               await finishStep(step.toolCallId, phase !== "completed", event.output);
             }
+          } else if (event.type === "plan") {
+            if (manual) continue;
+            // One plan message per run: each update is a whole snapshot that replaces the last.
+            const plan = PlanActivitySchema.safeParse({ steps: event.plan.steps.map((step) => ({ ...step, title: redactCliOutput(step.title) })) });
+            if (!plan.success) continue;
+            planMessageId ??= crypto.randomUUID();
+            await push({ type: EventType.ACTIVITY_SNAPSHOT, messageId: planMessageId, activityType: PLAN_ACTIVITY, content: plan.data, replace: true } as BaseEvent);
           } else if (event.type === "session") {
             if (!validSessionId(event.sessionId)) throw new Error("invalid CLI session identifier");
             if (context && event.sessionId !== state?.sessionId) {

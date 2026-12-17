@@ -7,6 +7,7 @@ import { taskStatusText } from "@ownbot/client-core";
 import { pausedGroups, workingSentence, type AwaitingGroup, type AwaitingState, type LiveDraft, type LiveDraftTarget } from "@ownbot/client-core";
 import { useLiveDraft } from "../../lib/channels/live-draft";
 import { BotMessageText } from "./channel-history";
+import { PlanCard } from "../chat/plan-card";
 import { cn } from "../../lib/utils";
 import { QuestionCard } from "../approvals/question-card";
 import { ConfirmCard } from "../approvals/confirm-card";
@@ -29,7 +30,7 @@ function stepText(draft: LiveDraft): string {
 /** One member's reply as it is written. Nothing shows until it has text or a step; it goes when the run ends and the answer is posted. */
 function LiveReply({ target, bot, name }: { target: LiveDraftTarget; bot: Bot | undefined; name: string }) {
   const draft = useLiveDraft(target.executionThreadId, target.runId);
-  if (!draft || draft.finished || (!draft.text && !draft.step)) return null;
+  if (!draft || draft.finished || (!draft.text && !draft.step && !draft.plan)) return null;
   return (
     <li data-live-reply={target.id} aria-busy="true" className="flex gap-3">
       {bot ? <Avatar bot={bot} size="sm" motion="working" /> : null}
@@ -38,6 +39,7 @@ function LiveReply({ target, bot, name }: { target: LiveDraftTarget; bot: Bot | 
           <span className="font-medium text-foreground">{name}</span>
           <span className="animate-pulse text-xs text-muted-foreground" data-live-step>{stepText(draft)}</span>
         </p>
+        {draft.plan ? <PlanCard plan={draft.plan} running /> : null}
         {draft.text ? <BotMessageText text={draft.text} /> : null}
       </div>
     </li>
