@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { PROVIDER_RUN_ERROR_MESSAGES as provider, routineOutcomeIsQuiet } from "@ownbot/contracts";
 import { botDeliveries, events, routineTasks, schedules, threads } from "../schema.ts";
-import { stageBackgroundJob } from "./job-outbox.ts";
+import { stageBackgroundJob, wakeRoutineCapacityWaiters, wakeThreadJobWaiters } from "./job-outbox.ts";
 import type { DbTransaction } from "../client.ts";
 import type { Run } from "../schema.ts";
 import { stageChatQueue } from "./chat-queue.ts";
@@ -22,7 +22,7 @@ export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { 
 /**
  * Stages queued chat work, private bot replies and channel task results. Every terminal writer calls this in the transaction that ends the run.
  */
-export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Run): Promise<void> {
+export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Run, previousStatus?: Run["status"]): Promise<void> {
   const routine = run.initiator === "routine" || run.taskId !== null;
   if (routine) await notifyRoutineOutcome(tx);
   // A run that only handles another bot's message is not a reply to the person.
@@ -52,4 +52,6 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   await stageBotReply(tx, userId, run);
   await publishSettledDeliveryChanges(tx, { userId, threadId: run.threadId, runId: run.id });
   await stageChannelTaskResult(tx, userId, run);
+  await wakeThreadJobWaiters(tx, { userId, threadId: run.threadId });
+  if (routine && previousStatus === "running") await wakeRoutineCapacityWaiters(tx, userId);
 }

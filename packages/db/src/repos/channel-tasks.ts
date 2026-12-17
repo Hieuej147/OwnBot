@@ -13,10 +13,10 @@ import { listChannelMemories } from "./channel-memories.ts";
 import { stageChannelSummary } from "./channel-summary.ts";
 import { applyChannelTransfer, continueAfterLateParts, pausedAtLimit, continueAfterSubtasks, settles, waitsForDependency, wakeDependents } from "./channel-work.ts";
 import { type Channel, type ChannelMessageRow, findMemberBot, lockChannel, publishChannelChange, writeChannelMessage } from "./channels.ts";
-import { deferBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { deferBusyBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob, wakeChannelTaskWaiters } from "./job-outbox.ts";
 import { ownedRun } from "./run-fence.ts";
 import { readRunResultText, TERMINAL_RUN_STATUSES } from "./run-result.ts";
-import { createThread } from "./threads.ts";
+import { createThread, lockThreadForWrite } from "./threads.ts";
 
 export type { ChannelTaskRow, ChannelTaskWithRequest } from "./channel-task-rows.ts";
 import type { ChannelTaskRow, ChannelTaskWithRequest } from "./channel-task-rows.ts";
@@ -310,6 +310,9 @@ export async function dispatchChannelTask(db: Db, scope: TaskScope, jobReceipt: 
         await tx.update(channelTasks).set({ status: "discarded", discardReason: "recipient_unavailable", resourceWaitStartedAt: null, updatedAt: sql`clock_timestamp()` }).where(taskKey(scope));
         await wakeDependents(tx, channel, task.id);
       } else {
+        // Register the wait under the same thread lock used by run settlement.
+        await lockThreadForWrite(tx, { userId: scope.userId, threadId: thread.id });
+        if (!(await isCurrentBackgroundJob(tx, jobReceipt))) return;
         const dispatch = await nextChannelTask(tx, channel, task.id);
         if (dispatch === "resource_wait" && task.resourceWaitStartedAt === null) {
           await tx.update(channelTasks).set({ resourceWaitStartedAt: sql`clock_timestamp()` }).where(taskKey(scope));
@@ -318,9 +321,8 @@ export async function dispatchChannelTask(db: Db, scope: TaskScope, jobReceipt: 
           ? await admit(tx, { bot, thread, context: await taskContext(tx, channel, member!.name, task, thread.id) })
           : undefined;
         if (!admitted) {
-          // Settlement re-offers resource waiters immediately. Keep the existing deferral for
-          // other readiness changes, such as a member leaving or a thread being deleted.
-          await deferBackgroundJob(tx, jobReceipt);
+          // A channel result also re-offers queued tasks and resource waiters.
+          await deferBusyBackgroundJob(tx, jobReceipt, { threadId: thread.id });
           return;
         }
         await tx.update(channelTasks).set({
@@ -378,6 +380,7 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
           // channel_transfer: the task goes to the recipient instead of answering now.
           await applyChannelTransfer(tx, channel, task);
           await wakeResourceWaiters(tx, scope.userId, task.resources);
+          await wakeChannelTaskWaiters(tx, task);
           await publishChannelChange(tx, channel);
           if (!(await retireBackgroundJob(tx, jobReceipt))) throw new Error("Channel result job was replaced while posting");
           return;
@@ -396,6 +399,7 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
         }).where(taskKey(scope));
         await wakeDependents(tx, channel, task.id);
         await wakeResourceWaiters(tx, scope.userId, task.resources);
+        await wakeChannelTaskWaiters(tx, task);
         // A completed part, or an answered reply, is settled: stopped or failed work waits for
         // the person with Continue, Reassign or Cancel, and its giver waits with it.
         if ((task.kind === "subtask" || task.kind === "reply") && task.parentTaskId && settles({ kind: task.kind, status })) {

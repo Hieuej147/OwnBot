@@ -16,6 +16,7 @@ import { recordMemoryReviewTurn } from "./memory-review.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { publishThreadBotChange } from "./host-access.ts";
+import { wakeRoutineCapacityWaiters } from "./job-outbox.ts";
 
 /** The thread already has a running run: a second one was refused and nothing was written. */
 export class ThreadBusyError extends Error {
@@ -270,9 +271,12 @@ export async function finishRun(
       }
     }
     else if (["failed", "cancelled"].includes(input.to)) await discardRunMemoryChanges(tx, input);
-    if (["completed", "failed", "cancelled"].includes(input.to)) await stageRunOutcome(tx, input.userId, result.run);
+    if (["completed", "failed", "cancelled"].includes(input.to)) await stageRunOutcome(tx, input.userId, result.run, current);
     else if ((input.to === "waiting_input" || input.to === "waiting_takeover") &&
-      (result.run.initiator === "routine" || result.run.taskId !== null)) await notifyRoutineOutcome(tx);
+      (result.run.initiator === "routine" || result.run.taskId !== null)) {
+      await notifyRoutineOutcome(tx);
+      if (current === "running") await wakeRoutineCapacityWaiters(tx, input.userId);
+    }
     await publishThreadBotChange(tx, input);
     return { ...result, events: logged };
   });
@@ -326,7 +330,7 @@ export async function settleRunningRuns(
           createdAt: input.finishedAt,
         });
         await recordTerminalReply(tx, owner, result.run, logged);
-        await stageRunOutcome(tx, owner.userId, result.run);
+        await stageRunOutcome(tx, owner.userId, result.run, "running");
         count += 1;
       }
       if (count) await publishThreadBotChange(tx, owner);

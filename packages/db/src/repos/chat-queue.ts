@@ -8,7 +8,7 @@ import {
 import type { Db, DbTransaction } from "../client.ts";
 import { bots, chatQueue, messages, runs, threads, type Bot, type Thread } from "../schema.ts";
 import { RUN_STEER_CHANNEL } from "./bot-deliveries.ts";
-import { deferBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { deferBusyBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 import { resolveChatAttachments } from "./chat-uploads.ts";
 import { channelThreadGuard } from "./threads.ts";
@@ -216,7 +216,7 @@ export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: Job
         })) })
         : undefined;
       if (!runId) {
-        await deferBackgroundJob(tx, receipt);
+        await deferBusyBackgroundJob(tx, receipt, scope);
         return;
       }
       await tx.update(chatQueue).set({ status: "sent", reason: null, runId, updatedAt: sql`clock_timestamp()` })

@@ -2,7 +2,7 @@ import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, deferBackgroundJob, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
 import { admitRun } from "../executor/admit-run.ts";
@@ -35,10 +35,9 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
       const renewInterval = leaseMs / 3;
       let renewAt = performance.now() + renewInterval;
       const lease = await claimRunLease(deps.db, { ...scope, owner, durationMs: leaseMs, receipt, maxConcurrent: env.routines.maxConcurrent });
-      if (lease === "busy") { await deferBackgroundJob(deps.db, receipt); return; }
+      if (lease === "busy") return;
       if (lease === "stopping") {
-        if (await settleQueuedRunStop(deps.db, scope)) await retireBackgroundJob(deps.db, receipt);
-        else await deferBackgroundJob(deps.db, receipt);
+        if (await settleQueuedRunStop(deps.db, scope, receipt)) await retireBackgroundJob(deps.db, receipt);
         return;
       }
       if (!lease || lease === "finished") { await retireBackgroundJob(deps.db, receipt); return; }

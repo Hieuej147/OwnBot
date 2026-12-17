@@ -8,7 +8,7 @@ import { compareProjection } from "@ownbot/core";
 import {
   archiveBot, archiveThread, botDeliveries, claimRunLease, createBot, createDb, createRun, createThread, deleteUsersByIds,
   dispatchBotDelivery, ensureLocalBotInbox, getBotDeliveryForThread, getRunForThreadUser, isCurrentBackgroundJob, jobOutbox,
-  listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents,
+  finishRun, listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents,
   ensureDefaultPolicy, externalEffects, insertPolicyRule, publishJobOutboxBatch, interruptBotWork, listSteerableDeliveries, queueBotDelivery, readBotDeliveryReceipt, recordEffect, requestRunStop, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -195,6 +195,41 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     try {
       expect((await getMessages(app, { userId: stranger, threadId })).status).toBe(404);
     } finally { await deleteUsersByIds(handle.db, [stranger]); }
+  });
+
+  test("a busy inbox defers delivery for 30 seconds and settlement makes it immediately publishable", async () => {
+    const scope = await queue();
+    const busy = await createRun(handle.db, { threadId, status: "running" });
+    const handlers = worker(scriptedRuntime().runtime);
+    const pending = await deliveryJob(scope);
+    await handlers["bot.delivery"](scope, pending.receipt);
+    const waiting = await deliveryJob(scope);
+    expect(waiting.revision).toBe(pending.revision + 1);
+    expect(waiting.availableAt.getTime() - waiting.updatedAt.getTime()).toBe(30_000);
+
+    const publish = vi.fn(async () => {});
+    await publishJobOutboxBatch(handle.db, { pendingOnly: true, publish });
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ job: { name: "bot.delivery", payload: scope }, receipt: waiting.receipt }),
+      expect.any(Function),
+    );
+    expect(await finishRun(handle.db, {
+      userId, threadId, runId: busy.id, from: ["running"], to: "completed", finishedAt: new Date(), events: [],
+    })).toMatchObject({ ok: true });
+    const ready = await deliveryJob(scope);
+    expect(ready.revision).toBe(waiting.revision + 1);
+    expect(ready.availableAt).toEqual(ready.updatedAt);
+    publish.mockClear();
+    await publishJobOutboxBatch(handle.db, { pendingOnly: true, publish });
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ receipt: ready.receipt, availableAt: ready.availableAt }),
+      expect.any(Function),
+    );
+
+    await handlers["bot.delivery"](scope, waiting.receipt);
+    expect(await delivery(scope.deliveryId)).toMatchObject({ status: "queued" });
+    await handlers["bot.delivery"](scope, ready.receipt);
+    expect(await delivery(scope.deliveryId)).toMatchObject({ status: "admitted" });
   });
 
   test("opens a stable owner-only inbox for direct chat and preserves auxiliary chats", async () => {
