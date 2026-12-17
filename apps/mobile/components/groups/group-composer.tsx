@@ -10,7 +10,7 @@ import { IconButton } from "../inbox/screen-header";
 import { Icon } from "../shared/icon";
 import { authorName } from "./group-message";
 
-const round = "min-h-12 min-w-12 items-center justify-center rounded-full active:opacity-80 disabled:opacity-50";
+const round = "size-11 items-center justify-center rounded-full active:opacity-80 disabled:opacity-40";
 
 export function GroupComposer({ groupId, members, replyTo, onReplyDone, onSent, onStopAll }: {
   groupId: string; members: readonly PickedMention[]; replyTo: ChannelMessage | undefined; onReplyDone: () => void; onSent: () => Promise<void>;
@@ -57,12 +57,12 @@ export function GroupComposer({ groupId, members, replyTo, onReplyDone, onSent, 
     finally { setSending(false); }
   }
 
-  return <View className="gap-2 border-t border-border bg-card p-3">
+  return <View className="gap-2 bg-background px-3 pb-3 pt-1.5">
     {options.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
       {options.map((option) => {
         const name = option.kind === "everyone" ? "everyone" : option.member.name;
         return <Pressable key={option.kind === "everyone" ? "everyone" : option.member.botId} accessibilityRole="button" accessibilityLabel={`Mention ${name}`}
-          testID={`mention-${name}`} onPress={() => pick(option)} className="min-h-11 justify-center rounded-full border border-border bg-background px-4 active:bg-muted">
+          testID={`mention-${name}`} onPress={() => pick(option)} className="min-h-11 justify-center rounded-full border border-border bg-card px-4 active:bg-muted">
           <Text className="font-medium text-foreground">@{name}</Text>
         </Pressable>;
       })}
@@ -72,11 +72,11 @@ export function GroupComposer({ groupId, members, replyTo, onReplyDone, onSent, 
       <IconButton icon="close" label="Cancel reply" onPress={onReplyDone} />
     </View>}
     {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
-    <View className="flex-row items-end gap-2">
+    <View className="flex-row items-end gap-1 rounded-[28px] border border-border bg-card p-1.5 shadow-sm">
       <TextInput ref={input} accessibilityLabel="Message" testID="group-input" multiline value={text} maxLength={CHANNEL_MESSAGE_MAX_CHARACTERS} editable={!sending}
         placeholder={members.length > 1 ? "Message, or @ a bot…" : "Message…"} placeholderTextColorClassName="accent-muted-foreground"
         onChangeText={(next) => { setError(undefined); setText(next); }} onSelectionChange={({ nativeEvent }) => setCaret(nativeEvent.selection.start)}
-        className="max-h-36 min-h-12 flex-1 rounded-3xl border border-border bg-background px-3.5 py-2.5 text-base text-foreground" />
+        className="max-h-36 min-h-11 flex-1 px-3 py-2.5 text-base text-foreground" />
       {onStopAll && <Pressable accessibilityRole="button" accessibilityLabel="Stop all work" testID="group-stop" onPress={onStopAll} className={`${round} bg-muted`}>
         <Icon name="stop" size={20} className="text-foreground" />
       </Pressable>}

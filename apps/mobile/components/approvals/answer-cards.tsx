@@ -6,20 +6,25 @@ import { useState, type ReactNode, type Ref } from "react";
 import { Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
 import { Checkable } from "../content/checkable";
 import { Button } from "../shared/button";
+import { Icon } from "../shared/icon";
 
 /** One request. It has no frame of its own, because the panel around it is already one. */
 export function Card({ title, children, testID }: { title: string; children: ReactNode; testID: string }) {
-  return <View testID={testID} className="gap-2 px-1 pb-1">
-    <Text accessibilityRole="header" className="text-base font-semibold text-foreground">{title}</Text>
+  return <View testID={testID} className="gap-2.5">
+    <View className="flex-row items-center gap-1.5">
+      <Icon name="lock" size={16} className="text-waiting" />
+      <Text className="text-sm font-medium text-waiting">Needs your answer</Text>
+    </View>
+    <Text accessibilityRole="header" className="text-lg font-semibold text-foreground">{title}</Text>
     {children}
   </View>;
 }
 
 export function AnswerInput(props: TextInputProps & { ref?: Ref<TextInputInstance> }) {
   return <TextInput placeholderTextColorClassName="accent-muted-foreground" {...props}
-    className="min-h-12 rounded-lg border border-border bg-background px-3 py-2 text-base text-foreground" />;
+    className="min-h-12 rounded-xl border border-border bg-card px-3 py-2 text-base text-foreground" />;
 }
-export const answerActions = "flex-row flex-wrap gap-2";
+export const answerActions = "flex-row flex-wrap gap-2 pt-1";
 
 type Draft = { picked: string[]; text: string };
 const empty: Draft = { picked: [], text: "" };

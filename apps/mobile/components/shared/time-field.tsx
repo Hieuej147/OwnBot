@@ -13,7 +13,7 @@ export function TimeField({ label, value, disabled, testID, onChange }: {
   const [hour = 9, minute = 0] = value.split(":").map(Number);
   return <Field label={label}>
     <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${value}`} testID={testID} disabled={disabled} onPress={() => setOpen(true)}
-      className="min-h-12 flex-row items-center gap-2 rounded-lg border border-border bg-background px-3 active:opacity-70 disabled:opacity-50">
+      className="min-h-12 flex-row items-center gap-2 rounded-xl border border-border bg-card px-3 active:opacity-70 disabled:opacity-50">
       <Text className="flex-1 text-base text-foreground">{value}</Text>
       <Icon name="clock" size={18} className="text-muted-foreground" />
     </Pressable>

@@ -37,7 +37,7 @@ export const GroupMessage = memo(function GroupMessage({ message, replied, bots,
         {replied ? `${authorName(replied)}: ${plainMentionText(replied.text)}` : "A message further up"}
       </Text>}
       {person ? <Text onLongPress={options} accessibilityActions={menuActions} onAccessibilityAction={options}
-        className="overflow-hidden rounded-2xl bg-muted px-3.5 py-2 text-base text-foreground">
+        className="overflow-hidden rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5 text-base text-foreground">
         {mentionParts(message.text).map((part, index) => part.kind === "text" ? part.text : <Text key={index} className="font-semibold">@{part.name}</Text>)}
       </Text> : <Pressable accessible={false} onLongPress={options}>
         <BotMarkdown text={plainMentionText(message.text)} copyMessage={options} menuLabel="Message options" />
@@ -48,7 +48,7 @@ export const GroupMessage = memo(function GroupMessage({ message, replied, bots,
           const task = open.find(({ id }) => id === asked.id) ?? { ...asked, waitingForPerson: false };
           const running = isOpenTask(task.status);
           const name = nameOf(task.recipientBotId);
-          return <View key={task.id} className={`min-h-8 flex-row items-center gap-1 rounded-full border pl-2.5 ${running ? "pr-1" : "pr-2.5"} ${task.waitingForPerson ? "border-foreground" : "border-border"}`}>
+          return <View key={task.id} className={`min-h-8 flex-row items-center gap-1 rounded-full border pl-2.5 ${running ? "pr-1" : "pr-2.5"} ${task.waitingForPerson ? "border-waiting" : "border-border"} bg-card`}>
             <Text className="text-sm text-muted-foreground"><Text className="font-medium text-foreground">{name}</Text> · {taskStatusText(task)}</Text>
             {running && <Pressable accessibilityRole="button" accessibilityLabel={`Stop ${name}`} disabled={stopping.has(task.id)} hitSlop={10}
               onPress={() => onStop(task.id)} className="size-7 items-center justify-center rounded-full active:bg-muted disabled:opacity-50">

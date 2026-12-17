@@ -1,10 +1,11 @@
-import { pausedGroups, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
+import { liveDraftTargets, pausedGroups, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
 import { CHANNEL_ASSIGNMENT_LIMIT, plainMentionText, type ChannelTask } from "@ownbot/contracts";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { Button } from "../shared/button";
 import { Sheet, SheetItem } from "../shared/form";
 import { Icon } from "../shared/icon";
+import { GroupLiveReplies } from "./group-live-replies";
 
 /** Above the message box: who works, what waits for the person, and work that stopped. */
 export function GroupWork({ open, stopped, members, busy, nameOf, openChat, onResume, onDrop }: {
@@ -25,16 +26,17 @@ export function GroupWork({ open, stopped, members, busy, nameOf, openChat, onRe
   const reassign = cards.find(({ task }) => task.id === reassigning?.id);
   if (!working.length && !waiting.length && !cards.length) return null;
 
-  return <View className="max-h-64 shrink-0 border-t border-border">
+  return <View className="max-h-[45vh] shrink-0">
     <ScrollView keyboardShouldPersistTaps="handled" className="grow-0" contentContainerClassName="gap-2 px-4 py-2">
+      <GroupLiveReplies targets={liveDraftTargets(open)} nameOf={nameOf} />
       {working.length > 0 && <Text testID="group-working" accessibilityLiveRegion="polite" className="text-muted-foreground">{workingSentence(working.map(nameOf))}…</Text>}
       {waiting.map((task) => <Pressable key={task.id} accessibilityRole="button" accessibilityHint="Opens the bot's work" testID={`group-waiting-${task.id}`}
-        onPress={() => openChat(task.executionThreadId!)} className="min-h-12 flex-row items-center gap-2 rounded-lg bg-muted px-3 active:opacity-80">
-        <Icon name="lock" size={18} className="text-muted-foreground" />
+        onPress={() => openChat(task.executionThreadId!)} className="min-h-14 flex-row items-center gap-3 rounded-2xl border border-border bg-card px-4 active:bg-muted">
+        <Icon name="lock" size={18} className="text-waiting" />
         <Text className="flex-1 font-medium text-foreground">{nameOf(task.recipientBotId)} needs your answer</Text>
         <Icon name="right" size={18} className="text-muted-foreground" />
       </Pressable>)}
-      {cards.map(({ task, asked, title, detail }) => <View key={task.id} className="gap-2 rounded-xl border border-border p-3">
+      {cards.map(({ task, asked, title, detail }) => <View key={task.id} className="gap-2 rounded-2xl border border-border bg-card p-4">
         <Text numberOfLines={2} className="text-foreground"><Text className="font-semibold">{title}</Text> {plainMentionText(task.request.text)}</Text>
         <Text className="text-sm text-muted-foreground">{detail}</Text>
         <View className="flex-row flex-wrap gap-2">

@@ -10,7 +10,7 @@ export function DictationButton({ dictation, disabled }: { dictation: Dictation;
   const active = mode === "opening" || mode === "recording";
   return <Pressable accessibilityRole="button" accessibilityLabel={active ? "Stop recording" : "Dictate message"} testID="chat-dictate"
     disabled={(disabled && !active) || mode === "transcribing"} onPress={() => { if (active) void dictation.stop(); else dictation.start(); }}
-    className="min-h-12 min-w-12 items-center justify-center rounded-full active:bg-muted disabled:opacity-50">
+    className="size-11 items-center justify-center rounded-full active:bg-muted disabled:opacity-40">
     <Icon name={active ? "stop" : "microphone"} className="text-foreground" />
   </Pressable>;
 }

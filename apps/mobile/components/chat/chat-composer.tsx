@@ -19,7 +19,7 @@ import { DictationButton, DictationStatus } from "../voice/dictation-button";
 import { ComposerFiles } from "./composer-files";
 import { QueuedChatMessages } from "./queued-chat-messages";
 
-const button = "min-h-12 min-w-12 items-center justify-center rounded-full bg-primary active:opacity-80 disabled:opacity-50";
+const button = "size-11 items-center justify-center rounded-full bg-primary active:opacity-80 disabled:opacity-40";
 
 export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, stop, foreground, queue }: {
   thread: ThreadRecord; runtime: ThreadRuntime; ready: boolean; historyVersion: number; canStop: boolean; stop: () => void;
@@ -118,7 +118,7 @@ export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, 
     }
   }
 
-  return <View className="shrink gap-2 border-t border-border bg-card p-3">
+  return <View className="shrink gap-2 bg-background px-3 pb-3 pt-1.5">
     <PendingAnswers key={thread.id} thread={thread} {...pending} running={running} ready={ready} historyVersion={historyVersion} />
     {voice && dictation && <DictationStatus dictation={dictation} />}
     {queue?.length ? <QueuedChatMessages threadId={thread.id} queue={queue} foreground={foreground} /> : null}
@@ -129,15 +129,15 @@ export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, 
       <Button label="Camera" disabled={!foreground} secondary onPress={() => { setSources(false); void uploads.pick("camera"); }} />
       <Button label="Files" disabled={!foreground} secondary onPress={() => { setSources(false); void uploads.pick("documents"); }} />
     </View>}
-    <View className="flex-row items-end gap-2">
+    <View className="flex-row items-end gap-1 rounded-[28px] border border-border bg-card p-1.5 shadow-sm">
       {uploads.enabled && <Pressable accessibilityRole="button" accessibilityLabel="Attach files" accessibilityState={{ expanded: sources, disabled: disabled || uploads.picking }}
         disabled={disabled || uploads.picking || sending} onPress={() => setSources((open) => !open)}
-        className="min-h-12 min-w-12 items-center justify-center rounded-full bg-muted active:opacity-80 disabled:opacity-50">
-        <Icon name="file" className="text-foreground" />
+        className="size-11 items-center justify-center rounded-full active:bg-muted disabled:opacity-40">
+        <Icon name="plus" className="text-foreground" />
       </Pressable>}
       <ComposerPrimitive.Input accessibilityLabel="Message" testID="chat-input" placeholder="Message…" multiline
         editable={!disabled && !sending} submitMode="none" placeholderTextColorClassName="accent-muted-foreground"
-        className="max-h-36 min-h-12 flex-1 rounded-3xl border border-border bg-background px-3.5 py-2.5 text-base text-foreground" />
+        className="max-h-36 min-h-11 flex-1 px-2.5 py-2.5 text-base text-foreground" />
       {voice && dictation && !running && <DictationButton dictation={dictation} disabled={disabled} />}
       <Pressable accessibilityRole="button" disabled={cannotSend} accessibilityLabel={running ? "Queue message" : "Send"} testID="chat-send"
         accessibilityState={{ disabled: cannotSend }} onPress={() => { void send(); }} className={button}>

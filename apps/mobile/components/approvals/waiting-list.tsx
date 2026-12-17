@@ -20,9 +20,9 @@ export function WaitingList({ openChat }: { openChat: (threadId: string) => void
   ];
   if (!requests.length && !proposals.length && !isError) return null;
 
-  return <View testID="waiting-list" className="mb-2 gap-1">
-    <Text accessibilityRole="header" className="text-base font-semibold text-foreground">Needs you</Text>
-    {proposals.map((item) => <View key={item.id} className="gap-1 rounded-lg bg-muted p-2.5">
+  return <View testID="waiting-list" className="mb-3 gap-2">
+    <Text accessibilityRole="header" className="px-1 text-sm font-semibold text-waiting">Needs you</Text>
+    {proposals.map((item) => <View key={item.id} className="gap-1.5 rounded-2xl border border-border bg-card p-4">
       <Text className="font-semibold text-foreground">Completion proposed</Text>
       {item.preview && <Text className="text-foreground">{item.preview}</Text>}
       <View className="flex-row flex-wrap gap-2">
@@ -32,8 +32,8 @@ export function WaitingList({ openChat }: { openChat: (threadId: string) => void
     </View>)}
     {requests.map((item) => <Pressable key={item.id} accessibilityRole="button" accessibilityHint="Opens the chat"
       testID={`waiting-${item.id}`} onPress={() => openChat(item.threadId)}
-      className="min-h-12 flex-row items-center gap-2 rounded-lg bg-muted px-2.5 py-1.5 active:opacity-80">
-      <Icon name={item.icon} size={18} className="text-muted-foreground" />
+      className="min-h-14 flex-row items-center gap-3 rounded-2xl border border-border bg-card px-4 py-2.5 active:bg-muted">
+      <Icon name={item.icon} size={18} className="text-waiting" />
       <Text numberOfLines={2} className="flex-1 text-foreground">{item.message}</Text>
       <Icon name="right" size={18} className="text-muted-foreground" />
     </Pressable>)}

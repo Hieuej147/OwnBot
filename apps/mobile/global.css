@@ -1,43 +1,51 @@
 @import "tailwindcss";
 @import "uniwind";
 
-/* Token names and values follow OwnBot web (apps/web/src/styles/index.css). React Native needs opaque borders. */
+/* Token names follow OwnBot web (apps/web/src/styles/index.css). The phone uses a warm neutral palette with
+   rounder shapes. React Native needs opaque borders. */
 @theme {
   --font-mono: monospace;
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 9px;
-  --radius-xl: 12px;
-  --radius-2xl: 16px;
-  --radius-3xl: 20px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 22px;
+  --radius-3xl: 28px;
 }
 
 @layer theme {
   :root {
     @variant light {
-      --color-background: #fafafa;
-      --color-foreground: #0a0a0a;
+      --color-background: #f6f5f1;
+      --color-foreground: #1c1b18;
       --color-card: #ffffff;
-      --color-muted: #f2f2f2;
-      --color-skeleton: #e8e8e8;
-      --color-muted-foreground: #636363;
-      --color-border: #e5e5e5;
-      --color-primary: #171717;
-      --color-primary-foreground: #fafafa;
-      --color-destructive: #b91c1c;
+      --color-muted: #ecebe6;
+      --color-skeleton: #e4e2db;
+      --color-muted-foreground: #6b6862;
+      --color-border: #e3e1da;
+      --color-primary: #1c1b18;
+      --color-primary-foreground: #fbfaf7;
+      --color-destructive: #b42318;
+      /* Work states: running, done or ready for review, waiting for the person. */
+      --color-working: #2f63a8;
+      --color-done: #2e7a4b;
+      --color-waiting: #96651c;
     }
 
     @variant dark {
-      --color-background: #0a0a0a;
-      --color-foreground: #fafafa;
-      --color-card: #171717;
-      --color-muted: #262626;
-      --color-skeleton: #2b2b2b;
-      --color-muted-foreground: #a1a1a1;
-      --color-border: #303030;
-      --color-primary: #e5e5e5;
-      --color-primary-foreground: #171717;
-      --color-destructive: #fb7185;
+      --color-background: #171614;
+      --color-foreground: #f3f1ec;
+      --color-card: #22211e;
+      --color-muted: #2c2a27;
+      --color-skeleton: #33312d;
+      --color-muted-foreground: #a7a39b;
+      --color-border: #37352f;
+      --color-primary: #f3f1ec;
+      --color-primary-foreground: #1c1b18;
+      --color-destructive: #f97066;
+      --color-working: #82aef0;
+      --color-done: #73c995;
+      --color-waiting: #e2b467;
     }
   }
 }

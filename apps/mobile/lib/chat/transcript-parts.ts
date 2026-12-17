@@ -1,7 +1,9 @@
 import type { DataMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
 import {
-  A2UI_PART_NAME, AttachmentsSchema, RichUiPreviewSchema, RichUiSurfaceHeaderSchema, type Attachment,
+  A2UI_PART_NAME, AttachmentsSchema, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
+  type Attachment, type PlanActivity,
 } from "@ownbot/contracts";
+import { PLAN_PART_NAME } from "@ownbot/client-core";
 import { ATTACHMENTS_PART_NAME } from "../content/surface-events";
 
 export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number };
@@ -10,6 +12,8 @@ export type TranscriptRow = {
   steps: readonly ToolCallMessagePart[];
   surfaces: readonly SurfacePart[];
   attachments: readonly Attachment[];
+  /** The latest plan of the turn this row opens (AG-UI PLAN activity). */
+  plan?: PlanActivity;
 };
 
 const none: readonly never[] = [];
@@ -27,6 +31,16 @@ function surfaceOf(part: DataMessagePart): SurfacePart | null {
   return surface;
 }
 
+const cachedPlans = new WeakMap<DataMessagePart, PlanActivity | null>();
+
+function planOf(part: DataMessagePart): PlanActivity | null {
+  const saved = cachedPlans.get(part);
+  if (saved !== undefined) return saved;
+  const plan = PlanActivitySchema.safeParse(part.data).data ?? null;
+  cachedPlans.set(part, plan);
+  return plan;
+}
+
 function attachmentsOf(message: ThreadMessage) {
   const saved = cachedAttachments.get(message);
   if (saved) return saved;
@@ -41,11 +55,18 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
   const attachments = new Map<string, Attachment[]>();
   const steps = new Map<string, ToolCallMessagePart[]>();
   let stepAnchor: string | undefined;
+  const plans = new Map<string, PlanActivity>();
   for (const message of messages) {
     if (message.role === "user") stepAnchor = undefined;
     for (const part of message.content) {
-      if (part.type === "tool-call") {
+      if (part.type === "data" && part.name === PLAN_PART_NAME) {
+        const plan = planOf(part);
         stepAnchor ??= message.id;
+        if (plan) plans.set(stepAnchor, plan);
+      } else if (part.type === "tool-call") {
+        stepAnchor ??= message.id;
+        // A Claude TodoWrite list is shown as the plan, so its step is not listed again.
+        if (part.toolName === PROVIDER_ACTIVITY_TOOL && part.args.tool === CLAUDE_TODO_TOOL) continue;
         const list = steps.get(stepAnchor) ?? [];
         list.push(part);
         steps.set(stepAnchor, list);
@@ -69,7 +90,7 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
     list.push(part);
     surfaces.set(messageId, list);
   }
-  return messages.map((message) => ({ message, steps: steps.get(message.id) ?? none,
+  return messages.map((message) => ({ message, steps: steps.get(message.id) ?? none, plan: plans.get(message.id),
     surfaces: surfaces.get(message.id) ?? none, attachments: attachments.get(message.id) ?? attachmentsOf(message) }));
 }
 

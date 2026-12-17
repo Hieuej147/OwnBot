@@ -13,6 +13,7 @@ import { SessionScreen } from "../session/session-screen";
 import { AvatarLoading } from "../shared/avatar-loading";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
+import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
 import { Skeleton } from "../shared/skeleton";
 import { ChatActions } from "./chat-actions";
@@ -69,18 +70,18 @@ function InboxScreen() {
         onPress={() => openChat(thread.id)} onLongPress={() => setSelected(thread)}
         accessibilityActions={[{ name: "longpress", label: "Chat options" }]}
         onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "longpress") setSelected(thread); }}
-        className="min-h-18 flex-row items-center gap-3 rounded-lg px-1.5 py-2 active:bg-muted">
+        className="min-h-18 flex-row items-center gap-3 rounded-2xl px-2 py-2.5 active:bg-muted">
         <BotAvatar bot={bot ?? { name, avatar: null }} size={52} />
         <View className="flex-1 gap-0.5">
           <View className="flex-row items-center gap-2">
-            {thread.unread && <View className="size-2 shrink-0 rounded-full bg-primary" />}
-            <Text numberOfLines={1} className={thread.unread ? "shrink text-lg font-bold text-foreground" : "shrink text-lg font-medium text-foreground"}>{title}</Text>
+            {thread.unread && <View className="size-2 shrink-0 rounded-full bg-working" />}
+            <Text numberOfLines={1} className={thread.unread ? "shrink text-[17px] font-semibold text-foreground" : "shrink text-[17px] text-foreground"}>{title}</Text>
           </View>
-          <Text numberOfLines={1} className="text-muted-foreground">{name}</Text>
+          <Text numberOfLines={1} className="text-muted-foreground">{running && <Text className="font-medium text-working">Working · </Text>}{name}</Text>
         </View>
         <View className="shrink items-end gap-1.5">
-          <Text className="text-muted-foreground">{time}</Text>
-          {running && <View className="size-2 rounded-full bg-muted-foreground" />}
+          <Text className="text-sm text-muted-foreground">{time}</Text>
+
         </View>
       </Pressable>
     );
@@ -95,12 +96,12 @@ function InboxScreen() {
       </ScreenHeader>
       {searching && <TextInput autoFocus value={search} onChangeText={setSearch} accessibilityLabel="Search chats"
         placeholder="Search chats" placeholderTextColorClassName="accent-muted-foreground" returnKeyType="search"
-        className="mx-4 mb-2 min-h-12 rounded-xl bg-muted px-3.5 text-base text-foreground" />}
+        className="mx-4 mb-2 min-h-12 rounded-full border border-border bg-card px-5 text-base text-foreground" />}
       {offline && <Text accessibilityLiveRegion="polite" testID="offline-inbox" className="mx-4.5 my-3 text-muted-foreground">
         {rows.length || showingSaved ? "Cannot reach OwnBot. Showing the last loaded chats." : "Cannot reach OwnBot. Check your connection and pull to retry."}
       </Text>}
       <FlatList testID="chat-list" data={rows} keyExtractor={(row) => row.key} renderItem={renderRow}
-        keyboardShouldPersistTaps="handled" contentContainerClassName="grow px-3 pb-19"
+        keyboardShouldPersistTaps="handled" contentContainerClassName="grow px-3 pb-24"
         refreshControl={<RefreshControl refreshing={manual} onRefresh={() => { void refresh(); void refetchGroups(); }}
           colorsClassName="accent-primary" tintColorClassName="accent-primary" />}
         ListHeaderComponent={<>
@@ -115,8 +116,14 @@ function InboxScreen() {
           <Button label={paging ? "Loading chats…" : pageError ? "Retry older chats" : "Load older chats"} secondary disabled={paging}
             onPress={() => { void loadMore(); }} />
         </View> : undefined} />
-      <View className="absolute right-5 rounded-full shadow-md" style={{ bottom: bottom + 16 }}>
-        <IconButton icon="plus" primary label="New chat" testID="new-chat" onPress={() => router.push("/new-chat")} />
+      <View className="absolute inset-x-4" style={{ bottom: bottom + 12 }}>
+        <Pressable accessibilityRole="button" accessibilityLabel="New chat" testID="new-chat" onPress={() => router.push("/new-chat")}
+          className="min-h-14 flex-row items-center gap-3 rounded-full border border-border bg-card py-1.5 pl-5 pr-1.5 shadow-md active:bg-muted">
+          <Text className="flex-1 text-base text-muted-foreground">Start a new chat…</Text>
+          <View className="size-11 items-center justify-center rounded-full bg-primary">
+            <Icon name="plus" className="text-primary-foreground" />
+          </View>
+        </Pressable>
       </View>
       {selected && <ChatActions thread={selected} onClose={() => setSelected(undefined)} onArchived={() => setSelected(undefined)} />}
     </SafeArea>
@@ -127,7 +134,7 @@ function GroupRow({ group, bots, open }: { group: ChannelRecord; bots: ReturnTyp
   const time = relativeTime(group.updatedAt);
   const names = group.members.map(({ name }) => name).join(", ") || "No bots yet";
   return <Pressable testID={`group-row-${group.id}`} accessibilityRole="button" accessibilityLabel={[group.name, "Group", names, time].join(", ")}
-    onPress={() => open(group.id)} className="min-h-18 flex-row items-center gap-3 rounded-lg px-1.5 py-2 active:bg-muted">
+    onPress={() => open(group.id)} className="min-h-18 flex-row items-center gap-3 rounded-2xl px-2 py-2.5 active:bg-muted">
     <GroupAvatar group={group} bots={bots} size={52} />
     <View className="flex-1 gap-0.5">
       <Text numberOfLines={1} className="text-lg font-semibold text-foreground">{group.name}</Text>

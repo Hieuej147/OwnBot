@@ -81,7 +81,7 @@ function BoundText({ node }: { node: A2uiRenderNode & { component: Extract<A2uiR
 function CustomBlock({ component, path }: { component: Extract<A2uiRenderNode["component"], { component: "Custom" }>; path: string | undefined }) {
   const { near, botId, revision } = useVisualScope();
   const field = useCustomValue(path, component.value);
-  return <View className="overflow-hidden rounded-lg border border-border bg-background">
+  return <View className="overflow-hidden rounded-xl border border-border bg-card">
     <HtmlView title={component.title} html={component.html} revision={revision} height={component.height} visible={near} botId={botId}
       fallback={component.title} custom={{ data: component.data, ...field }} />
   </View>;

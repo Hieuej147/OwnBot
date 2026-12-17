@@ -41,12 +41,12 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   const previous = useRef<ReadonlyMap<string, TranscriptRow>>(new Map());
   const data = useMemo(() => {
     const projected = projectTranscript(messages);
-    return projected.filter(({ message, surfaces, steps, attachments }) => message.role !== "system" &&
-      (surfaces.length > 0 || steps.length > 0 || attachments.length > 0 ||
+    return projected.filter(({ message, surfaces, steps, attachments, plan }) => message.role !== "system" &&
+      (plan || surfaces.length > 0 || steps.length > 0 || attachments.length > 0 ||
         message.content.some((part) => part.type === "text" && part.text))).map((row) => {
           const old = previous.current.get(row.message.id);
           return old?.message === row.message && sameList(old.steps, row.steps) && sameList(old.surfaces, row.surfaces)
-            && sameList(old.attachments, row.attachments) ? old : row;
+            && sameList(old.attachments, row.attachments) && old.plan === row.plan ? old : row;
         }).reverse();
   }, [messages]);
   const latest = useRef(data);
@@ -96,7 +96,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
     maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
     ListEmptyComponent={loading && !delivery && !thinking ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
-    ListHeaderComponent={delivery ? <View className="gap-1 rounded-lg border border-border p-3">
+    ListHeaderComponent={delivery ? <View className="gap-1 rounded-2xl border border-border bg-card p-4">
       <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
       <Text className="text-foreground">{delivery.text}</Text>
     </View> : thinking ? Thinking : undefined} />;
