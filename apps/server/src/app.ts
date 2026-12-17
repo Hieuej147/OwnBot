@@ -1,3 +1,5 @@
+import { taskRoutes } from "./routes/tasks.ts";
+import { createTaskService } from "./services/tasks.ts";
 import { createArtifactService } from "./services/artifacts.ts";
 import { createVoiceService } from "./services/voice.ts";
 import { voiceRoutes, voiceSettingsRoutes } from "./routes/voice.ts";
@@ -237,6 +239,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/remote-agents", remoteAgentRoutes(createRemoteAgentTestService({ db: deps.db, secrets, bots: botService, settings: remoteAgents })));
   app.route("/api/bots", botRoutes(botService, templates));
   app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
+  app.route("/api/tasks", taskRoutes(createTaskService(deps.db)));
   app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
   app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
   const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes);

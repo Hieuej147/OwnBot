@@ -1,3 +1,4 @@
+import { botWaits, tasks, taskUpdates } from "../schema.ts";
 import { and, count, eq, gt, inArray, isNotNull, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { MOBILE_PUSH_CHANNELS, type JobReceipt, type MobilePushSettingsPatch } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -105,22 +106,28 @@ export async function stageMobilePush(tx: DbTransaction, input: Pick<PushEvent, 
 async function currentPushEvent(tx: DbTransaction, userId: string, eventId: string) {
   const [event] = await tx.select({ threadId: mobilePushEvents.threadId, kind: mobilePushEvents.kind, subjectId: mobilePushEvents.subjectId,
     groupId: channelBotThreads.channelId,
+    taskId: tasks.id,
     groupMessageId: channelTasks.resultMessageId,
     failed: sql<boolean>`exists (select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId}
       and ${runs.threadId} = ${mobilePushEvents.threadId} and ${runs.status} = 'failed')` }).from(mobilePushEvents)
     .innerJoin(threads, and(eq(threads.id, mobilePushEvents.threadId), eq(threads.userId, userId)))
     .innerJoin(bots, eq(bots.id, threads.botId))
+    .leftJoin(tasks, and(eq(tasks.executionThreadId, threads.id), eq(tasks.userId, threads.userId)))
     .leftJoin(channelBotThreads, and(eq(channelBotThreads.threadId, threads.id), eq(channelBotThreads.userId, threads.userId)))
     .leftJoin(channels, and(eq(channels.id, channelBotThreads.channelId), eq(channels.userId, channelBotThreads.userId)))
     .leftJoin(channelTasks, and(eq(channelTasks.userId, threads.userId), eq(channelTasks.channelId, channelBotThreads.channelId),
       eq(channelTasks.executionThreadId, threads.id), eq(channelTasks.runId, mobilePushEvents.subjectId)))
     .where(and(eq(mobilePushEvents.id, eventId), eq(mobilePushEvents.userId, userId),
-      gt(mobilePushEvents.createdAt, later(-EVENT_LIFETIME)), isNull(threads.archivedAt), isNull(bots.archivedAt), isNull(channels.archivedAt), botAccessCondition(userId),
-      sql`case when ${mobilePushEvents.kind} = 'waiting' then exists (
+      gt(mobilePushEvents.createdAt, later(-EVENT_LIFETIME)), isNull(threads.archivedAt), isNull(bots.archivedAt), isNull(channels.archivedAt), isNull(tasks.archivedAt), botAccessCondition(userId),
+      sql`case when ${mobilePushEvents.kind} = 'task_review' then ${tasks.state} = 'review' and ${mobilePushEvents.subjectId} = (
+        select ${taskUpdates.id} from ${taskUpdates} where ${taskUpdates.userId} = ${userId} and ${taskUpdates.taskId} = ${tasks.id}
+        and ${taskUpdates.kind} = 'proposed_done' order by ${taskUpdates.createdAt} desc, ${taskUpdates.id} desc limit 1
+      ) when ${mobilePushEvents.kind} = 'waiting' then (${tasks.id} is null or ${tasks.state} = 'open') and (exists (
         select 1 from ${runInterrupts} where ${runInterrupts.id} = ${mobilePushEvents.subjectId}
         and ${runInterrupts.threadId} = ${threads.id} and ${runInterrupts.userId} = ${userId}
         and ${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > clock_timestamp()
-      ) else exists (
+      ) or exists (select 1 from ${botWaits} where ${botWaits.userId} = ${userId} and ${botWaits.id} = ${mobilePushEvents.subjectId}
+        and ${botWaits.requestThreadId} = ${threads.id})) else (${tasks.id} is null or ${tasks.state} = 'open') and exists (
         select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId} and ${runs.threadId} = ${threads.id}
         and (${runs.status} = 'failed' or (${runs.status} = 'completed' and (${mobilePushEvents.kind} = 'routine' or ${channelTasks.resultMessageId} is not null or exists (
             select 1 from ${messages} where ${messages.threadId} = ${threads.id} and ${messages.runId} = ${runs.id}

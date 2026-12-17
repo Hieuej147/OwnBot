@@ -1,9 +1,10 @@
-import { ChannelIdSchema, MobilePushDataSchema, type MobilePushData } from "@ownbot/contracts";
+import { ChannelIdSchema, ThreadIdSchema, MobilePushDataSchema, type MobilePushData } from "@ownbot/contracts";
 import { parseChatLink } from "../inbox/chat-link";
 
-export type NotificationTarget = { threadId: string } | { groupId: string };
+export type NotificationTarget = { threadId: string } | { groupId: string } | { taskId: string };
 
 export function notificationTarget(data: MobilePushData): NotificationTarget {
+  if (data.taskId) return { taskId: data.taskId };
   return data.groupId ? { groupId: data.groupId } : { threadId: data.threadId };
 }
 
@@ -13,6 +14,8 @@ export function notificationThread(data: unknown, category: string | null, regis
 }
 
 export function openNotificationTarget(path: string): NotificationTarget | undefined {
+  const task = ThreadIdSchema.safeParse(/^\/tasks\/([^/]+)$/.exec(path)?.[1]);
+  if (task.success) return { taskId: task.data.toLowerCase() };
   const group = ChannelIdSchema.safeParse(/^\/group\/([^/]+)$/.exec(path)?.[1]);
   if (group.success) return { groupId: group.data.toLowerCase() };
   const threadId = parseChatLink(path);
@@ -21,6 +24,8 @@ export function openNotificationTarget(path: string): NotificationTarget | undef
 
 export function matchesNotificationTarget(data: MobilePushData, target: NotificationTarget | undefined): boolean {
   if (!target) return false;
+  if ("taskId" in target) return data.taskId === target.taskId;
+  if (data.taskId) return false;
   return "groupId" in target ? data.groupId === target.groupId : !data.groupId && data.threadId === target.threadId;
 }
 

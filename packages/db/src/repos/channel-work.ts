@@ -1,3 +1,4 @@
+import { completionAfter } from "@ownbot/contracts";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, not, or, sql } from "drizzle-orm";
 import { ASK_UI_TOOL, ASK_USER_TOOL, CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_REPLY_LIMIT, CHANNEL_TASK_OPEN_STATUSES, ChannelTaskResourcesSchema, mentionTag, plainMentionText, type ConfirmBlock, type InterruptQuestions, type SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -177,7 +178,10 @@ export async function postChannelResult(db: Db, input: { userId: string; taskId:
     const channel = located && await lockChannel(tx, input.userId, located.channelId);
     const [task] = channel ? await tx.select().from(channelTasks).where(and(eq(channelTasks.userId, input.userId), eq(channelTasks.id, input.taskId))).for("update") : [];
     if (!channel || !task || task.status !== "admitted" || task.runId !== input.runId) return { status: "not_running" };
-    if (task.resultMessageId) return { status: "replayed", messageId: task.resultMessageId };
+    const completion = task.resultMessageId ? "proposed_done" : "open";
+    if (completionAfter(completion, "bot_proposes") === completion && task.resultMessageId) {
+      return { status: "replayed", messageId: task.resultMessageId };
+    }
     if (task.kind === "reply") return { status: "reply_turn" };
     if (channel.archivedAt) return { status: "channel_archived" };
     const [unsettled] = await unsettledChildren(tx, channel, task);

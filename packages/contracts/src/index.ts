@@ -69,3 +69,6 @@ export * from "./bot-templates.ts";
 export * from "./builtin-catalog.ts";
 export * from "./context-compaction.ts";
 export * from "./voice.ts";
+export * from "./tasks.ts";
+export * from "./completion.ts";
+export { untrustedJson } from "./untrusted-json.ts";

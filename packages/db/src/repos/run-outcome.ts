@@ -1,3 +1,4 @@
+import { getThreadTask, recordTaskThreadActivity } from "./task-activity.ts";
 import { and, eq, sql } from "drizzle-orm";
 import { PROVIDER_RUN_ERROR_MESSAGES as provider, routineOutcomeIsQuiet } from "@ownbot/contracts";
 import { botDeliveries, events, routineTasks, schedules, threads } from "../schema.ts";
@@ -49,7 +50,9 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   await stageBotReply(tx, userId, run);
   await publishSettledDeliveryChanges(tx, { userId, threadId: run.threadId, runId: run.id });
   const channelResultStaged = await stageChannelTaskResult(tx, userId, run);
-  if ((routine || !channelResultStaged) && !internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
+  const task = await getThreadTask(tx, { userId, threadId: run.threadId });
+  if (task) await recordTaskThreadActivity(tx, { userId, threadId: run.threadId });
+  if ((!task || (!task.archivedAt && task.state === "open")) && (routine || !channelResultStaged) && !internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
     await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
   }
   await wakeThreadJobWaiters(tx, { userId, threadId: run.threadId });

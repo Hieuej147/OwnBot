@@ -1,3 +1,4 @@
+import { recordTaskThreadActivity, taskThreadIsClosed } from "./task-activity.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition } from "./host-access.ts";
 import { and, eq, inArray, max, min, sql } from "drizzle-orm";
@@ -30,7 +31,7 @@ function steering(scope: RunScope) {
 
 async function lockThread(tx: DbTransaction, scope: ThreadScope, directOnly = false) {
   const [thread] = await tx.select().from(threads).where(and(
-    eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), directOnly ? channelThreadGuard() : undefined,
+    eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), directOnly ? channelThreadGuard({ includeTaskThreads: true }) : undefined,
   )).for("update");
   return thread;
 }
@@ -71,7 +72,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     };
     const replay = await existing();
     if (replay) return replay;
-    if (thread.archivedAt) return "thread_archived";
+    if (thread.archivedAt || await taskThreadIsClosed(tx, scope)) return "thread_archived";
     const bot = await threadBot(tx, thread);
     if (!bot || bot.archivedAt) return "bot_archived";
     const attachments = await resolveChatAttachments(tx, scope.userId, bot.id, scope.artifactIds ?? [], true);
@@ -99,6 +100,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     if (!inserted) return (await existing()) ?? "message_conflict";
     if (autoSteer) await notifySteer(tx, thread.id);
     await publishThreadChanges(tx, [thread.id]);
+    await recordTaskThreadActivity(tx, scope);
     return status;
   });
 }
@@ -208,7 +210,7 @@ export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: Job
     const queued = and(inThread(scope), eq(chatQueue.status, "queued"));
     const items = await tx.select({ id: chatQueue.id, text: chatQueue.text, voice: chatQueue.voice, attachments: chatQueue.attachments }).from(chatQueue)
       .where(queued).orderBy(chatQueue.position, chatQueue.id).for("update");
-    if (thread && items.length > 0) {
+    if (thread && items.length > 0 && !await taskThreadIsClosed(tx, scope)) {
       const bot = await threadBot(tx, thread);
       const runId = bot && !bot.archivedAt && !thread.archivedAt
         ? await admit(tx, { bot, thread, messages: items.map(({ voice, attachments, ...item }) => ({
@@ -224,5 +226,6 @@ export async function dispatchChatQueue(db: Db, scope: ThreadScope, receipt: Job
       await publishThreadChanges(tx, [thread.id]);
     }
     if (!(await retireBackgroundJob(tx, receipt))) throw new Error("Chat queue job was replaced during dispatch");
+    await recordTaskThreadActivity(tx, scope);
   });
 }

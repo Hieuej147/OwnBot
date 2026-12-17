@@ -1,0 +1,299 @@
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import {
+  BOT_TASK_OPEN_LIMIT, backgroundJobKey, completionAfter, type BackgroundJob, type CreateTaskInput, type JobReceipt, type RunLease,
+  type RunScope, type Task, type TaskActionInput, type TaskScope,
+} from "@ownbot/contracts";
+import type { Db, DbTransaction } from "../client.ts";
+import { botWaits, bots, channelTasks, chatQueue, jobOutbox, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
+import { lockActorAccess } from "./actor-access.ts";
+import { activeBotAccessCondition, botAccessCondition, hasActiveBotAccess } from "./host-access.ts";
+import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { stageMobilePush } from "./mobile-push.ts";
+import { hasRunLease, ownedRun } from "./run-fence.ts";
+import { requestRunStop } from "./run-leases.ts";
+import { getRunRoutineLinks } from "./execution-intents.ts";
+import { createThread, getThreadForUser, lockThreadForWrite } from "./threads.ts";
+import { publishTasksChange, taskThreadScope } from "./task-activity.ts";
+import { settleInterruptInTransaction } from "./interrupts.ts";
+import { transitionEffect } from "./effects.ts";
+import { transitionRun } from "./runs.ts";
+
+type TaskRow = typeof tasks.$inferSelect;
+type TaskKey = { userId: string; taskId: string };
+type TaskStart = Extract<BackgroundJob, { name: "task.start" }>["payload"];
+const taskKey = ({ userId, taskId }: TaskKey) => and(eq(tasks.userId, userId), eq(tasks.id, taskId));
+const active = ["queued", "leased", "running"] as const;
+
+export function taskDisplayStatus(state: Task["state"], waiting: boolean, working: boolean): Task["status"] {
+  if (state !== "open") return state;
+  if (waiting) return "needs_input";
+  return working ? "working" : "idle";
+}
+
+function taskRows(db: Db | DbTransaction, userId: string) {
+  const activeRun = sql<string | null>`(select ${runs.id} from ${runs} where ${runs.threadId} = ${tasks.executionThreadId}
+      and ${inArray(runs.status, active)} order by case ${runs.status} when 'running' then 0 when 'leased' then 1 else 2 end, ${runs.createdAt} limit 1)`;
+  const pending = sql<boolean>`exists (select 1 from ${runInterrupts} where ${runInterrupts.userId} = ${tasks.userId}
+    and ${runInterrupts.threadId} = ${tasks.executionThreadId} and ${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > now())
+    or exists (select 1 from ${botWaits} where ${botWaits.userId} = ${tasks.userId} and ${botWaits.requestThreadId} = ${tasks.executionThreadId})`;
+  const queued = sql<boolean>`exists (select 1 from ${jobOutbox} where ${jobOutbox.userId} = ${tasks.userId} and ${jobOutbox.operation} = 'enqueue'
+    and ${jobOutbox.key} in (${tasks.userId}::text || ':task.start:' || ${tasks.id}::text, ${tasks.userId}::text || ':chat.queue:' || ${tasks.executionThreadId}::text))`;
+  return db.select({ row: tasks, activeRun, pending, queued }).from(tasks)
+    .innerJoin(bots, and(eq(bots.id, tasks.botId), botAccessCondition(userId)));
+}
+
+function toTask({ row, activeRun, pending, queued }: {
+  row: TaskRow; activeRun: string | null; pending: boolean; queued: boolean;
+}): Task {
+  const { id, botId, title, brief, state, source, executionThreadId, scheduleId, summary, seenAt, lastActivityAt, createdAt, updatedAt, archivedAt } = row;
+  return {
+    id, botId, title, brief, state, source, threadId: executionThreadId, scheduleId, summary,
+    status: taskDisplayStatus(state, pending, Boolean(activeRun) || queued), activeRunId: activeRun,
+    seenAt: seenAt?.toISOString() ?? null, lastActivityAt: lastActivityAt.toISOString(),
+    createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), archivedAt: archivedAt?.toISOString() ?? null,
+  };
+}
+
+export async function listTasks(db: Db, userId: string, scope: TaskScope) {
+  const rows = await taskRows(db, userId).where(and(eq(tasks.userId, userId),
+    scope === "archived" ? isNotNull(tasks.archivedAt) : isNull(tasks.archivedAt),
+    scope === "scheduled" ? eq(tasks.source, "routine")
+      : scope === "done" ? inArray(tasks.state, ["done", "cancelled"])
+      : scope === "active" ? notInArray(tasks.state, ["done", "cancelled"]) : undefined,
+  )).orderBy(desc(tasks.lastActivityAt), desc(tasks.id));
+  const linkedSchedules = scope === "scheduled" ? await db.select({
+    id: schedules.id, name: schedules.name, enabled: schedules.enabled, nextRunAt: schedules.nextRunAt,
+  }).from(schedules).innerJoin(bots, and(eq(bots.id, schedules.botId), botAccessCondition(userId)))
+    .where(and(eq(schedules.userId, userId), inArray(schedules.id, rows.flatMap(({ row }) => row.scheduleId ? [row.scheduleId] : []))))
+    .orderBy(schedules.name, schedules.id) : [];
+  return { tasks: rows.map(toTask), schedules: linkedSchedules.map((row) => ({ ...row, nextRunAt: row.nextRunAt?.toISOString() ?? null })) };
+}
+
+export async function getTask(db: Db | DbTransaction, scope: TaskKey) {
+  const [task] = await taskRows(db, scope.userId).where(taskKey(scope));
+  return task && toTask(task);
+}
+
+export async function listTaskUpdates(db: Db | DbTransaction, scope: TaskKey, limit?: number) {
+  const query = db.select({ id: taskUpdates.id, taskId: taskUpdates.taskId, kind: taskUpdates.kind, text: taskUpdates.text, runId: taskUpdates.runId, createdAt: taskUpdates.createdAt })
+    .from(taskUpdates).where(and(eq(taskUpdates.userId, scope.userId), eq(taskUpdates.taskId, scope.taskId)))
+    .orderBy(desc(taskUpdates.createdAt), desc(taskUpdates.id));
+  const rows = await (limit === undefined ? query : query.limit(limit));
+  return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+}
+
+function startJob(payload: TaskStart): Extract<BackgroundJob, { name: "task.start" }> {
+  return { name: "task.start", payload };
+}
+
+async function stageStart(tx: DbTransaction, scope: TaskStart) {
+  await stageBackgroundJob(tx, { job: startJob(scope), availableAt: new Date() });
+}
+
+async function verifyTaskToolRun(tx: DbTransaction, scope: RunScope, lease?: RunLease) {
+  if (!await lockActorAccess(tx, scope.userId)) return false;
+  await lockThreadForWrite(tx, scope);
+  if (lease) return hasRunLease(tx, lease, { allowStop: false });
+  const [run] = await tx.select({ id: runs.id }).from(runs)
+    .where(and(ownedRun(scope), eq(runs.status, "running"), isNull(runs.stopRequestedAt))).for("update");
+  return Boolean(run);
+}
+
+/**
+ * A task made by a bot or a routine does not make more tasks, so tasks cannot spawn each other without end, and
+ * bots and routines keep at most BOT_TASK_OPEN_LIMIT open tasks per person. A task the person made may hand off.
+ */
+async function botMayCreateTask(tx: DbTransaction, scope: RunScope) {
+  const [parent] = await tx.select({ source: tasks.source }).from(tasks)
+    .where(and(eq(tasks.userId, scope.userId), eq(tasks.executionThreadId, scope.threadId)));
+  if (parent && parent.source !== "person") return false;
+  const [row] = await tx.select({ open: sql<number>`count(*)::int` }).from(tasks).where(and(
+    eq(tasks.userId, scope.userId), notInArray(tasks.source, ["person"]), inArray(tasks.state, ["open", "review"]), isNull(tasks.archivedAt)));
+  return (row?.open ?? 0) < BOT_TASK_OPEN_LIMIT;
+}
+
+async function taskRoutineId(tx: DbTransaction, scope: RunScope): Promise<string | undefined> {
+  const { primary, ids } = await getRunRoutineLinks(tx, scope);
+  if (primary ?? ids[0]) return primary ?? ids[0];
+  // Group routines keep the occurrence on their root assignment's operation, not on the run.
+  const [link] = await tx.execute<{ scheduleId: string }>(sql`
+    with recursive lineage (id, parent_id, operation_id, channel_id) as (
+      select id, parent_task_id, operation_id, channel_id from ${channelTasks}
+      where user_id = ${scope.userId} and execution_thread_id = ${scope.threadId} and run_id = ${scope.runId}
+        and root_initiator = 'routine'
+      union all
+      select parent.id, parent.parent_task_id, parent.operation_id, parent.channel_id
+      from ${channelTasks} as parent join lineage on parent.id = lineage.parent_id
+      where parent.user_id = ${scope.userId} and parent.channel_id = lineage.channel_id
+    )
+    select ${schedules.id} as "scheduleId" from lineage
+    join ${schedules} on ${schedules.channelId} = lineage.channel_id and ${schedules.userId} = ${scope.userId}
+    join ${scheduleFires} on ${scheduleFires.userId} = ${scope.userId} and ${scheduleFires.scheduleId} = ${schedules.id}
+    where lineage.parent_id is null and lineage.operation_id = 'routine:' || ${schedules.id}::text || ':' || ${scheduleFires.id}::text
+    limit 1`);
+  return link?.scheduleId;
+}
+
+export async function createTask(db: Db, input: CreateTaskInput & { userId: string; fromRun?: RunScope; lease?: RunLease; effectId?: string }) {
+  return db.transaction(async (tx) => {
+    if (!await lockActorAccess(tx, input.userId)) return;
+    if (input.fromRun && (input.fromRun.userId !== input.userId || !await verifyTaskToolRun(tx, input.fromRun, input.lease)
+      || !await botMayCreateTask(tx, input.fromRun))) return;
+    const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
+    if (!bot) return;
+    const scheduleId = input.fromRun ? await taskRoutineId(tx, input.fromRun) : undefined;
+    const thread = await createThread(tx, { userId: input.userId, botId: bot.id, title: input.title });
+    const [task] = await tx.insert(tasks).values({
+      ...(input.effectId ? { id: input.effectId } : {}),
+      userId: input.userId, botId: bot.id, botOwnerId: bot.userId, executionThreadId: thread.id,
+      title: input.title, brief: input.brief, scheduleId: scheduleId ?? null,
+      source: scheduleId ? "routine" : input.fromRun ? "bot" : "person",
+      seenAt: input.fromRun ? null : sql`transaction_timestamp()`,
+    }).returning();
+    await stageStart(tx, { userId: input.userId, taskId: task!.id });
+    await publishTasksChange(tx, input.userId);
+    return toTask({ row: task!, activeRun: null, pending: false, queued: true });
+  });
+}
+
+async function stopTaskWork(tx: DbTransaction, task: TaskRow) {
+  const scope = { userId: task.userId, threadId: task.executionThreadId };
+  await cancelBackgroundJob(tx, startJob({ userId: task.userId, taskId: task.id }));
+  await cancelBackgroundJob(tx, { name: "chat.queue", payload: scope });
+  await tx.update(chatQueue).set({ status: "cancelled", updatedAt: sql`clock_timestamp()` })
+    .where(and(eq(chatQueue.userId, scope.userId), eq(chatQueue.threadId, scope.threadId), inArray(chatQueue.status, ["queued", "steering"])));
+  const live = await tx.select({ id: runs.id }).from(runs)
+    .where(and(eq(runs.threadId, scope.threadId), inArray(runs.status, active)));
+  for (const run of live) await requestRunStop(tx, { ...scope, runId: run.id });
+  const pending = await tx.select().from(runInterrupts).where(and(eq(runInterrupts.userId, scope.userId),
+    eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.status, "pending")));
+  for (const interrupt of pending) {
+    const settled = await settleInterruptInTransaction(tx, { ...scope, interruptId: interrupt.id, to: "cancelled", resolvedByRunId: null });
+    if (!settled.ok) continue;
+    if (interrupt.effectId) await transitionEffect(tx, { ...scope, effectId: interrupt.effectId, to: "denied" });
+    await transitionRun(tx, { threadId: scope.threadId, runId: interrupt.runId, from: ["waiting_input"], to: "cancelled", finishedAt: new Date() });
+  }
+  await tx.delete(botWaits).where(and(eq(botWaits.userId, scope.userId), eq(botWaits.requestThreadId, scope.threadId)));
+}
+
+export async function applyTaskAction(db: Db, scope: TaskKey, input: TaskActionInput) {
+  return db.transaction(async (tx) => {
+    if (!await lockActorAccess(tx, scope.userId)) return "not_found";
+    const current = await getTask(tx, scope);
+    if (!current) return "not_found";
+    await lockThreadForWrite(tx, { userId: scope.userId, threadId: current.threadId });
+    const [task] = await tx.select().from(tasks).where(taskKey(scope)).for("update");
+    if (!task || !await getTask(tx, scope)) return "not_found";
+    const key = taskKey(scope);
+    if (input.action === "seen") {
+      const through = new Date(Math.min(new Date(input.through).getTime(), task.lastActivityAt.getTime()));
+      if (!task.seenAt || through > task.seenAt) {
+        await tx.update(tasks).set({ seenAt: through }).where(key);
+        await publishTasksChange(tx, scope.userId);
+      }
+      return "ok";
+    }
+    if (input.action === "archive" && task.archivedAt) return "ok";
+    if (task.archivedAt && input.action !== "reopen") return "task_conflict";
+    const patch: Partial<TaskRow> = {};
+    let update: { kind: typeof taskUpdates.$inferInsert["kind"]; text: string } | undefined;
+    switch (input.action) {
+      case "rename": patch.title = input.title; break;
+      case "archive": patch.archivedAt = new Date(); break;
+      case "cancel":
+        if (task.state === "done") return "task_conflict";
+        if (task.state === "cancelled") return "ok";
+        patch.state = "cancelled";
+        update = { kind: "decision", text: "Cancelled." };
+        break;
+      case "done":
+        if (task.state === "done") return "ok";
+        if (task.state !== "review") return "task_conflict";
+        patch.state = completionAfter("proposed_done", "person_confirms");
+        update = { kind: "decision", text: "Marked as done." };
+        break;
+      case "request_changes":
+        if (task.state !== "review") return "task_conflict";
+        patch.state = "open";
+        update = { kind: "reopened", text: input.text };
+        break;
+      case "reopen":
+        if (task.state === "open" && !task.archivedAt) return "ok";
+        patch.state = "open";
+        patch.archivedAt = null;
+        update = { kind: "reopened", text: "Reopened." };
+    }
+    if (patch.archivedAt || patch.state === "done" || patch.state === "cancelled") await stopTaskWork(tx, task);
+    if (patch.title) await tx.update(threads).set({ title: patch.title, titleSource: "user" }).where(and(
+      eq(threads.id, task.executionThreadId), eq(threads.userId, scope.userId),
+    ));
+    await tx.update(tasks).set({ ...patch, updatedAt: sql`clock_timestamp()`, lastActivityAt: sql`clock_timestamp()` }).where(key);
+    if (update) {
+      const [row] = await tx.insert(taskUpdates).values({ ...update, userId: scope.userId, taskId: task.id, executionThreadId: task.executionThreadId }).returning();
+      if (input.action === "request_changes") await stageStart(tx, { ...scope, updateId: row!.id });
+    }
+    await publishTasksChange(tx, scope.userId);
+    return "ok";
+  });
+}
+
+export async function dispatchTaskStart(db: Db, scope: TaskStart, receipt: JobReceipt, admit: (
+  tx: DbTransaction, input: { bot: Bot; thread: Thread; text: string; source: Task["source"] },
+) => Promise<boolean>): Promise<void> {
+  if (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey(startJob(scope))) return;
+  await db.transaction(async (tx) => {
+    const allowed = await lockActorAccess(tx, scope.userId);
+    const [found] = await tx.select({ id: threads.id }).from(tasks).innerJoin(threads,
+      and(eq(threads.id, tasks.executionThreadId), eq(threads.userId, tasks.userId)))
+      .where(taskKey(scope)).for("update", { of: threads });
+    if (!await lockCurrentBackgroundJob(tx, receipt)) return;
+    const [task] = found ? await tx.select().from(tasks).where(taskKey(scope)) : [];
+    if (allowed && task?.state === "open" && !task.archivedAt) {
+      const thread = await getThreadForUser(tx, { userId: scope.userId, threadId: task.executionThreadId });
+      const [bot] = await tx.select().from(bots).where(and(eq(bots.id, task.botId), activeBotAccessCondition(scope.userId))).for("share");
+      const [update] = scope.updateId ? await tx.select({ text: taskUpdates.text }).from(taskUpdates)
+        .where(and(eq(taskUpdates.id, scope.updateId), eq(taskUpdates.taskId, scope.taskId), eq(taskUpdates.userId, scope.userId))) : [];
+      if (bot && thread && (!scope.updateId || update)) {
+        if (!await admit(tx, { bot, thread, text: update?.text ?? task.brief, source: update ? "person" : task.source })) {
+          await deferBusyBackgroundJob(tx, receipt, { threadId: thread.id });
+          return;
+        }
+      }
+    }
+    await retireBackgroundJob(tx, receipt);
+    await publishTasksChange(tx, scope.userId);
+  });
+}
+
+export async function writeTaskProgress(db: Db, scope: RunScope, input: { summary?: string | undefined; note?: string | undefined; result?: string | undefined },
+  effect: { id: string; lease?: RunLease },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    if (!await verifyTaskToolRun(tx, scope, effect.lease)) return false;
+    const [task] = await tx.select().from(tasks).where(taskThreadScope(scope));
+    if (!task || task.archivedAt || task.state === "done" || task.state === "cancelled" || !await hasActiveBotAccess(tx, task)) return false;
+    if (input.result !== undefined && task.state !== "open") return false;
+    const completion = task.state === "review" ? "proposed_done" : "open";
+    const nextCompletion = input.result === undefined ? completion : completionAfter(completion, "bot_proposes");
+    const proposed = nextCompletion !== completion && nextCompletion === "proposed_done";
+    const [update] = await tx.insert(taskUpdates).values({
+      id: effect.id, taskId: task.id, userId: scope.userId, executionThreadId: scope.threadId,
+      kind: proposed ? "proposed_done" : "note", text: input.result ?? input.note ?? input.summary!, runId: scope.runId,
+    }).onConflictDoNothing().returning();
+    if (!update) return false;
+    await tx.update(tasks).set({
+      ...(input.summary !== undefined ? { summary: input.summary } : {}),
+      ...(proposed ? { state: "review" as const } : {}),
+      lastActivityAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()`,
+    }).where(taskKey({ userId: scope.userId, taskId: task.id }));
+    await publishTasksChange(tx, scope.userId);
+    if (proposed) await stageMobilePush(tx, { userId: scope.userId, threadId: scope.threadId, subjectId: update.id, kind: "task_review" });
+    return true;
+  });
+}
+
+export async function hasTaskProgressReceipt(db: Db, scope: RunScope, id: string) {
+  const [row] = await db.select({ id: taskUpdates.id }).from(taskUpdates).where(and(eq(taskUpdates.id, id),
+    eq(taskUpdates.userId, scope.userId), eq(taskUpdates.executionThreadId, scope.threadId), eq(taskUpdates.runId, scope.runId)));
+  return Boolean(row);
+}

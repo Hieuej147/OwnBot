@@ -1,6 +1,6 @@
 import { createContext, useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { queryKeys } from "@ownbot/client-core";
+import { queryKeys, taskKeys } from "@ownbot/client-core";
 import { ChangeEventSchema } from "@ownbot/contracts";
 import { CHANGE_EVENTS_URL } from "../api/events";
 import { refreshChatReadState } from "./threads/read-state";
@@ -37,7 +37,11 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
     if (!parsed.success) return;
     const change = parsed.data;
     switch (change.topic) {
+      case "tasks":
+        void client.invalidateQueries({ queryKey: taskKeys.all });
+        break;
       case "bots":
+        void client.invalidateQueries({ queryKey: taskKeys.all });
         void client.invalidateQueries({ queryKey: queryKeys.bots });
         void client.invalidateQueries({ queryKey: queryKeys.computerActivities });
         break;
@@ -59,6 +63,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
   });
   source.addEventListener("ready", () => {
     onReady?.(true);
+    void client.invalidateQueries({ queryKey: taskKeys.all });
     void client.invalidateQueries({ queryKey: queryKeys.approvalInbox });
     void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
     void client.invalidateQueries({ queryKey: queryKeys.bots });

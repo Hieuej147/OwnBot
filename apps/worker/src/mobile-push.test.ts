@@ -15,7 +15,7 @@ const receipt = { userId: scope.userId, key: "key", revision: 1 };
 const enabled = { OWNBOT_MOBILE_PUSH_ENABLED: "true" };
 const batch = {
   threadId: "11111111-1111-4111-8111-111111111111", kind: "waiting" as const, batchId: "22222222-2222-4222-8222-222222222222" as const,
-  subjectId: "33333333-3333-4333-8333-333333333333", groupId: null, groupMessageId: null, unread: 3,
+  subjectId: "33333333-3333-4333-8333-333333333333", groupId: null, taskId: null, groupMessageId: null, unread: 3,
   targets: [{ id: "delivery", tokenId: "registration", token: "ExponentPushToken[fixture]", androidHeadless: false }],
   failed: false, receipt: { ...receipt, revision: 2 },
 };

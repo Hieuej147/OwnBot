@@ -1,8 +1,9 @@
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { RoutinePauseReason } from "@ownbot/contracts";
 import type { DbTransaction } from "../client.ts";
-import { routineTasks, runs, scheduleFires, schedules } from "../schema.ts";
+import { routineTasks, runs, scheduleFires, schedules, tasks } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
+import { publishTasksChange } from "./task-activity.ts";
 import { cancelBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 
 type Routine = typeof schedules.$inferSelect;
@@ -11,6 +12,9 @@ export async function stageWakeup(tx: DbTransaction, routine: Routine) {
   const job = { name: "routine.wakeup" as const, payload: { userId: routine.userId, routineId: routine.id, scheduledFor: (routine.nextRunAt ?? new Date(0)).toISOString() } };
   if (routine.enabled && routine.nextRunAt) await stageBackgroundJob(tx, { job, availableAt: routine.nextRunAt });
   else await cancelBackgroundJob(tx, job);
+  const [linked] = await tx.select({ id: tasks.id }).from(tasks)
+    .where(and(eq(tasks.userId, routine.userId), eq(tasks.scheduleId, routine.id))).limit(1);
+  if (linked) await publishTasksChange(tx, routine.userId);
 }
 
 export async function recordRoutineChange(tx: DbTransaction, routine: Routine, actorId: string, eventType: "routine.created" | "routine.updated" | "routine.paused", reason?: RoutinePauseReason, automatic = false) {

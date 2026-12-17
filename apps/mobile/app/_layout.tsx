@@ -59,6 +59,7 @@ function Routes() {
       if (!navigation.isReady()) return;
       setNotification(undefined);
       if ("groupId" in target) router.navigate({ pathname: "/group/[groupId]", params: target }, { withAnchor: true });
+      else if ("taskId" in target) router.navigate({ pathname: "/tasks/[taskId]", params: target }, { withAnchor: true });
       else router.navigate({ pathname: "/chat/[threadId]", params: target }, { withAnchor: true });
     }
     if (navigation.isReady()) open();
@@ -74,6 +75,8 @@ function Routes() {
         <Stack.Screen name="index" />
         <Stack.Protected guard={signedIn}>
           <Stack.Screen name="chat/[threadId]" />
+          <Stack.Screen name="tasks/index" />
+          <Stack.Screen name="tasks/[taskId]" />
           <Stack.Screen name="new-chat" />
           <Stack.Screen name="new-bot" />
           <Stack.Screen name="new-group" />

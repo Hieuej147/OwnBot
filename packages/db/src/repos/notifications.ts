@@ -1,3 +1,4 @@
+import { completionAfter } from "@ownbot/contracts";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { ROUTINE_OUTCOME_CHANNEL, publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { botIntegrations, jobOutbox, messages, messagingBindings, messagingDeliveries, messagingInbound, messagingRunOrigins, messageSearchText, routineNotifications, runs, scheduleFires, schedules, threads, workerHeartbeats } from "../schema.ts";
@@ -31,7 +32,7 @@ export async function reconcileRoutineNotifications(db: Db, digestUtcHour = 8) {
   const candidates = await db.selectDistinct({ userId: scheduleFires.userId, threadId: runs.threadId, runId: runs.id, outcome: runs.status, botId: schedules.botId,
     digestAt,
     completion: sql<"proposed_done" | null>`case when ${runs.status} = 'completed' and ${runs.routineOutcome}->>'proposeDone' = 'true'
-      then 'proposed_done' end`,
+      then ${completionAfter("open", "bot_proposes")} end`,
     summary: sql<string | null>`case when ${runs.status} = 'completed' then ${runs.routineOutcome}->>'summary' end` }).from(scheduleFires)
     .innerJoin(schedules, and(eq(schedules.id, scheduleFires.scheduleId), eq(schedules.userId, scheduleFires.userId), eq(schedules.notify, true)))
     .innerJoin(runs, matchesRoutineRun())
@@ -119,7 +120,7 @@ export async function markRoutineNotification(db: Db, userId: string, id: string
 export async function confirmRoutineCompletion(db: Db, userId: string, id: string): Promise<boolean> {
   return db.transaction(async (tx) => {
     const scope = and(eq(routineNotifications.userId, userId), eq(routineNotifications.id, id));
-    const [updated] = await tx.update(routineNotifications).set({ completion: "done", read: true })
+    const [updated] = await tx.update(routineNotifications).set({ completion: completionAfter("proposed_done", "person_confirms"), read: true })
       .where(and(scope, eq(routineNotifications.completion, "proposed_done"))).returning({ threadId: routineNotifications.threadId });
     if (updated) {
       await publishChanges(tx, [{ userIds: [userId], change: { topic: "thread", id: updated.threadId } }]);

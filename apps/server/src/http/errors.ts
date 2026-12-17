@@ -1,3 +1,4 @@
+import { TaskError } from "../services/tasks.ts";
 import { ThreadError } from "../services/threads.ts";
 import { VoiceError } from "../services/voice.ts";
 import { ChatUploadError } from "../services/artifacts.ts";
@@ -198,6 +199,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   if (error instanceof ThreadError || error instanceof VoiceError || error instanceof ChatUploadError) {
     return json(REQUEST_ERROR_STATUS[error.code], { error: error.code });
   }
+  if (error instanceof TaskError) return json(error.code === "not_found" ? 404 : 409, { error: error.code });
   if (error instanceof ChannelError) return json(CHANNEL_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof MessagingMemoryNotFoundError) return json(404, { error: "not_found" });
   if (error instanceof BotMemoryError) {

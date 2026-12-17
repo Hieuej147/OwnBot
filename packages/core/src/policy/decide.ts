@@ -15,6 +15,7 @@ import {
   SANDBOX_COMMAND_TOOLS,
   SKILL_WRITE_TOOLS,
   TEACH_PROTECTED_INPUT_TOOL,
+  TASK_TOOLS,
   WEB_SEARCH_TOOL,
   effectiveSandboxCommands,
   workspaceUploadPath,
@@ -198,6 +199,7 @@ export async function decideAction(input: DecideInput): Promise<PolicyDecision> 
     return decided("ask", "default", "Review this file change before it runs.", null, review);
   }
   if (isRichUiTool(context.tool)) return decided("allow", "default", "The bot may show rich content in this chat.", null, review);
+  if (mode !== "rules" && TASK_TOOLS.some((tool) => tool === context.tool)) return decided("allow", "default", "The bot may manage task work.", null, review);
   if (input.askForEffectsByDefault && context.intent !== "read") {
     return decided("ask", "default", "Review this host tool before it runs for the external agent.", null, review);
   }

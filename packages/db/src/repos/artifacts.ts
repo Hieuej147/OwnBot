@@ -37,6 +37,13 @@ export function listReplyAttachments(db: Db | DbTransaction, scope: RunScope, ef
     .orderBy(asc(artifacts.createdAt), asc(artifacts.operationKey));
 }
 
+export function listThreadArtifacts(db: Db, scope: { userId: string; threadId: string }): Promise<Attachment[]> {
+  return db.select({ artifactId: artifacts.id, name: artifacts.name, mediaType: artifacts.mediaType, sizeBytes: artifacts.sizeBytes })
+    .from(artifacts).innerJoin(bots, eq(bots.id, artifacts.botId))
+    .where(and(eq(artifacts.userId, scope.userId), eq(artifacts.sourceThreadId, scope.threadId), botAccessCondition(scope.userId)))
+    .orderBy(desc(artifacts.createdAt), desc(artifacts.id));
+}
+
 export type ArtifactVersionInput = {
   id?: string;
   userId: string; botId: string; channelId: string | null; operationKey: string; name: string;

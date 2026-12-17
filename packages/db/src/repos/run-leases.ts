@@ -141,7 +141,7 @@ export async function heartbeatRunLease(db: Db, input: RunLease, durationMs: num
 }
 
 /** Missing, malformed, and foreign ids share one result; HTTP mapping remains in the service. */
-export async function requestRunStop(db: Db, input: RunScope): Promise<"requested" | "finished" | undefined> {
+export async function requestRunStop(db: Db | DbTransaction, input: RunScope): Promise<"requested" | "finished" | undefined> {
   const parsed = RunScopeSchema.safeParse(input);
   if (!parsed.success) return undefined;
   const scope = parsed.data;

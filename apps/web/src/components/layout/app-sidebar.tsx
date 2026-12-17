@@ -1,5 +1,6 @@
+import { taskPath } from "../../app/routes";
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 import { IconPlus, IconRobot, IconUsersGroup, IconX } from "@tabler/icons-react";
 import { PROVIDER_NAMES } from "@ownbot/contracts";
 import { UnreadChatCount } from "../threads/unread";
@@ -80,6 +81,10 @@ export default function AppSidebar(props: AppSidebarProps) {
       <div className="flex min-h-0 flex-1" hidden={searching}>
         {props.providerRail}
         <div className="min-w-0 flex-1 overflow-y-auto px-2">
+          <nav aria-label="Workspace" className="flex gap-2 px-2 pb-3 text-sm font-medium">
+            <Link to={props.homeHref} onClick={onNavigate} className="rounded-md px-2 py-1 hover:bg-foreground/5">Chats</Link>
+            <NavLink to={taskPath()} onClick={onNavigate} className="rounded-md px-2 py-1 hover:bg-foreground/5 aria-[current=page]:bg-foreground/5">Tasks</NavLink>
+          </nav>
           <nav aria-label="Bots" className="flex flex-col gap-px pb-2">
             <h2 className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">Bots</h2>
             {props.botsLoading ? <Skeleton className="h-11 w-full" /> : bots.length === 0 ? (

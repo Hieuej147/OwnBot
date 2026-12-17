@@ -2,6 +2,7 @@
 import { AUDIT_OUTCOMES, AUDIT_VIEWS, INITIATOR_KINDS, MOBILE_SIGN_IN_PAGE, MessageIdSchema, MobileSignInFlowSchema, ProviderIdSchema, type AuditQuery, type ProviderId } from "@ownbot/contracts";
 export const paths = {
   root: "/", botChat: "/b/:botId", newChat: "/c/new", chat: "/c/:threadId", bots: "/bots", bot: "/bots/:botId", botSection: "/bots/:botId/:section",
+  tasks: "/tasks", task: "/tasks/:taskId",
   groups: "/groups", group: "/groups/:channelId",
   settings: "/settings", settingsSection: "/settings/:section", adminSection: "/settings/host/:section", missing: "*",
 } as const;
@@ -71,6 +72,8 @@ export function botPath(botId: string, section?: BotSection, routine?: string): 
   if (!section) return base;
   return `${base}/${section}${routine ? `?routine=${encodeURIComponent(routine)}` : ""}`;
 }
+export function taskPath(taskId?: string): string { return taskId === undefined ? paths.tasks : `${paths.tasks}/${encodeURIComponent(taskId)}`; }
+export function readTaskId(path: string): string { return /^\/tasks\/([^/]+)$/.exec(path)?.[1] ?? ""; }
 /** The group list, or one group. */
 export function groupPath(channelId?: string): string { return channelId ? `${paths.groups}/${encodeURIComponent(channelId)}` : paths.groups; }
 /** An account settings page; General is `/settings` itself. */
