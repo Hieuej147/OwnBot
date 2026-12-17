@@ -51,6 +51,8 @@ The first command prints the rules. The second applies them and enables the syst
 
 If the supervisor reports **Web access requires the host firewall**, verify the rules on the Docker host. You can keep using the restricted network path with Web access off while fixing the host setup.
 
+The supervisor checks the firewall with a short-lived probe container before it starts a Web access computer. Docker startup and the probe have separate time limits. If the rules are installed but the check fails only some of the time on a busy host, raise the [probe timeouts](configuration.md#configure-the-supervisor).
+
 ## Work in the browser, shell, and desktop
 
 | Task | Tool or panel |

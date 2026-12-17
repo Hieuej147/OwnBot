@@ -45,7 +45,7 @@ Other fields include `intent`, `bot.id`, `actor.id`, `initiator.kind`, `composio
 
 ## Answer an approval
 
-Open the approval card in the thread or the waiting item in the app. Review the tool, target, and proposed action. Approve a single call, deny it, or use the handoff flow if the action is assigned to you. The default approval lifetime is 24 hours. OwnBot checks expiration when a later answer or message arrives.
+Open the approval card in the thread or the waiting item in the app. Review the tool, target, and proposed action. For a web fetch the card shows the destination origin. For a message to another bot or group it shows the recipients, the text, and any attached files. **Needs you** lists waiting items from all your chats, including routine completions to confirm. Approve a single call, deny it, or use the handoff flow if the action is assigned to you. The default approval lifetime is 24 hours. OwnBot checks expiration when a later answer or message arrives.
 
 When **Always allow** is available, it saves a personal allow rule for that bot and the eligible tool. The next matching call still goes through current policy and authorization. A broader team restriction or enforced boundary can still decide it. Change or remove the saved rule in the bot’s permissions.
 
