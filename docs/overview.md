@@ -79,7 +79,7 @@ Use [Members](members.md) for the UI and the [device key contract](../packages/c
 ## Admit and execute a run
 
 1. The browser submits a chat turn to `POST /api/agents/:botId/runs`. The API validates the request, resolves the thread and bot, and prepares the run input.
-2. Admission commits the run and durable execution intent. The outbox makes work available to the worker. The API can then tail stored events for the client.
+2. Admission commits the run and durable execution intent. The outbox makes work available to the worker. A committed outbox change wakes the worker, which adds the queue job in the same transaction that records the publication. A periodic repair pass recovers missed wakeups and lost queue jobs. The API can then tail stored events for the client.
 3. The worker claims the job and holds a lease while it is current. The runner rebuilds input from the execution intent and authorized state, including conversation history and applicable attachments.
 4. The runner opens the selected runtime, registers eligible host tools, and processes frames. The event pipeline persists checkpoints and boundary events in order.
 5. The run records a terminal outcome. Usage, waiting state, and messages are available to the API and web app through their respective read paths.
@@ -132,7 +132,7 @@ OwnBot uses SSE for both run output and change notifications. The two streams ca
 
 Run frames include lifecycle, text, reasoning, tool, and other supported AG-UI events. The runner validates what it can store and forwards a normalized stream. The pipeline can coalesce adjacent deltas before persisting. Frames are replayed in the order of `events.seq` within the thread.
 
-On a new connection, the event tail can provide a history snapshot and current state. A client reconnecting with a cursor reads rows after that sequence. Use persisted sequence order when verifying a replay. Timestamps and message IDs can support display and lookup.
+On a new connection, the event tail can provide a history snapshot and current state. A client reconnecting with a cursor reads rows after that sequence, in pages. Use persisted sequence order when verifying a replay. A live tail wakes on Postgres notifications and still reads back on a short interval in case a notification was missed. Notifications are hints only. The stored rows remain the source of truth. Timestamps and message IDs can support display and lookup.
 
 The [client contracts](../packages/contracts/README.md#client-endpoints-and-contracts) list submission, reconnect, stop, approval, and history routes. The [client-core package](../packages/client-core/README.md) provides common history and resume folding.
 

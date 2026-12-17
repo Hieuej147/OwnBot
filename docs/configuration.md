@@ -153,6 +153,8 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | `SUPERVISOR_CPUS` | `2` | Integer from `1` to `8`. CPU ceiling per computer. |
 | `SUPERVISOR_PIDS` | `2048` | Integer from `32` to `4096`. Process ceiling per computer. |
 | `SUPERVISOR_EGRESS_DNS` | Unset | Up to three IPv4 resolvers separated by commas or whitespace. Used by proxies and Web access computers. Unset uses Docker DNS defaults. |
+| `SUPERVISOR_EGRESS_PROBE_START_TIMEOUT_MS` | `10000` | Integer milliseconds, at least the default. Time allowed for Docker to start the firewall probe before a Web access computer starts. |
+| `SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS` | `5000` | Integer milliseconds, at least the default. Time allowed for the started probe to report. Both values together must not exceed `30000`. |
 
 Build or pull both pinned images before startup. See [Computers](computers.md) for host firewall setup.
 

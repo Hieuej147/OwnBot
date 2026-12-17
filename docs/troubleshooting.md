@@ -52,7 +52,7 @@ If clients reach the host only through IPv4 or through a proxy such as Cloudflar
 
 A refusal with Web access off can mean a host is outside the bot’s configured list or the operator’s ceiling. Check both and keep the approved provider hosts in mind. An HTTP endpoint or a private address can also be blocked by the remote-agent or MCP origin policy. Match the exact origin, including scheme and port.
 
-With Web access on, a firewall requirement means the supervisor could not attest the routed bridge. Check the [host firewall setup](computers.md#install-the-host-firewall). Host, private network, and metadata destinations remain blocked in both computer modes.
+With Web access on, a firewall requirement means the supervisor could not attest the routed bridge. Check the [host firewall setup](computers.md#install-the-host-firewall). If the rules are present and the refusal comes and goes, the probe may be timing out on a busy Docker host. Raise the probe timeouts in the [supervisor settings](configuration.md#configure-the-supervisor). Host, private network, and metadata destinations remain blocked in both computer modes.
 
 ## A run or routine appears stuck
 
