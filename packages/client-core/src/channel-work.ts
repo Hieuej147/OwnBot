@@ -12,7 +12,25 @@ export function workingBots(tasks: readonly ChannelTask[]): string[] {
   return [...new Set(running.map((task) => task.recipientBotId))];
 }
 
-/** "Writer is working", "Writer and Editor are working", "A, B and C are working". */
+/**
+ * Most replies one group page streams at once. Each takes one of the few event streams a user may
+ * hold, and the user's chats need theirs too.
+ */
+export const LIVE_DRAFT_LIMIT = 3;
+
+/** A running reply the group page streams. */
+export interface LiveDraftTarget { id: string; recipientBotId: string; executionThreadId: string; runId: string }
+
+/** The running replies the group page streams: oldest request first, up to the limit. Others show only as working. */
+export function liveDraftTargets(tasks: readonly ChannelTask[]): LiveDraftTarget[] {
+  return tasks
+    .filter((task) => task.status === "admitted" && !task.waitingForPerson && task.runId !== null && task.executionThreadId !== null)
+    .sort((left, right) => left.request.seq - right.request.seq)
+    .slice(0, LIVE_DRAFT_LIMIT)
+    .map((task) => ({ id: task.id, recipientBotId: task.recipientBotId, executionThreadId: task.executionThreadId!, runId: task.runId! }));
+}
+
+/** "Writer is working","Writer and Editor are working", "A, B and C are working". */
 export function workingSentence(names: readonly string[]): string {
   if (names.length === 0) return "";
   // Written out because the mobile engine has no Intl.ListFormat.

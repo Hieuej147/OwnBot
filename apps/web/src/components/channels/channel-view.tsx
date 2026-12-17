@@ -5,7 +5,7 @@ import type { ChannelMessage } from "@ownbot/contracts";
 import { chatPath } from "../../app/routes";
 import type { Bot } from "../../lib/bots/types";
 import { channelErrorText, isNotFound } from "../../lib/channels/channel-errors";
-import { awaitingReplies, stopTargets, workingBots } from "@ownbot/client-core";
+import { awaitingReplies, liveDraftTargets, stopTargets, workingBots } from "@ownbot/client-core";
 import { useChannel, useChannelHistory, useChannelTasks, useChannelWaiting, useStopTask, useStoppedTasks, useUpdateChannel } from "../../lib/channels/queries";
 import { cn } from "../../lib/utils";
 import { Avatar } from "../bots/bot-avatar";
@@ -17,7 +17,7 @@ import ChannelComposer from "./channel-composer";
 import ChannelHistory from "./channel-history";
 import ChannelMembers from "./channel-members";
 import ChannelSettings from "./channel-settings";
-import { ChannelActivity, ChannelApprovals, ChannelAwaiting, ChannelStopped } from "./channel-work";
+import { ChannelActivity, ChannelApprovals, ChannelAwaiting, ChannelLiveReplies, ChannelStopped } from "./channel-work";
 
 type Pane = "members" | "settings";
 
@@ -125,6 +125,7 @@ export default function ChannelView({ channelId, bots, now, backHref, onOpenSide
               onReply={setReplyTo} onStop={stopTask} stopping={stopping}
               older={{ has: history.hasNextPage, loading: history.isFetchingNextPage, failed: history.isFetchNextPageError, load: () => void history.fetchNextPage({ cancelRefetch: false }) }} />
           )}
+          <ChannelLiveReplies targets={liveDraftTargets(tasks.tasks)} botsById={botsById} name={recipientName} />
           <ChannelActivity botIds={working} botsById={botsById} name={recipientName} />
         </div>
       </div>
