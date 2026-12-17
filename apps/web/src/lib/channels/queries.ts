@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
-import { MCP_TOOL_PREFIX, type AnswerQuestionBody, type ChannelRecord, type ChannelTask, type ChannelWaitingItem, type UpdateChannelBody } from "@ownbot/contracts";
+import { MCP_TOOL_PREFIX, type AnswerQuestionBody, type ChannelRecord, type ChannelTask, type ChannelTaskStatus, type ChannelWaitingItem, type UpdateChannelBody } from "@ownbot/contracts";
 import {
   addChannelMember, cancelStoppedChannelTask, createChannel, getChannel, getChannelTask, listChannelMessages, listChannels, listOpenChannelTasks,
   addChannelMemory, deleteChannelMemory, getChannelWaiting, listChannelMemories, getExecutionThreadChannel, listStoppedChannelTasks, removeChannelMember, resetChannelContext, resumeChannelTask, sendChannelMessage, stopChannelTask, updateChannel,
@@ -10,9 +10,18 @@ import { answerApproval } from "../../api/governance";
 import { allowToolForBot } from "../../api/policy-rules";
 import { historyMessages, isOpenTask, type SendAttempt } from "@ownbot/client-core";
 import { isNotFound } from "./channel-errors";
+import { ChangeFeedReady } from "../use-change-events";
 
-/** How often an open task is read again while its channel is on screen. */
+/** How often an open task is read again while live changes are unavailable. */
 export const TASK_POLL_MS = 3_000;
+/** The safety read of an open task while live changes already announce each transition. */
+export const TASK_FALLBACK_POLL_MS = 5 * 60_000;
+
+/** How often an open task is read again: live channel changes carry its transitions when connected. */
+export function channelTaskRefetchInterval(status: ChannelTaskStatus | undefined, liveChanges: boolean): number | false {
+  if (!status || !isOpenTask(status)) return false;
+  return liveChanges ? TASK_FALLBACK_POLL_MS : TASK_POLL_MS;
+}
 
 /** The open groups, or with `archived` the archived ones. */
 export function useChannelList(archived = false, enabled = true) {
@@ -91,6 +100,7 @@ export function useChannelHistory(channelId: string) {
  */
 export function useChannelTasks(channelId: string) {
   const client = useQueryClient();
+  const liveChanges = useContext(ChangeFeedReady);
   const open = useQuery({ queryKey: queryKeys.channelOpenTasks(channelId), queryFn: () => listOpenChannelTasks(channelId), staleTime: Infinity, gcTime: 0 });
   const [assigned, setAssigned] = useState<ChannelTask[]>([]);
   const known = new Map<string, ChannelTask>();
@@ -102,7 +112,7 @@ export function useChannelTasks(channelId: string) {
       initialData: task,
       // Read now, then on the interval while open: initial data is what the page saw last, maybe long ago.
       initialDataUpdatedAt: 0,
-      refetchInterval: (query: { state: { data?: ChannelTask } }) => (query.state.data && isOpenTask(query.state.data.status) ? TASK_POLL_MS : false),
+      refetchInterval: (query: { state: { data?: ChannelTask } }) => channelTaskRefetchInterval(query.state.data?.status, liveChanges),
       refetchIntervalInBackground: false,
     })),
   });
