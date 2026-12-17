@@ -1,8 +1,8 @@
-import { mayManageHostRole } from "@ownbot/contracts";
+import { mayManageHostRole, type MobilePushSettingsPatch } from "@ownbot/contracts";
 import {
   createHostDeviceKey, createHostInvitation, getUserRole, listHostAccess, listHostInvitations, listHostMemberProviders, listHostSessions,
   revokeHostInvitation, revokeHostSession, updateHostAccess, updateHostMemberProvider, type Db, type HostAccessChange,
-  mobilePushEnabled, mobilePushRegistration, registerMobilePush, unregisterMobilePush,
+  mobilePushEnabled, mobilePushRegistration, mobilePushSettings, registerMobilePush, unregisterMobilePush, updateMobilePushDelivery, updateMobilePushSettings,
   beginMobileSignIn, cancelMobileSignIn, decideMobileSignIn, exchangeMobileSignIn, getMobileSignInRequest,
 } from "@ownbot/db";
 import { AuthRequestError } from "../auth/errors.ts";
@@ -107,6 +107,23 @@ export function createHostMembershipService(db: Db) {
     async unregisterPush(userId: string, deviceId: string) {
       if (!mobilePushEnabled()) throw new HostMembershipError("not_found");
       await unregisterMobilePush(db, userId, deviceId);
+    },
+    async savePushDelivery(userId: string, deviceId: string, registrationId: string, androidHeadless: boolean) {
+      if (!mobilePushEnabled() || !await updateMobilePushDelivery(db, userId, deviceId, registrationId, androidHeadless)) {
+        throw new HostMembershipError("not_found");
+      }
+    },
+    async pushSettings(userId: string, deviceId: string, registrationId: string) {
+      if (!mobilePushEnabled()) throw new HostMembershipError("not_found");
+      const settings = await mobilePushSettings(db, userId, deviceId, registrationId);
+      if (!settings) throw new HostMembershipError("not_found");
+      return settings;
+    },
+    async savePushSettings(userId: string, deviceId: string, registrationId: string, patch: MobilePushSettingsPatch) {
+      if (!mobilePushEnabled()) throw new HostMembershipError("not_found");
+      const settings = await updateMobilePushSettings(db, userId, deviceId, registrationId, patch);
+      if (!settings) throw new HostMembershipError("not_found");
+      return settings;
     },
   };
 }

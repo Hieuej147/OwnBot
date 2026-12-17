@@ -5,7 +5,24 @@ export const ExpoPushTokenSchema = z.string().max(256).regex(/^(?:Expo|Exponent)
 export const MobilePushBodySchema = z.object({ token: ExpoPushTokenSchema }).strict();
 export const MobilePushStatusSchema = z.object({ enabled: z.boolean(), registrationId: z.string().uuid().nullable() }).strict();
 export const MobilePushRegistrationSchema = z.object({ registrationId: z.string().uuid() }).strict();
-export const MobilePushDataSchema = z.object({ threadId: z.string().uuid() }).strict();
+export const MobilePushDeliverySchema = z.object({ androidHeadless: z.boolean() }).strict();
+export const MobilePushSettingsSchema = z.object({ messages: z.boolean(), attention: z.boolean(), routines: z.boolean() }).strict();
+export const MobilePushSettingsPatchSchema = MobilePushSettingsSchema.partial().refine(
+  (settings) => Object.values(settings).some((value) => value !== undefined), "Provide at least one notification setting.",
+);
+export type MobilePushSettings = z.infer<typeof MobilePushSettingsSchema>;
+export type MobilePushSettingsPatch = z.infer<typeof MobilePushSettingsPatchSchema>;
+export const MobilePushKindSchema = z.enum(["reply", "waiting", "routine"]);
+export type MobilePushKind = z.infer<typeof MobilePushKindSchema>;
+export const MOBILE_PUSH_CHANNELS = { reply: "messages", waiting: "attention", routine: "routines" } as const satisfies Record<MobilePushKind, keyof MobilePushSettings>;
+export const MobilePushDataSchema = z.object({
+  threadId: z.string().uuid(), groupId: z.string().uuid().optional(), groupMessageId: z.string().uuid().optional(),
+  subjectId: z.string().uuid().optional(), kind: MobilePushKindSchema.optional(), unreadCount: z.number().int().nonnegative().optional(),
+}).strict();
+export type MobilePushData = z.infer<typeof MobilePushDataSchema>;
+export const AndroidHeadlessPushDataSchema = MobilePushDataSchema.extend({
+  registrationId: z.string().uuid(), kind: MobilePushKindSchema,
+});
 export const NotificationQuerySchema = z.object({ cursor: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(100).default(20),
   completion: z.literal("proposed_done").optional() }).strict();
 export const NotificationReadBodySchema = z.object({ read: z.boolean() }).strict();

@@ -181,6 +181,11 @@ export type ChannelRecord = z.infer<typeof ChannelRecordSchema>;
 export const ChannelPageSchema = z.object({ channels: z.array(ChannelRecordSchema), nextCursor: ChannelIdSchema.nullable() }).strict();
 export type ChannelPage = z.infer<typeof ChannelPageSchema>;
 
+export const ChannelReadPositionSchema = z.object({
+  seq: z.number().int().nonnegative().safe(), readSeq: z.number().int().nonnegative().safe(), unread: z.boolean(),
+}).strict();
+export const UnreadChannelCountSchema = z.object({ unread: z.number().int().nonnegative() }).strict();
+
 /** Who wrote a message, as the server recorded it: a person by user id, a bot by id with its name at that time. */
 /** Who wrote a channel message; the channel_messages author_kind check stores these values. */
 export const CHANNEL_AUTHOR_KINDS = ["person", "bot"] as const;

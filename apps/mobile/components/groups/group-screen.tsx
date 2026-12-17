@@ -6,7 +6,7 @@ import { ActivityIndicator, FlatList, Text, View, type ListRenderItem } from "re
 import { HostResponseError } from "../../lib/api/json";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { dropTask, groupFailure, resumeTask, stopTask, updateGroup } from "../../lib/groups/api";
-import { useGroup, useGroupChanged, useGroupHistory, useGroupWork } from "../../lib/groups/queries";
+import { useGroup, useGroupChanged, useGroupHistory, useGroupWork, useReadOpenGroup } from "../../lib/groups/queries";
 import { useBots } from "../../lib/inbox/use-inbox";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
@@ -57,6 +57,7 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
   const botList = useBots(focused).data;
   const bots = useMemo(() => botList ?? [], [botList]);
   const history = useGroupHistory(group.id, focused);
+  useReadOpenGroup(group.id, history.messages[0]?.seq, focused);
   const { open, stopped, failed } = useGroupWork(group.id, focused);
   const changed = useGroupChanged(group.id);
   const [selected, setSelected] = useState<ChannelMessage>();

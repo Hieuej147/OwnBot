@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { CHANNEL_MEMBER_MAX } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { channelReaderCondition } from "./host-access.ts";
@@ -26,6 +26,37 @@ export type AddChannelMemberResult =
 export async function lockChannel(tx: DbTransaction, userId: string, channelId: string): Promise<Channel | undefined> {
   const [row] = await tx.select().from(channels).where(and(eq(channels.id, channelId), eq(channels.userId, userId))).for("update");
   return row;
+}
+
+const unreadChannel = sql<boolean>`exists (
+  select 1 from ${channelMessages} where ${channelMessages.channelId} = ${channels.id}
+    and ${channelMessages.userId} = ${channels.userId} and ${channelMessages.seq} > ${channels.readSeq}
+    and ${channelMessages.authorKind} = 'bot' and ${channelMessages.kind} = 'message'
+)`;
+
+export async function countUnreadChannels(db: Db | DbTransaction, userId: string) {
+  const [row] = await db.select({ unread: count() }).from(channels)
+    .where(and(eq(channels.userId, userId), isNull(channels.archivedAt), unreadChannel));
+  return row!.unread;
+}
+
+export async function getChannelReadPosition(db: Db | DbTransaction, userId: string, channelId: string) {
+  const [row] = await db.select({ seq: channels.nextMessageSeq, readSeq: channels.readSeq, unread: unreadChannel })
+    .from(channels).where(and(eq(channels.userId, userId), eq(channels.id, channelId)));
+  return row;
+}
+
+export async function updateChannelReadState(db: Db, userId: string, channelId: string, seq: number) {
+  return db.transaction(async (tx) => {
+    const channel = await lockChannel(tx, userId, channelId);
+    if (!channel) return undefined;
+    if (seq > channel.nextMessageSeq) return "past_end" as const;
+    if (seq > channel.readSeq) {
+      await tx.update(channels).set({ readSeq: seq }).where(and(eq(channels.id, channelId), eq(channels.userId, userId)));
+      await publishChanges(tx, [{ userIds: [userId], change: { topic: "channel", id: channelId } }]);
+    }
+    return getChannelReadPosition(tx, userId, channelId);
+  });
 }
 
 const eligibleMemberBot = isNull(bots.archivedAt);

@@ -12,8 +12,9 @@ import { createSessionController, SessionProvider } from "./session";
 import { createBrowserSignIn } from "./browser-sign-in";
 import { pendingBrowserSignIn } from "./browser-sign-in-link";
 import { createMobileAttachmentDrafts } from "../files/chat-upload-store";
+import { clearAndroidRegistration } from "../notifications/android-registration";
+import { deviceSessionStorage } from "./device-session-storage";
 
-const storageKey = "ownbot.device-session.v1";
 const browserStorageKey = "ownbot.browser-sign-in.v1";
 const storeOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 type Controller = ReturnType<typeof createSessionController>;
@@ -36,10 +37,8 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   } } }));
   const [controller] = useState(() => createSessionController({
     transport: expoFetch, development: __DEV__,
-    read: () => SecureStore.getItemAsync(storageKey, storeOptions),
-    write: (value) => SecureStore.setItemAsync(storageKey, value, storeOptions),
-    erase: () => SecureStore.deleteItemAsync(storageKey, storeOptions),
-    clearData: async () => { client.clear(); await clearSavedChats(); },
+    ...deviceSessionStorage,
+    clearData: async () => { client.clear(); await Promise.all([clearAndroidRegistration(), clearSavedChats()]); },
   }));
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
   const [browserSignIn] = useState(() => createBrowserSignIn({

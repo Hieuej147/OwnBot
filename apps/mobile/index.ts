@@ -1,2 +1,3 @@
 import "./lib/appearance/native-splash";
+import "./lib/notifications/android-task";
 import "expo-router/entry";

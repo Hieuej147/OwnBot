@@ -6,7 +6,7 @@ import { chatPath } from "../../app/routes";
 import type { Bot } from "../../lib/bots/types";
 import { channelErrorText, isNotFound } from "../../lib/channels/channel-errors";
 import { awaitingReplies, liveDraftTargets, stopTargets, workingBots } from "@ownbot/client-core";
-import { useChannel, useChannelHistory, useChannelTasks, useChannelWaiting, useStopTask, useStoppedTasks, useUpdateChannel } from "../../lib/channels/queries";
+import { useChannel, useChannelHistory, useChannelTasks, useChannelWaiting, useReadOpenChannel, useStopTask, useStoppedTasks, useUpdateChannel } from "../../lib/channels/queries";
 import { cn } from "../../lib/utils";
 import { Avatar } from "../bots/bot-avatar";
 import { Button } from "../ui/button";
@@ -38,6 +38,7 @@ export default function ChannelView({ channelId, bots, now, backHref, onOpenSide
 }) {
   const channel = useChannel(channelId);
   const history = useChannelHistory(channelId);
+  useReadOpenChannel(channelId, channel.data && !channel.isError ? history.messages.at(-1)?.seq : undefined);
   const tasks = useChannelTasks(channelId);
   const stop = useStopTask(channelId);
   const stopped = useStoppedTasks(channelId, tasks.follow);

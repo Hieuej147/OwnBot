@@ -1,6 +1,7 @@
 import { channelProblem, type SendAttempt } from "@ownbot/client-core";
-import { ChannelHistorySchema, ChannelMemoryListSchema, ChannelMemorySchema, ChannelPageSchema, ChannelRecordSchema, ChannelTaskListSchema,
-  ChannelTaskSchema, SendChannelMessageResultSchema, type ChannelRecord, type UpdateChannelBody } from "@ownbot/contracts";
+import { ChannelHistorySchema, ChannelMemoryListSchema, ChannelMemorySchema, ChannelMessageSchema, ChannelPageSchema,
+  ChannelReadPositionSchema, ChannelRecordSchema, ChannelTaskListSchema, ChannelTaskSchema, ReadThroughBodySchema,
+  SendChannelMessageResultSchema, UnreadChannelCountSchema, type ChannelRecord, type UpdateChannelBody } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, HostResponseError, jsonInit } from "../api/json";
 
@@ -14,6 +15,28 @@ export async function listGroups(request: HostRequest, archived: boolean, signal
 }
 export function readGroup(request: HostRequest, id: string, signal: AbortSignal) {
   return hostJson(request, path(id), ChannelRecordSchema, { signal });
+}
+
+export function readGroupMessage(request: HostRequest, id: string, messageId: string, signal: AbortSignal) {
+  return hostJson(request, `${path(id)}/messages/${encodeURIComponent(messageId)}`, ChannelMessageSchema, { signal });
+}
+
+export function readGroupPosition(request: HostRequest, id: string, signal: AbortSignal) {
+  return hostJson(request, `${path(id)}/read-state`, ChannelReadPositionSchema, { signal });
+}
+
+export function updateGroupReadState(request: HostRequest, id: string, seq: number, signal: AbortSignal) {
+  return hostJson(request, `${path(id)}/read-state`, ChannelReadPositionSchema,
+    jsonInit("POST", ReadThroughBodySchema.parse({ action: "read", seq }), signal));
+}
+
+export async function countUnreadGroups(request: HostRequest, signal: AbortSignal) {
+  try {
+    return (await hostJson(request, `${root}/unread-count`, UnreadChannelCountSchema, { signal })).unread;
+  } catch (error) {
+    if (error instanceof HostResponseError && error.status === 404) return 0;
+    throw error;
+  }
 }
 
 /** Members are added one at a time. The group exists once created, so a bot that cannot join is reported and not undone. */

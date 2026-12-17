@@ -1,7 +1,7 @@
 import "../global.css";
 import { ErrorBoundary as RouterErrorBoundary, Stack, useIsFocused, useNavigationContainerRef, usePathname, useRouter, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardAvoidingView as NativeKeyboardAvoidingView, KeyboardProvider } from "react-native-keyboard-controller";
@@ -10,15 +10,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { hideNativeSplash } from "../lib/appearance/native-splash";
 import { useTheme } from "../lib/appearance/theme";
 import { useReducedMotion } from "../lib/avatar/use-reduced-motion";
-import { parseChatLink, pendingChatLink, redirectChatLink } from "../lib/inbox/chat-link";
+import { pendingChatLink } from "../lib/inbox/chat-link";
+import { openNotificationTarget, type NotificationTarget } from "../lib/notifications/link";
 import { MobilePushProvider } from "../lib/notifications/push";
 import { SessionRoot, useAuth } from "../lib/session/session-root";
 
 export const unstable_settings = { anchor: "index" };
 
 const KeyboardAvoidingView = withUniwind(NativeKeyboardAvoidingView);
-
-const openChat = (threadId: string) => { redirectChatLink({ path: `/chat/${threadId}`, initial: false }); };
 
 function ScreenFrame({ children }: { children: ReactNode }) {
   const focused = useIsFocused();
@@ -38,6 +37,8 @@ function Routes() {
   const router = useRouter();
   const navigation = useNavigationContainerRef();
   const path = usePathname();
+  const openTarget = useMemo(() => openNotificationTarget(path), [path]);
+  const [notification, setNotification] = useState<NotificationTarget>();
   const pending = useSyncExternalStore(pendingChatLink.subscribe, pendingChatLink.current);
   const signedIn = state.status === "signed-in";
   useEffect(() => {
@@ -50,9 +51,22 @@ function Routes() {
     if (navigation.isReady()) open();
     else return navigation.addListener("state", open);
   }, [navigation, pending, router, signedIn]);
+  useEffect(() => {
+    if (!notification) return;
+    if (!signedIn) { setNotification(undefined); return; }
+    const target = notification;
+    function open() {
+      if (!navigation.isReady()) return;
+      setNotification(undefined);
+      if ("groupId" in target) router.navigate({ pathname: "/group/[groupId]", params: target }, { withAnchor: true });
+      else router.navigate({ pathname: "/chat/[threadId]", params: target }, { withAnchor: true });
+    }
+    if (navigation.isReady()) open();
+    else return navigation.addListener("state", open);
+  }, [navigation, notification, router, signedIn]);
 
   return (
-    <MobilePushProvider session={signedIn ? state.session : undefined} openThreadId={parseChatLink(path)} onOpen={openChat}>
+    <MobilePushProvider session={signedIn ? state.session : undefined} signedOut={state.status === "signed-out"} openTarget={openTarget} onOpen={setNotification}>
       <StatusBar style="auto" />
       <Stack screenLayout={({ children }) => <ScreenFrame>{children}</ScreenFrame>}
         screenOptions={{ headerShown: false, animation: reducedMotion ? "none" : "default", contentStyle: { backgroundColor: theme.background } }}>
@@ -74,6 +88,7 @@ function Routes() {
           <Stack.Screen name="bot/[botId]/routines/index" />
           <Stack.Screen name="bot/[botId]/routines/[routineId]" />
           <Stack.Screen name="settings/index" />
+          <Stack.Screen name="settings/this-phone" />
           <Stack.Screen name="settings/providers/index" />
           <Stack.Screen name="settings/providers/[provider]" />
           <Stack.Screen name="settings/people" />

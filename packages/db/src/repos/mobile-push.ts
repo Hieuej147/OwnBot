@@ -1,9 +1,12 @@
-import { and, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
-import type { JobReceipt } from "@ownbot/contracts";
+import { and, count, eq, gt, inArray, isNotNull, isNull, lt, notInArray, sql } from "drizzle-orm";
+import { MOBILE_PUSH_CHANNELS, type JobReceipt, type MobilePushSettingsPatch } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { bots, hostDeviceKeys, messages, mobilePushDeliveries, mobilePushEvents, mobilePushTokens, notSetupMessage, runInterrupts, runs, threads } from "../schema.ts";
+import { bots, channelBotThreads, channels, channelTasks, hostDeviceKeys, messages, mobilePushDeliveries, mobilePushEvents, mobilePushTokens, notSetupMessage, runInterrupts, runs, threads } from "../schema.ts";
+import { countUnreadChannels } from "./channels.ts";
 import { botAccessCondition } from "./host-access.ts";
 import { deferBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { unreadThread } from "./thread-read-state.ts";
+import { channelThreadGuard } from "./threads.ts";
 
 const SEND_LIMIT = 100;
 const MAX_ATTEMPTS = 3;
@@ -29,6 +32,31 @@ export async function mobilePushRegistration(db: Db, userId: string, deviceId: s
   return row?.id ?? null;
 }
 
+const settingsFields = { messages: mobilePushTokens.messages, attention: mobilePushTokens.attention, routines: mobilePushTokens.routines };
+
+function settingsScope(userId: string, deviceId: string, registrationId: string) {
+  return and(eq(mobilePushTokens.deviceId, deviceId), eq(mobilePushTokens.id, registrationId), sql`exists (
+    select 1 from ${hostDeviceKeys} where ${hostDeviceKeys.id} = ${mobilePushTokens.deviceId}
+      and ${hostDeviceKeys.userId} = ${userId} and ${hostDeviceKeys.expiresAt} > now()
+  )`);
+}
+
+export async function mobilePushSettings(db: Db, userId: string, deviceId: string, registrationId: string) {
+  const [settings] = await db.select(settingsFields).from(mobilePushTokens).where(settingsScope(userId, deviceId, registrationId));
+  return settings;
+}
+
+export async function updateMobilePushSettings(db: Db, userId: string, deviceId: string, registrationId: string, patch: MobilePushSettingsPatch) {
+  const [settings] = await db.update(mobilePushTokens).set(patch).where(settingsScope(userId, deviceId, registrationId)).returning(settingsFields);
+  return settings;
+}
+
+export async function updateMobilePushDelivery(db: Db, userId: string, deviceId: string, registrationId: string, androidHeadless: boolean) {
+  const [row] = await db.update(mobilePushTokens).set({ androidHeadless }).where(settingsScope(userId, deviceId, registrationId))
+    .returning({ id: mobilePushTokens.id });
+  return row?.id;
+}
+
 export async function registerMobilePush(db: Db, userId: string, deviceId: string, token: string): Promise<string | undefined> {
   return db.transaction(async (tx) => {
     // Serialize claims on the same Expo installation across device keys.
@@ -40,9 +68,10 @@ export async function registerMobilePush(db: Db, userId: string, deviceId: strin
     const [current] = await tx.select({ id: mobilePushTokens.id, deviceId: mobilePushTokens.deviceId }).from(mobilePushTokens)
       .where(eq(mobilePushTokens.token, token)).for("update");
     if (current?.deviceId === deviceId) return current.id;
-    // The phone was paired again without an online sign-out. Its earlier key must stop receiving alerts.
-    await tx.delete(mobilePushTokens).where(or(eq(mobilePushTokens.token, token), deviceScope(userId, deviceId)));
-    const [row] = await tx.insert(mobilePushTokens).values({ deviceId, token }).returning({ id: mobilePushTokens.id });
+    const [previous] = await tx.delete(mobilePushTokens).where(deviceScope(userId, deviceId)).returning(settingsFields);
+    // Re-pairing after offline sign-out must stop alerts to the earlier device key.
+    if (current) await tx.delete(mobilePushTokens).where(eq(mobilePushTokens.id, current.id));
+    const [row] = await tx.insert(mobilePushTokens).values({ ...previous, deviceId, token }).returning({ id: mobilePushTokens.id });
     return row!.id;
   });
 }
@@ -61,7 +90,7 @@ export async function stageMobilePush(tx: DbTransaction, input: Pick<PushEvent, 
   if (!mobilePushEnabled()) return;
   const tokens = await tx.select({ id: mobilePushTokens.id }).from(mobilePushTokens)
     .innerJoin(hostDeviceKeys, eq(hostDeviceKeys.id, mobilePushTokens.deviceId))
-    .where(and(eq(hostDeviceKeys.userId, input.userId), gt(hostDeviceKeys.expiresAt, sql`now()`)))
+    .where(and(eq(hostDeviceKeys.userId, input.userId), gt(hostDeviceKeys.expiresAt, sql`now()`), mobilePushTokens[MOBILE_PUSH_CHANNELS[input.kind]]))
     .for("key share", { of: mobilePushTokens });
   if (!tokens.length) return;
   // Skip rows another finishing run is already removing.
@@ -74,19 +103,26 @@ export async function stageMobilePush(tx: DbTransaction, input: Pick<PushEvent, 
 }
 
 async function currentPushEvent(tx: DbTransaction, userId: string, eventId: string) {
-  const [event] = await tx.select({ threadId: mobilePushEvents.threadId, kind: mobilePushEvents.kind,
-    failed: sql<boolean>`exists (select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId} and ${runs.status} = 'failed')` }).from(mobilePushEvents)
+  const [event] = await tx.select({ threadId: mobilePushEvents.threadId, kind: mobilePushEvents.kind, subjectId: mobilePushEvents.subjectId,
+    groupId: channelBotThreads.channelId,
+    groupMessageId: channelTasks.resultMessageId,
+    failed: sql<boolean>`exists (select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId}
+      and ${runs.threadId} = ${mobilePushEvents.threadId} and ${runs.status} = 'failed')` }).from(mobilePushEvents)
     .innerJoin(threads, and(eq(threads.id, mobilePushEvents.threadId), eq(threads.userId, userId)))
     .innerJoin(bots, eq(bots.id, threads.botId))
+    .leftJoin(channelBotThreads, and(eq(channelBotThreads.threadId, threads.id), eq(channelBotThreads.userId, threads.userId)))
+    .leftJoin(channels, and(eq(channels.id, channelBotThreads.channelId), eq(channels.userId, channelBotThreads.userId)))
+    .leftJoin(channelTasks, and(eq(channelTasks.userId, threads.userId), eq(channelTasks.channelId, channelBotThreads.channelId),
+      eq(channelTasks.executionThreadId, threads.id), eq(channelTasks.runId, mobilePushEvents.subjectId)))
     .where(and(eq(mobilePushEvents.id, eventId), eq(mobilePushEvents.userId, userId),
-      gt(mobilePushEvents.createdAt, later(-EVENT_LIFETIME)), isNull(threads.archivedAt), isNull(bots.archivedAt), botAccessCondition(userId),
+      gt(mobilePushEvents.createdAt, later(-EVENT_LIFETIME)), isNull(threads.archivedAt), isNull(bots.archivedAt), isNull(channels.archivedAt), botAccessCondition(userId),
       sql`case when ${mobilePushEvents.kind} = 'waiting' then exists (
         select 1 from ${runInterrupts} where ${runInterrupts.id} = ${mobilePushEvents.subjectId}
         and ${runInterrupts.threadId} = ${threads.id} and ${runInterrupts.userId} = ${userId}
         and ${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > clock_timestamp()
       ) else exists (
         select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId} and ${runs.threadId} = ${threads.id}
-        and (${runs.status} = 'failed' or (${runs.status} = 'completed' and (${mobilePushEvents.kind} = 'routine' or exists (
+        and (${runs.status} = 'failed' or (${runs.status} = 'completed' and (${mobilePushEvents.kind} = 'routine' or ${channelTasks.resultMessageId} is not null or exists (
             select 1 from ${messages} where ${messages.threadId} = ${threads.id} and ${messages.runId} = ${runs.id}
             and ${messages.role} = 'assistant' and ${notSetupMessage(messages.content)}
           ))))
@@ -103,10 +139,12 @@ export async function claimMobilePush(db: Db, scope: { userId: string; eventId: 
     const eventScope = eq(mobilePushDeliveries.eventId, eventId);
     // An abandoned send may already have reached Expo. Discard its ambiguous attempt.
     await tx.delete(mobilePushDeliveries).where(and(eventScope, isNotNull(mobilePushDeliveries.batchId), isNull(mobilePushDeliveries.ticketId)));
-    const targets = event ? await tx.select({ id: mobilePushDeliveries.id, tokenId: mobilePushTokens.id, token: mobilePushTokens.token })
+    const targets = event ? await tx.select({ id: mobilePushDeliveries.id, tokenId: mobilePushTokens.id, token: mobilePushTokens.token,
+      androidHeadless: mobilePushTokens.androidHeadless })
       .from(mobilePushDeliveries).innerJoin(mobilePushTokens, eq(mobilePushTokens.id, mobilePushDeliveries.tokenId))
       .innerJoin(hostDeviceKeys, eq(hostDeviceKeys.id, mobilePushTokens.deviceId))
-      .where(and(eventScope, isNull(mobilePushDeliveries.batchId), eq(hostDeviceKeys.userId, userId), gt(hostDeviceKeys.expiresAt, sql`now()`)))
+      .where(and(eventScope, isNull(mobilePushDeliveries.batchId), eq(hostDeviceKeys.userId, userId), gt(hostDeviceKeys.expiresAt, sql`now()`),
+        mobilePushTokens[MOBILE_PUSH_CHANNELS[event.kind]]))
       .orderBy(mobilePushDeliveries.id).limit(SEND_LIMIT).for("update", { of: mobilePushDeliveries }) : [];
     if (!event || !targets.length) {
       await tx.delete(mobilePushDeliveries).where(and(eventScope, isNull(mobilePushDeliveries.ticketId)));
@@ -116,8 +154,11 @@ export async function claimMobilePush(db: Db, scope: { userId: string; eventId: 
     const batchId = crypto.randomUUID();
     await tx.update(mobilePushDeliveries).set({ batchId, attempts: sql`${mobilePushDeliveries.attempts} + 1` })
       .where(and(eventScope, inArray(mobilePushDeliveries.id, targets.map(({ id }) => id))));
+    const [badge] = await tx.select({ unread: count() }).from(threads).innerJoin(bots, eq(bots.id, threads.botId))
+      .where(and(eq(threads.userId, userId), isNull(threads.archivedAt), isNull(bots.archivedAt), botAccessCondition(userId), channelThreadGuard(), unreadThread));
+    const unread = badge!.unread + await countUnreadChannels(tx, userId);
     await deferBackgroundJob(tx, receipt, later(60_000));
-    return { ...event, batchId, targets, receipt: { ...receipt, revision: receipt.revision + 1 } };
+    return { ...event, unread, batchId, targets, receipt: { ...receipt, revision: receipt.revision + 1 } };
   });
 }
 
