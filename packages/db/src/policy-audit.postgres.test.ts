@@ -4,7 +4,7 @@ import { DEFAULT_APPROVAL_PREFERENCES } from "@ownbot/contracts";
 import { createDb, type DatabaseHandle } from "./client.ts";
 import { type AuditEventInput, insertAuditEvent, listAuditEvents } from "./repos/audit.ts";
 import { createBot } from "./repos/bots.ts";
-import { insertPolicyRule, loadPolicy } from "./repos/policy.ts";
+import { allowToolForBot, deleteBotAllowRule, insertPolicyRule, listBotAllowRules, loadPolicy } from "./repos/policy.ts";
 import { deleteUsersByIds } from "./repos/users.ts";
 import { auditEvents, policyRules, users } from "./schema.ts";
 
@@ -75,6 +75,38 @@ describe.skipIf(!enabled)("policy rules and audit events repos", () => {
     const policy = await loadPolicy(handle.db, { userId: userNone, botId: bot.id });
     expect(policy.personalRules).toEqual([]);
     expect(policy.preferences).toEqual(DEFAULT_APPROVAL_PREFERENCES);
+  });
+
+  test("a saved provider rule persists an exact, revocable match for its user and bot", async () => {
+    const db = handle.db;
+    const bot = await createBot(db, { userId: userA, name: "Provider permissions" });
+    const scope = { userId: userA, botId: bot.id, tool: "run_agent_tool", label: "Provider tool" };
+    const providerTool = { provider: "opencode", providerTool: "webfetch" } as const;
+    const created = await allowToolForBot(db, { ...scope, providerTool });
+    if (created.status !== "created") throw new Error("Expected a new rule.");
+
+    expect(await allowToolForBot(db, { ...scope, providerTool })).toMatchObject({
+      status: "existing", rule: { id: created.rule.id },
+    });
+    expect(await allowToolForBot(db, { ...scope, providerTool: { ...providerTool, providerTool: "other" } }))
+      .toMatchObject({ status: "created" });
+    expect(await allowToolForBot(db, { ...scope, providerTool: { ...providerTool, provider: "claude" } }))
+      .toMatchObject({ status: "created" });
+
+    const rules = await listBotAllowRules(db, scope);
+    expect(rules).toContainEqual(expect.objectContaining({
+      id: created.rule.id, match: { tools: ["run_agent_tool"], providerTool },
+    }));
+    expect((await loadPolicy(db, scope)).personalRules).toContainEqual(expect.objectContaining({
+      id: created.rule.id, botId: bot.id, match: { tools: ["run_agent_tool"], providerTool },
+    }));
+    expect(await listBotAllowRules(db, { userId: userA, botId: botA2 })).toEqual([]);
+    expect(await listBotAllowRules(db, { userId: userB, botId: bot.id })).toEqual([]);
+    expect(await deleteBotAllowRule(db, { userId: userB, botId: bot.id, ruleId: created.rule.id })).toBe(false);
+    for (const { id } of rules) {
+      expect(await deleteBotAllowRule(db, { ...scope, ruleId: id })).toBe(true);
+    }
+    expect(await listBotAllowRules(db, scope)).toEqual([]);
   });
 
   test("loadPolicy: the user's rules for all bots plus this bot's, never another bot's or user's", async () => {

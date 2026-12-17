@@ -289,9 +289,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
     setSending(true);
     setFailure(null);
     const outcome = await alwaysAllow({
-      // A call through the catalog was asked about the tool it names: the rule is for that tool. fetch_url
-      // and MCP tools send the interrupt: the server takes the host, or checks the exact tool, from it.
-      saveRule: () => allowToolForBot(botId, rule.tool, rule.withInterrupt ? part.approval?.id : undefined),
+      saveRule: () => allowToolForBot(botId, rule.tool, rule.withInterrupt ? part.approval?.id : undefined, rule.providerTool),
       approve: async () => setNoted((await respond(true)) === "waiting"),
     });
     if (outcome === "not_saved") setFailure("not_saved");

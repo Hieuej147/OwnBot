@@ -8,9 +8,11 @@ import {
   PolicyRuleMatchSchema,
   PROVIDER_SESSION_TOOL,
   REMOTE_AGENT_TOOL,
+  RUN_AGENT_TOOL,
   type Policy,
   type PolicyEffect,
   type PolicyRuleMatch,
+  type ProviderToolQualifier,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { type PolicyRuleRow, bots, policyRules, users } from "../schema.ts";
@@ -128,15 +130,21 @@ export type AllowToolResult =
   | { status: "bot_archived" };
 
 /**
- * "Always allow": an allow rule for exactly one tool and optional fetch host, for one bot of the user. The bot row is
- * locked, so concurrent calls for the same tool store one rule; an existing rule is returned as is.
+ * "Always allow": an allow rule for one exact tool match on one of the user's bots.
+ * Lock the bot row so concurrent saves of the same match return one rule.
  * The caller checks that the tool exists.
  */
 export async function allowToolForBot(
   db: Db,
-  input: { userId: string; botId: string; tool: string; label: string; host?: string; apiKey?: { name: string; origin: string } },
+  input: {
+    userId: string; botId: string; tool: string; label: string; host?: string;
+    apiKey?: { name: string; origin: string }; providerTool?: ProviderToolQualifier;
+  },
 ): Promise<AllowToolResult> {
-  const match = PolicyRuleMatchSchema.parse({ tools: [input.tool], hosts: input.host ? [input.host] : undefined, apiKey: input.apiKey });
+  if (input.tool === RUN_AGENT_TOOL && !input.providerTool) throw new Error("Provider tool rules require a qualifier.");
+  const match = PolicyRuleMatchSchema.parse({
+    tools: [input.tool], hosts: input.host ? [input.host] : undefined, apiKey: input.apiKey, providerTool: input.providerTool,
+  });
   return db.transaction(async (tx) => {
     const [bot] = await tx
       .select({ archivedAt: bots.archivedAt })

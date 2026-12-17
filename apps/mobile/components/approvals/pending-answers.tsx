@@ -2,7 +2,7 @@ import { useAgUiSubmitInterruptResponses, type AgUiInterrupt } from "@assistant-
 import { useAui, type ThreadMessage, type ToolCallMessagePart } from "@assistant-ui/react-native";
 import { alwaysAllowRule, approvalDetails } from "@ownbot/client-core";
 import {
-  InterruptOriginSchema, SECRET_REQUEST_TOOL, stepLabel,
+  InterruptOriginSchema, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, stepLabel,
   type AnswerApprovalBody, type ApprovalInboxItem, type SecretRequestCard, type ThreadRecord,
 } from "@ownbot/contracts";
 import { useReducer, useState } from "react";
@@ -82,7 +82,7 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
       const details = !handOff && args && origin?.kind !== "remote_approval" ? approvalDetails({ name, arguments: args }) : [];
       const skill = item?.skillPreview ?? origin?.skillPreview;
       const rule = origin?.kind === "remote_approval" || !args && !item ? undefined
-        : alwaysAllowRule({ name, arguments: args ?? "" }, { handOff, remoteApproval: false });
+        : alwaysAllowRule({ name, arguments: args ?? "", provider: item?.provider, providerTool: item?.providerTool }, { handOff });
 
       async function send(body: AnswerApprovalBody, always = false) {
         if (disabled || !foreground || foreground.aborted || !path || queue.isBusy() || queue.waiting(id) || queue.answered(id)) return;
@@ -95,7 +95,7 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
             open: path === "resume" ? interrupts : undefined, update,
             before: always && rule ? async () => {
               failureMessage = "Always allow could not be saved. Try again.";
-              await saveAllowRule(scoped, thread.botId, rule.tool, rule.withInterrupt ? id : undefined);
+              await saveAllowRule(scoped, thread.botId, rule.tool, rule.withInterrupt ? id : undefined, rule.providerTool);
               ruleSaved = true;
             } : undefined,
             submit: async (entries) => {
@@ -122,14 +122,16 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
       }
 
       const answer = (body: AnswerApprovalBody) => { void send(body); };
-      const label = tool ? stepLabel(tool.toolName, tool.args) : name;
+      const label = name === RUN_AGENT_TOOL ? stepLabel(name, item?.providerTool ? item : tool?.args)
+        : tool ? stepLabel(tool.toolName, tool.args) : name;
       const title = name === SECRET_REQUEST_TOOL ? "Call an API with a saved key" : label === "Working…" ? name : label;
       return <View key={id} className="gap-1.5">
         {item?.confirmBlock ? <ConfirmCard block={item.confirmBlock} busy={disabled} answer={answer} />
           : item?.question ? <QuestionCard questions={item.question} busy={disabled} answer={answer} />
           : <Card title={handOff ? "The bot asks you to take over" : title} testID={handOff ? "handoff-card" : "approval-card"}>
             {handOff && <Text selectable className="text-foreground">{item?.message ?? origin?.handOffReason ?? interrupt?.message ?? title}</Text>}
-            {title !== name && <Text selectable className="text-muted-foreground">{name}</Text>}
+            {handOff && name === RUN_AGENT_TOOL && <Text selectable className="text-muted-foreground">{label}</Text>}
+            {title !== name && name !== RUN_AGENT_TOOL && <Text selectable className="text-muted-foreground">{name}</Text>}
             {!handOff && !args && interrupt?.message && <Text selectable className="text-foreground">{interrupt.message}</Text>}
             {details.length > 0 ? details.map(({ label, value }) => <View key={label}>
               <Text className="text-xs text-muted-foreground">{label}</Text>

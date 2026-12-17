@@ -89,7 +89,7 @@ test.skipIf(!enabled).each([
       expect(await getRunForThreadUser(db, { userId, threadId, runId })).toMatchObject({ status: "running" });
       const inbox = ApprovalInboxSchema.parse(await (await callApp(first, "/api/approvals/inbox")).json());
       expect(inbox.items).toContainEqual(expect.objectContaining({
-        interruptId: permission, toolName: name, live: true, arguments: JSON.stringify(request.input),
+        interruptId: permission, toolName: name, live: true, arguments: JSON.stringify(name === RUN_AGENT_TOOL ? { ...request.input, provider: "claude" } : request.input),
       }));
       const path = `/api/approvals/inbox/${permission}/answer`;
       expect((await callApp(first, path, other, { approved: true })).status).toBe(404);

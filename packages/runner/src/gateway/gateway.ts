@@ -9,7 +9,7 @@ import type {
   GovernedAction,
   PolicySource,
 } from "@ownbot/adapter-kit";
-import { type PolicyContext, type PolicyDecision, type PolicyDecisionSource, type RunLease, type ToolPolicyMode, TOOL_NAME_MAX_LENGTH } from "@ownbot/contracts";
+import { ProviderToolQualifierSchema, RUN_AGENT_TOOL, type PolicyContext, type PolicyDecision, type PolicyDecisionSource, type RunLease, type ToolPolicyMode, TOOL_NAME_MAX_LENGTH } from "@ownbot/contracts";
 import { type Reviewer, decideAction } from "@ownbot/core";
 import { type Db, insertAuditEvent, loadPolicy, withRunLease } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
@@ -71,6 +71,7 @@ function policyContext(scope: ActionScope, action: ActionCheck): PolicyContext {
     ...(path !== undefined ? { path } : {}),
     ...(action.command !== undefined ? { command: action.command } : {}),
     ...(action.nativeProviderTool ? { nativeProviderTool: action.nativeProviderTool } : {}),
+    ...(action.tool === RUN_AGENT_TOOL ? ProviderToolQualifierSchema.safeParse(action.target).data : undefined),
   };
 }
 

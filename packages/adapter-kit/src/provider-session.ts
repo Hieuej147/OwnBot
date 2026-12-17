@@ -15,6 +15,8 @@ export interface ProviderPermission {
   requestId: string;
   tool: string;
   input: unknown;
+  /** For mapped permissions, the original tool name or null when the provider supplied none. */
+  providerTool?: string | null;
   /** The provider's tool identity when it also sends activity for this step. */
   activityId?: string;
   /** The provider will report the native tool's result after an allow decision. */

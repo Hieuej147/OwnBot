@@ -249,6 +249,7 @@ export interface ApprovalInboxRow {
   threadPending: number;
   live: boolean;
   content: unknown;
+  target: typeof auditEvents.$inferSelect.target | null;
 }
 
 /**
@@ -263,6 +264,7 @@ export async function listApprovalInbox(db: Db, input: { userId: string }): Prom
       threadPending: sql<number>`(select count(*)::int from ${runInterrupts} other where other.thread_id = ${runInterrupts.threadId} and other.user_id = ${input.userId} and other.status = 'pending' and other.expires_at > now())`,
       live: sql<boolean>`${runs.status} = 'running'`,
       content: messages.content,
+      target: auditEvents.target,
     })
     .from(runInterrupts)
     .innerJoin(threads, eq(threads.id, runInterrupts.threadId))
@@ -270,6 +272,7 @@ export async function listApprovalInbox(db: Db, input: { userId: string }): Prom
     .innerJoin(runs, and(eq(runs.threadId, threads.id), eq(runs.id, runInterrupts.runId)))
     .leftJoin(messages, and(eq(messages.threadId, runInterrupts.threadId), eq(messages.id, runInterrupts.anchorMessageId)))
     .leftJoin(externalEffects, and(eq(externalEffects.id, runInterrupts.effectId), eq(externalEffects.userId, input.userId)))
+    .leftJoin(auditEvents, and(eq(auditEvents.id, externalEffects.decidedAuditId), eq(auditEvents.userId, input.userId)))
     .where(
       and(
         eq(runInterrupts.userId, input.userId),

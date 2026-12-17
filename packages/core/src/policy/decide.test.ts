@@ -52,6 +52,29 @@ test.each(["always_allow", "rules"] as const)("an unclassified provider tool ask
   expect(await decide(policy({ personalRules: [rule("deny", { tools: ["run_agent_tool"] })] }), context, mode)).toMatchObject({ decision: "deny" });
 });
 
+test.each(["always_allow", "rules"] as const)("a saved provider tool rule is exact and still obeys boundaries in %s mode", async (mode) => {
+  const providerTool = { provider: "opencode", providerTool: "webfetch" } as const;
+  const saved = { ...rule("allow", { tools: ["run_agent_tool"], providerTool }), botId: BOT };
+  const personalRules = [saved, rule("allow", { tools: ["run_agent_tool"] })];
+  const context = action({ tool: "run_agent_tool", intent: "write", ...providerTool });
+  expect(await decide(policy({ personalRules }), context, mode)).toMatchObject({
+    decision: "allow", source: "rule", rule: { id: saved.id, label: saved.label },
+  });
+  for (const contextChange of [
+    { providerTool: "other_tool" }, { provider: "claude" }, { botId: "other-bot" },
+    { providerTool: undefined }, { provider: undefined },
+  ] as const) {
+    expect(await decide(policy({ personalRules }), { ...context, ...contextChange }, mode)).toMatchObject({ decision: "ask" });
+  }
+  const boundaries = { mode: "enforce" as const, rules: [
+    { id: "b", label: "Block unclassified provider tools", expression: 'tool.name == "run_agent_tool"' },
+  ] };
+  expect(await decide(policy({ boundaries, personalRules }), context, mode)).toMatchObject({ decision: "deny", source: "boundary" });
+  boundaries.rules[0]!.expression += ' && initiator.kind == "routine"';
+  expect(await decide(policy({ boundaries, personalRules }), { ...context, initiator: "routine" }, mode))
+    .toMatchObject({ decision: "deny", source: "boundary" });
+});
+
 test("session-only provider tools honor rules mode, deny rules and Boundaries", async () => {
   const context = action({ tool: "run_agent_tool", intent: "read", nativeProviderTool: "internal" });
   const preferences = { ...DEFAULT_APPROVAL_PREFERENCES, askBeforeChanges: true, autoReview: true };

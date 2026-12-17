@@ -1,4 +1,5 @@
-import { RUN_AGENT_TOOL } from "./policy.ts";
+import { ProviderToolQualifierSchema, RUN_AGENT_TOOL } from "./policy.ts";
+import { PROVIDER_NAMES } from "./providers.ts";
 
 /** Reserved display tool sent by the CLI runner and persisted with its tool results. */
 export const PROVIDER_ACTIVITY_TOOL = "ownbot_provider_activity";
@@ -78,6 +79,13 @@ function commandLabel(command: string): string | undefined {
 
 /** The same display label for the live step and its card. */
 export function stepLabel(tool: string, args: unknown): string {
+  if (tool === RUN_AGENT_TOOL) {
+    const qualifier = ProviderToolQualifierSchema.safeParse(args).data;
+    if (qualifier) {
+      const providerName = qualifier.provider === "claude" ? "Claude" : PROVIDER_NAMES[qualifier.provider];
+      return `${providerName} · ${redactCliOutput(qualifier.providerTool)}`;
+    }
+  }
   const details = field(args, "input") ?? args;
   const input = field(details, "rawInput") ?? details;
   const name = (firstText(field(args, "tool")) ?? tool).toLowerCase();
@@ -95,7 +103,7 @@ export function stepLabel(tool: string, args: unknown): string {
   if (["ls", "find", "glob", "grep", "search", "list_files"].includes(name)) return `Looking through the folder ${short(path ?? ".")}…`;
   if (tool === RUN_AGENT_TOOL) {
     const title = firstText(field(args, "title"));
-    if (title) return short(title);
+    return title ? short(title) : "Provider tool";
   }
   switch (name) {
     case "run_command": return "Run command";

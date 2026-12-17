@@ -4,6 +4,7 @@ import type { BoundaryPolicy } from "./boundaries.ts";
 import { ComposioToolkitSlugSchema } from "./composio.ts";
 import { McpServerSlugSchema } from "./mcp.ts";
 import { ApiKeyNameSchema, ApiKeyOriginSchema } from "./api-keys.ts";
+import { ProviderIdSchema, type ProviderId } from "./providers.ts";
 
 /**
  * What an approval rule does when it matches (OpenBot "behaviours", plus OwnBot's "deny"), from the
@@ -59,6 +60,13 @@ export const PROVIDER_SESSION_TOOL = "provider_session";
 /** A provider permission whose arguments have no canonical OwnBot tool shape. */
 export const RUN_AGENT_TOOL = "run_agent_tool";
 
+export const ProviderToolQualifierSchema = z.object({
+  provider: ProviderIdSchema,
+  providerTool: z.string().regex(/^(?!.*:\/\/)[\w.:/-]{1,200}$/)
+    .refine((name) => name === name.trim() && name !== RUN_AGENT_TOOL),
+});
+export type ProviderToolQualifier = z.infer<typeof ProviderToolQualifierSchema>;
+
 export const TOOL_NAME_MAX_LENGTH = 128;
 export const MATCH_LIST_MAX_LENGTH = 100;
 
@@ -93,8 +101,11 @@ export const PolicyRuleMatchSchema = z
     /** Composio toolkit slugs, apart from servers: an MCP server may have the slug of a toolkit. */
     composioToolkits: matchList(ComposioToolkitSlugSchema),
     apiKey: z.object({ name: ApiKeyNameSchema, origin: ApiKeyOriginSchema }).strict().optional(),
+    providerTool: ProviderToolQualifierSchema.strict().optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ tools, providerTool }) => !providerTool || (tools?.length === 1 && tools[0] === RUN_AGENT_TOOL),
+    { path: ["providerTool"], message: "A provider tool qualifier requires exactly the run_agent_tool action" });
 
 export type PolicyRuleMatch = z.infer<typeof PolicyRuleMatchSchema>;
 
@@ -145,6 +156,8 @@ export interface PolicyContext {
   command?: string;
   /** Server-set for a native tool that the provider will execute. */
   nativeProviderTool?: true | "internal";
+  provider?: ProviderId;
+  providerTool?: string;
 }
 
 /** The outcome of a policy evaluation: only "allow" lets an action run. */

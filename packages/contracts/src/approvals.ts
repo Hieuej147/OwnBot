@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AnswerQuestionBodySchema, InterruptQuestionsSchema } from "./interrupts.ts";
 import { ConfirmBlockSchema } from "./confirm-card.ts";
-import { POLICY_EFFECTS, PolicyRuleMatchSchema, TOOL_NAME_MAX_LENGTH, type Policy } from "./policy.ts";
+import { POLICY_EFFECTS, PolicyRuleMatchSchema, ProviderToolQualifierSchema, RUN_AGENT_TOOL, TOOL_NAME_MAX_LENGTH, type Policy } from "./policy.ts";
 import { SkillApprovalPreviewSchema } from "./skills.ts";
 
 /**
@@ -121,6 +121,7 @@ export type TeamApprovalsResponse = z.infer<typeof TeamApprovalsResponseSchema>;
 
 /** "Waiting for you": a pending approval, hand-off or question of one of the person's bots. */
 export const ApprovalInboxItemSchema = z.object({
+  ...ProviderToolQualifierSchema.partial().shape,
   interruptId: z.string().uuid(),
   kind: z.enum(["approval_required", "hand_off", "question"]),
   question: InterruptQuestionsSchema.optional(),
@@ -151,8 +152,13 @@ export type AnswerApprovalBody = z.infer<typeof AnswerApprovalBodySchema>;
 export const ApprovalInboxAnswerResponseSchema = z.object({ threadId: z.string().uuid(), runId: z.string().uuid() }).strict();
 
 // "Always allow" on a tool card and the bot's Permissions section.
-/** Only a tool and its optional stored interrupt may be supplied by the client. */
-export const AllowToolBodySchema = z.object({ tool: z.string().min(1).max(TOOL_NAME_MAX_LENGTH), interruptId: z.string().uuid().optional() }).strict();
+/** A provider tool rule must be verified against a pending approval for that exact tool. */
+export const AllowToolBodySchema = z.object({
+  tool: z.string().min(1).max(TOOL_NAME_MAX_LENGTH),
+  interruptId: z.string().uuid().optional(),
+  providerTool: ProviderToolQualifierSchema.strict().optional(),
+}).strict().refine(({ tool, providerTool, interruptId }) => tool === RUN_AGENT_TOOL ? !!providerTool && !!interruptId : !providerTool,
+  { path: ["providerTool"], message: "Only run_agent_tool requires a provider tool qualifier and an interrupt" });
 export const PolicyRuleIdSchema = z.string().uuid();
 export const AllowRuleSchema = z.object({ id: z.string(), label: z.string(), match: z.unknown(), createdAt: z.string() });
 export const AllowRuleResponseSchema = z.object({ rule: AllowRuleSchema });

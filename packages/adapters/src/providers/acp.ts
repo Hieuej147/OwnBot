@@ -10,7 +10,7 @@ const WORKSPACE = "/workspace";
 const AUTH_REQUIRED = -32000;
 const RESTART_EXIT_GRACE_MS = 1_000;
 
-type Native = { tool: string; input: Record<string, unknown> };
+type Native = { tool: string; input: Record<string, unknown>; providerTool?: string | null };
 type Setup = {
   configOptions?: SessionConfigOption[] | null;
   modes?: SessionModeState | null;
@@ -108,10 +108,11 @@ async function configureSession(connection: ClientSideConnection, sessionId: str
  */
 function nativeOf(call: ToolCallUpdate): Native[] {
   const raw = call.rawInput && typeof call.rawInput === "object" ? call.rawInput as Record<string, unknown> : {};
-  const generic = { tool: RUN_AGENT_TOOL, input: { title: call.title, kind: call.kind, rawInput: call.rawInput } };
+  const identity = { providerTool: call.name || null };
+  const generic = { tool: RUN_AGENT_TOOL, input: { title: call.title, kind: call.kind, rawInput: call.rawInput }, ...identity };
   const web = providerWebTool(call.name ?? "");
   const writes = call.kind === "execute" || call.kind === "edit" || call.kind === "delete" || call.kind === "move";
-  if (web && !writes) return [{ tool: web, input: raw }];
+  if (web && !writes) return [{ tool: web, input: raw, ...identity }];
   const paths = (call.locations ?? []).map(({ path }) => path);
   const path = typeof raw.path === "string" ? raw.path : typeof raw.filePath === "string" ? raw.filePath : typeof raw.file_path === "string" ? raw.file_path : undefined;
   if (path && !paths.includes(path)) paths.push(path);
@@ -126,7 +127,7 @@ function nativeOf(call: ToolCallUpdate): Native[] {
     case "read":
       return (paths.length ? paths : ["."]).map((file) => ({ tool: "Read", input: { file_path: file } }));
     case "fetch":
-      return [typeof raw.url === "string" ? { tool: FETCH_URL_TOOL, input: raw }
+      return [typeof raw.url === "string" ? { tool: FETCH_URL_TOOL, input: raw, ...identity }
         : typeof raw.query === "string" ? { tool: WEB_SEARCH_TOOL, input: raw } : generic];
     case "search":
       if (!paths.length && typeof raw.pattern !== "string" && typeof raw.query === "string") return [generic];

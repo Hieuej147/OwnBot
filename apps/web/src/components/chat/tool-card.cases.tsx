@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
-import { PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
+import { PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL } from "@ownbot/contracts";
 import { button, click, mount, settled, type Mounted } from "../bots/connectors/test-dom";
 
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
@@ -152,7 +152,20 @@ describe("ToolCard Trace", () => {
     const waiting = part({ toolName: "mcp__echo__echo", approval: { id: "approval", prompt: "Allow?" }, respondToApproval: vi.fn().mockResolvedValue(undefined) } as Partial<ToolCallMessagePartProps>);
     mounted = await mount(<Card {...waiting} />);
     await click(button(mounted.container, "Always allow"));
-    expect(mocks.save.mock.calls[0]?.slice(1)).toEqual(["mcp__echo__echo", "approval"]);
+    expect(mocks.save.mock.calls[0]?.slice(1)).toEqual(["mcp__echo__echo", "approval", undefined]);
+  });
+
+  it("labels a named provider approval and saves the exact native tool", async () => {
+    const providerTool = { provider: "claude", providerTool: "ToolSearch" };
+    mocks.save.mockResolvedValue(undefined);
+    const ProviderTool = toolCards.by_name[RUN_AGENT_TOOL];
+    mounted = await mount(<ProviderTool {...part({
+      toolName: RUN_AGENT_TOOL, args: providerTool, argsText: JSON.stringify(providerTool),
+      approval: { id: "approval", prompt: "Allow?" },
+    })} />);
+    expect(button(mounted.container, "Claude · ToolSearch")).toBeTruthy();
+    await click(button(mounted.container, "Always allow"));
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith("bot", RUN_AGENT_TOOL, "approval", providerTool);
   });
 
   it("opens when a running call starts waiting for approval", async () => {
