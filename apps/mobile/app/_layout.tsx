@@ -2,7 +2,10 @@ import "../global.css";
 import { ErrorBoundary as RouterErrorBoundary, Stack, useIsFocused, useNavigationContainerRef, usePathname, useRouter, type ErrorBoundaryProps } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
-import { KeyboardAvoidingView, View } from "react-native";
+import { View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardAvoidingView as NativeKeyboardAvoidingView, KeyboardProvider } from "react-native-keyboard-controller";
+import { withUniwind } from "uniwind";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { hideNativeSplash } from "../lib/appearance/native-splash";
 import { useTheme } from "../lib/appearance/theme";
@@ -12,6 +15,8 @@ import { MobilePushProvider } from "../lib/notifications/push";
 import { SessionRoot, useAuth } from "../lib/session/session-root";
 
 export const unstable_settings = { anchor: "index" };
+
+const KeyboardAvoidingView = withUniwind(NativeKeyboardAvoidingView);
 
 const openChat = (threadId: string) => { redirectChatLink({ path: `/chat/${threadId}`, initial: false }); };
 
@@ -90,5 +95,9 @@ export default function Layout() {
   const { bottom } = useSafeAreaInsets();
   // Android does not resize an edge-to-edge window for the keyboard, so make room for it here for every screen.
   // Each screen already keeps clear of the system bar, which the keyboard covers.
-  return <KeyboardAvoidingView className="flex-1 bg-background" behavior="padding" keyboardVerticalOffset={-bottom}><SessionRoot><Routes /></SessionRoot></KeyboardAvoidingView>;
+  return <GestureHandlerRootView style={{ flex: 1 }}>
+    <KeyboardProvider>
+      <KeyboardAvoidingView className="flex-1 bg-background" behavior="padding" keyboardVerticalOffset={-bottom}><SessionRoot><Routes /></SessionRoot></KeyboardAvoidingView>
+    </KeyboardProvider>
+  </GestureHandlerRootView>;
 }

@@ -7,11 +7,11 @@ const iosPush = Boolean(projectId) && process.env.OWNBOT_IOS_PUSH_ENABLED === "t
 
 // Native colors mirror the background tokens in global.css.
 const splash = {
-  backgroundColor: "#fafafa",
+  backgroundColor: "#f6f5f1",
   image: "./assets/splash-light.png",
   imageWidth: 112,
   resizeMode: "contain",
-  dark: { backgroundColor: "#0a0a0a", image: "./assets/splash-dark.png" },
+  dark: { backgroundColor: "#171614", image: "./assets/splash-dark.png" },
 } satisfies SplashConfig;
 
 const config: ExpoConfig = {

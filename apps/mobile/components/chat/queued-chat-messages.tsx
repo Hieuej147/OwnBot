@@ -40,7 +40,7 @@ export function QueuedChatMessages({ threadId, queue, foreground }: {
     <View className="gap-2">
       <Text className="text-sm font-semibold text-foreground">Queued messages</Text>
       {error && <Text accessibilityRole="alert" className="text-sm text-destructive">{error}</Text>}
-      {queue.map((item) => <View key={item.id} className="gap-1 rounded-lg border border-border bg-background p-2">
+      {queue.map((item) => <View key={item.id} className="gap-1 rounded-xl border border-border bg-card p-2">
         {editing?.id === item.id
           ? <TextInput accessibilityLabel="Edit queued message" className="min-h-12 rounded border border-border px-2 text-foreground"
             multiline editable={!busy} value={editing.text} onChangeText={(text) => setEditing({ id: item.id, text })} />

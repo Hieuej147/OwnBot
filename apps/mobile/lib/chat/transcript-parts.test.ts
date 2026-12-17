@@ -1,0 +1,26 @@
+import type { ThreadMessage } from "@assistant-ui/react-native";
+import { rowToThreadMessage } from "@ownbot/client-core";
+import { PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
+import { expect, test } from "vitest";
+import { projectTranscript } from "./transcript-parts";
+
+const plan = (status: "pending" | "in_progress" | "completed") => ({ steps: [{ title: "Đọc ghi chú", status }] });
+const reply = (id: string, content: ThreadMessage["content"]) =>
+  ({ ...rowToThreadMessage({ id, role: "assistant", content: "", createdAt: new Date(0) }), content }) as ThreadMessage;
+const step = (toolCallId: string, tool: string) => ({
+  type: "tool-call" as const, toolCallId, toolName: PROVIDER_ACTIVITY_TOOL, args: { tool }, argsText: JSON.stringify({ tool }),
+});
+
+test("a turn shows its latest plan on the message that opens it, and a Claude todo list is not listed as a step", () => {
+  const user = rowToThreadMessage({ id: "user", role: "user", content: "Tóm tắt giúp tôi", createdAt: new Date(0) });
+  const first = reply("first", [{ type: "data", name: "agui-activity/PLAN", data: plan("in_progress") }, step("todo", "TodoWrite"), step("read", "Read")]);
+  const second = reply("second", [{ type: "data", name: "agui-activity/PLAN", data: plan("completed") }, { type: "text", text: "Xong." }]);
+  const rows = projectTranscript([user, first, second]);
+  expect(rows.map(({ plan }) => plan)).toEqual([undefined, plan("completed"), undefined]);
+  expect(rows[1]?.steps.map(({ toolCallId }) => toolCallId)).toEqual(["read"]);
+});
+
+test("a malformed plan part shows no plan", () => {
+  const rows = projectTranscript([reply("only", [{ type: "data", name: "agui-activity/PLAN", data: { steps: [] } }])]);
+  expect(rows[0]?.plan).toBeUndefined();
+});

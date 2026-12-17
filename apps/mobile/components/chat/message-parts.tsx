@@ -8,6 +8,7 @@ import { createSurfaceForm, type SurfaceForm } from "../../lib/content/form-stat
 import { BotMarkdown } from "../content/markdown";
 import { copyText, Disclosure } from "../content/primitives";
 import { Attachments } from "./attachments";
+import { PlanCard } from "./plan-card";
 import { ReactionPills, useMessageMenu } from "./message-menu";
 
 const SurfaceSlot = lazy(async () => ({ default: (await import("../content/a2ui-surface")).SurfaceSlot }));
@@ -61,17 +62,18 @@ function ToolStep({ part }: { part: ToolCallMessagePart }) {
 }
 
 export const MessageRow = memo(function MessageRow({ row, forms, viewport, threadId, reduceMotion }: Props) {
-  const { message, attachments, surfaces, steps } = row;
+  const { message, attachments, surfaces, steps, plan } = row;
   const paragraphs = useMemo(() => message.content.flatMap((part) => {
     if (part.type !== "text" || !part.text) return [];
     return [message.role === "user" ? readA2uiActionLabel(part.text) ?? part.text : part.text];
   }), [message.content, message.role]);
   const openMenu = useMessageMenu();
   const showMenu = useCallback(() => openMenu(message.id, paragraphs.join("\n\n")), [message.id, openMenu, paragraphs]);
-  if (message.role === "system" || (!paragraphs.length && !steps.length && !surfaces.length && !attachments.length)) return null;
+  if (message.role === "system" || (!plan && !paragraphs.length && !steps.length && !surfaces.length && !attachments.length)) return null;
   const user = message.role === "user";
   const animate = !reduceMotion && message.role === "assistant" && message.status.type === "running";
-  return <View testID={`message-${message.id}`} className={user ? "my-1.5 max-w-[82%] gap-2 self-end rounded-2xl bg-muted px-3.5 py-2" : "gap-2 py-2"}>
+  return <View testID={`message-${message.id}`} className={user ? "my-1.5 max-w-[82%] gap-2 self-end rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5" : "gap-2 py-2"}>
+    {plan && <PlanCard plan={plan} />}
     {steps.length > 0 && <Disclosure label={steps.length === 1 ? labelFor(steps[0]!) : `${steps.length} tool steps · ${labelFor(steps.at(-1)!)}`}>
       <View className="ml-1.75 gap-2 border-l border-border py-1.5 pl-3">
         {steps.map((part) => <ToolStep key={part.toolCallId} part={part} />)}

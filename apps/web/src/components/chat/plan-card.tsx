@@ -1,6 +1,7 @@
 // The plan layout follows shadcn/ui's Plan example, built from Trace with a TraceCollapsible.
 import { useId } from "react";
 import { IconCircle, IconCircleCheck, IconCircleDot, IconCircleX, IconRoute } from "@tabler/icons-react";
+import { planProgress } from "@ownbot/client-core";
 import { PlanActivitySchema, type PlanActivity, type PlanStepStatus } from "@ownbot/contracts";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
 
@@ -11,12 +12,6 @@ const STATUS_ICON: Record<PlanStepStatus, typeof IconCircle> = {
   cancelled: IconCircleX,
 };
 const STATUS_LABEL: Record<PlanStepStatus, string> = { completed: "Done", in_progress: "In progress", pending: "To do", cancelled: "Cancelled" };
-
-/** "2 of 4 done": steps cancelled along the way are not counted as work left. */
-export function planProgress(plan: PlanActivity): string {
-  const counted = plan.steps.filter((step) => step.status !== "cancelled");
-  return `${counted.filter((step) => step.status === "completed").length} of ${counted.length} done`;
-}
 
 /** The steps a bot plans and how far it has got; `running` animates the step in progress. */
 export function PlanCard({ plan, running }: { plan: PlanActivity; running: boolean }) {

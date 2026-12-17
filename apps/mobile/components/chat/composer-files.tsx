@@ -9,7 +9,7 @@ export function ComposerFiles({ draft, disabled }: { draft: ReturnType<typeof us
   return <>
     {draft.files.length > 0 && <ScrollView accessibilityLabel="Files to send" className="max-h-44" keyboardShouldPersistTaps="handled">
       <View className="gap-1">
-        {draft.files.map((file) => <View key={file.id} className="flex-row flex-wrap items-center gap-2 rounded-lg border border-border bg-background p-2">
+        {draft.files.map((file) => <View key={file.id} className="flex-row flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-2">
           {isArtifactImage(file.mediaType)
             ? <Image source={{ uri: file.uri }} accessible={false} className="size-10 rounded" />
             : <Icon name="file" className="text-muted-foreground" />}

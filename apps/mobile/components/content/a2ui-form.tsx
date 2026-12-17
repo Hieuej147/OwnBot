@@ -9,7 +9,7 @@ import type { SurfaceForm } from "../../lib/content/form-state";
 import { Button } from "../shared/button";
 import { Checkable } from "./checkable";
 
-const input = "min-h-12 rounded-lg border border-border bg-background px-2.5 py-2 text-base text-foreground";
+const input = "min-h-12 rounded-xl border border-border bg-card px-2.5 py-2 text-base text-foreground";
 const chips = "flex-row flex-wrap gap-2";
 
 const FormContext = createContext({

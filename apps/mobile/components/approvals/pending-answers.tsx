@@ -61,8 +61,8 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
     changes.publish({ topic: "thread", id: thread.id });
   }
 
-  return <ScrollView testID="pending-answers" className="max-h-[50vh] shrink grow-0"
-    contentContainerClassName="gap-5" nestedScrollEnabled keyboardShouldPersistTaps="handled">
+  return <ScrollView testID="pending-answers" className="max-h-[50vh] shrink grow-0 rounded-3xl border border-border bg-card shadow-sm"
+    contentContainerClassName="gap-5 p-4" nestedScrollEnabled keyboardShouldPersistTaps="handled">
     {unavailable && <Text accessibilityRole="alert" className="text-destructive">Could not check all pending requests.</Text>}
     {error && !ids.includes(error.id) && <Text accessibilityRole="alert" className="text-destructive">{error.message}</Text>}
     {ids.map((id) => {
