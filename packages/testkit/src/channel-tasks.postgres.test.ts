@@ -138,7 +138,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     const scope = { userId, eventId: alerts[0]!.id };
     const { receipt } = await requireJob({ name: "push.send", payload: scope });
     const batch = await claimMobilePush(handle.db, scope, receipt, true);
-    expect(batch).toMatchObject({ groupId: channel.id, groupMessageId: result.resultMessageId, kind: "reply", unread: 0 });
+    expect(batch).toMatchObject({ groupId: channel.id, groupMessageId: result.resultMessageId, kind: "reply", unread: 1 });
   });
 
   test("posting a result wakes tasks that retried before the channel place was released", async () => {

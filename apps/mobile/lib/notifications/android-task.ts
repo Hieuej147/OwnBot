@@ -1,5 +1,5 @@
 import { MOBILE_PUSH_CHANNELS, type MobilePushData } from "@ownbot/contracts";
-import { fetch as expoFetch } from "expo/fetch";
+import { hostTransport } from "../api/transport";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { AppState, Platform } from "react-native";
@@ -53,7 +53,7 @@ if (Platform.OS === "android") {
           const saved = await deviceSessionStorage.read();
           if (!saved) return;
           const session = parseStoredSession(saved, __DEV__);
-          return createHostRequest(session.origin, session.key, expoFetch);
+          return createHostRequest(session.origin, session.key, hostTransport);
         }, data, controller.signal).finally(() => clearTimeout(timer));
         if (!await registered() || !canShow()) return;
         const id = await Notifications.scheduleNotificationAsync({

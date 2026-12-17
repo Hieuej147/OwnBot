@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, exists, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, getTableName, inArray, isNotNull, isNull, lt, sql, type AnyColumn } from "drizzle-orm";
 import { CHANNEL_MEMBER_MAX } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { channelReaderCondition } from "./host-access.ts";
@@ -28,10 +28,14 @@ export async function lockChannel(tx: DbTransaction, userId: string, channelId: 
   return row;
 }
 
+// Columns are written with their table: in a select list drizzle drops the table name, and an unqualified
+// "id" or "user_id" inside the subquery would resolve to channel_messages instead of the outer channel.
+const col = (column: AnyColumn) => sql`${sql.identifier(getTableName(column.table))}.${sql.identifier(column.name)}`;
 const unreadChannel = sql<boolean>`exists (
-  select 1 from ${channelMessages} where ${channelMessages.channelId} = ${channels.id}
-    and ${channelMessages.userId} = ${channels.userId} and ${channelMessages.seq} > ${channels.readSeq}
-    and ${channelMessages.authorKind} = 'bot' and ${channelMessages.kind} = 'message'
+  select 1 from ${channelMessages} where ${col(channelMessages.channelId)} = ${col(channels.id)}
+    and ${col(channelMessages.userId)} = ${col(channels.userId)}
+    and ${col(channelMessages.seq)} > ${col(channels.readSeq)}
+    and ${col(channelMessages.authorKind)} = 'bot' and ${col(channelMessages.kind)} = 'message'
 )`;
 
 export async function countUnreadChannels(db: Db | DbTransaction, userId: string) {

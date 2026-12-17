@@ -60,12 +60,14 @@ describe("the host boundary", () => {
     for (const path of paths) {
       const source = readFileSync(join(root, path), "utf8");
       expect(source, path).not.toMatch(/\b(?:fetch|expoFetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(|["'](?:assistant-cloud|expo-updates)["']|\bcloud\s*:/);
-      if (path !== "lib/session/session-root.tsx") expect(source, path).not.toContain('"expo/fetch"');
+      if (path !== "lib/api/transport.ts") expect(source, path).not.toContain('"expo/fetch"');
       if (!["components/session/session-screen.tsx", "components/content/primitives.tsx"].includes(path)) expect(source, path).not.toMatch(/\bopenURL\s*\(/);
     }
     expect(readFileSync(join(root, "components/session/session-screen.tsx"), "utf8")).toContain('Linking.openURL(`${origin}/settings/devices`)');
     expect(readFileSync(join(root, "components/content/primitives.tsx"), "utf8")).toContain("RichUiLinkUrlSchema.safeParse(url).success) void Linking.openURL(url)");
-    expect(readFileSync(join(root, "lib/session/session-root.tsx"), "utf8")).toContain("transport: expoFetch");
+    for (const user of ["lib/session/session-root.tsx", "lib/notifications/android-task.ts"]) {
+      expect(readFileSync(join(root, user), "utf8"), user).toContain("hostTransport");
+    }
     expect(expoConfig.updates).toEqual({ enabled: false, checkAutomatically: "NEVER" });
   });
 });
