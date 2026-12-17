@@ -1,5 +1,5 @@
 import { IconLock } from "@tabler/icons-react";
-import { PolicyRuleMatchSchema, type AllowRule, type PolicyEffect } from "@ownbot/contracts";
+import { PolicyRuleMatchSchema, RUN_AGENT_TOOL, stepLabel, type AllowRule, type PolicyEffect } from "@ownbot/contracts";
 import { EFFECT_LABELS as effects } from "../../../lib/governance/describe";
 import { usePermissions } from "../../../lib/bots/use-permissions";
 import { Button } from "../../ui/button";
@@ -8,7 +8,7 @@ function describeMatch(match: unknown) {
   const parsed = PolicyRuleMatchSchema.safeParse(match);
   if (!parsed.success) return { title: "Invalid rule", details: [], summary: "Invalid rule" };
   const value = parsed.data;
-  const title = value.tools?.join(", ") ?? "All tools";
+  const title = value.providerTool ? stepLabel(RUN_AGENT_TOOL, value.providerTool) : value.tools?.join(", ") ?? "All tools";
   const details = [
     ["Hosts", value.hosts],
     ["MCP servers", value.servers],

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import * as policyDb from "@ownbot/db";
+import { ApprovalInboxSchema, RUN_AGENT_TOOL } from "@ownbot/contracts";
 import type { BaseEvent } from "@ag-ui/core";
 import { and, eq } from "drizzle-orm";
 import {
@@ -125,6 +126,61 @@ describe.skipIf(!enabled)("policy rules API (Always allow)", () => {
     expect((await listRules(at, userId, botId)).map((listed) => listed.id)).toEqual([rule.id]);
     const [row] = await observer.db.select().from(policyRules).where(eq(policyRules.id, rule.id));
     expect(row).toMatchObject({ userId, botId, effect: "allow", match: { tools: ["rename_thread"] } });
+  });
+
+  test("POST saves only the recorded provider tool for the owning bot and hides other approvals", async () => {
+    const at = await setup([], 2);
+    const [userA, userB] = at.users as [string, string];
+    const [botA, botB] = at.bots as [string, string];
+    const db = at.harness.db;
+    const providerTool = { provider: "opencode", providerTool: "webfetch" };
+    const thread = await policyDb.createThread(db, { userId: userA, botId: botA });
+    const run = await policyDb.createRun(db, { threadId: thread.id, status: "running" });
+    const scope = { userId: userA, botId: botA, threadId: thread.id, runId: run.id, toolCallId: "named-provider-call" };
+    const anchorMessageId = crypto.randomUUID();
+    await db.insert(policyDb.messages).values({
+      id: anchorMessageId, threadId: thread.id, role: "assistant",
+      content: { toolCalls: [{ id: scope.toolCallId, type: "function", function: {
+        name: RUN_AGENT_TOOL, arguments: JSON.stringify(providerTool),
+      } }] },
+    });
+    const audit = await policyDb.insertAuditEvent(db, {
+      ...scope, eventType: "action.decided", action: RUN_AGENT_TOOL, initiatorKind: "person", intent: "write",
+      target: providerTool, decision: "ask", decisionSource: "default", carriedOut: false,
+    });
+    const interrupt = await db.transaction((tx) => policyDb.createCliApproval(tx, {
+      ...scope, tool: RUN_AGENT_TOOL, intent: "write", anchorMessageId, decidedAuditId: audit.id,
+      argsFingerprint: "a".repeat(64), expiresAt: new Date(Date.now() + 60_000),
+    }));
+    const body = { tool: RUN_AGENT_TOOL, interruptId: interrupt.id, providerTool };
+    const path = (botId: string) => `/${botId}/policy-rules`;
+    const inbox = await at.harness.app.request("/api/approvals/inbox", { headers: asUser(userA) });
+    expect(inbox.status).toBe(200);
+    expect(ApprovalInboxSchema.parse(await inbox.json()).items).toContainEqual(expect.objectContaining({
+      interruptId: interrupt.id, toolName: RUN_AGENT_TOOL, ...providerTool,
+    }));
+
+    for (const response of [
+      await api(at, userA, "POST", path("not-a-uuid"), body),
+      await api(at, userB, "POST", path(botA), body),
+      await api(at, userB, "POST", path(botB), body),
+      await api(at, userA, "POST", path(botA), { ...body, interruptId: crypto.randomUUID() }),
+      await api(at, userA, "POST", path(botA), { ...body, providerTool: { ...providerTool, provider: "claude" } }),
+      await api(at, userA, "POST", path(botA), { ...body, providerTool: { ...providerTool, providerTool: "other" } }),
+    ]) {
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "not_found" });
+    }
+    expect(await listRules(at, userA, botA)).toEqual([]);
+
+    const response = await api(at, userA, "POST", path(botA), body);
+    expect(response.status).toBe(201);
+    const { rule } = await response.json() as { rule: RuleJson };
+    expect(rule.match).toEqual({ tools: [RUN_AGENT_TOOL], providerTool });
+    expect(await listRules(at, userA, botA)).toEqual([rule]);
+    expect((await api(at, userB, "DELETE", `${path(botB)}/${rule.id}`)).status).toBe(404);
+    expect((await api(at, userA, "DELETE", `${path(botA)}/${rule.id}`)).status).toBe(204);
+    expect(await listRules(at, userA, botA)).toEqual([]);
   });
 
   test.each(["bot_archived", "bot_not_found"] as const)("a repository race verdict keeps its exact response: %s", async (status) => {

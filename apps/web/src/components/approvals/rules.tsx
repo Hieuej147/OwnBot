@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { IconLock, IconTrash } from "@tabler/icons-react";
-import { ACTION_INTENTS, POLICY_EFFECTS, type ActionIntent, type ApprovalRuleRow, type CreateApprovalRuleBody, type PolicyEffect, type PolicyRuleMatch } from "@ownbot/contracts";
+import { ACTION_INTENTS, POLICY_EFFECTS, RUN_AGENT_TOOL, stepLabel, type ActionIntent, type ApprovalRuleRow, type CreateApprovalRuleBody, type PolicyEffect, type PolicyRuleMatch } from "@ownbot/contracts";
 import { EFFECT_LABELS } from "../../lib/governance/describe";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -9,7 +9,9 @@ const SELECT = "h-9 max-w-full rounded-lg border border-input bg-transparent px-
 
 /** What a rule matches, in words: its tools first, the rest beneath. */
 export function describeMatch(match: PolicyRuleMatch, botName?: string): { title: string; detail: string } {
-  const title = match.tools?.join(", ") ?? "Any tool";
+  const title = match.providerTool
+    ? stepLabel(RUN_AGENT_TOOL, match.providerTool)
+    : match.tools?.join(", ") ?? "Any tool";
   const detail = [
     match.intents ? `${match.intents.join(" or ")} actions` : "",
     match.hosts ? `on ${match.hosts.join(", ")}` : "",

@@ -164,6 +164,7 @@ export async function decideAction(input: DecideInput): Promise<PolicyDecision> 
   if (savedLogin) return decided("allow", "default", "The owner saved the login for its website.", null, review);
 
   if (context.tool === RUN_AGENT_TOOL) {
+    // Matching named provider rules are evaluated with other rules above.
     if (context.nativeProviderTool === "internal" && context.intent === "read") {
       return mode === "rules"
         ? decided("deny", "default", "No rule allows this action.")

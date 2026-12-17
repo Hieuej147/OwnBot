@@ -1,4 +1,4 @@
-import { FORGET_SECRET_TOOL, MCP_TOOL_PREFIX, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, storedCallTarget } from "@ownbot/contracts";
+import { FORGET_SECRET_TOOL, MCP_TOOL_PREFIX, ProviderToolQualifierSchema, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, storedCallTarget } from "@ownbot/contracts";
 
 export function hostOf(value: string | undefined): string | undefined {
   try {
@@ -9,9 +9,19 @@ export function hostOf(value: string | undefined): string | undefined {
   } catch { return undefined; }
 }
 
-export function alwaysAllowRule(call: { name: string; arguments: string }, options: { handOff?: boolean; remoteApproval?: boolean }) {
+export function alwaysAllowRule(
+  call: { name: string; arguments: string; provider?: string; providerTool?: string },
+  options: { handOff?: boolean; remoteApproval?: boolean },
+) {
   const { name: tool, arguments: args } = storedCallTarget(call);
-  if (options.handOff || options.remoteApproval || tool === RUN_AGENT_TOOL || tool === FORGET_SECRET_TOOL) return;
+  if (options.handOff || options.remoteApproval || tool === FORGET_SECRET_TOOL) return;
+  if (tool === RUN_AGENT_TOOL) {
+    let providerTool = ProviderToolQualifierSchema.safeParse(call).data;
+    if (!providerTool) {
+      try { providerTool = ProviderToolQualifierSchema.safeParse(JSON.parse(args)).data; } catch { return; }
+    }
+    return providerTool ? { tool, host: undefined, withInterrupt: true, providerTool } : undefined;
+  }
   let host: string | undefined;
   if (tool === "fetch_url") {
     try {

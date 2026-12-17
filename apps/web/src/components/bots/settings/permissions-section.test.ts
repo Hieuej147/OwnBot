@@ -55,6 +55,27 @@ function gate<T>() {
 }
 const response = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body }) as Response;
 
+test("a saved provider tool permission shows its qualifier and can be revoked by id", async () => {
+  const saved = {
+    id: "provider-rule", label: "", createdAt: date,
+    match: { tools: ["run_agent_tool"], providerTool: { provider: "opencode", providerTool: "webfetch" } },
+  };
+  let rules = [saved];
+  const request = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "DELETE") {
+      rules = [];
+      return response(null, 204);
+    }
+    return response({ rules, globalRules: [] });
+  });
+  vi.stubGlobal("fetch", request);
+  const container = await render();
+  expect(container.textContent).toContain("OpenCode · webfetch");
+  await click(button(container, "Revoke OpenCode · webfetch"));
+  expect(request).toHaveBeenCalledWith(`/api/bots/${botId}/policy-rules/provider-rule`, expect.objectContaining({ method: "DELETE" }));
+  expect(container.textContent).not.toContain("OpenCode · webfetch");
+});
+
 test("revoke sends the selected id, disables concurrent mutations and waits for refreshed rules", async () => {
   const deletion = gate<Response>();
   const reload = gate<Response>();

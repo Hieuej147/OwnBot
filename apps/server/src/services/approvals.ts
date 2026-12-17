@@ -4,8 +4,11 @@ import {
   ApprovalsResponseSchema,
   ASK_UI_TOOL,
   ASK_USER_TOOL,
+  ProviderToolQualifierSchema,
+  RUN_AGENT_TOOL,
   SECRET_REQUEST_TOOL,
   TeamApprovalsResponseSchema,
+  stepLabel,
   storedCallTarget,
   type ApprovalPreferences,
   type ApprovalRuleRow,
@@ -97,19 +100,22 @@ export function createApprovalService(db: Db) {
     async inbox(userId: string) {
       const items = await listApprovalInbox(db, { userId });
       return ApprovalInboxSchema.parse({
-        items: items.map(({ interrupt, tool, threadPending, live, content }) => {
+        items: items.map(({ interrupt, tool, threadPending, live, content, target }) => {
           const question = interrupt.kind === "question" ? interrupt.question : null;
           const confirmBlock = interrupt.kind === "question" ? interrupt.confirmBlock : null;
           const toolName = interrupt.originalToolName ?? (question ? ASK_USER_TOOL : confirmBlock ? ASK_UI_TOOL : tool);
           const call = readMessageContent(content).toolCalls?.find(({ id }) => id === interrupt.toolCallId)?.function;
           const args = call && storedCallTarget(call).arguments;
+          const qualifier = toolName === RUN_AGENT_TOOL ? ProviderToolQualifierSchema.safeParse(target).data : undefined;
+          const label = toolName === RUN_AGENT_TOOL ? qualifier ? stepLabel(toolName, qualifier) : "a provider tool" : toolName;
           return {
             interruptId: interrupt.id,
             kind: interrupt.kind,
             botId: interrupt.botId,
             threadId: interrupt.threadId,
             toolName,
-            message: question?.[0]?.question ?? confirmBlock?.title ?? interrupt.handOffReason ?? `Allow the assistant to run ${toolName}?`,
+            ...qualifier,
+            message: question?.[0]?.question ?? confirmBlock?.title ?? interrupt.handOffReason ?? `Allow the assistant to run ${label}?`,
             ...(question ? { question } : {}),
             ...(confirmBlock ? { confirmBlock } : {}),
             answerInChat: !live && threadPending > 1,

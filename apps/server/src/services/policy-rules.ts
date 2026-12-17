@@ -1,4 +1,4 @@
-import { AllowRulesResponseSchema, FETCH_URL_TOOL, MCP_TOOL_PREFIX, SECRET_REQUEST_TOOL, WEB_SEARCH_TOOL, isConnectorToolName, storedCallTarget, type AllowToolBody, type AllowRule } from "@ownbot/contracts";
+import { AllowRulesResponseSchema, FETCH_URL_TOOL, MCP_TOOL_PREFIX, ProviderToolQualifierSchema, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, WEB_SEARCH_TOOL, isConnectorToolName, stepLabel, storedCallTarget, type AllowToolBody, type AllowRule, type ProviderToolQualifier } from "@ownbot/contracts";
 import {
   type Db,
   type PolicyRuleRow,
@@ -44,11 +44,18 @@ export function createPolicyRuleService(deps: { db: Db; registry?: ToolRegistry;
     let host: string | undefined;
     let apiKey: { name: string; origin: string } | undefined;
     const web = tool === FETCH_URL_TOOL || tool === WEB_SEARCH_TOOL;
-    if (web || tool === SECRET_REQUEST_TOOL || body.interruptId !== undefined) {
-      if (!body.interruptId || (!web && tool !== SECRET_REQUEST_TOOL && !tool.startsWith(MCP_TOOL_PREFIX))) throw new PolicyRuleError("invalid_body");
+    const provider = tool === RUN_AGENT_TOOL;
+    let providerTool: ProviderToolQualifier | undefined;
+    if (web || provider || tool === SECRET_REQUEST_TOOL || body.interruptId !== undefined) {
+      if (!body.interruptId || (!web && !provider && tool !== SECRET_REQUEST_TOOL && !tool.startsWith(MCP_TOOL_PREFIX))) throw new PolicyRuleError("invalid_body");
       const call = await pendingToolCallForRule(db, { userId, botId, interruptId: body.interruptId });
       const stored = call && storedCallTarget(call);
       if (!stored || stored.name !== tool) throw new PolicyRuleError("not_found");
+      if (provider) {
+        providerTool = ProviderToolQualifierSchema.safeParse(call?.target).data;
+        if (!providerTool || providerTool.provider !== body.providerTool?.provider ||
+          providerTool.providerTool !== body.providerTool?.providerTool) throw new PolicyRuleError("not_found");
+      }
       if (tool === SECRET_REQUEST_TOOL) {
         const target = call?.target;
         const key = target?.secretName && await findApiKey(db, { userId, botId }, target.secretName);
@@ -69,7 +76,7 @@ export function createPolicyRuleService(deps: { db: Db; registry?: ToolRegistry;
     const scope = { userId: userId, botId };
     const known = isConnectorToolName(tool)
       ? deps.connectorTools !== undefined && canAlwaysAllowTool(tool, await deps.connectorTools({ ...scope, signal }))
-      : web || (apiKey && deps.registry?.some(({ name }) => name === tool)) || canAlwaysAllowTool(tool, deps.registry);
+      : web || !!providerTool || (apiKey && deps.registry?.some(({ name }) => name === tool)) || canAlwaysAllowTool(tool, deps.registry);
     if (!known) throw new PolicyRuleError("unknown_tool");
 
     const result = await allowToolForBot(db, {
@@ -78,7 +85,9 @@ export function createPolicyRuleService(deps: { db: Db; registry?: ToolRegistry;
       tool,
       ...(host ? { host } : {}),
       ...(apiKey ? { apiKey } : {}),
-      label: apiKey ? `Always allow ${apiKey.name} at ${apiKey.origin}` : `always allow: ${tool}${host ? ` @ ${host}` : ""}`,
+      ...(providerTool ? { providerTool } : {}),
+      label: providerTool ? `Always allow ${stepLabel(RUN_AGENT_TOOL, providerTool)}`
+        : apiKey ? `Always allow ${apiKey.name} at ${apiKey.origin}` : `always allow: ${tool}${host ? ` @ ${host}` : ""}`,
     });
     switch (result.status) {
       case "created":

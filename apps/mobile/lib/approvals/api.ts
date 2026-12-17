@@ -1,5 +1,5 @@
 import { AllowRuleResponseSchema, AnswerApprovalBodySchema, ApprovalInboxAnswerResponseSchema, ApprovalInboxSchema,
-  NotificationListSchema, SecretRequestsResponseSchema, type AnswerApprovalBody, type AnswerSecretBody } from "@ownbot/contracts";
+  NotificationListSchema, SecretRequestsResponseSchema, type AnswerApprovalBody, type AnswerSecretBody, type ProviderToolQualifier } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 
 export class AnswerError extends Error {
@@ -42,9 +42,9 @@ export async function answerInbox(request: HostRequest, id: string, body: Answer
   ApprovalInboxAnswerResponseSchema.parse(await response.json());
 }
 
-export async function saveAllowRule(request: HostRequest, botId: string, tool: string, interruptId: string | undefined) {
+export async function saveAllowRule(request: HostRequest, botId: string, tool: string, interruptId?: string, providerTool?: ProviderToolQualifier) {
   const response = await request(`/api/bots/${encodeURIComponent(botId)}/policy-rules`,
-    json({ tool, ...(interruptId ? { interruptId } : {}) }));
+    json({ tool, interruptId, providerTool }));
   if (!response.ok) throw new Error("Always allow could not be saved. Try again.");
   AllowRuleResponseSchema.parse(await response.json());
 }

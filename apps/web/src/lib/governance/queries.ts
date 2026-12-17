@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext } from "react";
 import { queryKeys } from "@ownbot/client-core";
-import type { AnswerQuestionBody, ApprovalPreferences, BoundaryMode, CreateApprovalRuleBody, TeamApprovalSettings, UpdateApprovalRuleBody } from "@ownbot/contracts";
+import type { AllowToolBody, AnswerQuestionBody, ApprovalPreferences, BoundaryMode, CreateApprovalRuleBody, TeamApprovalSettings, UpdateApprovalRuleBody } from "@ownbot/contracts";
 import { type AuditScope, listAudit } from "../../api/audit";
 import {
   type RuleLayer,
@@ -80,8 +80,8 @@ export function useApprovalInbox() {
     onSettled: () => client.invalidateQueries({ queryKey: queryKeys.approvalInbox }),
   });
   /** "Always allow" from the inbox: the bot's allow rule, saved before the answer is sent. */
-  const allowTool = ({ botId, tool, interruptId }: { botId: string; tool: string; interruptId?: string }) =>
-    allowToolForBot(botId, tool, interruptId);
+  const allowTool = ({ botId, tool, interruptId, providerTool }: AllowToolBody & { botId: string }) =>
+    allowToolForBot(botId, tool, interruptId, providerTool);
   return { inbox, answer, allowTool };
 }
 

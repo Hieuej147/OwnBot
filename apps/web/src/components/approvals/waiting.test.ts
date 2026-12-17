@@ -67,6 +67,29 @@ test.each([
   }
 });
 
+test("the inbox shows the named provider tool and saves the exact qualifier before approval", async () => {
+  const providerTool = { provider: "opencode", providerTool: "webfetch" } as const;
+  mocks.save.mockReset().mockResolvedValue(undefined);
+  mocks.answer.mockReset().mockResolvedValue(undefined);
+  mocks.items = [{
+    interruptId: "interrupt", botId: "bot", threadId: "thread", toolName: "run_agent_tool",
+    kind: "approval_required", ...providerTool, message: "Approve?", answerInChat: false,
+    createdAt: new Date(0).toISOString(), expiresAt: new Date(0).toISOString(),
+  }];
+  const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
+  try {
+    expect(mounted.container.textContent).toContain("OpenCode · webfetch");
+    expect(mounted.container.textContent).not.toContain("run_agent_tool");
+    await click(button(mounted.container, "Always allow"));
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith({ botId: "bot", tool: "run_agent_tool", interruptId: "interrupt", providerTool });
+    expect(mocks.answer).toHaveBeenCalledExactlyOnceWith({ interruptId: "interrupt", approved: true });
+    expect(mocks.save.mock.invocationCallOrder[0]).toBeLessThan(mocks.answer.mock.invocationCallOrder[0]!);
+  } finally {
+    mocks.items = [];
+    mounted.unmount();
+  }
+});
+
 test("the global inbox opens the computer panel for a pending takeover", async () => {
   mocks.pollTakeovers.mockClear();
   mocks.items = [];

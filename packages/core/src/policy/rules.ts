@@ -1,6 +1,7 @@
 import {
   POLICY_EFFECTS,
   FORGET_SECRET_TOOL,
+  RUN_AGENT_TOOL,
   SECRET_REQUEST_TOOL,
   PolicyRuleMatchSchema,
   policyEffectRank,
@@ -32,8 +33,9 @@ function parseMatch(value: unknown): PolicyRuleMatch | null {
   }
 }
 
-/** The fields of an action a rule can match on; host, server and toolkit only when it has them. */
-export type RuleTarget = Pick<PolicyContext, "tool" | "intent" | "initiator" | "host" | "server" | "composioToolkit" | "apiKey">;
+/** Policy fields available during rule matching, including native tool identity when supplied. */
+export type RuleTarget = Pick<PolicyContext, "tool" | "intent" | "initiator" | "host" | "server" | "composioToolkit" | "apiKey" |
+  "provider" | "providerTool" | "nativeProviderTool"> & Partial<Pick<PolicyContext, "botId">>;
 
 function matchesAction(match: PolicyRuleMatch, context: RuleTarget): boolean {
   if (match.tools && !match.tools.includes(context.tool)) return false;
@@ -43,6 +45,7 @@ function matchesAction(match: PolicyRuleMatch, context: RuleTarget): boolean {
   if (match.servers && (context.server === undefined || !match.servers.includes(context.server))) return false;
   if (match.composioToolkits && (context.composioToolkit === undefined || !match.composioToolkits.includes(context.composioToolkit))) return false;
   if (match.apiKey && (match.apiKey.name !== context.apiKey?.name || match.apiKey.origin !== context.apiKey.origin)) return false;
+  if (match.providerTool && (match.providerTool.provider !== context.provider || match.providerTool.providerTool !== context.providerTool)) return false;
   return true;
 }
 
@@ -52,7 +55,7 @@ function matchesAction(match: PolicyRuleMatch, context: RuleTarget): boolean {
  * unless the rule is an allow, which then matches nothing, or a pre_approved, which then asks. A
  * broken rule never allows.
  */
-function ruleEffect(rule: PolicyRule, context: RuleTarget): PolicyEffect | null {
+function ruleEffect(rule: PolicyRule, context: RuleTarget, layer: RuleLayer): PolicyEffect | null {
   const effect = isPolicyEffect(rule.effect) ? rule.effect : null;
   const match = parseMatch(rule.match);
   if (effect === null || match === null) {
@@ -61,8 +64,11 @@ function ruleEffect(rule: PolicyRule, context: RuleTarget): PolicyEffect | null 
     // pre_approved can still allow (through the reviewer): broken, it only asks.
     return failClosed === "pre_approved" ? "ask" : failClosed;
   }
-  if ((effect === "allow" || effect === "pre_approved") &&
-    (context.tool === FORGET_SECRET_TOOL || (context.tool === SECRET_REQUEST_TOOL && !match.apiKey))) return null;
+  if (match.providerTool && rule.botId !== context.botId) return null;
+  if (effect === "allow" || effect === "pre_approved") {
+    if (context.tool === FORGET_SECRET_TOOL || (context.tool === SECRET_REQUEST_TOOL && !match.apiKey)) return null;
+    if (layer === "rule" && context.tool === RUN_AGENT_TOOL && context.nativeProviderTool !== "internal" && !match.providerTool) return null;
+  }
   return matchesAction(match, context) ? effect : null;
 }
 
@@ -83,7 +89,7 @@ export function strictestRule(context: RuleTarget, team: readonly PolicyRule[], 
   let best: MatchedRule | null = null;
   for (const [layer, rules] of [["team_rule", team], ["rule", personal]] as const) {
     for (const rule of rules) {
-      const effect = ruleEffect(rule, context);
+      const effect = ruleEffect(rule, context, layer);
       if (!effect) continue;
       const rank = policyEffectRank(effect);
       if (

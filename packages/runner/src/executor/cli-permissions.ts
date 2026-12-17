@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { checkWebUrl, webHost } from "@ownbot/adapters";
-import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
+import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
 import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApproval, createCliQuestion, insertAuditEvent, settleInterruptInTransaction, transitionEffect, withRunLease, type Db, type DbTransaction } from "@ownbot/db";
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
@@ -54,7 +54,7 @@ function nativeAction(provider: ProviderId, toolName: string, input: unknown, to
   const args = raw as Record<string, unknown>;
   if (!web && !known && input && typeof input === "object" && !Array.isArray(input) &&
     isProviderSessionTool(provider, toolName, input as Record<string, unknown>)) {
-    return { tool: RUN_AGENT_TOOL, intent: "read", toolCallId, args, target: { provider, providerTool: toolName }, nativeProviderTool: "internal" };
+    return { tool: RUN_AGENT_TOOL, intent: "read", toolCallId, args, target: {}, nativeProviderTool: "internal" };
   }
   if (web || (toolName === RUN_AGENT_TOOL && args.kind === "network")) {
     return nativeNetworkAction(web ?? RUN_AGENT_TOOL, args, toolCallId);
@@ -203,13 +203,18 @@ export function cliPermissions(options: RunPermissionContext & {
         return { allowed: false };
       }
       const { tool, intent, args } = nativeStep;
-      const data = tool === RUN_AGENT_TOOL ? cliToolArgs(args) : safeCliJson(args);
+      const toolName = request.providerTool === undefined ? request.tool : request.providerTool;
+      const qualifier = tool === RUN_AGENT_TOOL && toolName && redactCliOutput(toolName) === toolName
+        ? ProviderToolQualifierSchema.safeParse({ provider: options.provider, providerTool: toolName }).data : undefined;
+      const identity = tool === RUN_AGENT_TOOL ? { provider: options.provider, ...qualifier } : {};
+      const data = tool === RUN_AGENT_TOOL ? cliToolArgs({ ...args, ...identity, providerTool: qualifier?.providerTool }) : safeCliJson(args);
       if (Buffer.byteLength(data) > 24 * 1024) return { allowed: false };
       const fingerprint = argumentsFingerprint(data);
       if (!fingerprint) return { allowed: false };
       let anchor = nativeStep.nativeProviderTool === "internal" ? undefined : await showCall(tool, toolCallId, data);
       const action: GovernedAction<object, boolean> = {
         ...nativeStep,
+        target: { ...nativeStep.target, ...identity },
         execute: async (_args, permit) => {
           gateway.redeem(permit);
           signal.throwIfAborted();

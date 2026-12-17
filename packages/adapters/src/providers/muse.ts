@@ -44,12 +44,13 @@ function transport(process: ProviderProcess): DuplexTransport {
 
 /** The approval subject describes the effect. The item supplies arguments for named tools. */
 function nativeOf(subject: ApprovalSubject | undefined, item?: Item) {
+  const providerTool = subject?.toolName || item?.tool || null;
   if (subject?.kind === "network") {
     const { host, port, protocol } = subject;
     const url = host && (protocol === "https" || protocol === "http")
       ? `${protocol}://${host}${port === undefined ? "" : `:${port}`}` : undefined;
     // A socket permission names the destination, with no evidence that the operation is a read.
-    return { tool: RUN_AGENT_TOOL, input: { kind: "network", url } };
+    return { tool: RUN_AGENT_TOOL, input: { kind: "network", url }, providerTool: subject.toolName || null };
   }
   if (subject?.command) return { tool: "Bash", input: { command: subject.command } };
   if (subject?.kind === "fileAccess" && subject.path) {
@@ -57,8 +58,8 @@ function nativeOf(subject: ApprovalSubject | undefined, item?: Item) {
   }
   const step = item && stepOf(item);
   const web = providerWebTool(subject?.toolName ?? step?.tool ?? "");
-  if (web) return { tool: web, input: step?.input ?? {} };
-  return { tool: subject?.toolName ?? `muse_${subject?.kind ?? "unknown"}`, input: subject ?? {} };
+  if (web) return { tool: web, input: step?.input ?? {}, providerTool };
+  return { tool: subject?.toolName || RUN_AGENT_TOOL, input: subject ?? {}, providerTool };
 }
 
 /**

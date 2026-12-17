@@ -60,6 +60,25 @@ test.each(["http://127.0.0.1", "http://169.254.169.254", "file:///workspace/note
   expect(append).toHaveBeenCalledWith(expect.objectContaining({ action: "fetch_url", decision: "deny" }));
 });
 
+test("a named provider permission uses the saved rule and records its identity", async () => {
+  const qualifier = { provider: "claude", providerTool: "TaskFuture" } as const;
+  const append = vi.fn(async (_row: AuditRecord) => ({ id: "audit" }));
+  const policy = defaultPolicy({ personalRules: [{
+    id: "saved-rule", label: "Claude tool", effect: "allow", botId: scope.botId,
+    match: { tools: ["run_agent_tool"], providerTool: qualifier },
+  }] });
+  const gateway = createActionGateway({ policies: { load: async () => policy }, audit: { append }, mode: "always_allow" });
+  const push = vi.fn();
+  const access = cliPermissions({ provider: "claude", db: undefined!, scope, lease: undefined, gateway, push, signal: new AbortController().signal });
+
+  expect(await access.permission({ requestId: "one", tool: "TaskFuture", input: {} })).toMatchObject({ allowed: true });
+  expect(append).toHaveBeenCalledWith(expect.objectContaining({
+    action: "run_agent_tool", decision: "allow", ruleId: "saved-rule", target: qualifier,
+  }));
+  const argsFrame = push.mock.calls.map(([frame]) => frame).find((frame) => frame.type === "TOOL_CALL_ARGS");
+  expect(JSON.parse(argsFrame?.delta ?? "{}")).toMatchObject(qualifier);
+});
+
 test.each([
   { tool: "WebFetch", input: { method: "POST", url: "https://example.com" } },
   { tool: "run_agent_tool", input: { kind: "network", url: "https://example.com" } },
@@ -69,6 +88,25 @@ test.each([
   const access = cliPermissions({ provider: "claude", db: undefined!, scope, lease: undefined, gateway, push: vi.fn(), signal: new AbortController().signal });
   expect(await access.permission({ requestId: "one", tool, input })).toMatchObject({ allowed: false });
   expect(append).toHaveBeenCalledWith(expect.objectContaining({
-    action: "run_agent_tool", intent: "write", decision: "ask", target: { host: "example.com" },
+    action: "run_agent_tool", intent: "write", decision: "ask",
+    target: { host: "example.com", provider: "claude", ...(tool === "WebFetch" ? { providerTool: tool } : {}) },
+  }));
+});
+
+test("a mapped provider request with no native name cannot inherit a rule for its OwnBot action", async () => {
+  const append = vi.fn(async (_row: AuditRecord) => ({ id: "" }));
+  const policy = defaultPolicy({ personalRules: [{
+    id: "saved-rule", label: "Named web tool", effect: "allow", botId: scope.botId,
+    match: { tools: ["run_agent_tool"], providerTool: { provider: "opencode", providerTool: "fetch_url" } },
+  }] });
+  const gateway = createActionGateway({ policies: { load: async () => policy }, audit: { append }, mode: "always_allow" });
+  const access = cliPermissions({
+    provider: "opencode", db: undefined!, scope, lease: undefined, gateway, push: vi.fn(), signal: new AbortController().signal,
+  });
+  const input = { method: "POST", url: "https://example.com" };
+  expect(await access.permission({ requestId: "unnamed", tool: "fetch_url", providerTool: null, input }))
+    .toMatchObject({ allowed: false });
+  expect(append).toHaveBeenCalledWith(expect.objectContaining({
+    action: "run_agent_tool", decision: "ask", target: { host: "example.com", provider: "opencode" },
   }));
 });

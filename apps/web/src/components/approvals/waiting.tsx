@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { approvalDetails } from "@ownbot/client-core";
-import { isHostManager, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
+import { isHostManager, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
 import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
 import { alwaysAllow, alwaysAllowRule, secretRequestSummary } from "../../lib/chat/tool-card";
@@ -44,8 +44,8 @@ function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool 
 }) {
   const handOff = item.kind === "hand_off";
   const title = item.toolName === SECRET_REQUEST_TOOL ? "Call an API with a saved key"
-    : STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, {}) : item.toolName;
-  const rule = alwaysAllowRule({ name: item.toolName, arguments: item.arguments ?? "" }, { handOff });
+    : STEP_LABEL_TOOLS.has(item.toolName) ? stepLabel(item.toolName, item) : item.toolName;
+  const rule = alwaysAllowRule({ name: item.toolName, arguments: item.arguments ?? "", provider: item.provider, providerTool: item.providerTool }, { handOff });
   const details = !handOff && item.arguments ? approvalDetails({ name: item.toolName, arguments: item.arguments }, recipientName) : [];
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<"not_saved" | "not_sent" | null>(null);
@@ -56,7 +56,11 @@ function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool 
     setSaving(true);
     setFailure(null);
     const outcome = await alwaysAllow({
-      saveRule: () => allowTool({ botId: item.botId, tool: rule.tool, ...(rule.withInterrupt ? { interruptId: item.interruptId } : {}) }),
+      saveRule: () => allowTool({
+        botId: item.botId, tool: rule.tool,
+        ...(rule.withInterrupt ? { interruptId: item.interruptId } : {}),
+        ...(rule.providerTool ? { providerTool: rule.providerTool } : {}),
+      }),
       approve: () => onAnswer(true),
     });
     if (outcome !== "done") setFailure(outcome);
@@ -72,7 +76,7 @@ function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool 
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
       <div className="min-w-0 grow basis-60">
         <p className="break-words text-sm">{botName} {handOff ? "hands this to you" : "wants to"}: {title}</p>
-        {title !== item.toolName && <code className="break-words text-xs text-muted-foreground">{item.toolName}</code>}
+        {title !== item.toolName && item.toolName !== RUN_AGENT_TOOL && <code className="break-words text-xs text-muted-foreground">{item.toolName}</code>}
         <p className="break-words text-xs text-muted-foreground">{handOff ? item.message : `Waiting since ${new Date(item.createdAt).toLocaleString()}`}</p>
         {item.skillPreview && <div className="mt-2"><SkillPackageDetails {...item.skillPreview} /></div>}
         {details.length > 0 ? <ApprovalDetails details={details} />

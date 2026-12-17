@@ -20,6 +20,8 @@ test.each([
   ["write_file", { file_path: "/workspace/hello.txt" }, "Writing the file hello.txt…"],
   ["read_file", { path: "/workspace/hello.txt" }, "Reading the file hello.txt…"],
   ["list_files", { pattern: "hello" }, 'Searching for "hello"…'],
+  ["run_agent_tool", { provider: "claude", providerTool: "ToolSearch", input: { query: "extensions" } }, "Claude · ToolSearch"],
+  ["run_agent_tool", { provider: "opencode", providerTool: "webfetch", input: { url: "https://example.com" } }, "OpenCode · webfetch"],
   ["run_agent_tool", { title: "Open the page" }, "Open the page"],
   [PROVIDER_ACTIVITY_TOOL, { tool: "Write", input: { file_path: "/workspace/hello.txt" } }, "Writing the file hello.txt…"],
   ["unknown", {}, "Working…"],
