@@ -11,6 +11,7 @@ test("the shell shows provider usage and chat can install a pinned update", asyn
   const previous = { ...pin, version: "1.0.0" };
   const next = { ...pin, version: "1.1.0" };
   const installed = new Set([previous.version, claude.version]);
+  let modelName = "Fake Codex model";
   let finishInstall!: () => void;
   const allowInstall = new Promise<void>((resolve) => { finishInstall = resolve; });
   const storage: ProviderStorage = {
@@ -21,7 +22,7 @@ test("the shell shows provider usage and chat can install a pinned update", asyn
       installed.add(version);
     },
     connect: async () => { throw new Error("Unexpected connect"); },
-    models: async () => ({ models: [{ id: "fake-codex-model", name: "Fake Codex model", efforts: [], isDefault: true }] }),
+    models: async () => ({ models: [{ id: "fake-codex-model", name: modelName, efforts: [], isDefault: true }] }),
     disconnect: async () => {},
     setKey: async () => {},
   };
@@ -72,6 +73,13 @@ test("the shell shows provider usage and chat can install a pinned update", asyn
   await expect(models).toContainText("Fake Codex model");
   await expect(models).toContainText("Provider default");
   await expect(row.getByText(`Update available · v${next.version}`)).toBeVisible();
+
+  modelName = "Refreshed Codex model";
+  const command = page.waitForRequest((request) => request.method() === "POST"
+    && new URL(request.url()).pathname === "/api/provider-settings/codex");
+  await row.getByRole("button", { name: "Refresh models" }).click();
+  expect((await command).postDataJSON()).toEqual({ action: "refresh_models" });
+  await expect(models).toContainText("Refreshed Codex model");
 
   await page.goBack();
   await createBot(page, "codex");

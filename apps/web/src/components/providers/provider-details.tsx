@@ -19,6 +19,7 @@ const commandErrors: Record<ProviderCommand["action"], string> = {
   rollback: "Could not roll back the runtime.",
   skip: "Could not skip this version.",
   check: "Could not start an update check.",
+  refresh_models: "Could not refresh models.",
   connect: "Could not start sign-in.",
   answer: "Could not submit the sign-in code.",
   key: "Could not save the API key.",
@@ -151,7 +152,8 @@ export function ProviderDetails({ setting, owner, checksEnabled }: { setting: Pr
       {isConnected(setting) && usage?.length ? (
         <SettingsGroup title="Plan limits"><div className="px-4 py-3"><PlanLimitBars windows={usage} /></div></SettingsGroup>
       ) : null}
-      {ready && <ProviderModelList id={id} paused={pending} />}
+      {ready && <ProviderModelList id={id} paused={pending && pendingAction !== "refresh_models"}
+        refreshing={pendingAction === "refresh_models"} onRefresh={owner ? () => onCommand({ action: "refresh_models" }) : undefined} />}
       {pending && <p role="status" className="text-sm text-muted-foreground">Applying changes to {name}…</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </section>

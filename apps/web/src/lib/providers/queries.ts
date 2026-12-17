@@ -49,7 +49,11 @@ export function useProviderCommand(id: ProviderId) {
     mutationKey: commandKey,
     mutationFn: (command: ProviderCommand) => updateProviderSetting(id, command),
     gcTime: 0,
-    onSuccess: async (updated) => {
+    onSuccess: async (updated, command) => {
+      if (command.action === "refresh_models") {
+        await queryClient.invalidateQueries({ queryKey: modelsQuery(id) });
+        return;
+      }
       await queryClient.cancelQueries({ queryKey: providerQuery, exact: true });
       queryClient.setQueryData<Awaited<ReturnType<typeof listProviderSettings>>>(providerQuery, (previous) => previous && {
         ...previous,

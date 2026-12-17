@@ -39,7 +39,7 @@ The [supervisor provider lock](../apps/supervisor/src/provider-lock.ts) fixes re
 
 The supervisor starts login processes in dedicated Docker operations and exposes only the connection prompt the UI needs. CLI login material lives in the provider home volume. Installed binaries live in versioned runtime volumes. OwnBot does not put provider CLI login tokens in its Postgres chat store.
 
-The model list in bot settings comes from the signed-in CLI. The supervisor reuses a fetched list for up to 60 seconds and fetches it again after the provider version or sign-in changes. Providers that do not need a screen list their models without starting the account computer's desktop.
+The model list in bot settings comes from the provider CLI. The supervisor keeps each list across restarts for up to 30 days and fetches it again on the next request after the CLI version or account changes. As the owner, select **Refresh models** on the provider's web settings page or in the mobile bot editor to fetch the list now. Providers that do not need a screen list their models without starting the account computer's desktop.
 
 Provider sessions run in the sandbox. The supervisor gives them a scoped workspace, provider configuration, and the destinations required for their provider. OwnBot configures the pinned CLIs to disable telemetry and automatic updates where they expose supported controls. The host manages runtime updates.
 

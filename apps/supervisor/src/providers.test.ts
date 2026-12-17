@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,7 @@ import { PROVIDER_NATIVE_APPROVALS, ProviderIdSchema } from "../../../packages/c
 import { PROVIDER_SESSIONS } from "../../../packages/adapters/src/providers/index.ts";
 import { DOWNLOAD_HOSTS } from "./provider-install.ts";
 import { PROVIDER_RELEASES, inspectProviderRelease } from "./provider-lock.ts";
-import { ProviderSettingsSchema, type ProviderModels } from "../../../packages/contracts/src/provider-settings.ts";
+import { ProviderSettingsSchema, type ProviderCommand, type ProviderModels } from "../../../packages/contracts/src/provider-settings.ts";
 import { createProviderService, type ProviderStorage } from "./providers.ts";
 import { createProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
 import { createUpdateChecks } from "./provider-update-checks.ts";
@@ -325,9 +325,31 @@ test("the fake OpenCode CLI stores account state after its approval marker", () 
   expect(list(["auth", "list", "--standalone", "--format", "json"]).stdout).toBe("[]\n");
 });
 
+test("an optional sign-in provider lists models again after its account changes outside OwnBot", async () => {
+  let now = 0;
+  let signedIn = false;
+  let probes = 0;
+  const storage: ProviderStorage = {
+    installed: async () => true, ready: async () => signedIn, install: async () => {},
+    models: async () => ({ models: [{ id: signedIn ? "paid" : "free", name: `Probe ${++probes}`, efforts: ["low"] }] }),
+    connect: async () => { throw new Error("not used"); }, setKey: async () => {}, disconnect: async () => {},
+  };
+  const service = createProviderService(storage, undefined, { now: () => now });
+  expect(await service.status("opencode")).toMatchObject({ signedIn: false });
+  expect((await service.models("opencode")).models[0]?.id).toBe("free");
+  expect((await service.models("opencode")).models[0]?.id).toBe("free");
+
+  signedIn = true;
+  now += 31_000;
+  await service.status("opencode");
+  expect(await service.status("opencode")).toMatchObject({ signedIn: true });
+  expect((await service.models("opencode")).models[0]?.id).toBe("paid");
+  expect(probes).toBe(2);
+});
+
 test("model discovery requires readiness and caches a successful probe until the account changes", async () => {
-  const now = vi.spyOn(Date, "now").mockReturnValue(0);
-  onTestFinished(() => now.mockRestore());
+  const thirtyDays = 30 * 24 * 60 * 60_000;
+  let now = 0;
   let installed = false;
   let ready = false;
   const inspectInstallation = vi.fn(async () => installed);
@@ -342,7 +364,7 @@ test("model discovery requires readiness and caches a successful probe until the
     models,
     disconnect: async () => { ready = false; },
     setKey: async () => { ready = true; },
-  });
+  }, undefined, { now: () => now });
   const token = "a".repeat(40);
   const fakeComputer = async (): Promise<never> => { throw new Error("unexpected computer action"); };
   const app = createSupervisorApp({
@@ -367,10 +389,16 @@ test("model discovery requires readiness and caches a successful probe until the
   inspectReadiness.mockClear();
   expect(await (await get()).json()).toEqual(catalog);
   expect(models).toHaveBeenCalledTimes(1);
-  expect(inspectInstallation).not.toHaveBeenCalled();
+  expect(inspectInstallation).toHaveBeenCalledOnce();
   expect(inspectReadiness).not.toHaveBeenCalled();
 
-  now.mockReturnValue(60_001);
+  now = thirtyDays - 1;
+  expect(await (await get()).json()).toEqual(catalog);
+  expect(inspectReadiness).not.toHaveBeenCalled();
+  expect(models).toHaveBeenCalledTimes(1);
+
+  inspectInstallation.mockClear();
+  now += 1;
   expect(await (await get()).json()).toEqual(catalog);
   expect(inspectInstallation).toHaveBeenCalledOnce();
   expect(inspectReadiness).toHaveBeenCalledOnce();
@@ -381,6 +409,138 @@ test("model discovery requires readiness and caches a successful probe until the
   expect(models).toHaveBeenCalledTimes(3);
   await service.command("claude", { action: "disconnect" });
   expect((await get()).status).toBe(409);
+});
+
+function modelCacheFixture() {
+  const directory = mkdtempSync(join(tmpdir(), "ownbot-provider-models-"));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, "provider-models.json");
+  const pin = inspectProviderRelease("claude")!;
+  const catalog: ProviderModels = { models: [{ id: "example", name: "Example model", efforts: [] }] };
+  let finishLogin!: (code: number) => void;
+  const completed = new Promise<number>((resolve) => { finishLogin = resolve; });
+  onTestFinished(() => { finishLogin(0); });
+  const verified = new Set([pin.version]);
+  const storage = {
+    installed: vi.fn<ProviderStorage["installed"]>(async ({ version }) => verified.has(version)),
+    ready: vi.fn<ProviderStorage["ready"]>().mockResolvedValue(true),
+    install: vi.fn<ProviderStorage["install"]>(async ({ version }) => { verified.add(version); }),
+    connect: vi.fn<ProviderStorage["connect"]>(async () => ({
+      output: { async *[Symbol.asyncIterator]() {} }, completed,
+      write: async () => {}, stop: async () => { finishLogin(0); },
+    })),
+    models: vi.fn<ProviderStorage["models"]>().mockResolvedValue(catalog),
+    disconnect: vi.fn<ProviderStorage["disconnect"]>().mockResolvedValue(undefined),
+    setKey: vi.fn<ProviderStorage["setKey"]>().mockResolvedValue(undefined),
+  };
+  return { file, pin, catalog, verified, storage };
+}
+
+test("a restarted provider service verifies the active installation and returns only persisted model data", async () => {
+  const { file, pin, catalog, storage } = modelCacheFixture();
+  const runtime = createProviderRuntimeCatalog(storage.installed, [pin]);
+  const options = { modelCacheFile: file, now: () => 1000 };
+  const first = createProviderService(storage, runtime, options);
+  const key = "fake-key-for-model-cache-test";
+  await first.command(pin.id, { action: "key", key });
+  expect(storage.setKey).toHaveBeenCalledExactlyOnceWith(pin, key);
+  expect(await first.models(pin.id)).toEqual(catalog);
+  const contents = readFileSync(file, "utf8");
+  expect(contents).not.toContain(key);
+  expect(JSON.parse(contents)).toEqual({ [pin.id]: { version: pin.version, fetchedAt: 1000, models: catalog } });
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+
+  storage.installed.mockClear();
+  storage.ready.mockClear();
+  storage.models.mockClear();
+  const restarted = createProviderService(storage, createProviderRuntimeCatalog(storage.installed, [pin]), options);
+  expect(await restarted.models(pin.id)).toEqual(catalog);
+  expect(storage.installed).toHaveBeenCalledExactlyOnceWith(pin);
+  expect(storage.ready).not.toHaveBeenCalled();
+  expect(storage.models).not.toHaveBeenCalled();
+});
+
+test("model discovery overwrites the saved list when the installed version changes", async () => {
+  const { file, pin, catalog, verified, storage } = modelCacheFixture();
+  const newer = { ...pin, version: "999.0.0" };
+  const runtime = createProviderRuntimeCatalog(storage.installed, [pin, newer]);
+  const service = createProviderService(storage, runtime, { modelCacheFile: file, now: () => 1000 });
+  expect(await service.models(pin.id)).toEqual(catalog);
+
+  verified.add(newer.version);
+  const updated: ProviderModels = { models: [{ id: "updated", name: "Updated model", efforts: [] }] };
+  storage.models.mockResolvedValueOnce(updated);
+  expect(await service.models(pin.id)).toEqual(updated);
+  expect(storage.models.mock.calls).toEqual([[pin], [newer]]);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ [pin.id]: { version: newer.version, fetchedAt: 1000, models: updated } });
+});
+
+const nextModelTestVersion = "999.0.0";
+test.each([
+  { action: "connect" }, { action: "key", key: "fake-replacement-key" }, { action: "disconnect" },
+  { action: "install", version: nextModelTestVersion }, { action: "update", version: nextModelTestVersion },
+  { action: "rollback", version: "2.1.263" }, { action: "skip", version: nextModelTestVersion }, { action: "refresh_models" },
+] satisfies ProviderCommand[])("$action deletes the provider's saved model list", async (command) => {
+  const { file, pin, verified, storage } = modelCacheFixture();
+  const version = nextModelTestVersion;
+  const newer = { ...pin, version, artifacts: {
+    x64: { url: pin.artifacts.x64.url, sha512: "a".repeat(128) },
+    arm64: { url: pin.artifacts.arm64.url, sha512: "b".repeat(128) },
+  } };
+  const runtime = createProviderRuntimeCatalog(storage.installed, [pin, newer]);
+  const options = { modelCacheFile: file };
+  const service = createProviderService(storage, runtime, options);
+  if (command.action === "rollback") {
+    await runtime.install(newer, pin, async () => { verified.add(version); });
+  }
+  await service.models(pin.id);
+  storage.ready.mockClear();
+  const target = command.action === "refresh_models" ? createProviderService(storage, runtime, options) : service;
+  await target.command(pin.id, command);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+  expect(storage.models).toHaveBeenCalledTimes(1);
+  if (command.action === "refresh_models") {
+    expect(storage.ready).not.toHaveBeenCalled();
+    await target.models(pin.id);
+    expect(storage.models).toHaveBeenCalledTimes(2);
+  }
+});
+
+test("a signed-out readiness check removes a saved list for the same version", async () => {
+  const { file, pin, storage } = modelCacheFixture();
+  const runtime = createProviderRuntimeCatalog(storage.installed, [pin]);
+  const options = { modelCacheFile: file };
+  await createProviderService(storage, runtime, options).models(pin.id);
+  storage.ready.mockResolvedValue(false);
+  const service = createProviderService(storage, runtime, options);
+  expect(await service.status(pin.id)).toMatchObject({ status: "signed_out" });
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
+  await expect(service.models(pin.id)).rejects.toMatchObject({ code: "conflict" });
+  expect(storage.models).toHaveBeenCalledTimes(1);
+});
+
+test("refresh discards an in-flight model probe before another request can fetch", async () => {
+  const { file, pin, catalog, storage } = modelCacheFixture();
+  const runtime = createProviderRuntimeCatalog(storage.installed, [pin]);
+  const service = createProviderService(storage, runtime, { modelCacheFile: file });
+  let signalStarted!: () => void;
+  let finishProbe!: (value: ProviderModels) => void;
+  const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+  const pending = new Promise<ProviderModels>((resolve) => { finishProbe = resolve; });
+  storage.models.mockImplementationOnce(() => { signalStarted(); return pending; });
+  const first = service.models(pin.id);
+  await started;
+  await service.command(pin.id, { action: "refresh_models" });
+  expect(storage.ready).toHaveBeenCalledTimes(1);
+
+  const updated: ProviderModels = { models: [{ id: "updated", name: "Updated model", efforts: [] }] };
+  storage.models.mockResolvedValueOnce(updated);
+  const second = service.models(pin.id);
+  expect(storage.models).toHaveBeenCalledTimes(1);
+  finishProbe(catalog);
+  expect(await first).toEqual(catalog);
+  expect(await second).toEqual(updated);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ [pin.id]: { models: updated } });
 });
 
 test("an update waits for existing readiness and keeps polling and rollback out of its probe", async () => {

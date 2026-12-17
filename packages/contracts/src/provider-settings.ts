@@ -71,6 +71,7 @@ export const ProviderCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("rollback"), version: z.string().max(80) }).strict(),
   z.object({ action: z.literal("skip"), version: z.string().max(80) }).strict(),
   z.object({ action: z.literal("check") }).strict(),
+  z.object({ action: z.literal("refresh_models") }).strict(),
   z.object({ action: z.literal("connect") }).strict(),
   z.object({ action: z.literal("answer"), code: z.string().trim().min(1).max(2048).regex(/^[!-~]+$/) }).strict(),
   z.object({ action: z.literal("key"), key: z.string().trim().min(1).max(4096).regex(/^[!-~]+$/) }).strict(),

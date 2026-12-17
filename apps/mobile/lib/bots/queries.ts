@@ -1,13 +1,15 @@
 import { resolveAvatar, type BotRecord, type ProviderId } from "@ownbot/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { mobileBotsKey } from "../inbox/inbox";
 import { useSession } from "../session/session";
 import { useAuth } from "../session/session-root";
+import { commandProvider } from "../settings/api";
 import { listBotProviders, listBotRecords, listModels } from "./api";
 
 /** Under the chat list's bots, so a change signal marks both as old. */
 const recordsKey = [...mobileBotsKey, "records"] as const;
+const modelsKey = (provider: ProviderId | null) => ["mobile", "models", provider] as const;
 
 export function useMember() {
   const { state } = useAuth();
@@ -40,8 +42,17 @@ export function useBotProviders(enabled: boolean) {
 export function useModels(provider: ProviderId | null) {
   const member = useMember();
   const { request, foreground } = useSession();
-  return useQuery({ queryKey: ["mobile", "models", provider], enabled: !!provider && !member && !!foreground, staleTime: 60_000,
+  return useQuery({ queryKey: modelsKey(provider), enabled: !!provider && !member && !!foreground, staleTime: 60_000,
     queryFn: ({ signal }) => listModels(request, provider!, signal) });
+}
+
+export function useRefreshModels() {
+  const { request } = useSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (provider: ProviderId) => commandProvider(request, provider, { action: "refresh_models" }),
+    onSuccess: (_setting, provider) => client.invalidateQueries({ queryKey: modelsKey(provider) }),
+  });
 }
 
 export function lookOf(bot: BotRecord) {

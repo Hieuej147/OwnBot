@@ -4,8 +4,9 @@ import { useState } from "react";
 import { Text, View } from "react-native";
 import { testRemoteAgent } from "../../lib/bots/api";
 import { agentProblem, type BotForm } from "../../lib/bots/form";
-import { useBotProviders, useMember, useModels } from "../../lib/bots/queries";
+import { useBotProviders, useMember, useModels, useRefreshModels } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
+import { useRole } from "../../lib/settings/queries";
 import { Button } from "../shared/button";
 import { SelectField, TextField, ToggleField } from "../shared/form";
 
@@ -34,8 +35,11 @@ export function RuntimeFields({ form, disabled, update, creating, locked, botId,
   botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
 }) {
   const member = useMember();
+  const owner = useRole() === "owner";
+  const provider = form.kind === "cli" ? form.provider : null;
   const providers = useBotProviders(form.kind === "cli" && !locked);
-  const models = useModels(form.kind === "cli" ? form.provider : null);
+  const models = useModels(provider);
+  const refresh = useRefreshModels();
   const remote = form.kind === "agui_remote";
   const offered = creating ? providers.data ?? [] : ProviderIdSchema.options;
   const listed = form.provider && !offered.includes(form.provider) ? [form.provider, ...offered] : offered;
@@ -68,6 +72,10 @@ export function RuntimeFields({ form, disabled, update, creating, locked, botId,
         : <TextField label="Model" testID="bot-model" value={form.modelId} editable={!disabled} autoCapitalize="none" autoCorrect={false} maxLength={200}
           placeholder="Provider default" onChangeText={(modelId) => update({ modelId })}
           note={models.isFetching ? "Loading models…" : "Enter a model ID, or leave it empty to use the provider's default."} />}
+      {owner && provider && <Button label="Refresh models" secondary disabled={disabled || refresh.isPending || models.isFetching}
+        onPress={() => refresh.mutate(provider)} />}
+      {refresh.isError && refresh.variables === provider &&
+        <Text accessibilityRole="alert" className="text-destructive">Could not refresh models.</Text>}
       <SelectField label="Effort" testID="bot-effort" value={form.thinkingLevel} disabled={disabled || levels.length === 0}
         note={levels.length === 0 ? "This model does not support effort settings." : undefined}
         options={[{ value: "" as BotForm["thinkingLevel"], label: "Provider default" }, ...levels.map((level) => ({ value: level, label: level }))]}

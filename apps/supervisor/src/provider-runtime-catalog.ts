@@ -54,8 +54,10 @@ export function createProviderRuntimeCatalog(
     return compareProviderVersions(id === "muse" ? left.replace("-R", "-") : left, id === "muse" ? right.replace("-R", "-") : right);
   }
 
+  const latestRelease = (id: ProviderId) => providerReleases(id, releases)[0];
+
   async function state(id: ProviderId) {
-    const [latest] = providerReleases(id, releases);
+    const latest = latestRelease(id);
     const active = latest && await resolveInstalled(id);
     const current = selection(id);
     const upstream = options.checks?.status(id);
@@ -78,7 +80,7 @@ export function createProviderRuntimeCatalog(
   }
 
   return {
-    resolveInstalled, state, checks: options.checks,
+    resolveInstalled, latestRelease, state, checks: options.checks,
     async install(release: ProviderRelease, active: ProviderRelease | undefined, install: (stage: (value: InstallStage) => void) => Promise<void>) {
       const id = release.id;
       if (mutating.has(id) || selection(id).staging || blockedVersion(id, release.version)) return;

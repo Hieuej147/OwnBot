@@ -44,7 +44,7 @@ function main(): void {
     token: settings.token,
     computers,
     screens,
-    providers: createProviderService(storage, runtime),
+    providers: createProviderService(storage, runtime, { modelCacheFile: join(state, "provider-models.json") }),
     healthy: async () => {
       await engine.ping();
       return (await engine.imageExists(settings.image)) && (await engine.imageExists(settings.proxyImage));
