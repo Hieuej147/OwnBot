@@ -4,7 +4,8 @@ import { SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_WORKSPACE
 import { createAuthorityCheck } from "./authority.ts";
 import { hardenProcess, loadGuard } from "./guard.ts";
 import { agentCatalog, loadAgentCatalog } from "./agent-stdio.ts";
-import { createComputerServer } from "./server.ts";
+import { createComputerServer, type ComputerDesktop } from "./server.ts";
+import type { ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
 import { createWorkspace } from "./workspace.ts";
 import { readBootstrapKey } from "./bootstrap-key.ts";
 import { connectDesktop } from "./desktop.ts";
@@ -93,15 +94,27 @@ async function main(): Promise<void> {
   }
   const workspace = createWorkspace(guard, rootFd);
   const isOffline = process.env.OWNBOT_WEB_ACCESS !== "true" && await offline();
-  const screen = managed ? await connectDesktop(token, () => {
-    // Flush any diagnostics that arrived just before the broker ended the stream.
-    const exit = () => process.exit(1);
-    setTimeout(exit, 500).unref();
-    log("computer.desktop_exited", {}, exit);
-  }, (browserExit) => log("computer.chromium_exited", browserExit)).catch(() => {
-    log("computer.desktop_not_ready");
-    process.exit(1);
-  }) : undefined;
+  // The supervisor starts the desktop on first use, then asks this process to attach to it.
+  let screen: Record<ScreenMode, string> | undefined;
+  let attaching: Promise<boolean> | undefined;
+  const desktop: ComputerDesktop | undefined = managed ? {
+    screen: () => screen,
+    attach: () => attaching ??= connectDesktop(token, () => {
+      // Flush any diagnostics that arrived just before the broker ended the stream.
+      const exit = () => process.exit(1);
+      setTimeout(exit, 500).unref();
+      log("computer.desktop_exited", {}, exit);
+    }, (browserExit) => log("computer.chromium_exited", browserExit)).then((modes) => {
+      screen = modes;
+      return true;
+    }, () => {
+      // A started desktop that never became ready is not retried in place: the computer is replaced.
+      const exit = () => process.exit(1);
+      setTimeout(exit, 500).unref();
+      log("computer.desktop_not_ready", {}, exit);
+      return false;
+    }),
+  } : undefined;
   const server = createComputerServer({
     token,
     workspace,
@@ -113,7 +126,7 @@ async function main(): Promise<void> {
       ...(screen ? { desktop: true } : {}),
       ...(team ? { teamWorkspace: true as const, teamIsolation: true as const } : {}),
     }),
-    ...(screen ? { screen } : {}),
+    ...(desktop ? { desktop } : {}),
     ...(process.env.OWNBOT_SANDBOX_PROFILE === "agent" ? {
       agent: { catalog: agentCatalog(loadAgentCatalog("/opt/ownbot/agent-catalog.json"), process.env), retire: () => process.exit(1) },
     } : {}),

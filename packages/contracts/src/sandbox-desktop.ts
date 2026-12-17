@@ -5,6 +5,8 @@ export const DESKTOP_ROUTES = ["browser", "observe", "actions"] as const;
 export const DESKTOP_BODY_LIMIT = 32 * 1024;
 export const DESKTOP_RESPONSE_LIMIT = 64 * 1024;
 export const DESKTOP_TIMEOUT_MS = 20_000;
+/** The most a first desktop operation can wait for the supervisor to start the desktop. */
+export const DESKTOP_START_TIMEOUT_MS = 45_000;
 export const TAKEOVER_TIMEOUT_MS = 120_000;
 
 export const DesktopNavigateSchema = z.object({ url: z.string().max(2048).url().refine((value) => {

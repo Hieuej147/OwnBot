@@ -100,8 +100,12 @@ function memoryEngine(options: { images?: string[]; down?: boolean; proxyStarts?
   return { engine, volumes, networks, containers, calls };
 }
 
+/** A computer whose desktop attaches at once; tests of the lazy start replace these. */
+const DESKTOP_UP = { attachDesktop: async () => true, desktopAttached: async () => true };
+const DESKTOP_READY = { probe: async () => true };
+
 function service(engine: DockerEngine, ready = async () => true) {
-  return createComputerService({ config, engine, ready, proxyReady: async () => true });
+  return createComputerService({ ...DESKTOP_UP, config, engine, ready, proxyReady: async () => true });
 }
 
 test("maintenance restores a chosen revision into a replacement runtime and keeps CLI login volumes separate", async () => {
@@ -136,7 +140,7 @@ test("maintenance restores a chosen revision into a replacement runtime and keep
         contents.set(volume, Buffer.concat(records));
       }
     });
-    const create = () => createComputerService({ config, engine, backups, ready: async () => true, proxyReady: async () => true });
+    const create = () => createComputerService({ ...DESKTOP_UP, config, engine, backups, ready: async () => true, proxyReady: async () => true });
     const computers = create();
     const ensure = (generation: number, fence: number) => ({ ...ensureOf(generation, fence), profile: "agent" as const, agentProvider: "codex", skills: { digest: skillsDigest([]), skills: [] } });
     const first = await computers.ensure(BOT, ensure(1, 1));
@@ -192,7 +196,7 @@ test("idle removal waits for a managed job, then removes the runtime and hides t
   const jobs = vi.fn<typeof fetch>(async (input) => String(input).endsWith("/jobs/activity")
     ? Response.json({ active })
     : Response.json({ jobId, status: "completed", exitCode: 0, stdout: "done", stderr: "", truncated: false }));
-  const computers = createComputerService({ config, engine, fetch: jobs, ready: async () => true, proxyReady: async () => true });
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, fetch: jobs, ready: async () => true, proxyReady: async () => true });
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true });
   const current = await computers.ensure(BOT, ensureOf(1, 1));
   const stop = { ownerKey: OWNER, generation: 1, fence: 2, graceful: true as const, activity: "idle" as const };
@@ -233,7 +237,7 @@ test("a provider update preserves a running computer and switches the next claim
   const staging = new Promise<void>((resolve) => { staged = resolve; });
   const verification = new Promise<void>((resolve) => { verify = resolve; });
   const runtime = createProviderRuntimeCatalog(installed, [previous, next]);
-  const computers = createComputerService({
+  const computers = createComputerService({ ...DESKTOP_UP,
     config, engine, ready: async () => true, proxyReady: async () => true, resolveProviderRuntime: runtime.resolveInstalled,
   });
   const providers = createProviderService({
@@ -292,11 +296,11 @@ test("graceful stop refuses control and a same-generation egress revoke interrup
     return never;
   });
   const key = "screen-key".repeat(5);
-  const computers = createComputerService({
+  const computers = createComputerService({ ...DESKTOP_UP,
     config, engine, ready: async () => true, proxyReady: async () => true,
     revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
   });
-  const screens = createSupervisorScreens(config, engine, key, Date.now, computers.isClosing);
+  const screens = createSupervisorScreens(config, engine, key, Date.now, computers.isClosing, DESKTOP_READY);
   await computers.ensure(BOT, ensureOf(1, 1));
   const instance = (await engine.inspectContainer(resourceNames(config, BOT).container))!.instance;
   const control = () => screens.mode(BOT, `Bearer ${signScreenToken(key, {
@@ -323,12 +327,12 @@ test("owner stop releases screen control, while idle stop waits for control and 
   const { engine, containers } = memoryEngine();
   let now = 1_800_000_000_000;
   const key = "screen-key".repeat(5);
-  const computers = createComputerService({
+  const computers = createComputerService({ ...DESKTOP_UP,
     config, engine, ready: async () => true, proxyReady: async () => true,
     revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
     screenInUse: (_botId, generation, activity, ownerKey): boolean => screens.inUse(ownerKey, generation, activity),
   });
-  const screens = createSupervisorScreens(config, engine, key, () => now, computers.isClosing);
+  const screens = createSupervisorScreens(config, engine, key, () => now, computers.isClosing, DESKTOP_READY);
   await computers.ensure(BOT, ensureOf(1, 1));
   const instance = (await engine.inspectContainer(resourceNames(config, BOT).container))!.instance;
   const claims = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, generation: 1, instance,
@@ -487,12 +491,12 @@ describe("computer isolation and resource settings", () => {
   });
 });
 
-test("starts the private desktop once per boot with a distinct key and keeps its scoped profile across stops", async () => {
+test("a desktop requested at boot starts once per boot with a distinct key and keeps its scoped profile across stops", async () => {
   const memory = memoryEngine();
   const computers = service(memory.engine);
   const names = resourceNames(config, BOT);
-  const provisioned = await computers.ensure(BOT, ensureOf(1, 1));
-  await computers.ensure(BOT, ensureOf(1, 2));
+  const provisioned = await computers.ensure(BOT, ensureOf(1, 1), { desktop: true });
+  await computers.ensure(BOT, ensureOf(1, 2), { desktop: true });
   expect(memory.calls.filter((call) => call === `startDesktop ${names.container}`)).toHaveLength(1);
   expect(memory.containers.get(names.container)?.desktopStdin).toBe(desktopKey(provisioned.token));
   expect(desktopKey(provisioned.token)).not.toBe(provisioned.token);
@@ -509,7 +513,7 @@ test("a headless provider catalog computer keeps its proxy and starts a fresh ru
     ...(memory.containers.get(names.container)?.desktopStdin ? { desktop: true } : {}),
   }));
   try {
-    const computers = createComputerService({ config, engine: memory.engine, proxyReady: async () => true });
+    const computers = createComputerService({ ...DESKTOP_UP, config, engine: memory.engine, proxyReady: async () => true });
     const catalog = await computers.ensure(BOT, ensureOf(1, 1), { desktop: false });
     expect(memory.calls).not.toContain(`startDesktop ${names.container}`);
     expect(memory.containers.get(names.proxy)?.running).toBe(true);
@@ -518,9 +522,11 @@ test("a headless provider catalog computer keeps its proxy and starts a fresh ru
     expect((memory.containers.get(names.container)?.spec as ComputerSpec).body.Env)
       .not.toContain("OWNBOT_MANAGED_DESKTOP=1");
 
-    const desktop = await computers.ensure(BOT, ensureOf(1, 2));
-    expect(desktop.specHash).not.toBe(catalog.specHash);
-    expect(memory.calls).toContain(`startDesktop ${names.container}`);
+    const lazy = await computers.ensure(BOT, ensureOf(1, 2));
+    expect(lazy.specHash).not.toBe(catalog.specHash);
+    // The desktop-capable computer is a different spec, and its desktop waits for first use.
+    expect(memory.calls).not.toContain(`startDesktop ${names.container}`);
+    expect((memory.containers.get(names.container)?.spec as ComputerSpec).body.Env).toContain("OWNBOT_MANAGED_DESKTOP=1");
     expect(health).toHaveBeenCalledTimes(2);
   } finally {
     health.mockRestore();
@@ -529,8 +535,109 @@ test("a headless provider catalog computer keeps its proxy and starts a fresh ru
 
 test("a failed desktop launch removes both containers before returning unavailable", async () => {
   const memory = memoryEngine({ desktopStarts: false });
-  await expect(service(memory.engine).ensure(BOT, ensureOf(1, 1))).rejects.toMatchObject({ code: "unavailable" });
+  await expect(service(memory.engine).ensure(BOT, ensureOf(1, 1), { desktop: true })).rejects.toMatchObject({ code: "unavailable" });
   expect(memory.containers.size).toBe(0);
+});
+
+test("a bot computer starts without its desktop but can run one", async () => {
+  const memory = memoryEngine();
+  const ready = vi.fn(async () => true);
+  const computers = service(memory.engine, ready);
+  const names = resourceNames(config, BOT);
+  await computers.ensure(BOT, ensureOf(1, 1));
+  expect(memory.calls).not.toContain(`startDesktop ${names.container}`);
+  expect((memory.containers.get(names.container)?.spec as ComputerSpec).body.Env).toContain("OWNBOT_MANAGED_DESKTOP=1");
+  expect(ready).toHaveBeenCalledWith(expect.any(String), expect.any(Number), expect.any(AbortSignal), false, false);
+});
+
+test("a desktop that never attaches at boot removes both containers before returning unavailable", async () => {
+  const memory = memoryEngine();
+  const computers = createComputerService({ config, engine: memory.engine, ready: async () => true, proxyReady: async () => true,
+    attachDesktop: async () => false });
+  await expect(computers.ensure(BOT, ensureOf(1, 1), { desktop: true })).rejects.toMatchObject({ code: "unavailable" });
+  expect(memory.containers.size).toBe(0);
+});
+
+test("a graceful stop closes the browser only when a desktop was started", async () => {
+  const memory = memoryEngine();
+  const closeBrowser = vi.fn(async () => true);
+  const engine = { ...memory.engine, closeBrowser };
+  const computers = createComputerService({ config, engine, ready: async () => true, proxyReady: async () => true,
+    attachDesktop: async () => true, desktopAttached: async () => false });
+  await computers.ensure(BOT, ensureOf(1, 1));
+  await computers.stop(BOT, { ownerKey: OWNER, generation: 1, fence: 2, graceful: true });
+  expect(closeBrowser).not.toHaveBeenCalled();
+});
+
+test("the first desktop operation starts the desktop once, and a refused operation never starts it", async () => {
+  const { engine, calls } = memoryEngine();
+  const computers = service(engine);
+  const now = 1_800_000_000_000;
+  const userId = "33333333-3333-4333-8333-333333333333";
+  const ownerKey = createHash("sha256").update(`ownbot.owner.v1|${config.deployment}|${userId}|${BOT}`).digest("hex");
+  const computer = await computers.ensure(BOT, ensureOf(1, 1, ownerKey));
+  const names = resourceNames(config, BOT);
+  let attached = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const attach = vi.fn(async (_origin: string, token: string) => {
+    await gate;
+    attached = token === computer.token;
+    return attached;
+  });
+  const screens = createSupervisorScreens(config, engine, "screen-key".repeat(4), () => now, undefined,
+    { probe: async () => attached, attach });
+  const operation = { command: "observe" } as const;
+  const sign = (operationId: string) => {
+    const authority = { userId, botId: BOT, generation: 1, fence: 1, operationId, runId: OTHER_BOT, issuedAt: now, expiresAt: now + 20_000 };
+    return { authority, operation, signature: signDesktopOperation(desktopKey(computer.token), authority, operation) };
+  };
+  const upstream = vi.fn(async () => Response.json({ ok: true }));
+  vi.stubGlobal("fetch", upstream);
+  try {
+    const forged = { ...sign("55555555-5555-4555-8555-555555555555"), signature: "0".repeat(64) };
+    expect(await screens.operation(BOT, forged, new AbortController().signal)).toBeNull();
+    expect(calls).not.toContain(`startDesktop ${names.container}`);
+
+    const first = screens.operation(BOT, sign("66666666-6666-4666-8666-666666666666"), new AbortController().signal);
+    const second = screens.operation(BOT, sign("77777777-7777-4777-8777-777777777777"), new AbortController().signal);
+    // Both callers wait on the same start; neither reaches the computer before the desktop attaches.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(upstream).not.toHaveBeenCalled();
+    release();
+    await Promise.all([first, second]);
+    expect(calls.filter((call) => call === `startDesktop ${names.container}`)).toHaveLength(1);
+    expect(attach).toHaveBeenCalledOnce();
+    expect(upstream).toHaveBeenCalled();
+
+    await screens.operation(BOT, sign("88888888-8888-4888-8888-888888888888"), new AbortController().signal);
+    expect(calls.filter((call) => call === `startDesktop ${names.container}`)).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("a desktop operation is refused when the desktop cannot attach", async () => {
+  const { engine, calls } = memoryEngine();
+  const computers = service(engine);
+  const now = 1_800_000_000_000;
+  const userId = "33333333-3333-4333-8333-333333333333";
+  const ownerKey = createHash("sha256").update(`ownbot.owner.v1|${config.deployment}|${userId}|${BOT}`).digest("hex");
+  const computer = await computers.ensure(BOT, ensureOf(1, 1, ownerKey));
+  const screens = createSupervisorScreens(config, engine, "screen-key".repeat(4), () => now, undefined,
+    { probe: async () => false, attach: async () => false });
+  const operation = { command: "observe" } as const;
+  const authority = { userId, botId: BOT, generation: 1, fence: 1, operationId: OTHER_BOT, runId: OTHER_BOT, issuedAt: now, expiresAt: now + 20_000 };
+  const upstream = vi.fn(async () => Response.json({ ok: true }));
+  vi.stubGlobal("fetch", upstream);
+  try {
+    const envelope = { authority, operation, signature: signDesktopOperation(desktopKey(computer.token), authority, operation) };
+    expect(await screens.operation(BOT, envelope, new AbortController().signal)).toBeNull();
+    expect(calls).toContain(`startDesktop ${resourceNames(config, BOT).container}`);
+    expect(upstream).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("screen mode and relay enforce purpose, owner, bot, generation, boot and active control", async () => {
@@ -539,7 +646,7 @@ test("screen mode and relay enforce purpose, owner, bot, generation, boot and ac
   const computer = await computers.ensure(BOT, ensureOf(1, 1));
   const key = "screen-key".repeat(4);
   const now = 1_800_000_000_000;
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens });
   const scope = {
     userId: OTHER_BOT, botId: BOT,
@@ -594,7 +701,7 @@ test("teaching uses one live screen lease and discards captures on expiry and re
   const instance = containers.get(computer.providerRef)!.instance;
   const key = "screen-key".repeat(4);
   let now = 1_800_000_000_000;
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens });
   const scope = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, sessionId: BOT, generation: 1, expiresAt: now + 20_000 };
   const signedPost = (route: string, claim: ScreenClaims) => app.request(`/computers/${BOT}/${route}`, {
@@ -649,7 +756,7 @@ test("protected input is sealed for the desktop and cannot be replayed or used a
   const instance = containers.get(computer.providerRef)!.instance;
   const key = "screen-key".repeat(4);
   const now = 1_800_000_000_000;
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens });
   const scope = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, sessionId: BOT, generation: 1, expiresAt: now + 20_000, instance };
   const id = "44444444-4444-4444-8444-444444444444";
@@ -697,7 +804,7 @@ test("the file relay binds the operation and decoded path to the signed owner an
   const userId = "33333333-3333-4333-8333-333333333333";
   const ownerKey = createHash("sha256").update(`ownbot.owner.v1|${config.deployment}|${userId}|${BOT}`).digest("hex");
   await computers.ensure(BOT, ensureOf(1, 1, ownerKey));
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens });
   const path = "folder/file + %.bin";
   const instance = (await engine.inspectContainer(resourceNames(config, BOT).container))!.instance;
@@ -736,7 +843,7 @@ test("parity supervisor relays only a current screenshot claim and keeps its byt
   const computer = await computers.ensure(BOT, ensureOf(1, 1));
   const key = "screen-key".repeat(4);
   const now = 1_800_000_000_000;
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const log = vi.fn();
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens, log });
   const claim = {
@@ -771,7 +878,7 @@ test("parity upload passes raw bytes only for the matching live lease and aborts
   const key = "screen-key".repeat(4);
   const start = 1_800_000_000_000;
   let now = start;
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens });
   const scope = {
     userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, generation: 1, instance: containers.get(computer.providerRef)!.instance,
@@ -831,7 +938,7 @@ test("the takeover inbox lists only live takeovers for the signed owner and remo
   const userId = "33333333-3333-4333-8333-333333333333";
   const ownerKey = createHash("sha256").update(`ownbot.owner.v1|${config.deployment}|${userId}|${BOT}`).digest("hex");
   const computer = await computers.ensure(BOT, ensureOf(1, 1, ownerKey));
-  const screens = createSupervisorScreens(config, engine, key, () => now);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
   const app = createSupervisorApp({ token: TOKEN, computers, healthy: async () => true, screens });
   const list = (claim: ScreenClaims) => app.request("/screen-takeovers", {
     method: "POST", headers: { authorization: `Bearer ${signScreenToken(key, claim)}` },
@@ -967,7 +1074,7 @@ describe("ensure / stop (owner, generation)", () => {
     const release = inspectProviderRelease("claude")!;
     const request = { ...ensureOf(1, 1), profile: "agent" as const, agentProvider: "claude", skills: { digest: skillsDigest([]), skills: [] } };
     await expect(service(memory.engine).ensure(BOT, request)).rejects.toMatchObject({ code: "provider_not_installed" });
-    const noRelease = createComputerService({ config, engine: memory.engine, ready: async () => true, proxyReady: async () => true,
+    const noRelease = createComputerService({ ...DESKTOP_UP, config, engine: memory.engine, ready: async () => true, proxyReady: async () => true,
       resolveProviderRuntime: async () => undefined });
     await expect(noRelease.ensure(BOT, request)).rejects.toMatchObject({ code: "provider_not_installed" });
     const volumes = providerVolumeNames(config.deployment, release);
@@ -1086,7 +1193,7 @@ describe("Team Computer", () => {
     volumes.set(provider.runtime, providerVolumeLabels(config.deployment, release.id, "runtime"));
     const prepareTeamLogin = vi.fn(async () => true);
     const verify = vi.spyOn(engine, "verifyReadOnlyMounts");
-    const computers = createComputerService({ config, engine, prepareTeamLogin, ready: async () => true, proxyReady: async () => true });
+    const computers = createComputerService({ ...DESKTOP_UP, config, engine, prepareTeamLogin, ready: async () => true, proxyReady: async () => true });
     const cli = { ...request, profile: "agent" as const, agentProvider: release.id, skills: emptySkillSnapshot(release.id) };
     const first = await computers.ensure(BOT, cli);
     const second = await computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true });
@@ -1162,7 +1269,7 @@ describe("Team Computer", () => {
     const computers = service(engine);
     const key = "screen-key".repeat(4);
     const now = 1_800_000_000_000;
-    const screens = createSupervisorScreens(config, engine, key, () => now);
+    const screens = createSupervisorScreens(config, engine, key, () => now, undefined, DESKTOP_READY);
     const memberId = nextBot;
     const memberKey = createHash("sha256").update(`ownbot.owner.v1|test|${memberId}|${BOT}`).digest("hex");
     const owner = await computers.ensure(BOT, request);
@@ -1254,7 +1361,7 @@ describe("Team Computer", () => {
     const entered = new Promise<void>((resolve) => { bothArrived = resolve; });
     const proceed = new Promise<void>((resolve) => { finishBoots = resolve; });
     let arriving = 0;
-    const computers = createComputerService({ config, engine, ready: async () => true, async proxyReady() {
+    const computers = createComputerService({ ...DESKTOP_UP, config, engine, ready: async () => true, async proxyReady() {
       if (++arriving === 2) bothArrived();
       await proceed;
       return true;
@@ -1396,7 +1503,7 @@ describe("egress proxy and networks", () => {
     expect(exits.containers.has(names.proxy)).toBe(false);
     expect(exits.containers.has(names.container)).toBe(false);
     const silent = memoryEngine();
-    await expect(createComputerService({ config, engine: silent.engine, ready: async () => true, proxyReady: async () => false }).ensure(BOT, ensureOf(1, 1))).rejects.toMatchObject({ code: "unavailable" });
+    await expect(createComputerService({ ...DESKTOP_UP, config, engine: silent.engine, ready: async () => true, proxyReady: async () => false }).ensure(BOT, ensureOf(1, 1))).rejects.toMatchObject({ code: "unavailable" });
     expect(silent.containers.size).toBe(0);
     const noProxyImage = memoryEngine({ images: [config.image] });
     await expect(service(noProxyImage.engine).ensure(BOT, ensureOf(1, 1))).rejects.toMatchObject({ code: "unavailable" });

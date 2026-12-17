@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex, Readable, Writable } from "node:stream";
 import { once } from "node:events";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { AGENT_NAMED_KEY, type ProcessFrame, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, type SandboxAuthority, authorityPayload } from "../../../packages/contracts/src/sandbox.ts";
 import { readTeamKey } from "./agent-stdio.ts";
@@ -489,6 +489,49 @@ describe("computer HTTP", () => {
     return { url: `http://127.0.0.1:${port}`, close: () => server.close() };
   }
   const signed = { authority: { userId: "22222222-2222-4222-8222-222222222222", botId: BOT, runId: "33333333-3333-4333-8333-333333333333", generation: 1, fence: 0, operationId: "55555555-5555-4555-8555-555555555555", issuedAt: 1, expiresAt: Date.now() + 60_000 }, signature: "a".repeat(64) };
+
+  test("a managed desktop serves screen routes only after the supervisor asks it to attach", async () => {
+    let screen: Record<"view" | "control", string> | undefined;
+    const attach = vi.fn(async () => {
+      screen = { view: "view-path", control: "control-path" };
+      return true;
+    });
+    const server = createComputerServer({ token: TOKEN, workspace, checkAuthority: () => true, strays: () => [],
+      health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true, ...(screen ? { desktop: true } : {}) }),
+      desktop: { screen: () => screen, attach } });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const authorization = `Bearer ${TOKEN}`;
+    try {
+      expect((await (await fetch(`${url}/health`)).json()).desktop).toBeUndefined();
+      const before = await fetch(`${url}/v1/screenshot`, { method: "POST", headers: { authorization } });
+      await before.body?.cancel();
+      expect(before.status).toBe(404);
+      const anonymous = await fetch(`${url}/v1/desktop/attach`, { method: "POST" });
+      await anonymous.body?.cancel();
+      expect(anonymous.status).toBe(401);
+      expect(attach).not.toHaveBeenCalled();
+      expect(await (await fetch(`${url}/v1/desktop/attach`, { method: "POST", headers: { authorization } })).json()).toEqual({ desktop: true });
+      expect(attach).toHaveBeenCalledOnce();
+      expect((await (await fetch(`${url}/health`)).json()).desktop).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("a desktop that does not attach is reported unavailable", async () => {
+    const server = createComputerServer({ token: TOKEN, workspace, checkAuthority: () => true, strays: () => [],
+      health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+      desktop: { screen: () => undefined, attach: async () => false } });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const response = await fetch(`${url}/v1/desktop/attach`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` } });
+      expect({ status: response.status, body: await response.json() }).toEqual({ status: 503, body: { error: "unavailable" } });
+    } finally {
+      server.close();
+    }
+  });
 
   test("health is open; everything else needs the token; a refused authority is 403; bodies are bounded", async () => {
     const api = await start(() => false);

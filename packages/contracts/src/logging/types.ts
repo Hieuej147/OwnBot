@@ -9,7 +9,7 @@ export type SupervisorLogEvent =
   | { event: "supervisor.skills_volume_cleanup_failed" | "supervisor.provider_config_volume_cleanup_failed"; botId: string }
   | { event: "supervisor.proxy_started"; botId: string; generation: number; egressRevision: number; hosts: number }
   | { event: "supervisor.computer_replaced"; botId: string; from: number; to: number }
-  | { event: "supervisor.computer_not_ready" | "supervisor.computer_started" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }
+  | { event: "supervisor.computer_not_ready" | "supervisor.desktop_not_ready" | "supervisor.computer_started" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }
   | { event: `provider.${"install" | "update" | "rollback"}`; provider: string; outcome: "requested" | "completed" | "failed"; version?: string | null; stage?: string | undefined };
 
 /** The run an event is about. */

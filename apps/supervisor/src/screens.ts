@@ -11,10 +11,15 @@ import { DESKTOP_TIMEOUT_MS, TAKEOVER_TIMEOUT_MS, desktopRoute, type DesktopEnve
 import { relayScreenSocket, screenAsset } from "../../../packages/contracts/src/screen-relay.node.ts";
 import { ownerFilePathHash, type ScreenTargetClaims, verifyScreenToken } from "../../../packages/contracts/src/screen-token.node.ts";
 import { CaptureReplySchema, TeachProtectedInputResultSchema, TEACH_DURATION_MS, type CaptureCommand, type CaptureReply, type TeachProtectedInputResult } from "../../../packages/contracts/src/teach-task.ts";
+import { attachDesktop, desktopAttached, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import type { DockerEngine } from "./engine.ts";
+import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { COMPUTER_PORT, LABEL, computerToken, labelsMatch, ownerLabels, resourceNames, type SupervisorConfig } from "./spec.ts";
 
-export function createSupervisorScreens(config: SupervisorConfig, engine: DockerEngine, key: string | undefined, now = Date.now, isClosing: (botId: string, generation: number, ownerKey: string) => boolean = () => false) {
+export function createSupervisorScreens(config: SupervisorConfig, engine: DockerEngine, key: string | undefined, now = Date.now, isClosing: (botId: string, generation: number, ownerKey: string) => boolean = () => false,
+  desktop: { probe?: DesktopProbe; attach?: DesktopAttach } = {}) {
+  const probe = desktop.probe ?? desktopAttached;
+  const attach = desktop.attach ?? attachDesktop;
   const controls = new Map<string, {
     sessionId: string; generation: number; instance: string; abort: AbortController; expiresAt: number; timer?: ReturnType<typeof setTimeout>;
     teaching?: { id: string; expiresAt: number; cancel: () => void; protectedRequests: Set<string> };
@@ -62,12 +67,35 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       origin: `http://${ip}:${COMPUTER_PORT}`,
       authorization: `Bearer ${token}`,
       desktopToken: desktopKey(token),
+      desktop: { container: names.container, origin: `http://${ip}:${COMPUTER_PORT}`, token, botId: claim.botId, ownerKey: claim.ownerKey, generation: claim.generation },
     };
+  };
+  // One desktop start per computer instance; concurrent callers wait for the same start.
+  const starting = new Map<string, Promise<boolean>>();
+  /** The target, with its desktop started on first use; null when the desktop cannot start. */
+  const desktopTarget = async (claim: Parameters<typeof target>[0], accept: (endpoint: NonNullable<Awaited<ReturnType<typeof target>>>) => boolean = () => true) => {
+    const endpoint = await target(claim);
+    // A request that fails its own checks never starts a desktop.
+    if (!endpoint || !accept(endpoint)) return null;
+    let pending = starting.get(endpoint.instance);
+    if (!pending) {
+      // Registered before the first await, so a concurrent caller cannot start a second desktop.
+      const { instance } = endpoint;
+      pending = (async () => await probe(endpoint.origin) || await startDesktop(engine, config, endpoint.desktop, attach))()
+        .catch(() => false)
+        .finally(() => starting.delete(instance));
+      starting.set(instance, pending);
+    }
+    if (!await pending) {
+      logEvent({ event: "supervisor.desktop_not_ready", botId: claim.botId, generation: claim.generation });
+      return null;
+    }
+    return isClosing(claim.botId, claim.generation, claim.ownerKey) ? null : endpoint;
   };
   const relay = async (botId: string, authorization: string | undefined) => {
     const claim = authorize(botId, authorization);
     if (claim?.purpose !== "relay") return null;
-    const endpoint = await target(claim);
+    const endpoint = await desktopTarget(claim);
     if (!endpoint) return null;
     const expiry = AbortSignal.timeout(Math.max(0, claim.expiresAt - now()));
     if (claim.mode === "view") return { ...endpoint, mode: claim.mode, signal: expiry };
@@ -198,7 +226,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       const claim = authorize(botId, authorization);
       if (claim?.purpose !== "session" && claim?.purpose !== "renew") return null;
       if (claim.purpose === "session" && claim.action !== "view" && !claim.instance) return null;
-      const endpoint = await target(claim);
+      const endpoint = await desktopTarget(claim);
       const { ownerKey } = claim;
       if (!endpoint || isClosing(botId, claim.generation, ownerKey)) return null;
       const pending = takeovers.get(ownerKey);
@@ -237,7 +265,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       const { authority, operation } = envelope;
       if (authority.botId !== botId) return null;
       const ownerKey = ownerKeyFor(authority.userId, botId);
-      const endpoint = await target({ ...authority, ownerKey });
+      const endpoint = await desktopTarget({ ...authority, ownerKey }, ({ desktopToken }) => verifyDesktopOperation(desktopToken, envelope, now()));
       if (!endpoint || isClosing(botId, authority.generation, ownerKey) || !verifyDesktopOperation(endpoint.desktopToken, envelope, now())) return null;
       if (controls.get(ownerKey)?.instance === endpoint.instance || takeovers.get(ownerKey)?.instance === endpoint.instance ||
           operating.get(ownerKey)?.instance === endpoint.instance) {
@@ -297,7 +325,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
     async screenshot(botId: string, authorization: string | undefined, signal: AbortSignal) {
       const claim = authorize(botId, authorization);
       if (claim?.purpose !== "screenshot") return null;
-      const endpoint = await target(claim);
+      const endpoint = await desktopTarget(claim);
       if (!endpoint) return null;
       return fetch(new URL("/v1/screenshot", endpoint.origin), {
         method: "POST", headers: { authorization: endpoint.authorization }, redirect: "error",

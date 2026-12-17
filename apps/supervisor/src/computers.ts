@@ -1,8 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { authorityPayload, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
-import { desktopKey } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
+import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
 import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
 import { ProviderConfigError } from "./provider-config.ts";
@@ -40,7 +40,14 @@ const PROXY_READY_TIMEOUT_MS = 15_000;
 const BROWSER_CLOSE_TIMEOUT_MS = 7_000;
 const TEAM_RUNTIME_LIMIT = 2;
 
+/** `now` starts the desktop with the computer, `lazy` on first use, `off` never. */
+type DesktopBoot = "now" | "lazy" | "off";
+
 export interface ComputerService {
+  /**
+   * Without `boot`, the computer can run a desktop but starts it only on first desktop use.
+   * `{ desktop: true }` starts it with the computer; `{ desktop: false }` leaves it out entirely.
+   */
   ensure(botId: string, request: EnsureRequest, boot?: { desktop: boolean }): Promise<EnsureResponse>;
   stop(botId: string, request: StopRequest): Promise<void>;
   workspace?(botId: string, request: WorkspaceRequest, signal: AbortSignal): Promise<unknown>;
@@ -75,12 +82,18 @@ export function createComputerService(options: {
   ready?: (host: string, port: number, signal: AbortSignal, team: boolean, desktop: boolean) => Promise<boolean>;
   /** Whether the proxy at host:port accepts connections; tests replace it. */
   proxyReady?: Probe;
+  /** Attaches a desktop started with the computer; tests replace it. */
+  attachDesktop?: DesktopAttach;
+  /** Whether a computer has an attached desktop to close on a graceful stop; tests replace it. */
+  desktopAttached?: DesktopProbe;
   revokeScreen?: (botId: string, ownerKey: string) => void;
   screenInUse?: (botId: string, generation: number, activity: NonNullable<StopRequest["activity"]> | "maintenance", ownerKey: string) => boolean;
 }): ComputerService & { isClosing(botId: string, generation: number, ownerKey: string): boolean } {
   const { config, engine, backups } = options;
   const ready = options.ready ?? waitReady;
   const proxyReady = options.proxyReady ?? waitListening;
+  const attach = options.attachDesktop ?? attachDesktop;
+  const attached = options.desktopAttached ?? desktopAttached;
   const locks = new Map<string, Promise<unknown>>();
   const teamBoots = new Map<string, Set<string>>();
   const teamLabels = { [LABEL.managed]: "true", [LABEL.deployment]: config.deployment, [LABEL.kind]: "team-workspace" };
@@ -90,8 +103,6 @@ export function createComputerService(options: {
   const gracefulStops = new Map<string, Set<AbortController>>();
   const closing = new Map<string, number>();
   const fences = new Map<string, { generation: number; fence: number }>();
-  const closeKey = (botId: string, ownerKey: string, generation: number) =>
-    createHmac("sha256", config.masterKey).update(`ownbot.desktop.close.v1|${config.deployment}|${botId}|${ownerKey}|${generation}`).digest("hex");
   const revokedGenerations = new Map<string, number>();
 
   function advanceFence(request: Pick<EnsureRequest, "ownerKey" | "generation" | "fence">, botId: string, labels?: Record<string, string>) {
@@ -238,7 +249,8 @@ export function createComputerService(options: {
     }
   }
 
-  const ensure = async (botId: string, request: EnsureRequest, desktop: boolean, team?: TeamWorkspace): Promise<EnsureResponse> => {
+  const ensure = async (botId: string, request: EnsureRequest, desktopBoot: DesktopBoot, team?: TeamWorkspace): Promise<EnsureResponse> => {
+    const desktop = desktopBoot !== "off";
     const names = resourceNames(config, botId, request.sharedWorkspace ? request.ownerKey : undefined);
     if (request.generation <= (revokedGenerations.get(`${request.ownerKey}:${botId}`) ?? 0)) throw new SupervisorError("conflict");
     await checkMaintenanceFence(botId, request);
@@ -381,16 +393,18 @@ export function createComputerService(options: {
       if (spec.credentialMount) {
         await engine.verifyReadOnlyMounts(names.container, [{ ...spec.credentialMount, directory: true }]).catch(() => { throw new ProviderConfigError(); });
       }
-      if (fresh && desktop) {
-        await engine.startDesktop(names.container, desktopKey(token), closeKey(botId, request.ownerKey, request.generation));
-      }
     } catch (error) {
       await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
       await cleanSnapshotVolumes(request.ownerKey, botId);
       throw error;
     }
     const started = await engine.inspectContainer(names.container);
-    if (!started?.running || !started.ip || (fresh && !(await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, desktop)))) {
+    const bootDesktop = async (ip: string) => {
+      const target = { container: names.container, origin: `http://${ip}:${COMPUTER_PORT}`, token, botId, ownerKey: request.ownerKey, generation: request.generation };
+      return startDesktop(engine, config, target, attach).catch(() => false);
+    };
+    if (!started?.running || !started.ip || (fresh && (!(await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, false))
+        || (desktopBoot === "now" && !(await bootDesktop(started.ip)))))) {
       // It never became ready (guard missing, kernel without openat2, no proxy, ...): nothing is left running.
       await engine.removeContainer(names.container);
       await engine.removeContainer(names.proxy);
@@ -436,9 +450,11 @@ export function createComputerService(options: {
         }
         if ((request.activity === "idle" || maintenance) && !request.revoke && await jobInUse(botId, request.ownerKey, existing)) throw new SupervisorError("busy");
         options.revokeScreen?.(botId, request.ownerKey);
-        if (existing.running && request.graceful && !request.revoke && generation === request.generation && !aborted.aborted) {
+        // A desktop that was never started has no browser profile to flush.
+        if (existing.running && request.graceful && !request.revoke && generation === request.generation && !aborted.aborted &&
+            existing.ip && await attached(`http://${existing.ip}:${COMPUTER_PORT}`)) {
           const signal = AbortSignal.any([aborted, AbortSignal.timeout(BROWSER_CLOSE_TIMEOUT_MS)]);
-          const closed = await waitForBrowserClose(signal, () => engine.closeBrowser(names.container, generation, closeKey(botId, request.ownerKey, generation), signal));
+          const closed = await waitForBrowserClose(signal, () => engine.closeBrowser(names.container, generation, desktopCloseKey(config, botId, request.ownerKey, generation), signal));
           if (!closed) logEvent({ event: "supervisor.browser_close_failed", botId, generation });
         }
         await engine.removeContainer(names.container);
@@ -575,8 +591,8 @@ export function createComputerService(options: {
   return {
     ensure(botId, request, boot) {
       return serial(botId, () => guarded(() => {
-        if (!request.teamKey) return ensure(botId, request, boot?.desktop ?? true);
-        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, true, team));
+        if (!request.teamKey) return ensure(botId, request, boot === undefined ? "lazy" : boot.desktop ? "now" : "off");
+        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, "lazy", team));
       }));
     },
     stop(botId, request) {

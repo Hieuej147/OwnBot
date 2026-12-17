@@ -5,7 +5,7 @@ import { getBotComputer, getBotForUser, getHostOwnerId, hasActiveBotAccess, inse
 import { SandboxBusyError, computerOwnerKey, type SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { ownerFilePathHash, signScreenToken, verifyScreenToken, type ScreenClaims, type ScreenTargetClaims } from "../../../../packages/contracts/src/screen-token.node.ts";
 import { fileContentSafetyHeaders, filePreviewResponse } from "./file-preview.ts";
-import { CaptureReplySchema, TeachProtectedInputResultSchema, type CaptureCommand, type CaptureReply, type TeachProtectedInputResult } from "@ownbot/contracts";
+import { DESKTOP_START_TIMEOUT_MS, CaptureReplySchema, TeachProtectedInputResultSchema, type CaptureCommand, type CaptureReply, type TeachProtectedInputResult } from "@ownbot/contracts";
 import { sealTeachInput } from "../../../../packages/contracts/src/sandbox-desktop.node.ts";
 import { foldComputerActivity, type ComputerCommandEvent } from "./computer-activity.ts";
 
@@ -51,8 +51,9 @@ export function createSandboxScreenService(
   async function supervisor(config: SandboxScreenSettings, path: string, claims: ScreenClaims): Promise<unknown> {
     try {
       const response = await request(new URL(path, config.supervisorUrl), {
+        // Opening a screen may start the desktop first.
         method: "POST", headers: { authorization: `Bearer ${signScreenToken(config.key, claims)}` },
-        redirect: "error", signal: AbortSignal.timeout(5_000),
+        redirect: "error", signal: AbortSignal.timeout(DESKTOP_START_TIMEOUT_MS + 5_000),
       });
       if (response.ok) return await response.json();
       await response.body?.cancel();
@@ -147,7 +148,7 @@ export function createSandboxScreenService(
       const { mode: _mode, ...target } = claim;
       const response = await scopedTransfer(config, `/computers/${scope.botId}/screenshot`, {
         ...target, purpose: "screenshot",
-      }, { method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(Math.min(8_000, Math.max(1, claim.expiresAt - now())))]) });
+      }, { method: "POST", signal: AbortSignal.any([signal, AbortSignal.timeout(Math.min(DESKTOP_START_TIMEOUT_MS + 8_000, Math.max(1, claim.expiresAt - now())))]) });
       const reader = response.body?.getReader();
       if (!reader) throw new SandboxScreenError("screen_unavailable");
       const frame = new Uint8Array(SCREENSHOT_MAX_BYTES);
