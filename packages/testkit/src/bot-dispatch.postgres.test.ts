@@ -157,7 +157,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
 
     const publish = vi.fn(async () => {});
     await publishJobOutboxBatch(handle.db, { publish });
-    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ job: { name: "bot.delivery", payload: scope }, receipt: pending.receipt }));
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ job: { name: "bot.delivery", payload: scope }, receipt: pending.receipt }),
+      expect.any(Function),
+    );
     await Promise.all([handlers["bot.delivery"](scope, pending.receipt), handlers["bot.delivery"](scope, pending.receipt)]);
     const accepted = await delivery(scope.deliveryId);
     expect(accepted).toMatchObject({ status: "admitted", recipientRunId: expect.any(String), recipientMessageId: expect.any(String) });
