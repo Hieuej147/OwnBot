@@ -21,7 +21,7 @@ import {
   AGENT_STDIO_MAX_CHUNK,
   AGENT_STDIO_PROTOCOL,
   AGENT_STDIO_OUTPUT_MAX_LINE,
-  DESKTOP_BODY_LIMIT, DESKTOP_RESPONSE_LIMIT, DESKTOP_TIMEOUT_MS, TAKEOVER_TIMEOUT_MS, DesktopResultSchema, desktopRoute, type DesktopDispatch, type DesktopOperation,
+  DESKTOP_BODY_LIMIT, DESKTOP_RESPONSE_LIMIT, DESKTOP_START_TIMEOUT_MS, DESKTOP_TIMEOUT_MS, TAKEOVER_TIMEOUT_MS, DesktopResultSchema, desktopRoute, type DesktopDispatch, type DesktopOperation,
   desktopKey, sealDesktopFill, signDesktopOperation,
   AgentStdioOutputSchema,
   readAgentStdioLines,
@@ -277,7 +277,8 @@ export class DockerSandboxProvider implements SandboxProvider {
     ) } : dispatch;
     const envelope = { operation, authority, signature: signDesktopOperation(key, authority, operation) };
     if (Buffer.byteLength(JSON.stringify(envelope)) > DESKTOP_BODY_LIMIT) return { error: "action_refused" } as const;
-    const timeout = DESKTOP_TIMEOUT_MS + 7_000 + (operation.command === "takeover" ? TAKEOVER_TIMEOUT_MS : 0);
+    // The first desktop operation also waits for the supervisor to start the desktop.
+    const timeout = DESKTOP_START_TIMEOUT_MS + DESKTOP_TIMEOUT_MS + 7_000 + (operation.command === "takeover" ? TAKEOVER_TIMEOUT_MS : 0);
     const response = await this.supervisor(`/computers/${computer.botId}/${desktopRoute(operation)}`, envelope, timeout, context.signal);
     const data = this.json(await readBounded(response, DESKTOP_RESPONSE_LIMIT));
     if (!response.ok) throw new SandboxUnavailableError();

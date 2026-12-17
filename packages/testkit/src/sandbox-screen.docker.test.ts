@@ -258,6 +258,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
 
   test("starts the desktop and Chromium, relays a frame, and revokes only the control connection", async () => {
     computer = await ensure("allowlist");
+    // The desktop waits for its first use; a desktop operation through the supervisor starts it.
+    expect(await docker("exec", names.container, "sh", "-c", `test -S "${DESKTOP_SOCKET}" && echo up || echo down`)).toBe("down");
+    await operate({ command: "observe" });
     await desktop("ownbot-desktop-ready");
     await expect.poll(() => desktop("xdotool", "getactivewindow", "getwindowname"), { timeout: 10_000 }).toMatch(/Chromium|Chrome|Brave/);
     await navigate(`http://${allowed}/login`, "OwnBot screen fixture");
@@ -547,6 +550,7 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     expect(browserCloseResults.at(-1)).toBe(true);
     generation += 1;
     computer = await ensure("allowlist");
+    await operate({ command: "observe" });
     await navigate(`${origin}/status`, "Checkpoint signed in");
     expect(await docker("exec", "--user", "1000:1000", names.container, "cat", "/workspace/checkpoint.txt")).toBe("checkpoint");
     await docker("exec", "--user", "1000:1000", names.container, "sh", "-ec", [

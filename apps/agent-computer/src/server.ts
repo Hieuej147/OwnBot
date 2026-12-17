@@ -54,6 +54,13 @@ const STATUS: Readonly<Record<ComputerError, number>> = {
   failed: 500,
 };
 
+export interface ComputerDesktop {
+  /** The screen endpoints once the desktop is attached. */
+  screen(): Record<ScreenMode, string> | undefined;
+  /** Connects to the desktop the supervisor started; resolves false when it never became ready. */
+  attach(): Promise<boolean>;
+}
+
 export interface ComputerApiOptions {
   token: string;
   workspace: Workspace;
@@ -64,7 +71,8 @@ export interface ComputerApiOptions {
   strays?: () => number[];
   /** Where the owner terminal starts (default /workspace; tests use a temporary folder). */
   terminalCwd?: string;
-  screen?: Record<ScreenMode, string>;
+  /** A managed desktop, started by the supervisor only when a desktop operation needs it. */
+  desktop?: ComputerDesktop;
   agent?: { catalog: ReadonlyMap<string, AgentProfile>; retire(): void };
 }
 
@@ -161,8 +169,11 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         return refuse(response, error instanceof RequestError ? error.code : "failed");
       }
     }
-    if (options.screen && path.startsWith("/v1/screen/")) return computerScreenAsset(request, response);
-    if (options.screen && request.method === "POST" && path === "/v1/screenshot") {
+    if (options.desktop && request.method === "POST" && path === "/v1/desktop/attach") {
+      return await options.desktop.attach() ? send(response, 200, { desktop: true }) : refuse(response, "unavailable");
+    }
+    if (options.desktop?.screen() && path.startsWith("/v1/screen/")) return computerScreenAsset(request, response);
+    if (options.desktop?.screen() && request.method === "POST" && path === "/v1/screenshot") {
       const disconnected = new AbortController();
       response.once("close", () => disconnected.abort());
       const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(5_000)]);
@@ -229,13 +240,13 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       }
       return;
     }
-    if (options.screen && request.method === "POST" && path === "/teach") {
+    if (options.desktop?.screen() && request.method === "POST" && path === "/teach") {
       const body = CaptureCommandSchema.safeParse(await readBody(request, 512).catch(() => null));
       if (!body.success) return refuse(response, "invalid_request");
       const result = await teachingRequest(options.token, body.data).catch(() => ({ status: "unavailable" }));
       return send(response, 200, result);
     }
-    if (options.screen && request.method === "POST" && path === "/teach/protected-input") {
+    if (options.desktop?.screen() && request.method === "POST" && path === "/teach/protected-input") {
       const body = DesktopTeachInputSchema.safeParse(await readBody(request, TEACH_PROTECTED_INPUT_BYTES).catch(() => null));
       if (!body.success) return refuse(response, "invalid_request");
       const disconnected = new AbortController();
@@ -244,7 +255,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       const result = await protectedTeachingRequest(options.token, body.data, disconnected.signal).catch(() => ({ status: "unavailable" }));
       return send(response, 200, result);
     }
-    if (options.screen && request.method === "POST" && DESKTOP_ROUTES.some((route) => path === `/${route}`)) {
+    if (options.desktop?.screen() && request.method === "POST" && DESKTOP_ROUTES.some((route) => path === `/${route}`)) {
       const body = DesktopEnvelopeSchema.safeParse(await readBody(request, DESKTOP_BODY_LIMIT).catch(() => null));
       if (!body.success || `/${desktopRoute(body.data.operation)}` !== path) return refuse(response, "invalid_request");
       const key = desktopKey(options.token);
@@ -390,8 +401,9 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       void serveTerminal(request, socket, head, options.terminalCwd).catch(() => socket.destroy()).finally(() => { terminalActive = false; });
       return;
     }
-    if (options.screen && request.url?.startsWith("/v1/screen/")) {
-      if (hasToken(request)) computerScreenSocket(request, socket, head, options.screen);
+    const screen = options.desktop?.screen();
+    if (screen && request.url?.startsWith("/v1/screen/")) {
+      if (hasToken(request)) computerScreenSocket(request, socket, head, screen);
       else socket.destroy();
       return;
     }

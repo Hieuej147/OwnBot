@@ -55,6 +55,8 @@ The supervisor checks the firewall with a short-lived probe container before it 
 
 ## Work in the browser, shell, and desktop
 
+A computer starts with its workspace, shell, and provider CLI. The desktop and Chromium start on first use: a browser or screen tool call, opening the live screen, a screenshot, or Teach. The first such action waits a few seconds longer. The desktop then runs until the computer stops. Chat and shell work never start it.
+
 | Task | Tool or panel |
 | --- | --- |
 | Open a URL and inspect elements | `browser_navigate` and `browser_snapshot` use the visible tab. Take a new snapshot after navigation or when refs become stale. |
