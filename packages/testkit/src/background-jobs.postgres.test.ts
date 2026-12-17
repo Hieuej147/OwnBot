@@ -3,7 +3,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Pool } from "pg";
 import { type BackgroundJob, type BackgroundJobHandlers, type JobReceipt, backgroundJobKey } from "@ownbot/adapter-kit";
-import { JOB_OUTBOX_CHANNEL, type DatabaseHandle, cancelBackgroundJob, createDb, deleteUsersByIds, isCurrentBackgroundJob, jobOutbox, publishJobOutboxBatch, stageBackgroundJob } from "@ownbot/db";
+import { JOB_OUTBOX_CHANNEL, type DatabaseHandle, type DbTransaction, cancelBackgroundJob, createDb, deleteUsersByIds, isCurrentBackgroundJob, jobOutbox, publishJobOutboxBatch, stageBackgroundJob } from "@ownbot/db";
 import { type ScratchDatabase, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { createJobReconciler } from "@ownbot/runner/services/background-jobs.ts";
 import { assertTestDatabaseUrl, testDatabaseUrl } from "./test-database.ts";
@@ -91,6 +91,59 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     await publish();
     expect(await queueRow(committed.receipt.key)).toMatchObject({ payload: committed, run_at: future, max_attempts: 10 });
     expect((await outbox(committed.receipt)).publishedRevision).toBe(1);
+  });
+
+  test("transactional Graphile dispatch preserves receipt fencing and lost-job repair", async () => {
+    await publisher.initialize();
+    const due = new Date(0);
+    const task: Extract<BackgroundJob, { name: "routine.wakeup" }> = {
+      name: "routine.wakeup",
+      payload: { userId, routineId: crypto.randomUUID(), scheduledFor: due.toISOString() },
+    };
+    const key = backgroundJobKey(task);
+    keys.add(key);
+
+    // Prototype the write path with the existing durable intent kept for fencing and repair.
+    async function dispatchIn(tx: DbTransaction, job: typeof task) {
+      const availableAt = new Date(job.payload.scheduledFor);
+      const receipt = await stageBackgroundJob(tx, { job, availableAt });
+      const envelope = { job, receipt };
+      const revisionFlag = `ownbot_revision_${receipt.revision}`;
+      await tx.execute(sql`select graphile_worker.add_job(
+        ${job.name}::text, ${JSON.stringify(envelope)}::json,
+        run_at => ${availableAt.toISOString()}::timestamptz, max_attempts => 10,
+        job_key => ${receipt.key}::text, flags => array[${revisionFlag}::text]
+      )`);
+      await tx.update(jobOutbox).set({ publishedRevision: receipt.revision })
+        .where(and(eq(jobOutbox.userId, receipt.userId), eq(jobOutbox.key, receipt.key), eq(jobOutbox.revision, receipt.revision)));
+      return envelope;
+    }
+
+    await expect(handle.db.transaction(async (tx) => {
+      await dispatchIn(tx, task);
+      expect(await queueRow(key)).toBeUndefined();
+      throw new Error("Business update rolled back");
+    })).rejects.toThrow("Business update rolled back");
+    expect(await queueRow(key)).toBeUndefined();
+    expect(await isCurrentBackgroundJob(handle.db, { userId, key, revision: 1 })).toBe(false);
+
+    const initial = await handle.db.transaction((tx) => dispatchIn(tx, task));
+    expect(await queueRow(key)).toMatchObject({ payload: initial, run_at: due });
+    const nextTime = new Date(60_000);
+    const current = await handle.db.transaction((tx) => dispatchIn(tx, {
+      ...task, payload: { ...task.payload, scheduledFor: nextTime.toISOString() },
+    }));
+    expect(current.receipt.revision).toBe(initial.receipt.revision + 1);
+    expect(await queueRow(key)).toMatchObject({ payload: current, run_at: nextTime });
+    expect(await isCurrentBackgroundJob(handle.db, initial.receipt)).toBe(false);
+    expect((await outbox(current.receipt)).publishedRevision).toBe(current.receipt.revision);
+
+    await publisher.cancel(current.receipt);
+    expect(await queueRow(key)).toBeUndefined();
+    await publish();
+    expect(await queueRow(key)).toMatchObject({ payload: current, run_at: nextTime });
+    expect(await isCurrentBackgroundJob(handle.db, initial.receipt)).toBe(false);
+    expect(await isCurrentBackgroundJob(handle.db, current.receipt)).toBe(true);
   });
 
   test("a crash after publish before acknowledgement replays one keyed job", async () => {
