@@ -100,3 +100,22 @@ test("a thread event invalidates its histories and the chat list", () => {
   expect(client.getQueryState(other)?.isInvalidated).toBe(false);
   close?.();
 });
+
+test("an execution thread event refreshes the group whose open task runs there", () => {
+  const { client, source, close } = connect();
+  const threadId = crypto.randomUUID();
+  const channelId = crypto.randomUUID();
+  const otherChannelId = crypto.randomUUID();
+  const taskId = crypto.randomUUID();
+  client.setQueryData(queryKeys.channelTask(channelId, taskId), { id: taskId, channelId, executionThreadId: threadId });
+  client.setQueryData(queryKeys.channelWaiting(channelId), { items: [] });
+  client.setQueryData(queryKeys.channelTask(otherChannelId, crypto.randomUUID()), { channelId: otherChannelId, executionThreadId: crypto.randomUUID() });
+  client.setQueryData(queryKeys.channelWaiting(otherChannelId), { items: [] });
+
+  source.dispatchEvent(new MessageEvent("changed", { data: JSON.stringify({ topic: "thread", id: threadId }) }));
+
+  expect(client.getQueryState(queryKeys.channelTask(channelId, taskId))?.isInvalidated).toBe(true);
+  expect(client.getQueryState(queryKeys.channelWaiting(channelId))?.isInvalidated).toBe(true);
+  expect(client.getQueryState(queryKeys.channelWaiting(otherChannelId))?.isInvalidated).toBe(false);
+  close?.();
+});

@@ -7,6 +7,20 @@ import { refreshChatReadState } from "./threads/read-state";
 
 const [threadKey, , currentHistoryKey] = queryKeys.threadMessages("");
 const [, , earlierHistoryKey] = queryKeys.earlierThreadMessages("", 0);
+const [channelsKey, , channelTaskKind] = queryKeys.channelTask("", "");
+
+/**
+ * A group task runs in its bot's execution thread. Whether it waits for the person comes from that
+ * run's questions and approvals, which announce the thread, not the group: refresh the groups whose
+ * cached tasks run there.
+ */
+function invalidateExecutionThreadChannels(client: QueryClient, threadId: string): void {
+  const tasks = client.getQueriesData<{ channelId?: string; executionThreadId?: string | null }>({
+    predicate: ({ queryKey: [root, , kind] }) => root === channelsKey && kind === channelTaskKind,
+  });
+  const channelIds = new Set(tasks.flatMap(([, task]) => task?.executionThreadId === threadId && task.channelId ? [task.channelId] : []));
+  for (const channelId of channelIds) void client.invalidateQueries({ queryKey: queryKeys.channel(channelId) });
+}
 export const ChangeFeedReady = createContext(false);
 
 export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolean) => void): (() => void) | undefined {
@@ -38,6 +52,7 @@ export function subscribeToChanges(client: QueryClient, onReady?: (ready: boolea
         void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
         void client.invalidateQueries({ queryKey: queryKeys.threadMessages(change.id) });
         void client.invalidateQueries({ predicate: ({ queryKey: [root, id, kind] }) => root === threadKey && id === change.id && kind === earlierHistoryKey });
+        invalidateExecutionThreadChannels(client, change.id);
         refreshChatReadState(client, change.id);
         break;
     }
