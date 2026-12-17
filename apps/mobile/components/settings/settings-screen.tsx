@@ -7,7 +7,6 @@ import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
 import { Row, RowGroup } from "../shared/form";
 import { SafeArea } from "../shared/safe-area";
-import { NotificationSetting } from "./notification-setting";
 
 export function SettingsScreen() {
   const router = useRouter();
@@ -47,7 +46,9 @@ export function SettingsScreen() {
           <Row icon="server" label="Providers" detail="Accounts that run the bots" testID="settings-providers" onPress={() => router.push("/settings/providers")} />
           <Row icon="user" label="People" detail="Members and invitations" testID="settings-people" onPress={() => router.push("/settings/people")} />
         </RowGroup>}
-        <NotificationSetting />
+        <RowGroup>
+          <Row label="This phone" detail="Push notifications" testID="settings-this-phone" onPress={() => router.push("/settings/this-phone")} />
+        </RowGroup>
         <View className="gap-2 border-b border-border py-3">
           <Text className="text-muted-foreground">App version</Text>
           <Text className="text-base text-foreground">{Constants.expoConfig?.version ?? "Unknown"}</Text>

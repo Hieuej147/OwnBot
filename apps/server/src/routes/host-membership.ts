@@ -4,7 +4,7 @@ import {
   HostAccessBodySchema, HostAccessResponseSchema, HostDeviceBodySchema, HostDeviceCreatedSchema,
   HostInviteBodySchema, HostInviteCreatedSchema, HostInvitesResponseSchema, HostSessionSchema, HostSessionsResponseSchema,
   HostBotAccessBodySchema, HostMemberProvidersSchema, ProviderIdSchema,
-  MobilePushBodySchema, MobilePushRegistrationSchema, MobilePushStatusSchema,
+  MobilePushBodySchema, MobilePushDeliverySchema, MobilePushRegistrationSchema, MobilePushSettingsPatchSchema, MobilePushSettingsSchema, MobilePushStatusSchema,
   MobileSignInDecisionSchema, MobileSignInExchangeSchema, MobileSignInFlowSchema, MobileSignInPendingSchema,
   MobileSignInReturnSchema, MobileSignInStartSchema,
 } from "@ownbot/contracts";
@@ -134,6 +134,31 @@ export function deviceRoutes(service: HostMembershipService): Hono {
   app.delete("/current/push-token", async (c) => {
     await service.unregisterPush(c.get("actorId"), currentDevice(c));
     return c.body(null, 204);
+  });
+  app.get("/current/push-token/:id/settings", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(MobilePushSettingsSchema.parse(await service.pushSettings(c.get("actorId"), currentDevice(c), id(c.req.param("id")))));
+  });
+  app.patch("/current/push-token/:id/delivery", async (c) => {
+    const userId = c.get("actorId");
+    const deviceId = currentDevice(c);
+    const registrationId = id(c.req.param("id"));
+    await service.pushSettings(userId, deviceId, registrationId);
+    c.req.raw = await limitRequestBody(c.req.raw, 1024);
+    const { androidHeadless } = await parseBody(c, MobilePushDeliverySchema);
+    await service.savePushDelivery(userId, deviceId, registrationId, androidHeadless);
+    c.header("Cache-Control", "no-store");
+    return c.body(null, 204);
+  });
+  app.patch("/current/push-token/:id/settings", async (c) => {
+    const userId = c.get("actorId");
+    const deviceId = currentDevice(c);
+    const registrationId = id(c.req.param("id"));
+    await service.pushSettings(userId, deviceId, registrationId);
+    c.req.raw = await limitRequestBody(c.req.raw, 1024);
+    const patch = await parseBody(c, MobilePushSettingsPatchSchema);
+    c.header("Cache-Control", "no-store");
+    return c.json(MobilePushSettingsSchema.parse(await service.savePushSettings(userId, deviceId, registrationId, patch)));
   });
   app.delete("/:id", async (c) => {
     const actor = c.get("actor");

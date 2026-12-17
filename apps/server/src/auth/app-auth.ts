@@ -45,6 +45,7 @@ const SINGLE_USER: Actor = { id: DEV_USER_ID, email: DEV_USER_EMAIL, name: null,
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const DEVICE_ONLY_PATHS = new Set(["/api/me/devices/current", "/api/me/devices/current/push-token"]);
+const DEVICE_PUSH_REGISTRATION_PATH = /^\/api\/me\/devices\/current\/push-token\/[^/]+\/(settings|delivery)\/?$/;
 
 export function requestOrigin(headers: Headers): string | undefined {
   const origin = headers.get("origin");
@@ -63,7 +64,7 @@ export function trustedOriginOnly(auth: AppAuth): MiddlewareHandler {
   const trusted = new Set(auth.trustedOrigins);
   return async (c, next) => {
     if (STATE_CHANGING.has(c.req.method) && c.get("credential") !== "device") {
-      if (DEVICE_ONLY_PATHS.has(c.req.path)) throw new RequestError("not_found");
+      if (DEVICE_ONLY_PATHS.has(c.req.path) || DEVICE_PUSH_REGISTRATION_PATH.test(c.req.path)) throw new RequestError("not_found");
       const origin = requestOrigin(c.req.raw.headers);
       if (!origin || !trusted.has(origin)) throw new AuthRequestError("origin_refused");
     }

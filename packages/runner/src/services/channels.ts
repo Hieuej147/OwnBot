@@ -25,9 +25,11 @@ import {
   cancelStoppedChannelTask,
   channelSendsOf,
   channelTasksOfMessages,
+  countUnreadChannels,
   createChannel,
   executionThreadChannel,
   getChannelForUser,
+  getChannelReadPosition,
   getChannelTask,
   listChannelMessages,
   listChannelsForUser,
@@ -42,6 +44,7 @@ import {
   sendChannelMessage,
   stopChannelTask,
   updateChannel,
+  updateChannelReadState,
 } from "@ownbot/db";
 
 export class ChannelError extends Error {
@@ -225,6 +228,22 @@ export function createChannelService(db: Db) {
       return channelResponse(await requireChannel(userId, channelId));
     },
 
+    async unreadCount(userId: string) {
+      return { unread: await countUnreadChannels(db, userId) };
+    },
+
+    async readPosition(userId: string, channelId: string) {
+      const position = await getChannelReadPosition(db, userId, channelId);
+      if (!position) throw new ChannelError("not_found");
+      return position;
+    },
+
+    async readState(userId: string, channelId: string, seq: number) {
+      const position = await updateChannelReadState(db, userId, channelId, seq);
+      if (!position) throw new ChannelError("not_found");
+      return position;
+    },
+
     /** Name, instructions, lead and archive. Archiving stops running work and keeps the history. */
     async update(userId: string, channelId: string, body: UpdateChannelBody): Promise<ChannelRecord> {
       const result = await updateChannel(db, { userId, channelId, ...body });
@@ -269,6 +288,13 @@ export function createChannelService(db: Db) {
       if (!page) throw new ChannelError("not_found");
       const extras = await extrasFor(actor.userId, page.messages.map((message) => message.id));
       return { messages: page.messages.map((message) => messageResponse(message, extras)), olderCursor: page.olderCursor };
+    },
+
+    async message(userId: string, channelId: string, messageId: string) {
+      const page = await listChannelMessages(db, { actor: { kind: "person", userId }, channelId, messageId, limit: 1 });
+      const message = page?.messages[0];
+      if (!message) throw new ChannelError("not_found");
+      return messageResponse(message, await extrasFor(userId, [messageId]));
     },
 
     /**

@@ -415,6 +415,43 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
       expect(registered.status).toBe(200);
       const { registrationId } = await registered.json() as { registrationId: string };
       expect(await (await request("GET", pushPath)).json()).toEqual({ enabled: true, registrationId });
+      const settings = `${pushPath}/${registrationId}/settings`;
+      const defaults = { messages: true, attention: true, routines: true };
+      const read = await request("GET", settings);
+      expect(read.headers.get("cache-control")).toBe("no-store");
+      expect(await read.json()).toEqual(defaults);
+      const changed = await request("PATCH", settings, { attention: false });
+      expect(changed.status).toBe(200);
+      expect(await changed.json()).toEqual({ ...defaults, attention: false });
+      expect(await (await request("GET", settings)).json()).toEqual({ ...defaults, attention: false });
+      for (const invalid of [{}, { attention: "false" }, { messages: true, token: push.token }]) {
+        expect((await request("PATCH", settings, invalid)).status).toBe(400);
+      }
+      for (const missing of [`${pushPath}/malformed/settings`, `${pushPath}/${crypto.randomUUID()}/settings`]) {
+        const hidden = await request("PATCH", missing, {});
+        expect(hidden.status).toBe(404);
+        expect(await hidden.json()).toEqual({ error: "not_found" });
+      }
+      const browser = await call(member, "PATCH", settings, { messages: false });
+      expect(browser.status).toBe(404);
+      expect(await browser.json()).toEqual({ error: "not_found" });
+      const issuedOther = await call(owner, "POST", "/api/me/devices", { name: "Other fixture phone" });
+      const other = HostDeviceCreatedSchema.parse(await issuedOther.json());
+      const forbidden = await harness.app.request(settings, { headers: { Authorization: `Bearer ${other.key}` } });
+      expect(forbidden.status).toBe(404);
+      expect(await forbidden.json()).toEqual({ error: "not_found" });
+      const delivery = `${pushPath}/${registrationId}/delivery`;
+      expect((await request("PATCH", delivery, { androidHeadless: "true" })).status).toBe(400);
+      expect((await request("PATCH", delivery, { androidHeadless: true })).status).toBe(204);
+      expect(await harness.db.query.mobilePushTokens.findFirst({ where: eq(mobilePushTokens.id, registrationId) }))
+        .toMatchObject({ androidHeadless: true, attention: false });
+      for (const hidden of [await call(member, "PATCH", delivery, {}), await request("PATCH", `${pushPath}/malformed/delivery`, {}),
+        await request("PATCH", `${pushPath}/${crypto.randomUUID()}/delivery`, {}),
+        await harness.app.request(delivery, { method: "PATCH", headers: { Authorization: `Bearer ${other.key}` } })]) {
+        expect(hidden.status).toBe(404);
+        expect(await hidden.json()).toEqual({ error: "not_found" });
+      }
+      expect((await call(owner, "DELETE", `/api/me/devices/${other.id}`)).status).toBe(204);
     } finally {
       vi.unstubAllEnvs();
     }

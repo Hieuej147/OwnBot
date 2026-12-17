@@ -1,9 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
-  claimMobilePush, createDb, createRun, createThread, deleteUsersByIds, hostDeviceKeys, jobOutbox, messages, mobilePushDeliveries,
+  addChannelMember, appendChannelMessage, channelBotThreads, claimMobilePush, createChannel, createDb, createRun, createThread, deleteUsersByIds, hostDeviceKeys, jobOutbox, messages, mobilePushDeliveries,
   mobilePushEvents, mobilePushRegistration, mobilePushTokens, registerMobilePush, runs, settleMobilePush, stageMobilePush,
-  stageRunOutcome, unregisterMobilePush, type DatabaseHandle,
+  stageRunOutcome, unregisterMobilePush, updateMobilePushDelivery, updateMobilePushSettings, type DatabaseHandle,
 } from "@ownbot/db";
 import { seedBot } from "@ownbot/db/test-seed";
 import { seedActor } from "./harness.ts";
@@ -63,6 +63,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("mobile push", () => {
     const id = await registerMobilePush(handle.db, userId, mine, value);
     expect(await registerMobilePush(handle.db, userId, mine, value)).toBe(id);
     expect(await mobilePushRegistration(handle.db, otherId, mine)).toBeNull();
+    expect(await updateMobilePushDelivery(handle.db, otherId, mine, id!, true)).toBeUndefined();
+    expect(await updateMobilePushDelivery(handle.db, userId, await device(), id!, true)).toBeUndefined();
+    expect(await updateMobilePushDelivery(handle.db, userId, mine, id!, true)).toBe(id);
     await unregisterMobilePush(handle.db, otherId, mine);
     expect(await mobilePushRegistration(handle.db, userId, mine)).toBe(id);
     await handle.db.delete(hostDeviceKeys).where(eq(hostDeviceKeys.id, mine));
@@ -97,6 +100,42 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("mobile push", () => {
     await settleMobilePush(handle.db, { ...scope, batchId: batch.batchId }, batch.receipt, [{ id: batch.targets[0]!.id, result: "invalid" }]);
     expect(await handle.db.select().from(mobilePushTokens).where(eq(mobilePushTokens.token, value))).toEqual([]);
     expect(await sendJob()).toBeUndefined();
+  });
+
+  test("applies each phone's kind at staging and rechecks it before a queued send", async () => {
+    const phones = await Promise.all([device(), device(), device()]);
+    const values = phones.map(() => token());
+    const ids = await Promise.all(phones.map((phone, index) => registerMobilePush(handle.db, userId, phone, values[index]!)));
+    await updateMobilePushSettings(handle.db, userId, phones[0]!, ids[0]!, { messages: false });
+    await updateMobilePushSettings(handle.db, userId, phones[2]!, ids[2]!, { attention: false, routines: false });
+    await settle(await finishedRun());
+    const [event] = await staged();
+    const deliveries = await handle.db.select({ tokenId: mobilePushDeliveries.tokenId }).from(mobilePushDeliveries)
+      .where(eq(mobilePushDeliveries.eventId, event!.id));
+    expect(deliveries.map(({ tokenId }) => tokenId).sort()).toEqual([ids[1], ids[2]].sort());
+    await updateMobilePushSettings(handle.db, userId, phones[1]!, ids[1]!, { messages: false });
+    const batch = await claimMobilePush(handle.db, { userId, eventId: event!.id }, (await sendJob())!, true);
+    expect(batch?.targets.map(({ token }) => token)).toEqual([values[2]]);
+  });
+
+  test("counts an unread group once and claims the Android headless capability", async () => {
+    const phone = await device();
+    const registration = (await registerMobilePush(handle.db, userId, phone, token()))!;
+    await updateMobilePushDelivery(handle.db, userId, phone, registration, true);
+    const bot = await seedBot(handle.db, { userId });
+    const thread = await createThread(handle.db, { userId, botId: bot.id });
+    const group = await createChannel(handle.db, { userId, name: "Fixture group" });
+    await addChannelMember(handle.db, { userId, channelId: group.id, botId: bot.id });
+    const actor = { kind: "bot", userId, botId: bot.id } as const;
+    await appendChannelMessage(handle.db, { channelId: group.id, actor, text: "First reply" });
+    await appendChannelMessage(handle.db, { channelId: group.id, actor, text: "Another reply" });
+    await handle.db.insert(channelBotThreads).values({ channelId: group.id, threadId: thread.id, botId: bot.id, userId });
+    const run = await createRun(handle.db, { threadId: thread.id, status: "failed" });
+    await settle(run);
+    const [event] = await staged();
+    const batch = await claimMobilePush(handle.db, { userId, eventId: event!.id }, (await sendJob())!, true);
+    expect(batch).toMatchObject({ threadId: thread.id, groupId: group.id, subjectId: run.id, unread: 1,
+      targets: [{ tokenId: registration, androidHeadless: true }] });
   });
 
   test("a failed reply is announced as failed, and a stopped one stays silent", async () => {

@@ -6,9 +6,13 @@ name: Show push availability in Settings
     id: chat-list
 - tapOn:
     id: settings
+- tapOn:
+    id: settings-this-phone
 - assertVisible: This build has no push support.
 - assertVisible:
     id: push-notifications
+- tapOn:
+    id: screen-back
 - tapOn:
     id: screen-back
 - assertVisible:

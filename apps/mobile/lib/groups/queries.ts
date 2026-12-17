@@ -2,7 +2,8 @@ import { historyMessages, queryKeys } from "@ownbot/client-core";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useSession } from "../session/session";
-import { listGroupMemories, listGroups, listGroupTasks, readGroup, readGroupHistory } from "./api";
+import { useSessionServices } from "../session/session-root";
+import { countUnreadGroups, listGroupMemories, listGroups, listGroupTasks, readGroup, readGroupHistory, updateGroupReadState } from "./api";
 
 /** Change signals report new work. This covers a signal that was lost while bots work. */
 const OPEN_TASKS_MS = 15_000;
@@ -11,6 +12,22 @@ export function useGroups(focused: boolean, archived = false) {
   const { request, foreground } = useSession();
   return useQuery({ queryKey: archived ? [...queryKeys.channels, "archived"] : queryKeys.channels, enabled: focused && !!foreground,
     queryFn: ({ signal }) => listGroups(request, archived, signal) });
+}
+
+export function useUnreadGroupCount() {
+  const { request, foreground } = useSession();
+  const { changes } = useSessionServices();
+  const query = useQuery({ queryKey: [...queryKeys.channels, "unread-count"], enabled: !!foreground,
+    queryFn: ({ signal }) => countUnreadGroups(request, signal) });
+  const { refetch } = query;
+  useEffect(() => {
+    if (!foreground) return;
+    void refetch({ cancelRefetch: false });
+    return changes.subscribe((change) => {
+      if (change.topic === "channel" || change.topic === "ready" || change.topic === "safety") void refetch({ cancelRefetch: false });
+    });
+  }, [changes, foreground, refetch]);
+  return query;
 }
 
 export function useGroup(id: string) {
@@ -35,6 +52,23 @@ export function useGroupHistory(id: string, focused: boolean) {
   });
   const { data } = query;
   return { ...query, messages: useMemo(() => historyMessages(data?.pages).reverse(), [data]) };
+}
+
+export function useReadOpenGroup(id: string, seq: number | undefined, focused: boolean) {
+  const { request, foreground } = useSession();
+  const { changes, lifetime } = useSessionServices();
+  useEffect(() => {
+    if (!focused || !foreground || seq === undefined) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([foreground, lifetime, controller.signal]);
+    const frame = requestAnimationFrame(() => {
+      if (signal.aborted) return;
+      void updateGroupReadState(request, id, seq, signal).then(() => {
+        if (!signal.aborted) changes.publish({ topic: "channel", id });
+      }).catch(() => undefined);
+    });
+    return () => { cancelAnimationFrame(frame); controller.abort(); };
+  }, [changes, focused, foreground, id, lifetime, request, seq]);
 }
 
 export function useGroupWork(id: string, focused: boolean) {

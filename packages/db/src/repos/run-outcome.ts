@@ -29,9 +29,6 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
   const report = routine && run.status === "completed" ? run.routineOutcome : null;
   const notifyNow = !routineOutcomeIsQuiet(report) && report?.urgency !== "digest";
-  if (!internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
-    await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
-  }
   if (run.taskId && (run.status === "failed" || run.status === "completed")) {
     const [routine] = await tx.select({ failures: schedules.accountFailures }).from(routineTasks)
       .innerJoin(schedules, and(eq(schedules.id, routineTasks.scheduleId), eq(schedules.userId, userId)))
@@ -51,7 +48,10 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   await stageChatQueue(tx, { userId, threadId: run.threadId, runId: run.id });
   await stageBotReply(tx, userId, run);
   await publishSettledDeliveryChanges(tx, { userId, threadId: run.threadId, runId: run.id });
-  await stageChannelTaskResult(tx, userId, run);
+  const channelResultStaged = await stageChannelTaskResult(tx, userId, run);
+  if ((routine || !channelResultStaged) && !internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
+    await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
+  }
   await wakeThreadJobWaiters(tx, { userId, threadId: run.threadId });
   if (routine && previousStatus === "running") await wakeRoutineCapacityWaiters(tx, userId);
 }

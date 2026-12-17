@@ -4,8 +4,9 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { backgroundJobKey, ChannelHistorySchema, ChannelRecordSchema, ChannelTaskListSchema, ChannelTaskSchema, ChannelWaitingSchema, type BackgroundJob, type ChannelTask } from "@ownbot/contracts";
 import {
-  archiveBot, archiveThread, botDeliveries, channelBotThreads, channelTasks, createBot, createBotMemory, createDb, deleteThread, deleteUsersByIds,
-  getRunForThreadUser, getThreadForUser, jobOutbox, listBotMemories, listChannelMemories, listThreadInterrupts, removeChannelMember, requestRunStop,
+  archiveBot, archiveThread, botDeliveries, channelBotThreads, channelTasks, claimMobilePush, createBot, createBotMemory, createDb, deleteThread, deleteUsersByIds,
+  getRunForThreadUser, getThreadForUser, hostDeviceKeys, jobOutbox, listBotMemories, listChannelMemories, listThreadInterrupts, mobilePushEvents,
+  registerMobilePush, removeChannelMember, requestRunStop,
   runs, saveChannelMemory, threads, updateBot, users, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -116,6 +117,29 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
   async function runBots() {
     return (await handle.db.select({ botId: threads.botId }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId)).where(eq(threads.userId, userId))).map((row) => row.botId);
   }
+
+  test("queues one group reply alert when the result is visible in group history", async () => {
+    vi.stubEnv("OWNBOT_MOBILE_PUSH_ENABLED", "true");
+    const [device] = await handle.db.insert(hostDeviceKeys).values({ userId, name: "Fixture phone", keyHash: crypto.randomUUID(),
+      expiresAt: new Date(Date.now() + 60_000) }).returning();
+    await registerMobilePush(handle.db, userId, device!.id, "ExpoPushToken[group-alert-fixture]");
+    const { handlers } = await emulated([answer("Draft ready.")]);
+    const { channel, bots: [writer] } = await channelWith("Writer");
+    const task = await assign(channel.id, { recipientBotId: writer!.id, text: "Write a draft", operationId: "notify-group" });
+    const admitted = await dispatch(handlers, task);
+    await runOnce(handlers, admitted.executionThreadId!, admitted.runId!);
+    const draftAlerts = () => handle.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, userId));
+    expect(await draftAlerts()).toEqual([]);
+
+    const result = await postResult(handlers, task, admitted.runId!);
+    expect(result.resultMessageId).toEqual(expect.any(String));
+    const alerts = await draftAlerts();
+    expect(alerts).toHaveLength(1);
+    const scope = { userId, eventId: alerts[0]!.id };
+    const { receipt } = await requireJob({ name: "push.send", payload: scope });
+    const batch = await claimMobilePush(handle.db, scope, receipt, true);
+    expect(batch).toMatchObject({ groupId: channel.id, groupMessageId: result.resultMessageId, kind: "reply", unread: 1 });
+  });
 
   test("posting a result wakes tasks that retried before the channel place was released", async () => {
     const { handlers } = await emulated([answer("First answer.")]);

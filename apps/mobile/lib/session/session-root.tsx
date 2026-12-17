@@ -1,6 +1,6 @@
 import { queryKeys } from "@ownbot/client-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fetch as expoFetch } from "expo/fetch";
+import { hostTransport } from "../api/transport";
 import * as SecureStore from "expo-secure-store";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createChangeFeed, type ChangeFeed } from "../api/changes";
@@ -12,8 +12,9 @@ import { createSessionController, SessionProvider } from "./session";
 import { createBrowserSignIn } from "./browser-sign-in";
 import { pendingBrowserSignIn } from "./browser-sign-in-link";
 import { createMobileAttachmentDrafts } from "../files/chat-upload-store";
+import { clearAndroidRegistration } from "../notifications/android-registration";
+import { deviceSessionStorage } from "./device-session-storage";
 
-const storageKey = "ownbot.device-session.v1";
 const browserStorageKey = "ownbot.browser-sign-in.v1";
 const storeOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 type Controller = ReturnType<typeof createSessionController>;
@@ -35,15 +36,13 @@ export function SessionRoot({ children }: { children: ReactNode }) {
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, networkMode: "always",
   } } }));
   const [controller] = useState(() => createSessionController({
-    transport: expoFetch, development: __DEV__,
-    read: () => SecureStore.getItemAsync(storageKey, storeOptions),
-    write: (value) => SecureStore.setItemAsync(storageKey, value, storeOptions),
-    erase: () => SecureStore.deleteItemAsync(storageKey, storeOptions),
-    clearData: async () => { client.clear(); await clearSavedChats(); },
+    transport: hostTransport, development: __DEV__,
+    ...deviceSessionStorage,
+    clearData: async () => { client.clear(); await Promise.all([clearAndroidRegistration(), clearSavedChats()]); },
   }));
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
   const [browserSignIn] = useState(() => createBrowserSignIn({
-    transport: expoFetch, development: __DEV__, connect: controller.connect,
+    transport: hostTransport, development: __DEV__, connect: controller.connect,
     read: () => SecureStore.getItemAsync(browserStorageKey, storeOptions),
     write: (value) => SecureStore.setItemAsync(browserStorageKey, value, storeOptions),
   }));

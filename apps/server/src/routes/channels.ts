@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import {
   AssignChannelTaskBodySchema, ChannelHistoryQuerySchema, ChannelIdSchema, ChannelListQuerySchema, ChannelTaskListQuerySchema, CreateChannelBodySchema,
   CreateChannelMemoryBodySchema, PostChannelNoteBodySchema, ResumeChannelTaskBodySchema, SendChannelMessageBodySchema, UpdateChannelBodySchema,
+  ChannelReadPositionSchema, ReadThroughBodySchema, UnreadChannelCountSchema,
 } from "@ownbot/contracts";
 import { ChannelError, type ChannelService } from "@ownbot/runner/services/channels.ts";
 import { RequestError } from "../http/errors.ts";
@@ -34,7 +35,22 @@ export function channelRoutes(service: ChannelService): Hono {
     const id = ChannelIdSchema.safeParse(c.req.param("threadId"));
     return c.json(id.success ? await service.executionThread(c.get("actorId"), id.data.toLowerCase()) : null);
   });
+  app.get("/unread-count", async (c) => c.json(UnreadChannelCountSchema.parse(await service.unreadCount(c.get("actorId")))));
   app.get("/:id", async (c) => c.json(await service.get(c.get("actorId"), channelId(c.req.param("id")))));
+  app.get("/:id/read-state", async (c) => c.json(ChannelReadPositionSchema.parse(
+    await service.readPosition(c.get("actorId"), channelId(c.req.param("id"))),
+  )));
+  app.post("/:id/read-state", async (c) => {
+    const id = channelId(c.req.param("id"));
+    const userId = c.get("actorId");
+    const body = await parseBody(c, ReadThroughBodySchema).catch(async (error: unknown) => {
+      await service.readPosition(userId, id);
+      throw error;
+    });
+    const result = await service.readState(userId, id, body.seq);
+    if (result === "past_end") throw new RequestError("invalid_body");
+    return c.json(ChannelReadPositionSchema.parse(result));
+  });
   app.patch("/:id", async (c) => {
     const id = channelId(c.req.param("id"));
     const body = await parseBody(c, UpdateChannelBodySchema);
@@ -67,6 +83,9 @@ export function channelRoutes(service: ChannelService): Hono {
     if (!query.success) throw new RequestError("invalid_query");
     return c.json(await service.history({ kind: "person", userId: c.get("actorId") }, id, query.data));
   });
+  app.get("/:id/messages/:messageId", async (c) => c.json(await service.message(
+    c.get("actorId"), channelId(c.req.param("id")), channelId(c.req.param("messageId")),
+  )));
   app.post("/:id/messages", async (c) => {
     const id = channelId(c.req.param("id"));
     const body = await parseBody(c, PostChannelNoteBodySchema);

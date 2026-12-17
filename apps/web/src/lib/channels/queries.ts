@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } f
 import { queryKeys } from "@ownbot/client-core";
 import { MCP_TOOL_PREFIX, type AnswerQuestionBody, type ChannelRecord, type ChannelTask, type ChannelTaskStatus, type ChannelWaitingItem, type UpdateChannelBody } from "@ownbot/contracts";
 import {
-  addChannelMember, cancelStoppedChannelTask, createChannel, getChannel, getChannelTask, listChannelMessages, listChannels, listOpenChannelTasks,
+  addChannelMember, cancelStoppedChannelTask, createChannel, getChannel, getChannelTask, listChannelMessages, listChannels, listOpenChannelTasks, readChannelThrough,
   addChannelMemory, deleteChannelMemory, getChannelWaiting, listChannelMemories, getExecutionThreadChannel, listStoppedChannelTasks, removeChannelMember, resetChannelContext, resumeChannelTask, sendChannelMessage, stopChannelTask, updateChannel,
 } from "../../api/channels";
 import { answerApproval } from "../../api/governance";
@@ -91,6 +91,32 @@ export function useChannelHistory(channelId: string) {
     getNextPageParam: (page) => page.olderCursor ?? undefined,
   });
   return { ...query, messages: historyMessages(query.data?.pages) };
+}
+
+export function useReadOpenChannel(channelId: string, seq: number | undefined) {
+  useEffect(() => {
+    if (seq === undefined) return;
+    const controller = new AbortController();
+    let frame = 0;
+    let read = false;
+    const mark = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (read || document.visibilityState !== "visible" || !document.hasFocus()) return;
+        read = true;
+        void readChannelThrough(channelId, seq, controller.signal).catch(() => { read = false; });
+      });
+    };
+    mark();
+    document.addEventListener("visibilitychange", mark);
+    window.addEventListener("focus", mark);
+    return () => {
+      controller.abort();
+      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", mark);
+      window.removeEventListener("focus", mark);
+    };
+  }, [channelId, seq]);
 }
 
 /**

@@ -1,9 +1,9 @@
 import { createGuardedFetch, type GuardedFetch } from "@ownbot/adapters";
 import type { BackgroundJobHandlers } from "@ownbot/adapter-kit";
+import { MOBILE_PUSH_CHANNELS, type MobilePushData } from "@ownbot/contracts";
 import { claimMobilePush, mobilePushEnabled, mobilePushReceiptTargets, settleMobilePush, settleMobilePushReceipts, type Db, type MobilePushResult } from "@ownbot/db";
 
 const EXPO_ORIGIN = "https://exp.host";
-const CHANNEL = "ownbot";
 
 function field(value: unknown, name: string): unknown {
   return typeof value === "object" && value !== null && Object.hasOwn(value, name)
@@ -45,11 +45,14 @@ export function createMobilePushJobs(db: Db, env = process.env, fetchExpo: Guard
     async "push.send"(scope, receipt) {
       const batch = await claimMobilePush(db, scope, receipt, enabled);
       if (!batch) return;
-      const data = { threadId: batch.threadId };
+      const data: MobilePushData = { threadId: batch.threadId, kind: batch.kind, subjectId: batch.subjectId, unreadCount: batch.unread,
+        ...(batch.groupId ? { groupId: batch.groupId } : {}), ...(batch.groupMessageId ? { groupMessageId: batch.groupMessageId } : {}) };
       const body = batch.kind === "waiting" ? "A bot needs your answer" : batch.kind === "routine"
         ? batch.failed ? "A bot routine failed" : "A bot routine finished" : batch.failed ? "A bot could not finish its reply" : "A bot replied";
-      const response = await post("send", batch.targets.map(({ token, tokenId }) => ({
-        to: token, body, data, channelId: CHANNEL, categoryId: tokenId, priority: "high", ttl: 3600,
+      const response = await post("send", batch.targets.map(({ token, tokenId, androidHeadless }) => ({
+        to: token, priority: "high", ttl: 3600,
+        ...(androidHeadless ? { data: { ...data, registrationId: tokenId }, contentAvailable: true }
+          : { data, body, channelId: MOBILE_PUSH_CHANNELS[batch.kind], categoryId: tokenId, badge: batch.unread }),
       })));
       const tickets = Array.isArray(response.data) && response.data.length === batch.targets.length ? response.data : [];
       // Only retry a definite rejection. A lost or malformed response can follow an accepted send.

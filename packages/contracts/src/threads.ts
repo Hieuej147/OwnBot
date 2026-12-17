@@ -50,8 +50,9 @@ export const ThreadReadPositionSchema = z.object({
   manualUnreadSeq: ThreadEventPositionSchema,
   unread: z.boolean(),
 });
+export const ReadThroughBodySchema = z.object({ action: z.literal("read"), seq: ThreadEventPositionSchema }).strict();
 export const ThreadReadStateBodySchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("read"), seq: ThreadEventPositionSchema }).strict(),
+  ReadThroughBodySchema,
   z.object({ action: z.literal("unread") }).strict(),
 ]);
 export type ThreadReadPosition = z.infer<typeof ThreadReadPositionSchema>;

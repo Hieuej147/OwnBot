@@ -14,6 +14,7 @@ import { stageChannelSummary } from "./channel-summary.ts";
 import { applyChannelTransfer, continueAfterLateParts, pausedAtLimit, continueAfterSubtasks, settles, waitsForDependency, wakeDependents } from "./channel-work.ts";
 import { type Channel, type ChannelMessageRow, findMemberBot, lockChannel, publishChannelChange, writeChannelMessage } from "./channels.ts";
 import { deferBusyBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob, wakeChannelTaskWaiters } from "./job-outbox.ts";
+import { stageMobilePush } from "./mobile-push.ts";
 import { ownedRun } from "./run-fence.ts";
 import { readRunResultText, TERMINAL_RUN_STATUSES } from "./run-result.ts";
 import { createThread, lockThreadForWrite } from "./threads.ts";
@@ -346,12 +347,14 @@ export async function inheritChannelTaskRun(tx: DbTransaction, scope: { userId: 
 }
 
 /** Called by each terminal writer in its own transaction, like stageBotReply. */
-export async function stageChannelTaskResult(tx: DbTransaction, userId: string, run: Run): Promise<void> {
-  if (!run.finishedAt || !TERMINAL_RUN_STATUSES.includes(run.status)) return;
+export async function stageChannelTaskResult(tx: DbTransaction, userId: string, run: Run): Promise<boolean> {
+  if (!run.finishedAt || !TERMINAL_RUN_STATUSES.includes(run.status)) return false;
   const [task] = await tx.select({ id: channelTasks.id }).from(channelTasks).where(and(
     eq(channelTasks.userId, userId), eq(channelTasks.executionThreadId, run.threadId), eq(channelTasks.runId, run.id), eq(channelTasks.status, "admitted"),
   ));
-  if (task) await stageBackgroundJob(tx, { job: { name: "channel.result", payload: { userId, taskId: task.id, runId: run.id } }, availableAt: run.finishedAt });
+  if (!task) return false;
+  await stageBackgroundJob(tx, { job: { name: "channel.result", payload: { userId, taskId: task.id, runId: run.id } }, availableAt: run.finishedAt });
+  return true;
 }
 
 /**
@@ -370,7 +373,8 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
     const [task] = channel ? await tx.select().from(channelTasks).where(taskKey(scope)).for("update") : [];
     if (channel && task?.status === "admitted" && task.runId === scope.runId && task.executionThreadId) {
       const runScope = { userId: scope.userId, threadId: task.executionThreadId, runId: scope.runId };
-      const [run] = await tx.select({ status: runs.status }).from(runs).where(ownedRun(runScope));
+      const [run] = await tx.select({ status: runs.status, initiator: runs.initiator, taskId: runs.taskId, botMessage: runs.botMessage })
+        .from(runs).where(ownedRun(runScope));
       if (run && TERMINAL_RUN_STATUSES.includes(run.status)) {
         // A run a person stopped says nothing in the group: the task shows Stopped and waits
         // above the composer with Continue. Any other end replies to its request, so each bot's
@@ -397,6 +401,10 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
           status, resultMessageId: posted ? task.resultMessageId : result?.id ?? null, pendingTransfer: null,
           discardReason: paused ? "assignment_limit" : posted || result || stopped ? null : "result_unwritable", updatedAt: sql`clock_timestamp()`,
         }).where(taskKey(scope));
+        const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
+        if (!stopped && !internal && run.initiator !== "routine" && !run.taskId && (result || posted || run.status === "failed")) {
+          await stageMobilePush(tx, { userId: scope.userId, threadId: task.executionThreadId, subjectId: scope.runId, kind: "reply" });
+        }
         await wakeDependents(tx, channel, task.id);
         await wakeResourceWaiters(tx, scope.userId, task.resources);
         await wakeChannelTaskWaiters(tx, task);

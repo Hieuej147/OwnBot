@@ -29,6 +29,11 @@ const keySchema = HostDeviceCreatedSchema.shape.key;
 const storedSchema = z.object({ origin: z.string(), key: keySchema, me: MeResponseSchema }).strict();
 type StoredSession = z.infer<typeof storedSchema>;
 
+export function parseStoredSession(value: string, development: boolean): StoredSession {
+  const stored = storedSchema.parse(JSON.parse(value));
+  return { ...stored, origin: hostOrigin(stored.origin, development) };
+}
+
 type SessionState =
   | { status: "loading" | "signed-out"; notice?: string }
   | { status: "signed-in"; session: Session; me: MeResponse; lifetime: AbortSignal };
@@ -136,8 +141,7 @@ export function createSessionController(deps: Dependencies) {
         const value = await deps.read();
         if (generation.aborted) return;
         if (!value) { publish({ status: "signed-out" }); return; }
-        const stored = storedSchema.parse(JSON.parse(value));
-        stored.origin = hostOrigin(stored.origin, deps.development);
+        const stored = parseStoredSession(value, deps.development);
         const restored = activate(stored, createHostRequest(stored.origin, stored.key, deps.transport));
         if (foreground && !foreground.aborted) void verify(foreground, restored);
       } catch {

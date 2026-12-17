@@ -1,6 +1,6 @@
 import {
   ChannelHistorySchema, ChannelMemoryListSchema, ChannelMemorySchema, ChannelPageSchema, ChannelWaitingSchema, ExecutionThreadChannelSchema, ChannelRecordSchema, ChannelTaskListSchema, ChannelTaskSchema,
-  type SendChannelMessageBody, SendChannelMessageResultSchema, type UpdateChannelBody,
+  ChannelReadPositionSchema, ReadThroughBodySchema, type SendChannelMessageBody, SendChannelMessageResultSchema, type UpdateChannelBody,
 } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
@@ -20,6 +20,10 @@ export async function listChannels(cursor?: string, archived = false) {
 }
 export async function createChannel(name: string) { return ChannelRecordSchema.parse(await apiJson<unknown>(base, json("POST", { name }))); }
 export async function getChannel(channelId: string) { return ChannelRecordSchema.parse(await apiJson<unknown>(channel(channelId))); }
+export async function readChannelThrough(channelId: string, seq: number, signal: AbortSignal) {
+  const body = ReadThroughBodySchema.parse({ action: "read", seq });
+  return ChannelReadPositionSchema.parse(await apiJson<unknown>(`${channel(channelId)}/read-state`, { ...json("POST", body), signal }));
+}
 export async function addChannelMember(channelId: string, botId: string) {
   return ChannelRecordSchema.parse(await apiJson<unknown>(`${channel(channelId)}/members/${encodeURIComponent(botId)}`, json("PUT")));
 }

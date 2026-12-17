@@ -34,6 +34,33 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channels: membership
     expect(response.status).toBe(201);
     return ChannelRecordSchema.parse(await response.json());
   }
+
+  test("advances group read state only for the owner and hides invalid or foreign resource IDs", async () => {
+    const group = await newChannel("Group read fixture");
+    const root = `/api/channels/${group.id}`;
+    const readPath = `${root}/read-state`;
+    const posted = await call("POST", `${root}/messages`, { text: "Sample note" });
+    expect(posted.status).toBe(201);
+    const note = ChannelMessageSchema.parse(await posted.json());
+    const messagePath = `${root}/messages/${note.id}`;
+    expect(await (await call("GET", readPath)).json()).toEqual({ seq: note.seq, readSeq: 0, unread: false });
+    expect(await (await call("GET", messagePath)).json()).toEqual(note);
+    expect((await call("POST", readPath, { action: "read", seq: note.seq + 1 })).status).toBe(400);
+    expect((await call("POST", readPath, { action: "unread" })).status).toBe(400);
+    const marked = await call("POST", readPath, { action: "read", seq: note.seq });
+    expect(marked.status).toBe(200);
+    expect(await marked.json()).toEqual({ seq: note.seq, readSeq: note.seq, unread: false });
+    expect((await call("GET", "/api/channels/unread-count")).status).toBe(200);
+
+    for (const response of [await call("POST", readPath, {}, otherId), await call("GET", readPath, undefined, otherId),
+      await call("POST", "/api/channels/malformed/read-state", {}),
+      await call("POST", `/api/channels/${crypto.randomUUID()}/read-state`, {}),
+      await call("GET", messagePath, undefined, otherId), await call("GET", `${root}/messages/malformed`),
+      await call("GET", `${root}/messages/${crypto.randomUUID()}`)]) {
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "not_found" });
+    }
+  });
   /** Rows a post must never create: everything admission, dispatch or the worker would write. */
   async function executionRows() {
     const count = async (table: typeof runs | typeof jobOutbox | typeof backgroundJobs | typeof botDeliveries | typeof events | typeof messages | typeof threads) =>

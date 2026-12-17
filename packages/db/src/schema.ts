@@ -257,6 +257,10 @@ export const mobilePushTokens = pgTable("mobile_push_tokens", {
   id: uuid("id").primaryKey().defaultRandom(),
   deviceId: uuid("device_id").notNull().unique().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
   token: text("token").notNull().unique(),
+  androidHeadless: boolean("android_headless").notNull().default(false),
+  messages: boolean("messages").notNull().default(true),
+  attention: boolean("attention").notNull().default(true),
+  routines: boolean("routines").notNull().default(true),
 });
 
 export const mobilePushEvents = pgTable("mobile_push_events", {
@@ -1422,6 +1426,7 @@ export const channels = pgTable("channels", {
   summaryVersion: integer("summary_version").notNull().default(0),
   summaryText: text("summary_text").notNull().default(""),
   nextMessageSeq: bigint("next_message_seq", { mode: "number" }).notNull().default(0),
+  readSeq: bigint("read_seq", { mode: "number" }).notNull().default(0),
   // What the channel is for and how its members work together; every member reads it.
   instructions: text("instructions").notNull().default(""),
   // The member that routes a message that names nobody (checked to be a member by the service).
@@ -1434,6 +1439,7 @@ export const channels = pgTable("channels", {
   index("channels_user_id_updated_at_idx").on(table.userId, table.updatedAt.desc(), table.id.desc()),
   check("channels_name_length", sql`char_length(${table.name}) between 1 and ${sql.raw(String(CHANNEL_NAME_MAX_LENGTH))}`),
   check("channels_next_message_seq_check", sql`${table.nextMessageSeq} >= 0`),
+  check("channels_read_seq_check", sql`${table.readSeq} between 0 and ${table.nextMessageSeq}`),
   check("channels_instructions_length", sql`char_length(${table.instructions}) <= ${sql.raw(String(CHANNEL_INSTRUCTIONS_MAX_LENGTH))}`),
   foreignKey({ name: "channels_lead_bot_scope_fk", columns: [table.leadBotId, table.userId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
 ]);
