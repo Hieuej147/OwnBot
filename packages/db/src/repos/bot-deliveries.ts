@@ -6,7 +6,7 @@ import type { Db, DbTransaction } from "../client.ts";
 import { botAccessCondition, publishBotChanges } from "./host-access.ts";
 import { botDeliveries, botInboxes, bots, channelTasks, externalEffects, runs, threads, type Bot, type Run, type Thread } from "../schema.ts";
 import { readRunResultText, TERMINAL_RUN_STATUSES } from "./run-result.ts";
-import { deferBackgroundJob, isCurrentBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { deferBackgroundJob, deferBusyBackgroundJob, isCurrentBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { createThread } from "./threads.ts";
 import { transitionEffect } from "./effects.ts";
@@ -385,7 +385,7 @@ export async function dispatchBotDelivery(db: Db, scope: DeliveryScope, jobRecei
       if (!admitted) {
         // A busy recipient may take a notice or a lone answer into its running turn (steer).
         if (!delivery.expectsReply && !delivery.attachments) await tx.execute(sql`select pg_notify(${RUN_STEER_CHANNEL}, ${thread.id})`);
-        await deferBackgroundJob(tx, jobReceipt);
+        await deferBusyBackgroundJob(tx, jobReceipt, { threadId: thread.id });
         return;
       }
       changedDeliveries = joined;

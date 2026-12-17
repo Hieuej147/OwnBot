@@ -128,10 +128,15 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("server chat queue", () => 
     const busy = await c.start();
     const revision = (await c.job())!.revision;
     await c.drain(revision);
-    expect(await c.job()).toMatchObject({ operation: "enqueue", revision: revision + 1 });
+    const waiting = (await c.job())!;
+    expect(waiting).toMatchObject({ operation: "enqueue", revision: revision + 1 });
+    expect(waiting.availableAt.getTime() - waiting.updatedAt.getTime()).toBe(30_000);
     expect(await c.pending()).toHaveLength(1);
     await c.settle(busy, "failed");
-    await c.drain((await c.job())!.revision);
+    const reoffered = (await c.job())!;
+    expect(reoffered.revision).toBe(waiting.revision + 1);
+    expect(reoffered.availableAt.getTime()).toBeLessThan(waiting.availableAt.getTime());
+    await c.drain(reoffered.revision);
     expect(await c.rows()).toMatchObject([{ status: "sent" }]);
     expect((await loadMessages(db, c)).map(({ id }) => id)).toEqual([item.id]);
   });

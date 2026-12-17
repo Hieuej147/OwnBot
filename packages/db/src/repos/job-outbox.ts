@@ -1,7 +1,7 @@
-import { and, asc, eq, getTableColumns, gt, lte, ne, notInArray, or, sql } from "drizzle-orm";
-import { BackgroundJobSchema, JobReceiptSchema, backgroundJobKey, type BackgroundJob, type JobReceipt } from "@ownbot/contracts";
+import { and, asc, eq, exists, getTableColumns, gt, inArray, isNotNull, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { BackgroundJobSchema, JobReceiptSchema, backgroundJobKey, type BackgroundJob, type JobReceipt, type RunScope } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { jobOutbox } from "../schema.ts";
+import { channelTasks, jobOutbox } from "../schema.ts";
 
 export interface OutboxPublication {
   job: BackgroundJob;
@@ -68,11 +68,75 @@ export async function retireBackgroundJob(db: Db | DbTransaction, input: JobRece
   return rows.length === 1;
 }
 
-/** Waiting for a thread or capacity is not a failed execution attempt. */
-export async function deferBackgroundJob(db: Db | DbTransaction, input: JobReceipt, availableAt?: Date): Promise<void> {
+type BusyJobWait = { threadId: string } | "user-routine-capacity" | "global-routine-capacity";
+
+/** A busy deferral keeps the same job and attempt limit. Settlement normally wakes it earlier. */
+export function deferBusyBackgroundJob(tx: DbTransaction, receipt: JobReceipt, wait: BusyJobWait): Promise<void> {
+  const condition = typeof wait === "string" ? wait : wait.threadId;
+  return rescheduleBackgroundJob(tx, receipt, sql`statement_timestamp() + interval '30 seconds'`, condition);
+}
+
+export function deferBackgroundJob(db: Db | DbTransaction, receipt: JobReceipt, availableAt?: Date): Promise<void> {
+  return rescheduleBackgroundJob(db, receipt, availableAt ?? sql`clock_timestamp() + interval '1 second'`);
+}
+
+async function rescheduleBackgroundJob(db: Db | DbTransaction, input: JobReceipt, availableAt: Date | SQL, busyWait?: string): Promise<void> {
   const receipt = JobReceiptSchema.parse(input);
-  await db.update(jobOutbox).set({ availableAt: availableAt ?? sql`clock_timestamp() + interval '1 second'`, revision: sql`${jobOutbox.revision} + 1`, updatedAt: sql`clock_timestamp()` })
+  await db.update(jobOutbox).set({
+    availableAt,
+    revision: sql`${jobOutbox.revision} + 1`,
+    updatedAt: busyWait === undefined ? sql`clock_timestamp()` : sql`statement_timestamp()`,
+    job: busyWait === undefined
+      ? sql`${jobOutbox.job} - 'busyWait'`
+      : sql`${jobOutbox.job} || jsonb_build_object('busyWait', ${busyWait}::text)`,
+  })
     .where(and(eq(jobOutbox.userId, receipt.userId), eq(jobOutbox.key, receipt.key), eq(jobOutbox.revision, receipt.revision), eq(jobOutbox.operation, "enqueue")));
+}
+
+const busyWait = sql`${jobOutbox.job}->>'busyWait'`;
+const jobName = sql`${jobOutbox.job}->>'name'`;
+
+async function reofferBusyJobs(tx: DbTransaction, match: SQL | undefined, skipLocked = false): Promise<void> {
+  if (!match) return;
+  const waiting = and(eq(jobOutbox.operation, "enqueue"), gt(jobOutbox.availableAt, sql`statement_timestamp()`), isNotNull(busyWait), match);
+  const rows = tx.select({ id: jobOutbox.id }).from(jobOutbox).where(waiting)
+    .orderBy(jobOutbox.id).for("update", skipLocked ? { skipLocked: true } : {});
+  await tx.update(jobOutbox).set({
+    job: sql`${jobOutbox.job} - 'busyWait'`,
+    availableAt: sql`statement_timestamp()`,
+    updatedAt: sql`statement_timestamp()`,
+    revision: sql`${jobOutbox.revision} + 1`,
+  }).where(inArray(jobOutbox.id, rows));
+}
+
+export function wakeThreadJobWaiters(tx: DbTransaction, scope: { userId: string; threadId: string }): Promise<void> {
+  return reofferBusyJobs(tx, and(eq(jobOutbox.userId, scope.userId), eq(busyWait, scope.threadId)));
+}
+
+export function wakeChannelTaskWaiters(tx: DbTransaction, scope: { userId: string; channelId: string; recipientBotId: string }): Promise<void> {
+  const queued = tx.select({ id: channelTasks.id }).from(channelTasks).where(and(
+    eq(channelTasks.userId, scope.userId), eq(channelTasks.status, "queued"),
+    eq(sql`${channelTasks.id}::text`, sql`${jobOutbox.job}->'payload'->>'taskId'`),
+    or(eq(channelTasks.channelId, scope.channelId), eq(channelTasks.recipientBotId, scope.recipientBotId)),
+  ));
+  return reofferBusyJobs(tx, and(eq(jobOutbox.userId, scope.userId), eq(jobName, "channel.task"), exists(queued)));
+}
+
+export function wakeRoutineCapacityWaiters(tx: DbTransaction, userId: string): Promise<void> {
+  // A host-wide slot can unblock another member. A member's own limit can only unblock their jobs.
+  // A concurrent claim or publisher may hold a waiter row. Its scheduled retry covers that race.
+  return reofferBusyJobs(tx, and(eq(jobName, "run.continue"), or(
+    eq(busyWait, "global-routine-capacity"),
+    and(eq(jobOutbox.userId, userId), eq(busyWait, "user-routine-capacity")),
+  )), true);
+}
+
+export function wakeStoppedRoutineWaiter(tx: DbTransaction, scope: RunScope): Promise<void> {
+  // A queued stop needs no routine slot. A claim may already hold the receipt while it reads the run.
+  return reofferBusyJobs(tx, and(
+    eq(jobOutbox.userId, scope.userId), eq(jobOutbox.key, backgroundJobKey({ name: "run.continue", payload: scope })),
+    inArray(busyWait, ["user-routine-capacity", "global-routine-capacity"]),
+  ), true);
 }
 
 function publicationQuery(tx: DbTransaction) {
@@ -96,7 +160,12 @@ export async function publishJobOutboxBatch(db: Db, input: {
   return db.transaction(async (tx) => {
     const query = publicationQuery(tx);
     const pending = sql`${jobOutbox.publishedRevision} is distinct from ${jobOutbox.revision}`;
-    const rows = await tx.select({ ...getTableColumns(jobOutbox), cursorAt: sql<string>`${jobOutbox.createdAt}::text` }).from(jobOutbox).where(and(
+    const rows = await tx.select({
+      ...getTableColumns(jobOutbox),
+      // Busy wait metadata belongs to the outbox. Keep the queue envelope unchanged.
+      job: sql<BackgroundJob>`${jobOutbox.job} - 'busyWait'`,
+      cursorAt: sql<string>`${jobOutbox.createdAt}::text`,
+    }).from(jobOutbox).where(and(
       input.pendingOnly ? pending : or(pending, and(eq(jobOutbox.operation, "enqueue"), lte(jobOutbox.availableAt, sql`clock_timestamp() + interval '60 seconds'`))),
       input.cursor ? or(gt(jobOutbox.createdAt, sql`${input.cursor.at}::timestamptz`), and(eq(jobOutbox.createdAt, sql`${input.cursor.at}::timestamptz`), gt(jobOutbox.id, input.cursor.id))) : undefined,
     )).orderBy(asc(jobOutbox.createdAt), asc(jobOutbox.id)).limit(batchSize).for("update", { skipLocked: true });

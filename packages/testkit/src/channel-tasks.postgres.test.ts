@@ -117,6 +117,29 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     return (await handle.db.select({ botId: threads.botId }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId)).where(eq(threads.userId, userId))).map((row) => row.botId);
   }
 
+  test("posting a result wakes tasks that retried before the channel place was released", async () => {
+    const { handlers } = await emulated([answer("First answer.")]);
+    const { channel, bots: [member] } = await channelWith("Writer");
+    const recipientBotId = member!.id;
+    const active = await dispatch(handlers, await assign(channel.id, { recipientBotId, text: "First", operationId: "first" }));
+    const next = await assign(channel.id, { recipientBotId, text: "Second", operationId: "second" });
+    const jobKey = { name: "channel.task", payload: { userId, taskId: next.id } } as const;
+    expect((await dispatch(handlers, next)).status).toBe("queued");
+    const whileRunning = await requireJob(jobKey);
+    expect(whileRunning.availableAt.getTime() - whileRunning.updatedAt.getTime()).toBe(30_000);
+
+    await runOnce(handlers, active.executionThreadId!, active.runId!);
+    expect((await requireJob(jobKey)).revision).toBe(whileRunning.revision + 1);
+    expect((await dispatch(handlers, next)).status).toBe("queued");
+    const beforeResult = await requireJob(jobKey);
+
+    await postResult(handlers, active, active.runId!);
+    const ready = await requireJob(jobKey);
+    expect(ready.revision).toBe(beforeResult.revision + 1);
+    expect(ready.availableAt).toEqual(ready.updatedAt);
+    expect((await dispatch(handlers, next)).status).toBe("admitted");
+  });
+
   test("runs only the chosen member on the shared history and posts its answer as that bot", async () => {
     const { emulator, handlers } = await emulated([answer("Draft ready."), answer("Shorter draft.")]);
     const { channel, bots: [writer, reviewer, idle] } = await channelWith("Writer", "Reviewer", "Idle");

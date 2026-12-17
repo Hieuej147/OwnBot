@@ -3,7 +3,7 @@ import { cancelRunCliApprovals } from "./cli-approvals.ts";
 import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { INTERRUPTED_RUN_ERROR_MESSAGE, JobReceiptSchema, backgroundJobKey, RunLeaseSchema, RunScopeSchema, type JobReceipt, type RunLease, type RunScope } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { events, externalEffects, jobOutbox, routineTasks, runInterrupts, runs, threads } from "../schema.ts";
+import { events, externalEffects, routineTasks, runInterrupts, runs, threads } from "../schema.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { expireThreadInterrupts } from "./begin-run.ts";
 import { transitionRun } from "./runs.ts";
@@ -11,7 +11,7 @@ import { insertEvents } from "./events.ts";
 import { logRunEvents, type ProjectRunMessages } from "./run-batch.ts";
 import type { Event } from "../schema.ts";
 import type { ThreadEventInput } from "./events.ts";
-import { cancelBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, stageBackgroundJob, wakeRoutineCapacityWaiters, wakeStoppedRoutineWaiter } from "./job-outbox.ts";
 import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
@@ -43,13 +43,14 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     const actorAllowed = await lockActorAccess(tx, scope.userId);
     const sourceAllowed = actorAllowed && await checkBotHookRunSource(tx, scope) && await checkMessagingRunSource(tx, scope);
     await lockThreadForWrite(tx, scope);
-    if (receipt) {
-      const [current] = await tx.select({ id: jobOutbox.id }).from(jobOutbox).where(and(eq(jobOutbox.userId, receipt.userId), eq(jobOutbox.key, receipt.key), eq(jobOutbox.revision, receipt.revision), eq(jobOutbox.operation, "enqueue"))).for("share");
-      if (!current) return undefined;
-    }
+    if (receipt && !await lockCurrentBackgroundJob(tx, receipt)) return undefined;
+    const deferForThread = async () => {
+      if (receipt) await deferBusyBackgroundJob(tx, receipt, scope);
+      return "busy" as const;
+    };
     const [run] = await tx.select().from(runs).where(ownedRun(scope)).for("update");
     if (!run) return undefined;
-    if (run.status === "running") return "busy";
+    if (run.status === "running") return deferForThread();
     if (run.status !== "queued") return "finished";
     if (!sourceAllowed || ((run.initiator === "routine" || run.taskId !== null) && !await hasActiveBotAccess(tx, { ...scope, botId: owned.botId }))) {
       await tx.update(runs).set({ stopRequestedAt: sql`clock_timestamp()` }).where(ownedRun(scope));
@@ -61,23 +62,26 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     const [pending] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.status, "pending"))).limit(1);
     const [first] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "queued"), isNull(runs.stopRequestedAt)))
       .orderBy(sql`case when ${runs.executionIntent} -> 'resume' <> 'null'::jsonb or ${runs.executionIntent} ? 'vaultResult' then 0 else 1 end`, asc(runs.createdAt), asc(runs.id)).limit(1);
-    if (active || pending || first?.id !== run.id) return "busy";
+    if (active || pending || first?.id !== run.id) return deferForThread();
     if (run.initiator === "routine" || run.taskId !== null) {
       const [counts] = await tx.select({
         total: sql<number>`count(*)::int`,
         user: sql<number>`count(*) filter (where ${threads.userId} = ${scope.userId})::int`,
       }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
         .where(and(eq(runs.status, "running"), or(eq(runs.initiator, "routine"), sql`${runs.taskId} is not null`)));
-      if (counts!.total >= maxConcurrent || counts!.user >= 4) return "busy";
+      if (counts!.total >= maxConcurrent || counts!.user >= 4) {
+        if (receipt) await deferBusyBackgroundJob(tx, receipt, counts!.user >= 4 ? "user-routine-capacity" : "global-routine-capacity");
+        return "busy";
+      }
     }
     const leased = await transitionRun(tx, { ...scope, from: ["queued"], to: "leased" });
-    if (!leased.ok) return "busy";
+    if (!leased.ok) return deferForThread();
     const started = await transitionRun(tx, { ...scope, from: ["leased"], to: "running" });
     if (!started.ok) throw new Error("Claimed run could not enter running state");
     const [claimed] = await tx.update(runs).set({ leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'` }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
     if (claimed?.taskId) await tx.update(routineTasks).set({ status: "running" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, claimed.taskId)));
     if (claimed) await publishThreadBotChange(tx, scope);
-    return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : "busy";
+    return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : deferForThread();
   });
 }
 
@@ -146,6 +150,7 @@ export async function requestRunStop(db: Db, input: RunScope): Promise<"requeste
     if (!row) return undefined;
     if (!(["queued", "leased", "running"] as const).includes(row.status as "queued" | "leased" | "running")) return "finished";
     await tx.update(runs).set({ stopRequestedAt: sql`coalesce(${runs.stopRequestedAt}, clock_timestamp())` }).where(and(ownedRun(scope), inArray(runs.status, ["queued", "leased", "running"])));
+    if (row.status === "queued") await wakeStoppedRoutineWaiter(tx, scope);
     await tx.execute(sql`select pg_notify(${RUN_STOP_CHANNEL}, ${scope.threadId + ":" + scope.runId})`);
     return "requested";
   });
@@ -180,6 +185,7 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
         if (run.taskId) await tx.update(routineTasks).set({ status: "queued" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
         // A new revision also replaces a Graphile job still locked by the dead worker.
         await stageBackgroundJob(tx, { job, availableAt: now });
+        if (run.initiator === "routine" || run.taskId !== null) await wakeRoutineCapacityWaiters(tx, scope.userId);
         await publishThreadBotChange(tx, scope);
         return "requeued" as const;
       }
@@ -202,7 +208,8 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       ] });
       await recordTerminalReply(tx, scope, settled.run, logged);
       await cancelBackgroundJob(tx, job);
-      if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run);
+      if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run, "running");
+      else if (run.initiator === "routine" || run.taskId !== null) await wakeRoutineCapacityWaiters(tx, scope.userId);
       await tx.execute(sql`select pg_notify(${RUN_EVENT_CHANNEL}, ${scope.threadId})`);
       await publishThreadBotChange(tx, scope);
       return "settled" as const;
@@ -213,13 +220,19 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
 }
 
 /** Stop before execution gets a terminal envelope without inserting a routine prompt into a busy thread. */
-export async function settleQueuedRunStop(db: Db, scope: RunScope): Promise<boolean> {
+export async function settleQueuedRunStop(db: Db, scope: RunScope, receipt?: JobReceipt): Promise<boolean> {
+  if (receipt && (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "run.continue", payload: scope }))) return false;
   return db.transaction(async (tx) => {
     await lockThreadForWrite(tx, scope);
+    if (receipt && !await lockCurrentBackgroundJob(tx, receipt)) return false;
     const [run] = await tx.select().from(runs).where(and(ownedRun(scope), eq(runs.status, "queued"))).for("update");
-    if (!run?.stopRequestedAt) return false;
-    const [active] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1);
-    if (active) return false;
+    const [active] = run?.stopRequestedAt
+      ? await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1)
+      : [];
+    if (!run?.stopRequestedAt || active) {
+      if (receipt) await deferBusyBackgroundJob(tx, receipt, scope);
+      return false;
+    }
     const now = new Date();
     const settled = await transitionRun(tx, { ...scope, from: ["queued"], to: "cancelled", finishedAt: now });
     if (!settled.ok) return false;

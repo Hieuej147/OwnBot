@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { type ScratchDatabase, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
-import { insertInterrupt, loadMessages, retireBackgroundJob, runInterrupts, settleQueuedRunStop } from "@ownbot/db";
+import { insertInterrupt, jobOutbox, loadMessages, retireBackgroundJob, runInterrupts, settleQueuedRunStop } from "@ownbot/db";
 import { recoverWorkerLeases } from "@ownbot/runner/executor/lease-recovery.ts";
 import { executionSnapshot } from "@ownbot/runner/executor/admit-run.ts";
 import type { BaseEvent } from "@ag-ui/core";
@@ -66,7 +66,40 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
     expect(results.filter((value) => value === "busy")).toHaveLength(1);
   });
 
-  test("the global routine cap is atomic across users", async () => {
+  test("settlement offers continuations waiting on its thread and leaves other threads and users alone", async () => {
+    const db = handle.db;
+    const other = crypto.randomUUID();
+    await seedDevUser(db, { id: other, email: `${other}@example.com` });
+    try {
+      const otherBot = await seedBot(db, { userId: other });
+      const sameUserThread = await createThread(db, { userId: scope.userId, botId });
+      const otherUserThread = await createThread(db, { userId: other, botId: otherBot.id });
+      const waiting = await Promise.all([scope, { userId: scope.userId, threadId: sameUserThread.id }, { userId: other, threadId: otherUserThread.id }].map(async (target) => {
+        const active = await createRun(db, { threadId: target.threadId, status: "running" });
+        const queued = target.threadId === scope.threadId ? scope : { ...target, runId: (await createRun(db, { threadId: target.threadId })).id };
+        const receipt = await stageBackgroundJob(db, { job: { name: "run.continue", payload: queued }, availableAt: new Date() });
+        expect(await claimRunLease(db, { ...queued, owner: crypto.randomUUID(), durationMs: 60_000, receipt })).toBe("busy");
+        const read = async () => (await db.select().from(jobOutbox)
+          .where(and(eq(jobOutbox.userId, queued.userId), eq(jobOutbox.key, receipt.key))))[0]!;
+        return { active, receipt, read, deferred: await read() };
+      }));
+
+      const [own, otherThread, otherUser] = waiting;
+      expect(await finishRun(db, {
+        ...scope, runId: own!.active.id, from: ["running"], to: "completed", finishedAt: new Date(), events: [],
+      })).toMatchObject({ ok: true });
+      const ready = await own!.read();
+      expect(ready.revision).toBe(own!.receipt.revision + 2);
+      expect(ready.availableAt).toEqual(ready.updatedAt);
+      expect(await otherThread!.read()).toEqual(otherThread!.deferred);
+      expect(await otherUser!.read()).toEqual(otherUser!.deferred);
+    } finally { await deleteUsersByIds(db, [other]); }
+  });
+
+  test.each([
+    "finishing the active routine",
+    "stopping the queued routine",
+  ] as const)("the global routine cap is atomic across users and %s offers the waiting job", async (release) => {
     const other = crypto.randomUUID();
     await seedDevUser(handle.db, { id: other, email: `${other}@example.com` });
     try {
@@ -77,9 +110,30 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
         const run = await createRun(handle.db, { threadId: thread.id, initiator: "routine" });
         targets.push({ userId, threadId: thread.id, runId: run.id });
       }
-      const results = await Promise.all(targets.map((target) => claimRunLease(handle.db, { ...target, owner: crypto.randomUUID(), durationMs: 60_000, maxConcurrent: 1 })));
+      const receipts = await Promise.all(targets.map((target) =>
+        stageBackgroundJob(handle.db, { job: { name: "run.continue", payload: target }, availableAt: new Date() })));
+      const results = await Promise.all(targets.map((target, index) => claimRunLease(handle.db, {
+        ...target, owner: crypto.randomUUID(), durationMs: 60_000, maxConcurrent: 1, receipt: receipts[index]!,
+      })));
       expect(results.filter((value) => typeof value === "object")).toHaveLength(1);
       expect(results.filter((value) => value === "busy")).toHaveLength(1);
+      const active = results.find((value): value is RunLease => typeof value === "object")!;
+      const waitingIndex = results.indexOf("busy");
+      const waiting = receipts[waitingIndex]!;
+      const read = async () => (await handle.db.select().from(jobOutbox)
+        .where(and(eq(jobOutbox.userId, waiting.userId), eq(jobOutbox.key, waiting.key))))[0]!;
+      const deferred = await read();
+      expect(deferred.revision).toBe(waiting.revision + 1);
+      if (release === "finishing the active routine") {
+        expect(await finishRun(handle.db, {
+          ...active, from: ["running"], to: "completed", finishedAt: new Date(), events: [], batch: { ...batch, lease: active },
+        })).toMatchObject({ ok: true });
+      } else {
+        expect(await requestRunStop(handle.db, targets[waitingIndex]!)).toBe("requested");
+      }
+      const ready = await read();
+      expect(ready.revision).toBe(deferred.revision + 1);
+      expect(ready.availableAt).toEqual(ready.updatedAt);
     } finally { await deleteUsersByIds(handle.db, [other]); }
   });
 
@@ -90,6 +144,27 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable run leases and sto
     expect(await settleQueuedRunStop(handle.db, scope)).toBe(false);
     expect(await claim()).toBe("finished");
     expect((await loadThreadEvents(handle.db, scope)).map((row) => row.type)).toEqual(["RUN_STARTED", "RUN_ERROR"]);
+  });
+
+  test("a queued stop waits for the active run to finish without polling every second", async () => {
+    const db = handle.db;
+    const active = await createRun(db, { threadId: scope.threadId, status: "running" });
+    const receipt = await stageBackgroundJob(db, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
+    const read = async () => (await db.select().from(jobOutbox)
+      .where(and(eq(jobOutbox.userId, scope.userId), eq(jobOutbox.key, receipt.key))))[0]!;
+    expect(await requestRunStop(db, scope)).toBe("requested");
+    expect(await settleQueuedRunStop(db, scope, receipt)).toBe(false);
+    const waiting = await read();
+    expect(waiting.revision).toBe(receipt.revision + 1);
+    expect(waiting.availableAt.getTime() - waiting.updatedAt.getTime()).toBe(30_000);
+
+    expect(await finishRun(db, {
+      ...scope, runId: active.id, from: ["running"], to: "completed", finishedAt: new Date(), events: [],
+    })).toMatchObject({ ok: true });
+    const ready = await read();
+    expect(ready.revision).toBe(waiting.revision + 1);
+    expect(ready.availableAt).toEqual(ready.updatedAt);
+    expect(await settleQueuedRunStop(db, scope, { ...receipt, revision: ready.revision })).toBe(true);
   });
 
   test("a queued claim lazily expires old thread interrupts before checking availability", async () => {
