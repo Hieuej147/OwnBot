@@ -192,8 +192,61 @@ class UpdateTests(unittest.TestCase):
     def test_failed_backup_leaves_the_running_release_untouched(self):
         events, error = self.run_apply(fail_backup=True)
         self.assertEqual(error, "Pre-update backup failed.")
-        self.assertEqual(events, [("backup",)])
+        self.assertEqual(events, [("pull",), ("backup",)])
         self.assertFalse(self.recovery.exists())
+
+    def test_failed_pull_neither_quiesces_for_a_backup_nor_switches(self):
+        events = []
+        git = Mock(side_effect=lambda *args: self.old.commit if args[0] == "rev-parse" else "")
+        with patch.multiple(update, git=git, rendered=Mock(),
+                            require_cached_release=Mock(), stack=Mock(), has_computers=Mock(return_value=True),
+                            verify_checkout=Mock(), command=Mock(side_effect=lambda *_a, **_k: events.append(("backup",))),
+                            pull_images=Mock(side_effect=ProofError("Could not pull the pinned app image."))):
+            with self.assertRaisesRegex(ProofError, "Could not pull"):
+                update.apply(self.old, self.new)
+        self.assertEqual(events, [])
+        self.assertFalse(self.recovery.exists())
+
+    def pull(self, outcomes):
+        """Run pull_images with one scripted Docker result per call; return the pulled references."""
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args[-1])
+            outcome = outcomes.pop(0)
+            if outcome is not None:
+                raise outcome
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+
+        stderr = io.StringIO()
+        with patch.object(update.subprocess, "run", side_effect=run), \
+                patch.object(update.time, "sleep") as sleep, redirect_stderr(stderr):
+            try:
+                update.pull_images(self.new, False)
+                error = ""
+            except ProofError as failure:
+                error = str(failure)
+        return calls, sleep, error, stderr.getvalue()
+
+    def test_pull_retries_an_interrupted_download_then_continues(self):
+        reset = subprocess.CalledProcessError(1, "docker", stderr=b"read: connection reset by peer\n")
+        calls, sleep, error, log = self.pull([reset, None, None])
+        self.assertEqual(error, "")
+        self.assertEqual(calls, [self.new.image("app"), self.new.image("app"), self.new.image("edge")])
+        self.assertEqual(sleep.call_count, 1)
+        self.assertIn("attempt 1 of 4", log)
+
+    def test_pull_reports_dockers_reason_without_signed_url_parameters(self):
+        message = (b"Get \"https://user:secret@pkg-containers.example.test/blob?X-Amz-Signature=abc&X-Amz-Credential=key\": "
+                   b"read tcp [2001:db8::1]:443: read: connection reset by peer\x1b[0m\n")
+        failure = subprocess.CalledProcessError(1, "docker", stderr=message)
+        calls, sleep, error, _ = self.pull([failure] * update.PULL_ATTEMPTS)
+        self.assertEqual(len(calls), update.PULL_ATTEMPTS)
+        self.assertEqual(sleep.call_count, update.PULL_ATTEMPTS - 1)
+        self.assertIn("Could not pull the pinned app image", error)
+        self.assertIn("connection reset by peer", error)
+        for leaked in ("secret", "user:", "X-Amz", "abc", "key", "\x1b", "[0m"):
+            self.assertNotIn(leaked, error)
 
     def test_compose_configuration_must_resolve_to_the_verified_image_set(self):
         config = {
@@ -238,7 +291,7 @@ class UpdateTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             events, error = self.run_apply(fail_smoke=True)
         self.assertIn("previous release manifest and stack were restored", error)
-        self.assertEqual(events[:3], [("backup",), ("pull",), ("switch", self.new.commit)])
+        self.assertEqual(events[:3], [("pull",), ("backup",), ("switch", self.new.commit)])
         self.assertEqual(events[-3:][0], ("switch", self.old.commit))
         self.assertEqual(events[-2][:7], ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout"))
         self.assertEqual(events[-1], ("smoke",))
