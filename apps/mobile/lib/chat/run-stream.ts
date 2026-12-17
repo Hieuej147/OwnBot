@@ -5,7 +5,7 @@ import { createContentEventNormalizer } from "../content/surface-events";
 
 export type ScheduleFrame = (flush: () => void) => () => void;
 
-const animationFrame: ScheduleFrame = (flush) => {
+export const animationFrame: ScheduleFrame = (flush) => {
   const id = requestAnimationFrame(flush);
   return () => cancelAnimationFrame(id);
 };
