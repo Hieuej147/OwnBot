@@ -44,6 +44,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     userId = crypto.randomUUID();
     await seedDevUser(handle.db, { id: userId, email: `${userId}@example.com` });
     publisher = new GraphileJobPublisher(pool, report);
+    await publisher.initialize();
     report.mockClear();
   });
   afterEach(async () => {
@@ -64,9 +65,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     keys.add(receipt.key);
     return { job: input, receipt };
   }
-  const publish = () => publishJobOutboxBatch(handle.db, { publish: async (item) => {
-    if (item.operation === "cancel") await publisher.cancel(item.receipt);
-    else await publisher.enqueue({ job: item.job, receipt: item.receipt }, { ...item, ifMissing: item.repair });
+  const publish = () => publishJobOutboxBatch(handle.db, { publish: async (item, transaction) => {
+    if (item.operation === "cancel") await publisher.cancel(item.receipt, transaction);
+    else await publisher.enqueue({ job: item.job, receipt: item.receipt }, { ...item, ifMissing: item.repair }, transaction);
   } });
   async function queueRow(key: string) {
     return (await pool.query<{ payload: unknown; run_at: Date; max_attempts: number; attempts: number; last_error: string | null }>("select payload, run_at, max_attempts, attempts, last_error from graphile_worker._private_jobs where key = $1", [key])).rows[0];
@@ -94,7 +95,6 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
   });
 
   test("transactional Graphile dispatch preserves receipt fencing and lost-job repair", async () => {
-    await publisher.initialize();
     const due = new Date(0);
     const task: Extract<BackgroundJob, { name: "routine.wakeup" }> = {
       name: "routine.wakeup",
@@ -103,17 +103,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     const key = backgroundJobKey(task);
     keys.add(key);
 
-    // Prototype the write path with the existing durable intent kept for fencing and repair.
+    // Exercise admission and dispatch in one transaction with the existing durable intent.
     async function dispatchIn(tx: DbTransaction, job: typeof task) {
       const availableAt = new Date(job.payload.scheduledFor);
       const receipt = await stageBackgroundJob(tx, { job, availableAt });
       const envelope = { job, receipt };
-      const revisionFlag = `ownbot_revision_${receipt.revision}`;
-      await tx.execute(sql`select graphile_worker.add_job(
-        ${job.name}::text, ${JSON.stringify(envelope)}::json,
-        run_at => ${availableAt.toISOString()}::timestamptz, max_attempts => 10,
-        job_key => ${receipt.key}::text, flags => array[${revisionFlag}::text]
-      )`);
+      await publisher.enqueue(envelope, { availableAt, maxAttempts: 10 },
+        async (strings, ...parameters) => await tx.execute(sql(strings, ...parameters)));
       await tx.update(jobOutbox).set({ publishedRevision: receipt.revision })
         .where(and(eq(jobOutbox.userId, receipt.userId), eq(jobOutbox.key, receipt.key), eq(jobOutbox.revision, receipt.revision)));
       return envelope;
@@ -157,6 +153,20 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
     await publish();
     expect((await pool.query("select count(*)::int as n from graphile_worker.jobs where key = $1", [input.receipt.key])).rows).toEqual([{ n: 1 }]);
     expect((await outbox(input.receipt)).publishedRevision).toBe(1);
+  });
+
+  test("a rejected relay batch rolls back Graphile writes and the outbox acknowledgement", async () => {
+    const input = await stage();
+    await expect(publishJobOutboxBatch(handle.db, { publish: async (item, transaction) => {
+      await publisher.enqueue({ job: item.job, receipt: item.receipt }, item, transaction);
+      expect(await queueRow(input.receipt.key)).toBeUndefined();
+      throw new Error("Publication rolled back");
+    } })).rejects.toThrow("Publication rolled back");
+    expect(await queueRow(input.receipt.key)).toBeUndefined();
+    expect((await outbox(input.receipt)).publishedRevision).toBeNull();
+    await publish();
+    expect(await queueRow(input.receipt.key)).toMatchObject({ payload: input });
+    expect((await outbox(input.receipt)).publishedRevision).toBe(input.receipt.revision);
   });
 
   test("replacement changes the occurrence and delayed time; cancellation is idempotent and scoped", async () => {

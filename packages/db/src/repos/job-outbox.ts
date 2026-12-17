@@ -75,13 +75,18 @@ export async function deferBackgroundJob(db: Db | DbTransaction, input: JobRecei
     .where(and(eq(jobOutbox.userId, receipt.userId), eq(jobOutbox.key, receipt.key), eq(jobOutbox.revision, receipt.revision), eq(jobOutbox.operation, "enqueue")));
 }
 
+function publicationQuery(tx: DbTransaction) {
+  return async (strings: TemplateStringsArray, ...parameters: unknown[]): Promise<readonly Record<string, unknown>[]> =>
+    await tx.execute(sql(strings, ...parameters));
+}
+
 /**
- * Publish under row locks, including the acknowledgement. A crash after the queue accepted a job
- * can replay publication, so the worker must validate its receipt and claim the business lease.
+ * Publish under row locks, including the acknowledgement. The callback can share the transaction
+ * for its queue write. The worker must still validate its receipt and claim the business lease.
  * Published desired jobs inside the lookahead are re-offered: lost queue rows are repaired too.
  */
 export async function publishJobOutboxBatch(db: Db, input: {
-  publish(publication: OutboxPublication): Promise<void>;
+  publish(publication: OutboxPublication, query: ReturnType<typeof publicationQuery>): Promise<void>;
   cursor?: OutboxCursor | null;
   batchSize?: number;
   pendingOnly?: boolean;
@@ -89,6 +94,7 @@ export async function publishJobOutboxBatch(db: Db, input: {
   const batchSize = input.batchSize ?? 100;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100) throw new Error("Invalid outbox batch size");
   return db.transaction(async (tx) => {
+    const query = publicationQuery(tx);
     const pending = sql`${jobOutbox.publishedRevision} is distinct from ${jobOutbox.revision}`;
     const rows = await tx.select({ ...getTableColumns(jobOutbox), cursorAt: sql<string>`${jobOutbox.createdAt}::text` }).from(jobOutbox).where(and(
       input.pendingOnly ? pending : or(pending, and(eq(jobOutbox.operation, "enqueue"), lte(jobOutbox.availableAt, sql`clock_timestamp() + interval '60 seconds'`))),
@@ -99,7 +105,7 @@ export async function publishJobOutboxBatch(db: Db, input: {
       // Accept cancellation records for legacy keys that omit the thread ID.
       if ((row.operation === "enqueue" && backgroundJobKey(job) !== row.key) || job.payload.userId !== row.userId || !row.key.startsWith(`${row.userId}:`)) throw new Error("Invalid stored job scope");
       const repair = row.publishedRevision === row.revision;
-      await input.publish({ job, receipt: { userId: row.userId, key: row.key, revision: row.revision }, operation: row.operation, availableAt: row.availableAt, maxAttempts: row.maxAttempts, repair });
+      await input.publish({ job, receipt: { userId: row.userId, key: row.key, revision: row.revision }, operation: row.operation, availableAt: row.availableAt, maxAttempts: row.maxAttempts, repair }, query);
       if (!repair) await tx.update(jobOutbox).set({ publishedRevision: row.revision }).where(and(eq(jobOutbox.userId, row.userId), eq(jobOutbox.id, row.id), eq(jobOutbox.revision, row.revision)));
     }
     const last = rows.at(-1);
