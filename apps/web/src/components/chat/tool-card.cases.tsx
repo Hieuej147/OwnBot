@@ -25,6 +25,7 @@ vi.mock("./markdown-text", () => ({ default: () => null }));
 vi.mock("../../api/policy-rules", () => ({ allowToolForBot: mocks.save }));
 
 import { toolCards } from "./tool-card";
+import { PlanPart } from "./plan-card";
 
 const Card = toolCards.Fallback;
 const part = (overrides: Partial<ToolCallMessagePartProps> = {}): ToolCallMessagePartProps => ({
@@ -40,6 +41,18 @@ describe("ToolCard Trace", () => {
     const Activity = toolCards.by_name[PROVIDER_ACTIVITY_TOOL];
     mounted = await mount(<Activity {...part({ toolName: PROVIDER_ACTIVITY_TOOL, result: "", artifact: { error: "provider_permission_requested" } })} />);
     expect(mounted.container.querySelector('[data-tool]')).toBeNull();
+  });
+  it("hides a Claude TodoWrite step, which the plan card shows", async () => {
+    const Activity = toolCards.by_name[PROVIDER_ACTIVITY_TOOL];
+    mounted = await mount(<Activity {...part({ toolName: PROVIDER_ACTIVITY_TOOL, args: { tool: "TodoWrite", input: { todos: [] } }, result: "" })} />);
+    expect(mounted.container.querySelector("[data-tool]")).toBeNull();
+  });
+  it("shows a plan with its progress, and nothing for a malformed plan", async () => {
+    mounted = await mount(<PlanPart running data={{ steps: [{ title: "Gom số liệu", status: "completed" }, { title: "Bỏ qua", status: "cancelled" }, { title: "Viết", status: "in_progress" }] }} />);
+    expect(mounted.container.querySelector("[data-plan-progress]")?.textContent).toBe("1 of 2 done");
+    expect([...mounted.container.querySelectorAll("[data-plan-step]")].map((step) => step.getAttribute("data-plan-step"))).toEqual(["completed", "cancelled", "in_progress"]);
+    await mounted.rerender(<PlanPart running={false} data={{ steps: [{ title: "x", status: "blocked" }] }} />);
+    expect(mounted.container.querySelector("[data-plan]")).toBeNull();
   });
   it("renders running, error and completed states", async () => {
     mounted = await mount(<Card {...part()} />);

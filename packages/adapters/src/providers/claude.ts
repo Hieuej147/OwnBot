@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { hasProviderMcpTool, isOwnBotMcpTool, listedProviderMcpTool, providerMcpFailure, providerMcpResult, streamedRichUiTool } from "../provider-mcp.ts";
-import { CLAUDE_QUESTION_TOOL, CLAUDE_SKILLS_PATH, CLAUDE_SKILL_PLUGIN_NAME, CLI_APPROVAL_WAIT_SECONDS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, ownBotToolNamespace, readContextUsage, type OwnBotToolNamespace, type ProviderEvent, type ProviderSession, type ProviderSessionFactory, type ProviderTools } from "@ownbot/adapter-kit";
+import { CLAUDE_QUESTION_TOOL, CLAUDE_TODO_TOOL, CLAUDE_SKILLS_PATH, CLAUDE_SKILL_PLUGIN_NAME, CLI_APPROVAL_WAIT_SECONDS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, providerPlan, ownBotToolNamespace, readContextUsage, type OwnBotToolNamespace, type ProviderEvent, type ProviderSession, type ProviderSessionFactory, type ProviderTools } from "@ownbot/adapter-kit";
 import type { ThinkingLevel } from "@ownbot/adapter-kit";
 import { answerClaudeQuestion } from "./claude-question.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
@@ -266,6 +266,9 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
                 const step = { tool: block.name, input: block.input };
                 tools.set(block.id, step);
                 if (!requested.has(block.id) && !blocked.has(block.id)) events.push({ type: "activity", phase: "started", id: block.id, ...step });
+                // TodoWrite holds the whole todo list: show it as the run's plan too.
+                const plan = block.name === CLAUDE_TODO_TOOL ? providerPlan((block.input as { todos?: unknown } | undefined)?.todos, "content", "status") : undefined;
+                if (plan) events.push(plan);
               }
             } else if (message.type === "user" && message.parent_tool_use_id === null && Array.isArray(message.message.content)) {
               for (const block of message.message.content) {

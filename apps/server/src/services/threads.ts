@@ -197,7 +197,7 @@ export function assembleThreadHistory(
       ...(row.role === "user" ? { botMessage: readMessageContent(row.content).botMessage, voice: readMessageContent(row.content).voice } : {}),
       ...(row.role === "user" || row.role === "assistant" ? { attachments: readMessageContent(row.content).attachments } : {}),
       ...(row.role === "reasoning" ? { reasoning: readMessageContent(row.content).reasoning } : {}),
-      ...(row.role === "assistant" ? { surfaces: readMessageContent(row.content).surfaces?.map(richUiSurfaceHeader) } : {}),
+      ...(row.role === "assistant" ? { surfaces: readMessageContent(row.content).surfaces?.map(richUiSurfaceHeader), plan: readMessageContent(row.content).plan } : {}),
       ...(row.role === "assistant" && row.runId === null && row.content && typeof row.content === "object" && "teachDraft" in row.content
         ? { teachDraft: TeachDraftCardSchema.safeParse(row.content.teachDraft).data } : {}),
       ...(message?.role === "assistant" && message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),

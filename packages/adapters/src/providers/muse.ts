@@ -1,5 +1,5 @@
 import { Connection, type ApprovalHandler, type DuplexTransport } from "@muse-code/sdk";
-import { RUN_AGENT_TOOL, CliSessionMissingError, contextCompacted, contextUsage, providerWebTool, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory } from "@ownbot/adapter-kit";
+import { RUN_AGENT_TOOL, CliSessionMissingError, contextCompacted, contextUsage, providerPlan, providerWebTool, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import { isOwnBotMcpTool, providerMcpEndpoints } from "../provider-mcp.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
 
@@ -137,6 +137,9 @@ export const museSession: ProviderSessionFactory = async (start) => {
         active.add(id);
         events.push({ type: "activity", id, ...step, phase: "started" });
       }
+    } else if (!manual && method === "session/todoListChanged") {
+      const plan = providerPlan(value.items, "text", "status");
+      if (plan) events.push(plan);
     } else if (method === "approval/requested" || method === "approval/updated") {
       void approve(value as Approval);
     } else if (method === "session/tokenUsage" && value.turnId === turnId) {

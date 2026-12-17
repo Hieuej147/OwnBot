@@ -1,4 +1,4 @@
-import { A2UI_PART_NAME, ASK_USER_TOOL, isRichUiTool, UI_SHOW_TOOL } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -20,7 +20,8 @@ import { type BatchOutcome, approvalBatch, asksFromSubagent, isAgentApproval, is
 import { Button } from "../ui/button";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
 import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
-import { ACTIVITY_PART_NAME, approvalDetails, reasoningFlags } from "@ownbot/client-core";
+import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, reasoningFlags } from "@ownbot/client-core";
+import { PlanPart } from "./plan-card";
 import { ApprovalDetails } from "../approvals/approval-details";
 import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
 import { useNow } from "../../hooks/use-now";
@@ -83,7 +84,9 @@ const ParentThreadContext = createContext<ParentThread | null>(null);
 
 type Step = Extract<ThreadAssistantMessagePart, { type: "tool-call" }>;
 
-const supersededStep = (part: Pick<Step, "toolName" | "artifact">, error: string | undefined) =>
+// A Claude TodoWrite list is shown as the plan card, so its step is not listed again.
+const supersededStep = (part: Pick<Step, "toolName" | "artifact" | "args">, error: string | undefined) =>
+  part.toolName === PROVIDER_ACTIVITY_TOOL && part.args.tool === CLAUDE_TODO_TOOL ||
   part.toolName === PROVIDER_ACTIVITY_TOOL && (storedToolError(part.artifact) ?? error) === "provider_permission_requested";
 
 function isInlinePart(part: ThreadAssistantMessagePart): boolean {
@@ -673,7 +676,12 @@ function ThreadVisual({ data }: { data: unknown }) {
   return <A2uiSurfacePart data={data} threadId={threadId} />;
 }
 
-const visualParts = { by_name: { [A2UI_PART_NAME]: ThreadVisual } };
+function ThreadPlan({ data }: { data: unknown }) {
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  return <PlanPart data={data} running={running} />;
+}
+
+const visualParts = { by_name: { [A2UI_PART_NAME]: ThreadVisual, [PLAN_PART_NAME]: ThreadPlan } };
 
 export function ToolParts({ Text }: { Text: TextMessagePartComponent }) {
   const layouts = useContext(TurnStepsContext);

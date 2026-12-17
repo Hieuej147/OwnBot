@@ -1,4 +1,4 @@
-import { CODEX_CONFIG_FLAGS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, ownBotToolNamespace, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
+import { CODEX_CONFIG_FLAGS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
 import { createHash } from "node:crypto";
 import { isOwnBotMcpTool } from "../provider-mcp.ts";
 import { RpcError, rpcPeer } from "./json-rpc.ts";
@@ -186,6 +186,9 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         events.push({ type: "text", delta: String(params.delta ?? "") });
       } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
         events.push({ type: "reasoning", delta: String(params.delta ?? "") });
+      } else if (method === "turn/plan/updated") {
+        const plan = providerPlan(params.plan, "step", "status");
+        if (plan) events.push(plan);
       } else if (method === "thread/tokenUsage/updated") {
         const tokens = params.tokenUsage as { last?: { inputTokens?: number; outputTokens?: number; totalTokens?: unknown }; modelContextWindow?: unknown } | undefined;
         const last = tokens?.last;

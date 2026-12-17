@@ -572,6 +572,9 @@ test("a running member's reply shows as it is written and goes when the run ends
   expect(live()).toBeNull();
 
   await run.send({ type: "RUN_STARTED", threadId: uuid(900), runId: uuid(901) });
+  await run.send({ type: "ACTIVITY_SNAPSHOT", messageId: "plan-1", activityType: "PLAN", replace: true, content: { steps: [{ title: "Tìm số liệu", status: "completed" }, { title: "Viết kế hoạch", status: "in_progress" }] } });
+  expect(live()?.querySelector("[data-plan-progress]")?.textContent).toBe("1 of 2 done");
+  expect([...live()!.querySelectorAll("[data-plan-step]")].map((step) => [step.getAttribute("data-plan-step"), step.textContent])).toEqual([["completed", "Tìm số liệu"], ["in_progress", "Viết kế hoạch"]]);
   await run.send({ type: "TOOL_CALL_START", toolCallId: "call-1", toolCallName: "web_search" });
   expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Using web_search");
   await run.send({ type: "TOOL_CALL_RESULT", messageId: "tool-1", toolCallId: "call-1", content: "ok" });

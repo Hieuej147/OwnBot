@@ -2,7 +2,7 @@ import type { ThreadAssistantMessage, ThreadAssistantMessagePart, ThreadMessage,
 import { fromAgUiMessages } from "@assistant-ui/react-ag-ui";
 import { A2UI_PART_NAME } from "@ownbot/contracts";
 import type { Attachment, BotMessageView, StoredSubagent, ThreadHistoryMessage as ThreadMessageRow } from "@ownbot/contracts";
-import { ACTIVITY_PART_NAME } from "./resume-fold.js";
+import { ACTIVITY_PART_NAME, PLAN_PART_NAME } from "./resume-fold.js";
 import { EMPTY_REASONING_TEXT, visibleReasoningText } from "./live-reasoning.js";
 
 /** Where react-ag-ui keeps a message's open interrupts: metadata.custom[AG_UI_METADATA_NAMESPACE]. */
@@ -131,7 +131,10 @@ function assistantMessage(row: ThreadMessageRow): ThreadMessage & { role: "assis
   ]);
   const content: ThreadAssistantMessagePart[] = row.role === "reasoning"
     ? [reasoningPart(row)]
-    : row.content !== "" || toolParts.length === 0 ? [{ type: "text", text: row.content }, ...steps] : steps;
+    : [
+      ...(row.plan ? [{ type: "data" as const, name: PLAN_PART_NAME, data: row.plan }] : []),
+      ...(row.content !== "" || toolParts.length === 0 ? [{ type: "text" as const, text: row.content }, ...steps] : steps),
+    ];
   return {
     id: row.id,
     createdAt: new Date(row.createdAt),

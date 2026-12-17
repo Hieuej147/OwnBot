@@ -327,6 +327,7 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
       "auto-run search": { tool: "WebSearch", input: { query: "fixture search" } },
       "auto-run schedule": { tool: "CronCreate", input: { cron: "0 12 * * *" } },
       "auto-run agent": { tool: "Agent", input: { prompt: "Check the status.", description: "Check status" } },
+      "auto-run todo": { tool: "TodoWrite", input: { todos: [{ content: "Đọc ghi chú", status: "completed", activeForm: "Reading" }, { content: "Trả lời", status: "in_progress", activeForm: "Answering" }] } },
     };
     if (Object.hasOwn(autoTool, text)) {
       const { tool, input } = autoTool[text];

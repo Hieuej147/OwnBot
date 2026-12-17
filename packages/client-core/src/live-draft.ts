@@ -1,5 +1,6 @@
 import { EventType, type BaseEvent } from "@ag-ui/client";
-import { foldResumeEvents } from "./resume-fold.js";
+import type { PlanActivity } from "@ownbot/contracts";
+import { foldResumeEvents, PLAN_PART_NAME } from "./resume-fold.js";
 
 /** What a member's running reply shows in a group before its answer is posted. */
 export interface LiveDraft {
@@ -7,6 +8,8 @@ export interface LiveDraft {
   text: string;
   /** The step the member is on when it is not writing. */
   step: { kind: "thinking" } | { kind: "tool"; name: string } | null;
+  /** The latest plan the run showed, if any (AG-UI PLAN activity). */
+  plan: PlanActivity | null;
   /** The run ended; its answer arrives as a group message. */
   finished: boolean;
 }
@@ -22,5 +25,6 @@ export function liveDraft(events: readonly BaseEvent[]): LiveDraft {
     : null;
   // The fold reports a missing terminal as an error, so a running draft reads the terminal events itself.
   const finished = events.some((event) => event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR);
-  return { text, step, finished };
+  const plan = parts.find((part) => part.type === "data" && part.name === PLAN_PART_NAME);
+  return { text, step, plan: plan?.type === "data" ? plan.data as PlanActivity : null, finished };
 }

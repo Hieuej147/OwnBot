@@ -1,10 +1,12 @@
 import { EventType, type BaseEvent } from "@ag-ui/client";
 import type { ChatModelRunResult, ToolCallMessagePart, ThreadAssistantMessagePart, ThreadAssistantMessage } from "@assistant-ui/core";
-import { A2UI_ACTIVITY, A2UI_PART_NAME, A2UI_PREVIEW_ACTIVITY, readA2uiActivity, readRichUiPreview, SANDBOX_COMMAND_ACTIVITY, type SandboxCommandActivity, SandboxCommandActivitySchema, applySandboxCommandPatch } from "@ownbot/contracts";
+import { PLAN_ACTIVITY, PlanActivitySchema, A2UI_ACTIVITY, A2UI_PART_NAME, A2UI_PREVIEW_ACTIVITY, readA2uiActivity, readRichUiPreview, SANDBOX_COMMAND_ACTIVITY, type SandboxCommandActivity, SandboxCommandActivitySchema, applySandboxCommandPatch } from "@ownbot/contracts";
 import { visibleReasoningText } from "./live-reasoning.js";
 
 /** The data part react-ag-ui makes of a sandbox.command activity (run-aggregator: "agui-activity/<activityType>"). */
 export const ACTIVITY_PART_NAME = `agui-activity/${SANDBOX_COMMAND_ACTIVITY}`;
+/** The data part react-ag-ui makes of a PLAN activity: the run's plan (contracts plan.ts). */
+export const PLAN_PART_NAME = `agui-activity/${PLAN_ACTIVITY}`;
 
 function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return text; }
@@ -27,6 +29,7 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
   const surfaces = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number; revision: number }>();
   const transientParts = new Set<ThreadAssistantMessagePart>();
   const activityParts = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number; content: SandboxCommandActivity }>();
+  const planParts = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number }>();
   const subagents = new Map<string, { parentToolCallId: string; name: string; parentSubagentRunId?: string; status: ThreadAssistantMessage["status"] }>();
   let status: ChatModelRunResult["status"];
   for (const event of events) {
@@ -115,6 +118,21 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
           if (!known || !next) break;
           known.content = next;
           known.parts[known.index] = { type: "data", name: ACTIVITY_PART_NAME, data: next };
+          break;
+        }
+        if (data.activityType === PLAN_ACTIVITY) {
+          // One plan part per run, where the plan first showed; each snapshot replaces it.
+          const plan = PlanActivitySchema.safeParse(data.content);
+          if (id === undefined || scope !== "" || !plan.success) break;
+          const known = planParts.get(id);
+          if (known && data.replace === false) break;
+          const part = { type: "data" as const, name: PLAN_PART_NAME, data: plan.data };
+          if (known) known.parts[known.index] = part;
+          else {
+            planParts.set(id, { parts, index: parts.length });
+            parts.push(part);
+          }
+          textIndices.delete(scope);
           break;
         }
         // As react-ag-ui does live: the activity is a data part of the message, after the call it shows.

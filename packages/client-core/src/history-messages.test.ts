@@ -34,4 +34,14 @@ describe("history message conversion", () => {
     expect(result.headId).toBe(id);
     expect(result.messages[0]?.message.metadata.custom).toEqual({ teachDraft });
   });
+
+  test("a stored plan opens its assistant message as the same part a live plan makes", () => {
+    const id = crypto.randomUUID();
+    const plan = { steps: [{ title: "Thu thập số liệu", status: "completed" as const }, { title: "Viết báo cáo", status: "in_progress" as const }] };
+    const result = toThreadMessages([{ id, role: "assistant", parentId: null, content: "Đang viết.", plan, createdAt: "2026-12-17T00:00:00Z", reactions: [] }], id);
+    expect(result.messages[0]?.message.content).toEqual([
+      { type: "data", name: "agui-activity/PLAN", data: plan },
+      { type: "text", text: "Đang viết." },
+    ]);
+  });
 });

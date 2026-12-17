@@ -1,6 +1,6 @@
 import { ProviderIdSchema, SUBAGENT_STATUSES, type StoredActivity, StoredActivitySchema, type StoredProviderState, type StoredSubagent, type StoredToolCall } from "@ownbot/contracts";
 import { AttachmentsSchema, BotMessageOriginSchema, StoredReasoningSchema, type Attachment, type BotMessageOrigin, type StoredReasoning } from "@ownbot/contracts";
-import { RichUiSurfaceSchema, type RichUiSurface, SkillDigestSchema } from "@ownbot/contracts";
+import { RichUiSurfaceSchema, type RichUiSurface, SkillDigestSchema, PlanActivitySchema, type PlanActivity } from "@ownbot/contracts";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool" | "reasoning";
 
@@ -27,6 +27,8 @@ export interface MessageContentFields {
   setup?: true;
   /** Assistant: the tool calls it made. */
   toolCalls?: StoredToolCall[];
+  /** Assistant, the first of its run: the latest plan the run showed (AG-UI PLAN activity); shown only, never in a transcript. */
+  plan?: PlanActivity;
   /** Assistant: committed rich UI, for display and text fallback. */
   surfaces?: RichUiSurface[];
   /** Tool: the call this result answers, the result, and why it failed. */
@@ -151,6 +153,8 @@ export function readMessageContent(content: unknown): MessageContentFields {
   if (typeof content.toolCallId === "string") fields.toolCallId = content.toolCallId;
   if (typeof content.content === "string") fields.toolContent = content.content;
   if (typeof content.error === "string") fields.toolError = content.error;
+  const plan = PlanActivitySchema.safeParse(content.plan);
+  if (plan.success) fields.plan = plan.data;
   const activity = StoredActivitySchema.safeParse(content.activity);
   if (activity.success) fields.activity = activity.data;
   const subagent = content.subagent;
@@ -189,6 +193,7 @@ export function toMessageContent(role: MessageRole, fields: MessageContentFields
     ...((role === "user" || role === "assistant") && fields.attachments?.length ? { attachments: fields.attachments } : {}),
     ...(role === "user" && fields.setup ? { setup: true } : {}),
     ...(role === "user" && fields.voice ? { voice: true } : {}),
+    ...(role === "assistant" && fields.plan ? { plan: PlanActivitySchema.parse(fields.plan) } : {}),
     ...(role === "assistant" && fields.surfaces?.length ? { surfaces: fields.surfaces } : {}),
     ...(role === "assistant" && fields.toolCalls?.length ? { toolCalls: fields.toolCalls.map(copyToolCall) } : {}),
     ...(role === "assistant" && fields.subagents?.length ? { subagents: fields.subagents.map(copySubagent) } : {}),

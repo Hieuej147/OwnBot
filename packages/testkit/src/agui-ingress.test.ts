@@ -197,6 +197,18 @@ describe("rebuilt frames", () => {
     expect(Object.fromEntries(ingress.dropped)).toEqual({ ACTIVITY_SNAPSHOT: 1, after_terminal: 1 });
   });
 
+  test("keeps a remote plan snapshot for the frame gate, without unknown fields; other generic activity stays dropped", () => {
+    const plan = { type: "ACTIVITY_SNAPSHOT", activityType: "PLAN", messageId: "plan-1", replace: true, content: { steps: [{ title: "Ship", status: "pending" }] } };
+    const { ingress, out, failure } = run([
+      plan, started, { ...plan, rawEvent: "private", timestamp: 1 },
+      { type: "ACTIVITY_DELTA", activityType: "PLAN", messageId: "plan-1", patch: [] },
+      { ...plan, messageId: 7 }, finished,
+    ]);
+    expect(failure).toBeUndefined();
+    expect(out).toEqual([plan, { type: "RUN_FINISHED", ...IDS, outcome: { type: "success" } }]);
+    expect(Object.fromEntries(ingress.dropped)).toEqual({ ACTIVITY_SNAPSHOT: 2, ACTIVITY_DELTA: 1 });
+  });
+
   test("retains native append patches for the surface gate", () => {
     const ingress = createIngress(IDS);
     ingress.accept(JSON.stringify({ type: "RUN_STARTED", ...IDS }));

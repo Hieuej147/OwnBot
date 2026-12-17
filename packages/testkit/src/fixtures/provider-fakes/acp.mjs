@@ -58,6 +58,10 @@ export function fakeAcp(send, log, argv, authFailure, signedInFromFile = false) 
     }
     update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "considering" } });
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `You said ${params.prompt.at(-1).text}. ` } });
+    if (scenario === "plan") {
+      update({ sessionUpdate: "plan", entries: [{ content: "Đọc ghi chú", priority: "high", status: "in_progress" }, { content: "Tóm tắt", priority: "medium", status: "pending" }] });
+      update({ sessionUpdate: "plan", entries: [{ content: "Đọc ghi chú", priority: "high", status: "completed" }, { content: "Tóm tắt", priority: "medium", status: "completed" }] });
+    }
     if (scenario === "native activity") {
       update({ sessionUpdate: "tool_call", toolCallId: "read", kind: "read", title: "Read notes", rawInput: { path: "/workspace/notes.md" }, status: "pending" });
       update({ sessionUpdate: "tool_call_update", toolCallId: "read", status: "in_progress" });
