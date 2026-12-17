@@ -4,7 +4,9 @@ import { IconChevronDown, IconPlayerStop } from "@tabler/icons-react";
 import { CHANNEL_ASSIGNMENT_LIMIT, plainMentionText, storedCallTarget, type AnswerQuestionBody, type ChannelTask, type ChannelWaitingItem } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
 import { taskStatusText } from "@ownbot/client-core";
-import { pausedGroups, workingSentence, type AwaitingGroup, type AwaitingState } from "@ownbot/client-core";
+import { pausedGroups, workingSentence, type AwaitingGroup, type AwaitingState, type LiveDraft, type LiveDraftTarget } from "@ownbot/client-core";
+import { useLiveDraft } from "../../lib/channels/live-draft";
+import { BotMessageText } from "./channel-history";
 import { cn } from "../../lib/utils";
 import { QuestionCard } from "../approvals/question-card";
 import { ConfirmCard } from "../approvals/confirm-card";
@@ -18,7 +20,41 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
  * waiting for and any stopped work.
  */
 
-/** One line under the history while members work: their faces and "Writer and Editor are working". */
+function stepText(draft: LiveDraft): string {
+  if (draft.step?.kind === "thinking") return "Thinking";
+  if (draft.step?.kind === "tool") return `Using ${draft.step.name}`;
+  return "Writing";
+}
+
+/** One member's reply as it is written. Nothing shows until it has text or a step; it goes when the run ends and the answer is posted. */
+function LiveReply({ target, bot, name }: { target: LiveDraftTarget; bot: Bot | undefined; name: string }) {
+  const draft = useLiveDraft(target.executionThreadId, target.runId);
+  if (!draft || draft.finished || (!draft.text && !draft.step)) return null;
+  return (
+    <li data-live-reply={target.id} aria-busy="true" className="flex gap-3">
+      {bot ? <Avatar bot={bot} size="sm" motion="working" /> : null}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <p className="flex items-baseline gap-2 text-sm">
+          <span className="font-medium text-foreground">{name}</span>
+          <span className="animate-pulse text-xs text-muted-foreground" data-live-step>{stepText(draft)}</span>
+        </p>
+        {draft.text ? <BotMessageText text={draft.text} /> : null}
+      </div>
+    </li>
+  );
+}
+
+/** Under the history: the replies members are writing now, streamed from their runs. */
+export function ChannelLiveReplies({ targets, botsById, name }: { targets: readonly LiveDraftTarget[]; botsById: ReadonlyMap<string, Bot>; name: (botId: string) => string }) {
+  if (targets.length === 0) return null;
+  return (
+    <ol aria-label="Replies being written" className="flex flex-col gap-4">
+      {targets.map((target) => <LiveReply key={`${target.id}@${target.runId}`} target={target} bot={botsById.get(target.recipientBotId)} name={name(target.recipientBotId)} />)}
+    </ol>
+  );
+}
+
+/** One line under the history while members work:their faces and "Writer and Editor are working". */
 export function ChannelActivity({ botIds, botsById, name }: { botIds: readonly string[]; botsById: ReadonlyMap<string, Bot>; name: (botId: string) => string }) {
   if (botIds.length === 0) return null;
   return (

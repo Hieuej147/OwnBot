@@ -28,7 +28,7 @@ function MessageText({ text }: { text: string }) {
  * Bot replies use the chat Markdown renderer and display mentions as @Name. Model-supplied
  * images render as links.
  */
-function BotMessageText({ text }: { text: string }) {
+export function BotMessageText({ text }: { text: string }) {
   return (
     <div data-message-text className="text-sm break-words">
       <TextMessagePartProvider text={plainMentionText(text)}>

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChannelTask } from "@ownbot/contracts";
-import { awaitingReplies, pausedGroups, stopTargets, workingBots, workingSentence } from "./channel-work.ts";
+import { awaitingReplies, LIVE_DRAFT_LIMIT, liveDraftTargets, pausedGroups, stopTargets, workingBots, workingSentence } from "./channel-work.ts";
 
 let next = 0;
 const id = () => `00000000-0000-4000-8000-${String(++next).padStart(12, "0")}`;
@@ -67,4 +67,16 @@ test("paused work shows once per tree, named by its top task, with every paused 
     { top: root, botIds: ["lead", "writer"], taskIds: [root.id, sub.id, nested.id] },
     { top: orphan, botIds: ["editor"], taskIds: [orphan.id] },
   ]);
+});
+
+test("live drafts follow running tasks with a run, oldest first, up to the limit", () => {
+  const running = Array.from({ length: LIVE_DRAFT_LIMIT + 1 }, (_, index) => task({ runId: id(), executionThreadId: id(), request: { ...task({}).request, seq: 10 - index } }));
+  const waiting = task({ runId: id(), executionThreadId: id(), waitingForPerson: true });
+  const queued = task({ status: "queued" });
+  const unstarted = task({ runId: null, executionThreadId: id() });
+  const done = task({ status: "completed", runId: id(), executionThreadId: id() });
+  const targets = liveDraftTargets([...running, waiting, queued, unstarted, done]);
+  expect(targets).toHaveLength(LIVE_DRAFT_LIMIT);
+  expect(targets.map((target) => target.id)).toEqual([...running].reverse().slice(0, LIVE_DRAFT_LIMIT).map((target) => target.id));
+  expect(targets[0]).toMatchObject({ runId: running.at(-1)!.runId, executionThreadId: running.at(-1)!.executionThreadId });
 });

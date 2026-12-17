@@ -32,6 +32,8 @@ let memberBots: Bot[];
 let channelState: { leadBotId: string | null; archivedAt: string | null; instructions: string; name: string };
 /** While set, every POST waits for it: a send stays in flight until the test releases it. */
 let hold: Promise<void> | null;
+/** Run event streams by path (GET /api/threads/:id/events): the test writes frames into them. */
+let runStreams: Map<string, ReadableStream<Uint8Array>>;
 function holdPosts() { let release!: () => void; hold = new Promise<void>((resolve) => { release = resolve; }); return () => { hold = null; release(); }; }
 const message = (text: string, author: ChannelMessage["author"], replyToMessageId: string | null = null, routing: ChannelMessage["routing"] = null): ChannelMessage =>
   ({ id: uuid(messages.length + 1), seq: messages.length + 1, author, text, kind: "message", replyToMessageId, tasks: [], routing, createdAt: at });
@@ -105,6 +107,8 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
     }
     return reply(200, tasks.get(taskId));
   }
+  const stream = runStreams.get(url.split("?")[0]!);
+  if (stream && method === "GET") return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
   return reply(404, { error: "not_found" });
 });
 
@@ -127,7 +131,7 @@ async function tick() { await settled(() => { for (const callback of [...interva
 
 let mounted: Mounted | undefined;
 beforeEach(() => {
-  messages = []; tasks = new Map(); dealtWith = new Set(); waitingItems = []; calls = []; sendFailure = null; networkFailures = 0; endOnRead = new Map(); memberBots = [writer, remote]; hold = null;
+  runStreams = new Map(); messages = []; tasks = new Map(); dealtWith = new Set(); waitingItems = []; calls = []; sendFailure = null; networkFailures = 0; endOnRead = new Map(); memberBots = [writer, remote]; hold = null;
   channelState = { leadBotId: null, archivedAt: null, instructions: "", name: "Launch" };
   intervals.clear();
   focusManager.setFocused(true);
@@ -547,4 +551,37 @@ test("a member's question is answered and removed in the group", async () => {
     [`/api/approvals/inbox/${interruptId}/answer`, { answers: [{ questionId: "q1", answer: "Blue" }] }],
   ]);
   expect(card()).toBeNull();
+});
+
+/** A run stream the test feeds frame by frame. */
+function runStream(threadId: string) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  runStreams.set(`/api/threads/${threadId}/events`, new ReadableStream({ start(given) { controller = given; } }));
+  const encoder = new TextEncoder();
+  return { send: async (event: Record<string, unknown>) => { await settled(() => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))); await flush(); } };
+}
+
+test("a running member's reply shows as it is written and goes when the run ends", async () => {
+  const asked = person(`${mentionTag(writer.name, writer.id)} plan the launch`);
+  messages.push(asked);
+  const running = { ...newTask(asked, "op-live", "admitted"), runId: uuid(901) };
+  tasks.set(running.id, running);
+  const run = runStream(uuid(900));
+  const container = await open();
+  const live = () => container.querySelector<HTMLElement>(`[data-live-reply="${running.id}"]`);
+  expect(live()).toBeNull();
+
+  await run.send({ type: "RUN_STARTED", threadId: uuid(900), runId: uuid(901) });
+  await run.send({ type: "TOOL_CALL_START", toolCallId: "call-1", toolCallName: "web_search" });
+  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Using web_search");
+  await run.send({ type: "TOOL_CALL_RESULT", messageId: "tool-1", toolCallId: "call-1", content: "ok" });
+  await run.send({ type: "TEXT_MESSAGE_START", messageId: "m1", role: "assistant" });
+  await run.send({ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Kế hoạch: " });
+  await run.send({ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "ra mắt thứ Hai." });
+  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Writing");
+  expect(live()?.querySelector("[data-message-text]")?.textContent).toContain("Kế hoạch: ra mắt thứ Hai.");
+  expect(calls.filter((call) => call.url.startsWith(`/api/threads/${uuid(900)}/events`)).map((call) => call.url)).toEqual([`/api/threads/${uuid(900)}/events?after=0&runId=${uuid(901)}`]);
+
+  await run.send({ type: "RUN_FINISHED", threadId: uuid(900), runId: uuid(901) });
+  expect(live()).toBeNull();
 });
