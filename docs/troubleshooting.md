@@ -42,6 +42,12 @@ The test harness accepts only a database named `ownbot_test` in `TEST_DATABASE_U
 | Provider sign-in fails or expires | Retry the connection from the provider page. Check the network path and confirm that the provider home volume persists across restarts. |
 | Screen disconnects after a restart | Reopen the panel to obtain a capability for the new computer generation. Check the HTTPS relay origin and proxy WebSocket forwarding. |
 
+## An update cannot pull an image
+
+The updater reports Docker's reason after four attempts. If downloads repeatedly fail with `connection reset by peer` on an IPv6 address, the host's IPv6 route to the registry download servers is unreliable. Every image is pinned by digest, so the network path does not change what is installed.
+
+If clients reach the host only through IPv4 or through a proxy such as Cloudflare, you can disable IPv6 on the host. First confirm that the hostname has no `AAAA` record pointing directly at the host, and that the provider firewall covers the addresses that stay enabled. Otherwise, fix the IPv6 route with your hosting provider. Then rerun the update.
+
 ## Egress is blocked
 
 A refusal with Web access off can mean a host is outside the bot’s configured list or the operator’s ceiling. Check both and keep the approved provider hosts in mind. An HTTP endpoint or a private address can also be blocked by the remote-agent or MCP origin policy. Match the exact origin, including scheme and port.

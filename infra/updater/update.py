@@ -11,8 +11,10 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "infra/compose"))
@@ -33,6 +35,11 @@ APP_SERVICES = ("caddy", "api", "worker")
 EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.-]+\.[A-Za-z0-9-]+")
 ASSIGNMENT = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Z][A-Z0-9_]*)[ \t]*=(.*)")
 GOOGLE_KEYS = ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET")
+PULL_ATTEMPTS = 4
+PULL_RETRY_SECONDS = (15, 30, 60)
+# Registry blob URLs carry signed query strings; keep only the scheme, host, and path.
+SIGNED_URL = re.compile(r"""(https?://)(?:[^\s/@"']*@)?([^\s?#"']*)(?:[?#][^\s"']*)?""")
+TERMINAL_CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 @contextmanager
@@ -124,9 +131,35 @@ def replace_pins(contents, manifest):
     return result + "".join(f"{key}={value}\n" for key, value in remaining.items())
 
 
+def pull_failure(stderr):
+    """Docker's last error line, without URL credentials, query strings, or terminal controls."""
+    lines = [line for line in (stderr or b"").decode(errors="replace").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    detail = SIGNED_URL.sub(lambda match: f"{match[1]}{match[2]}", TERMINAL_CONTROL.sub("", lines[-1]))
+    return "".join(character for character in detail if character.isprintable()).strip()[:300]
+
+
 def pull_images(manifest, computers):
+    # Docker keeps finished layers, so a retry resumes an interrupted download.
     for service in (release.SERVICES if computers else ("app", "edge")):
-        docker("pull", manifest.image(service), failure=f"Could not pull the pinned {service} image.", timeout=900)
+        for attempt in range(1, PULL_ATTEMPTS + 1):
+            try:
+                subprocess.run((*DOCKER, "pull", "--quiet", manifest.image(service)), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=TOOL_ENV, check=True, timeout=900)
+                break
+            except subprocess.CalledProcessError as error:
+                detail = pull_failure(error.stderr)
+            except subprocess.TimeoutExpired:
+                detail = "the download timed out"
+            except (OSError, ValueError):
+                raise ProofError(f"Could not pull the pinned {service} image.") from None
+            if attempt == PULL_ATTEMPTS:
+                reason = f" Docker reported: {detail}" if detail else ""
+                raise ProofError(f"Could not pull the pinned {service} image after {PULL_ATTEMPTS} attempts.{reason}")
+            print(f"Pulling the pinned {service} image failed (attempt {attempt} of {PULL_ATTEMPTS}). Retrying.",
+                  file=sys.stderr)
+            time.sleep(PULL_RETRY_SECONDS[attempt - 1])
 
 
 def require_cached_release(target, manifest, computers):
@@ -179,11 +212,12 @@ def apply(current, candidate):
     require_cached_release(target, current, computers)
     pins = replace_pins(ENV.read_text(), candidate)
     verify_checkout(candidate)
+    # Download first: a failed pull must not quiesce the running release for a backup.
+    pull_images(candidate, computers)
     command(("bash", str(ROOT / "apps/server/production/backup.sh"), "--quiesce"),
             "Pre-update backup failed. Inspect the deployment backup destination and settings.",
             env={**TOOL_ENV, **BACKUP_ENV, "DOCKER_HOST": DOCKER[2]}, timeout=3600)
     with exclusive(BACKUP_LOCK):
-        pull_images(candidate, computers)
         checkpoint(current, computers)
         try:
             git("switch", "--quiet", "--detach", "--no-overwrite-ignore", candidate.commit)

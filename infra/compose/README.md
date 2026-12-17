@@ -164,7 +164,7 @@ sudo systemd-run --wait --pipe --collect -p User=ownbot -p SupplementaryGroups=d
   /usr/bin/python3 -B /srv/ownbot/infra/updater/update.py apply
 ```
 
-Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest and checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
+Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest before the quiesced backup, so a failed download leaves the running release untouched. An interrupted pull is retried up to four times and resumes from the layers already downloaded. The final error includes Docker's reason without signed URL parameters. It then checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
 
 ```bash
 sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py rollback

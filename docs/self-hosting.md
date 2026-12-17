@@ -80,7 +80,7 @@ To go back, reopen ports 80 and 443 to direct traffic if you restricted them. Se
 
 ## Upgrade
 
-On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, takes a quiesced backup, pulls the pinned images, and lets Compose run the migration before application startup. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
+On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, pulls the pinned images, takes a quiesced backup, and lets Compose run the migration before application startup. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
 
 For a manual upgrade or a custom Compose deployment, follow these steps.
 
