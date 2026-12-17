@@ -17,6 +17,7 @@ import {
   RECALL_COLOUR_TURN, RECALL_GREEN_REPLY, RELEASE_CHAT_QUEUE_TURN, REMEMBER_GREEN_REPLY, REMEMBER_GREEN_TURN,
   REPORT_CONTENT, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT, WELCOME_SETUP,
   CHECK_SKILL_PLUGIN_TURN, SKILL_PLUGIN_ABSENT, SKILL_PLUGIN_LOADED,
+  TASK_REVIEW_BRIEF, TASK_REVIEW_RESULT,
   LOOPBACK, VAULT_ORIGIN, VAULT_PATH, VAULT_PROMPT, VAULT_REPLY, VAULT_VALUE,
 } from "../environment.ts";
 
@@ -70,6 +71,7 @@ export async function startFakeWorker() {
           ? ["/workspace/screenshot.png", "notes.txt"] : undefined,
         sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
         scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
+          if (text.endsWith(TASK_REVIEW_BRIEF)) return { reply: TASK_REVIEW_RESULT, taskResult: TASK_REVIEW_RESULT };
           if (text.endsWith(VAULT_PROMPT)) return { reply: VAULT_REPLY,
             vault: { name: "inventory", origin: VAULT_ORIGIN, url: `${VAULT_ORIGIN}${VAULT_PATH}` } };
           if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };

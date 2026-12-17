@@ -1,4 +1,4 @@
-import { queryKeys } from "@ownbot/client-core";
+import { queryKeys, taskKeys } from "@ownbot/client-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { hostTransport } from "../api/transport";
 import * as SecureStore from "expo-secure-store";
@@ -82,6 +82,9 @@ export function SessionRoot({ children }: { children: ReactNode }) {
     if (change.topic === "thread" || change.topic === "bots" || change.topic === "ready") {
       void client.invalidateQueries({ queryKey: mobileChatsKey, refetchType: "none" });
       void client.invalidateQueries({ queryKey: mobileBotsKey, refetchType: "none" });
+    }
+    if (change.topic === "tasks" || change.topic === "ready" || change.topic === "bots" || change.topic === "safety") {
+      void client.invalidateQueries({ queryKey: taskKeys.all });
     }
     if (change.topic === "channel") {
       void client.invalidateQueries({ queryKey: queryKeys.channels, exact: true });

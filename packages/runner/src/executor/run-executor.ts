@@ -1,3 +1,5 @@
+import { getThreadTask, listTaskUpdates } from "@ownbot/db";
+import { taskContext } from "./task-context.ts";
 import { remoteA2uiToolResult } from "../agui/a2ui-middleware.ts";
 import type { AttachmentStorage } from "../services/attachment-delivery.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
@@ -1278,6 +1280,7 @@ function playRun(
       let toolInstructions = "";
       const cli = !remote && !fixtureRuntime && !!input.bot.provider;
       const fixtureFileWrites = deps.attachmentStorage?.sandbox?.providerKind === "fake";
+      const personalTask = await getThreadTask(db, scope);
       let channelTask = false;
       let richUi = false;
       let richUiListed = false;
@@ -1299,7 +1302,7 @@ function playRun(
           input.userMessages.some((message) => !message.setup && !message.botMessage);
         remoteRichUi = remote && richUi;
         ({ registry, offered, instructions: toolInstructions } = runTools({
-          base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask, cli, remote, remoteData,
+          base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask, personalTask: Boolean(personalTask), cli, remote, remoteData,
           fixtureFileWrites, messagingTurn, richUi: remote ? richUi : richUiListed,
         }));
       }
@@ -1507,6 +1510,14 @@ function playRun(
           const block = messagingMemoryContextBlock(memories);
           if (runInput.cli) runInput.messagingMemoryBlock = block;
           else runInput.messages = withMemoryBlock(runInput.messages, block);
+        }
+        if (personalTask) {
+          const updates = await listTaskUpdates(db, { userId: scope.userId, taskId: personalTask.id }, 12);
+          const block = taskContext(personalTask.brief, personalTask.summary,
+            updates.filter(({ runId }) => runId !== null).map(({ text }) => text));
+          if (runInput.cli || remote) {
+            runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
+          } else runInput.messages = withMemoryBlock(runInput.messages, block);
         }
         await verifyLease?.(actionScope);
         // A run stopped before its runtime starts ends like a runtime that saw the stop. The abort

@@ -75,7 +75,7 @@ test("remote discovery indexes only tools in the remote policy catalog", async (
   const at = runTools({ remote: true, connectors: [], policy: defaultPolicy({
     personalRules: [{ id: "deny-title", effect: "deny", botId: null, label: "Deny title changes", match: { tools: ["rename_thread"] } }],
   }), mode: "always_allow", initiator: "person" });
-  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
+  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", "task_create", "task_propose_done", "task_update", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
   expect(await browse(at, TOOL_SEARCH, { query: "get_current_time" })).toMatchObject({ tools: [{ id: "get_current_time" }] });
   expect(await browse(at, TOOL_SEARCH, { query: "rename_thread" })).toMatchObject({ tools: [] });
   expect(await browse(at, TOOL_SEARCH, { query: "run_command" })).toMatchObject({ tools: [] });

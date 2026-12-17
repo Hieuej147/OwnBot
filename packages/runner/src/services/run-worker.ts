@@ -1,3 +1,4 @@
+import { dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
@@ -31,6 +32,19 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   // Recovery settles runs without finishRun; their held memory changes are dropped after it.
   const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
   const handlers: BackgroundJobHandlers = {
+    "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, async (tx, { bot, thread, text, source }) => {
+      try {
+        await admitRun(tx, {
+          actorId: scope.userId, bot, thread, runId: crypto.randomUUID(), webChat: true,
+          initiator: source === "person" ? "person" : "bot",
+          userMessages: [{ id: crypto.randomUUID(), text }],
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return false;
+        throw error;
+      }
+    }),
     "run.continue": async (scope, receipt) => {
       const renewInterval = leaseMs / 3;
       let renewAt = performance.now() + renewInterval;

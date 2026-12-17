@@ -57,3 +57,6 @@ export function assertE2eDatabaseUrl(value: string | undefined): asserts value i
 export const CHECK_SKILL_PLUGIN_TURN = "Check the skill plugin and allowlist for this turn.";
 export const SKILL_PLUGIN_LOADED = "The OwnBot skill plugin is loaded.";
 export const SKILL_PLUGIN_ABSENT = "The OwnBot skill plugin is absent.";
+
+export const TASK_REVIEW_BRIEF = "Prepare the sample review packet.";
+export const TASK_REVIEW_RESULT = "The sample packet is ready.";

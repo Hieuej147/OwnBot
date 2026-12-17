@@ -1,3 +1,4 @@
+import { taskThreadIsClosed } from "./task-activity.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition, publishThreadBotChange } from "./host-access.ts";
 import { and, eq, inArray, lte, or, sql } from "drizzle-orm";
@@ -77,6 +78,7 @@ export type BeginRunRefusal =
   | "interrupt_resolved"
   | "interrupt_expired"
   | "interrupt_invalid"
+  | "thread_archived"
   | "thread_busy"
   | "not_found";
 
@@ -193,6 +195,7 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
   return db.transaction(async (tx): Promise<BeginRunResult> => {
     if (!await lockActorAccess(tx, scope.userId)) return { ok: false, reason: "not_found" };
     await lockThreadForWrite(tx, scope);
+    if (await taskThreadIsClosed(tx, scope)) return { ok: false, reason: "thread_archived" };
     await expireThreadInterrupts(tx, scope);
 
     const pending = await tx

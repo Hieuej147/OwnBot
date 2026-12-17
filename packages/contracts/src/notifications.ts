@@ -12,12 +12,12 @@ export const MobilePushSettingsPatchSchema = MobilePushSettingsSchema.partial().
 );
 export type MobilePushSettings = z.infer<typeof MobilePushSettingsSchema>;
 export type MobilePushSettingsPatch = z.infer<typeof MobilePushSettingsPatchSchema>;
-export const MobilePushKindSchema = z.enum(["reply", "waiting", "routine"]);
+export const MobilePushKindSchema = z.enum(["reply", "waiting", "routine", "task_review"]);
 export type MobilePushKind = z.infer<typeof MobilePushKindSchema>;
-export const MOBILE_PUSH_CHANNELS = { reply: "messages", waiting: "attention", routine: "routines" } as const satisfies Record<MobilePushKind, keyof MobilePushSettings>;
+export const MOBILE_PUSH_CHANNELS = { reply: "messages", waiting: "attention", routine: "routines", task_review: "attention" } as const satisfies Record<MobilePushKind, keyof MobilePushSettings>;
 export const MobilePushDataSchema = z.object({
   threadId: z.string().uuid(), groupId: z.string().uuid().optional(), groupMessageId: z.string().uuid().optional(),
-  subjectId: z.string().uuid().optional(), kind: MobilePushKindSchema.optional(), unreadCount: z.number().int().nonnegative().optional(),
+  taskId: z.string().uuid().optional(), subjectId: z.string().uuid().optional(), kind: MobilePushKindSchema.optional(), unreadCount: z.number().int().nonnegative().optional(),
 }).strict();
 export type MobilePushData = z.infer<typeof MobilePushDataSchema>;
 export const AndroidHeadlessPushDataSchema = MobilePushDataSchema.extend({

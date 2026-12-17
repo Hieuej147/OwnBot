@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { queryKeys } from "@ownbot/client-core";
+import { queryKeys, taskKeys } from "@ownbot/client-core";
 import { afterEach, expect, test, vi } from "vitest";
 import { subscribeToChanges } from "./use-change-events";
 
@@ -52,6 +52,7 @@ test("bot, channel and computer activity events invalidate the matching queries"
   }
 
   expect(invalidate.mock.calls).toEqual([
+    [{ queryKey: taskKeys.all }],
     [{ queryKey: queryKeys.bots }],
     [{ queryKey: ["computer-activity"] }],
     [{ queryKey: queryKeys.channel(channelId) }],

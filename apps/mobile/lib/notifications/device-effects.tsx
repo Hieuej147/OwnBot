@@ -1,3 +1,5 @@
+import { taskHasNewActivity } from "@ownbot/client-core";
+import { readTask } from "../tasks/api";
 import * as Notifications from "expo-notifications";
 import { useEffect, useRef } from "react";
 import { foregroundRequest } from "../api/host";
@@ -62,14 +64,21 @@ export function useDismissReadNotifications(session: Session | undefined, regist
       for (const row of rows) {
         if (target && !matchesNotificationTarget(row.data, target)) continue;
         const destination = notificationTarget(row.data);
-        const key = "groupId" in destination ? `group:${destination.groupId}` : `thread:${destination.threadId}`;
+        const key = "taskId" in destination ? `task:${destination.taskId}` : "groupId" in destination ? `group:${destination.groupId}` : `thread:${destination.threadId}`;
         const batch = batches.get(key) ?? [];
         batch.push(row);
         batches.set(key, batch);
       }
       await Promise.allSettled([...batches.values()].map(async (batch) => {
-        const { groupId, threadId } = batch[0]!.data;
+        const { groupId, threadId, taskId } = batch[0]!.data;
         const dismiss = async (id: string) => { if (!signal.aborted) await Notifications.dismissNotificationAsync(id); };
+        if (taskId) {
+          const { task } = await readTask(read, taskId, signal);
+          await Promise.all(batch.filter(({ data }) => !taskHasNewActivity(task) || task.archivedAt ||
+            (data.kind === "task_review" && task.status !== "review") || (data.kind === "waiting" && task.status !== "needs_input"))
+            .map(({ identifier }) => dismiss(identifier)));
+          return;
+        }
         if (!groupId) {
           const chat = await getChat(read, threadId, signal);
           if (!chat.unread) await Promise.all(batch.map(({ identifier }) => dismiss(identifier)));
@@ -87,7 +96,7 @@ export function useDismissReadNotifications(session: Session | undefined, regist
     const unsubscribe = services.changes.subscribe((change) => {
       if (change.topic === "thread") void reconcile({ threadId: change.id }).catch(() => undefined);
       if (change.topic === "channel") void reconcile({ groupId: change.id }).catch(() => undefined);
-      if (change.topic === "ready" || change.topic === "safety") void reconcile().catch(() => undefined);
+      if (change.topic === "ready" || change.topic === "safety" || change.topic === "tasks") void reconcile().catch(() => undefined);
     });
     void reconcile().catch(() => undefined);
     return () => { controller.abort(); unsubscribe(); };

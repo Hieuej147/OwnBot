@@ -53,12 +53,14 @@ function ReadMarker({ id, history }: { id: string; history: ThreadHistoryRespons
 }
 
 /** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
-export default function Chat({ bot, motion, threadId, waitingApproval, groupChat }: {
+export default function Chat({ bot, motion, threadId, waitingApproval, groupChat, taskThread, readOnly }: {
   bot: Bot;
   motion: AvatarMotionId;
   threadId: string | undefined;
   waitingApproval?: boolean | undefined;
   groupChat?: boolean;
+  taskThread?: boolean;
+  readOnly?: boolean;
 }) {
   const { data, isFetchedAfterMount, isError } = useChatHistory(threadId, false, true);
   const secretRequests = useSecretRequests();
@@ -78,7 +80,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
                 <ChatSkeleton />
               </AuiIf>
               {opening && <ChatSkeleton />}
-              {!opening && !data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
+              {!taskThread && !opening && !data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
                 <EmptyChat bot={bot} motion={motion} />
               </AuiIf>}
               <TurnStepsProvider bot={bot} motion={activityMotion} waitingApproval={waitingApproval}>
@@ -91,19 +93,19 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
                 <ThreadActivity bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
               </TurnStepsProvider>
               <RunErrorNotice />
-              {threadId && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
+              {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
             </div>
           </ThreadPrimitive.Viewport>
         </div>
         <div className={cn(CONTENT_WIDTH, "pb-4 md:pb-6")}>
           {/* A remote agent's ask_user waits on the same live interrupt as a CLI bot's question. */}
-          {threadId && <WaitingForYou liveThreadId={threadId} botName={() => bot.name} />}
+          {threadId && !readOnly && <WaitingForYou liveThreadId={threadId} botName={() => bot.name} />}
           {secretRequests.requests.filter((request) => request.threadId === threadId).map((request) => (
             <SecretRequestCard key={request.id} request={request} answer={secretRequests.answer} />
           ))}
           <AwaitingReplies />
-          <Composer opening={opening} busyMessageMode={bot.busyMessageMode} groupChat={groupChat}
-            canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />
+          {!readOnly && <Composer opening={opening} busyMessageMode={bot.busyMessageMode} groupChat={groupChat}
+            canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />}
         </div>
       </ThreadPrimitive.Root>
     </PageReplyContext.Provider></ThreadReactionsProvider>

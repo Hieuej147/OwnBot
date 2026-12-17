@@ -1,3 +1,4 @@
+import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
@@ -268,7 +269,7 @@ export const mobilePushEvents = pgTable("mobile_push_events", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
   subjectId: uuid("subject_id").notNull(),
-  kind: text("kind").$type<"waiting" | "reply" | "routine">().notNull(),
+  kind: text("kind").$type<MobilePushKind>().notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique("mobile_push_event_subject_unique").on(table.threadId, table.kind, table.subjectId),
@@ -2375,3 +2376,50 @@ export type AuditEvent = typeof auditEvents.$inferSelect;
 export type NewAuditEvent = typeof auditEvents.$inferInsert;
 export type ExternalEffect = typeof externalEffects.$inferSelect;
 export type RunInterrupt = typeof runInterrupts.$inferSelect;
+
+export const tasks = pgTable("tasks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  botId: uuid("bot_id").notNull(),
+  // A member can use a granted bot while the execution thread remains the member's.
+  botOwnerId: uuid("bot_owner_id").notNull(),
+  title: text("title").notNull(),
+  brief: text("brief").notNull(),
+  state: text("state").$type<Task["state"]>().notNull().default("open"),
+  source: text("source").$type<Task["source"]>().notNull(),
+  executionThreadId: uuid("execution_thread_id").notNull().unique(),
+  scheduleId: uuid("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
+  summary: text("summary"),
+  seenAt: timestamp("seen_at", { withTimezone: true }),
+  lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
+}, (table) => [
+  unique("tasks_update_scope_unique").on(table.id, table.userId, table.executionThreadId),
+  foreignKey({ name: "tasks_bot_scope_fk", columns: [table.botId, table.botOwnerId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
+  foreignKey({ name: "tasks_thread_scope_fk", columns: [table.executionThreadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),
+  index("tasks_user_activity_idx").on(table.userId, table.lastActivityAt.desc(), table.id),
+  check("tasks_state_check", oneOf(table.state, TASK_STATES)),
+  check("tasks_source_check", oneOf(table.source, TASK_SOURCES)),
+  check("tasks_title_check", sql`char_length(${table.title}) between 1 and 200`),
+  check("tasks_brief_check", sql`char_length(${table.brief}) between 1 and 20000`),
+  check("tasks_summary_check", sql`char_length(${table.summary}) <= 2000`),
+]);
+
+export const taskUpdates = pgTable("task_updates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  taskId: uuid("task_id").notNull(),
+  userId: uuid("user_id").notNull(),
+  executionThreadId: uuid("execution_thread_id").notNull(),
+  kind: text("kind").$type<(typeof TASK_UPDATE_KINDS)[number]>().notNull(),
+  text: text("text").notNull(),
+  runId: uuid("run_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  foreignKey({ name: "task_updates_task_scope_fk", columns: [table.taskId, table.userId, table.executionThreadId], foreignColumns: [tasks.id, tasks.userId, tasks.executionThreadId] }).onDelete("cascade"),
+  foreignKey({ name: "task_updates_run_scope_fk", columns: [table.executionThreadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
+  index("task_updates_task_created_idx").on(table.userId, table.taskId, table.createdAt.desc(), table.id),
+  check("task_updates_kind_check", oneOf(table.kind, TASK_UPDATE_KINDS)),
+  check("task_updates_text_check", sql`char_length(${table.text}) between 1 and 20000`),
+]);

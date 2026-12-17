@@ -39,3 +39,16 @@ test("dismisses all alerts for the open group and only direct alerts for the ope
   expect(matchesNotificationTarget({ threadId }, { threadId })).toBe(true);
   expect(matchesNotificationTarget({ threadId }, undefined)).toBe(false);
 });
+
+test("opens task review and attention alerts in the task screen", () => {
+  const taskId = "44444444-4444-4444-8444-444444444444";
+  for (const kind of ["task_review", "waiting"] as const) {
+    const data = notificationThread({ threadId, taskId, kind }, registration, registration);
+    expect(notificationTarget(data!)).toEqual({ taskId });
+    expect(openNotificationTarget(`/tasks/${taskId}`)).toEqual({ taskId });
+    expect(matchesNotificationTarget(data!, { taskId })).toBe(true);
+    expect(matchesNotificationTarget(data!, { threadId })).toBe(false);
+  }
+  expect(openNotificationTarget("/tasks/not-an-id")).toBeUndefined();
+  expect(notificationThread({ threadId, taskId: "bad", kind: "task_review" }, registration, registration)).toBeUndefined();
+});

@@ -27,6 +27,12 @@ Digest reports reach the app in one daily notification per bot. The host can set
 
 For work that needs your sign-off, the agent can request completion in an immediate report. Open **Needs you** to see completion proposals from all your chats and confirm the ones you have reviewed.
 
+## Create tasks from a check-in
+
+For a bot routine, choose **Use task check-in prompt** or write an instruction that tells the bot when to call `task_create`. Name the sources it should check and the follow-up that warrants a task. The resulting work appears in **Tasks → Scheduled** with the routine that created it.
+
+Each task has its own conversation with the assigned bot. Open the task to reply, review progress, or stop a run. When a bot proposes a result, choose **Mark as done** or **Request changes**. Task review alerts use the phone’s **Attention** notification setting.
+
 ## Run on an event
 
 Use the bot’s integration settings to set up a webhook or Git event. Store the generated secret securely and configure the sender. Enable the matching trigger on the routine. Webhook and Git event runs use the bot’s model and thinking settings.

@@ -38,9 +38,12 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/channels/:id/read-state`, `POST /api/channels/:id/read-state` | Parse `ChannelReadPositionSchema`. POST uses `ReadThroughBodySchema` and advances through the latest message sequence the client displayed. A persisted change emits the existing `channel` hint to the owner. |
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
+| `GET /api/tasks?scope=active\|scheduled\|done\|archived` | `TaskListSchema` includes server-derived status and schedule records for linked tasks in the Scheduled view. |
+| `POST /api/tasks`, `GET /api/tasks/:id` | Send `CreateTaskInputSchema` on creation. Both endpoints return `TaskDetailSchema`, including the execution thread ID. |
+| `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
-| `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. |
+| `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. On `{"topic":"tasks"}`, refresh task lists and details. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. |
 | `GET /api/vault/requests`, `POST /api/vault/requests/:interruptId/answer` | `SecretRequestsResponseSchema` lists protected chat requests. Send `AnswerSecretBodySchema` in a dedicated HTTPS request. A successful answer returns 204. An unavailable request returns 404. Clients without protected input can omit these endpoints. |

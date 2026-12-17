@@ -7,6 +7,7 @@ import { lockThreadForWrite } from "./threads.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 import { withRunLease } from "./run-leases.ts";
 import { wakeBotWaits, wokenWaitsText } from "./bot-waits.ts";
+import { recordTaskThreadActivity } from "./task-activity.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
 /** Called inside admission's transaction; the durable input and queue intent cannot split. */
@@ -19,6 +20,7 @@ export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, v
   if (!row) throw new Error("Execution intent requires a queued owned run");
   await stageBackgroundJob(tx, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
   await publishThreadChanges(tx, [scope.threadId]);
+  await recordTaskThreadActivity(tx, scope);
 }
 
 export async function loadExecutionIntent(db: Db, scope: RunScope): Promise<ExecutionIntent | undefined> {
@@ -73,19 +75,23 @@ export async function promoteQueuedRoutineExecutions(db: Db): Promise<void> {
 }
 
 /** The occurrence ledger is diagnostic; the run lease is the sole execution authority. */
-export async function markRoutineExecutionStarted(db: Db, scope: RunLease): Promise<void> {
+export async function getRunRoutineLinks(db: Db | DbTransaction, scope: RunScope) {
   const [row] = await db.select({ scheduleId: routineTasks.scheduleId }).from(runs)
     .innerJoin(routineTasks, and(eq(routineTasks.id, runs.taskId), eq(routineTasks.threadId, runs.threadId)))
     .where(and(eq(routineTasks.userId, scope.userId), eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId)));
   const links = await db.select({ id: scheduleFires.scheduleId }).from(scheduleFires).where(and(eq(scheduleFires.userId, scope.userId), eq(scheduleFires.runId, scope.runId), eq(scheduleFires.runThreadId, scope.threadId)));
-  const ids = [...new Set([...links.map((link) => link.id), ...(row?.scheduleId ? [row.scheduleId] : [])])].sort();
+  return { primary: row?.scheduleId ?? null, ids: [...new Set([...links.map((link) => link.id), ...(row?.scheduleId ? [row.scheduleId] : [])])].sort() };
+}
+
+export async function markRoutineExecutionStarted(db: Db, scope: RunLease): Promise<void> {
+  const { ids, primary } = await getRunRoutineLinks(db, scope);
   if (!ids.length) return;
   await db.transaction(async (tx) => {
     // Occurrence producers lock schedule before thread; keep that order during the cutover.
     await tx.select({ id: schedules.id }).from(schedules).where(and(eq(schedules.userId, scope.userId), inArray(schedules.id, ids))).orderBy(schedules.id).for("update");
     await withRunLease(tx, scope, scope, async (write) => {
       await write.update(scheduleFires).set({ status: "started", reason: null, leaseUntil: null, leaseToken: null })
-        .where(and(eq(scheduleFires.userId, scope.userId), inArray(scheduleFires.scheduleId, ids), eq(scheduleFires.runId, scope.runId), or(eq(scheduleFires.runThreadId, scope.threadId), and(isNull(scheduleFires.runThreadId), row?.scheduleId ? eq(scheduleFires.scheduleId, row.scheduleId) : sql`false`)), eq(scheduleFires.status, "pending")));
+        .where(and(eq(scheduleFires.userId, scope.userId), inArray(scheduleFires.scheduleId, ids), eq(scheduleFires.runId, scope.runId), or(eq(scheduleFires.runThreadId, scope.threadId), and(isNull(scheduleFires.runThreadId), primary ? eq(scheduleFires.scheduleId, primary) : sql`false`)), eq(scheduleFires.status, "pending")));
       await write.update(schedules).set({ enabled: false })
         .where(and(eq(schedules.userId, scope.userId), inArray(schedules.id, ids), isNull(schedules.nextRunAt), eq(schedules.webhookEnabled, false), eq(schedules.githubEnabled, false), isNull(schedules.messageProvider)));
     }, { allowStop: true });

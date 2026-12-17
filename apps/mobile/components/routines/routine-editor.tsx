@@ -1,5 +1,5 @@
 import { defaultPreset, localTimezone } from "@ownbot/client-core";
-import { ThinkingLevelSchema, type Schedule } from "@ownbot/contracts";
+import { TASK_CHECK_IN_PROMPT, ThinkingLevelSchema, type Schedule } from "@ownbot/contracts";
 import { useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { createRoutine, routineFailure, updateRoutine } from "../../lib/routines/api";
@@ -58,6 +58,8 @@ export function RoutineEditor({ routine, botId, channelId, onDone }: {
       <TextField label="Name" testID="routine-name" maxLength={200} editable={!saving} value={form.name} onChangeText={(name) => update({ name })} />
       <TextField label="Instruction" testID="routine-prompt" placeholder="What should the bot do each time?" maxLength={16_384} lines={5} editable={!saving}
         value={form.prompt} onChangeText={(prompt) => update({ prompt })} />
+      {!channelId && !form.prompt.trim() && <Button label="Use task check-in prompt" secondary disabled={saving}
+        onPress={() => update({ prompt: TASK_CHECK_IN_PROMPT })} />}
       <View className="gap-3">
         <Text accessibilityRole="header" className="font-medium text-foreground">When to run</Text>
         {fixed ? <Text className="text-muted-foreground">{fixed === "once"

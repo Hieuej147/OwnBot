@@ -3,7 +3,7 @@ import type { Db, DbTransaction } from "../client.ts";
 import { botAccessCondition, getAccessibleBot } from "./host-access.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { IsolationError } from "../scope.ts";
-import { botInboxes, bots, channelBotThreads, schedules, threads, type NewThread, type Thread } from "../schema.ts";
+import { botInboxes, bots, channelBotThreads, schedules, tasks, threads, type NewThread, type Thread } from "../schema.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
 export interface CreateThreadInput {
@@ -207,12 +207,14 @@ function activeInboxGuard() {
 }
 
 /**
- * A channel's execution thread keeps every task of its channel/bot pair, so it is never archived or
- * deleted, and it is not listed as a chat.
+ * Execution threads are reached from their group or task. Only explicit thread operations
+ * that also work from Tasks may opt in to task execution threads.
  */
-export function channelThreadGuard() {
+export function channelThreadGuard(options?: { includeTaskThreads: true }) {
   return sql`not exists (select 1 from ${channelBotThreads}
-    where ${channelBotThreads.threadId} = ${threads.id} and ${channelBotThreads.userId} = ${threads.userId})`;
+    where ${channelBotThreads.threadId} = ${threads.id} and ${channelBotThreads.userId} = ${threads.userId})
+    and ${options?.includeTaskThreads ? sql`true` : sql`not exists (select 1 from ${tasks}
+      where ${tasks.executionThreadId} = ${threads.id} and ${tasks.userId} = ${threads.userId})`}`;
 }
 
 /** Archives a non-archived thread of the user; undefined when nothing was archived. */

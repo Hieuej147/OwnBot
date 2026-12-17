@@ -1,3 +1,4 @@
+import { recordTaskThreadActivity } from "./task-activity.ts";
 import { actorAccessCondition } from "./actor-access.ts";
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import { SHARED_CLI_PROVIDERS, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
@@ -94,6 +95,7 @@ export async function publishThreadBotChange(tx: DbTransaction, scope: { userId:
   if (thread) {
     await publishBotChanges(tx, [thread.botId]);
     await publishChanges(tx, [threadChange(thread)]);
+    await recordTaskThreadActivity(tx, scope);
   }
 }
 

@@ -1,3 +1,4 @@
+import { TASK_TOOLS } from "./tasks.ts";
 import type { ProviderId } from "./providers.ts";
 import { FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL } from "./api-keys.ts";
 
@@ -43,7 +44,7 @@ export function isProviderSessionTool(provider: ProviderId, name: string, input:
  * corresponding OwnBot tools.
  */
 export const CLI_NATIVE_TOOLS = SANDBOX_TOOLS;
-export const SHARED_CLI_TOOLS: readonly string[] = ["ask_user", "rename_thread", REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, LIST_SECRETS_TOOL, FORGET_SECRET_TOOL];
+export const SHARED_CLI_TOOLS: readonly string[] = [...TASK_TOOLS, "ask_user", "rename_thread", REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, LIST_SECRETS_TOOL, FORGET_SECRET_TOOL];
 
 export const OWNBOT_TOOL_NAMESPACES = ["ownbot", "ownbot_browser"] as const;
 export type OwnBotToolNamespace = (typeof OWNBOT_TOOL_NAMESPACES)[number];

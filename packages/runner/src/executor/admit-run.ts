@@ -1,3 +1,4 @@
+import { reopenTaskForReply } from "@ownbot/db";
 import { EventType } from "@ag-ui/core";
 import { ExecutionIntentSchema, shortThreadTitle } from "@ownbot/contracts";
 import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, keepChatAttachments, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
@@ -81,6 +82,7 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
         const title = shortThreadTitle(first.text) ?? shortThreadTitle(first.attachments?.[0]?.name ?? "");
         if (title !== undefined) await setFirstMessageTitle(tx, { ...scope, title });
       }
+      if (intent.initiator === "person" && intent.userMessages.length > 0) await reopenTaskForReply(tx, scope);
       await storeExecutionIntent(tx, scope, intent);
       await inheritMessagingRunOrigin(tx, scope, [...admitted.resumed.map((call) => call.interruptedRunId), ...admitted.remote.map((call) => call.interruptedRunId)]);
     },

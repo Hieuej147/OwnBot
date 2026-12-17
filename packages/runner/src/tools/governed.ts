@@ -6,6 +6,7 @@ import {
   type AuditTarget,
   ASK_USER_TOOL,
   REPORT_ROUTINE_OUTCOME_TOOL,
+  TASK_TOOLS,
   REQUEST_SECRET_TOOL,
   SECRET_REQUEST_TOOL,
   FORGET_SECRET_TOOL,
@@ -64,6 +65,7 @@ type RuntimeToolContext = {
   initiator: InitiatorKind;
   hasLease?: boolean;
   channelTask?: boolean;
+  personalTask?: boolean;
   messagingTurn?: boolean;
   cli?: boolean;
   richUi?: boolean;
@@ -71,7 +73,7 @@ type RuntimeToolContext = {
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
   const outside: readonly string[] = [
@@ -88,6 +90,7 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     // its owner.
     ...(messagingTurn ? BOT_MEMORY_TOOLS : MESSAGING_MEMORY_TOOLS),
     ...(messagingTurn ? [ATTACH_FILES_TOOL, ...SKILL_WRITE_TOOLS] : []),
+    ...(messagingTurn ? TASK_TOOLS : personalTask === false ? TASK_TOOLS.slice(1) : []),
     ...(initiator === "routine" && !channelTask && !messagingTurn ? [] : [REPORT_ROUTINE_OUTCOME_TOOL]),
     // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
     ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL]),
@@ -107,6 +110,7 @@ export function runTools(input: {
   hasLease?: boolean;
   /** The run answers a channel task (its thread is a channel execution thread). */
   channelTask?: boolean;
+  personalTask?: boolean;
   /** The run has a verified Slack or Teams origin. */
   messagingTurn?: boolean;
   /** The bot runs a CLI agent (a provider), not the API loop. */
@@ -120,7 +124,7 @@ export function runTools(input: {
 }): RunToolContext {
   const configured = input.base ?? toolRegistry;
   const remoteTools: readonly string[] = [
-    "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, ...HISTORY_TOOLS,
+    ...TASK_TOOLS, "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, ...HISTORY_TOOLS,
     ...(input.remoteData?.has("memory") ? BOT_MEMORY_TOOLS : []),
     ...(input.remoteData?.has("skills") ? [...SKILL_READ_TOOLS, ...SKILL_WRITE_TOOLS] : []),
     ...CLI_NATIVE_TOOLS, "browser_navigate", "browser_snapshot", "browser_act", "computer_act", "request_takeover",

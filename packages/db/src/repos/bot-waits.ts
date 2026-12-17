@@ -1,6 +1,8 @@
+import { publishTasksChange, recordTaskThreadActivity } from "./task-activity.ts";
+import { stageMobilePush } from "./mobile-push.ts";
 import { and, count, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
-import { botWaits, bots, channelBotThreads, messages, runs, schedules, threads } from "../schema.ts";
+import { botWaits, bots, channelBotThreads, messages, runs, schedules, tasks, threads } from "../schema.ts";
 import { TERMINAL_RUN_STATUSES } from "./run-result.ts";
 
 export const BOT_WAIT_LIMIT: number = 17;
@@ -71,6 +73,9 @@ export async function openBotWait(db: Db, input: { userId: string; botId: string
       userId: input.userId, botId: input.botId, scheduleId: input.scheduleId ?? null, requestThreadId: input.threadId,
       requestText: request, note: input.note,
     }).returning();
+    await recordTaskThreadActivity(tx, input);
+    const [task] = await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.userId, input.userId), eq(tasks.executionThreadId, input.threadId)));
+    if (task) await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: wait!.id, kind: "waiting" });
     return { status: "opened", wait: wait!, open: open!.n + 1 };
   });
 }
@@ -84,10 +89,13 @@ export function listBotWaits(db: Db | DbTransaction, input: { userId: string; bo
 
 /** close_wait, or the person cancels it. False when it is not an open wait of this bot (or user). */
 export async function closeBotWait(db: Db, input: { userId: string; id: string; botId?: string }): Promise<boolean> {
-  const closed = await db.delete(botWaits)
-    .where(and(eq(botWaits.userId, input.userId), eq(botWaits.id, input.id), input.botId ? eq(botWaits.botId, input.botId) : undefined))
-    .returning({ id: botWaits.id });
-  return closed.length > 0;
+  return db.transaction(async (tx) => {
+    const [closed] = await tx.delete(botWaits)
+      .where(and(eq(botWaits.userId, input.userId), eq(botWaits.id, input.id), input.botId ? eq(botWaits.botId, input.botId) : undefined))
+      .returning({ threadId: botWaits.requestThreadId });
+    if (closed?.threadId) await publishTasksChange(tx, input.userId);
+    return Boolean(closed);
+  });
 }
 
 /**

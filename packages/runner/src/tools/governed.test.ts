@@ -39,6 +39,9 @@ const scope = {
 /** Valid input for every registry tool; a tool added without one fails the coverage test. */
 const SAMPLE_INPUT: Record<string, unknown> = {
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
+  task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
+  task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
+  task_propose_done: { result: "Báo cáo đã sẵn sàng." },
   ask_user: { questions: [{ question: "Which colour?" }] },
   ask_ui: { block: { type: "confirm", title: "Publish?", actions: [{ id: "publish", label: "Publish" }] } },
   rename_thread: { title: "Kế hoạch tuần 🚀" },
@@ -623,7 +626,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_create", "task_propose_done", "task_update", "update_channel", "update_skill"]);
   });
 });
 

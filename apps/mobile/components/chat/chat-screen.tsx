@@ -1,9 +1,9 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react-native";
 import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
-import type { ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
+import type { Task, ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
@@ -43,7 +43,7 @@ export function ChatRoute() {
   return id && signedIn ? <OpenChat key={id} id={id} /> : null;
 }
 
-function OpenChat({ id }: { id: string }) {
+export function OpenChat({ id, task, taskPanel }: { id: string; task?: Task; taskPanel?: ReactNode }) {
   const router = useRouter();
   const focused = useIsFocused();
   const client = useQueryClient();
@@ -75,7 +75,7 @@ function OpenChat({ id }: { id: string }) {
     });
   }, [changes, focused, foreground, id, refetch]);
 
-  function back() { if (router.canGoBack()) router.back(); else router.replace("/"); }
+  function back() { if (router.canGoBack()) router.back(); else router.replace(task ? "/tasks" : "/"); }
 
   const listed = client.getQueryData<InfiniteData<ThreadPage>>(mobileChatsKey)?.pages
     .flatMap(({ threads }) => threads).find((thread) => thread.id === id);
@@ -83,8 +83,8 @@ function OpenChat({ id }: { id: string }) {
   return (
     <SafeArea className="flex-1 bg-background">
       {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
-        focused={focused} onBack={back} initial={cached?.history} /> : <>
-        <ScreenHeader title="Chat" back={back} />
+        focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} /> : <>
+        <ScreenHeader title={task?.title ?? "Chat"} back={back} />
         {chat.isError ? <View className="gap-2 px-4 py-2">
           <Text accessibilityRole="alert" className="text-destructive">
             {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
@@ -103,13 +103,15 @@ function VisibleRunInterrupt({ id, onVisible }: { id: string | undefined; onVisi
   return null;
 }
 
-export function ChatScreen({ thread, request, foreground, focused, onBack, initial }: {
+export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel }: {
   thread: ThreadRecord;
   request: HostRequest;
   foreground: AbortSignal | undefined;
   focused: boolean;
   onBack: () => void;
   initial?: ThreadHistoryResponse;
+  task?: Task | undefined;
+  taskPanel?: ReactNode;
 }) {
   const { changes, saved, attachmentDrafts } = useSessionServices();
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
@@ -127,9 +129,10 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   const delivery = target?.kind === "delivery" ? chat.readView?.mailbox?.find((item) => item.deliveryId === target.id) : undefined;
   const readPosition = chat.readView?.readPosition;
   const displayed = interruptId ? !!waiting : readPosition !== undefined && visibleSeq === readPosition.seq;
-  const suppressRead = useChatRead(thread.id, readPosition, focused, foreground, request, displayed && !options && !calling);
+  const suppressRead = useChatRead(thread.id, readPosition, focused, foreground, request, displayed && !task && !options && !calling);
   const endCall = useCallback(() => setCalling(false), []);
   const voice = useVoiceStatus().data?.enabled === true;
+  const readOnly = task && (task.archivedAt || task.state === "done" || task.state === "cancelled");
   const loading = showInitialLoading({
     isPending: !!foreground && !chat.ready && !chat.error && !chat.missing,
     hasContent: initial !== undefined || chat.showingSaved || chat.historyVersion > 0,
@@ -138,9 +141,9 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   return (
     <AssistantRuntimeProvider runtime={chat.runtime}>
       <VisibleRunInterrupt id={interruptId} onVisible={setVisibleInterruptId} />
-      <ScreenHeader title={thread.title || "Chat"} back={onBack}>
-        {voice && chat.ready && <IconButton icon="phone" label="Start voice call" testID="chat-call" onPress={() => { void allowMicrophone().then((granted) => { if (granted) setCalling(true); }); }} />}
-        <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />
+      <ScreenHeader title={task?.title ?? (thread.title || "Chat")} back={onBack}>
+        {!task && voice && chat.ready && <IconButton icon="phone" label="Start voice call" testID="chat-call" onPress={() => { void allowMicrophone().then((granted) => { if (granted) setCalling(true); }); }} />}
+        {task ? taskPanel : <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />}
       </ScreenHeader>
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead} />}
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
@@ -159,9 +162,9 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
           <Text className="text-foreground">{chat.error.hint}</Text>
         </View>
       )}
-      <ChatComposer thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion}
+      {!readOnly && <ChatComposer thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion}
         foreground={foreground} queue={chat.readView?.queue}
-        canStop={chat.canStop} stop={() => { void chat.stop(); }} />
+        canStop={chat.canStop} stop={() => { void chat.stop(); }} />}
     </AssistantRuntimeProvider>
   );
 }

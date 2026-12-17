@@ -36,6 +36,7 @@ vi.mock("@ownbot/db", async (importOriginal) => ({
   cancelCliApproval: vi.fn(async () => {}),
   isChannelExecutionThread: vi.fn(async () => false),
   getMessagingRunSource: vi.fn(async () => undefined),
+  getThreadTask: vi.fn(async () => undefined),
   loadPolicy: vi.fn(async () => defaultPolicy()),
   loadTurnMemoryContext: vi.fn(async () => ({ current, delivered: current })),
   finishRun: vi.fn(async (_db, input: { to: Run["status"] }) => ({ ok: true, run: { status: input.to } as Run, events: [] })),

@@ -28,5 +28,6 @@ secrets.ts
 skill-learning.ts
 skills.ts
 step-label.ts
+tasks.ts
 teach-task.ts
 tool-catalog.ts

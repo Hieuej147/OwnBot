@@ -1,7 +1,7 @@
 import NotificationTargets from "./notification-targets";
 import { useId, useState, type ReactNode } from "react";
 import { IconAdjustmentsHorizontal, IconClock, IconGitBranch, IconMessage, IconPlus, IconWorld, IconX } from "@tabler/icons-react";
-import { ThinkingLevelSchema, type Schedule, type MessagingProvider, type ThinkingLevel } from "@ownbot/contracts";
+import { TASK_CHECK_IN_PROMPT, ThinkingLevelSchema, type Schedule, type MessagingProvider, type ThinkingLevel } from "@ownbot/contracts";
 import type { Thread } from "../../../api/threads";
 import { createRoutine, updateRoutine } from "../../../api/routines";
 import { useAccountTimezone } from "../../../lib/routines/account-timezone";
@@ -78,6 +78,9 @@ export default function RoutineForm({ botId, routine, initial, threads, channelI
     <fieldset disabled={busy} className="grid min-w-0 gap-4">
       {label("Name", "name", <Input id={`${id}-name`} required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />)}
       {label("Instruction", "prompt", <textarea id={`${id}-prompt`} required maxLength={16384} placeholder="What should the bot do each time this runs?" className={`${fieldClassName} min-h-24 py-2`} value={prompt} onChange={(e) => setPrompt(e.target.value)} />)}
+
+      {!channelId && !prompt.trim() && <Button type="button" variant="outline" size="sm" className="justify-self-start"
+        onClick={() => setPrompt(TASK_CHECK_IN_PROMPT)}>Use task check-in prompt</Button>}
 
       <section aria-label="When to run" className="grid gap-2">
         <div className="flex items-baseline gap-2 text-sm"><span className="font-medium">When to run</span>{!readOnlyTiming && schedules.length > 0 && <span className="text-xs text-muted-foreground">{timezone}</span>}</div>

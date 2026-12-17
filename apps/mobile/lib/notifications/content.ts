@@ -1,3 +1,4 @@
+import { readTask } from "../tasks/api";
 import { plainMentionText, ThreadHistoryResponseSchema, type MobilePushData, type MobilePushKind } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { hostJson } from "../api/json";
@@ -20,6 +21,11 @@ export function notificationPreview(markdown: string): string {
 }
 
 export async function readNotificationContent(request: HostRequest, data: MobilePushData, fallback: string, signal: AbortSignal) {
+  if (data.taskId) {
+    const { task, updates } = await readTask(request, data.taskId, signal);
+    const proposal = data.kind === "task_review" ? updates.find(({ id }) => id === data.subjectId) : undefined;
+    return { title: task.title, body: notificationPreview(proposal?.text ?? "") || fallback };
+  }
   if (data.groupId) {
     const [group, message] = await Promise.all([
       readGroup(request, data.groupId, signal),

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { RUN_STATUSES } from "./run-status.ts";
+export const TASK_CHECK_IN_PROMPT = "Check the sources I specify for new work. When you find a concrete follow-up, use task_create to give it a title and a self-contained brief. Avoid duplicates and finish quietly when there is nothing to do.";
+
 export const REPORT_ROUTINE_OUTCOME_TOOL = "report_outcome";
 export const RoutineOutcomeSchema = z.object({
   notify: z.boolean().describe("Whether this routine has an update worth surfacing."),

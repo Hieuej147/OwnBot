@@ -1,6 +1,7 @@
+import TasksPage, { TaskPage } from "./pages/tasks/tasks-page";
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, Navigate, Outlet, Route, RouterProvider, createRoutesFromElements, useLocation } from "react-router-dom";
-import { legacyRedirect, paths } from "./app/routes";
+import { legacyRedirect, paths, readTaskId } from "./app/routes";
 import { useShellNavigation } from "./app/use-shell-navigation";
 import AppLayout from "./pages/app-layout";
 import ChatPage from "./pages/chat/chat-page";
@@ -46,6 +47,11 @@ function GroupsRoute() {
   if (state.groups?.kind === "list") return <GroupsPage />;
   return state.groups?.kind === "group" ? <GroupPage channelId={state.groups.channelId} /> : <NotFoundPage />;
 }
+function TaskRoute() {
+  const { pathname } = useLocation();
+  const id = readTaskId(pathname);
+  return <TaskPage key={id} id={id} />;
+}
 function SettingsRoute() {
   const { state } = useShellNavigation();
   switch (state.settings) {
@@ -81,6 +87,8 @@ const router = createBrowserRouter(createRoutesFromElements(
         <Route path={paths.bot} element={null} />
         <Route path={paths.botSection} element={null} />
       </Route>
+      <Route path={paths.tasks} element={<TasksPage />} />
+      <Route path={paths.task} element={<TaskRoute />} />
       <Route element={<GroupsRoute />}>
         <Route path={paths.groups} element={null} />
         <Route path={paths.group} element={null} />
