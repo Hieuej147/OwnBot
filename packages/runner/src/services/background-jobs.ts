@@ -1,4 +1,4 @@
-import type { JobPublisher, ReconciliationLeadership } from "@ownbot/adapter-kit";
+import type { JobPublisher, JobTransaction, ReconciliationLeadership } from "@ownbot/adapter-kit";
 import { JOB_OUTBOX_CHANNEL, type DatabaseHandle, type Db, type OutboxCursor, type OutboxPublication, publishJobOutboxBatch } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
 
@@ -16,9 +16,9 @@ export function createJobReconciler(input: { db: Db; publisher: JobPublisher; le
   let fallbackTimer: ReturnType<typeof setInterval> | undefined;
   let subscription: Awaited<ReturnType<DatabaseHandle["listen"]>> | undefined;
 
-  const publish = async ({ job, receipt, operation, availableAt, maxAttempts, repair }: OutboxPublication) => {
-    if (operation === "cancel") await input.publisher.cancel(receipt);
-    else await input.publisher.enqueue({ job, receipt }, { availableAt, maxAttempts, ifMissing: repair });
+  const publish = async ({ job, receipt, operation, availableAt, maxAttempts, repair }: OutboxPublication, transaction: JobTransaction) => {
+    if (operation === "cancel") await input.publisher.cancel(receipt, transaction);
+    else await input.publisher.enqueue({ job, receipt }, { availableAt, maxAttempts, ifMissing: repair }, transaction);
   };
   const request = (pass: Pass): Promise<void> => {
     if (stopping) return Promise.resolve();

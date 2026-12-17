@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "../../../packages/contracts/src/acp-configuration.ts";
 import { agentKeyEnvironment } from "../../../packages/contracts/src/sandbox.ts";
 import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-settings.ts";
 import { redactCliOutput } from "../../../packages/contracts/src/step-label.ts";
@@ -24,14 +25,6 @@ const piEffort = (value: unknown) => value === "off" ? "none" : value;
 
 function effort(value: unknown): Effort | undefined {
   return LEVELS.find((level) => level === value);
-}
-
-function acpEffort(value: unknown): Effort | undefined {
-  const wire = string(value)?.toLowerCase().replaceAll("-", "_");
-  if (wire === "off") return "none";
-  if (wire === "thinking") return "high";
-  if (wire === "extra_high" || wire === "very_high") return "xhigh";
-  return effort(wire);
 }
 
 function model(id: unknown, name: unknown, values: unknown = [], defaultValue?: unknown, isDefault?: unknown): Model | undefined {
@@ -215,33 +208,24 @@ function publicLabel(label: string, secrets: string[]) {
   return !TOKEN.test(label) && !secrets.some((secret) => secret && label.includes(secret));
 }
 
-function choices(option?: Row): Row[] {
-  return rows(option?.options).flatMap((entry) => Array.isArray(entry.options) ? rows(entry.options) : [entry]);
-}
-
-function select(config: Row[], categories: string[], value?: string): Row | undefined {
-  return config.find((option) => option.type === "select" && categories.includes(string(option.category) ?? string(option.id) ?? "")
-    && (value === undefined || choices(option).some((entry) => entry.value === value)));
-}
-
 function acpSetup(setup: Row, cli: Peer) {
   const sessionId = string(setup.sessionId);
   if (!sessionId) throw new Refused(undefined);
   const config = cli.configs.get(sessionId) ?? rows(setup.configOptions);
   const listed = row(setup.models);
   const available = rows(listed.availableModels);
-  const modelOptions = config.filter((option) => option.type === "select" && (option.category ?? option.id) === "model");
+  const modelOptions = acpSelectOptions(config, "model");
   const modelOption = modelOptions.find((option) => option.id === "model")
-    ?? modelOptions.find((option) => choices(option).some((variant) => available.some((entry) => entry.modelId === variant.value)))
+    ?? modelOptions.find((option) => option.choices.some((variant) => available.some((entry) => entry.modelId === variant.value)))
     ?? modelOptions[0];
-  const variants = choices(modelOption);
+  const variants = modelOption?.choices ?? [];
   const grouped = available.length > 0 && variants.length > 0
     && !available.some((entry) => row(entry._meta).supportsReasoningEffort !== undefined || row(entry._meta).reasoningEfforts !== undefined)
     && (variants.length !== available.length || variants.some((variant) => !available.some((entry) => entry.modelId === variant.value)));
   return {
     sessionId, config,
     entries: (!available.length || grouped ? variants.map((entry): Row => ({ modelId: entry.value, name: entry.name })) : available),
-    current: string(grouped ? modelOption?.currentValue : listed.currentModelId ?? modelOption?.currentValue),
+    current: string(grouped ? modelOption?.current : listed.currentModelId ?? modelOption?.current),
   };
 }
 
@@ -264,7 +248,9 @@ async function acpModels(cli: Peer, env: NodeJS.ProcessEnv) {
   }
 
   const { config, current, sessionId } = probe;
-  const thoughtCategories = ["thought_level", "effort", "reasoning_effort"];
+  const selectors = acpSelectOptions(config, "model");
+  const findSelector = (value: string) => selectors.find((option) => option.choices.some((choice) => choice.value === value));
+  const currentSelector = current ? findSelector(current) : undefined;
   const deadline = Date.now() + 8_000;
   let changed = false;
   const models: Array<Model | undefined> = [];
@@ -274,36 +260,37 @@ async function acpModels(cli: Peer, env: NodeJS.ProcessEnv) {
       if (!id) continue;
       const metadata = row(entry._meta);
       const advertised = metadata.reasoningEfforts ?? entry.supportedReasoningEfforts;
-      let values: unknown[] = [];
+      let values: string[];
       let defaultValue: unknown;
       if (metadata.supportsReasoningEffort === false) {
         models.push(model(id, entry.name, [], undefined, id === current));
         continue;
       }
       if (Array.isArray(advertised)) {
-        values = advertised.map((value) => string(value) ?? row(value).value ?? row(value).reasoningEffort);
+        values = acpReasoningValues(advertised);
         defaultValue = metadata.reasoningEffort ?? entry.defaultReasoningEffort;
       } else {
         let options = id === current && !changed ? config : [];
         // A session-wide selector describes only the model selected on that session.
         if (current && (id !== current || changed) && Date.now() < deadline) {
-          const option = select(config, ["model"], id);
-          if (option && select(config, ["model"], current)?.id === option.id) {
+          const option = findSelector(id);
+          if (option && currentSelector?.id === option.id) {
             changed = true;
+            const previous = cli.configs.get(sessionId);
             const updated = await cli.request("session/set_config_option", { sessionId, configId: option.id, value: id }, 1000).catch(() => ({}));
-            options = rows(row(updated).configOptions);
+            const response = row(updated).configOptions;
+            options = acpConfigAfterChange(Array.isArray(response) ? rows(response) : undefined, previous, cli.configs.get(sessionId)) ?? [];
           }
         }
-        const thought = select(options, thoughtCategories);
-        values = choices(thought).map((value) => value.value);
-        defaultValue = thought?.currentValue;
+        const thought = acpSelectOptions(options, ...ACP_REASONING_CATEGORIES)[0];
+        values = thought?.choices.map((choice) => choice.value) ?? [];
+        defaultValue = thought?.current;
       }
-      models.push(model(id, entry.name, values.map(acpEffort), acpEffort(defaultValue), id === current));
+      models.push(model(id, entry.name, values.map(acpThinkingLevel), acpThinkingLevel(defaultValue), id === current));
     }
   } finally {
-    if (changed) {
-      const option = select(config, ["model"], current);
-      await cli.request("session/set_config_option", { sessionId, configId: option?.id, value: current }, 1500);
+    if (changed && currentSelector) {
+      await cli.request("session/set_config_option", { sessionId, configId: currentSelector.id, value: current }, 1500);
     }
   }
   return models;

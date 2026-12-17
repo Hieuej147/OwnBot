@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { JobPublisher, ReconciliationLeadership } from "@ownbot/adapter-kit";
+import { backgroundJobKey, type JobPublisher, type ReconciliationLeadership } from "@ownbot/adapter-kit";
 import { publishJobOutboxBatch, type DatabaseHandle, type Db } from "@ownbot/db";
 import { createJobReconciler } from "./background-jobs.ts";
 
@@ -20,6 +20,41 @@ function fixture(listen?: DatabaseHandle["listen"]) {
 afterEach(() => {
   vi.useRealTimers();
   batches.mockReset().mockResolvedValue({ count: 0, cursor: null });
+});
+
+test("the relay passes the outbox transaction to both queue operations", async () => {
+  const query = vi.fn(async () => []);
+  const userId = "00000000-0000-4000-8000-000000000001";
+  const runId = "00000000-0000-4000-8000-000000000002";
+  const threadId = "00000000-0000-4000-8000-000000000003";
+  const job = { name: "run.continue", payload: { userId, runId, threadId } } as const;
+  const receipt = { userId, revision: 1, key: backgroundJobKey(job) };
+  const item = {
+    job, receipt, availableAt: new Date(0), maxAttempts: 10, repair: false,
+  };
+  const enqueue = vi.fn(async (_input: unknown, _options: unknown, query?: (strings: TemplateStringsArray) => Promise<unknown>) => {
+    if (query) await query`select 1`;
+  });
+  const cancel = vi.fn(async (_input: unknown, query?: (strings: TemplateStringsArray) => Promise<unknown>) => {
+    if (query) await query`select 2`;
+  });
+  batches.mockImplementationOnce(async (_db, { publish }) => {
+    await publish({ ...item, operation: "enqueue" }, query);
+    await publish({ ...item, operation: "cancel" }, query);
+    return { count: 2, cursor: null };
+  });
+  const relay = createJobReconciler({
+    db, publisher: { enqueue, cancel, close: vi.fn() },
+    leadership: { tryAcquire: async () => true, release: async () => {} },
+  });
+  try {
+    await relay.reconcile();
+    expect(enqueue).toHaveBeenCalledWith({ job: item.job, receipt }, expect.objectContaining({ ifMissing: false }), query);
+    expect(cancel).toHaveBeenCalledWith(receipt, query);
+    expect(query).toHaveBeenCalledTimes(2);
+  } finally {
+    await relay.stop();
+  }
 });
 
 test("committed wakeups publish pending revisions and a periodic pass repairs missing queue rows", async () => {

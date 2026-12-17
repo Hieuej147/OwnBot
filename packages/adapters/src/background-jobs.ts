@@ -1,5 +1,5 @@
 // Adapted from Rakazo (packages/adapters/src/runs/wakeups/wakeup.ts), Apache-2.0. Modified by OwnBot contributors.
-import { type BackgroundJobHandlers, type JobPublisher, type JobReceipt, type JobWorkerHost, type QueuedJob, JobReceiptSchema, QueuedJobSchema, type ReconciliationLeadership } from "@ownbot/adapter-kit";
+import { type BackgroundJobHandlers, type JobPublisher, type JobReceipt, type JobTransaction, type JobWorkerHost, type QueuedJob, JobReceiptSchema, QueuedJobSchema, type ReconciliationLeadership } from "@ownbot/adapter-kit";
 import { Logger, makeWorkerUtils, run, type Runner, type WorkerUtils } from "graphile-worker";
 import { Pool, type PoolClient } from "pg";
 
@@ -27,25 +27,46 @@ export class GraphileJobPublisher implements JobPublisher {
   /** Initialize Graphile's schema without creating a business job (development reset/runbook). */
   async initialize(): Promise<void> { await this.getUtils(); }
 
-  async enqueue(input: QueuedJob, options: { availableAt: Date; maxAttempts: number; ifMissing?: boolean }): Promise<void> {
+  async enqueue(input: QueuedJob, options: { availableAt: Date; maxAttempts: number; ifMissing?: boolean }, transaction?: JobTransaction): Promise<void> {
     const envelope = QueuedJobSchema.parse(input);
     if (!Number.isFinite(options.availableAt.getTime()) || !Number.isInteger(options.maxAttempts) || options.maxAttempts < 1 || options.maxAttempts > 25) throw new Error("Invalid job options");
-    const utils = await this.getUtils();
     const revisionFlag = `ownbot_revision_${envelope.receipt.revision}`;
+    // Graphile serializes reviews for the same user across threads and worker processes.
+    const queueName = envelope.job.name === "memory.review" ? `memory.review:${envelope.receipt.userId}` : undefined;
+    if (transaction) {
+      if (this.closed) throw new Error("Background job publisher is closed");
+      if (options.ifMissing) {
+        const [match] = await transaction`select exists(
+          select 1 from graphile_worker.jobs where key = ${envelope.receipt.key} and flags ? ${revisionFlag}::text
+        ) as present`;
+        if (match?.present === true) return;
+      }
+      await transaction`select graphile_worker.add_job(
+        ${envelope.job.name}::text, ${JSON.stringify(envelope)}::json, queue_name => ${queueName ?? null}::text,
+        run_at => ${options.availableAt.toISOString()}::timestamptz, max_attempts => ${options.maxAttempts}::int,
+        job_key => ${envelope.receipt.key}::text, flags => array[${revisionFlag}::text]
+      )`;
+      return;
+    }
+    const utils = await this.getUtils();
     if (options.ifMissing) {
       const present = await utils.withPgClient((client) => client.query<{ present: boolean }>("select exists(select 1 from graphile_worker.jobs where key = $1 and flags ? $2::text) as present", [envelope.receipt.key, revisionFlag]));
       if (present.rows[0]?.present) return;
     }
     await utils.addJob(envelope.job.name, envelope, {
       runAt: options.availableAt, maxAttempts: options.maxAttempts, jobKey: envelope.receipt.key, flags: [revisionFlag],
-      // Graphile serializes reviews for the same user across threads and worker processes.
-      ...(envelope.job.name === "memory.review" ? { queueName: `memory.review:${envelope.receipt.userId}` } : {}),
+      ...(queueName === undefined ? {} : { queueName }),
     });
   }
 
-  async cancel(input: JobReceipt): Promise<void> {
+  async cancel(input: JobReceipt, transaction?: JobTransaction): Promise<void> {
     const receipt = JobReceiptSchema.parse(input);
     if (!receipt.key.startsWith(`${receipt.userId}:`)) throw new Error("Job receipt scope mismatch");
+    if (transaction) {
+      if (this.closed) throw new Error("Background job publisher is closed");
+      await transaction`select graphile_worker.remove_job(${receipt.key}::text)`;
+      return;
+    }
     const utils = await this.getUtils();
     await utils.withPgClient(async (client) => { await client.query("select graphile_worker.remove_job($1::text)", [receipt.key]); });
   }

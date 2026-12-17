@@ -1,4 +1,5 @@
 export * from "./activity.ts";
+export * from "./acp-configuration.ts";
 export * from "./a2ui.ts";
 export * from "./audit.ts";
 export * from "./auth.ts";

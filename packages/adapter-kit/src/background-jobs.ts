@@ -2,9 +2,14 @@ import type { BackgroundJob, BackgroundJobName, JobReceipt, QueuedJob } from "@o
 export { BackgroundJobSchema, JobReceiptSchema, QueuedJobSchema, backgroundJobKey } from "@ownbot/contracts";
 export type { BackgroundJob, BackgroundJobName, JobReceipt, QueuedJob } from "@ownbot/contracts";
 
+/** Parameterized SQL on the transaction that owns the outbox acknowledgement. */
+export type JobTransaction = (
+  strings: TemplateStringsArray, ...parameters: unknown[]
+) => Promise<readonly Record<string, unknown>[]>;
+
 export interface JobPublisher {
-  enqueue(input: QueuedJob, options: { availableAt: Date; maxAttempts: number; ifMissing?: boolean }): Promise<void>;
-  cancel(receipt: JobReceipt): Promise<void>;
+  enqueue(input: QueuedJob, options: { availableAt: Date; maxAttempts: number; ifMissing?: boolean }, transaction?: JobTransaction): Promise<void>;
+  cancel(receipt: JobReceipt, transaction?: JobTransaction): Promise<void>;
   close(): Promise<void>;
 }
 

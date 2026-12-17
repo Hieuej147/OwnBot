@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           printf '## Durable stream checkpoint benchmark\n\n' >> "$GITHUB_STEP_SUMMARY"
-          for checkpoint in 25 250; do
+          for checkpoint in 25 50 100 250; do
             report=$(LOAD_ADMIN_URL="$DATABASE_URL" pnpm exec tsx apps/server/src/scripts/load-stream.ts \
               --durable --checkpoint-ms "$checkpoint" --runs 8 --seconds 5 --rate 30)
             printf '%s\n' "$report"
