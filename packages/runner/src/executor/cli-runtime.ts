@@ -1,4 +1,6 @@
 import { withInboundPayload } from "./inbound-payload.ts";
+import { SandboxBusyError } from "../sandbox/session-admission.ts";
+import { SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { CLI_HAND_OFF_DONE, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import type { RelayHandler } from "./provider-process.ts";
@@ -333,7 +335,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
         const toolInstructions = cliToolInstructions(options.provider, toolList);
         const skillInstructions = mode === "instructions" ? skillInstructionsBlock(skills) : "";
         const start = (sessionId: string | undefined) => options.start({
-          // The computer follows the run (a Stop or a lost lease removes it), not the end of a turn.
+          // The computer session follows the run, including Stop and lease loss.
           launch: (args, _turn, options) => access.launch(args, signal, options?.relay ? (request) => {
             request.headers.set("authorization", `Bearer ${bridge.token}`);
             return bridge.request(request);
@@ -342,6 +344,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
           instructions: [
             input.instructions,
             toolInstructions,
+            "Other sessions may be working in the same /workspace. Avoid overwriting files you did not create for the current request.",
             input.untrustedPayload ? WEBHOOK_INSTRUCTIONS : "",
           ].filter(Boolean).join("\n\n") || undefined,
           ...(toolInstructions ? { toolInstructions } : {}),
@@ -649,6 +652,12 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
         if (!completed) throw new Error("CLI stream ended without a terminal event");
       } catch (error) {
         if (checkpointFailed || error instanceof RunStopRequestedError || error instanceof RunLeaseLostError) throw error;
+        if (error instanceof SandboxBusyError && !signal.aborted) {
+          await finishUnreportedSteps();
+          await finishUnreportedTools();
+          await emit(mapper.map({ type: "run.failed", payload: { ...scope, code: "sandbox_busy", message: SANDBOX_BUSY_RUN_ERROR_MESSAGE } }));
+          return;
+        }
         // The provider's text goes only to the log; the client gets a fixed message chosen from it.
         const text = redactCliOutput(error instanceof Error ? error.message : String(error));
         await finishUnreportedSteps().catch(() => {});

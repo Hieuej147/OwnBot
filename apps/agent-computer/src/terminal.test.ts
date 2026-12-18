@@ -19,7 +19,7 @@ test("only uid and gid 1000 can open a terminal", () => {
   }
 });
 
-test("stray filter ignores terminal session processes and catches setsid escapes", () => {
+test("stray filter protects attributed terminal descendants and catches unattributed escapes", () => {
   const bridgePid = 200;
   const ptyChildPid = 201;
   const selfPid = 100;
@@ -36,7 +36,7 @@ test("stray filter ignores terminal session processes and catches setsid escapes
   ];
 
   const bridgePids = new Set([bridgePid]);
-  expect(filterStrayProcesses(processes, bridgePids, selfPid)).toEqual([203, 500]);
+  expect(filterStrayProcesses(processes, bridgePids, selfPid)).toEqual([500]);
   expect(filterStrayProcesses(processes, new Set(), selfPid)).toEqual([bridgePid, ptyChildPid, 202, 203, 500]);
 });
 

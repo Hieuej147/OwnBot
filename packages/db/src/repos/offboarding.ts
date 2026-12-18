@@ -9,6 +9,7 @@ import { publishBotChanges } from "./host-access.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelActorAutomationJobs, cancelBackgroundJob } from "./job-outbox.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
+import { invalidateBotComputers } from "./bot-computers.ts";
 
 /** Called with the deny row locked. History and general-purpose secrets survive local revocation. */
 export async function cleanUpActorAccess(tx: DbTransaction, userId: string, actorId: string, email: string) {
@@ -45,8 +46,7 @@ export async function cleanUpActorAccess(tx: DbTransaction, userId: string, acto
     .where(and(eq(channelTasks.userId, userId), eq(channelTasks.status, "queued")));
   await tx.update(channelTasks).set({ status: "cancelled", pendingTransfer: null, settledAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()` })
     .where(and(eq(channelTasks.userId, userId), eq(channelTasks.status, "admitted")));
-  await tx.update(botComputers).set({ dirty: true, updatedAt: sql`clock_timestamp()` })
-    .where(and(eq(botComputers.userId, userId), inArray(botComputers.state, ["booting", "running", "suspending", "error"])));
+  await invalidateBotComputers(tx, eq(botComputers.userId, userId));
   await tx.delete(hostBotGrants).where(eq(hostBotGrants.userId, userId));
   await tx.delete(hostMcpGrants).where(eq(hostMcpGrants.userId, userId));
   await tx.delete(mcpMemberCredentials).where(eq(mcpMemberCredentials.userId, userId));

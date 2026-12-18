@@ -6,6 +6,7 @@ import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
 import { RunRefusedError } from "./run-errors.ts";
+import { getThreadTask } from "@ownbot/db";
 
 export function taskReplyIds(input: Pick<ExecuteRunInput, "initiator" | "botMessage" | "userMessages">): string[] {
   if ((input.initiator ?? "person") !== "person" || input.botMessage) return [];
@@ -32,6 +33,7 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
     webChat: input.webChat,
     surfaceAction: input.surfaceAction,
     continuesRoutine: routine !== null || input.continuesRoutine === true,
+    backgroundWork: input.backgroundWork,
     userMessages: input.userMessages,
     resume: input.resume ?? null,
     resumed: answers.resumed,
@@ -48,6 +50,7 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
     taskReplyIds: taskReplyIds(input),
     admission: async (tx, admitted) => {
       const intent = executionSnapshot({ ...input, initiator: admitted.run.initiator, botMessage: admitted.run.botMessage ?? undefined }, admitted.routine, admitted);
+      if (!intent.backgroundWork && input.bot.runtimeKind === "cli" && await getThreadTask(tx, scope)) intent.backgroundWork = true;
       if (options?.surfaceActionFingerprint) intent.surfaceActionFingerprint = options.surfaceActionFingerprint;
       if (!options?.fromChatQueue && intent.userMessages.length > 0) {
         const pending = await pendingChatMessageIds(tx, scope);

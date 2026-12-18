@@ -30,6 +30,7 @@ export const ExecutionIntentSchema = z.object({
   untrustedPayload: RoutineHookPayloadSchema.optional(),
   compactContext: z.literal(true).optional(),
   continuesRoutine: z.boolean(),
+  backgroundWork: z.literal(true).optional(),
   webChat: z.boolean().optional(),
   vaultResult: z.object({
     name: ApiKeyNameSchema,

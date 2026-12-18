@@ -8,7 +8,9 @@ import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
-import { COMPUTER_WAIT_MS, type SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import { ComputerLaunchBusy } from "../sandbox/session-admission.ts";
+import type { ComputerSessionLane } from "@ownbot/contracts";
 import { DialRefusedError, type FrameSink } from "./agent-runtime.ts";
 import { openProviderProcess } from "./provider-process.ts";
 import { cliToolArgs, type CliRunAccess } from "./cli-runtime.ts";
@@ -171,6 +173,8 @@ export function cliPermissions(options: RunPermissionContext & {
   gateway: ActionGateway;
   provider: ProviderId;
   skills?: readonly EnabledSkill[];
+  lane?: ComputerSessionLane;
+  waitForComputer?: () => () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
   sandbox?: { lifecycle: SandboxLifecycle; provider: string };
 }): CliRunAccess {
@@ -198,7 +202,8 @@ export function cliPermissions(options: RunPermissionContext & {
         decision: "observed", decisionSource: "provider_observation", carriedOut: false,
       }), true);
     },
-    ...governedProviderLaunch({ scope, gateway, sandbox: options.sandbox, skills: options.skills, waitMs: COMPUTER_WAIT_MS, lease }),
+    ...governedProviderLaunch({ scope, gateway, sandbox: options.sandbox, skills: options.skills,
+      lane: options.lane, waitForComputer: options.waitForComputer, lease }),
     async permission(request, requestSignal) {
       const toolCallId = crypto.randomUUID();
       // A tool OwnBot does not know (a coding CLI has many) is asked about as a generic provider tool.
@@ -257,12 +262,14 @@ export function cliPermissions(options: RunPermissionContext & {
   return access;
 }
 
-export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease }: {
+export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer }: {
   scope: RunActionScope;
   gateway: ActionGateway;
   sandbox?: { lifecycle: SandboxLifecycle; provider: string };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
+  lane?: ComputerSessionLane;
+  waitForComputer?: () => () => void;
   lease?: RunLease;
 }): Pick<CliRunAccess, "launch" | "drain"> {
   /**
@@ -283,9 +290,14 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
       execute: async (_args, permit) => {
         gateway.redeem(permit);
         const ids = { userId: scope.userId, botId: scope.botId, threadId: scope.threadId, runId: scope.runId };
+        let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs, runLease: lease,
+          skills, agentVersion, waitMs, runLease: lease, lane,
+          onAdmissionWait(waiting) {
+            if (waiting) resumeIdle = waitForComputer?.();
+            else { resumeIdle?.(); resumeIdle = undefined; }
+          },
         }, permit, async ({ computer, provider, context, markDirty, markWorkspacePending, keepAgentAlive }) => {
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
@@ -313,6 +325,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             if (!exit.clean) markDirty();
             report(exit.failure);
           } catch (error) {
+            if (!opened && error instanceof SandboxRequestError && error.code === "busy") throw new ComputerLaunchBusy();
             report(error);
             throw error;
           }

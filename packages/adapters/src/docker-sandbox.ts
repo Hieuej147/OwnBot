@@ -157,7 +157,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         ...(request.agentVersion ? { agentVersion: request.agentVersion } : {}),
         ...(request.skills ? { skills: request.skills } : {}),
         ...(request.sharedWorkspace ? { sharedWorkspace: true } : {}), ...(request.teamKey ? { teamKey: request.teamKey } : {}),
-        ...(request.teamShared ? { teamShared: true } : {}) },
+        ...(request.teamShared ? { teamShared: true } : {}), ...(request.join ? { join: true } : {}) },
       ENSURE_TIMEOUT_MS,
       context.signal,
     );
@@ -170,8 +170,8 @@ export class DockerSandboxProvider implements SandboxProvider {
     const parsed = EnsureResponseSchema.safeParse(this.json(await readBounded(response, RESPONSE_MAX_BYTES)));
     if (!parsed.success || parsed.data.generation !== request.generation) throw new SandboxUnavailableError();
     this.computers.set(this.key(parsed.data.providerRef, request.generation), { ...parsed.data, webAccess: request.egress.mode === "open" });
-    const { providerRef, generation, fresh, agentVersion } = parsed.data;
-    return { id: "", botId: request.botId, kind: "docker", providerRef, generation, fresh, ...(agentVersion ? { agentVersion } : {}) };
+    const { providerRef, generation, fresh, agentVersion, sessionCapacity } = parsed.data;
+    return { id: "", botId: request.botId, kind: "docker", providerRef, generation, fresh, sessionCapacity, ...(agentVersion ? { agentVersion } : {}) };
   }
 
   async exitedComputers(signal: AbortSignal) {
@@ -363,7 +363,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       req.once("response", (response) => {
         detach();
         response.destroy();
-        reject(new AgentStdioError("connection_refused"));
+        reject(response.statusCode === 409 ? new SandboxRequestError("busy") : new AgentStdioError("connection_refused"));
       });
       req.once("upgrade", (response, upgraded, head) => {
         detach();

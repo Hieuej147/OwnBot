@@ -1,0 +1,1 @@
+ALTER TABLE "bot_computers" ADD COLUMN "revocation_pending" boolean DEFAULT false NOT NULL;

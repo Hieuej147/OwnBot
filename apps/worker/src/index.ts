@@ -50,7 +50,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   const workerId = crypto.randomUUID();
   const host = new GraphileJobWorkerHost(pool, {
     isCurrent: (receipt) => isCurrentBackgroundJob(handle.db, receipt), report,
-    concurrency: env.routines.maxConcurrent,
+    concurrency: env.routines.maxConcurrent + (sandbox ? 1 : 0),
     onFatal: () => { failed = true; void shutdown(); },
   });
   const messaging = createMessagingDeliveryService({ db: handle.db, secrets, surface: createMessagingSurface(env.messaging), publicUrl: env.publicUrl });

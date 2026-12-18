@@ -193,7 +193,7 @@ export function createApp(deps: AppDeps): Hono {
   const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
   const checkRequestBudget = createRequestLimits();
-  const hostMembership = createHostMembershipService(deps.db);
+  const hostMembership = createHostMembershipService(deps.db, sandbox);
   app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
   app.route("/api/device-sign-in", publicMobileSignInRoutes(hostMembership, deviceKeysEnabled(auth, publicUrl), checkRequestBudget));
   app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget, publicUrl));
@@ -206,7 +206,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api", actorRoutes(deps.db));
   app.route("/api/admin", hostMembershipRoutes(hostMembership));
   app.route("/api/me/devices", deviceRoutes(hostMembership));
-  const people = createPeopleService({ db: deps.db });
+  const people = createPeopleService({ db: deps.db, sandbox });
   const voice = createVoiceService({
     db: deps.db, encryptionKey: env.secretsKey,
     privateOrigins: parseAllowedOrigins(process.env.VOICE_PRIVATE_ORIGINS, "VOICE_PRIVATE_ORIGINS"),

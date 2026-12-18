@@ -1,4 +1,4 @@
-import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type Task, type MobilePushKind } from "@ownbot/contracts";
+import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
@@ -2322,6 +2322,8 @@ export const botComputers = pgTable(
     leaseOwner: uuid("lease_owner"),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     dirty: boolean("dirty").notNull().default(false),
+    sessionCapacity: integer("session_capacity"),
+    revocationPending: boolean("revocation_pending").notNull().default(false),
     workspacePending: boolean("workspace_pending").notNull().default(false),
     workspaceRevision: integer("workspace_revision").notNull().default(0),
     workspaceCheckpointAt: timestamp("workspace_checkpoint_at", { withTimezone: true }),
@@ -2340,6 +2342,22 @@ export const botComputers = pgTable(
     check("bot_computers_lease_check", sql`(${table.leaseOwner} is null) = (${table.leaseUntil} is null)`),
   ],
 );
+
+/** Live operations sharing one computer. Rows carry its epoch and never raise the fence. */
+export const botComputerSessions = pgTable("bot_computer_sessions", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull(),
+  botId: uuid("bot_id").notNull(),
+  generation: integer("generation").notNull(),
+  fence: integer("fence").notNull(),
+  lane: text("lane").$type<ComputerSessionLane>().notNull(),
+  runId: uuid("run_id"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  foreignKey({ columns: [table.userId, table.botId], foreignColumns: [botComputers.userId, botComputers.botId] }).onDelete("cascade"),
+  index("bot_computer_sessions_scope_idx").on(table.userId, table.botId, table.leaseUntil),
+]);
 
 /**
  * A bot's sandbox network allowlist: the owner's exact hosts and

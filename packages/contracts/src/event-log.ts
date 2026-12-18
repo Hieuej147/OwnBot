@@ -23,7 +23,9 @@ export interface MessageLinkedPayload {
  * remote agent failed or sent what OwnBot refuses; "refused": the policy (or the operator's
  * origins) did not allow dialling it.
  */
-export type RunErrorCode = "cancelled" | "provider" | "internal" | "interrupted" | "timeout" | "remote" | "refused";
+export type RunErrorCode = "cancelled" | "provider" | "internal" | "interrupted" | "timeout" | "remote" | "refused" | "sandbox_busy";
+
+export const SANDBOX_BUSY_RUN_ERROR_MESSAGE = "This bot is busy with other work. Try again in a moment.";
 
 /**
  * The RUN_ERROR.message every client and the event log get for code "internal". The cause stays

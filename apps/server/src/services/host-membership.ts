@@ -7,6 +7,8 @@ import {
 } from "@ownbot/db";
 import { AuthRequestError } from "../auth/errors.ts";
 import type { Actor } from "../auth/app-auth.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { disconnectRevokedComputers } from "./computer-revocation.ts";
 
 export class HostMembershipError extends Error {
   constructor(readonly code: "not_found" | "provider_terms_required" | "unsupported_shared_provider") {
@@ -22,7 +24,7 @@ function sessionResponse<T extends { expiresAt: Date; createdAt: Date; lastUsedA
   return { ...dated(row), createdAt: row.createdAt.toISOString(), lastUsedAt: row.lastUsedAt?.toISOString() ?? null };
 }
 
-export function createHostMembershipService(db: Db) {
+export function createHostMembershipService(db: Db, sandbox?: Pick<SandboxLifecycle, "removeNow">) {
   async function canManage(actor: Actor, personId: string) {
     const role = await getUserRole(db, personId);
     if (!role) throw new HostMembershipError("not_found");
@@ -51,6 +53,9 @@ export function createHostMembershipService(db: Db) {
       const result = await updateHostAccess(db, { ...input, actorId: actor.id });
       if (result === "forbidden") throw new AuthRequestError("forbidden");
       if (result !== "changed") throw new HostMembershipError(result);
+      if (input.kind === "bot" && input.level === "none") {
+        await disconnectRevokedComputers(db, sandbox, { userId: input.personId, botId: input.resourceId });
+      }
     },
     async memberProviders() {
       return { providers: await listHostMemberProviders(db) };

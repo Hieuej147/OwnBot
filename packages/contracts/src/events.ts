@@ -53,7 +53,7 @@ export interface RunFailedPayload {
    * the startup sweep found it still running); "timeout" for a run past its total or idle limit;
    * absent means "internal".
    */
-  code?: "provider" | "internal" | "interrupted" | "timeout";
+  code?: "provider" | "internal" | "interrupted" | "timeout" | "sandbox_busy";
 }
 
 export interface RunCancelledPayload {

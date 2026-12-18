@@ -28,9 +28,10 @@ async function onComputer<T>(
   ttlMs: number,
   permit: Parameters<SandboxLifecycle["run"]>[1],
   operation: (session: ComputerSession) => Promise<T>,
+  profile?: "tool",
 ): Promise<T | { error: string }> {
   try {
-    return await lifecycle.run({ userId: context.userId, botId: context.botId, threadId: context.threadId, runId: context.runId, signal: context.signal, ttlMs }, permit, operation);
+    return await lifecycle.run({ userId: context.userId, botId: context.botId, threadId: context.threadId, runId: context.runId, signal: context.signal, ttlMs, profile }, permit, operation);
   } catch (error) {
     if (error instanceof SandboxRequestError) return { error: error.code };
     if (error instanceof SandboxBusyError) throw new ToolCallError("failed", "the sandbox is busy with another operation of this bot; try again later");
@@ -69,7 +70,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
             if (!provider.startCommandJob) throw new SandboxUnavailableError();
             await markWorkspacePending();
             return provider.startCommandJob(computer, command, permit, sandbox);
-          });
+          }, "tool");
         }
         return onComputer(lifecycle, context, timeoutMs + COMMAND_GRACE_MS, permit, async ({ computer, provider, context: sandbox, markDirty, markWorkspacePending }) => {
           await markWorkspacePending();
@@ -94,7 +95,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
           if (!exit.clean) markDirty();
           const shown = await activity?.finish({ status: exit.timedOut ? "failed" : exit.code === 0 ? "completed" : "failed", exitCode: exit.code });
           return { exitCode: exit.code, timedOut: exit.timedOut, truncated: exit.truncated || shown?.truncated === true, stdout, stderr };
-        });
+        }, "tool");
       },
     }),
     ...(["status", "cancel"] as const).map((action) => defineTool({

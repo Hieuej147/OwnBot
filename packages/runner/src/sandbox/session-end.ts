@@ -1,0 +1,25 @@
+import { endBotComputerSession, recordBotComputer, releaseBotComputer, type ComputerSessionClaim, type Db } from "@ownbot/db";
+import { logEvent } from "../logging/logger.ts";
+import { STOP_LEASE_MS, type createLifecycleStop } from "./lifecycle-hold.ts";
+
+export async function finishComputerSession(db: Db, session: ComputerSessionClaim, options: {
+  dirty: boolean;
+  /** The computer could not be reached or prepared for this session. */
+  unusable?: boolean;
+  now: () => Date;
+  stop: ReturnType<typeof createLifecycleStop>;
+  run?: { threadId: string; runId: string };
+  preserveActivity?: boolean;
+}) {
+  const { userId, botId, generation, providerRef } = session.row;
+  try {
+    const claim = await endBotComputerSession(db, session, { ...options, now: options.now(), stopLeaseMs: STOP_LEASE_MS });
+    if (!claim) return;
+    const held = { userId, botId, owner: claim.owner, fence: claim.fence };
+    const outcome = await options.stop(held, { generation, providerRef: providerRef ?? "" }, "dirty", options.run);
+    if (outcome === "failed") await recordBotComputer(db, { ...held, state: "error", dirty: true, now: options.now() });
+    await releaseBotComputer(db, { ...held, stopped: outcome === "stopped", now: options.now() });
+  } catch {
+    logEvent({ event: "sandbox.workspace_checkpoint_failed", botId, generation });
+  }
+}

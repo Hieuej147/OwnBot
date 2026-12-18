@@ -96,7 +96,9 @@ export function createProviderShortCall(
         });
       },
     };
-    const access = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider } });
+    const access = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider },
+      // A helper call gives way: it never takes the slot kept for chat and never waits for one.
+      lane: "background", waitMs: 0 });
     try {
       return await runProviderPrompt(start, access.launch, input, provider, signal);
     } finally {

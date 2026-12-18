@@ -4,6 +4,7 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
 
@@ -118,6 +119,9 @@ export function describeRunError(message: string | undefined): RunErrorDescripti
   };
   if (message === REMOTE_RUN_ERROR_MESSAGE) return REMOTE;
   if (message === REFUSED_RUN_ERROR_MESSAGE) return REFUSED;
+  if (message === SANDBOX_BUSY_RUN_ERROR_MESSAGE) return {
+    kind: "unavailable", title: "This bot is busy with other work.", hint: "Try again in a moment.",
+  };
   const provider = PROVIDER.get(message);
   if (provider) return provider;
   return RULES.find((rule) => rule.test.test(message))?.description ?? FALLBACK;

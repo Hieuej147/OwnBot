@@ -87,6 +87,7 @@ test("background dispatch releases the request and signed job control is generat
       let content = "";
       const response = Object.assign(new Writable({ write(chunk, _encoding, done) { content += String(chunk); done(); } }), {
         headersSent: false,
+        setHeader() {},
         writeHead(code: number) { status = code; this.headersSent = true; },
       });
       response.once("finish", () => resolve({ status, body: JSON.parse(content) }));

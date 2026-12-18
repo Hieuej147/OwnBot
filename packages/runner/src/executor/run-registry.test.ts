@@ -3,6 +3,7 @@ import type { Db } from "@ownbot/db";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunEventPipeline } from "./event-pipeline.ts";
 import { RunRegistry } from "./run-registry.ts";
+import { acquireComputerSession } from "../sandbox/session-admission.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -22,7 +23,7 @@ function startRun() {
       return { pipeline, done: new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
     },
   });
-  return { pipeline, signal, done };
+  return { pipeline, signal, done, runs };
 }
 
 test("progress keeps a run alive past the idle interval, then silence stops it", async () => {
@@ -73,5 +74,23 @@ test("ending an interaction without an event preserves the previous idle budget"
   expect(signal.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
   expect(signal.reason).toBe("idle_timeout");
+  await done;
+});
+
+test("a background computer wait suspends idle and Stop still interrupts admission", async () => {
+  const { pipeline, signal, done, runs } = startRun();
+  let resumeIdle: (() => void) | undefined;
+  const result = acquireComputerSession({
+    userId: "user", botId: "bot", id: "session", signal, lane: "background",
+    cliLimit: 3, providerKind: "fake", leaseMs: 30_000,
+  }, async () => "busy", () => new Date(), undefined, (waiting) => {
+    if (waiting) resumeIdle = pipeline.suspendIdle();
+    else resumeIdle?.();
+  });
+  const stopped = expect(result).rejects.toBe("stop");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(signal.aborted).toBe(false);
+  expect(runs.stop({ threadId: "thread", runId: "run", reason: "stop" })).toBe("stopping");
+  await stopped;
   await done;
 });

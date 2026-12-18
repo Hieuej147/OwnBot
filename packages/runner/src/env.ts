@@ -1,5 +1,5 @@
 import type { EventPipelineConfig } from "./executor/event-pipeline.ts";
-import { ComposioToolkitSlugSchema, HTTP_HEADER_NAME, RESERVED_CREDENTIAL_HEADERS, parseEgressCeiling } from "@ownbot/contracts";
+import { ComposioToolkitSlugSchema, HTTP_HEADER_NAME, RESERVED_CREDENTIAL_HEADERS, parseComputerSessionLimit, parseEgressCeiling } from "@ownbot/contracts";
 import { type ComposioSettings, type McpSettings, type SandboxSettings, checkRemoteAgentEndpoint, readArtifactSettings, parseAllowedOrigins, parseMessagingSettings, readMemoryEmbeddingSettings, readSandboxSettings } from "@ownbot/adapters";
 
 function read(name: string): string | undefined {
@@ -267,12 +267,13 @@ export function parseThreadTitleSettings(source: Record<string, string | undefin
  * Sandbox settings include SANDBOX_PROVIDER (off by default), the deployment namespace of owner
  * keys, and the operator's network ceiling SANDBOX_EGRESS_ALLOWED_HOSTS (empty: no bot reaches anything).
  */
-export function parseSandboxSettings(source: Record<string, string | undefined>): SandboxSettings & { deployment: string; egressCeiling: ReadonlySet<string>; computerMode: "private" | "team" } {
+export function parseSandboxSettings(source: Record<string, string | undefined>): SandboxSettings & { deployment: string; egressCeiling: ReadonlySet<string>; computerMode: "private" | "team"; cliLimit: number } {
   const deployment = source.SANDBOX_DEPLOYMENT?.trim() || "dev";
   if (!/^[a-z0-9-]{1,24}$/.test(deployment)) throw new Error("SANDBOX_DEPLOYMENT must match [a-z0-9-]{1,24}");
   const computerMode = source.SANDBOX_COMPUTER_MODE?.trim() || "private";
   if (computerMode !== "private" && computerMode !== "team") throw new Error("SANDBOX_COMPUTER_MODE must be private or team");
-  return { ...readSandboxSettings(source), deployment, computerMode, egressCeiling: parseEgressCeiling(source.SANDBOX_EGRESS_ALLOWED_HOSTS) };
+  return { ...readSandboxSettings(source), deployment, computerMode, cliLimit: parseComputerSessionLimit(source.SANDBOX_MAX_SESSIONS),
+    egressCeiling: parseEgressCeiling(source.SANDBOX_EGRESS_ALLOWED_HOSTS) };
 }
 
 function publicAppUrl(raw: string | undefined): string | undefined {

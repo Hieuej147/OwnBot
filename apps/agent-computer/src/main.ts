@@ -5,6 +5,7 @@ import { createAuthorityCheck } from "./authority.ts";
 import { hardenProcess, loadGuard } from "./guard.ts";
 import { agentCatalog, loadAgentCatalog } from "./agent-stdio.ts";
 import { createComputerServer, type ComputerDesktop } from "./server.ts";
+import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
 import type { ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
 import { createWorkspace } from "./workspace.ts";
 import { readBootstrapKey } from "./bootstrap-key.ts";
@@ -116,6 +117,7 @@ async function main(): Promise<void> {
     }),
   } : undefined;
   const server = createComputerServer({
+    sessionCapacity: parseComputerSessionLimit(process.env.SANDBOX_MAX_SESSIONS),
     token,
     workspace,
     checkAuthority: createAuthorityCheck({ token, botId, generation }),

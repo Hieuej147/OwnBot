@@ -5,8 +5,8 @@ import type { ActionPermit, AgentStdioSession } from "@ownbot/adapter-kit";
 import { DockerSandboxProvider } from "@ownbot/adapters";
 import type { SandboxAuthority } from "@ownbot/contracts";
 import {
-  archiveBot, claimBotComputer, claimRunLease, createRun, createThread, getBotComputer,
-  hostBotGrants, recordBotComputer, renewBotComputerLease, requestRunStop, revokedAccess, runs, userRoles,
+  admitBotComputerSession, archiveBot, botComputerSessions, claimBotComputer, claimRunLease, createRun, createThread, getBotComputer,
+  hostBotGrants, recordBotComputer, renewBotComputerSession, startBootedBotComputerSession, requestRunStop, revokedAccess, runs, userRoles,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { seedBot, seedDevUser } from "@ownbot/db/test-seed";
@@ -43,32 +43,41 @@ async function fixture(hostedMember = false) {
   return { db, scope, runLease, claim, email, ownerId };
 }
 
-postgresTest("only the live run and computer holder can renew, and another worker can claim after the renewed lease expires", async () => {
-  const { db, scope, runLease, claim } = await fixture();
+postgresTest("only the live run and matching session can renew until its authority expires", async () => {
+  const { db, scope, runLease } = await fixture();
   const start = Date.now();
-  const first = await claim(workerOne, new Date(start));
-  if (typeof first === "string") throw new Error("Expected a computer claim");
-  const holder = { ...scope, owner: first.owner, fence: first.fence, generation: first.row.generation };
-  await recordBotComputer(db, { ...holder, state: "running", providerRef: "fixture", now: new Date(start) });
+  const admission = {
+    ...scope, id: workerOne, now: new Date(start), providerKind: "docker" as const,
+    lane: "interactive" as const, cliLimit: 3, leaseMs: ttlMs + 30_000,
+  };
+  const boot = await admitBotComputerSession(db, admission);
+  if (typeof boot === "string" || boot.kind !== "boot") throw new Error("Expected a boot hold");
+  await recordBotComputer(db, { ...scope, owner: boot.claim.owner, fence: boot.claim.fence,
+    state: "running", providerRef: "fixture", now: new Date(start) });
+  const session = await startBootedBotComputerSession(db, { ...admission, claim: boot.claim, sessionCapacity: 3 });
+  if (!session) throw new Error("Expected a computer session");
   const renewal = {
-    ...holder, runLease, leaseMs: ttlMs + 30_000, authorityExpiresAt: start + ttlMs,
+    ...scope, runLease, leaseMs: ttlMs + 30_000, authorityExpiresAt: start + ttlMs,
     now: () => new Date(start + 500), signal: new AbortController().signal,
   };
-  for (const invalid of [{ owner: workerTwo }, { fence: first.fence + 1 }, { generation: first.row.generation + 1 },
-    { runLease: { ...runLease, fence: runLease.fence + 1 } }]) {
-    expect(await renewBotComputerLease(db, { ...renewal, ...invalid })).toBeUndefined();
-  }
-  expect(await renewBotComputerLease(db, renewal)).toBe(start + 500);
-  const expiresAt = start + 500 + renewal.leaseMs;
-  expect(await getBotComputer(db, scope)).toMatchObject({
-    leaseUntil: new Date(expiresAt), leaseOwner: first.owner, fence: first.fence, generation: first.row.generation,
-  });
-  // Simulate worker death by advancing the claim clock without a release or further heartbeat.
-  expect(await claim(workerTwo, new Date(start + renewal.leaseMs))).toBe("busy");
-  expect(await renewBotComputerLease(db, { ...renewal, now: () => new Date(expiresAt), authorityExpiresAt: expiresAt + 1 })).toBeUndefined();
-  expect(await claim(workerTwo, new Date(expiresAt))).toMatchObject({ owner: workerTwo, fence: first.fence + 1 });
-  expect(await renewBotComputerLease(db, renewal)).toBeUndefined();
+  for (const invalid of [
+    { ...session, id: workerTwo },
+    { ...session, row: { ...session.row, fence: session.row.fence + 1 } },
+    { ...session, row: { ...session.row, generation: session.row.generation + 1 } },
+  ]) expect(await renewBotComputerSession(db, invalid, renewal)).toBeUndefined();
+  expect(await renewBotComputerSession(db, session, { ...renewal,
+    runLease: { ...runLease, fence: runLease.fence + 1 } })).toBeUndefined();
+  expect(await renewBotComputerSession(db, session, renewal)).toBe(start + 500);
+  const [held] = await db.select().from(botComputerSessions).where(eq(botComputerSessions.id, session.id));
+  expect(held?.leaseUntil).toEqual(new Date(start + 500 + renewal.leaseMs));
+  expect(await getBotComputer(db, scope)).toMatchObject({ leaseUntil: null, leaseOwner: null });
+  expect(await renewBotComputerSession(db, session, { ...renewal, now: () => new Date(renewal.authorityExpiresAt) })).toBeUndefined();
 });
+
+async function sessionLease(setup: Awaited<ReturnType<typeof fixture>>) {
+  const [row] = await setup.db.select().from(botComputerSessions).where(eq(botComputerSessions.runId, setup.scope.runId));
+  return row?.leaseUntil;
+}
 
 function gate<T>() {
   let open!: (value: T) => void;
@@ -95,7 +104,7 @@ function startSession({ db, scope, runLease }: Awaited<ReturnType<typeof fixture
   vi.spyOn(provider, "openAgentStdio").mockResolvedValue(stdio);
   const lifecycle = createSandboxLifecycle({ db, provider, deployment: "test", egressCeiling: new Set() });
   const stop = new AbortController();
-  const runScope = { ...scope, runLease, signal: stop.signal, ttlMs };
+  const runScope = { ...scope, runLease, signal: stop.signal, ttlMs, lane: "interactive" as const };
   const done = lifecycle.run({ ...runScope, profile: "agent" }, permit, async (session) => {
     const connection = await session.provider.openAgentStdio!(session.computer, { profile: "fake" }, permit, session.context);
     session.keepAgentAlive!(connection);
@@ -120,8 +129,8 @@ postgresTest("a fake CLI retries a transient failure and completes beyond the or
   const send = vi.fn<NonNullable<AgentStdioSession["renewAuthority"]>>()
     .mockImplementationOnce(async () => { attempted.open(); throw new Error("Temporary transport failure"); })
     .mockImplementationOnce(async (authority) => {
-      const held = await getBotComputer(setup.db, setup.scope);
-      renewed.open({ authority, leaseUntil: held?.leaseUntil?.getTime() });
+      const leaseUntil = await sessionLease(setup);
+      renewed.open({ authority, leaseUntil: leaseUntil?.getTime() });
       return true;
     });
   const session = startSession(setup, send);
@@ -147,9 +156,9 @@ postgresTest.each(["lost computer claim", "lost run lease", "stop requested", "m
     const send = vi.fn(async () => true);
     const session = startSession(setup, send);
     await session.launched;
-    const held = await getBotComputer(db, scope);
     if (reason === "lost computer claim") {
-      expect(await setup.claim(workerTwo, held!.leaseUntil!)).toMatchObject({ owner: workerTwo });
+      const leaseUntil = await sessionLease(setup);
+      expect(await setup.claim(workerTwo, leaseUntil!)).toMatchObject({ owner: workerTwo });
     } else if (reason === "lost run lease") {
       await db.update(runs).set({ leaseOwner: workerTwo }).where(eq(runs.id, scope.runId));
     } else if (reason === "stop requested") {
@@ -170,9 +179,9 @@ postgresTest("a legacy session receives no renewal and its computer lease stays 
   const setup = await fixture();
   const session = startSession(setup);
   await session.launched;
-  const initial = await getBotComputer(setup.db, setup.scope);
+  const initial = await sessionLease(setup);
   await vi.advanceTimersByTimeAsync(750);
-  expect(await getBotComputer(setup.db, setup.scope)).toMatchObject({ leaseUntil: initial!.leaseUntil });
+  expect(await sessionLease(setup)).toEqual(initial);
   expect(session.stopped).not.toHaveBeenCalled();
   session.exit.open(true);
   expect(await session.done).toEqual({ code: 0, clean: true });

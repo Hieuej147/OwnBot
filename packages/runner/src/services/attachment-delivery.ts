@@ -2,7 +2,8 @@ import type { ContentPart } from "@ag-ui/core";
 import { type ActionGateway, type ActionScope, type ArtifactStore, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { ARTIFACT_TRANSFER_TIMEOUT_MS, type Attachment, redactCliOutput } from "@ownbot/contracts";
 import { type Db, getArtifact, RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
-import { COMPUTER_WAIT_MS, SandboxBusyError, type SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import { COMPUTER_WAIT_MS } from "@ownbot/contracts";
+import { SandboxBusyError, type SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { ActionRefusedError } from "../gateway/gateway.ts";
 
 export interface AttachmentStorage {

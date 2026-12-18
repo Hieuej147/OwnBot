@@ -92,6 +92,7 @@ export interface ProcessInfo {
   session: number;
   state: string;
   uid: number;
+  startTime?: string;
 }
 
 /**
@@ -115,11 +116,41 @@ export function readProcesses(): ProcessInfo[] {
           ppid: Number(fields[1]),
           session: Number(fields[3]),
           uid: Number(uidMatch[1]),
+          startTime: fields[19],
         }];
       } catch {
         return [];
       }
     });
+}
+
+export function descendantProcessIds(processes: readonly ProcessInfo[], roots: ReadonlySet<number>): Set<number> {
+  const children = new Map<number, number[]>();
+  for (const { pid, ppid } of processes) {
+    const siblings = children.get(ppid);
+    if (siblings) siblings.push(pid);
+    else children.set(ppid, [pid]);
+  }
+  const descendants = new Set(roots);
+  for (const parent of descendants) {
+    for (const pid of children.get(parent) ?? []) descendants.add(pid);
+  }
+  return descendants;
+}
+
+/** A descendant that created a new POSIX session is attributable while its ancestry is intact. */
+export function killSessionDescendants(leader: number | undefined): void {
+  if (leader === undefined) return;
+  const processes = readProcesses();
+  if (processes.find(({ pid }) => pid === leader)?.ppid !== process.pid) return;
+  const descendants = descendantProcessIds(processes, new Set([leader]));
+  for (const proc of processes) {
+    if (!descendants.has(proc.pid) || proc.session === leader || proc.uid !== process.getuid?.() || proc.state === "Z" || !proc.startTime) continue;
+    try {
+      const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
+      if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === proc.startTime) process.kill(proc.pid, "SIGKILL");
+    } catch { /* the descendant exited */ }
+  }
 }
 
 /**
@@ -131,8 +162,7 @@ export function readProcesses(): ProcessInfo[] {
  * - the active terminal's python bridge process (bridgePids)
  * - processes in sessions belonging to the terminal (derived from the PTY child whose ppid is a bridge pid).
  *
- * A process that escapes the terminal session with setsid has a new session id not matching the
- * terminal's session leader, so it is still reported as a stray.
+ * - descendants of an active terminal bridge that can still be attributed to it
  */
 export function filterStrayProcesses(
   processes: readonly ProcessInfo[],
@@ -146,6 +176,7 @@ export function filterStrayProcesses(
       terminalSessions.add(proc.session);
     }
   }
+  const terminalProcesses = descendantProcessIds(processes, bridgePids);
 
   const strays: number[] = [];
   for (const proc of processes) {
@@ -153,10 +184,8 @@ export function filterStrayProcesses(
     if (proc.state === "Z") continue;
     // Desktop children can appear after boot. UID 1000 cannot create a process with real UID 1001.
     if (proc.uid === 1001) continue;
-    // Active terminal python bridge process.
-    if (bridgePids.has(proc.pid)) continue;
+    if (terminalProcesses.has(proc.pid)) continue;
     // Terminal session leader and child processes in the terminal session.
-    // A process that escapes the terminal session with setsid is still a stray.
     if (terminalSessions.has(proc.session)) continue;
 
     strays.push(proc.pid);
@@ -216,7 +245,10 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
   let pipeTimer: NodeJS.Timeout | undefined;
   const stop = (): void => {
     if (managed) child.kill("SIGTERM");
-    else killGroup(child, "SIGTERM");
+    else {
+      killSessionDescendants(child.pid);
+      killGroup(child, "SIGTERM");
+    }
     killTimer ??= setTimeout(() => killGroup(child, "SIGKILL"), KILL_GRACE_MS);
   };
   const deadline = setTimeout(() => {

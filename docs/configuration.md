@@ -133,6 +133,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
 | `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `fake` is for tests and startup rejects it in production. |
+| `SANDBOX_MAX_SESSIONS` | `3` | Integer from `1` to `8`. Sets the number of concurrent provider CLI sessions on each computer. Set the same value on the API, worker, and supervisor. The container picks it up on its next boot. |
 | `SANDBOX_SUPERVISOR_URL` | `http://127.0.0.1:4300` | Loopback HTTP URL for the Docker supervisor. |
 | `SANDBOX_SUPERVISOR_TOKEN` | Unset | At least 32 characters for `docker`. Must match the supervisor’s `SUPERVISOR_TOKEN`. |
 | `SANDBOX_DEPLOYMENT` | `dev` | `[a-z0-9-]{1,24}`. Stable namespace matching `SUPERVISOR_DEPLOYMENT`. The Compose overlay sets `production`. |
@@ -141,6 +142,8 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | `SANDBOX_SCREEN_ORIGIN` | `http://127.0.0.1:4301` with the default port | API-only screen origin. HTTPS or loopback HTTP. In production it must be the HTTPS app origin. |
 | `SANDBOX_SCREEN_PORT` | `4301` | API-only loopback relay port from `1024` to `65535`. Proxy `/screen/` including WebSockets. |
 | `SANDBOX_COMPUTER_MODE` | `private` | `private` or `team`. Optional setting forwarded by the production overlay. See [Computer ownership](computers.md#choose-who-uses-the-computer). |
+
+Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
 
 ### Configure the supervisor
 

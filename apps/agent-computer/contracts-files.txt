@@ -7,6 +7,7 @@ bot-messaging.ts
 boundaries.ts
 builtin-catalog.ts
 composio.ts
+computer-session-policy.ts
 confirm-card.ts
 events.ts
 interrupts.ts

@@ -1,5 +1,6 @@
 import { DEFAULT_EGRESS_PROBE_TIMEOUTS, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { DEFAULT_LIMITS, LIMIT_CEILINGS, type SupervisorConfig } from "./spec.ts";
+import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
 
 export interface SupervisorSettings extends SupervisorConfig {
   token: string;
@@ -54,6 +55,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     deployment,
     image,
     proxyImage,
+    sessionCapacity: parseComputerSessionLimit(env.SANDBOX_MAX_SESSIONS),
     egressDns,
     egressProbeTimeouts: { startMs, resultMs },
     port: integer(env.SUPERVISOR_PORT, 4300, 1024, 65_535, "SUPERVISOR_PORT"),

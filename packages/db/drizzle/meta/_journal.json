@@ -1338,6 +1338,20 @@
       "when": 1797600590374,
       "tag": "0190_tasks_origin_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1797605798734,
+      "tag": "0191_bot_computer_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1797606295330,
+      "tag": "0192_computer_revocation_pending",
+      "breakpoints": true
     }
   ]
 }

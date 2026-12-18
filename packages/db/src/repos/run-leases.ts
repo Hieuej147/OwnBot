@@ -11,7 +11,7 @@ import { insertEvents } from "./events.ts";
 import { logRunEvents, type ProjectRunMessages } from "./run-batch.ts";
 import type { Event } from "../schema.ts";
 import type { ThreadEventInput } from "./events.ts";
-import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, stageBackgroundJob, wakeRoutineCapacityWaiters, wakeStoppedRoutineWaiter } from "./job-outbox.ts";
+import { cancelBackgroundJob, deferBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, stageBackgroundJob, wakeRoutineCapacityWaiters, wakeStoppedRoutineWaiter } from "./job-outbox.ts";
 import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
@@ -26,7 +26,7 @@ export const RUN_EVENT_CHANNEL = "ownbot_events";
 export const RUN_STOP_CHANNEL = "ownbot_stop";
 
 /** Claim only a queued run. Expired running runs must go through conservative recovery first. */
-export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt; maxConcurrent?: number }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
+export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt; maxConcurrent?: number; deferForComputer?: boolean }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
   const parsed = RunScopeSchema.safeParse({ userId: input.userId, threadId: input.threadId, runId: input.runId });
   if (!parsed.success) return undefined;
   if (!RunLeaseSchema.shape.owner.safeParse(input.owner).success || !Number.isInteger(input.durationMs) || input.durationMs < 1000 || input.durationMs > 300_000) throw new Error("Invalid run lease options");
@@ -57,6 +57,10 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
       return "stopping";
     }
     if (run.stopRequestedAt) return "stopping";
+    if (receipt && input.deferForComputer) {
+      await deferBackgroundJob(tx, receipt);
+      return "busy";
+    }
     await expireThreadInterrupts(tx, scope);
     const [active] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1);
     const [pending] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.status, "pending"))).limit(1);

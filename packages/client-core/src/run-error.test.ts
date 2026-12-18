@@ -4,12 +4,17 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
 import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import { describeRunError } from "./run-error.ts";
 
 describe("describeRunError", () => {
+  it("shows the fixed busy message in both clients", () => {
+    const { title, hint } = describeRunError(SANDBOX_BUSY_RUN_ERROR_MESSAGE);
+    expect(`${title} ${hint}`).toBe(SANDBOX_BUSY_RUN_ERROR_MESSAGE);
+  });
   it.each([
     ["provider error: 429 rate limited — too many requests, please try again later", "Rate limited"],
     ["HTTP error! status: 429", "Rate limited"],

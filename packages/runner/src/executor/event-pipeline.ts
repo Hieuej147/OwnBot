@@ -96,7 +96,7 @@ export class RunEventPipeline {
   private restoredFrames = 0;
   private readonly listeners = new Set<FrameListener>();
   private activity?: (waitingForPerson: boolean, progressed: boolean) => void;
-  private humanWaits = 0;
+  private idleHolds = 0;
   private readonly previews = new Map<string, RichUiPreview>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** The run's writes, in order; never rejects. */
@@ -113,16 +113,20 @@ export class RunEventPipeline {
   }
 
   noteActivity(): void {
-    this.activity?.(this.humanWaits > 0, true);
+    this.activity?.(this.idleHolds > 0, true);
   }
 
   /** Marks a host-owned interaction. Concurrent interactions keep idle suspended until all settle. */
   waitForPerson(): () => void {
-    this.humanWaits += 1;
+    return this.suspendIdle();
+  }
+
+  suspendIdle(): () => void {
+    this.idleHolds += 1;
     this.activity?.(true, false);
     return () => {
-      this.humanWaits -= 1;
-      this.activity?.(this.humanWaits > 0, false);
+      this.idleHolds -= 1;
+      this.activity?.(this.idleHolds > 0, false);
     };
   }
 

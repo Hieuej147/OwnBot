@@ -43,6 +43,7 @@ export * from "./thread-history.ts";
 
 export * from "./reasoning.ts";
 export * from "./sandbox.ts";
+export * from "./computer-session-policy.ts";
 export * from "./sandbox-screen.ts";
 export * from "./sandbox-owner.ts";
 export * from "./sandbox-desktop.ts";

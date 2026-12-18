@@ -10,6 +10,18 @@ import type { RunInput } from "./agent-runtime.ts";
 import { z } from "zod";
 import { skillContentDigest, skillsDigest } from "../../../contracts/src/skills.node.ts";
 import { skillInstructionsBlock } from "./skills.ts";
+import { SandboxBusyError } from "../sandbox/session-admission.ts";
+import { SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
+
+test("reports CLI admission exhaustion as a fixed busy error", async () => {
+  const frames: BaseEvent[] = [];
+  const runtime = createCliRuntime({ provider: "claude", start: async () => { throw new SandboxBusyError(); } });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
+  }, async (frame) => { frames.push(frame); });
+  expect(frames.at(-1)).toEqual({ type: EventType.RUN_ERROR, code: "sandbox_busy", message: SANDBOX_BUSY_RUN_ERROR_MESSAGE });
+});
 
 test.each([
   ["ui_show", "ui_show"], ["tool_call", "ui_show"], ["html_render", "html_render"], ["tool_call", "html_render"],

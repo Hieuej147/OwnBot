@@ -133,6 +133,7 @@ export const SandboxAuthoritySchema = z
     generation: z.number().int().min(1),
     fence: z.number().int().min(0),
     operationId: z.string().uuid(),
+    sessionId: z.string().uuid().optional(),
     /** Epoch milliseconds. */
     issuedAt: z.number().int().min(0),
     expiresAt: z.number().int().min(0),
@@ -142,8 +143,9 @@ export type SandboxAuthority = z.infer<typeof SandboxAuthoritySchema>;
 
 /** The exact text the authority signature covers: fixed field order, no whitespace. */
 export function authorityPayload(authority: SandboxAuthority): string {
-  const { userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt } = authority;
-  return JSON.stringify(["ownbot.sandbox.v1", userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt]);
+  const { userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt, sessionId } = authority;
+  return JSON.stringify(["ownbot.sandbox.v1", userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt,
+    ...(sessionId ? [sessionId] : [])]);
 }
 
 const Signed = { authority: SandboxAuthoritySchema, signature: z.string().regex(/^[0-9a-f]{64}$/) };
@@ -153,6 +155,7 @@ export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
 
 export const AGENT_STDIO_PROTOCOL = "ownbot-stdio-v1";
 export const AGENT_STDIO_RENEWAL_HEADER = "ownbot-stdio-renewal";
+export const COMPUTER_SESSIONS_HEADER = "ownbot-computer-sessions";
 export const AGENT_STDIO_MAX_CHUNK = 64 * 1024;
 export const AGENT_STDIO_MAX_LINE = 2 * AGENT_STDIO_MAX_CHUNK;
 export const AGENT_STDIO_MAX_BYTES = 32 * 1024 * 1024;
@@ -205,7 +208,7 @@ export const AgentStdioOutputSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("relay"), port: z.number().int().min(1).max(65_535), token: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
   z.object({ type: z.literal("mcp_request"), id: AgentRelayId, method: z.enum(["GET", "POST", "DELETE"]), namespace: z.enum(OWNBOT_TOOL_NAMESPACES).optional(), headers: AgentRelayHeaders, body: AgentRelayRequestBody.optional() }).strict(),
-  z.object({ type: z.literal("error"), code: z.enum(["invalid_request", "authority_refused", "unknown_profile", "failed"]) }).strict(),
+  z.object({ type: z.literal("error"), code: z.enum(["invalid_request", "authority_refused", "unknown_profile", "busy", "failed"]) }).strict(),
 ]);
 export type AgentStdioOutput = Exclude<z.infer<typeof AgentStdioOutputSchema>, { type: "error" | "authority_renewal" }>;
 
@@ -390,6 +393,7 @@ export const EnsureRequestSchema = z.object({
   sharedWorkspace: z.literal(true).optional(),
   teamKey: TeamComputerKeySchema.optional(),
   teamShared: z.literal(true).optional(),
+  join: z.literal(true).optional(),
 }).strict().refine((request) => (!request.agentProvider || request.profile === "agent") &&
   (!request.agentVersion || request.agentProvider) &&
   (!request.teamShared || request.teamKey));
@@ -435,6 +439,7 @@ export const EnsureResponseSchema = z
     token: z.string().regex(/^[0-9a-f]{64}$/),
     specHash: z.string().regex(/^[0-9a-f]{64}$/),
     fresh: z.boolean(),
+    sessionCapacity: z.number().int().min(1).max(8).optional(),
     agentVersion: z.string().min(1).max(80).optional(),
   })
   .strict();

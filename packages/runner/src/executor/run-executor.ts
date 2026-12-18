@@ -1,4 +1,5 @@
 import { getThreadTask, isOrdinaryChatTurn, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskReplyIds } from "./admit-run.ts";
 import { remoteA2uiToolResult } from "../agui/a2ui-middleware.ts";
@@ -221,6 +222,8 @@ export interface ExecuteRunInput {
   compactContext?: true;
   /** Set from the run's routine task: the run belongs to a routine, also when a person answered it. */
   continuesRoutine?: boolean;
+  /** This turn was dispatched by a host task. */
+  backgroundWork?: true;
   /** Durable chat admission already linked the user turn and logged RUN_STARTED. */
   admitted?: boolean;
   /** Trusted provenance from web chat admission. */
@@ -1462,6 +1465,8 @@ function playRun(
           runInput.cli = {
             ...cliPermissions({
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
+              lane: computerTurnLane(input),
+              waitForComputer: () => pipeline.suspendIdle(),
               ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider } } : {}),
             }),
             ...(hostShared ? { hostShared: true } : {}),

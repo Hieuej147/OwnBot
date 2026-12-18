@@ -23,6 +23,7 @@ export interface ComputerRef {
   generation: number;
   /** Created by this provision (not found running). */
   fresh: boolean;
+  sessionCapacity?: number;
   /** The locked CLI version mounted for this claim, if the supervisor reports one. */
   agentVersion?: string;
 }
@@ -57,6 +58,7 @@ export interface ProvisionRequest {
   teamShared?: true;
   generation: number;
   fence: number;
+  join?: true;
   /** The bot's effective network policy (owner ∩ operator, from the database), enforced by its own proxy. */
   egress: EgressPolicy;
   profile?: SandboxProfile;

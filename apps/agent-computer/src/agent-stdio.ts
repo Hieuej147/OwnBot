@@ -19,7 +19,7 @@ import {
 } from "../../../packages/contracts/src/sandbox.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
-import { COMMAND_ENV, KILL_GRACE_MS, killSession } from "./shell.ts";
+import { COMMAND_ENV, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** Where the provider's sign-in lives (the home volume) and the file its pasted API key is in. */
@@ -106,7 +106,9 @@ export interface AgentStdioOptions {
   catalog: ReadonlyMap<string, AgentProfile>;
   workspace: Workspace;
   checkAuthority(authority: SandboxAuthority, signature: string): boolean;
-  onAuthorized?(authority: SandboxAuthority): void;
+  onAuthorized?(authority: SandboxAuthority): boolean | void;
+  onProcessSession?(pid: number | undefined): void;
+  onDirty?(): void;
   strays(): number[];
   retire(): void;
 }
@@ -134,7 +136,7 @@ export async function serveAgentStdio(socket: Duplex, options: AgentStdioOptions
     if (!executable) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
     const fd = options.workspace.openDirectory(cwd ?? ".");
     try {
-      options.onAuthorized?.(authority);
+      if (options.onAuthorized?.(authority) === false) { finish(socket, { type: "error", code: "busy" }); return; }
       if (profile === "cursor" && relay && executable.env?.HOME === PROVIDER_HOME) {
         await enableCursorOwnBotMcp(join(PROVIDER_HOME, ".cursor")).catch(() => {});
       }
@@ -171,6 +173,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     // The CLI also finds the relay in its environment (Pi reads it in OwnBot's extension, pi-extension.ts).
     const env = relay ? { ...profileEnv(executable), OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token } : profileEnv(executable);
     child = spawn(executable.command, executable.args, { cwd, env, stdio: "pipe", detached: true });
+    options.onProcessSession?.(child.pid);
   } catch {
     relay?.close();
     finish(socket, { type: "exit", code: null, clean: true, failure: "spawn_failed" });
@@ -181,6 +184,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   let failure: AgentStdioFailure | undefined;
   const stop = () => {
     if (killTimer) return;
+    killSessionDescendants(child.pid);
     killGroup(child, "SIGTERM");
     killTimer = setTimeout(() => {
       killGroup(child, "SIGKILL");
@@ -258,8 +262,17 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   killGroup(child, "SIGKILL");
   await killSession(child.pid);
   const clean = options.strays().length === 0;
-  finish(socket, { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) });
-  if (!clean) options.retire();
+  const result = { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) };
+  if (clean) {
+    finish(socket, result);
+    return;
+  }
+  options.onDirty?.();
+  if (!socket.destroyed) await new Promise<void>((resolve) => {
+    socket.once("close", resolve);
+    finish(socket, result);
+  });
+  options.retire();
 }
 
 /** A renewal has the same scope as the original session and must extend its live deadline. */
@@ -275,7 +288,7 @@ export function agentAuthorityDeadline(
   return {
     renew(authority: SandboxAuthority, signature: string): boolean {
       if (closed || Date.now() >= expiresAt || authority.expiresAt <= expiresAt ||
-          authority.userId !== initial.userId || authority.botId !== initial.botId || authority.runId !== initial.runId ||
+          authority.sessionId !== initial.sessionId || authority.userId !== initial.userId || authority.botId !== initial.botId || authority.runId !== initial.runId ||
           authority.generation !== initial.generation || authority.fence !== initial.fence ||
           !checkAuthority(authority, signature) || Date.now() >= expiresAt) return false;
       clearTimeout(timer);

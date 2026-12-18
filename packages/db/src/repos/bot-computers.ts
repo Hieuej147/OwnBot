@@ -1,9 +1,10 @@
 import { actorAccessCondition, lockActorAccess } from "./actor-access.ts";
 import { activeBotAccessCondition, botAccessCondition, hasMemberProvider } from "./host-access.ts";
-import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import type { ComputerProviderKind, ComputerState, ComputerStopReason, RunLease } from "@ownbot/contracts";
+import { canAdmitComputerSession, type ComputerSessionLane } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { type BotComputerRow, botComputers, bots, threads, users } from "../schema.ts";
+import { type BotComputerRow, botComputers, botComputerSessions, bots, threads, users } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { hasRunLease } from "./run-fence.ts";
 
@@ -18,6 +19,160 @@ const where = (scope: { userId: string; botId: string }) => and(eq(botComputers.
 const held = (claim: { owner: string; fence: number }) => and(eq(botComputers.leaseOwner, claim.owner), eq(botComputers.fence, claim.fence));
 
 type ComputerAccess = { userId: string; botId: string; teamAccess?: true; ownerStart?: true };
+type ComputerScope = Pick<ComputerAccess, "userId" | "botId">;
+const sessionScope = (scope: ComputerScope) => and(eq(botComputerSessions.userId, scope.userId), eq(botComputerSessions.botId, scope.botId));
+const liveSessionExists = (now: Date) => sql`exists (select 1 from ${botComputerSessions}
+  where ${eq(botComputerSessions.userId, botComputers.userId)} and ${eq(botComputerSessions.botId, botComputers.botId)}
+  and ${gt(botComputerSessions.leaseUntil, now)})`;
+
+async function liveSessions(tx: DbTransaction, scope: ComputerScope, now: Date) {
+  await tx.delete(botComputerSessions).where(and(sessionScope(scope), lte(botComputerSessions.leaseUntil, now)));
+  return tx.select().from(botComputerSessions).where(sessionScope(scope));
+}
+
+/** Block admission immediately and retain a durable removal request if the supervisor is unavailable. */
+export async function invalidateBotComputers(tx: DbTransaction, scope: SQL) {
+  return tx.update(botComputers).set({ dirty: true, revocationPending: true, updatedAt: sql`clock_timestamp()` })
+    .where(and(scope, inArray(botComputers.state, ["booting", "running", "suspending", "error"])))
+    .returning({ userId: botComputers.userId, botId: botComputers.botId, generation: botComputers.generation });
+}
+
+export async function pendingComputerRevocations(db: Db, input: { userId: string; botId?: string }) {
+  return db.select({ userId: botComputers.userId, botId: botComputers.botId, revokeGeneration: botComputers.generation })
+    .from(botComputers).where(and(eq(botComputers.userId, input.userId), eq(botComputers.revocationPending, true),
+      input.botId ? eq(botComputers.botId, input.botId) : undefined));
+}
+
+async function takeLifecycleHold(tx: DbTransaction, current: BotComputerRow, input: {
+  owner: string; now: Date; leaseMs: number;
+}, values: Partial<BotComputerRow> = {}): Promise<ComputerClaim> {
+  const [row] = await tx.update(botComputers).set({
+    ...values, fence: current.fence + 1, leaseOwner: input.owner,
+    leaseUntil: new Date(input.now.getTime() + input.leaseMs), updatedAt: input.now,
+  }).where(where(current)).returning();
+  return { row: row!, owner: input.owner, fence: row!.fence };
+}
+
+function needsBoot(current: BotComputerRow, providerKind: ComputerProviderKind): boolean {
+  return current.state !== "running" || !current.providerRef ||
+    current.dirty || current.leaseOwner !== null || current.providerKind !== providerKind;
+}
+
+function bootValues(row: BotComputerRow, providerKind: ComputerProviderKind): Partial<BotComputerRow> {
+  return { generation: row.generation + 1, state: "booting", providerKind, providerRef: null,
+    dirty: false, firewallRequired: false, sessionCapacity: null };
+}
+
+export interface ComputerSessionClaim {
+  id: string;
+  row: BotComputerRow;
+}
+type SessionAdmission = ComputerAccess & {
+  id: string; runId?: string; lane: ComputerSessionLane; cliLimit: number;
+  providerKind: ComputerProviderKind; leaseMs: number; now: Date;
+  jobGeneration?: number; replace?: boolean;
+};
+
+async function insertSession(tx: DbTransaction, row: BotComputerRow, input: SessionAdmission): Promise<ComputerSessionClaim> {
+  await tx.insert(botComputerSessions).values({
+    ...whereSessionEpoch(row), id: input.id, lane: input.lane, runId: input.runId,
+    createdAt: input.now, leaseUntil: new Date(input.now.getTime() + input.leaseMs),
+  });
+  return { row, id: input.id };
+}
+
+function whereSessionEpoch(row: BotComputerRow) {
+  return { userId: row.userId, botId: row.botId, generation: row.generation, fence: row.fence };
+}
+
+/** Admission and lifecycle mutations serialize on the same computer row. */
+export async function admitBotComputerSession(db: Db, input: SessionAdmission): Promise<
+  { kind: "session"; session: ComputerSessionClaim } | { kind: "boot"; claim: ComputerClaim } | "busy" | "not_found"
+> {
+  return db.transaction(async (tx) => {
+    if (!await lockComputerBotAccess(tx, input, true)) return "not_found";
+    if (input.jobGeneration === undefined) await tx.insert(botComputers).values({
+      userId: input.userId, botId: input.botId, providerKind: input.providerKind,
+    }).onConflictDoNothing();
+    const [row] = await tx.select().from(botComputers).where(where(input)).for("update");
+    if (!row) return "not_found";
+    const sessions = await liveSessions(tx, row, input.now);
+    if (row.revocationPending || row.leaseUntil && row.leaseUntil > input.now) return "busy";
+    const boot = needsBoot(row, input.providerKind);
+    if (input.jobGeneration !== undefined && (row.generation !== input.jobGeneration || boot)) return "not_found";
+    if (boot) {
+      if (sessions.length) return "busy";
+      return { kind: "boot", claim: await takeLifecycleHold(tx, row, { ...input, owner: input.id }, bootValues(row, input.providerKind)) };
+    }
+    if (input.replace) {
+      if (sessions.length) return "busy";
+      return { kind: "boot", claim: await takeLifecycleHold(tx, row, { ...input, owner: input.id }) };
+    }
+    const limit = Math.min(input.cliLimit, row.sessionCapacity ?? 1);
+    if (!canAdmitComputerSession(input.lane, sessions, input.now, limit, row.sessionCapacity !== null)) return "busy";
+    return { kind: "session", session: await insertSession(tx, row, input) };
+  });
+}
+
+export async function startBootedBotComputerSession(db: Db, input: SessionAdmission & {
+  claim: ComputerClaim; sessionCapacity?: number;
+}): Promise<ComputerSessionClaim | undefined> {
+  return db.transaction(async (tx) => {
+    if (!await lockComputerBotAccess(tx, input, true)) return;
+    const [row] = await tx.update(botComputers).set({
+      leaseOwner: null, leaseUntil: null, sessionCapacity: input.sessionCapacity ?? null,
+    }).where(and(workspaceClaim({ ...input, owner: input.claim.owner, fence: input.claim.fence,
+      generation: input.claim.row.generation }), eq(botComputers.state, "running"), eq(botComputers.dirty, false))).returning();
+    if (row) return insertSession(tx, row, input);
+  });
+}
+
+function currentSession(claim: ComputerSessionClaim, now: Date) {
+  return and(sessionScope(claim.row), eq(botComputerSessions.id, claim.id), eq(botComputerSessions.generation, claim.row.generation),
+    eq(botComputerSessions.fence, claim.row.fence), gt(botComputerSessions.leaseUntil, now));
+}
+
+function sessionEpoch(claim: ComputerSessionClaim) {
+  return and(where(claim.row), eq(botComputers.generation, claim.row.generation), eq(botComputers.fence, claim.row.fence),
+    isNull(botComputers.leaseOwner), eq(botComputers.revocationPending, false), eq(botComputers.state, "running"));
+}
+
+export async function markSessionWorkspacePending(db: Db, claim: ComputerSessionClaim, input: ComputerAccess & { now: Date }): Promise<boolean> {
+  if (claim.row.userId !== input.userId || claim.row.botId !== input.botId) return false;
+  return db.transaction(async (tx) => {
+    if (!await lockComputerBotAccess(tx, input, true)) return false;
+    const [row] = await tx.select().from(botComputers).where(sessionEpoch(claim)).for("update");
+    if (!row) return false;
+    const [live] = await tx.select().from(botComputerSessions).where(currentSession(claim, input.now));
+    if (!live) return false;
+    await tx.update(botComputers).set({ workspacePending: true }).where(where(row));
+    return true;
+  });
+}
+
+/** Retire this session. Only the last live session may checkpoint or acquire the dirty stop hold. */
+export async function endBotComputerSession(db: Db, claim: ComputerSessionClaim, input: {
+  dirty: boolean; unusable?: boolean; now: Date; stopLeaseMs: number; preserveActivity?: boolean;
+}): Promise<ComputerClaim | undefined> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(botComputers).where(sessionEpoch(claim)).for("update");
+    if (!row) return;
+    const [ended] = await tx.delete(botComputerSessions).where(currentSession(claim, input.now)).returning();
+    const remaining = await liveSessions(tx, row, input.now);
+    // One session's connection failure must not close admission while others still work here.
+    const dirty = row.dirty || input.dirty || (input.unusable === true && remaining.length === 0);
+    if (!ended && !input.dirty) return;
+    const values = {
+      dirty, updatedAt: input.now,
+      ...(input.preserveActivity ? {} : { lastUsedAt: sql`greatest(${botComputers.lastUsedAt}, ${input.now.toISOString()}::timestamptz)` }),
+      ...(remaining.length === 0 && row.workspacePending ? workspaceCheckpoint(input.now) : {}),
+    };
+    await tx.update(botComputers).set(values).where(where(row));
+    if (remaining.length === 0 && dirty) return takeLifecycleHold(tx, row, {
+      owner: claim.id, now: input.now, leaseMs: input.stopLeaseMs,
+    });
+  });
+}
 
 async function lockComputerBotAccess(tx: DbTransaction, input: ComputerAccess, active = false): Promise<boolean> {
   // Grant updates and offboarding lock the actor row before the advisory lock.
@@ -41,17 +196,15 @@ async function lockComputerBotAccess(tx: DbTransaction, input: ComputerAccess, a
  */
 export async function claimBotComputer(
   db: Db,
-  input: { userId: string; botId: string; owner: string; providerKind: ComputerProviderKind; leaseMs: number; now?: Date; ownerStart?: true; teamAccess?: true; jobGeneration?: number },
+  input: { userId: string; botId: string; owner: string; providerKind: ComputerProviderKind; leaseMs: number; now?: Date; ownerStart?: true; teamAccess?: true },
 ): Promise<ComputerClaim | "busy" | "not_found" | "warm"> {
   const now = input.now ?? new Date();
   return db.transaction(async (tx) => {
     if (!await lockComputerBotAccess(tx, input)) return "not_found";
-    if (input.jobGeneration === undefined) await tx.insert(botComputers).values({ userId: input.userId, botId: input.botId, providerKind: input.providerKind }).onConflictDoNothing();
+    await tx.insert(botComputers).values({ userId: input.userId, botId: input.botId, providerKind: input.providerKind }).onConflictDoNothing();
     const [current] = await tx.select().from(botComputers).where(where(input)).for("update");
     if (!current) return "not_found";
-    if (input.jobGeneration !== undefined && (current.generation !== input.jobGeneration || current.state !== "running" ||
-        current.providerKind !== input.providerKind || !current.providerRef || current.dirty ||
-        (current.leaseUntil && current.leaseUntil <= now))) return "not_found";
+    if (current.revocationPending) return "busy";
     if (current.leaseOwner !== null && current.leaseUntil !== null && current.leaseUntil > now) return "busy";
     if (input.ownerStart && !input.teamAccess && current.state === "running" && current.providerKind === input.providerKind &&
         current.providerRef && !current.dirty && current.leaseOwner === null) {
@@ -61,45 +214,33 @@ export async function claimBotComputer(
     }
     // A dirty computer (left processes, or held a session a taken-over claim could not remove) is
     // never handed on: the new generation makes the supervisor replace it before anything runs.
-    const fresh = isInactiveComputer(current.state) || current.state === "suspending" || current.state === "error" ||
-      current.dirty || (input.ownerStart && current.leaseOwner !== null) || current.providerKind !== input.providerKind;
-    const [row] = await tx
-      .update(botComputers)
-      .set({
-        fence: current.fence + 1,
-        leaseOwner: input.owner,
-        leaseUntil: new Date(now.getTime() + input.leaseMs),
-        updatedAt: now,
-        ...(fresh ? { generation: current.generation + 1, state: "booting" as const, providerKind: input.providerKind, providerRef: null, dirty: false, firewallRequired: false } : {}),
-      })
-      .where(where(input))
-      .returning();
-    return { row: row!, owner: input.owner, fence: row!.fence };
+    if ((await liveSessions(tx, current, now)).length) return "busy";
+    return takeLifecycleHold(tx, current, { ...input, now }, needsBoot(current, input.providerKind) ? bootValues(current, input.providerKind) : {});
   });
 }
 
-/** Extends a live agent claim under the same run lease and access checks, without changing its fence or generation. */
-export async function renewBotComputerLease(db: Db, input: Omit<ComputerAccess, "ownerStart"> & {
-  owner: string; fence: number; generation: number; runLease: RunLease; leaseMs: number;
+/** Extends only this session while its run lease and actor access are current. */
+export async function renewBotComputerSession(db: Db, session: ComputerSessionClaim, input: Omit<ComputerAccess, "ownerStart"> & {
+  runLease: RunLease; leaseMs: number;
   authorityExpiresAt: number; now?: () => Date; signal: AbortSignal;
 }): Promise<number | undefined> {
   const { runLease } = input;
-  if (runLease.userId !== input.userId) return;
+  if (runLease.userId !== input.userId || session.row.userId !== input.userId || session.row.botId !== input.botId) return;
   return db.transaction(async (tx) => {
     const [thread] = await tx.select({ id: threads.id }).from(threads).where(and(
       eq(threads.id, runLease.threadId), eq(threads.userId, input.userId), eq(threads.botId, input.botId),
     )).for("update");
     if (!thread || !await lockComputerBotAccess(tx, input, true) || !await hasRunLease(tx, runLease, { allowStop: false })) return;
-    const claim = and(where(input), held(input), eq(botComputers.generation, input.generation),
-      eq(botComputers.state, "running"), eq(botComputers.dirty, false));
-    const [current] = await tx.select({ leaseUntil: botComputers.leaseUntil }).from(botComputers).where(claim).for("update");
+    const [current] = await tx.select({ id: botComputers.id }).from(botComputers).where(sessionEpoch(session)).for("update");
     if (!current || !await hasRunLease(tx, runLease, { allowStop: false })) return;
     const now = input.now?.() ?? new Date();
     const issuedAt = now.getTime();
-    if (input.signal.aborted || issuedAt >= input.authorityExpiresAt || !current.leaseUntil || current.leaseUntil <= now) return;
+    if (input.signal.aborted || issuedAt >= input.authorityExpiresAt) return;
     const leaseUntil = new Date(issuedAt + input.leaseMs);
-    if (leaseUntil > current.leaseUntil) await tx.update(botComputers).set({ leaseUntil, updatedAt: now }).where(claim);
-    return issuedAt;
+    const [renewed] = await tx.update(botComputerSessions)
+      .set({ leaseUntil: sql`greatest(${botComputerSessions.leaseUntil}, ${leaseUntil.toISOString()}::timestamptz)` })
+      .where(and(currentSession(session, now), eq(botComputerSessions.runId, runLease.runId))).returning({ id: botComputerSessions.id });
+    return renewed ? issuedAt : undefined;
   });
 }
 
@@ -115,13 +256,11 @@ export async function claimBotComputerForMaintenance(db: Db, input: {
     if (!bot) return "not_found";
     const [current] = await tx.select().from(botComputers).where(where(input)).for("update");
     if (!current || current.providerKind !== "docker") return "not_found";
+    if (current.revocationPending) return "busy";
     if (current.leaseOwner && current.leaseUntil && current.leaseUntil > input.now) return "busy";
-    const fence = current.fence + 1;
-    await tx.update(botComputers).set({
-      leaseOwner: input.owner, leaseUntil: new Date(input.now.getTime() + input.leaseMs),
-      fence, state: "suspending", updatedAt: input.now,
-    }).where(where(input));
-    return { owner: input.owner, row: current, fence };
+    if ((await liveSessions(tx, current, input.now)).length) return "busy";
+    const claim = await takeLifecycleHold(tx, current, input, { state: "suspending" });
+    return { ...claim, row: current };
   });
 }
 
@@ -154,7 +293,7 @@ export async function getBotComputer(db: Db, scope: { userId: string; botId: str
 /** Records what the claim's operation found (state, provider ref, dirty); false when the claim was lost. */
 export async function recordBotComputer(
   db: Db,
-  input: { userId: string; botId: string; owner: string; fence: number; state: ComputerState; providerRef?: string; dirty?: boolean; used?: boolean; firewallRequired?: boolean; now?: Date },
+  input: { userId: string; botId: string; owner: string; fence: number; state: ComputerState; providerRef?: string; dirty?: boolean; used?: boolean; firewallRequired?: boolean; sessionCapacity?: number | null; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
   const updated = await db
@@ -164,6 +303,7 @@ export async function recordBotComputer(
       firewallRequired: input.state === "error" && input.firewallRequired === true,
       updatedAt: now,
       ...(input.providerRef !== undefined ? { providerRef: input.providerRef } : {}),
+      ...(input.sessionCapacity !== undefined ? { sessionCapacity: input.sessionCapacity } : {}),
       ...(input.dirty !== undefined ? { dirty: input.dirty } : {}),
       ...(input.used ? { lastUsedAt: now } : {}),
     })
@@ -184,13 +324,6 @@ const workspaceCheckpoint = (now: Date) => ({
   workspaceCheckpointAt: now,
 });
 
-/** Register potential writes before dispatch, so a worker crash cannot lose the checkpoint. */
-export async function markBotComputerWorkspacePending(db: Db, input: WorkspaceClaim): Promise<boolean> {
-  const rows = await db.update(botComputers).set({ workspacePending: true })
-    .where(workspaceClaim(input)).returning({ id: botComputers.id });
-  return rows.length > 0;
-}
-
 /** Owner terminal sessions can write without a run claim. Their generation scopes the marker. */
 export async function markTerminalWorkspacePending(db: Db | DbTransaction, input: { userId: string; botId: string; generation: number }): Promise<void> {
   await db.update(botComputers).set({ workspacePending: true, lastUsedAt: sql`greatest(${botComputers.lastUsedAt}, now())` }).where(and(
@@ -198,20 +331,10 @@ export async function markTerminalWorkspacePending(db: Db | DbTransaction, input
   ));
 }
 
-/** Commit metadata for the persistent volume atomically, consuming the pending marker. */
-export async function checkpointBotComputerWorkspace(db: Db, input: WorkspaceClaim): Promise<boolean> {
-  const rows = await db.update(botComputers).set(workspaceCheckpoint(input.now))
-    .where(and(workspaceClaim(input), eq(botComputers.workspacePending, true))).returning({ id: botComputers.id });
-  return rows.length > 0;
-}
-
-/**
- * Ends the claim's lease; a stopped computer is recorded stopped. False when the claim was lost, or,
- * with `onlyClean`, when the row is dirty (the caller then decides the stop under the row lock).
- */
+/** Ends the lifecycle lease and records the result if the caller still holds it. */
 export async function releaseBotComputer(
   db: Db,
-  input: { userId: string; botId: string; owner: string; fence: number; stopped?: boolean; suspended?: boolean; onlyClean?: boolean; preserveActivity?: boolean; now?: Date },
+  input: { userId: string; botId: string; owner: string; fence: number; stopped?: boolean; suspended?: boolean; preserveActivity?: boolean; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
   const updated = await db
@@ -219,9 +342,9 @@ export async function releaseBotComputer(
     .set({
       leaseOwner: null, leaseUntil: null, updatedAt: now,
       ...(input.preserveActivity ? {} : { lastUsedAt: sql`greatest(${botComputers.lastUsedAt}, ${now.toISOString()}::timestamptz)` }),
-      ...(input.stopped ? { state: input.suspended ? "suspended" as const : "stopped" as const, providerRef: null, dirty: false } : {}),
+      ...(input.stopped ? { state: input.suspended ? "suspended" as const : "stopped" as const, providerRef: null, dirty: false, revocationPending: false } : {}),
     })
-    .where(and(where(input), held(input), input.onlyClean ? eq(botComputers.dirty, false) : undefined))
+    .where(and(where(input), held(input)))
     .returning({ id: botComputers.id });
   return updated.length > 0;
 }
@@ -264,6 +387,7 @@ export async function beginBotComputerStop(
       return { status: "lost" } as const;
     }
     if (!current.leaseUntil || current.leaseUntil <= now) return { status: "lost" } as const;
+    if ((await liveSessions(tx, current, now)).length) return { status: "keep" } as const;
     const reason = current.dirty && (input.reason === null || input.reason === "idle") ? "dirty" : input.reason;
     if (reason === null) return { status: "keep" } as const;
     const graceful = reason === "idle" || reason === "owner";
@@ -318,15 +442,13 @@ export async function claimBotComputerForRemoval(
     // Web access changes revoke the old generation, including a lease that is still active.
     if (input.revokeGeneration !== undefined) {
       if (current.generation !== input.revokeGeneration || !current.dirty) return "none";
-    } else if (current.leaseOwner !== null && current.leaseUntil !== null && current.leaseUntil > now) {
+      await tx.delete(botComputerSessions).where(sessionScope(input));
+    } else if (current.revocationPending || current.leaseOwner !== null && current.leaseUntil !== null && current.leaseUntil > now) {
+      return "busy";
+    } else if ((await liveSessions(tx, current, now)).length) {
       return "busy";
     }
-    const [row] = await tx
-      .update(botComputers)
-      .set({ fence: current.fence + 1, leaseOwner: input.owner, leaseUntil: new Date(now.getTime() + input.leaseMs), updatedAt: now })
-      .where(where(input))
-      .returning();
-    return { row: row!, owner: input.owner, fence: row!.fence };
+    return takeLifecycleHold(tx, current, { ...input, now });
   });
 }
 
@@ -347,6 +469,7 @@ export async function claimIdleBotComputers(
       .where(and(
         inArray(botComputers.state, ["booting", "running", "suspending", "error"]),
         or(isNull(botComputers.leaseUntil), lte(botComputers.leaseUntil, now)),
+        or(eq(botComputers.revocationPending, true), sql`not ${liveSessionExists(now)}`),
         // Expired claims can own a partially launched runtime even before a ref was recorded.
         or(isNotNull(botComputers.leaseOwner), eq(botComputers.dirty, true), eq(botComputers.state, "suspending"),
           ...input.exited?.map(({ providerRef, botId, generation }) => and(
@@ -364,8 +487,13 @@ export async function claimIdleBotComputers(
         fence: sql`${botComputers.fence} + 1`, leaseOwner: input.owner, leaseUntil: new Date(now.getTime() + input.leaseMs), updatedAt: now,
         dirty: sql`${botComputers.dirty} or (${botComputers.leaseOwner} is not null and ${botComputers.state} <> 'suspending')`,
       })
-      .where(inArray(botComputers.id, due.map((entry) => entry.id)))
+      // Read session rows again after the computer locks have been acquired.
+      .where(and(inArray(botComputers.id, due.map((entry) => entry.id)),
+        or(eq(botComputers.revocationPending, true), sql`not ${liveSessionExists(now)}`)))
       .returning();
+    for (const row of rows) {
+      await tx.delete(botComputerSessions).where(and(sessionScope(row), row.revocationPending ? undefined : lte(botComputerSessions.leaseUntil, now)));
+    }
     return rows.map((row) => ({ row, owner: input.owner, fence: row.fence }));
   });
 }

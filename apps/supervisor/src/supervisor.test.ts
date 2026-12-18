@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { EnsureResponseSchema, SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -220,6 +220,62 @@ test("idle removal waits for a managed job, then removes the runtime and hides t
   expect(containers.has(current.providerRef)).toBe(false);
   await computers.ensure(BOT, ensureOf(2, 5));
   expect((await status(6)).status).toBe(404);
+});
+
+test("a new generation replaces a runtime that no longer answers, and a join reports it unavailable", async () => {
+  const { engine, containers } = memoryEngine();
+  let wedged: unknown;
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, ready: async () => true, proxyReady: async () => true,
+    fetch: async () => {
+      if (wedged !== undefined && containers.get(resourceNames(config, BOT).container)?.instance === wedged) throw new Error("no answer");
+      return Response.json({ active: false });
+    },
+  });
+  const first = await computers.ensure(BOT, ensureOf(1, 1));
+  wedged = containers.get(first.providerRef)!.instance;
+  await expect(computers.ensure(BOT, { ...ensureOf(1, 1), join: true })).rejects.toMatchObject({ code: "unavailable" });
+  expect(containers.get(first.providerRef)?.instance).toBe(wedged);
+  expect(await computers.ensure(BOT, ensureOf(2, 2))).toMatchObject({ fresh: true, generation: 2 });
+  expect(containers.get(first.providerRef)?.instance).not.toBe(wedged);
+});
+
+test("ensure joins unchanged security settings while sessions are live and replaces an idle runtime", async () => {
+  const { engine, containers, volumes } = memoryEngine();
+  for (const id of ["codex", "pi"] as const) {
+    const release = inspectProviderRelease(id)!;
+    const names = providerVolumeNames(config.deployment, release);
+    volumes.set(names.runtime, providerVolumeLabels(config.deployment, id, "runtime"));
+    volumes.set(names.home, providerVolumeLabels(config.deployment, id, "home"));
+  }
+  let active = false;
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, ready: async () => true, proxyReady: async () => true,
+    fetch: async () => Response.json({ active }, { headers: { [COMPUTER_SESSIONS_HEADER]: "3" } }),
+  });
+  const request = { ...ensureOf(1, 1), profile: "agent" as const, agentProvider: "codex", skills: pinnedSnapshot() };
+  const first = await computers.ensure(BOT, request);
+  const instance = containers.get(first.providerRef)?.instance;
+  expect(first.sessionCapacity).toBe(3);
+  active = true;
+  const edited = { ...request, skills: pinnedSnapshot(OTHER_BOT) };
+  expect(await computers.ensure(BOT, edited)).toMatchObject({ fresh: false, specHash: first.specHash });
+  expect(containers.get(first.providerRef)?.instance).toBe(instance);
+  const proxyName = resourceNames(config, BOT).proxy;
+  const proxyInstance = containers.get(proxyName)?.instance;
+  expect(await computers.ensure(BOT, { ...ensureOf(1, 1), join: true })).toMatchObject({ fresh: false, specHash: first.specHash });
+  expect(containers.get(proxyName)?.instance).toBe(proxyInstance);
+  const restricted = { ...edited, egress: { revision: 3, hosts: [] } };
+  await computers.ensure(BOT, restricted);
+  await computers.ensure(BOT, edited);
+  const proxy = containers.get(resourceNames(config, BOT).proxy);
+  expect(proxy?.spec.body.Labels[LABEL.egressRevision]).toBe("3");
+  await expect(computers.ensure(BOT, { ...request, agentProvider: "pi" })).rejects.toMatchObject({ code: "busy" });
+  await expect(computers.stop(BOT, { ownerKey: OWNER, generation: 1, fence: 1 })).rejects.toMatchObject({ code: "busy" });
+  active = false;
+  expect(await computers.ensure(BOT, { ...restricted, fence: 2 })).toMatchObject({ fresh: true });
+  expect(containers.get(first.providerRef)?.instance).not.toBe(instance);
+  active = true;
+  await computers.stop(BOT, { ownerKey: OWNER, generation: 1, fence: 3, revoke: true });
+  expect(containers.has(first.providerRef)).toBe(false);
 });
 
 test("a provider update preserves a running computer and switches the next claim to the verified runtime", async () => {
@@ -461,7 +517,7 @@ describe("computer isolation and resource settings", () => {
     expect(JSON.stringify(spec)).not.toContain("docker.sock");
     // No secret in the environment at all: the token goes on stdin at start (no environ, no inspect).
     expect(spec.body.Env).toEqual([
-      "OWNBOT_MANAGED_DESKTOP=1", "HTTPS_PROXY=http://egress-proxy:4750", "HTTP_PROXY=http://egress-proxy:4750", "NO_PROXY=",
+      "SANDBOX_MAX_SESSIONS=3", "OWNBOT_MANAGED_DESKTOP=1", "HTTPS_PROXY=http://egress-proxy:4750", "HTTP_PROXY=http://egress-proxy:4750", "NO_PROXY=",
       `OWNBOT_BOT_ID=${BOT}`, "OWNBOT_GENERATION=3",
     ]);
     expect(host.Tmpfs["/tmp"]).toContain("size=256m");
@@ -484,8 +540,8 @@ describe("computer isolation and resource settings", () => {
     const agent = computerSpec(config, { ...specTarget, profile: "agent", release, webAccess: true, desktop: false });
     expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
       {
-        "agent": "e2bb3d8532ef5cb5b73a35d45099ec3dd63ce5438fb397d83ae9db400b2ecad9",
-        "tool": "7655f2a77860b66a59fb93a5f27e73e18170cb91abb47078fa2262b2712309c7",
+        "agent": "3d92866db394623c0d3f3bfae007302f8555155989868146abe9bd901e392bc2",
+        "tool": "165a6e4ee845374eda3112967db147aa2ee3ef3ad5c16046011d771251dad8bd",
       }
     `);
   });

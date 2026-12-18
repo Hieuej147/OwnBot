@@ -1,0 +1,133 @@
+import { createHmac } from "node:crypto";
+import { openSync } from "node:fs";
+import { request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createInterface } from "node:readline";
+import type { Duplex } from "node:stream";
+import { expect, onTestFinished, test, vi } from "vitest";
+import {
+  AGENT_STDIO_PROTOCOL, AgentStdioOutputSchema, authorityPayload, type SandboxAuthority,
+} from "../../../packages/contracts/src/sandbox.ts";
+import { createAuthorityCheck } from "./authority.ts";
+import { createComputerServer } from "./server.ts";
+import { readProcesses } from "./shell.ts";
+
+const token = "a".repeat(64);
+const sign = (authority: SandboxAuthority) => createHmac("sha256", token).update(authorityPayload(authority)).digest("hex");
+
+// The intermediate child exits before the CLI reports its escaped descendant.
+const fixture = `
+  const { spawn, spawnSync } = require("node:child_process");
+  const fork = 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" }); console.log(c.pid); c.unref()';
+  const orphan = process.argv[1] === "escape" ? Number(spawnSync(process.execPath, ["-e", fork]).stdout) : null;
+  const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  helper.unref();
+  console.log(JSON.stringify({ pid: process.pid, helper: helper.pid, orphan }));
+  process.stdin.pipe(process.stdout);
+`;
+
+test("two CLI sessions stream and renew, and a dirty exit never stops the live peer", async () => {
+  const botId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  let retirement!: () => void;
+  const retired = new Promise<void>((resolve) => { retirement = resolve; });
+  const retire = vi.fn(retirement);
+  const fixturePids = new Set<number>();
+  const sockets = new Set<Duplex>();
+  const strays = () => readProcesses().filter(({ pid, state }) => fixturePids.has(pid) && state !== "Z").map(({ pid }) => pid);
+  const server = createComputerServer({
+    token, sessionCapacity: 2, strays,
+    health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    workspace: {
+      openDirectory: () => openSync(import.meta.dirname, "r"),
+      download: () => ({ stream: null, size: 0 }),
+      list: () => ({ entries: [], truncated: false }),
+      read: () => ({ content: "", truncated: false }), write: () => ({ bytes: 0 }),
+      writeRaw: async () => ({ bytes: 0 }),
+    },
+    agent: { retire, catalog: new Map([["fixture", { command: process.execPath, args: ["-e", fixture] }]]) },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => {
+    for (const socket of sockets) socket.destroy();
+    for (const pid of strays()) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ }
+    }
+    server.close();
+  });
+  const port = (server.address() as AddressInfo).port;
+  const authorization = `Bearer ${token}`;
+  const post = (path: string, authority: SandboxAuthority) => fetch(`http://127.0.0.1:${port}${path}`, {
+    method: "POST", headers: { authorization }, body: JSON.stringify({ authority, signature: sign(authority), path: "fixture.txt", maxBytes: 64 }),
+  });
+  const open = async (escape: boolean) => {
+    const authority: SandboxAuthority = {
+      userId, botId, generation: 1, fence: 2, runId: crypto.randomUUID(), sessionId: crypto.randomUUID(),
+      operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 15_000,
+    };
+    const socket = await new Promise<Duplex>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path: "/agent/stdio",
+        headers: { authorization, upgrade: AGENT_STDIO_PROTOCOL, connection: "Upgrade" } });
+      req.once("upgrade", (_res, stream) => resolve(stream));
+      req.once("response", (res) => { res.resume(); reject(new Error(`Upgrade refused with ${res.statusCode}`)); });
+      req.once("error", reject);
+      req.end();
+    });
+    sockets.add(socket);
+    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+    const output = async () => {
+      const next = await lines.next();
+      if (next.done) throw new Error("Stream closed before its expected frame");
+      return AgentStdioOutputSchema.parse(JSON.parse(next.value));
+    };
+    const send = (frame: object) => socket.write(`${JSON.stringify(frame)}\n`);
+    send({ authority, signature: sign(authority), profile: "fixture", args: [escape ? "escape" : "keep"] });
+    let first = "";
+    while (!first.includes("\n")) {
+      const frame = await output();
+      if (frame.type !== "stdout") throw new Error(`Unexpected startup frame ${frame.type}`);
+      first += Buffer.from(frame.data, "base64").toString("utf8");
+    }
+    const processIds = JSON.parse(first) as { pid: number; helper: number; orphan: number | null };
+    fixturePids.add(processIds.pid);
+    fixturePids.add(processIds.helper);
+    if (processIds.orphan) fixturePids.add(processIds.orphan);
+    const renew = async (change?: Partial<SandboxAuthority>) => {
+      const next = { ...authority, operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 30_000, ...change };
+      send({ type: "renew_authority", authority: next, signature: sign(next) });
+      return output();
+    };
+    return { authority, output, send, renew, ...processIds };
+  };
+  const [first, second] = await Promise.all([open(true), open(false)]);
+  await expect(first.renew({ sessionId: second.authority.sessionId })).resolves.toMatchObject({ accepted: false });
+  await expect(first.renew()).resolves.toMatchObject({ accepted: true });
+  await expect(second.renew()).resolves.toMatchObject({ accepted: true });
+  const read = (change?: Partial<SandboxAuthority>) => post("/files/read-raw", { ...second.authority, operationId: crypto.randomUUID(), ...change });
+  expect((await read()).status).toBe(200);
+  expect((await read({ sessionId: first.authority.sessionId })).status).toBe(409);
+  expect((await read({ fence: 1 })).status).toBe(403);
+  expect(await (await fetch(`http://127.0.0.1:${port}/jobs/activity`, { headers: { authorization } })).json()).toEqual({ active: true });
+  const operation = { ...first.authority, sessionId: crypto.randomUUID(), operationId: crypto.randomUUID(), runId: crypto.randomUUID() };
+  const command = await fetch(`http://127.0.0.1:${port}/exec`, {
+    method: "POST", headers: { authorization },
+    body: JSON.stringify({ authority: operation, signature: sign(operation), command: "printf operation", timeoutMs: 1000 }),
+  });
+  expect(command.status).toBe(200);
+  expect((await command.text()).trim().split("\n").map((line) => JSON.parse(line))).toMatchObject([
+    { type: "stdout", data: "operation" }, { type: "exit", code: 0, clean: true },
+  ]);
+
+  process.kill(first.pid, "SIGTERM");
+  await expect(first.output()).resolves.toMatchObject({ type: "exit", clean: true });
+  expect(strays()).not.toContain(first.helper);
+  expect(strays()).toEqual(expect.arrayContaining([first.orphan, second.pid, second.helper]));
+  expect(retire).not.toHaveBeenCalled();
+  second.send({ type: "stdin", data: Buffer.from("peer still works\n").toString("base64") });
+  await expect(second.output()).resolves.toMatchObject({ type: "stdout", data: Buffer.from("peer still works\n").toString("base64") });
+  second.send({ type: "eof" });
+  await expect(second.output()).resolves.toMatchObject({ type: "exit", clean: false });
+  await retired;
+  expect(retire).toHaveBeenCalledOnce();
+});
