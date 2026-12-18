@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createElement } from "react";
 import { filterTasks, groupTasks, taskHasNewActivity } from "@ownbot/client-core";
 import type { Task } from "@ownbot/contracts";
@@ -44,6 +44,9 @@ test("uses the same group order, hides empty groups, and searches by title", () 
 });
 
 test("the composer keeps its text on failure and sends the same draft when saved", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
+  vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+  onTestFinished(() => { vi.unstubAllGlobals(); });
   const onCreate = vi.fn().mockRejectedValueOnce(new Error("Create failed")).mockResolvedValueOnce(undefined);
   const onClose = vi.fn();
   const view = await mount(createElement(TaskComposer, {

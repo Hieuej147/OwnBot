@@ -12,7 +12,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("upgrades review and cancelled 
   const user = crypto.randomUUID();
   const bot = crypto.randomUUID();
   await db.execute(sql`insert into users (id, email) values (${user}, ${user + "@example.com"})`);
-  await db.execute(sql`insert into bots (id, user_id, name, is_default) values (${bot}, ${user}, 'Writer', true)`);
+  await db.execute(sql`insert into bots (id, user_id, name) values (${bot}, ${user}, 'Writer')`);
 
   const rows = [];
   for (const state of ["review", "cancelled", "open", "done"] as const) {

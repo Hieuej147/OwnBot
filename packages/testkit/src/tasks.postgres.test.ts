@@ -155,7 +155,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const logged = await at.db.select().from(events).where(eq(events.threadId, task.threadId)).orderBy(asc(events.seq));
     const starts = logged.filter(({ type }) => type === "RUN_STARTED");
     expect(starts.map(({ runId }) => runId)).toEqual([first.id, second.id]);
-    for (const { payload } of starts) expect(JSON.stringify(payload)).toContain(task.brief);
+    for (const { payload } of starts) expect(payload).toMatchObject({ input: { messages: [{ role: "user", content: task.brief }] } });
     const alerts = await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, at.userId));
     expect(alerts).toHaveLength(2);
     expect(alerts).toEqual(expect.arrayContaining([
@@ -245,7 +245,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       arguments: JSON.stringify({ title: "Suggestion " + i, brief: "Review the report.", start: false }),
     }));
     const at = await setup([
-      ...calls.map((call) => ({ response: { kind: "tool-calls" as const, calls: [call] } })),
+      { response: { kind: "tool-calls", calls } },
       { response: { kind: "stream", chunks: ["Suggestions are ready."] } },
     ]);
     const task = await at.add();
