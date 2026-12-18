@@ -24,6 +24,8 @@ export { SandboxBusyError } from "./session-admission.ts";
 
 const AGENT_LEASE_GRACE_MS = 30_000;
 class ComputerProvisionBusy extends SandboxBusyError {}
+/** A computer admitted this session but did not answer before anything ran in it. */
+class ComputerJoinError extends Error {}
 
 interface ComputerScope { userId: string; botId: string }
 type ProvisionScope = ComputerScope & { signal: AbortSignal; ttlMs: number };
@@ -257,6 +259,7 @@ export function createSandboxLifecycle(options: {
         }
       }
       unusable = !prepared && !scope.signal.aborted;
+      if (shared && unusable && error instanceof SandboxUnavailableError) throw new ComputerJoinError(undefined, { cause: error });
       throw error;
     } finally {
       renewal?.close();
@@ -285,6 +288,7 @@ export function createSandboxLifecycle(options: {
     async run(scope, permit, operation) {
       const deadline = performance.now() + computerWaitMs(scope.lane ?? "operation", scope.waitMs);
       let replace = false;
+      let rejoined = false;
       for (;;) {
         try {
           return await withComputer({ ...scope, waitMs: Math.max(0, deadline - performance.now()) },
@@ -293,6 +297,12 @@ export function createSandboxLifecycle(options: {
           if (error instanceof ComputerLaunchBusy) {
             await waitForComputerAdmission(scope.signal, deadline, scope.onAdmissionWait);
             replace = false;
+            continue;
+          }
+          if (error instanceof ComputerJoinError) {
+            // The last session retired an unreachable computer, so one more admission boots its replacement.
+            if (rejoined) throw error.cause;
+            rejoined = true;
             continue;
           }
           if (!(error instanceof ComputerProvisionBusy)) throw error;

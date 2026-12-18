@@ -163,6 +163,8 @@ export function killSessionDescendants(leader: number | undefined): void {
  * - processes in sessions belonging to the terminal (derived from the PTY child whose ppid is a bridge pid).
  *
  * - descendants of an active terminal bridge that can still be attributed to it
+ * - checks the host runs in this container. Their parent is outside the PID namespace (0); a process
+ *   started in here is reparented to init (1) instead, so it cannot look like one.
  */
 export function filterStrayProcesses(
   processes: readonly ProcessInfo[],
@@ -176,7 +178,8 @@ export function filterStrayProcesses(
       terminalSessions.add(proc.session);
     }
   }
-  const terminalProcesses = descendantProcessIds(processes, bridgePids);
+  const attributed = descendantProcessIds(processes, bridgePids);
+  const hostChecks = descendantProcessIds(processes, new Set(processes.filter(({ pid, ppid }) => ppid === 0 && pid !== 1).map(({ pid }) => pid)));
 
   const strays: number[] = [];
   for (const proc of processes) {
@@ -184,7 +187,7 @@ export function filterStrayProcesses(
     if (proc.state === "Z") continue;
     // Desktop children can appear after boot. UID 1000 cannot create a process with real UID 1001.
     if (proc.uid === 1001) continue;
-    if (terminalProcesses.has(proc.pid)) continue;
+    if (attributed.has(proc.pid) || hostChecks.has(proc.pid)) continue;
     // Terminal session leader and child processes in the terminal session.
     if (terminalSessions.has(proc.session)) continue;
 

@@ -19,6 +19,17 @@ test("only uid and gid 1000 can open a terminal", () => {
   }
 });
 
+test("a check the host runs inside the container is not a stray; a process reparented to init is", () => {
+  const processes: ProcessInfo[] = [
+    { pid: 1, ppid: 0, session: 1, state: "S", uid: 0 },
+    { pid: 100, ppid: 1, session: 100, state: "S", uid: 1000 },
+    { pid: 600, ppid: 0, session: 600, state: "S", uid: 1000 },
+    { pid: 601, ppid: 600, session: 600, state: "S", uid: 1000 },
+    { pid: 700, ppid: 1, session: 700, state: "S", uid: 1000 },
+  ];
+  expect(filterStrayProcesses(processes, new Set(), 100)).toEqual([700]);
+});
+
 test("stray filter protects attributed terminal descendants and catches unattributed escapes", () => {
   const bridgePid = 200;
   const ptyChildPid = 201;

@@ -83,7 +83,7 @@ postgresTest("boot transfers the hold atomically, then a chat completes alongsid
   expect(await getBotComputer(db, scope)).toMatchObject({ workspacePending: false, workspaceRevision: 1 });
 });
 
-postgresTest("an unreachable computer keeps admitting while others work and is retired by its last session", async () => {
+postgresTest("a turn rejoins once when the computer does not answer, without disturbing others, and the last session replaces it", async () => {
   const { db, scope, boots, lifecycle, runScope, stops } = await setup();
   const entered = gate();
   const leave = gate();
@@ -92,19 +92,20 @@ postgresTest("an unreachable computer keeps admitting while others work and is r
   try {
     await entered.wait;
     unreachable();
+    await expect(lifecycle.run(runScope("interactive"), permit, async () => "joined")).resolves.toBe("joined");
+    unreachable();
+    unreachable();
     await expect(lifecycle.run(runScope("interactive"), permit, async () => {})).rejects.toBeInstanceOf(SandboxUnavailableError);
     expect(await getBotComputer(db, scope)).toMatchObject({ dirty: false, state: "running" });
     expect(stops).not.toHaveBeenCalled();
-    await expect(lifecycle.run(runScope("interactive"), permit, async () => "joined")).resolves.toBe("joined");
   } finally {
     leave.open();
     await Promise.allSettled([work]);
   }
   unreachable();
-  await expect(lifecycle.run(runScope("interactive"), permit, async () => {})).rejects.toBeInstanceOf(SandboxUnavailableError);
-  expect(stops).toHaveBeenCalledOnce();
-  expect(await getBotComputer(db, scope)).toMatchObject({ dirty: false, state: "stopped" });
   await expect(lifecycle.run(runScope("interactive"), permit, async ({ computer }) => computer.generation)).resolves.toBe(2);
+  expect(stops).toHaveBeenCalledOnce();
+  expect(await getBotComputer(db, scope)).toMatchObject({ dirty: false, state: "running" });
 });
 
 postgresTest("the last slot has one winner, a waiting turn joins after release, and only the last dirty exit stops", async () => {
