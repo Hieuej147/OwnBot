@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import type { TaskReport } from "@ownbot/contracts";
+import { isNotFound } from "../../lib/channels/channel-errors";
 import { taskPath } from "../../app/routes";
 import { useTask, useTaskAction } from "../../lib/tasks/queries";
 import { Button } from "../ui/button";
@@ -11,8 +12,8 @@ export function ChatTaskCard({ id }: { id: string }) {
   const detail = useTask(id);
   const action = useTaskAction();
   const task = detail.data?.task;
-  if (detail.isError || !task && !detail.isPending) return <p className="my-2 text-sm text-muted-foreground">Task is no longer available</p>;
-  if (!task) return <p role="status" className="my-2 text-sm text-muted-foreground">Loading task…</p>;
+  if (isNotFound(detail.error)) return <p className="my-2 text-sm text-muted-foreground">Task is no longer available</p>;
+  if (!task) return <p role="status" className="my-2 text-sm text-muted-foreground">{detail.isError ? "Could not load this task" : "Loading task…"}</p>;
   return <section aria-label="Task" className={card}>
     <Link to={taskPath(id)} className="block break-words font-semibold hover:underline">{task.title}</Link>
     <p><TaskStatus status={task.status} /></p>

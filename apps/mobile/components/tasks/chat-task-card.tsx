@@ -1,6 +1,7 @@
 import { Link } from "expo-router";
 import type { TaskReport } from "@ownbot/contracts";
 import { Text, View } from "react-native";
+import { HostResponseError } from "../../lib/api/json";
 import { Button } from "../shared/button";
 import { TaskStatus } from "./task-components";
 import { useTask, useTaskAction, useTaskHost } from "./task-queries";
@@ -12,8 +13,8 @@ export function ChatTaskCard({ id }: { id: string }) {
   const action = useTaskAction();
   const { enabled } = useTaskHost();
   const task = detail.data?.task;
-  if (detail.isError || !task && !detail.isPending) return <Text className="py-2 text-muted-foreground">Task is no longer available</Text>;
-  if (!task) return <Text className="py-2 text-muted-foreground">Loading task…</Text>;
+  if (detail.error instanceof HostResponseError && detail.error.status === 404) return <Text className="py-2 text-muted-foreground">Task is no longer available</Text>;
+  if (!task) return <Text className="py-2 text-muted-foreground">{detail.isError ? "Could not load this task" : "Loading task…"}</Text>;
   return <View className={card}>
     <Link href={{ pathname: "/tasks/[taskId]", params: { taskId: id } }} className="font-semibold text-foreground">{task.title}</Link>
     <TaskStatus status={task.status} />

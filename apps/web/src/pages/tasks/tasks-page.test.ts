@@ -23,7 +23,10 @@ const { TaskComposer } = await import("./task-composer");
 const { TaskFailedNotice } = await import("./task-failed-notice");
 const { ChatTaskCard, ChatTaskReports } = await import("../../components/tasks/chat-task-card");
 const { default: TasksPage } = await import("./tasks-page");
+const { ApiError } = await import("../../api/client");
 const { MemoryRouter } = await import("react-router-dom");
+// Popup positioning can finish after a test has restored its stubs.
+globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 const now = "2026-12-17T00:00:00.000Z";
 const fixture: Task = {
   id: "00000000-0000-4000-8000-000000000001", botId: "00000000-0000-4000-8000-000000000002",
@@ -96,7 +99,13 @@ test("the chat task card reads live status, starts a saved task and handles a mi
     expect(view.container.textContent).toContain("Ready for review");
     expect(view.container.textContent).toContain(fixture.next);
     expect(view.container.querySelector("button")).toBeNull();
-    mocks.useTask.mockReturnValue({ isError: true });
+    mocks.useTask.mockReturnValue({ data: { task: fixture }, isError: true, error: new Error("offline") });
+    await view.rerender(element());
+    expect(view.container.textContent).toContain(fixture.title);
+    mocks.useTask.mockReturnValue({ isError: true, error: new Error("offline") });
+    await view.rerender(element());
+    expect(view.container.textContent).toBe("Could not load this task");
+    mocks.useTask.mockReturnValue({ data: { task: fixture }, isError: true, error: new ApiError("not found", 404, { error: "not_found" }) });
     await view.rerender(element());
     expect(view.container.textContent).toBe("Task is no longer available");
   } finally { view.unmount(); }
