@@ -400,15 +400,17 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw error;
     }
 
+    // Both counts restart when the computer accepts a renewed authority, as they do there.
     let sent = 0;
+    let received = 0;
     let stdinClosed = false;
     const events = async function* () {
-      let received = 0;
       try {
         for await (const raw of readAgentStdioLines(socket, AGENT_STDIO_OUTPUT_MAX_LINE)) {
           const frame = AgentStdioOutputSchema.parse(raw);
           if (frame.type === "error") throw new SandboxRequestError(frame.code);
           if (frame.type === "authority_renewal") {
+            if (frame.accepted) sent = received = 0;
             if (renewal?.operationId === frame.operationId) renewal.answer(frame.accepted);
             continue;
           }

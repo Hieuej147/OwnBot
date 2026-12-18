@@ -145,6 +145,60 @@ test("agent stdio survives its initial authority with a renewal, refuses another
   }
 });
 
+test("a renewed session gets a new output allowance", async () => {
+  const botId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const partBytes = 20 * 1024 * 1024;
+  const script = `const part = Buffer.alloc(${partBytes}, 65); process.stdout.write(part); process.stdin.once("data", () => process.stdout.write(part, () => process.exit(0)))`;
+  const unexpected = () => { throw new Error("unexpected workspace call"); };
+  const server = createComputerServer({
+    token,
+    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+    workspace: {
+      openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
+      read: unexpected, write: unexpected, writeRaw: unexpected, list: unexpected, download: unexpected,
+    },
+    agent: { catalog: new Map([["fake", { command: process.execPath, args: ["-e", script] }]]), retire: unexpected },
+    strays: () => [],
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const endpoint = { host: "127.0.0.1", port: (server.address() as AddressInfo).port };
+  const provider = new DockerSandboxProvider({
+    supervisorUrl: "http://127.0.0.1:4300", supervisorToken: "s".repeat(40),
+    fetch: async () => Response.json({ providerRef: "computer", generation: 1, endpoint, token, specHash: "a".repeat(64), fresh: true }),
+  });
+  const context: SandboxContext = { userId, botId, signal: new AbortController().signal, authority: {
+    userId, botId, generation: 1, fence: 1, operationId: crypto.randomUUID(), runId: crypto.randomUUID(),
+    issuedAt: Date.now(), expiresAt: Date.now() + 60_000,
+  } };
+  let session: Awaited<ReturnType<typeof provider.openAgentStdio>> | undefined;
+  try {
+    const ref = await provider.provision({ botId, ownerKey: "e".repeat(64), generation: 1, fence: 1, egress: { revision: 0, hosts: [] }, profile: "agent" }, permit, context);
+    const live = session = await provider.openAgentStdio(ref, { profile: "fake" }, permit, context);
+    let received = 0;
+    let renewed: Promise<boolean> | undefined;
+    const exits: unknown[] = [];
+    for await (const event of live.events) {
+      if (event.type === "exit") exits.push(event);
+      if (event.type !== "stdout") continue;
+      received += Buffer.from(event.data, "base64").length;
+      // The loop keeps reading, so the acknowledgement arrives while the renewal is pending.
+      if (received === partBytes) {
+        renewed = live.renewAuthority!({ ...context.authority, expiresAt: context.authority.expiresAt + 1_000, operationId: crypto.randomUUID() })
+          .then(async (accepted) => { await live.writeStdin(Buffer.from("x")); return accepted; });
+      }
+    }
+    expect(await renewed).toBe(true);
+    expect(received).toBe(2 * partBytes);
+    expect(exits).toMatchObject([{ type: "exit", code: 0, clean: true }]);
+  } finally {
+    session?.stop();
+    server.close();
+  }
+});
+
 test("a provider computer starts its locked CLI with the adapter's arguments and the provider's settings only", () => {
   const base = new Map([["ownbot-test-agent", { command: "/bin/cat", args: [] }]]);
   expect(agentCatalog(base, {})).toBe(base);

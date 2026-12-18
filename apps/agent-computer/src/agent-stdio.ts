@@ -201,8 +201,10 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     });
   });
 
+  // The byte limits bound one authority, so a long session gets a new allowance with each renewal.
+  let inputBytes = 0;
+  let outputBytes = 0;
   const readInput = async () => {
-    let bytes = 0;
     let ended = false;
     for (;;) {
       const next = await lines.next();
@@ -210,6 +212,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
       const parsed = AgentStdioInputSchema.parse(next.value);
       if (parsed.type === "renew_authority") {
         const accepted = !killTimer && deadline.renew(parsed.authority, parsed.signature);
+        if (accepted) inputBytes = outputBytes = 0;
         await write(socket, frame({ type: "authority_renewal", operationId: parsed.authority.operationId, accepted }));
         continue;
       }
@@ -224,12 +227,11 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
         continue;
       }
       const data = Buffer.from(parsed.data, "base64");
-      bytes += data.length;
-      if (data.length > AGENT_STDIO_MAX_CHUNK || bytes > AGENT_STDIO_MAX_BYTES) throw new Error("stdin limit exceeded");
+      inputBytes += data.length;
+      if (data.length > AGENT_STDIO_MAX_CHUNK || inputBytes > AGENT_STDIO_MAX_BYTES) throw new Error("stdin limit exceeded");
       try { await write(child.stdin, data); } catch { if (!killTimer) fail("stdin_failed"); return; }
     }
   };
-  let outputBytes = 0;
   const pump = async (type: "stdout" | "stderr") => {
     for await (const value of child[type]) {
       const chunk = value as Buffer;
