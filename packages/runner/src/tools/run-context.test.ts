@@ -270,3 +270,12 @@ describe("run tool context", () => {
     expect(() => context([entry(TOOL_CALL)])).toThrow("reserved");
   });
 });
+
+test("a run that can use the browser learns that other conversations share it", () => {
+  const base = createToolRegistry({ sandbox: { providerKind: "docker" } as never });
+  for (const cli of [false, true]) {
+    const { instructions, offered } = runTools({ base, connectors: [], policy: defaultPolicy(), initiator: "person", hasLease: true, cli });
+    expect([...offered]).toContain("browser_navigate");
+    expect(instructions.split("share one browser")).toHaveLength(2);
+  }
+});

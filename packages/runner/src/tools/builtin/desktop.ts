@@ -13,6 +13,13 @@ import type { RegisteredTool, ToolCallContext } from "../types.ts";
 
 const navigation = DesktopNavigateSchema.extend({ url: DesktopNavigateSchema.shape.url.refine((url) => checkWebUrl(url) !== null, "Expected a public HTTP(S) URL") });
 
+const SHARED_BROWSER = [
+  "Your chats and tasks share one browser, desktop and set of website logins, so another of your conversations may be using them now.",
+  "Use the browser whenever the work needs it. For facts you can look up, prefer web search or fetch.",
+  "Finish with one page before opening the next. If the page is not the one you left, open yours again and take a new snapshot before acting.",
+  "If a tool returns busy, wait briefly and try again. Do not close pages you did not open or sign out of a site unless asked.",
+].join(" ");
+
 type ToolOperation = Exclude<DesktopDispatch, { command: "act" }> | ({ command: "act" } & z.infer<typeof DesktopBrowserActSchema>);
 
 /**
@@ -81,6 +88,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
   return [
     defineTool({
       name: "browser_navigate", description: 'Open a public HTTP(S) URL in the visible browser tab. Return element refs when ready, or completed downloads (including PDFs) saved in /workspace. If the result includes fallback "computer_act", use computer_observe and computer_act.',
+      guidance: [SHARED_BROWSER],
       inputSchema: navigation, intent: "fetch", recordsEffect: true,
       describe: ({ url }) => ({ host: webHost(new URL(url)) }),
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "navigate", ...args }, permit, context), context),
@@ -92,6 +100,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
     }),
     defineTool({
       name: "browser_act", description: 'Click, fill, type at the caret, or set a file input from /workspace using refs from the latest page snapshot. Frame origins appear next to frame controls. Completed downloads are saved in /workspace. Use fill_secret with a saved login name and field label to enter a credential on its saved site. Ask the owner to save logins in settings and never ask for a password in chat. If the result includes fallback "computer_act", use computer_observe and computer_act.',
+      guidance: [SHARED_BROWSER],
       inputSchema: DesktopBrowserActSchema, intent: "write", describe: () => ({}),
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "act", ...args }, permit, context), context),
     }),
@@ -107,6 +116,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
     }),
     defineTool({
       name: "computer_act", description: "Interact with the desktop using pixel coordinates, clicks, scrolling, typing and key combinations. Use open_app with app browser to focus or open the managed browser.",
+      guidance: [SHARED_BROWSER],
       inputSchema: DesktopActSchema, intent: "write", describe: () => ({}),
       execute: (args, permit, context) => execute({ command: "actions", ...args }, permit, context),
     }),
