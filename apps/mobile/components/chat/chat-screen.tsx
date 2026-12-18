@@ -152,7 +152,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead} />}
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
-        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading}
+        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} reportHistory={chat.reportHistory}
           readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
           readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
       </MessageMenuProvider>

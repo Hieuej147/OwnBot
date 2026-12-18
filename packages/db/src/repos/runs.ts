@@ -11,6 +11,8 @@ import { type RunBatch, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { recordTerminalReply } from "./thread-read-state.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
+import { writeTaskReport } from "./task-reports.ts";
+import { recordTaskThreadActivity } from "./task-activity.ts";
 import { notifyRoutineOutcome } from "./notifications.ts";
 import { recordMemoryReviewTurn } from "./memory-review.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
@@ -262,6 +264,10 @@ export async function finishRun(
       });
     }
     if (input.to === "waiting_input") await releaseChatSteers(tx, input);
+    if (input.to === "waiting_takeover") {
+      await writeTaskReport(tx, input, "needs_input");
+      await recordTaskThreadActivity(tx, input);
+    }
     // The bot's memory changes of this turn take effect only if it completed.
     if (input.to === "completed") {
       const changes = await commitBotMemoryChanges(tx, input);

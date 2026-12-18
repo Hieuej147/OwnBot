@@ -5,6 +5,7 @@ import { RichUiSurfaceHeaderSchema } from "./a2ui.ts";
 import { AttachmentsSchema } from "./artifacts.ts";
 import { StoredActivitySchema } from "./activity.ts";
 import { PlanActivitySchema } from "./plan.ts";
+import { TaskReportSchema } from "./tasks.ts";
 import { BotMemoryChangeSchema } from "./bot-memories.ts";
 import { BotMailboxEntrySchema, BotMessageViewSchema } from "./bot-messaging.ts";
 import { INTERRUPT_KINDS } from "./interrupts.ts";
@@ -131,6 +132,7 @@ export const ThreadHistoryResponseSchema = z.object({
     markers: z.array(ContextCompactionMarkerSchema),
   }).optional(),
   mailbox: z.array(BotMailboxEntrySchema).optional(),
+  taskReports: z.array(TaskReportSchema).optional(),
 });
 
 export type ThreadHistoryActiveRun = z.infer<typeof ThreadHistoryActiveRunSchema>;

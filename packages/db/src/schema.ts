@@ -422,6 +422,7 @@ export const threads = pgTable(
     index("threads_user_bot_unread_idx").on(table.userId, table.botId).where(sql`${table.archivedAt} is null
       and greatest(${table.replySeq}, ${table.manualUnreadSeq}) > greatest(${table.readSeq}, ${table.resetSeq})`),
     unique("threads_id_user_bot_unique").on(table.id, table.userId, table.botId),
+    unique("threads_id_user_unique").on(table.id, table.userId),
     check("threads_title_source_check", oneOf(table.titleSource, THREAD_TITLE_SOURCES)),
     // A title always has a source, and a source a title.
     check("threads_title_has_source_check", sql`(${table.title} is null) = (${table.titleSource} is null)`),
@@ -2388,6 +2389,8 @@ export const tasks = pgTable("tasks", {
   state: text("state").$type<Task["state"]>().notNull().default("open"),
   source: text("source").$type<Task["source"]>().notNull(),
   executionThreadId: uuid("execution_thread_id").notNull().unique(),
+  originThreadId: uuid("origin_thread_id"),
+  originThreadUserId: uuid("origin_thread_user_id"),
   scheduleId: uuid("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
   suggestedByBotId: uuid("suggested_by_bot_id").references(() => bots.id, { onDelete: "set null" }),
   summary: text("summary"),
@@ -2400,6 +2403,10 @@ export const tasks = pgTable("tasks", {
   unique("tasks_update_scope_unique").on(table.id, table.userId, table.executionThreadId),
   foreignKey({ name: "tasks_bot_scope_fk", columns: [table.botId, table.botOwnerId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
   foreignKey({ name: "tasks_thread_scope_fk", columns: [table.executionThreadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),
+  foreignKey({ name: "tasks_origin_thread_scope_fk", columns: [table.originThreadId, table.originThreadUserId], foreignColumns: [threads.id, threads.userId] }).onDelete("set null"),
+  index("tasks_origin_thread_idx").on(table.originThreadId, table.originThreadUserId),
+  check("tasks_origin_owner_check", sql`(${table.originThreadId} is null and ${table.originThreadUserId} is null)
+    or (${table.originThreadId} is not null and ${table.originThreadUserId} is not null and ${table.originThreadUserId} = ${table.userId})`),
   index("tasks_user_activity_idx").on(table.userId, table.lastActivityAt.desc(), table.id),
   check("tasks_state_check", oneOf(table.state, TASK_STATES)),
   check("tasks_source_check", oneOf(table.source, TASK_SOURCES)),

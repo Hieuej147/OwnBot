@@ -4,7 +4,7 @@ import { taskKeys } from "@ownbot/client-core";
 import type { TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { foregroundRequest } from "../../lib/api/host";
 import { useSession } from "../../lib/session/session";
-import { readTasks, updateTask } from "../../lib/tasks/api";
+import { readTask, readTasks, updateTask } from "../../lib/tasks/api";
 
 export function useTaskHost() {
   const session = useSession();
@@ -25,4 +25,10 @@ export function useTaskAction() {
     mutationFn: ({ id, input }: { id: string; input: TaskActionInput }) => updateTask(foregroundRequest(request, foreground!), id, input),
     onSettled: () => client.invalidateQueries({ queryKey: taskKeys.all }),
   });
+}
+
+export function useTask(id: string | undefined) {
+  const { request, foreground, enabled } = useTaskHost();
+  return useQuery({ queryKey: taskKeys.detail(id ?? ""), enabled: enabled && !!id, retry: false,
+    queryFn: ({ signal }) => readTask(foregroundRequest(request, foreground!), id!, signal), refetchInterval: enabled ? 30_000 : false });
 }

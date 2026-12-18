@@ -1,13 +1,12 @@
 import { useAuiState } from "@assistant-ui/react-native";
-import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { latestTaskPlan, taskHasNewActivity, taskKeys } from "@ownbot/client-core";
+import { latestTaskPlan, taskHasNewActivity } from "@ownbot/client-core";
 import { TASK_TITLE_LIMIT, ThreadIdSchema, type Task, type TaskActionInput, type TaskDetail } from "@ownbot/contracts";
 import { foregroundRequest } from "../../lib/api/host";
 import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
-import { readTask, updateTask } from "../../lib/tasks/api";
+import { updateTask } from "../../lib/tasks/api";
 import { Attachments } from "../chat/attachments";
 import { OpenChat } from "../chat/chat-screen";
 import { PlanCard } from "../chat/plan-card";
@@ -16,7 +15,7 @@ import { Button } from "../shared/button";
 import { Sheet, SheetItem, TextField } from "../shared/form";
 import { SafeArea } from "../shared/safe-area";
 import { TaskFailedNotice, TaskStatus } from "./task-components";
-import { useTaskAction, useTaskHost } from "./task-queries";
+import { useTask, useTaskAction, useTaskHost } from "./task-queries";
 
 export function TaskScreen() {
   const { taskId } = useLocalSearchParams<{ taskId: string }>();
@@ -24,8 +23,7 @@ export function TaskScreen() {
   const { request, foreground, enabled } = useTaskHost();
   const router = useRouter();
   const reduced = useReducedMotion();
-  const detail = useQuery({ queryKey: taskKeys.detail(id ?? ""), enabled: enabled && !!id, retry: false,
-    queryFn: ({ signal }) => readTask(foregroundRequest(request, foreground!), id!, signal), refetchInterval: enabled ? 30_000 : false });
+  const detail = useTask(id);
   const action = useTaskAction();
   const task = detail.data?.task;
   const activityAt = task?.lastActivityAt;

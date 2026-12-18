@@ -31,6 +31,7 @@ import {
   listReactionCounts,
   listMemoryChangeThreadEvents,
   listRoutineThreadEvents,
+  listTaskReports,
   listExpiredThreadInterrupts,
   listThreadInterrupts,
   listThreadsForBot,
@@ -389,7 +390,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
     async history(userId: string, threadId: string, query: ThreadHistoryQuery): Promise<ThreadHistoryResponse> {
       // Capture the cursor before loading content so a concurrent reply cannot be acknowledged by an older history.
       const readState = query.scope === "current" ? await getChatReadPosition(db, { userId, threadId }) : undefined;
-      const [history, counts, open, expired, mailbox, queue, routineEvents, memoryEvents, context, contextMarkers, skillLearning] = await Promise.all([
+      const [history, counts, open, expired, mailbox, queue, routineEvents, memoryEvents, context, contextMarkers, skillLearning, taskReports] = await Promise.all([
         runRequests.history(threadId, userId, query.scope),
         listReactionCounts(db, { threadId, userId }),
         listThreadInterrupts(db, { threadId, userId, open: true }),
@@ -401,6 +402,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
         getThreadContextCompaction(db, { userId, threadId }),
         listContextCompactionMarkers(db, { userId, threadId }),
         query.scope === "current" ? threadSkillLearning(db, { userId, threadId }) : undefined,
+        listTaskReports(db, { userId, threadId }),
       ]);
       const activeRun = query.scope === "current" && history.runId
         ? { runId: history.runId, startSeq: await runStartSeq(db, { threadId, userId, runId: history.runId }) }
@@ -443,6 +445,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
         ...(readState ? { readPosition: readState.readPosition } : {}),
         ...(readTarget ? { readTarget } : {}),
         ...(skillLearning ? { skillLearning } : {}),
+        ...(taskReports.length ? { taskReports: taskReports.filter(({ seq }) => inContext(seq)) } : {}),
         ...(lastRunError ? { lastRunError } : {}),
         // A chat whose bot cannot compact and that never compacted keeps the history response it had.
         ...(compactionSupported || markers.length ? { contextCompaction: {

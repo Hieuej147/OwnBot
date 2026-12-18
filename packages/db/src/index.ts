@@ -21,6 +21,7 @@ export * from "./repos/run-batch.ts";
 export * from "./repos/event-tail-snapshot.ts";
 export * from "./repos/run-leases.ts";
 export { stageRunOutcome } from "./repos/run-outcome.ts";
+export { listTaskReports } from "./repos/task-reports.ts";
 export * from "./repos/execution-intents.ts";
 export * from "./repos/reactions.ts";
 export * from "./repos/search.ts";

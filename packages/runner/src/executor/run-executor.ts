@@ -1,5 +1,5 @@
-import { getThreadTask, listTaskUpdates } from "@ownbot/db";
-import { taskContext } from "./task-context.ts";
+import { getThreadTask, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskReplyIds } from "./admit-run.ts";
 import { remoteA2uiToolResult } from "../agui/a2ui-middleware.ts";
 import type { AttachmentStorage } from "../services/attachment-delivery.ts";
@@ -1520,6 +1520,11 @@ function playRun(
           if (runInput.cli || remote) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
           } else runInput.messages = withMemoryBlock(runInput.messages, block);
+        } else if (input.webChat && !channelTask && !messagingTurn) {
+          const block = taskReportsContext(await listTaskReports(db, scope, 6));
+          if (block && (runInput.cli || remote)) {
+            runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
+          } else if (block) runInput.messages = withMemoryBlock(runInput.messages, block);
         }
         await verifyLease?.(actionScope);
         // A run stopped before its runtime starts ends like a runtime that saw the stop. The abort

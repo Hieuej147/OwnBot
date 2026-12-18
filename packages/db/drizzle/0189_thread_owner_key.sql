@@ -1,0 +1,1 @@
+ALTER TABLE "threads" ADD CONSTRAINT "threads_id_user_unique" UNIQUE("id","user_id");

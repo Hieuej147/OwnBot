@@ -1,23 +1,23 @@
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
-  BOT_TASK_OPEN_LIMIT, MESSAGE_LINKED_EVENT, TASK_TITLE_LIMIT, backgroundJobKey, type BackgroundJob, type CreateTaskInput, type ExecutionIntent, type JobReceipt, type RunLease,
+  BOT_TASK_OPEN_LIMIT, MESSAGE_LINKED_EVENT, PLAN_ACTIVITY, PlanActivitySchema, TASK_TITLE_LIMIT, backgroundJobKey, planProgress, type BackgroundJob, type CreateTaskInput, type ExecutionIntent, type JobReceipt, type RunLease,
   type RunScope, type Task, type TaskActionInput, type TaskScope,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botWaits, bots, channelTasks, chatQueue, events, messages, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
+import { botInboxes, botWaits, bots, channelTasks, chatQueue, events, messages, messagingRunOrigins, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { activeBotAccessCondition, botAccessCondition, hasActiveBotAccess } from "./host-access.ts";
 import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { requestRunStop } from "./run-leases.ts";
 import { getRunRoutineLinks } from "./execution-intents.ts";
-import { createThread, getThreadForUser, lockThreadForWrite } from "./threads.ts";
+import { channelThreadGuard, createThread, getThreadForUser, lockThreadForWrite } from "./threads.ts";
 import { publishTasksChange, taskThreadScope } from "./task-activity.ts";
 import { settleInterruptInTransaction } from "./interrupts.ts";
 import { transitionEffect } from "./effects.ts";
 import { transitionRun } from "./runs.ts";
-import { LIVE_TASK_RUNS, taskActiveRun, taskDisplayStatus, taskFailureReason, taskLatestRunId, taskPendingMessage, taskWorkPending } from "./task-status.ts";
+import { LIVE_TASK_RUNS, plainTaskPreview, taskActiveRun, taskDisplayStatus, taskFailureReason, taskLatestRunId, taskPendingMessage, taskWorkPending } from "./task-status.ts";
 
 type TaskRow = typeof tasks.$inferSelect;
 type TaskKey = { userId: string; taskId: string };
@@ -43,6 +43,10 @@ function taskRows(db: Db | DbTransaction, userId: string) {
     latest: { id: latestRun.id, status: latestRun.status, stopped: latestRun.stopRequestedAt },
     failure: sql<{ code: string | null; message: string | null } | null>`case when ${latestRun.status} = 'failed' then ${failure} end`,
     answer: sql<string | null>`case when ${latestRun.status} in ('completed', 'cancelled') or ${latestRun.stopRequestedAt} is not null then ${answer} end`,
+    plan: sql<unknown>`(select ${events.payload}->'content' from ${events}
+      where ${events.threadId} = ${tasks.executionThreadId} and ${events.runId} = ${latestRun.id}
+        and ${events.type} = 'ACTIVITY_SNAPSHOT' and ${events.payload}->>'activityType' = ${PLAN_ACTIVITY}
+        and ${events.payload}->>'subagentRunId' is null order by ${events.seq} desc limit 1)`,
     routineName: schedules.name,
   }).from(tasks)
     .innerJoin(bots, and(eq(bots.id, tasks.botId), botAccessCondition(userId)))
@@ -50,25 +54,18 @@ function taskRows(db: Db | DbTransaction, userId: string) {
     .leftJoin(schedules, and(eq(schedules.id, tasks.scheduleId), eq(schedules.userId, tasks.userId)));
 }
 
-function plainLine(text: string | null, firstSentence = false): string | null {
-  const line = text?.replace(/!?\[([^\]]*)\]\([^\n)]*\)/g, "$1").replace(/<\/?[a-z][^>]*>/gi, "")
-    .replace(/(^|\n)\s{0,3}(?:#{1,6}|>|[-+*])\s+/g, "$1")
-    .replace(/[*_`~]/g, "").replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim() ?? "";
-  const preview = firstSentence ? line.match(/^.*?(?:[.!?](?=\s|$)|[。！？])/u)?.[0] ?? line : line;
-  return preview.slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").trimEnd() || null;
-}
-
 type TaskProjection = Awaited<ReturnType<typeof taskRows>>[number];
-function toTask({ row, activeRun, pending, queued, latest, failure, answer, routineName }: TaskProjection): Task {
+function toTask({ row, activeRun, pending, queued, latest, failure, answer, plan, routineName }: TaskProjection): Task {
   const { id, botId, title, brief, state, source, executionThreadId, scheduleId, suggestedByBotId, summary, seenAt, lastActivityAt, createdAt, updatedAt, archivedAt } = row;
   const status = taskDisplayStatus(state, pending !== null, Boolean(activeRun) || queued, latest?.stopped ? "cancelled" : latest?.status ?? null);
-  const next = status === "needs_input" ? plainLine(pending) ?? "Answer the bot to continue"
+  const progress = status === "working" ? PlanActivitySchema.safeParse(plan).data : undefined;
+  const next = status === "needs_input" ? plainTaskPreview(pending) ?? "Answer the bot to continue"
     : status === "failed" ? taskFailureReason(failure?.code ?? null, failure?.message ?? null)
-    : status === "working" ? plainLine(summary)
-    : status === "ready_for_review" ? plainLine(answer, true) : null;
+    : status === "working" ? progress ? planProgress(progress) : plainTaskPreview(summary)
+    : status === "ready_for_review" ? plainTaskPreview(answer, 160, true) : null;
   return {
     id, botId, title, brief, state, source, threadId: executionThreadId, scheduleId, routineName, suggestedByBotId, summary,
-    status, next, activeRunId: activeRun, latestRunId: latest?.id ?? null,
+    status, next, activeRunId: activeRun, latestRunId: latest?.id ?? null, originThreadId: row.originThreadId,
     seenAt: seenAt?.toISOString() ?? null, lastActivityAt: lastActivityAt.toISOString(),
     createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), archivedAt: archivedAt?.toISOString() ?? null,
   };
@@ -150,6 +147,18 @@ async function taskRoutineId(tx: DbTransaction, scope: RunScope): Promise<string
   return link?.scheduleId;
 }
 
+async function ordinaryTaskOrigin(tx: DbTransaction, scope: RunScope) {
+  const [thread] = await tx.select({ id: threads.id }).from(threads).innerJoin(runs, eq(runs.threadId, threads.id))
+    .where(and(eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(runs.id, scope.runId),
+      isNull(threads.archivedAt), eq(runs.initiator, "person"), isNull(runs.taskId), isNull(runs.botMessage), channelThreadGuard(),
+      sql`not exists (select 1 from ${botInboxes}
+        where ${botInboxes.userId} = ${threads.userId} and ${botInboxes.threadId} = ${threads.id})`,
+      sql`not exists (select 1 from ${messagingRunOrigins}
+        where ${messagingRunOrigins.userId} = ${threads.userId} and ${messagingRunOrigins.threadId} = ${threads.id}
+          and ${messagingRunOrigins.runId} = ${runs.id})`));
+  return thread?.id;
+}
+
 export async function createTask(db: Db, input: CreateTaskInput & { userId: string; title?: string; fromRun?: RunScope; lease?: RunLease; effectId?: string }) {
   return db.transaction(async (tx) => {
     if (!await lockActorAccess(tx, input.userId)) return;
@@ -161,6 +170,7 @@ export async function createTask(db: Db, input: CreateTaskInput & { userId: stri
     const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
     if (!bot) return;
     const scheduleId = input.fromRun ? await taskRoutineId(tx, input.fromRun) : undefined;
+    const originThreadId = input.fromRun && !scheduleId ? await ordinaryTaskOrigin(tx, input.fromRun) : undefined;
     const suggestedBy = input.fromRun && await getThreadForUser(tx, input.fromRun);
     const title = input.title ?? Array.from(input.text.trim().split(/[\r\n]/u, 1)[0]!.trim()).slice(0, TASK_TITLE_LIMIT).join("");
     const thread = await createThread(tx, { userId: input.userId, botId: bot.id, title, autoTitle: true });
@@ -168,6 +178,7 @@ export async function createTask(db: Db, input: CreateTaskInput & { userId: stri
       ...(input.effectId ? { id: input.effectId } : {}),
       userId: input.userId, botId: bot.id, botOwnerId: bot.userId, executionThreadId: thread.id,
       title, brief: input.text, scheduleId: scheduleId ?? null, suggestedByBotId: suggestedBy?.botId ?? null,
+      originThreadId, originThreadUserId: originThreadId ? input.userId : undefined,
       state: input.start ? "open" : "saved",
       source: scheduleId ? "routine" : input.fromRun ? "bot" : "person",
       seenAt: input.fromRun ? null : sql`transaction_timestamp()`,

@@ -1,5 +1,43 @@
 import { PLAN_PART_NAME } from "./resume-fold.ts";
-import { PlanActivitySchema, type Task, type TaskScope } from "@ownbot/contracts";
+import { PlanActivitySchema, TaskCreateToolResultSchema, storedCallTarget, type Task, type TaskReport, type TaskScope } from "@ownbot/contracts";
+
+export function readTaskCreateResult(part: { toolName: string; argsText?: string; result?: unknown; isError?: boolean }) {
+  if (part.isError || storedCallTarget({ name: part.toolName, arguments: part.argsText ?? "" }).name !== "task_create") return;
+  let result = part.result;
+  if (typeof result === "string") {
+    try { result = JSON.parse(result); } catch { return; }
+  }
+  return TaskCreateToolResultSchema.safeParse(result).data;
+}
+
+/** Follow stored parents when a tool or reasoning row was folded into another message. */
+export function taskReportsByMessage(
+  reports: readonly TaskReport[] | undefined,
+  shown: readonly { id: string; createdAt: Date }[],
+  stored: readonly { id: string; parentId: string | null }[] | undefined,
+) {
+  const groups = new Map<string | null, TaskReport[]>();
+  if (!reports?.length) return groups;
+  const visible = new Set(shown.map(({ id }) => id));
+  const parents = new Map(stored?.map(({ id, parentId }) => [id, parentId]));
+  for (const report of reports) {
+    let anchor = report.afterMessageId;
+    const visited = new Set<string>();
+    while (anchor && !visible.has(anchor)) {
+      if (visited.has(anchor) || !parents.has(anchor)) {
+        const time = Date.parse(report.createdAt);
+        anchor = shown.filter(({ createdAt }) => createdAt.getTime() <= time).at(-1)?.id ?? null;
+        break;
+      }
+      visited.add(anchor);
+      anchor = parents.get(anchor) ?? null;
+    }
+    const group = groups.get(anchor) ?? [];
+    group.push(report);
+    groups.set(anchor, group);
+  }
+  return groups;
+}
 
 export const taskKeys = {
   all: ["tasks"] as const,

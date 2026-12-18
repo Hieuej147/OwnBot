@@ -6,7 +6,7 @@ const MAX_CHATS = 40;
 const MAX_MESSAGES = 100;
 const MAX_BYTES = 20 * 1024 * 1024;
 
-const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, headId: true }).extend({
+const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, headId: true, taskReports: true }).extend({
   messages: ThreadHistoryResponseSchema.shape.messages.max(MAX_MESSAGES),
 }).superRefine(({ messages, headId }, ctx) => {
   const seen = new Set<string>();
@@ -37,7 +37,11 @@ export function savedHistory(history: ThreadHistoryResponse) {
     branch.push(saved);
   }
   branch.reverse();
-  return { messages: branch.map((row, index) => ({ ...row, parentId: branch[index - 1]?.id ?? null })), headId: branch.at(-1)?.id ?? null };
+  return {
+    messages: branch.map((row, index) => ({ ...row, parentId: branch[index - 1]?.id ?? null })),
+    headId: branch.at(-1)?.id ?? null,
+    ...(history.taskReports?.length ? { taskReports: history.taskReports.slice(-MAX_MESSAGES) } : {}),
+  };
 }
 
 interface Entry { name: string; size: number }

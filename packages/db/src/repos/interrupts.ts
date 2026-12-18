@@ -6,6 +6,8 @@ import { type RunInterrupt, auditEvents, bots, externalEffects, runInterrupts, r
 import { stageMobilePush } from "./mobile-push.ts";
 import { recordThreadReply } from "./thread-read-state.ts";
 import { lockThreadForWrite } from "./threads.ts";
+import { writeTaskReport } from "./task-reports.ts";
+import { getThreadTask, publishTasksChange, recordTaskThreadActivity } from "./task-activity.ts";
 
 /** The pending OwnBot approval's tool call, resolved from the server's stored assistant message. */
 export async function pendingToolCallForRule(db: Db, input: { userId: string; botId: string; interruptId: string }) {
@@ -89,6 +91,8 @@ export async function insertInterruptInTransaction(tx: DbTransaction, input: Ins
     .values({ ...input, origin: input.origin ?? "ownbot", status: "pending" })
     .returning();
   await recordThreadReply(tx, input, { kind: "interrupt", id: row!.id });
+  await writeTaskReport(tx, input, "needs_input");
+  await recordTaskThreadActivity(tx, input);
   await publishThreadBotChange(tx, row!);
   await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: row!.id, kind: "waiting" });
   return row!;
@@ -226,6 +230,7 @@ export async function settleInterruptInTransaction(
       answeringQuestion ? eq(runInterrupts.kind, "question") : undefined))
     .returning();
   if (interrupt) {
+    if (await getThreadTask(tx, input)) await publishTasksChange(tx, input.userId);
     await publishThreadBotChange(tx, interrupt);
     return { ok: true, interrupt };
   }

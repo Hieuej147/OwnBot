@@ -4,7 +4,7 @@ import { filterTasks, groupTasks, taskHasNewActivity } from "@ownbot/client-core
 import type { Task } from "@ownbot/contracts";
 import { button, click, mount, settled } from "../../components/bots/connectors/test-dom";
 
-const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), toast: vi.fn(), closeToast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), mutate: vi.fn(), useTask: vi.fn(), toast: vi.fn(), closeToast: vi.fn() }));
 vi.mock("../../app/use-app-frame", () => ({ useAppFrame: () => ({ bots: [] }) }));
 vi.mock("../../hooks/use-media-query", () => ({ useMediaQuery: () => true }));
 vi.mock("../../components/ui/toast", () => ({
@@ -15,11 +15,13 @@ vi.mock("./task-page", () => ({ TaskPage: () => null }));
 vi.mock("../../lib/tasks/queries", () => ({
   useTasks: (scope: string) => ({ data: { tasks: scope === "active" ? [fixture] : [] } }),
   useCreateTask: () => ({}),
-  useTaskAction: () => ({ mutateAsync: mocks.mutateAsync }),
+  useTask: mocks.useTask,
+  useTaskAction: () => ({ mutateAsync: mocks.mutateAsync, mutate: mocks.mutate }),
 }));
 
 const { TaskComposer } = await import("./task-composer");
 const { TaskFailedNotice } = await import("./task-failed-notice");
+const { ChatTaskCard, ChatTaskReports } = await import("../../components/tasks/chat-task-card");
 const { default: TasksPage } = await import("./tasks-page");
 const { MemoryRouter } = await import("react-router-dom");
 const now = "2026-12-17T00:00:00.000Z";
@@ -66,9 +68,50 @@ test("the composer keeps its text on failure and sends the same draft when saved
     expect(onCreate).toHaveBeenCalledWith({ botId: fixture.botId, text: "Prepare the review.\nInclude sources.", start: true });
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not create the task");
     expect(input.value).toBe("Prepare the review.\nInclude sources.");
-    await click(button(document.body, "Save for later"));
+    expect(document.querySelector('[role="menuitem"]')).toBeNull();
+    await click(button(document.body, "Send options"));
+    const save = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "Save for later");
+    expect(save).toBeDefined();
+    await click(save!);
     expect(onCreate).toHaveBeenLastCalledWith({ botId: fixture.botId, text: "Prepare the review.\nInclude sources.", start: false });
     expect(onClose).toHaveBeenCalledOnce();
+  } finally { view.unmount(); }
+});
+
+test("the chat task card reads live status, starts a saved task and handles a missing task", async () => {
+  mocks.useTask.mockReturnValue({ data: { task: { ...fixture, status: "saved", state: "saved", next: null } } });
+  const element = () => createElement(MemoryRouter, null, createElement(ChatTaskCard, { id: fixture.id }));
+  const view = await mount(element());
+  try {
+    expect(view.container.querySelector("a")?.textContent).toBe(fixture.title);
+    expect(view.container.textContent).toContain("Up next");
+    await click(button(view.container, "Start"));
+    expect(mocks.mutate).toHaveBeenCalledWith({ id: fixture.id, input: { action: "start" } });
+    mocks.useTask.mockReturnValue({ data: { task: { ...fixture, status: "working", next: "1 of 2 done" } } });
+    await view.rerender(element());
+    expect(view.container.textContent).toContain("Working");
+    expect(view.container.textContent).toContain("1 of 2 done");
+    mocks.useTask.mockReturnValue({ data: { task: fixture } });
+    await view.rerender(element());
+    expect(view.container.textContent).toContain("Ready for review");
+    expect(view.container.textContent).toContain(fixture.next);
+    expect(view.container.querySelector("button")).toBeNull();
+    mocks.useTask.mockReturnValue({ isError: true });
+    await view.rerender(element());
+    expect(view.container.textContent).toBe("Task is no longer available");
+  } finally { view.unmount(); }
+});
+
+test("a task report links to the task without rendering its approval controls", async () => {
+  const view = await mount(createElement(MemoryRouter, null, createElement(ChatTaskReports, { reports: [{
+    seq: 4, taskId: fixture.id, runId: fixture.threadId, status: "needs_input", title: fixture.title,
+    preview: "Which document should I use?", afterMessageId: null, createdAt: now,
+  }] })));
+  try {
+    expect(view.container.textContent).toContain("Needs input");
+    expect(view.container.textContent).toContain("Which document should I use?");
+    expect(view.container.querySelector("a")?.getAttribute("href")).toBe("/tasks/" + fixture.id);
+    expect(view.container.querySelector("button")).toBeNull();
   } finally { view.unmount(); }
 });
 

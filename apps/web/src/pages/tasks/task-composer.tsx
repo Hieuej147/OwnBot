@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { IconDots, IconSend } from "@tabler/icons-react";
 import { CreateTaskInputSchema, TASK_TEXT_LIMIT, type CreateTaskInput } from "@ownbot/contracts";
 import type { BotRecord } from "../../lib/bots/types";
 import { Avatar } from "../../components/bots/bot-avatar";
@@ -20,6 +21,7 @@ export function TaskComposer({ open, onClose, bots, lastBot, onCreate }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const bot = bots.find(({ id }) => id === (botId ?? lastBot)) ?? bots[0];
+  const disabled = !bot || !text.trim() || pending;
 
   async function submit(start: boolean) {
     const input = CreateTaskInputSchema.safeParse({ text, botId: bot?.id, start });
@@ -63,8 +65,11 @@ export function TaskComposer({ open, onClose, bots, lastBot, onCreate }: {
         {!bot && <p className="text-muted-foreground">Add a bot before creating a task.</p>}
         {error && <p role="alert" className="text-destructive">Could not create the task. Try again.</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" disabled={!bot || !text.trim() || pending} onClick={() => void submit(false)}>Save for later</Button>
-          <Button type="submit" disabled={!bot || !text.trim() || pending}>Start now</Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label="Send options" disabled={disabled} />}><IconDots /></DropdownMenuTrigger>
+            <DropdownMenuContent><DropdownMenuItem onClick={() => void submit(false)}>Save for later</DropdownMenuItem></DropdownMenuContent>
+          </DropdownMenu>
+          <Button type="submit" disabled={disabled}><IconSend />Send</Button>
         </div>
       </form>
     </DialogContent>

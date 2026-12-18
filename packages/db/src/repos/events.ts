@@ -2,8 +2,9 @@ import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNul
 import { alias } from "drizzle-orm/pg-core";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { events, runs, threads, type Event } from "../schema.ts";
-import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, PROVIDER_ACTIVITY_TOOL, SANDBOX_COMMAND_ACTIVITY, type ChangeEvent } from "@ownbot/contracts";
+import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, PLAN_ACTIVITY, PROVIDER_ACTIVITY_TOOL, SANDBOX_COMMAND_ACTIVITY, TASK_REPORT_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import { threadChange } from "./thread-changes.ts";
+import { getThreadTask, publishTasksChange } from "./task-activity.ts";
 
 export interface ThreadEventInput {
   runId?: string | null;
@@ -63,18 +64,21 @@ export async function insertEvents(
   await tx.execute(sql`select pg_notify('ownbot_events', ${input.threadId})`);
   const computerActivity = inserted.some(({ type, payload }) => (type === "ACTIVITY_SNAPSHOT" || type === "ACTIVITY_DELTA") &&
       (payload as { activityType?: string } | null)?.activityType === SANDBOX_COMMAND_ACTIVITY);
+  const planChanged = inserted.some(({ type, payload }) => type === "ACTIVITY_SNAPSHOT" &&
+    (payload as { activityType?: string } | null)?.activityType === PLAN_ACTIVITY);
   // Ordinary stream checkpoints only wake the run tail. These frames mark durable history boundaries.
   const historyChanged = inserted.some(({ type, runId, payload }) => {
     if (type === "RUN_STARTED" || type === "ownbot.context_cleared") return true;
     if (type !== "CUSTOM") return false;
     const name = (payload as { name?: string } | null)?.name;
     return name === CONTEXT_COMPACTED_EVENT || (runId === null &&
-      (name === BOT_MEMORY_CHANGED_EVENT || name === "routine.created" || name === "routine.updated" || name === "routine.fired"));
+      (name === TASK_REPORT_EVENT || name === BOT_MEMORY_CHANGED_EVENT || name === "routine.created" || name === "routine.updated" || name === "routine.fired"));
   });
-  if (computerActivity || historyChanged) {
+  if (computerActivity || historyChanged || planChanged) {
     const [thread] = await tx.select({ id: threads.id, userId: threads.userId, botId: threads.botId })
       .from(threads).where(eq(threads.id, input.threadId));
     if (thread) {
+      if (planChanged && await getThreadTask(tx, { userId: thread.userId, threadId: thread.id })) await publishTasksChange(tx, thread.userId);
       const changes: { userIds: string[]; change: ChangeEvent }[] = [];
       if (computerActivity) changes.push({ userIds: [thread.userId], change: { topic: "computer-activity", id: thread.botId } });
       if (historyChanged) changes.push(threadChange(thread));

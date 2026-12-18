@@ -16,7 +16,7 @@ import { useMediaQuery } from "../../hooks/use-media-query";
 import { actOnTask, useTask, useTaskAction } from "../../lib/tasks/queries";
 import { TaskDetails } from "./task-details";
 import { TaskFailedNotice } from "./task-failed-notice";
-import { TaskStatus } from "./task-row";
+import { TaskStatus } from "../../components/tasks/task-status";
 
 export function TaskPage({ id }: { id: string }) {
   const detail = useTask(id);

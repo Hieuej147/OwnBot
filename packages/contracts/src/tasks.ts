@@ -17,12 +17,20 @@ export const BOT_TASK_OPEN_LIMIT = 20;
 export const TASK_TOOLS = ["task_create", "task_update"] as const;
 export const TaskDisplayStatusSchema = z.enum(["saved", "resolved", "needs_input", "working", "failed", "ready_for_review"]);
 export type TaskDisplayStatus = z.infer<typeof TaskDisplayStatusSchema>;
+export const TASK_REPORT_EVENT = "ownbot.task.report";
+export const TaskReportContentSchema = z.object({
+  taskId: id, runId: id, title: z.string().min(1).max(TASK_TITLE_LIMIT * 2), status: z.enum(["ready_for_review", "failed", "needs_input"]),
+  preview: z.string().min(1).max(320), afterMessageId: z.string().nullable(),
+});
+export const TaskReportSchema = TaskReportContentSchema.extend({ seq: z.number().int().positive(), createdAt: date });
+export type TaskReport = z.infer<typeof TaskReportSchema>;
 export const TaskListQuerySchema = z.object({ scope: z.enum(["active", "up_next", "resolved", "archived"]).default("active") }).strict();
 export type TaskScope = z.infer<typeof TaskListQuerySchema>["scope"];
 
 export const CreateTaskInputSchema = z.object({ botId: id, text: brief, start: z.boolean() }).strict();
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
 export const TaskCreateToolInputSchema = z.object({ botId: id.optional(), title, brief, start: z.boolean().default(true) }).strict();
+export const TaskCreateToolResultSchema = z.object({ taskId: id, threadId: id }).strict();
 export const TaskUpdateInputSchema = z.object({ summary: z.string().trim().min(1).max(2_000).refine(noNull).optional(), note: note.optional() })
   .strict().refine(({ summary, note }) => summary !== undefined || note !== undefined);
 export const TaskActionInputSchema = z.discriminatedUnion("action", [
@@ -43,6 +51,7 @@ export const TaskSchema = z.object({
   id, botId: id, title: z.string(), brief: z.string(), state: z.enum(TASK_STATES), source: z.enum(TASK_SOURCES),
   status: TaskDisplayStatusSchema, next: z.string().max(160).regex(/^[^\r\n]*$/u).nullable(),
   threadId: id, scheduleId: id.nullable(), routineName: z.string().nullable(), suggestedByBotId: id.nullable(), summary: z.string().nullable(),
+  originThreadId: id.nullable().optional(),
   activeRunId: id.nullable(), latestRunId: id.nullable(), seenAt: date.nullable(), lastActivityAt: date, createdAt: date, updatedAt: date, archivedAt: date.nullable(),
 });
 export type Task = z.infer<typeof TaskSchema>;

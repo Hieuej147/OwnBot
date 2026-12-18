@@ -87,6 +87,7 @@ export function TaskComposer({ open, bots, lastBot, enabled, reduced, onClose, o
   const [text, setText] = useState("");
   const [botId, setBotId] = useState<string>();
   const [choosing, setChoosing] = useState(false);
+  const [sendOptions, setSendOptions] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
   const bot = bots.find(({ id }) => id === (botId ?? lastBot)) ?? bots[0];
@@ -97,6 +98,7 @@ export function TaskComposer({ open, bots, lastBot, enabled, reduced, onClose, o
     if (!input.success || disabled) return;
     setPending(true);
     setError(false);
+    setSendOptions(false);
     try {
       await onCreate(input.data);
       setText("");
@@ -109,7 +111,9 @@ export function TaskComposer({ open, bots, lastBot, enabled, reduced, onClose, o
     }
   }
 
-  return <Sheet title="New task" open={open} reducedMotion={reduced} onClose={() => { if (!pending) { setChoosing(false); onClose(); } }}>
+  return <Sheet title="New task" open={open} reducedMotion={reduced} onClose={() => {
+    if (!pending) { setChoosing(false); setSendOptions(false); onClose(); }
+  }}>
     <View className="gap-3 px-3 pb-3">
       <TextInput multiline accessibilityLabel="What should the bot do?" testID="task-input" placeholder="What should the bot do?"
         placeholderTextColorClassName="accent-muted-foreground" maxLength={TASK_TEXT_LIMIT}
@@ -128,9 +132,15 @@ export function TaskComposer({ open, bots, lastBot, enabled, reduced, onClose, o
       </Pressable>)}
       {!bot && <Text className="text-muted-foreground">Add a bot before creating a task.</Text>}
       {error && <Text accessibilityRole="alert" className="text-destructive">Could not create the task. Try again.</Text>}
-      <View className="flex-row flex-wrap justify-end gap-2">
-        <Button label="Save for later" secondary disabled={disabled} onPress={() => void submit(false)} />
-        <Button label="Start now" disabled={disabled} onPress={() => void submit(true)} />
+      {sendOptions && <View className="self-end rounded-xl border border-border bg-card">
+        <SheetItem label="Save for later" disabled={disabled} onPress={() => void submit(false)} />
+      </View>}
+      <View className="flex-row items-center justify-end gap-2">
+        <Pressable accessibilityRole="button" accessibilityLabel="Send options" accessibilityState={{ expanded: sendOptions, disabled }}
+          disabled={disabled} onPress={() => setSendOptions(!sendOptions)} className="size-12 items-center justify-center rounded-full active:bg-muted disabled:opacity-50">
+          <Icon name="more" className="text-foreground" />
+        </Pressable>
+        <Button label="Send" disabled={disabled} onPress={() => void submit(true)} />
       </View>
     </View>
   </Sheet>;

@@ -2,19 +2,14 @@ import { IconCheck, IconDots } from "@tabler/icons-react";
 import { motion } from "motion/react";
 import { useId } from "react";
 import { Link } from "react-router-dom";
-import { taskHasNewActivity, taskStatusLabels } from "@ownbot/client-core";
+import { taskHasNewActivity } from "@ownbot/client-core";
 import type { Task, TaskActionInput } from "@ownbot/contracts";
 import type { BotRecord } from "../../lib/bots/types";
 import { taskPath } from "../../app/routes";
 import { Avatar } from "../../components/bots/bot-avatar";
 import { Button } from "../../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
-
-export function TaskStatus({ status }: { status: Task["status"] }) {
-  const color = status === "needs_input" ? "text-amber-700 dark:text-amber-400"
-    : status === "working" ? "text-blue-700 dark:text-blue-400" : "";
-  return <span key={status} className={"task-status font-medium " + color} data-status={status}>{taskStatusLabels[status]}</span>;
-}
+import { TaskStatus } from "../../components/tasks/task-status";
 
 export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck }: {
   task: Task;

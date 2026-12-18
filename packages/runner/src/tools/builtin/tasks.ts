@@ -5,7 +5,8 @@ import { ToolRefusedError, type ToolCallContext, type ToolEffect } from "../type
 
 export const taskCreate = defineTool({
   name: "task_create",
-  description: "Create a task for this bot or another bot the person can use. Set start to false to suggest it for later. During a routine check-in, create a task only when there is concrete follow-up work.",
+  description: "Start long or independent work in its own task, for this bot or another bot the person can use. Answer short questions directly. Give each task a complete brief because it cannot see this chat. Set start to false to suggest work for later. During a routine, create a task only for concrete follow-up.",
+  guidance: ["Use task_create for work that takes time or can run independently. Answer short questions in the chat. Include all necessary context in each task brief because the task cannot see this chat. Tell the person in one line what you started or saved, then continue the conversation."],
   inputSchema: TaskCreateToolInputSchema,
   intent: "write",
   describe: ({ botId }, context) => ({ botId: botId ?? context.botId }),

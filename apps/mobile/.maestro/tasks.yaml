@@ -21,6 +21,7 @@ name: Save, start, resolve and undo an OwnBot task
     id: task-input
 - inputText: ${OWNBOT_MOBILE_TASK_PROMPT}
 - hideKeyboard
+- tapOn: Send options
 - tapOn: Save for later
 - assertVisible: ${OWNBOT_MOBILE_TASK_PROMPT}
 - tapOn: Start
@@ -36,7 +37,7 @@ name: Save, start, resolve and undo an OwnBot task
     id: task-input
 - inputText: ${OWNBOT_MOBILE_FAIL_TASK_PROMPT}
 - hideKeyboard
-- tapOn: Start now
+- tapOn: Send
 - assertVisible: The task run failed
 - tapOn: Try again
 - assertVisible: Ready for review
