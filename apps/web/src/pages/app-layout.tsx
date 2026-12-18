@@ -72,10 +72,10 @@ export default function AppLayout() {
 
   return (
     <TooltipProvider delay={300}>
-      <SidebarShell sidebar={sidebar} isMobile={c.isMobile} drawerOpen={c.drawerOpen} onDrawerOpenChange={c.setDrawerOpen}>
-        <Outlet context={c.frame} />
-      </SidebarShell>
       <Toaster>
+        <SidebarShell sidebar={sidebar} isMobile={c.isMobile} drawerOpen={c.drawerOpen} onDrawerOpenChange={c.setDrawerOpen}>
+          <Outlet context={c.frame} />
+        </SidebarShell>
         {c.isChat && c.me?.role === "owner" && providers && <ProviderUpdateToasts providers={providers} viewerId={c.me.id} />}
       </Toaster>
       {c.newBotOpen && (

@@ -5,7 +5,7 @@ import {
   type RunScope, type Task, type TaskActionInput, type TaskScope,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botInboxes, botWaits, bots, channelTasks, chatQueue, events, messages, messagingRunOrigins, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
+import { botWaits, bots, channelTasks, chatQueue, events, messages, messagingRunOrigins, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { activeBotAccessCondition, botAccessCondition, hasActiveBotAccess } from "./host-access.ts";
 import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
@@ -151,8 +151,6 @@ async function ordinaryTaskOrigin(tx: DbTransaction, scope: RunScope) {
   const [thread] = await tx.select({ id: threads.id }).from(threads).innerJoin(runs, eq(runs.threadId, threads.id))
     .where(and(eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(runs.id, scope.runId),
       isNull(threads.archivedAt), eq(runs.initiator, "person"), isNull(runs.taskId), isNull(runs.botMessage), channelThreadGuard(),
-      sql`not exists (select 1 from ${botInboxes}
-        where ${botInboxes.userId} = ${threads.userId} and ${botInboxes.threadId} = ${threads.id})`,
       sql`not exists (select 1 from ${messagingRunOrigins}
         where ${messagingRunOrigins.userId} = ${threads.userId} and ${messagingRunOrigins.threadId} = ${threads.id}
           and ${messagingRunOrigins.runId} = ${runs.id})`));
