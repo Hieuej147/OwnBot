@@ -58,7 +58,7 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
       .where(and(eq(tasks.userId, userId), eq(tasks.executionThreadId, run.threadId), taskCanNotify(run.id)));
     if (eligible && task.originThreadId) {
       await writeTaskReport(tx, { userId, threadId: run.threadId, runId: run.id },
-        run.status === "failed" && !run.stopRequestedAt ? "failed" : "ready_for_review", run.stopRequestedAt ? "cancelled" : run.status);
+        run.stopRequestedAt || run.status === "cancelled" ? "stopped" : run.status === "failed" ? "failed" : "ready_for_review", run.stopRequestedAt ? "cancelled" : run.status);
     }
     await recordTaskThreadActivity(tx, { userId, threadId: run.threadId });
     if (eligible && !run.stopRequestedAt) await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: "task_review" });

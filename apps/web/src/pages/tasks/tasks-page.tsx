@@ -11,6 +11,7 @@ import { IconButton } from "../../components/ui/icon-button";
 import { useToastManager } from "../../components/ui/toast";
 import { useMediaQuery } from "../../hooks/use-media-query";
 import { useCreateTask, useTaskAction, useTasks } from "../../lib/tasks/queries";
+import { useDoneToast } from "../../components/tasks/use-done-toast";
 import { TaskComposer } from "./task-composer";
 import { TaskRow } from "./task-row";
 import "./tasks.css";
@@ -23,6 +24,7 @@ export default function TasksPage() {
   const { bots = [], openSidebar } = useAppFrame();
   const navigate = useNavigate();
   const toast = useToastManager();
+  const showDone = useDoneToast();
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [scope, setScope] = useState<Exclude<TaskScope, "resolved">>("active");
   const [showResolved, setShowResolved] = useState(false);
@@ -67,21 +69,18 @@ export default function TasksPage() {
       next.delete(task.id);
       return next;
     });
-    if (done) {
-      const id = toast.add({
-        title: "Task marked as done", type: "success",
-        actionProps: { children: "Undo", onClick: () => {
-          toast.close(id);
-          void apply(task.id, { action: "reopen" });
-        } },
-      });
-    }
+    if (done) showDone(() => void apply(task.id, { action: "reopen" }));
+  }
+
+  async function act(task: Task, input: TaskActionInput) {
+    // A started task leaves Up next, so follow it to where it is working.
+    if (await apply(task.id, input) && input.action === "start") setScope("active");
   }
 
   const rows = (tasks: readonly Task[]) => <ul className="grid gap-0.5">{tasks.map((task) => <TaskRow
     key={task.id} task={task} bots={bots} checking={checking.has(task.id)} reduced={reduced}
     busy={action.isPending && action.variables?.id === task.id} onCheck={() => void check(task)}
-    onAction={(input) => void apply(task.id, input)} />)}</ul>;
+    onAction={(input) => void act(task, input)} />)}</ul>;
 
   return <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
     <header className="flex min-h-12 shrink-0 items-center gap-3 border-b border-border px-4">

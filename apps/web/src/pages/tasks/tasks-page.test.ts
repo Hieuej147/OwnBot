@@ -4,7 +4,7 @@ import { filterTasks, groupTasks, taskHasNewActivity } from "@ownbot/client-core
 import type { Task } from "@ownbot/contracts";
 import { button, click, mount, settled } from "../../components/bots/connectors/test-dom";
 
-const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), mutate: vi.fn(), useTask: vi.fn(), toast: vi.fn(), closeToast: vi.fn() }));
+const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), mutate: vi.fn(), useTask: vi.fn(), upNext: [] as unknown[], toast: vi.fn(), closeToast: vi.fn() }));
 vi.mock("../../app/use-app-frame", () => ({ useAppFrame: () => ({ bots: [] }) }));
 vi.mock("../../hooks/use-media-query", () => ({ useMediaQuery: () => true }));
 vi.mock("../../components/ui/toast", () => ({
@@ -13,7 +13,7 @@ vi.mock("../../components/ui/toast", () => ({
 vi.mock("../../components/bots/bot-avatar", () => ({ Avatar: () => null }));
 vi.mock("./task-page", () => ({ TaskPage: () => null }));
 vi.mock("../../lib/tasks/queries", () => ({
-  useTasks: (scope: string) => ({ data: { tasks: scope === "active" ? [fixture] : [] } }),
+  useTasks: (scope: string) => ({ data: { tasks: scope === "active" ? [fixture] : scope === "up_next" ? mocks.upNext : [] } }),
   useCreateTask: () => ({}),
   useTask: mocks.useTask,
   useTaskAction: () => ({ mutateAsync: mocks.mutateAsync, mutate: mocks.mutate }),
@@ -41,8 +41,9 @@ afterEach(() => vi.resetAllMocks());
 test("uses the same group order, hides empty groups, and searches by title", () => {
   const working = { ...fixture, title: "Budget", status: "working" } as const;
   const failed = { ...fixture, title: "Outline", status: "failed" } as const;
-  const groups = groupTasks([failed, working, fixture]);
-  expect(groups.map(({ label }) => label)).toEqual(["Ready for review", "Working", "Failed"]);
+  const stopped = { ...fixture, title: "Survey", status: "stopped" } as const;
+  const groups = groupTasks([stopped, failed, working, fixture]);
+  expect(groups.map(({ label }) => label)).toEqual(["Ready for review", "Working", "Failed", "Stopped"]);
   expect(filterTasks([fixture, working], " BUD ", "newest")).toEqual([working]);
   expect(taskHasNewActivity(fixture)).toBe(true);
   expect(taskHasNewActivity({ ...fixture, seenAt: now })).toBe(false);
@@ -142,6 +143,38 @@ test("the row check is separate from its link and Undo submits a reopen", async 
     expect(undo.children).toBe("Undo");
     await settled(() => undo.onClick());
     expect(mocks.mutateAsync).toHaveBeenLastCalledWith({ id: fixture.id, input: { action: "reopen" } });
+  } finally { view.unmount(); }
+});
+
+test("starting a saved task opens the active list", async () => {
+  mocks.upNext = [{ ...fixture, title: "Later", state: "saved", status: "saved", next: null }];
+  onTestFinished(() => { mocks.upNext = []; });
+  mocks.mutateAsync.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(undefined);
+  const view = await mount(createElement(MemoryRouter, null, createElement(TasksPage)));
+  try {
+    const pressed = (name: string) => button(view.container, name).getAttribute("aria-pressed");
+    await click(button(view.container, "Up next"));
+    await click(button(view.container, "Start"));
+    expect(pressed("Up next")).toBe("true");
+    await click(button(view.container, "Start"));
+    expect(mocks.mutateAsync).toHaveBeenLastCalledWith({ id: fixture.id, input: { action: "start" } });
+    expect(pressed("Active")).toBe("true");
+  } finally { view.unmount(); }
+});
+
+test("marking a task as done on its page offers Undo", async () => {
+  const { TaskPage } = await vi.importActual<typeof import("./task-page")>("./task-page");
+  mocks.useTask.mockReturnValue({ data: { task: { ...fixture, seenAt: now } } });
+  mocks.mutate.mockImplementation((_value, options) => options?.onSuccess?.());
+  mocks.toast.mockReturnValue("undo-toast");
+  const view = await mount(createElement(MemoryRouter, null, createElement(TaskPage, { id: fixture.id })));
+  try {
+    await click(button(view.container, "Mark as done"));
+    const undo = mocks.toast.mock.calls[0]?.[0].actionProps;
+    expect(undo.children).toBe("Undo");
+    await settled(() => undo.onClick());
+    expect(mocks.closeToast).toHaveBeenCalledWith("undo-toast");
+    expect(mocks.mutate.mock.lastCall?.[0]).toEqual({ id: fixture.id, input: { action: "reopen" } });
   } finally { view.unmount(); }
 });
 

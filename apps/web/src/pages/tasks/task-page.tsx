@@ -17,6 +17,7 @@ import { actOnTask, useTask, useTaskAction } from "../../lib/tasks/queries";
 import { TaskDetails } from "./task-details";
 import { TaskFailedNotice } from "./task-failed-notice";
 import { TaskStatus } from "../../components/tasks/task-status";
+import { useDoneToast } from "../../components/tasks/use-done-toast";
 
 export function TaskPage({ id }: { id: string }) {
   const detail = useTask(id);
@@ -27,6 +28,7 @@ export function TaskPage({ id }: { id: string }) {
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
   const action = useTaskAction();
+  const showDone = useDoneToast();
   const task = detail.data?.task;
   const bot = bots?.find((candidate) => candidate.id === task?.botId);
   const activityAt = task?.lastActivityAt;
@@ -49,7 +51,7 @@ export function TaskPage({ id }: { id: string }) {
         {task && <div className="text-xs text-muted-foreground"><TaskStatus status={task.status} />{task.archivedAt && " · Archived"}</div>}
       </div>
       {task && <>
-        {canEdit && task.state === "open" && <Button size="sm" disabled={busy} onClick={() => apply({ action: "done" })}>Mark as done</Button>}
+        {canEdit && task.state === "open" && <Button size="sm" disabled={busy} onClick={() => apply({ action: "done" }, () => showDone(() => apply({ action: "reopen" })))}>Mark as done</Button>}
         {canEdit && task.state === "saved" && <Button size="sm" disabled={busy} onClick={() => apply({ action: "start" })}>Start</Button>}
         <IconButton label="Task details" icon={<IconLayoutSidebarRight />} aria-expanded={details} onClick={() => setDetails(!details)} />
         <DropdownMenu>

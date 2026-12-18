@@ -9,7 +9,8 @@ export function taskDisplayStatus(state: Task["state"], waiting: boolean, workin
   if (state === "done") return "resolved";
   if (waiting) return "needs_input";
   if (working) return "working";
-  return latest === "failed" ? "failed" : "ready_for_review";
+  if (latest === "failed") return "failed";
+  return latest === "cancelled" ? "stopped" : "ready_for_review";
 }
 
 const activeStatus = sql`${runs.status} in ('queued', 'leased', 'running')`;

@@ -8,7 +8,7 @@ test.each([
   ["open", false, true, "failed", "working"],
   ["open", false, false, "failed", "failed"],
   ["open", false, false, "completed", "ready_for_review"],
-  ["open", false, false, "cancelled", "ready_for_review"],
+  ["open", false, false, "cancelled", "stopped"],
   ["open", false, false, null, "ready_for_review"],
 ] as const)("derives status for %s / waiting %s / working %s / last run %s", (state, waiting, working, latest, expected) => {
   expect(taskDisplayStatus(state, waiting, working, latest)).toBe(expected);

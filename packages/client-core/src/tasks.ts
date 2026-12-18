@@ -53,11 +53,11 @@ export const taskTabs = [
 
 export const taskStatusLabels: Record<Task["status"], string> = {
   saved: "Up next", resolved: "Resolved", needs_input: "Needs input", working: "Working",
-  ready_for_review: "Ready for review", failed: "Failed",
+  ready_for_review: "Ready for review", failed: "Failed", stopped: "Stopped",
 };
 
 export function groupTasks(tasks: readonly Task[]) {
-  return (["ready_for_review", "needs_input", "working", "failed"] as const)
+  return (["ready_for_review", "needs_input", "working", "failed", "stopped"] as const)
     .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }))
     .filter((group) => group.tasks.length > 0);
 }

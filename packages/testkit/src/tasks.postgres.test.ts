@@ -196,7 +196,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       release.resolve();
       await finished;
     }
-    expect((await at.detail(task.id)).task.status).toBe(action === "done" ? "resolved" : "ready_for_review");
+    expect((await at.detail(task.id)).task.status).toBe(action === "done" ? "resolved" : "stopped");
     const [stored] = await at.db.select().from(runs).where(and(eq(runs.id, run.id), eq(runs.threadId, task.threadId)));
     expect(stored).toMatchObject({ status: "cancelled", stopRequestedAt: expect.any(Date) });
     expect(await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, at.userId))).toEqual([]);

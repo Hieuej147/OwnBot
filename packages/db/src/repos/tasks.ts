@@ -63,7 +63,7 @@ function toTask({ row, activeRun, pending, queued, latest, failure, answer, plan
   const next = status === "needs_input" ? plainTaskPreview(pending) ?? "Answer the bot to continue"
     : status === "failed" ? taskFailureReason(failure?.code ?? null, failure?.message ?? null)
     : status === "working" ? progress ? planProgress(progress) : plainTaskPreview(summary)
-    : status === "ready_for_review" ? plainTaskPreview(answer, 160, true) : null;
+    : status === "ready_for_review" || status === "stopped" ? plainTaskPreview(answer, 160, true) : null;
   return {
     id, botId, title, brief, state, source, threadId: executionThreadId, scheduleId, routineName, suggestedByBotId, summary,
     status, next, activeRunId: activeRun, latestRunId: latest?.id ?? null, originThreadId: row.originThreadId,

@@ -11,7 +11,7 @@ import { Icon } from "../shared/icon";
 
 const statusColor: Record<Task["status"], string> = {
   needs_input: "text-waiting", working: "text-working", ready_for_review: "text-done",
-  resolved: "text-done", saved: "text-muted-foreground", failed: "text-destructive",
+  resolved: "text-done", saved: "text-muted-foreground", failed: "text-destructive", stopped: "text-muted-foreground",
 };
 
 export function TaskStatus({ status, next, reduced = true }: { status: Task["status"]; next?: string | null; reduced?: boolean }) {
