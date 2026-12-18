@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import type { TaskReport } from "@ownbot/contracts";
-import { isNotFound } from "../../lib/channels/channel-errors";
+import { isNotFound } from "../../lib/api-errors";
 import { taskPath } from "../../app/routes";
 import { useTask, useTaskAction } from "../../lib/tasks/queries";
 import { Button } from "../ui/button";

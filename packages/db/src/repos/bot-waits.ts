@@ -1,10 +1,10 @@
-import { getThreadTask, publishTasksChange, recordTaskThreadActivity } from "./task-activity.ts";
+import { getThreadTask, publishTasksChange } from "./task-activity.ts";
 import { stageMobilePush } from "./mobile-push.ts";
 import { and, count, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { botWaits, bots, channelBotThreads, messages, runs, schedules, threads } from "../schema.ts";
 import { TERMINAL_RUN_STATUSES } from "./run-result.ts";
-import { lockTaskReportOrigin, writeTaskReport } from "./task-reports.ts";
+import { lockTaskReportOrigin, recordTaskNeedsInput } from "./task-reports.ts";
 
 export const BOT_WAIT_LIMIT: number = 17;
 const REQUEST_MAX = 16_384;
@@ -77,8 +77,7 @@ export async function openBotWait(db: Db, input: { userId: string; botId: string
       userId: input.userId, botId: input.botId, scheduleId: input.scheduleId ?? null, requestThreadId: input.threadId,
       requestText: request, note: input.note,
     }).returning();
-    await writeTaskReport(tx, input, "needs_input");
-    await recordTaskThreadActivity(tx, input);
+    await recordTaskNeedsInput(tx, input);
     if (task) await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: wait!.id, kind: "waiting" });
     return { status: "opened", wait: wait!, open: open!.n + 1 };
   });

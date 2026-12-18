@@ -5,15 +5,16 @@ import {
   type RunScope, type Task, type TaskActionInput, type TaskScope,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botWaits, bots, channelTasks, chatQueue, events, messages, messagingRunOrigins, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
+import { botWaits, bots, channelTasks, chatQueue, events, messages, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { activeBotAccessCondition, botAccessCondition, hasActiveBotAccess } from "./host-access.ts";
 import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { requestRunStop } from "./run-leases.ts";
 import { getRunRoutineLinks } from "./execution-intents.ts";
-import { channelThreadGuard, createThread, getThreadForUser, lockThreadForWrite } from "./threads.ts";
+import { createThread, getThreadForUser, lockThreadForWrite } from "./threads.ts";
 import { publishTasksChange, taskThreadScope } from "./task-activity.ts";
+import { isOrdinaryChatTurn } from "./task-reports.ts";
 import { settleInterruptInTransaction } from "./interrupts.ts";
 import { transitionEffect } from "./effects.ts";
 import { transitionRun } from "./runs.ts";
@@ -147,16 +148,6 @@ async function taskRoutineId(tx: DbTransaction, scope: RunScope): Promise<string
   return link?.scheduleId;
 }
 
-async function ordinaryTaskOrigin(tx: DbTransaction, scope: RunScope) {
-  const [thread] = await tx.select({ id: threads.id }).from(threads).innerJoin(runs, eq(runs.threadId, threads.id))
-    .where(and(eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(runs.id, scope.runId),
-      isNull(threads.archivedAt), eq(runs.initiator, "person"), isNull(runs.taskId), isNull(runs.botMessage), channelThreadGuard(),
-      sql`not exists (select 1 from ${messagingRunOrigins}
-        where ${messagingRunOrigins.userId} = ${threads.userId} and ${messagingRunOrigins.threadId} = ${threads.id}
-          and ${messagingRunOrigins.runId} = ${runs.id})`));
-  return thread?.id;
-}
-
 export async function createTask(db: Db, input: CreateTaskInput & { userId: string; title?: string; fromRun?: RunScope; lease?: RunLease; effectId?: string }) {
   return db.transaction(async (tx) => {
     if (!await lockActorAccess(tx, input.userId)) return;
@@ -168,7 +159,7 @@ export async function createTask(db: Db, input: CreateTaskInput & { userId: stri
     const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
     if (!bot) return;
     const scheduleId = input.fromRun ? await taskRoutineId(tx, input.fromRun) : undefined;
-    const originThreadId = input.fromRun && !scheduleId ? await ordinaryTaskOrigin(tx, input.fromRun) : undefined;
+    const originThreadId = input.fromRun && !scheduleId && await isOrdinaryChatTurn(tx, input.fromRun) ? input.fromRun.threadId : undefined;
     const suggestedBy = input.fromRun && await getThreadForUser(tx, input.fromRun);
     const title = input.title ?? Array.from(input.text.trim().split(/[\r\n]/u, 1)[0]!.trim()).slice(0, TASK_TITLE_LIMIT).join("");
     const thread = await createThread(tx, { userId: input.userId, botId: bot.id, title, autoTitle: true });

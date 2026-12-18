@@ -1,11 +1,12 @@
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { TASK_REPORT_EVENT, TaskReportSchema, type RunScope, type RunStatus, type TaskReport } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { bots, events, runs, tasks, threads } from "../schema.ts";
+import { bots, events, messagingRunOrigins, runs, tasks, threads } from "../schema.ts";
 import { insertEvents } from "./events.ts";
 import { botAccessCondition } from "./host-access.ts";
 import { readRunResultText } from "./run-result.ts";
-import { taskThreadScope } from "./task-activity.ts";
+import { channelThreadGuard } from "./threads.ts";
+import { recordTaskThreadActivity, taskThreadScope } from "./task-activity.ts";
 import { plainTaskPreview, taskFailureReason, taskPendingMessage } from "./task-status.ts";
 
 const reportEvent = and(eq(events.type, "CUSTOM"), isNull(events.runId), sql`${events.payload}->>'name' = ${TASK_REPORT_EVENT}`);
@@ -16,6 +17,20 @@ export async function lockTaskReportOrigin(tx: DbTransaction, userId: string, th
     .innerJoin(bots, and(eq(bots.id, threads.botId), botAccessCondition(userId)))
     .where(and(eq(threads.userId, userId), eq(threads.id, threadId))).for("no key update", { of: threads });
   return origin;
+}
+
+/**
+ * A person's turn in a chat that is not a group, task, or messaging conversation. Only such a turn
+ * can make its chat a task origin, and only such a turn sees the reports written there.
+ */
+export async function isOrdinaryChatTurn(db: Db | DbTransaction, scope: RunScope): Promise<boolean> {
+  const [turn] = await db.select({ id: runs.id }).from(threads).innerJoin(runs, eq(runs.threadId, threads.id))
+    .where(and(eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(runs.id, scope.runId),
+      isNull(threads.archivedAt), eq(runs.initiator, "person"), isNull(runs.taskId), isNull(runs.botMessage), channelThreadGuard(),
+      sql`not exists (select 1 from ${messagingRunOrigins}
+        where ${messagingRunOrigins.userId} = ${threads.userId} and ${messagingRunOrigins.threadId} = ${threads.id}
+          and ${messagingRunOrigins.runId} = ${runs.id})`));
+  return turn !== undefined;
 }
 
 export async function writeTaskReport(tx: DbTransaction, scope: RunScope, status: TaskReport["status"], outcome?: RunStatus) {
@@ -48,6 +63,12 @@ export async function writeTaskReport(tx: DbTransaction, scope: RunScope, status
       ...key, title: task.title, preview, afterMessageId: origin.head,
     } },
   }] });
+}
+
+/** Every way a run starts waiting for its person goes through here, so a task always reports it. */
+export async function recordTaskNeedsInput(tx: DbTransaction, scope: RunScope): Promise<void> {
+  await writeTaskReport(tx, scope, "needs_input");
+  await recordTaskThreadActivity(tx, scope);
 }
 
 export async function listTaskReports(db: Db, scope: { userId: string; threadId: string }, recent?: number): Promise<TaskReport[]> {
