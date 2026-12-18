@@ -49,6 +49,11 @@ export interface ComputerSession {
   keepAgentAlive?(stdio: AgentStdioSession): void;
   /** The operation left something running. The final session will retire the computer. */
   markDirty(): void;
+  /**
+   * The operation ended without a report from the computer (a Stop or a lost connection). The computer
+   * cleans up by itself, so others keep working; it is replaced only when nobody uses it.
+   */
+  markUnconfirmed(): void;
   /** Persist a pending checkpoint before dispatching an operation that can write to the workspace. */
   markWorkspacePending(): Promise<void>;
 }
@@ -171,7 +176,7 @@ export function createSandboxLifecycle(options: {
     let firewallRequired = false;
     let provisioning = false;
     let prepared = false;
-    let unusable = false;
+    let unconfirmed = false;
     try {
       // The network policy is read for every operation: a saved change (new revision) replaces the
       // bot's proxy at its next ensure, and the old proxy's tunnels die with it.
@@ -227,6 +232,7 @@ export function createSandboxLifecycle(options: {
         computer, provider, context,
         ...(renewal ? { keepAgentAlive: renewal.keepAlive } : {}),
         markDirty: () => void (dirty = true),
+        markUnconfirmed: () => void (unconfirmed = true),
         async markWorkspacePending() {
           if (!shared || !await markSessionWorkspacePending(db, shared, { ...scope, ...access, now: now() })) {
             throw new Error("the computer session was lost");
@@ -258,14 +264,15 @@ export function createSandboxLifecycle(options: {
           throw new SandboxBusyError();
         }
       }
-      unusable = !prepared && !scope.signal.aborted;
-      if (shared && unusable && error instanceof SandboxUnavailableError) throw new ComputerJoinError(undefined, { cause: error });
+      const unreachable = !prepared && !scope.signal.aborted;
+      unconfirmed ||= unreachable;
+      if (shared && unreachable && error instanceof SandboxUnavailableError) throw new ComputerJoinError(undefined, { cause: error });
       throw error;
     } finally {
       renewal?.close();
       sessionStop.abort();
       if (shared) {
-        await finishComputerSession(db, shared, { dirty, unusable, now, stop: stopIfHeld, run });
+        await finishComputerSession(db, shared, { dirty, unconfirmed, now, stop: stopIfHeld, run });
       } else if (boot) {
         const reason: ComputerStopReason | null = dirty ? "dirty" : scope.signal.aborted ? "aborted" : failed ? "failed" : null;
         let stopped = false;

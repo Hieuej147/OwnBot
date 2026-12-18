@@ -108,6 +108,30 @@ postgresTest("a turn rejoins once when the computer does not answer, without dis
   expect(await getBotComputer(db, scope)).toMatchObject({ dirty: false, state: "running" });
 });
 
+postgresTest("a stopped turn leaves chat open while a task works, and its computer is replaced when nobody uses it", async () => {
+  const { db, scope, lifecycle, runScope, stops } = await setup();
+  const entered = gate();
+  const leave = gate();
+  const work = lifecycle.run(runScope("background"), permit, async () => { entered.open(); await leave.wait; });
+  const stopped = () => lifecycle.run(runScope("interactive"), permit, async ({ markUnconfirmed }) => {
+    markUnconfirmed();
+    throw new Error("Fixture stop");
+  });
+  try {
+    await entered.wait;
+    await expect(stopped()).rejects.toThrow("Fixture stop");
+    expect(await getBotComputer(db, scope)).toMatchObject({ dirty: false, state: "running" });
+    await expect(lifecycle.run({ ...runScope("interactive"), waitMs: 0 }, permit, async () => "answered")).resolves.toBe("answered");
+  } finally {
+    leave.open();
+    await Promise.allSettled([work]);
+  }
+  expect(stops).not.toHaveBeenCalled();
+  await expect(stopped()).rejects.toThrow("Fixture stop");
+  expect(stops).toHaveBeenCalledOnce();
+  expect(await getBotComputer(db, scope)).toMatchObject({ state: "stopped" });
+});
+
 postgresTest("the last slot has one winner, a waiting turn joins after release, and only the last dirty exit stops", async () => {
   const { db, scope, lifecycle, runScope, stops, sessions } = await setup();
   const entered = gate();

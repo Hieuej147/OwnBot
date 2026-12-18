@@ -152,15 +152,15 @@ export async function markSessionWorkspacePending(db: Db, claim: ComputerSession
 
 /** Retire this session. Only the last live session may checkpoint or acquire the dirty stop hold. */
 export async function endBotComputerSession(db: Db, claim: ComputerSessionClaim, input: {
-  dirty: boolean; unusable?: boolean; now: Date; stopLeaseMs: number; preserveActivity?: boolean;
+  dirty: boolean; unconfirmed?: boolean; now: Date; stopLeaseMs: number; preserveActivity?: boolean;
 }): Promise<ComputerClaim | undefined> {
   return db.transaction(async (tx) => {
     const [row] = await tx.select().from(botComputers).where(sessionEpoch(claim)).for("update");
     if (!row) return;
     const [ended] = await tx.delete(botComputerSessions).where(currentSession(claim, input.now)).returning();
     const remaining = await liveSessions(tx, row, input.now);
-    // One session's connection failure must not close admission while others still work here.
-    const dirty = row.dirty || input.dirty || (input.unusable === true && remaining.length === 0);
+    // One session's Stop or lost connection must not close admission while others still work here.
+    const dirty = row.dirty || input.dirty || (input.unconfirmed === true && remaining.length === 0);
     if (!ended && !input.dirty) return;
     const values = {
       dirty, updatedAt: input.now,

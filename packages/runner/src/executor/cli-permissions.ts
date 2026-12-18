@@ -298,7 +298,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             if (waiting) resumeIdle = waitForComputer?.();
             else { resumeIdle?.(); resumeIdle = undefined; }
           },
-        }, permit, async ({ computer, provider, context, markDirty, markWorkspacePending, keepAgentAlive }) => {
+        }, permit, async ({ computer, provider, context, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
           await markWorkspacePending();
@@ -322,10 +322,12 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
               return code;
             }) });
             const exit = await process.result;
-            if (!exit.clean) markDirty();
+            if (exit.clean === undefined) markUnconfirmed();
+            else if (!exit.clean) markDirty();
             report(exit.failure);
           } catch (error) {
             if (!opened && error instanceof SandboxRequestError && error.code === "busy") throw new ComputerLaunchBusy();
+            markUnconfirmed();
             report(error);
             throw error;
           }

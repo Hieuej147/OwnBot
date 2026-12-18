@@ -4,8 +4,8 @@ import { STOP_LEASE_MS, type createLifecycleStop } from "./lifecycle-hold.ts";
 
 export async function finishComputerSession(db: Db, session: ComputerSessionClaim, options: {
   dirty: boolean;
-  /** The computer could not be reached or prepared for this session. */
-  unusable?: boolean;
+  /** The computer did not answer, or did not report how this session ended. */
+  unconfirmed?: boolean;
   now: () => Date;
   stop: ReturnType<typeof createLifecycleStop>;
   run?: { threadId: string; runId: string };
