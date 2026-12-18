@@ -66,6 +66,7 @@ export function taskFailureReason(code: string | null, message: string | null) {
     case "timeout": return "The run took longer than the time limit.";
     case "remote": return "The bot’s external agent could not finish.";
     case "refused": return "Host settings blocked the bot’s external agent.";
+    case "sandbox_busy": return "The bot was busy with other work.";
     default: return "something went wrong during the run";
   }
 }

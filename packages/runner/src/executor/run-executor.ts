@@ -1007,7 +1007,7 @@ function playRun(
           }
           return await settle("failed", reply, () => {
             logFailed();
-            if (code !== "provider") logInternal(cause ?? fieldOf(frame, "message"));
+            if (code !== "provider" && code !== "sandbox_busy") logInternal(cause ?? fieldOf(frame, "message"));
           });
         }
         default:

@@ -6,6 +6,7 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
 import { loggedMessageLinked, loggedRunStarted, toWireEvent } from "./event-log.ts";
@@ -96,10 +97,11 @@ describe("toWireEvent", () => {
   test.each([
     ["remote", REMOTE_RUN_ERROR_MESSAGE],
     ["refused", REFUSED_RUN_ERROR_MESSAGE],
+    ["sandbox_busy", SANDBOX_BUSY_RUN_ERROR_MESSAGE],
   ])("a stored %s RUN_ERROR is sent with its fixed message, whatever the row holds", (code, message) => {
     const row = { type: EventType.RUN_ERROR, message: "SENTINEL-remote-said", code };
     expect(toWireEvent({ type: row.type, payload: row })).toEqual({ type: EventType.RUN_ERROR, message, code });
-    expect(runErrorFrame(code as "remote" | "refused", "SENTINEL-cause")).toEqual({ type: EventType.RUN_ERROR, message, code });
+    expect(runErrorFrame(code as "remote" | "refused" | "sandbox_busy", "SENTINEL-cause")).toEqual({ type: EventType.RUN_ERROR, message, code });
   });
 
   test("provider and cancelled RUN_ERROR keep their message", () => {
