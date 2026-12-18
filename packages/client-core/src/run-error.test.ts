@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
@@ -48,6 +49,10 @@ describe("describeRunError", () => {
       title: "Run timed out",
       hint: "The run reached its time limit. Try again.",
     });
+  });
+
+  it("shows when a run timed out from inactivity", () => {
+    expect(describeRunError(IDLE_TIMEOUT_RUN_ERROR_MESSAGE)).toMatchObject({ kind: "timeout", title: "Run stopped after no activity" });
   });
 
   it.each([

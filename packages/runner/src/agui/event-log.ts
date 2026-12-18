@@ -1,6 +1,7 @@
 import { EventType, type BaseEvent, type Message, type ResumeEntry } from "@ag-ui/core";
 import {
   INTERNAL_EVENT_TYPES,
+  IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   INTERNAL_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   MESSAGE_LINKED_EVENT,
@@ -78,7 +79,11 @@ export function toWireEvent(stored: { type: string; payload: unknown }): BaseEve
   if (stored.type === EventType.RUN_ERROR) {
     const { code } = frame as { code?: unknown };
     if (code === "interrupted") return { ...frame, message: INTERRUPTED_RUN_ERROR_MESSAGE } as BaseEvent;
-    if (code === "timeout") return { ...frame, message: TIMEOUT_RUN_ERROR_MESSAGE } as BaseEvent;
+    if (code === "timeout") {
+      const message = "message" in frame && frame.message === IDLE_TIMEOUT_RUN_ERROR_MESSAGE
+        ? IDLE_TIMEOUT_RUN_ERROR_MESSAGE : TIMEOUT_RUN_ERROR_MESSAGE;
+      return { ...frame, message } as BaseEvent;
+    }
     if (code === "remote") return { ...frame, message: REMOTE_RUN_ERROR_MESSAGE } as BaseEvent;
     if (code === "refused") return { ...frame, message: REFUSED_RUN_ERROR_MESSAGE } as BaseEvent;
     if (code !== "provider" && code !== "cancelled") {

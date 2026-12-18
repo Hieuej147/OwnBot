@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
-import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
+import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type AgentStdioSession, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
+import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
 import {
   type Db, type ComputerClaim, beginBotComputerStop, bootMaintainedBotComputer, checkpointBotComputerWorkspace, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
   claimIdleBotComputers, getBotComputer, getAccessibleBot, getBotSandboxEgress, getHostOwnerId, hasSharedCliAccess, insertAuditEvent, markBotComputerWorkspacePending,
-  recordBotComputer, releaseBotComputer, touchRunningBotComputer,
+  recordBotComputer, releaseBotComputer, renewBotComputerLease, touchRunningBotComputer,
 } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
 import { PROVIDER_SKILLS_MODE, ProviderIdSchema } from "@ownbot/contracts";
@@ -18,6 +18,8 @@ export { computerOwnerKey };
 const STOP_TIMEOUT_MS = 30_000;
 const STOP_LEASE_MS = 60_000;
 const BUSY_RETRY_MS = 250;
+const AGENT_LEASE_GRACE_MS = 30_000;
+const RENEW_RETRY_MS = 5_000;
 /** A turn waits for a short call on the same computer, such as the memory review after Clear context (its limit is 120 s). */
 export const COMPUTER_WAIT_MS = 130_000;
 
@@ -34,6 +36,7 @@ type ProvisionScope = ComputerScope & { signal: AbortSignal; ttlMs: number };
 type RunScope = ComputerScope & {
   threadId: string; runId: string; signal: AbortSignal; ttlMs: number;
   profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean;
+  runLease?: RunLease;
   skills?: readonly EnabledSkill[];
   /** How long to wait for another operation to leave the computer. Default: none. */
   waitMs?: number;
@@ -44,6 +47,8 @@ export interface ComputerSession {
   computer: ComputerRef;
   provider: SandboxProvider;
   context: SandboxContext;
+  /** Starts renewal for the stdio channel of this claimed CLI run. */
+  keepAgentAlive?(stdio: AgentStdioSession): void;
   /** The operation left something running: the computer is removed when it ends. */
   markDirty(): void;
   /** Persist a pending checkpoint before dispatching an operation that can write to the workspace. */
@@ -179,7 +184,7 @@ export function createSandboxLifecycle(options: {
     const reserved = "claim" in source ? source.claim : undefined;
     const owner = reserved?.owner ?? crypto.randomUUID();
     const claimComputer = () => claimBotComputer(db, {
-      userId: scope.userId, botId: scope.botId, owner, providerKind: provider.kind, leaseMs: ttlMs + 30_000, now: now(),
+      userId: scope.userId, botId: scope.botId, owner, providerKind: provider.kind, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS, now: now(),
       ...("action" in source ? { ownerStart: true } : {}),
       ...(options.computerMode === "team" ? { teamAccess: true } : {}),
     });
@@ -195,13 +200,58 @@ export function createSandboxLifecycle(options: {
     if (claim === "not_found") throw new Error("the bot is gone");
     const { row, fence } = claim;
     const issuedAt = now().getTime();
+    const runLease = run?.profile === "agent" && run.runLease?.runId === run.runId && run.runLease.threadId === run.threadId ? run.runLease : undefined;
+    const sessionStop = new AbortController();
     const context: SandboxContext = {
       userId: scope.userId,
       botId: scope.botId,
-      signal: scope.signal,
+      signal: runLease ? AbortSignal.any([scope.signal, sessionStop.signal]) : scope.signal,
       authority: { userId: scope.userId, botId: scope.botId, runId: run?.runId ?? owner, generation: row.generation, fence, operationId: owner, issuedAt, expiresAt: issuedAt + ttlMs },
     };
     const where = { userId: scope.userId, botId: scope.botId, owner, fence };
+    let renewalTimer: ReturnType<typeof setTimeout> | undefined;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    let renewalStarted = false;
+    const clearRenewal = () => { clearTimeout(renewalTimer); clearTimeout(expiryTimer); };
+    const keepAgentAlive = (stdio: AgentStdioSession) => {
+      if (!runLease || renewalStarted || context.signal.aborted) return;
+      renewalStarted = true;
+      const renewAuthority = stdio.renewAuthority?.bind(stdio);
+      if (!renewAuthority) {
+        logEvent({ event: "sandbox.stdio_renewal_unsupported", botId: scope.botId, runId: runLease.runId, generation: row.generation });
+        return;
+      }
+      const stopSession = () => { sessionStop.abort(); stdio.stop(); };
+      const remaining = () => context.authority.expiresAt - now().getTime();
+      const schedule = () => {
+        clearTimeout(expiryTimer);
+        expiryTimer = setTimeout(stopSession, Math.max(0, remaining()));
+        renewalTimer = setTimeout(() => { void renew(); }, Math.max(0, remaining() - ttlMs / 2));
+      };
+      const renew = async () => {
+        if (context.signal.aborted || remaining() <= 0) return;
+        try {
+          const issuedAt = await renewBotComputerLease(db, {
+            ...where, generation: row.generation, runLease, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS,
+            now, authorityExpiresAt: context.authority.expiresAt, signal: context.signal,
+            ...(options.computerMode === "team" ? { teamAccess: true } : {}),
+          });
+          if (context.signal.aborted || remaining() <= 0) return;
+          if (issuedAt === undefined) { stopSession(); return; }
+          const authority = { ...context.authority, issuedAt, expiresAt: issuedAt + ttlMs, operationId: crypto.randomUUID() };
+          const accepted = await renewAuthority(authority);
+          if (context.signal.aborted || remaining() <= 0) return;
+          if (!accepted) { stopSession(); return; }
+          context.authority = authority;
+          schedule();
+        } catch {
+          if (context.signal.aborted || remaining() <= 0) return;
+          renewalTimer = setTimeout(() => { void renew(); }, Math.min(RENEW_RETRY_MS, Math.max(1, ttlMs / 4), remaining()));
+        }
+      };
+      context.signal.addEventListener("abort", clearRenewal, { once: true });
+      schedule();
+    };
     let computer: ComputerRef | undefined;
     let dirty = false;
     let failed = true;
@@ -252,6 +302,7 @@ export function createSandboxLifecycle(options: {
       const workspaceClaim = () => ({ ...where, generation: row.generation, now: now() });
       const session: ComputerSession = {
         computer, provider, context,
+        ...(runLease ? { keepAgentAlive } : {}),
         markDirty: () => void (dirty = true),
         async markWorkspacePending() {
           if (!await markBotComputerWorkspacePending(db, workspaceClaim())) throw new Error("the computer claim was lost");
@@ -263,6 +314,9 @@ export function createSandboxLifecycle(options: {
       try {
         result = await operation(session);
       } finally {
+        clearRenewal();
+        context.signal.removeEventListener("abort", clearRenewal);
+        sessionStop.abort();
         if (key && agentSessions.get(key) === session) agentSessions.delete(key);
         // A failed metadata write leaves pending set for the next operation or idle stop.
         if (workspacePending) {

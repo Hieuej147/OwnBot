@@ -61,7 +61,8 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `EVENT_CHECKPOINT_MS` | Template `25`. Parser fallback `2000`. | Integer ≥ `0`. The worker caps the effective checkpoint at 25 ms and treats `0` as 25 ms. |
 | `EVENT_BATCH_MAX_BYTES` | `65536` | Integer ≥ `1`. Flush pending event deltas at this byte threshold. |
 | `EVENT_BATCH_MAX_FRAMES` | `512` | Integer ≥ `1`. Flush pending event deltas at this frame threshold. |
-| `RUN_MAX_DURATION_MS` | `600000` | Integer ≥ `1000`. A run that exceeds this duration is stopped with a timeout error. |
+| `RUN_MAX_DURATION_MS` | `14400000` (4 hours) | Integer ≥ `1000`. Total run time, including waits for a person. |
+| `RUN_IDLE_TIMEOUT_MS` | `1800000` (30 minutes) | Integer ≥ `1000`. Maximum time without a run event. Approval, question, and desktop takeover waits suspend the idle timer. |
 | `SHUTDOWN_GRACE_MS` | `10000` | Integer ≥ `0`. Grace period for interrupted runs to persist their terminal events during shutdown. |
 | `RUN_MAX_MESSAGES` | `2000` | Integer ≥ `1`. Caps messages emitted by one run. |
 | `RUN_MAX_TOOL_CALLS` | `1000` | Integer ≥ `1`. Caps tool calls emitted by one run. |
@@ -70,6 +71,8 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap. |
 | `THREAD_TITLES` | `on` | `on` or `off`. Generate a title after the first run when supported. `off` keeps the first-message title. |
 | `THREAD_TITLE_MODEL` | Bot model | Optional model ID override for title generation. |
+
+Both run limits end the run with a timeout error. An existing `.env` with `RUN_MAX_DURATION_MS=600000` keeps the ten-minute total limit until you change or remove the setting. CLI runs on older computer images still have a ten-minute session authority and need a computer image that supports renewal to run longer.
 
 ## Enable semantic memory and skill imports
 

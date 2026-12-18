@@ -1,4 +1,5 @@
 import {
+  IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   PROVIDER_RUN_ERROR_MESSAGES,
   REFUSED_RUN_ERROR_MESSAGE,
@@ -112,6 +113,9 @@ export function describeRunError(message: string | undefined): RunErrorDescripti
   if (!message) return FALLBACK;
   if (message === INTERRUPTED_RUN_ERROR_MESSAGE) return INTERRUPTED;
   if (message === TIMEOUT_RUN_ERROR_MESSAGE) return TIMED_OUT;
+  if (message === IDLE_TIMEOUT_RUN_ERROR_MESSAGE) return {
+    kind: "timeout", title: "Run stopped after no activity", hint: "The bot was idle for too long. Try again.",
+  };
   if (message === REMOTE_RUN_ERROR_MESSAGE) return REMOTE;
   if (message === REFUSED_RUN_ERROR_MESSAGE) return REFUSED;
   const provider = PROVIDER.get(message);

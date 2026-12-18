@@ -33,14 +33,16 @@ export function parseEventPipelineConfig(source: Record<string, string | undefin
 export interface RunLimits {
   /** A run still playing this long after it started is stopped and fails "timeout". */
   maxDurationMs: number;
+  /** A run silent for this long outside a human wait fails "timeout". */
+  idleTimeoutMs: number;
   /** On SIGTERM/SIGINT, how long the stopped runs get to write their terminal. */
   shutdownGraceMs: number;
 }
 
-/** RUN_MAX_DURATION_MS (default 10 min, at least 1 s) and SHUTDOWN_GRACE_MS (default 10 s). */
 export function parseRunLimits(source: Record<string, string | undefined>): RunLimits {
   return {
-    maxDurationMs: integerSetting(source, "RUN_MAX_DURATION_MS", 600_000, 1000),
+    maxDurationMs: integerSetting(source, "RUN_MAX_DURATION_MS", 14_400_000, 1000),
+    idleTimeoutMs: integerSetting(source, "RUN_IDLE_TIMEOUT_MS", 1_800_000, 1000),
     shutdownGraceMs: integerSetting(source, "SHUTDOWN_GRACE_MS", 10_000, 0),
   };
 }

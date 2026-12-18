@@ -7,10 +7,10 @@ import type { RunEventPipeline } from "./event-pipeline.ts";
 
 /**
  * Why a run's signal was aborted (its AbortSignal.reason): the owner stopped it (the run ends
- * cancelled), it reached RUN_MAX_DURATION_MS (failed "timeout"), or the server is shutting down
+ * cancelled), it reached a run limit (failed "timeout"), or the server is shutting down
  * (failed "interrupted").
  */
-export type StopReason = "stop" | "timeout" | "shutdown";
+export type StopReason = "stop" | "timeout" | "idle_timeout" | "shutdown";
 
 /** A run as the executor plays it: its pipeline is live as soon as it is returned. */
 export interface PlayedRun {
@@ -43,7 +43,8 @@ interface ActiveRun {
   threadId: string;
   userId: string;
   abort: AbortController;
-  timeLimit: ReturnType<typeof setTimeout>;
+  stopTotalClock: () => void;
+  stopIdleClock: () => void;
   pipeline: RunEventPipeline;
   done: Promise<void>;
   attachments: Set<Attachment>;
@@ -52,21 +53,37 @@ interface ActiveRun {
 
 /** How many live frames a listener may have unread before it is dropped. */
 const DEFAULT_LISTENER_QUEUE_MAX = 10_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Split durations that exceed the range of a Node timer. */
+function deadlineTimer(durationMs: number, expire: () => void): () => void {
+  const deadline = performance.now() + durationMs;
+  let timer: ReturnType<typeof setTimeout>;
+  const arm = (remaining: number) => {
+    timer = remaining <= MAX_TIMER_MS
+      ? setTimeout(expire, remaining)
+      : setTimeout(() => arm(Math.max(0, deadline - performance.now())), MAX_TIMER_MS);
+  };
+  arm(durationMs);
+  return () => clearTimeout(timer);
+}
 
 /**
  * Tracks runs in this process, one per thread. Requests attach to a run and detach when their
- * streams close. Only an explicit stop stops the run. Attachments are local to this process,
+ * streams close independently of the run. Attachments are local to this process,
  * while the database prevents a second running run on the same thread.
  */
 export class RunRegistry {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly listenerQueueMax: number;
   private readonly maxDurationMs: number;
+  private readonly idleTimeoutMs: number;
   private shuttingDown = false;
 
-  constructor(private readonly options: { db: Db; listenerQueueMax?: number; maxDurationMs?: number }) {
+  constructor(private readonly options: { db: Db; listenerQueueMax?: number; maxDurationMs?: number; idleTimeoutMs?: number }) {
     this.listenerQueueMax = options.listenerQueueMax ?? DEFAULT_LISTENER_QUEUE_MAX;
     this.maxDurationMs = options.maxDurationMs ?? env.runLimits.maxDurationMs;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? env.runLimits.idleTimeoutMs;
   }
 
   /** Plays a run beginRun created; the run is attachable once this returns. */
@@ -76,13 +93,29 @@ export class RunRegistry {
     // A run begun while the server shuts down is stopped at once: it fails "interrupted".
     if (this.shuttingDown) abort.abort("shutdown" satisfies StopReason);
     const played = spec.play(abort.signal);
+    let stopIdleTimer: (() => void) | undefined;
+    let remainingIdle = this.idleTimeoutMs;
+    let idleStartedAt = 0;
+    const refreshIdle = (waitingForPerson: boolean, progressed: boolean) => {
+      const now = performance.now();
+      if (progressed) remainingIdle = this.idleTimeoutMs;
+      else if (stopIdleTimer) remainingIdle = Math.max(0, remainingIdle - (now - idleStartedAt));
+      stopIdleTimer?.();
+      stopIdleTimer = undefined;
+      if (!waitingForPerson && !abort.signal.aborted) {
+        idleStartedAt = now;
+        stopIdleTimer = deadlineTimer(remainingIdle, () => abort.abort("idle_timeout" satisfies StopReason));
+      }
+    };
+    const detachActivity = played.pipeline.watchActivity(refreshIdle);
     const entry: ActiveRun = {
       // A client may send an upper-case run id; URLs name it in lower case (as Postgres returns uuids).
       runId: spec.runId.toLowerCase(),
       threadId: spec.threadId,
       userId: spec.userId,
       abort,
-      timeLimit: setTimeout(() => abort.abort("timeout" satisfies StopReason), this.maxDurationMs),
+      stopTotalClock: deadlineTimer(this.maxDurationMs, () => abort.abort("timeout" satisfies StopReason)),
+      stopIdleClock: () => { stopIdleTimer?.(); detachActivity(); },
       pipeline: played.pipeline,
       done: played.done.then(
         () => this.finish(entry),
@@ -169,7 +202,8 @@ export class RunRegistry {
   }
 
   private finish(entry: ActiveRun): void {
-    clearTimeout(entry.timeLimit);
+    entry.stopTotalClock();
+    entry.stopIdleClock();
     if (this.runs.get(entry.threadId) === entry) this.runs.delete(entry.threadId);
     for (const attachment of entry.attachments) attachment.runEnded();
     entry.attachments.clear();

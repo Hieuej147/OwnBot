@@ -73,6 +73,8 @@ export interface AgentStdioSession {
   closeStdin(): Promise<void>;
   /** Answers one mcp_request frame of the session's relay. */
   answerRelay(response: AgentRelayResponse): Promise<void>;
+  /** Present only when the computer announces support. Resolves after the computer acknowledges the authority. */
+  renewAuthority?(authority: SandboxAuthority): Promise<boolean>;
   stop(): void;
 }
 
@@ -160,6 +162,7 @@ export {
   AGENT_STDIO_MAX_BYTES,
   AGENT_STDIO_MAX_CHUNK,
   AGENT_STDIO_PROTOCOL,
+  AGENT_STDIO_RENEWAL_HEADER,
   AGENT_STDIO_OUTPUT_MAX_LINE,
   AGENT_RELAY_REQUEST_MAX_BYTES,
   AgentStdioOutputSchema,

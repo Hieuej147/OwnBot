@@ -1,10 +1,11 @@
 import { actorAccessCondition, lockActorAccess } from "./actor-access.ts";
 import { activeBotAccessCondition, botAccessCondition, hasMemberProvider } from "./host-access.ts";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
-import type { ComputerProviderKind, ComputerState, ComputerStopReason } from "@ownbot/contracts";
+import type { ComputerProviderKind, ComputerState, ComputerStopReason, RunLease } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { type BotComputerRow, botComputers, bots, users } from "../schema.ts";
+import { type BotComputerRow, botComputers, bots, threads, users } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
+import { hasRunLease } from "./run-fence.ts";
 
 /** What one lifecycle claim holds: the row as claimed, and the lease that writes to it need. */
 export interface ComputerClaim {
@@ -15,6 +16,21 @@ export interface ComputerClaim {
 
 const where = (scope: { userId: string; botId: string }) => and(eq(botComputers.userId, scope.userId), eq(botComputers.botId, scope.botId));
 const held = (claim: { owner: string; fence: number }) => and(eq(botComputers.leaseOwner, claim.owner), eq(botComputers.fence, claim.fence));
+
+type ComputerAccess = { userId: string; botId: string; teamAccess?: true; ownerStart?: true };
+
+async function lockComputerBotAccess(tx: DbTransaction, input: ComputerAccess, active = false): Promise<boolean> {
+  // Grant updates and offboarding lock the actor row before the advisory lock.
+  if (input.teamAccess) await tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).for("share");
+  if (!await lockActorAccess(tx, input.userId)) return false;
+  const access = input.teamAccess ? activeBotAccessCondition(input.userId) : input.ownerStart
+    ? and(eq(bots.userId, input.userId), isNull(bots.archivedAt))
+    : and(botAccessCondition(input.userId), active ? isNull(bots.archivedAt) : undefined);
+  const [bot] = await tx.select({ id: bots.id, memberPrivate: bots.memberPrivate, provider: bots.provider }).from(bots)
+    .where(and(eq(bots.id, input.botId), access)).for("share");
+  if (!bot) return false;
+  return !input.teamAccess || !bot.memberPrivate || (!!bot.provider && await hasMemberProvider(tx, bot.provider, "share"));
+}
 
 /**
  * Claims the bot's computer for one operation in one transaction holding the
@@ -29,15 +45,7 @@ export async function claimBotComputer(
 ): Promise<ComputerClaim | "busy" | "not_found" | "warm"> {
   const now = input.now ?? new Date();
   return db.transaction(async (tx) => {
-    // Grant updates and offboarding lock the actor row before the advisory lock.
-    if (input.teamAccess) await tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).for("share");
-    if (!await lockActorAccess(tx, input.userId)) return "not_found";
-    const access = input.teamAccess ? activeBotAccessCondition(input.userId) : input.ownerStart
-      ? and(eq(bots.userId, input.userId), isNull(bots.archivedAt)) : botAccessCondition(input.userId);
-    const [bot] = await tx.select({ id: bots.id, memberPrivate: bots.memberPrivate, provider: bots.provider }).from(bots)
-      .where(and(eq(bots.id, input.botId), access)).for("share");
-    if (!bot) return "not_found";
-    if (input.teamAccess && bot.memberPrivate && (!bot.provider || !await hasMemberProvider(tx, bot.provider, "share"))) return "not_found";
+    if (!await lockComputerBotAccess(tx, input)) return "not_found";
     if (input.jobGeneration === undefined) await tx.insert(botComputers).values({ userId: input.userId, botId: input.botId, providerKind: input.providerKind }).onConflictDoNothing();
     const [current] = await tx.select().from(botComputers).where(where(input)).for("update");
     if (!current) return "not_found";
@@ -67,6 +75,31 @@ export async function claimBotComputer(
       .where(where(input))
       .returning();
     return { row: row!, owner: input.owner, fence: row!.fence };
+  });
+}
+
+/** Extends a live agent claim under the same run lease and access checks, without changing its fence or generation. */
+export async function renewBotComputerLease(db: Db, input: Omit<ComputerAccess, "ownerStart"> & {
+  owner: string; fence: number; generation: number; runLease: RunLease; leaseMs: number;
+  authorityExpiresAt: number; now?: () => Date; signal: AbortSignal;
+}): Promise<number | undefined> {
+  const { runLease } = input;
+  if (runLease.userId !== input.userId) return;
+  return db.transaction(async (tx) => {
+    const [thread] = await tx.select({ id: threads.id }).from(threads).where(and(
+      eq(threads.id, runLease.threadId), eq(threads.userId, input.userId), eq(threads.botId, input.botId),
+    )).for("update");
+    if (!thread || !await lockComputerBotAccess(tx, input, true) || !await hasRunLease(tx, runLease, { allowStop: false })) return;
+    const claim = and(where(input), held(input), eq(botComputers.generation, input.generation),
+      eq(botComputers.state, "running"), eq(botComputers.dirty, false));
+    const [current] = await tx.select({ leaseUntil: botComputers.leaseUntil }).from(botComputers).where(claim).for("update");
+    if (!current || !await hasRunLease(tx, runLease, { allowStop: false })) return;
+    const now = input.now?.() ?? new Date();
+    const issuedAt = now.getTime();
+    if (input.signal.aborted || issuedAt >= input.authorityExpiresAt || !current.leaseUntil || current.leaseUntil <= now) return;
+    const leaseUntil = new Date(issuedAt + input.leaseMs);
+    if (leaseUntil > current.leaseUntil) await tx.update(botComputers).set({ leaseUntil, updatedAt: now }).where(claim);
+    return issuedAt;
   });
 }
 

@@ -1,7 +1,7 @@
 import type { BaseEvent } from "@ag-ui/core";
 import { serve, type ServerType } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
-import { TIMEOUT_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
+import { IDLE_TIMEOUT_RUN_ERROR_MESSAGE, TIMEOUT_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import { type DatabaseHandle, createDb, createThread, deleteUsersByIds, getLatestRunForThread, loadMessages } from "@ownbot/db";
 import { type AgentRuntime } from "@ownbot/runner/executor/agent-runtime.ts";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
@@ -78,7 +78,10 @@ describe.skipIf(!enabled)("run time limit and shutdown (Postgres, real HTTP)", (
       body: runBody({ threadId, messages: [{ id: crypto.randomUUID(), role: "user", content: "hi" }] }),
     });
 
-  test("a run past the time limit is stopped: RUN_ERROR timeout with the fixed message, failed, partial reply kept", async () => {
+  test.each([
+    ["total", { maxDurationMs: 600 }, TIMEOUT_RUN_ERROR_MESSAGE],
+    ["idle", { idleTimeoutMs: 600 }, IDLE_TIMEOUT_RUN_ERROR_MESSAGE],
+  ] as const)("the %s deadline writes a fixed timeout message and keeps the partial reply", async (_limit, limits, message) => {
     const realSetTimeout = globalThis.setTimeout;
     let deadline!: () => void;
     const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
@@ -89,7 +92,7 @@ describe.skipIf(!enabled)("run time limit and shutdown (Postgres, real HTTP)", (
       return realSetTimeout(callback, ms, ...args);
     }) as typeof setTimeout);
     let aborted = false;
-    const runs = new RunRegistry({ db: handle.db, maxDurationMs: 600 });
+    const runs = new RunRegistry({ db: handle.db, ...limits });
     const runtime = framesOf({ async run(input, emit) {
       const { threadId, runId } = input;
       await emit({ type: "thread.progress", payload: { threadId, runId, messageId: "partial", delta: "a" } });
@@ -107,13 +110,14 @@ describe.skipIf(!enabled)("run time limit and shutdown (Postgres, real HTTP)", (
       expect(deadline).toBeTypeOf("function");
       deadline();
       const frames = [...prefix, ...await rest(stream)];
-      expect(frames.at(-1)).toEqual({ type: "RUN_ERROR", code: "timeout", message: TIMEOUT_RUN_ERROR_MESSAGE });
+      expect(frames.at(-1)).toEqual({ type: "RUN_ERROR", code: "timeout", message });
       await runs.drain();
       expect((await getLatestRunForThread(handle.db, { threadId }))?.status).toBe("failed");
       const reply = messageText((await loadMessages(handle.db, { threadId, userId })).find((m) => m.role === "assistant")?.content);
       expect(reply).toBe("a");
       expect(aborted).toBe(true);
     } finally {
+      deadline?.();
       await runs.drain();
       await new Promise((resolve) => server.close(resolve));
       timer.mockRestore();
