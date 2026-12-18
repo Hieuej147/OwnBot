@@ -3,10 +3,20 @@ import { createTask, getTask, hasTaskProgressReceipt, writeTaskProgress } from "
 import { defineTool } from "../define-tool.ts";
 import { ToolRefusedError, type ToolCallContext, type ToolEffect } from "../types.ts";
 
+/** Where work belongs. Tools are the default; a task is for work the person would not wait for in the chat. */
+const TASK_OR_REPLY = [
+  "Choose where work belongs before you start:",
+  "- Reply directly when you already know the answer.",
+  "- Use your other tools in this reply for ordinary work: a web search, reading or editing a few files, running a command, a short comparison. Several tool calls do not make it a task.",
+  "- Use task_create only for work that is both large and separate: many dependent steps, deliverables the person will review later, or a long run they would not wait for. Also use it when the person asks for a task or wants the work done in the background.",
+  "If you are unsure, do the work in this reply. If it turns out much larger than expected, create one task for the remaining work and include what you have found. Keep one goal in one task.",
+  "A task cannot see this chat, so its brief must contain all necessary context. Tell the person in one line what you started or saved, then continue the conversation.",
+].join("\n");
+
 export const taskCreate = defineTool({
   name: "task_create",
-  description: "Start long or independent work in its own task, for this bot or another bot the person can use. Answer short questions directly. Give each task a complete brief because it cannot see this chat. Set start to false to suggest work for later. During a routine, create a task only for concrete follow-up.",
-  guidance: ["Use task_create for work that takes time or can run independently. Answer short questions in the chat. Include all necessary context in each task brief because the task cannot see this chat. Tell the person in one line what you started or saved, then continue the conversation."],
+  description: "Start large, multi-step work in its own task, for this bot or another bot the person can use. Do not use it for work you can finish in this reply, even with several tool calls. Give each task a complete brief because it cannot see this chat. Set start to false to suggest work for later. During a routine, create a task only for concrete follow-up.",
+  guidance: [TASK_OR_REPLY],
   inputSchema: TaskCreateToolInputSchema,
   intent: "write",
   describe: ({ botId }, context) => ({ botId: botId ?? context.botId }),
