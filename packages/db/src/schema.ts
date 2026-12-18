@@ -2389,6 +2389,7 @@ export const tasks = pgTable("tasks", {
   source: text("source").$type<Task["source"]>().notNull(),
   executionThreadId: uuid("execution_thread_id").notNull().unique(),
   scheduleId: uuid("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
+  suggestedByBotId: uuid("suggested_by_bot_id").references(() => bots.id, { onDelete: "set null" }),
   summary: text("summary"),
   seenAt: timestamp("seen_at", { withTimezone: true }),
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),

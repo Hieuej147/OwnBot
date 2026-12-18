@@ -17,5 +17,5 @@ export function taskContext(brief: string, summary: string | null, updates: read
     rows.push(encoded);
     budget -= utf8Bytes(encoded) + 1;
   }
-  return `Task brief (the assigned instruction):\n${brief}\n\nUpdate progress with task_update and submit a finished result with task_propose_done. The person decides whether the task is done.\n\n${opening}${rows.map((row) => row + "\n").join("")}${closing}`;
+  return `Task brief (the assigned instruction):\n${brief}\n\nUse task_update to record progress and put the result in your reply. The person decides whether the task is done.\n\n${opening}${rows.map((row) => row + "\n").join("")}${closing}`;
 }

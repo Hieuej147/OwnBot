@@ -1,0 +1,70 @@
+import { sql } from "drizzle-orm";
+import { PROVIDER_RUN_ERROR_MESSAGES, type RunStatus, type Task } from "@ownbot/contracts";
+import { botWaits, chatQueue, events, externalEffects, jobOutbox, runInterrupts, runs, tasks } from "../schema.ts";
+
+export const LIVE_TASK_RUNS = ["queued", "leased", "running"] as const;
+
+export function taskDisplayStatus(state: Task["state"], waiting: boolean, working: boolean, latest: RunStatus | null): Task["status"] {
+  if (state === "saved") return "saved";
+  if (state === "done") return "resolved";
+  if (waiting) return "needs_input";
+  if (working) return "working";
+  return latest === "failed" ? "failed" : "ready_for_review";
+}
+
+const activeStatus = sql`${runs.status} in ('queued', 'leased', 'running')`;
+export const taskActiveRun = sql<string | null>`(select ${runs.id} from ${runs}
+  where ${runs.threadId} = ${tasks.executionThreadId} and ${activeStatus}
+  order by case ${runs.status} when 'running' then 0 when 'leased' then 1 else 2 end, ${runs.createdAt} limit 1)`;
+
+export const taskPendingMessage = sql<string | null>`coalesce(
+  (select coalesce(nullif(${runInterrupts.question}->0->>'question', ''),
+    ${runInterrupts.confirmBlock}->>'title', ${runInterrupts.secretPrompt}->>'label', case
+      when ${runInterrupts.kind} = 'hand_off' then coalesce(${runInterrupts.handOffReason}, 'Take over to continue')
+      when ${runInterrupts.kind} in ('approval_required', 'remote_approval')
+        then concat('Approve ', coalesce(${runInterrupts.originalToolName}, replace(${externalEffects.tool}, '_', ' '), 'the requested action'))
+      else 'Answer the bot to continue' end)
+    from ${runInterrupts} left join ${externalEffects} on ${externalEffects.id} = ${runInterrupts.effectId}
+    and ${externalEffects.userId} = ${runInterrupts.userId} and ${externalEffects.threadId} = ${runInterrupts.threadId}
+    where ${runInterrupts.userId} = ${tasks.userId}
+    and ${runInterrupts.threadId} = ${tasks.executionThreadId} and ${runInterrupts.status} = 'pending'
+    and ${runInterrupts.expiresAt} > now() order by ${runInterrupts.createdAt}, ${runInterrupts.id} limit 1),
+  (select ${botWaits.note} from ${botWaits} where ${botWaits.userId} = ${tasks.userId}
+    and ${botWaits.requestThreadId} = ${tasks.executionThreadId}
+    order by ${botWaits.createdAt}, ${botWaits.id} limit 1),
+  (select 'Take over to continue' from ${runs} where ${runs.threadId} = ${tasks.executionThreadId}
+    and ${runs.status} = 'waiting_takeover' limit 1))`;
+
+const taskStartPending = sql<boolean>`exists (select 1 from ${jobOutbox}
+  where ${jobOutbox.userId} = ${tasks.userId} and ${jobOutbox.operation} = 'enqueue'
+  and ${jobOutbox.key} = ${tasks.userId}::text || ':task.start:' || ${tasks.id}::text)`;
+
+export const taskWorkPending = sql<boolean>`${taskStartPending} or exists (select 1 from ${chatQueue}
+  where ${chatQueue.userId} = ${tasks.userId} and ${chatQueue.threadId} = ${tasks.executionThreadId}
+    and ${chatQueue.status} in ('queued', 'steering'))`;
+
+export const taskLatestRunId = sql<string | null>`(select ${runs.id} from ${runs}
+  where ${runs.threadId} = ${tasks.executionThreadId}
+  order by (select ${events.seq} from ${events} where ${events.threadId} = ${runs.threadId}
+    and ${events.runId} = ${runs.id} and ${events.type} = 'RUN_STARTED' order by ${events.seq} limit 1) desc nulls last,
+    ${runs.createdAt} desc, ${runs.id} desc limit 1)`;
+
+export function taskCanNotify(runId: string | ReturnType<typeof sql>) {
+  return sql<boolean>`${tasks.state} = 'open' and ${tasks.archivedAt} is null
+    and ${taskLatestRunId} = ${runId} and ${taskActiveRun} is null
+    and ${taskPendingMessage} is null and not (${taskWorkPending})`;
+}
+
+export function taskFailureReason(code: string | null, message: string | null) {
+  switch (code) {
+    case "provider":
+      if (message === PROVIDER_RUN_ERROR_MESSAGES.mcpLoad) return "The bot could not connect to one of its tools.";
+      if (message === PROVIDER_RUN_ERROR_MESSAGES.notInstalled) return "The bot’s provider is missing from the host.";
+      return Object.values(PROVIDER_RUN_ERROR_MESSAGES).find((known) => known === message) ?? "something went wrong during the run";
+    case "interrupted": return "The host stopped during the run.";
+    case "timeout": return "The run took longer than the time limit.";
+    case "remote": return "The bot’s external agent could not finish.";
+    case "refused": return "Host settings blocked the bot’s external agent.";
+    default: return "something went wrong during the run";
+  }
+}

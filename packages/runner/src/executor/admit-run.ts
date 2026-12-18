@@ -7,6 +7,11 @@ import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
 import { RunRefusedError } from "./run-errors.ts";
 
+export function taskReplyIds(input: Pick<ExecuteRunInput, "initiator" | "botMessage" | "userMessages">): string[] {
+  if ((input.initiator ?? "person") !== "person" || input.botMessage) return [];
+  return input.userMessages.filter((message) => !message.botMessage && !message.setup).map(({ id }) => id);
+}
+
 export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContext | null, answers: { resumed: unknown[]; remote: unknown[] }) {
   return ExecutionIntentSchema.parse({
     version: 1,
@@ -40,6 +45,7 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
   const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
   const begun = await beginRun(db, {
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
+    taskReplyIds: taskReplyIds(input),
     admission: async (tx, admitted) => {
       const intent = executionSnapshot({ ...input, initiator: admitted.run.initiator, botMessage: admitted.run.botMessage ?? undefined }, admitted.routine, admitted);
       if (options?.surfaceActionFingerprint) intent.surfaceActionFingerprint = options.surfaceActionFingerprint;
@@ -82,7 +88,9 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
         const title = shortThreadTitle(first.text) ?? shortThreadTitle(first.attachments?.[0]?.name ?? "");
         if (title !== undefined) await setFirstMessageTitle(tx, { ...scope, title });
       }
-      if (intent.initiator === "person" && intent.userMessages.length > 0) await reopenTaskForReply(tx, scope);
+      if (taskReplyIds(intent).length) {
+        await reopenTaskForReply(tx, scope);
+      }
       await storeExecutionIntent(tx, scope, intent);
       await inheritMessagingRunOrigin(tx, scope, [...admitted.resumed.map((call) => call.interruptedRunId), ...admitted.remote.map((call) => call.interruptedRunId)]);
     },

@@ -9,19 +9,29 @@ export const taskKeys = {
 
 export const taskApiPath = (id?: string) => id === undefined ? "/api/tasks" : `/api/tasks/${encodeURIComponent(id)}`;
 
-export const taskScopes = [
-  { value: "active", label: "All" }, { value: "scheduled", label: "Scheduled" },
-  { value: "done", label: "Done" }, { value: "archived", label: "Archived" },
+export const taskTabs = [
+  { value: "active", label: "Active" }, { value: "up_next", label: "Up next" },
 ] as const;
 
 export const taskStatusLabels: Record<Task["status"], string> = {
-  needs_input: "Needs input", working: "Working", review: "Ready for review",
-  idle: "Idle", done: "Done", cancelled: "Cancelled",
+  saved: "Up next", resolved: "Resolved", needs_input: "Needs input", working: "Working",
+  ready_for_review: "Ready for review", failed: "Failed",
 };
 
 export function groupTasks(tasks: readonly Task[]) {
-  return (["needs_input", "working", "review", "idle", "done", "cancelled"] as const)
-    .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }));
+  return (["ready_for_review", "needs_input", "working", "failed"] as const)
+    .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }))
+    .filter((group) => group.tasks.length > 0);
+}
+
+export const taskSorts = [{ value: "recent", label: "Recent activity" }, { value: "newest", label: "Newest" }] as const;
+export type TaskSort = (typeof taskSorts)[number]["value"];
+
+export function filterTasks(tasks: readonly Task[], search: string, sort: TaskSort) {
+  const title = search.trim().toLocaleLowerCase();
+  const by = sort === "newest" ? "createdAt" : "lastActivityAt";
+  return tasks.filter((task) => task.title.toLocaleLowerCase().includes(title))
+    .sort((a, b) => b[by].localeCompare(a[by]) || b.id.localeCompare(a.id));
 }
 
 export function taskHasNewActivity(task: Pick<Task, "lastActivityAt" | "seenAt">): boolean {

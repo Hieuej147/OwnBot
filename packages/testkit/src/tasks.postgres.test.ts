@@ -2,12 +2,12 @@ import { and, asc, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
-  ChangeNotificationSchema, RoutineRunNowResponseSchema, ScheduleResponseSchema, TaskDetailSchema, TaskListSchema,
-  backgroundJobKey, type BackgroundJob,
+  BOT_TASK_OPEN_LIMIT, ChangeNotificationSchema, RoutineRunNowResponseSchema, ScheduleResponseSchema, TaskDetailSchema, TaskListSchema,
+  backgroundJobKey, type BackgroundJob, type Task, type TaskActionInput,
 } from "@ownbot/contracts";
 import {
   CHANGE_CHANNEL, archiveThread, claimMobilePush, createBot, deleteThread, events, hostDeviceKeys,
-  jobOutbox, listThreadsForUser, mobilePushEvents, registerMobilePush, runs,
+  getThreadForUser, jobOutbox, listThreadsForUser, mobilePushEvents, registerMobilePush, runs, setGeneratedTitle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
@@ -24,7 +24,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     await migrate(scratch.handle.db, { migrationsFolder });
   });
   afterAll(async () => { await scratch?.drop(); });
-  beforeEach(() => { vi.stubEnv("TOOL_POLICY_MODE", "always_allow"); });
+  beforeEach(() => { vi.stubEnv("TOOL_POLICY_MODE", "always_allow"); vi.stubEnv("THREAD_TITLES", "off"); });
   afterEach(() => { vi.unstubAllEnvs(); });
 
   async function setup(steps: ScriptedStep[] = []) {
@@ -42,8 +42,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       app.request(path, { method, headers: { ...asUser(actor), "content-type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const detail = async (id: string) => TaskDetailSchema.parse(await (await call("GET", `/api/tasks/${id}`)).json());
-    const add = async () => {
-      const response = await call("POST", "/api/tasks", { botId: bot.id, title: "Draft", brief: "Prepare a draft." });
+    const add = async (start = true) => {
+      const response = await call("POST", "/api/tasks", { botId: bot.id, text: "Prepare a draft.\nUse the source notes.", start });
       expect(response.status).toBe(201);
       return TaskDetailSchema.parse(await response.json()).task;
     };
@@ -57,7 +57,25 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       const payload = { userId, threadId, runId };
       await handlers["run.continue"](payload, await receipt({ name: "run.continue", payload }));
     }
-    return { db, call, detail, add, bot, userId, handlers, receipt, continueRun };
+    async function start(task: Task) {
+      const payload = { userId, taskId: task.id };
+      const job = await receipt({ name: "task.start", payload });
+      await Promise.all([handlers["task.start"](payload, job), handlers["task.start"](payload, job)]);
+      const { task: current } = await detail(task.id);
+      const [run] = await db.select().from(runs).where(and(eq(runs.threadId, task.threadId), eq(runs.id, current.latestRunId!)));
+      if (!run) throw new Error("No run was admitted");
+      return run;
+    }
+    const action = (id: string, input: TaskActionInput) => call("POST", "/api/tasks/" + id + "/actions", input);
+    return { db, call, detail, add, bot, userId, handlers, receipt, continueRun, start, action };
+  }
+
+  async function registerPhone({ db, userId }: Awaited<ReturnType<typeof setup>>) {
+    vi.stubEnv("OWNBOT_MOBILE_PUSH_ENABLED", "true");
+    const [device] = await db.insert(hostDeviceKeys).values({
+      userId, name: "Test phone", keyHash: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+    }).returning();
+    await registerMobilePush(db, userId, device!.id, "ExpoPushToken[" + crypto.randomUUID() + "]");
   }
 
   test("stages the start and publishes a scoped change while keeping the task thread out of chats", async () => {
@@ -82,82 +100,160 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
         expect(response.status).toBe(404);
         expect(await response.json()).toEqual({ error: "not_found" });
       }
+      for (const input of [
+        { action: "start" }, { action: "done" }, { action: "reopen" }, { action: "retry" }, { action: "stop" },
+        { action: "rename", title: "Other title" }, { action: "archive" }, { action: "unarchive" },
+        { action: "delete" }, { action: "seen", through: task.lastActivityAt },
+      ]) {
+        const response = await call("POST", "/api/tasks/" + id + "/actions", input, actor);
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "not_found" });
+      }
     }
     expect(TaskListSchema.parse(await (await call("GET", "/api/tasks", undefined, stranger)).json()).tasks).toEqual([]);
   });
 
-  test("admits one run, publishes a proposal, and leaves confirmation to the person", async () => {
-    vi.stubEnv("OWNBOT_MOBILE_PUSH_ENABLED", "true");
-    const running = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const { add, detail, call, handlers, userId, db, receipt, continueRun } = await setup([
-      { response: { kind: "tool-calls", calls: [
-        { id: "call_progress", name: "task_update", arguments: JSON.stringify({ summary: "Drafted", note: "Outline complete." }) },
-        { id: "call_proposal", name: "task_propose_done", arguments: JSON.stringify({ result: "Draft is ready." }) },
-      ], before: async () => { running.resolve(); await release.promise; } } },
-      { response: { kind: "stream", chunks: ["Draft ready for review."] } },
+
+  test("a normal reply makes the task ready and stages one review alert for the run", async () => {
+    const at = await setup([{ response: { kind: "stream", chunks: ["Draft complete. More details follow."] } }]);
+    await registerPhone(at);
+    const task = await at.add();
+    const run = await at.start(task);
+    await at.continueRun(task.threadId, run.id);
+    expect((await at.detail(task.id)).task).toMatchObject({ state: "open", status: "ready_for_review", next: "Draft complete." });
+    const alerts = await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, at.userId));
+    expect(alerts).toMatchObject([{ kind: "task_review", subjectId: run.id }]);
+    const push = { userId: at.userId, eventId: alerts[0]!.id };
+    expect(await claimMobilePush(at.db, push, await at.receipt({ name: "push.send", payload: push }), true))
+      .toMatchObject({ taskId: task.id, kind: "task_review", failed: false });
+    const logged = await at.db.select().from(events).where(eq(events.threadId, task.threadId)).orderBy(asc(events.seq));
+    expect(logged[0]?.type).toBe("RUN_STARTED");
+    expect(logged.at(-1)?.type).toBe("RUN_FINISHED");
+    expect(logged.some(({ type }) => type === "TOOL_CALL_START")).toBe(false);
+  });
+
+  test("failures expose a fixed reason and two retries stage one replay of the failed input", async () => {
+    const at = await setup([
+      { response: { kind: "error", status: 500, message: "fixture secret in provider diagnostics" } },
+      { response: { kind: "stream", chunks: ["The retry worked."] } },
     ]);
-    const [device] = await db.insert(hostDeviceKeys).values({
-      userId, name: "Test phone", keyHash: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000),
-    }).returning();
-    await registerMobilePush(db, userId, device!.id, "ExpoPushToken[task-review-fixture]");
-    const task = await add();
-    const path = `/api/tasks/${task.id}/actions`;
-    expect((await call("POST", path, { action: "done" })).status).toBe(409);
-    const payload = { userId, taskId: task.id };
-    const start = await receipt({ name: "task.start", payload });
-    await Promise.all([handlers["task.start"](payload, start), handlers["task.start"](payload, start)]);
-    const [run] = await db.select().from(runs).where(eq(runs.threadId, task.threadId));
-    const finished = continueRun(task.threadId, run!.id);
+    await registerPhone(at);
+    const task = await at.add();
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    const failed = (await at.detail(task.id)).task;
+    expect(failed.status).toBe("failed");
+    expect(failed.next).toBeTruthy();
+    expect(failed.next).not.toMatch(/500|fixture secret|stack/);
+    const retry = { action: "retry", runId: first.id } as const;
+    const responses = await Promise.all([at.action(task.id, retry), at.action(task.id, retry)]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([204, 409]);
+    const second = await at.start(task);
+    expect(second.id).not.toBe(first.id);
+    await at.continueRun(task.threadId, second.id);
+    expect((await at.detail(task.id)).task.status).toBe("ready_for_review");
+    const logged = await at.db.select().from(events).where(eq(events.threadId, task.threadId)).orderBy(asc(events.seq));
+    const starts = logged.filter(({ type }) => type === "RUN_STARTED");
+    expect(starts.map(({ runId }) => runId)).toEqual([first.id, second.id]);
+    for (const { payload } of starts) expect(JSON.stringify(payload)).toContain(task.brief);
+    const alerts = await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, at.userId));
+    expect(alerts).toHaveLength(2);
+    expect(alerts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "task_review", subjectId: first.id }),
+      expect.objectContaining({ kind: "task_review", subjectId: second.id }),
+    ]));
+  });
+
+  test.each(["stop", "done"] as const)("%s stops a live run without a failed status or review alert", async (action) => {
+    const entered = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const at = await setup([{ response: { kind: "stream", chunks: ["Draft"], before: async (signal) => {
+      entered.resolve();
+      signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+      await release.promise;
+      signal.throwIfAborted();
+    } } }]);
+    await registerPhone(at);
+    const task = await at.add();
+    const run = await at.start(task);
+    const finished = at.continueRun(task.threadId, run.id);
     try {
-      await Promise.race([running.promise, finished.then(() => { throw new Error("Run ended before reaching the gate"); })]);
-      expect((await detail(task.id)).task.status).toBe("working");
+      await Promise.race([entered.promise, finished.then(() => { throw new Error("Run ended before reaching the gate"); })]);
+      expect((await at.action(task.id, { action })).status).toBe(204);
+      await stopped.promise;
     } finally {
       release.resolve();
       await finished;
     }
-    const review = await detail(task.id);
-    expect(review.task).toMatchObject({ status: "review", state: "review", summary: "Drafted" });
-    expect(review.updates.map(({ kind }) => kind)).toEqual(["proposed_done", "note"]);
-    const [alert] = await db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, userId));
-    expect(alert?.kind).toBe("task_review");
-    const push = { userId, eventId: alert!.id };
-    expect(await claimMobilePush(db, push, await receipt({ name: "push.send", payload: push }), true))
-      .toMatchObject({ taskId: task.id, kind: "task_review" });
-    const logged = await db.select().from(events).where(eq(events.threadId, task.threadId)).orderBy(asc(events.seq));
-    expect(logged.filter(({ type }) => type === "RUN_STARTED")).toHaveLength(1);
-    expect(logged[0]?.type).toBe("RUN_STARTED");
-    expect((await call("POST", path, { action: "done" })).status).toBe(204);
-    expect((await detail(task.id)).task.status).toBe("done");
-    expect((await call("POST", path, { action: "archive" })).status).toBe(204);
-    expect((await detail(task.id)).task.archivedAt).not.toBeNull();
-    expect((await call("POST", path, { action: "reopen" })).status).toBe(204);
-    expect((await detail(task.id)).task.status).toBe("idle");
+    expect((await at.detail(task.id)).task.status).toBe(action === "done" ? "resolved" : "ready_for_review");
+    const [stored] = await at.db.select().from(runs).where(and(eq(runs.id, run.id), eq(runs.threadId, task.threadId)));
+    expect(stored).toMatchObject({ status: "cancelled", stopRequestedAt: expect.any(Date) });
+    expect(await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, at.userId))).toEqual([]);
   });
 
-  test("stages requested changes and ignores its old receipt after cancellation", async () => {
-    const { add, detail, call, handlers, userId, db, receipt, continueRun } = await setup([
-      { response: { kind: "tool-calls", calls: [
-        { id: "call_first_proposal", name: "task_propose_done", arguments: JSON.stringify({ result: "First draft." }) },
-      ] } },
+  test("a saved task admits nothing, and concurrent starts admit one run", async () => {
+    const at = await setup();
+    const task = await at.add(false);
+    expect(task).toMatchObject({ state: "saved", status: "saved", next: null });
+    const key = backgroundJobKey({ name: "task.start", payload: { userId: at.userId, taskId: task.id } });
+    expect(await at.db.select().from(jobOutbox).where(eq(jobOutbox.key, key))).toEqual([]);
+    expect(await at.db.select().from(runs).where(eq(runs.threadId, task.threadId))).toEqual([]);
+    const responses = await Promise.all([at.action(task.id, { action: "start" }), at.action(task.id, { action: "start" })]);
+    expect(responses.map(({ status }) => status)).toEqual([204, 204]);
+    await at.start(task);
+    expect(await at.db.select().from(runs).where(eq(runs.threadId, task.threadId))).toHaveLength(1);
+  });
+
+  test("a person's reply reopens a resolved task", async () => {
+    const at = await setup([
       { response: { kind: "stream", chunks: ["First draft."] } },
+      { response: { kind: "stream", chunks: ["Updated draft."] } },
     ]);
-    const task = await add();
-    const payload = { userId, taskId: task.id };
-    await handlers["task.start"](payload, await receipt({ name: "task.start", payload }));
-    const [run] = await db.select().from(runs).where(eq(runs.threadId, task.threadId));
-    await continueRun(task.threadId, run!.id);
-    const path = `/api/tasks/${task.id}/actions`;
-    expect((await call("POST", path, { action: "request_changes", text: "Add the source figures." })).status).toBe(204);
-    const reopened = await detail(task.id);
-    expect(reopened.task.status).toBe("working");
-    expect(reopened.updates[0]).toMatchObject({ kind: "reopened", text: "Add the source figures." });
-    const followup = { ...payload, updateId: reopened.updates[0]!.id };
-    const staged = await receipt({ name: "task.start", payload: followup });
-    expect((await call("POST", path, { action: "cancel" })).status).toBe(204);
-    await handlers["task.start"](followup, staged);
-    expect((await detail(task.id)).task.status).toBe("cancelled");
-    expect(await db.select().from(runs).where(eq(runs.threadId, task.threadId))).toHaveLength(1);
+    const task = await at.add();
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    expect((await at.action(task.id, { action: "done" })).status).toBe(204);
+    expect((await at.detail(task.id)).task.status).toBe("resolved");
+    const runId = crypto.randomUUID();
+    const response = await at.call("POST", "/api/agents/" + at.bot.id + "/runs", {
+      threadId: task.threadId, runId, messages: [{ id: crypto.randomUUID(), role: "user", content: "Add the source figures." }],
+      state: {}, tools: [], context: [], forwardedProps: {},
+    });
+    expect(response.status).toBe(200);
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "working", state: "open" });
+    await at.continueRun(task.threadId, runId);
+    await response.text();
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "ready_for_review", next: "Updated draft." });
+  });
+
+  test("auto and manual titles stay in sync with the execution thread", async () => {
+    const at = await setup();
+    const task = await at.add(false);
+    const scope = { userId: at.userId, threadId: task.threadId };
+    expect(task.title).toBe("Prepare a draft.");
+    expect(await setGeneratedTitle(at.db, { ...scope, title: "Draft review" })).toBe(true);
+    expect((await at.detail(task.id)).task.title).toBe("Draft review");
+    expect((await at.action(task.id, { action: "rename", title: "My draft" })).status).toBe(204);
+    expect(await setGeneratedTitle(at.db, { ...scope, title: "AI title" })).toBe(false);
+    expect(await getThreadForUser(at.db, scope)).toMatchObject({ title: "My draft", titleSource: "user" });
+  });
+
+  test("saved suggestions count toward a bot's task limit", async () => {
+    const calls = Array.from({ length: BOT_TASK_OPEN_LIMIT + 1 }, (_, i) => ({
+      id: "call_suggest_" + i, name: "task_create",
+      arguments: JSON.stringify({ title: "Suggestion " + i, brief: "Review the report.", start: false }),
+    }));
+    const at = await setup([
+      ...calls.map((call) => ({ response: { kind: "tool-calls" as const, calls: [call] } })),
+      { response: { kind: "stream", chunks: ["Suggestions are ready."] } },
+    ]);
+    const task = await at.add();
+    const run = await at.start(task);
+    await at.continueRun(task.threadId, run.id);
+    const suggestions = TaskListSchema.parse(await (await at.call("GET", "/api/tasks?scope=up_next")).json()).tasks;
+    expect(suggestions).toHaveLength(BOT_TASK_OPEN_LIMIT);
+    expect(suggestions.every((row) => row.status === "saved" && row.suggestedByBotId === at.bot.id)).toBe(true);
   });
 
   test("links tasks created without approval to the routine that created them", async () => {
@@ -173,9 +269,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const run = RoutineRunNowResponseSchema.parse(await admitted.json());
     if (!("runId" in run)) throw new Error("Expected a bot routine run");
     await continueRun(run.threadId, run.runId);
-    const scheduled = TaskListSchema.parse(await (await call("GET", "/api/tasks?scope=scheduled")).json());
+    const scheduled = TaskListSchema.parse(await (await call("GET", "/api/tasks?scope=active")).json());
     expect(scheduled.tasks).toMatchObject([{ title: "Review inventory", source: "routine", scheduleId: routine.id, status: "working" }]);
-    expect(scheduled.schedules).toMatchObject([{ id: routine.id, name: "Inventory check-in" }]);
+    expect(scheduled.tasks[0]?.routineName).toBe("Inventory check-in");
   });
 
   test("a task a routine made cannot make another task", async () => {
@@ -191,17 +287,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const run = RoutineRunNowResponseSchema.parse(await (await call("POST", `/api/routines/${routine.id}/run`)).json());
     if (!("runId" in run)) throw new Error("Expected a bot routine run");
     await continueRun(run.threadId, run.runId);
-    const [first] = TaskListSchema.parse(await (await call("GET", "/api/tasks?scope=scheduled")).json()).tasks;
+    const [first] = TaskListSchema.parse(await (await call("GET", "/api/tasks?scope=active")).json()).tasks;
     if (!first) throw new Error("Expected the routine's task");
 
     const payload = { userId, taskId: first.id };
     await handlers["task.start"](payload, await receipt({ name: "task.start", payload }));
     const [taskRun] = await db.select().from(runs).where(eq(runs.threadId, first.threadId));
     await continueRun(first.threadId, taskRun!.id);
-    const all = [
-      ...TaskListSchema.parse(await (await call("GET", "/api/tasks?scope=scheduled")).json()).tasks,
-      ...TaskListSchema.parse(await (await call("GET", "/api/tasks")).json()).tasks,
-    ];
+    const all = TaskListSchema.parse(await (await call("GET", "/api/tasks")).json()).tasks;
     expect(new Set(all.map(({ id }) => id))).toEqual(new Set([first.id]));
   });
 });

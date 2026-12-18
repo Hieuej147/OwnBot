@@ -1,0 +1,42 @@
+appId: run.ownbot.mobile
+name: Save, start, resolve and undo an OwnBot task
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: host-address
+- inputText: ${OWNBOT_MOBILE_HOST}
+- tapOn:
+    id: use-device-key
+- tapOn:
+    id: device-key
+- inputText: ${OWNBOT_MOBILE_DEVICE_KEY}
+- hideKeyboard
+- tapOn:
+    id: connect
+- tapOn: Tasks
+- tapOn:
+    id: new-task
+- tapOn:
+    id: task-input
+- inputText: ${OWNBOT_MOBILE_TASK_PROMPT}
+- hideKeyboard
+- tapOn: Save for later
+- assertVisible: ${OWNBOT_MOBILE_TASK_PROMPT}
+- tapOn: Start
+- tapOn: Active
+- assertVisible: "Ready for review.*"
+- tapOn: "Mark ${OWNBOT_MOBILE_TASK_TITLE} as done"
+- assertVisible: Task marked as done
+- tapOn: Undo
+- assertVisible: "Ready for review.*"
+- tapOn:
+    id: new-task
+- tapOn:
+    id: task-input
+- inputText: ${OWNBOT_MOBILE_FAIL_TASK_PROMPT}
+- hideKeyboard
+- tapOn: Start now
+- assertVisible: The task run failed
+- tapOn: Try again
+- assertVisible: Ready for review

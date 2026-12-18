@@ -38,9 +38,9 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/channels/:id/read-state`, `POST /api/channels/:id/read-state` | Parse `ChannelReadPositionSchema`. POST uses `ReadThroughBodySchema` and advances through the latest message sequence the client displayed. A persisted change emits the existing `channel` hint to the owner. |
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
-| `GET /api/tasks?scope=active\|scheduled\|done\|archived` | `TaskListSchema` includes server-derived status and schedule records for linked tasks in the Scheduled view. |
-| `POST /api/tasks`, `GET /api/tasks/:id` | Send `CreateTaskInputSchema` on creation. Both endpoints return `TaskDetailSchema`, including the execution thread ID. |
-| `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204. The seen action records the latest activity timestamp the client displayed. |
+| `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Resolved and archived each return at most 50 tasks. |
+| `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID. |
+| `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. On `{"topic":"tasks"}`, refresh task lists and details. |

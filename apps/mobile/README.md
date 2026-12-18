@@ -46,6 +46,8 @@ Sign in and open a chat from the list, or use **New chat** to pick a bot. In dev
 
 The Maestro flows in `.maestro/` expect a test host and seeded chat, with a fresh test device key for the flow that signs out. The streaming flow also expects a fixture reply and a second prompt that keeps a run open long enough to stop it.
 
+The Tasks flow in `.maestro/tasks.yaml` needs a test bot that replies to `OWNBOT_MOBILE_TASK_PROMPT` and fails the first run of `OWNBOT_MOBILE_FAIL_TASK_PROMPT` before succeeding on retry. Set `OWNBOT_MOBILE_TASK_TITLE` to the title the host displays for the first prompt.
+
 ## Code layout
 
 `app/` contains Expo Router entry points. `components/` contains the session form and native chat UI. `lib/` contains the origin-bound transport, foreground synchronization, saved chats, AG-UI agent, and color access. Unit tests sit beside that code. Run a focused file from the root with `pnpm exec vitest run apps/mobile/lib/session/session.test.ts`.

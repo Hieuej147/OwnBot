@@ -1,4 +1,4 @@
-import { botWaits, tasks, taskUpdates } from "../schema.ts";
+import { botWaits, tasks } from "../schema.ts";
 import { and, count, eq, gt, inArray, isNotNull, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { MOBILE_PUSH_CHANNELS, type JobReceipt, type MobilePushSettingsPatch } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -8,6 +8,7 @@ import { botAccessCondition } from "./host-access.ts";
 import { deferBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { unreadThread } from "./thread-read-state.ts";
 import { channelThreadGuard } from "./threads.ts";
+import { taskCanNotify } from "./task-status.ts";
 
 const SEND_LIMIT = 100;
 const MAX_ATTEMPTS = 3;
@@ -119,15 +120,13 @@ async function currentPushEvent(tx: DbTransaction, userId: string, eventId: stri
       eq(channelTasks.executionThreadId, threads.id), eq(channelTasks.runId, mobilePushEvents.subjectId)))
     .where(and(eq(mobilePushEvents.id, eventId), eq(mobilePushEvents.userId, userId),
       gt(mobilePushEvents.createdAt, later(-EVENT_LIFETIME)), isNull(threads.archivedAt), isNull(bots.archivedAt), isNull(channels.archivedAt), isNull(tasks.archivedAt), botAccessCondition(userId),
-      sql`case when ${mobilePushEvents.kind} = 'task_review' then ${tasks.state} = 'review' and ${mobilePushEvents.subjectId} = (
-        select ${taskUpdates.id} from ${taskUpdates} where ${taskUpdates.userId} = ${userId} and ${taskUpdates.taskId} = ${tasks.id}
-        and ${taskUpdates.kind} = 'proposed_done' order by ${taskUpdates.createdAt} desc, ${taskUpdates.id} desc limit 1
-      ) when ${mobilePushEvents.kind} = 'waiting' then (${tasks.id} is null or ${tasks.state} = 'open') and (exists (
+      sql`case when ${mobilePushEvents.kind} = 'task_review' then ${taskCanNotify(sql`${mobilePushEvents.subjectId}`)}
+      when ${mobilePushEvents.kind} = 'waiting' then (${tasks.id} is null or ${tasks.state} = 'open') and (exists (
         select 1 from ${runInterrupts} where ${runInterrupts.id} = ${mobilePushEvents.subjectId}
         and ${runInterrupts.threadId} = ${threads.id} and ${runInterrupts.userId} = ${userId}
         and ${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > clock_timestamp()
       ) or exists (select 1 from ${botWaits} where ${botWaits.userId} = ${userId} and ${botWaits.id} = ${mobilePushEvents.subjectId}
-        and ${botWaits.requestThreadId} = ${threads.id})) else (${tasks.id} is null or ${tasks.state} = 'open') and exists (
+        and ${botWaits.requestThreadId} = ${threads.id})) else ${tasks.id} is null and exists (
         select 1 from ${runs} where ${runs.id} = ${mobilePushEvents.subjectId} and ${runs.threadId} = ${threads.id}
         and (${runs.status} = 'failed' or (${runs.status} = 'completed' and (${mobilePushEvents.kind} = 'routine' or ${channelTasks.resultMessageId} is not null or exists (
             select 1 from ${messages} where ${messages.threadId} = ${threads.id} and ${messages.runId} = ${runs.id}

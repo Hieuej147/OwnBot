@@ -32,12 +32,11 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   // Recovery settles runs without finishRun; their held memory changes are dropped after it.
   const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
   const handlers: BackgroundJobHandlers = {
-    "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, async (tx, { bot, thread, text, source }) => {
+    "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, async (tx, { bot, thread, userMessages, initiator }) => {
       try {
         await admitRun(tx, {
           actorId: scope.userId, bot, thread, runId: crypto.randomUUID(), webChat: true,
-          initiator: source === "person" ? "person" : "bot",
-          userMessages: [{ id: crypto.randomUUID(), text }],
+          initiator, userMessages,
         });
         return true;
       } catch (error) {

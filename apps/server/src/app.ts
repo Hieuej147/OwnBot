@@ -239,7 +239,6 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/remote-agents", remoteAgentRoutes(createRemoteAgentTestService({ db: deps.db, secrets, bots: botService, settings: remoteAgents })));
   app.route("/api/bots", botRoutes(botService, templates));
   app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
-  app.route("/api/tasks", taskRoutes(createTaskService(deps.db)));
   app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
   app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
   const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes);
@@ -309,6 +308,9 @@ export function createApp(deps: AppDeps): Hono {
     };
   }
   const executor = durable ? undefined : createInProcessExecutor();
+  app.route("/api/tasks", taskRoutes(createTaskService(deps.db, executor
+    ? (scope) => { executor.runs.stop({ ...scope, reason: "stop" }); }
+    : undefined)));
   const runRequests = createRunRequestService(executor
     ? { mode: "in_process", db: deps.db, runs: executor.runs, start: (input) => startRun(executor, input) }
     : { mode: "durable", db: deps.db, listen: deps.listen });

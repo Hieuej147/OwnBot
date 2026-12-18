@@ -22,9 +22,10 @@ export function notificationPreview(markdown: string): string {
 
 export async function readNotificationContent(request: HostRequest, data: MobilePushData, fallback: string, signal: AbortSignal) {
   if (data.taskId) {
-    const { task, updates } = await readTask(request, data.taskId, signal);
-    const proposal = data.kind === "task_review" ? updates.find(({ id }) => id === data.subjectId) : undefined;
-    return { title: task.title, body: notificationPreview(proposal?.text ?? "") || fallback };
+    const { task } = await readTask(request, data.taskId, signal);
+    const current = data.kind === "task_review" ? data.subjectId === task.latestRunId && task.status === data.taskStatus
+      : task.status === "needs_input";
+    return { title: task.title, body: (current && task.next) || fallback };
   }
   if (data.groupId) {
     const [group, message] = await Promise.all([
@@ -51,7 +52,7 @@ export async function readNotificationContent(request: HostRequest, data: Mobile
 
 export async function resolveHeadlessContent(openHost: () => Promise<HostRequest | undefined>,
   data: MobilePushData & { kind: MobilePushKind }, signal: AbortSignal) {
-  const body = genericPushBody(data.kind);
+  const body = genericPushBody(data.kind, data.taskStatus);
   try {
     const request = await openHost();
     if (request && !signal.aborted) {

@@ -1,12 +1,12 @@
-import { BOT_TASK_OPEN_LIMIT, CreateTaskInputSchema, TaskProposeDoneInputSchema, TaskUpdateInputSchema } from "@ownbot/contracts";
+import { BOT_TASK_OPEN_LIMIT, TaskCreateToolInputSchema, TaskUpdateInputSchema } from "@ownbot/contracts";
 import { createTask, getTask, hasTaskProgressReceipt, writeTaskProgress } from "@ownbot/db";
 import { defineTool } from "../define-tool.ts";
 import { ToolRefusedError, type ToolCallContext, type ToolEffect } from "../types.ts";
 
 export const taskCreate = defineTool({
   name: "task_create",
-  description: "Create and start a task for this bot or another bot the person can use. During a routine check-in, create a task only when there is concrete follow-up work.",
-  inputSchema: CreateTaskInputSchema.partial({ botId: true }),
+  description: "Create a task for this bot or another bot the person can use. Set start to false to suggest it for later. During a routine check-in, create a task only when there is concrete follow-up work.",
+  inputSchema: TaskCreateToolInputSchema,
   intent: "write",
   describe: ({ botId }, context) => ({ botId: botId ?? context.botId }),
   async recoverCommitted(context, effect) {
@@ -19,10 +19,10 @@ export const taskCreate = defineTool({
     const { db, userId, threadId, runId, botId, effect } = context;
     if (!effect) throw new ToolRefusedError("Task creation needs a recorded effect.");
     const task = await createTask(db, {
-      ...args, userId, botId: args.botId?.toLowerCase() ?? botId, fromRun: { userId, threadId, runId },
+      title: args.title, text: args.brief, start: args.start, userId, botId: args.botId?.toLowerCase() ?? botId, fromRun: { userId, threadId, runId },
       effectId: effect.id, ...(effect.lease ? { lease: effect.lease } : {}),
     });
-    if (!task) throw new ToolRefusedError(`This run cannot create a task for that bot. A task made by a bot or routine cannot make more tasks, and bots keep at most ${BOT_TASK_OPEN_LIMIT} open tasks.`);
+    if (!task) throw new ToolRefusedError(`This run cannot create a task for that bot. A task made by a bot or routine cannot make more tasks, and bots keep at most ${BOT_TASK_OPEN_LIMIT} open or saved tasks.`);
     return { taskId: task.id, threadId: task.threadId };
   },
 });
@@ -43,23 +43,6 @@ export const taskUpdate = defineTool({
     context.redeem(permit);
     if (!context.effect || !await writeTaskProgress(context.db, context, args, context.effect)) {
       throw new ToolRefusedError("Only a run in an open task can update its progress.");
-    }
-    return { recorded: true };
-  },
-});
-
-export const taskProposeDone = defineTool({
-  name: "task_propose_done",
-  description: "Submit this task's result for the person to review. Finish your turn after proposing.",
-  inputSchema: TaskProposeDoneInputSchema,
-  intent: "write",
-  describe: (_args, context) => ({ threadId: context.threadId }),
-  recoverCommitted: recoverProgress,
-  async execute(args, permit, context) {
-    context.signal.throwIfAborted();
-    context.redeem(permit);
-    if (!context.effect || !await writeTaskProgress(context.db, context, args, context.effect)) {
-      throw new ToolRefusedError("Only a run in an open task can propose completion.");
     }
     return { recorded: true };
   },

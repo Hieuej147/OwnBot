@@ -1,7 +1,7 @@
 import { getThreadTask, recordTaskThreadActivity } from "./task-activity.ts";
 import { and, eq, sql } from "drizzle-orm";
 import { PROVIDER_RUN_ERROR_MESSAGES as provider, routineOutcomeIsQuiet } from "@ownbot/contracts";
-import { botDeliveries, events, routineTasks, schedules, threads } from "../schema.ts";
+import { botDeliveries, events, routineTasks, schedules, tasks, threads } from "../schema.ts";
 import { stageBackgroundJob, wakeRoutineCapacityWaiters, wakeThreadJobWaiters } from "./job-outbox.ts";
 import type { DbTransaction } from "../client.ts";
 import type { Run } from "../schema.ts";
@@ -11,6 +11,7 @@ import { stageChannelTaskResult } from "./channel-tasks.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { stageMobilePush } from "./mobile-push.ts";
 import { notifyRoutineOutcome } from "./notifications.ts";
+import { taskCanNotify } from "./task-status.ts";
 
 /** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
 export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
@@ -51,8 +52,14 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   await publishSettledDeliveryChanges(tx, { userId, threadId: run.threadId, runId: run.id });
   const channelResultStaged = await stageChannelTaskResult(tx, userId, run);
   const task = await getThreadTask(tx, { userId, threadId: run.threadId });
-  if (task) await recordTaskThreadActivity(tx, { userId, threadId: run.threadId });
-  if ((!task || (!task.archivedAt && task.state === "open")) && (routine || !channelResultStaged) && !internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
+  if (task) {
+    await recordTaskThreadActivity(tx, { userId, threadId: run.threadId });
+    if (!run.stopRequestedAt) {
+      const [eligible] = await tx.select({ id: tasks.id }).from(tasks)
+        .where(and(eq(tasks.userId, userId), eq(tasks.executionThreadId, run.threadId), taskCanNotify(run.id)));
+      if (eligible) await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: "task_review" });
+    }
+  } else if ((routine || !channelResultStaged) && !internal && notifyNow && (run.status === "completed" || run.status === "failed")) {
     await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: routine ? "routine" : "reply" });
   }
   await wakeThreadJobWaiters(tx, { userId, threadId: run.threadId });

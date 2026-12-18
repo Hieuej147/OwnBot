@@ -2,7 +2,9 @@ import { z } from "zod";
 
 const userId = z.string().uuid();
 export const BackgroundJobSchema = z.discriminatedUnion("name", [
-  z.object({ name: z.literal("task.start"), payload: z.object({ userId, taskId: z.string().uuid(), updateId: z.string().uuid().optional() }).strict() }).strict(),
+  z.object({ name: z.literal("task.start"), payload: z.object({
+    userId, taskId: z.string().uuid(), updateId: z.string().uuid().optional(), retryOfRunId: z.string().uuid().optional(),
+  }).strict() }).strict(),
   z.object({ name: z.literal("run.continue"), payload: z.object({ userId, threadId: z.string().uuid(), runId: z.string().uuid() }).strict() }).strict(),
   z.object({ name: z.literal("routine.recover"), payload: z.object({ userId, threadId: z.string().uuid(), runId: z.string().uuid(), action: z.enum(["retry", "backoff", "clear"]) }).strict() }).strict(),
   z.object({ name: z.literal("routine.wakeup"), payload: z.object({ userId, routineId: z.string().uuid(), scheduledFor: z.string().datetime({ offset: true }) }).strict() }).strict(),

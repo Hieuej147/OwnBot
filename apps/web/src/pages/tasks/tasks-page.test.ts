@@ -1,24 +1,101 @@
-import { expect, test } from "vitest";
-import { groupTasks, taskHasNewActivity } from "@ownbot/client-core";
+import { afterEach, expect, test, vi } from "vitest";
+import { createElement } from "react";
+import { filterTasks, groupTasks, taskHasNewActivity } from "@ownbot/client-core";
 import type { Task } from "@ownbot/contracts";
+import { button, click, mount, settled } from "../../components/bots/connectors/test-dom";
 
+const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), toast: vi.fn(), closeToast: vi.fn() }));
+vi.mock("../../app/use-app-frame", () => ({ useAppFrame: () => ({ bots: [] }) }));
+vi.mock("../../hooks/use-media-query", () => ({ useMediaQuery: () => true }));
+vi.mock("../../components/ui/toast", () => ({
+  useToastManager: () => ({ add: mocks.toast, close: mocks.closeToast }),
+}));
+vi.mock("../../components/bots/bot-avatar", () => ({ Avatar: () => null }));
+vi.mock("./task-page", () => ({ TaskPage: () => null }));
+vi.mock("../../lib/tasks/queries", () => ({
+  useTasks: (scope: string) => ({ data: { tasks: scope === "active" ? [fixture] : [] } }),
+  useCreateTask: () => ({}),
+  useTaskAction: () => ({ mutateAsync: mocks.mutateAsync }),
+}));
+
+const { TaskComposer } = await import("./task-composer");
+const { TaskFailedNotice } = await import("./task-failed-notice");
+const { default: TasksPage } = await import("./tasks-page");
+const { MemoryRouter } = await import("react-router-dom");
 const now = "2026-12-17T00:00:00.000Z";
 const fixture: Task = {
   id: "00000000-0000-4000-8000-000000000001", botId: "00000000-0000-4000-8000-000000000002",
   threadId: "00000000-0000-4000-8000-000000000003", title: "Draft", brief: "Prepare a draft.",
-  state: "open", source: "person", status: "idle", scheduleId: null, summary: null, activeRunId: null,
+  state: "open", source: "person", status: "ready_for_review", next: "The draft is ready.",
+  scheduleId: null, routineName: null, suggestedByBotId: null, summary: null, activeRunId: null, latestRunId: null,
   seenAt: null, lastActivityAt: now, createdAt: now, updatedAt: now, archivedAt: null,
 };
 
-test("lists active groups in priority order and includes empty groups for their counts", () => {
-  const groups = groupTasks([fixture, { ...fixture, status: "working" }, { ...fixture, status: "needs_input" }]);
-  expect(groups.slice(0, 4).map(({ label, tasks }) => [label, tasks.length])).toEqual([
-    ["Needs input", 1], ["Working", 1], ["Ready for review", 0], ["Idle", 1],
-  ]);
-});
+afterEach(() => vi.resetAllMocks());
 
-test("shows new activity when a task has never been seen or has newer activity", () => {
+test("uses the same group order, hides empty groups, and searches by title", () => {
+  const working = { ...fixture, title: "Budget", status: "working" } as const;
+  const failed = { ...fixture, title: "Outline", status: "failed" } as const;
+  const groups = groupTasks([failed, working, fixture]);
+  expect(groups.map(({ label }) => label)).toEqual(["Ready for review", "Working", "Failed"]);
+  expect(filterTasks([fixture, working], " BUD ", "newest")).toEqual([working]);
   expect(taskHasNewActivity(fixture)).toBe(true);
   expect(taskHasNewActivity({ ...fixture, seenAt: now })).toBe(false);
-  expect(taskHasNewActivity({ ...fixture, seenAt: "2026-12-16T00:00:00.000Z" })).toBe(true);
+});
+
+test("the composer keeps its text on failure and sends the same draft when saved", async () => {
+  const onCreate = vi.fn().mockRejectedValueOnce(new Error("Create failed")).mockResolvedValueOnce(undefined);
+  const onClose = vi.fn();
+  const view = await mount(createElement(TaskComposer, {
+    open: true, bots: [{ id: fixture.botId, name: "Writer", color: "#102030", avatar: null }],
+    lastBot: fixture.botId, onClose, onCreate,
+  }));
+  try {
+    const input = document.querySelector("textarea")!;
+    await settled(() => {
+      const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!;
+      set.call(input, "Prepare the review.\nInclude sources.");
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await settled(() => input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })));
+    expect(onCreate).not.toHaveBeenCalled();
+    await settled(() => input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect(onCreate).toHaveBeenCalledWith({ botId: fixture.botId, text: "Prepare the review.\nInclude sources.", start: true });
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not create the task");
+    expect(input.value).toBe("Prepare the review.\nInclude sources.");
+    await click(button(document.body, "Save for later"));
+    expect(onCreate).toHaveBeenLastCalledWith({ botId: fixture.botId, text: "Prepare the review.\nInclude sources.", start: false });
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally { view.unmount(); }
+});
+
+test("the row check is separate from its link and Undo submits a reopen", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  mocks.mutateAsync.mockReturnValueOnce(pending).mockResolvedValueOnce(undefined);
+  mocks.toast.mockReturnValue("undo-toast");
+  const view = await mount(createElement(MemoryRouter, null, createElement(TasksPage)));
+  try {
+    const link = view.container.querySelector<HTMLAnchorElement>('a[aria-label="Draft"]')!;
+    const check = button(view.container, "Mark Draft as done");
+    expect(link.contains(check)).toBe(false);
+    await click(check);
+    expect(check.getAttribute("aria-checked")).toBe("true");
+    expect(mocks.mutateAsync).toHaveBeenCalledWith({ id: fixture.id, input: { action: "done" } });
+    await settled(finish);
+    const undo = mocks.toast.mock.calls[0]?.[0].actionProps;
+    expect(undo.children).toBe("Undo");
+    await settled(() => undo.onClick());
+    expect(mocks.mutateAsync).toHaveBeenLastCalledWith({ id: fixture.id, input: { action: "reopen" } });
+  } finally { view.unmount(); }
+});
+
+test("the failure notice shows the reason and calls retry", async () => {
+  const onRetry = vi.fn();
+  const view = await mount(createElement(TaskFailedNotice, { reason: "The host stopped during the run.", onRetry, busy: false }));
+  try {
+    expect(view.container.querySelector('[role="status"]')?.textContent).toContain("The host stopped during the run.");
+    await click(button(view.container, "Try again"));
+    expect(onRetry).toHaveBeenCalledOnce();
+  } finally { view.unmount(); }
 });

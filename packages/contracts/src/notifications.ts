@@ -18,6 +18,7 @@ export const MOBILE_PUSH_CHANNELS = { reply: "messages", waiting: "attention", r
 export const MobilePushDataSchema = z.object({
   threadId: z.string().uuid(), groupId: z.string().uuid().optional(), groupMessageId: z.string().uuid().optional(),
   taskId: z.string().uuid().optional(), subjectId: z.string().uuid().optional(), kind: MobilePushKindSchema.optional(), unreadCount: z.number().int().nonnegative().optional(),
+  taskStatus: z.enum(["ready_for_review", "failed"]).optional(),
 }).strict();
 export type MobilePushData = z.infer<typeof MobilePushDataSchema>;
 export const AndroidHeadlessPushDataSchema = MobilePushDataSchema.extend({

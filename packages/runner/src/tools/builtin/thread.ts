@@ -18,6 +18,7 @@ export const renameCurrentThread = defineTool({
       threadId: context.threadId,
       userId: context.userId,
       title: args.title,
+      fromBot: true,
     });
     if (!thread) throw new Error("the thread is gone or archived");
     return { title: thread.title };

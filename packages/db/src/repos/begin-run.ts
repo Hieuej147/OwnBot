@@ -1,4 +1,4 @@
-import { taskThreadIsClosed } from "./task-activity.ts";
+import { getThreadTask, reopenTaskForReply } from "./task-activity.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition, publishThreadBotChange } from "./host-access.ts";
 import { and, eq, inArray, lte, or, sql } from "drizzle-orm";
@@ -104,6 +104,7 @@ export interface BeginRunInput {
   initiator?: InitiatorKind;
   botMessage?: BotMessageOrigin;
   queuedRoutine?: boolean;
+  taskReplyIds?: readonly string[];
   /** The answers the request carries; null when it carries none (a new message). */
   resume: readonly ResumeAnswer[] | null;
   /** The fingerprint of a stored call's arguments text; null when it has none (not JSON). */
@@ -195,7 +196,15 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
   return db.transaction(async (tx): Promise<BeginRunResult> => {
     if (!await lockActorAccess(tx, scope.userId)) return { ok: false, reason: "not_found" };
     await lockThreadForWrite(tx, scope);
-    if (await taskThreadIsClosed(tx, scope)) return { ok: false, reason: "thread_archived" };
+    const task = await getThreadTask(tx, scope);
+    if (task?.archivedAt || task?.state === "saved") return { ok: false, reason: "thread_archived" };
+    if (task?.state === "done") {
+      if (!input.taskReplyIds?.length) return { ok: false, reason: "thread_archived" };
+      const prior = await tx.select({ id: messages.id }).from(messages)
+        .where(and(eq(messages.threadId, task.executionThreadId), inArray(messages.id, [...new Set(input.taskReplyIds)])));
+      const existing = new Set(prior.map(({ id }) => id));
+      if (input.taskReplyIds.every((id) => existing.has(id))) return { ok: false, reason: "thread_archived" };
+    }
     await expireThreadInterrupts(tx, scope);
 
     const pending = await tx
@@ -442,7 +451,8 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
       : [];
     const begun = { ok: true as const, run, resumed, remote, routine: routine ?? null };
     if (input.chatAttachments) await keepChatAttachments(tx, input.userId, input.chatAttachments.botId, input.chatAttachments.files);
-    await input.admission?.(tx, begun);
+    if (input.admission) await input.admission(tx, begun);
+    else if (task?.state === "done") await reopenTaskForReply(tx, scope);
     await publishThreadBotChange(tx, scope);
     return begun;
   });

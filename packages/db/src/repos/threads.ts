@@ -5,15 +5,17 @@ import { pauseRoutines } from "./routine-pauses.ts";
 import { IsolationError } from "../scope.ts";
 import { botInboxes, bots, channelBotThreads, schedules, tasks, threads, type NewThread, type Thread } from "../schema.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
+import { publishTasksChange, taskThreadScope } from "./task-activity.ts";
 
 export interface CreateThreadInput {
   id?: string;
   userId: string;
   botId: string;
   title?: string | null;
+  autoTitle?: true;
 }
 
-/** A title given at creation is the user's: it is never replaced by a generated one. */
+/** Explicit titles are protected from generation unless they came from the first message. */
 export async function createThread(db: Db | DbTransaction, input: CreateThreadInput): Promise<Thread> {
   if (!await getAccessibleBot(db, input)) throw new IsolationError("The actor cannot use this bot");
   const title = input.title ?? null;
@@ -21,7 +23,7 @@ export async function createThread(db: Db | DbTransaction, input: CreateThreadIn
     userId: input.userId,
     botId: input.botId,
     title,
-    titleSource: title === null ? null : "user",
+    titleSource: title === null ? null : input.autoTitle ? "first_message" : "user",
   };
   if (input.id !== undefined) values.id = input.id;
   const [thread] = await db.insert(threads).values(values).returning();
@@ -135,20 +137,22 @@ export async function listThreadsForUser(
  */
 export async function renameThread(
   db: Db,
-  input: { threadId: string; userId: string; title: string },
+  input: { threadId: string; userId: string; title: string; fromBot?: true },
 ): Promise<Thread | undefined> {
-  const [thread] = await db
-    .update(threads)
-    .set({ title: input.title, titleSource: "user", updatedAt: new Date() })
-    .where(
-      and(
+  return db.transaction(async (tx) => {
+    const [thread] = await tx
+      .update(threads)
+      .set({ title: input.title, titleSource: "user", updatedAt: new Date() })
+      .where(and(
         eq(threads.id, input.threadId),
         eq(threads.userId, input.userId),
         isNull(threads.archivedAt),
-      ),
-    )
-    .returning();
-  return thread;
+        input.fromBot ? sql`not exists (select 1 from ${tasks} where ${taskThreadScope(input)})` : undefined,
+      ))
+      .returning();
+    if (thread) await syncTaskTitle(tx, input);
+    return thread;
+  });
 }
 
 /**
@@ -180,22 +184,29 @@ export async function setFirstMessageTitle(
  * the thread, or it was generated already). Not activity: updated_at stays.
  */
 export async function setGeneratedTitle(
-  db: Db,
+  db: Db | DbTransaction,
   input: { threadId: string; userId: string; title: string },
 ): Promise<boolean> {
-  const rows = await db
-    .update(threads)
-    .set({ title: input.title, titleSource: "ai" })
-    .where(
-      and(
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(threads)
+      .set({ title: input.title, titleSource: "ai" })
+      .where(and(
         eq(threads.id, input.threadId),
         eq(threads.userId, input.userId),
         eq(threads.titleSource, "first_message"),
         isNull(threads.archivedAt),
-      ),
-    )
-    .returning({ id: threads.id });
-  return rows.length > 0;
+        sql`not exists (select 1 from ${tasks} where ${taskThreadScope(input)} and ${tasks.archivedAt} is not null)`,
+      ))
+      .returning({ id: threads.id });
+    if (rows.length) await syncTaskTitle(tx, input);
+    return rows.length > 0;
+  });
+}
+
+async function syncTaskTitle(tx: DbTransaction, input: { threadId: string; userId: string; title: string }) {
+  const [task] = await tx.update(tasks).set({ title: input.title }).where(taskThreadScope(input)).returning({ id: tasks.id });
+  if (task) await publishTasksChange(tx, input.userId);
 }
 
 /** A bot's active inbox remains addressable for as long as the bot is active. */

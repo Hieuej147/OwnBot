@@ -223,15 +223,6 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
           if (script.holdAfterUi) await waitForSteerRelease(false);
         }
       }
-      if (script.taskResult !== undefined) {
-        toolOpen("mcp__ownbot__task_propose_done", "toolu_task_proposal");
-        toolArgs(JSON.stringify({ result: script.taskResult }));
-        toolStop();
-        const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
-          jsonrpc: "2.0", id: 84, method: "tools/call", params: { name: "task_propose_done", arguments: { result: script.taskResult } },
-        } });
-        if (!mcp_response?.result || mcp_response.result.isError) reply = "I could not submit the task result.";
-      }
       if (script.remember !== undefined) {
         toolStart("mcp__ownbot__remember", "toolu_remember");
         const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {

@@ -75,7 +75,8 @@ export function useDismissReadNotifications(session: Session | undefined, regist
         if (taskId) {
           const { task } = await readTask(read, taskId, signal);
           await Promise.all(batch.filter(({ data }) => !taskHasNewActivity(task) || task.archivedAt ||
-            (data.kind === "task_review" && task.status !== "review") || (data.kind === "waiting" && task.status !== "needs_input"))
+            (data.kind === "task_review" && (data.subjectId !== task.latestRunId || task.status !== data.taskStatus)) ||
+            (data.kind === "waiting" && task.status !== "needs_input"))
             .map(({ identifier }) => dismiss(identifier)));
           return;
         }

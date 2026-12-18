@@ -1,4 +1,4 @@
-import { recordTaskThreadActivity, taskThreadIsClosed } from "./task-activity.ts";
+import { recordTaskThreadActivity, reopenTaskForReply, taskThreadIsClosed } from "./task-activity.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition } from "./host-access.ts";
 import { and, eq, inArray, max, min, sql } from "drizzle-orm";
@@ -72,7 +72,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     };
     const replay = await existing();
     if (replay) return replay;
-    if (thread.archivedAt || await taskThreadIsClosed(tx, scope)) return "thread_archived";
+    if (thread.archivedAt || await taskThreadIsClosed(tx, scope, true)) return "thread_archived";
     const bot = await threadBot(tx, thread);
     if (!bot || bot.archivedAt) return "bot_archived";
     const attachments = await resolveChatAttachments(tx, scope.userId, bot.id, scope.artifactIds ?? [], true);
@@ -98,6 +98,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
       createdAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()`,
     }).onConflictDoNothing().returning({ id: chatQueue.id });
     if (!inserted) return (await existing()) ?? "message_conflict";
+    await reopenTaskForReply(tx, scope);
     if (autoSteer) await notifySteer(tx, thread.id);
     await publishThreadChanges(tx, [thread.id]);
     await recordTaskThreadActivity(tx, scope);

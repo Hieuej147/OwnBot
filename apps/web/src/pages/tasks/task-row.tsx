@@ -1,0 +1,64 @@
+import { IconCheck, IconDots } from "@tabler/icons-react";
+import { motion } from "motion/react";
+import { useId } from "react";
+import { Link } from "react-router-dom";
+import { taskHasNewActivity, taskStatusLabels } from "@ownbot/client-core";
+import type { Task, TaskActionInput } from "@ownbot/contracts";
+import type { BotRecord } from "../../lib/bots/types";
+import { taskPath } from "../../app/routes";
+import { Avatar } from "../../components/bots/bot-avatar";
+import { Button } from "../../components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
+
+export function TaskStatus({ status }: { status: Task["status"] }) {
+  const color = status === "needs_input" ? "text-amber-700 dark:text-amber-400"
+    : status === "working" ? "text-blue-700 dark:text-blue-400" : "";
+  return <span key={status} className={"task-status font-medium " + color} data-status={status}>{taskStatusLabels[status]}</span>;
+}
+
+export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck }: {
+  task: Task;
+  bots: readonly BotRecord[];
+  checking: boolean;
+  busy: boolean;
+  reduced: boolean;
+  onAction: (action: TaskActionInput) => void;
+  onCheck: () => void;
+}) {
+  const bot = bots.find(({ id }) => id === task.botId);
+  const suggestedBy = bots.find(({ id }) => id === task.suggestedByBotId);
+  const mayCheck = task.state === "open" && !task.archivedAt;
+  const saved = task.state === "saved" && !task.archivedAt;
+  const unread = taskHasNewActivity(task);
+  const statusId = useId();
+  const context = [task.routineName, task.state === "saved" && task.source !== "person"
+    ? "Suggested by " + (suggestedBy?.name ?? "a bot") : null].filter(Boolean).join(" · ");
+  return <motion.li layout={reduced ? false : "position"} layoutId={reduced ? undefined : task.id}
+    transition={{ duration: 0.18 }} className="task-row flex min-w-0 items-center gap-2 rounded-xl px-2 transition-colors hover:bg-muted/55">
+    {mayCheck && <Button variant="ghost" size="icon" role="checkbox" aria-label={"Mark " + task.title + " as done"}
+      aria-checked={checking} disabled={busy || checking} onClick={onCheck} className="group shrink-0 rounded-full">
+      <span className="task-check grid size-5 place-items-center rounded-full border border-muted-foreground/60 text-success">
+        {checking && <IconCheck className="size-4" />}
+      </span>
+    </Button>}
+    <Link to={taskPath(task.id)} className="grid min-w-0 flex-1 gap-0.5 py-3" aria-label={task.title} aria-describedby={statusId}>
+      <span className="truncate text-sm font-semibold sm:text-base">{task.title}</span>
+      <span id={statusId} className="truncate text-sm text-muted-foreground">
+        <TaskStatus status={checking ? "resolved" : task.status} />{task.next && !checking && " · " + task.next}
+      </span>
+      {context && <span className="truncate text-xs text-muted-foreground">{context}</span>}
+    </Link>
+    {bot && <span title={bot.name} aria-label={bot.name}><Avatar bot={bot} size="sm" className="size-8" /></span>}
+    <span aria-label={unread ? "Unread activity" : undefined} role={unread ? "img" : undefined}
+      className={"size-1.5 shrink-0 rounded-full " + (unread ? "bg-primary" : "")} />
+    {saved && <>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction({ action: "start" })}>Start</Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={"Options for " + task.title} />}><IconDots /></DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => onAction({ action: "delete" })}>Delete</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>}
+  </motion.li>;
+}

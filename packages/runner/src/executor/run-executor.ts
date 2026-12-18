@@ -1,5 +1,6 @@
 import { getThreadTask, listTaskUpdates } from "@ownbot/db";
 import { taskContext } from "./task-context.ts";
+import { taskReplyIds } from "./admit-run.ts";
 import { remoteA2uiToolResult } from "../agui/a2ui-middleware.ts";
 import type { AttachmentStorage } from "../services/attachment-delivery.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
@@ -268,6 +269,7 @@ export async function startRun(deps: RunExecutorDeps & { runs: RunRegistry }, in
     initiator: input.initiator,
     botMessage: input.botMessage,
     queuedRoutine: input.queuedRoutine,
+    taskReplyIds: taskReplyIds(input),
     resume: input.resume ?? null,
     fingerprint: argumentsFingerprint,
     ...(input.chatUploads ? { chatAttachments: { botId: input.bot.id,

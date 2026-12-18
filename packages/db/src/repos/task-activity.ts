@@ -21,17 +21,18 @@ export async function recordTaskThreadActivity(tx: DbTransaction, scope: { userI
   if (task) await publishTasksChange(tx, scope.userId);
 }
 
-/** A new human reply in the transcript takes an outstanding proposal back into work. */
+/** The thread lock orders accepted replies and decisions. */
 export async function reopenTaskForReply(tx: DbTransaction, scope: { userId: string; threadId: string }): Promise<void> {
   const [task] = await tx.update(tasks).set({ state: "open", updatedAt: sql`clock_timestamp()` })
-    .where(and(taskThreadScope(scope), eq(tasks.state, "review"), isNull(tasks.archivedAt))).returning();
+    .where(and(taskThreadScope(scope), eq(tasks.state, "done"), isNull(tasks.archivedAt))).returning();
   if (!task) return;
   await tx.insert(taskUpdates).values({
     userId: scope.userId, taskId: task.id, executionThreadId: scope.threadId, kind: "reopened", text: "Reopened by a reply.",
   });
+  await recordTaskThreadActivity(tx, scope);
 }
 
-export async function taskThreadIsClosed(db: Db | DbTransaction, scope: { userId: string; threadId: string }) {
+export async function taskThreadIsClosed(db: Db | DbTransaction, scope: { userId: string; threadId: string }, humanReply = false) {
   const task = await getThreadTask(db, scope);
-  return Boolean(task && (task.archivedAt || task.state === "done" || task.state === "cancelled"));
+  return Boolean(task && (task.archivedAt || task.state === "saved" || (task.state === "done" && !humanReply)));
 }

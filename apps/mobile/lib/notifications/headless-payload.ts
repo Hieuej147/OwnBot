@@ -11,8 +11,8 @@ export function parseAndroidHeadlessPush(payload: unknown) {
   }
 }
 
-export function genericPushBody(kind: MobilePushKind) {
-  if (kind === "task_review") return "A task is ready for review";
+export function genericPushBody(kind: MobilePushKind, taskStatus?: "ready_for_review" | "failed") {
+  if (kind === "task_review") return taskStatus === "failed" ? "A task run failed" : "A task is ready for review";
   if (kind === "waiting") return "A bot needs your answer";
   if (kind === "routine") return "A bot routine ended";
   return "There is an update in your chat";

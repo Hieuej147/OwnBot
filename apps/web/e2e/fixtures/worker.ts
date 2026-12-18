@@ -71,7 +71,7 @@ export async function startFakeWorker() {
           ? ["/workspace/screenshot.png", "notes.txt"] : undefined,
         sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
         scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
-          if (text.endsWith(TASK_REVIEW_BRIEF)) return { reply: TASK_REVIEW_RESULT, taskResult: TASK_REVIEW_RESULT };
+          if (text.endsWith(TASK_REVIEW_BRIEF)) return { reply: TASK_REVIEW_RESULT };
           if (text.endsWith(VAULT_PROMPT)) return { reply: VAULT_REPLY,
             vault: { name: "inventory", origin: VAULT_ORIGIN, url: `${VAULT_ORIGIN}${VAULT_PATH}` } };
           if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };
