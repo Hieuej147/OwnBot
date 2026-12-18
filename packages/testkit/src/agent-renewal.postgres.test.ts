@@ -153,7 +153,7 @@ postgresTest.each(["lost computer claim", "lost run lease", "stop requested", "m
     } else if (reason === "lost run lease") {
       await db.update(runs).set({ leaseOwner: workerTwo }).where(eq(runs.id, scope.runId));
     } else if (reason === "stop requested") {
-      await requestRunStop(db, scope);
+      expect(await requestRunStop(db, { userId: scope.userId, threadId: scope.threadId, runId: scope.runId })).toBe("requested");
     } else if (reason === "member revoked") {
       await db.insert(revokedAccess).values({ email: setup.email, revokedBy: setup.ownerId });
     } else {

@@ -7,6 +7,7 @@ import {
   recordBotComputer, releaseBotComputer, renewBotComputerLease, touchRunningBotComputer,
 } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
+import { createAgentRenewal } from "./agent-renewal.ts";
 import { PROVIDER_SKILLS_MODE, ProviderIdSchema } from "@ownbot/contracts";
 import { loadEnabledSkills, type EnabledSkill } from "@ownbot/db";
 import { skillsDigest } from "../../../contracts/src/skills.node.ts";
@@ -19,7 +20,6 @@ const STOP_TIMEOUT_MS = 30_000;
 const STOP_LEASE_MS = 60_000;
 const BUSY_RETRY_MS = 250;
 const AGENT_LEASE_GRACE_MS = 30_000;
-const RENEW_RETRY_MS = 5_000;
 /** A turn waits for a short call on the same computer, such as the memory review after Clear context (its limit is 120 s). */
 export const COMPUTER_WAIT_MS = 130_000;
 
@@ -209,49 +209,15 @@ export function createSandboxLifecycle(options: {
       authority: { userId: scope.userId, botId: scope.botId, runId: run?.runId ?? owner, generation: row.generation, fence, operationId: owner, issuedAt, expiresAt: issuedAt + ttlMs },
     };
     const where = { userId: scope.userId, botId: scope.botId, owner, fence };
-    let renewalTimer: ReturnType<typeof setTimeout> | undefined;
-    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-    let renewalStarted = false;
-    const clearRenewal = () => { clearTimeout(renewalTimer); clearTimeout(expiryTimer); };
-    const keepAgentAlive = (stdio: AgentStdioSession) => {
-      if (!runLease || renewalStarted || context.signal.aborted) return;
-      renewalStarted = true;
-      const renewAuthority = stdio.renewAuthority?.bind(stdio);
-      if (!renewAuthority) {
-        logEvent({ event: "sandbox.stdio_renewal_unsupported", botId: scope.botId, runId: runLease.runId, generation: row.generation });
-        return;
-      }
-      const stopSession = () => { sessionStop.abort(); stdio.stop(); };
-      const remaining = () => context.authority.expiresAt - now().getTime();
-      const schedule = () => {
-        clearTimeout(expiryTimer);
-        expiryTimer = setTimeout(stopSession, Math.max(0, remaining()));
-        renewalTimer = setTimeout(() => { void renew(); }, Math.max(0, remaining() - ttlMs / 2));
-      };
-      const renew = async () => {
-        if (context.signal.aborted || remaining() <= 0) return;
-        try {
-          const issuedAt = await renewBotComputerLease(db, {
-            ...where, generation: row.generation, runLease, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS,
-            now, authorityExpiresAt: context.authority.expiresAt, signal: context.signal,
-            ...(options.computerMode === "team" ? { teamAccess: true } : {}),
-          });
-          if (context.signal.aborted || remaining() <= 0) return;
-          if (issuedAt === undefined) { stopSession(); return; }
-          const authority = { ...context.authority, issuedAt, expiresAt: issuedAt + ttlMs, operationId: crypto.randomUUID() };
-          const accepted = await renewAuthority(authority);
-          if (context.signal.aborted || remaining() <= 0) return;
-          if (!accepted) { stopSession(); return; }
-          context.authority = authority;
-          schedule();
-        } catch {
-          if (context.signal.aborted || remaining() <= 0) return;
-          renewalTimer = setTimeout(() => { void renew(); }, Math.min(RENEW_RETRY_MS, Math.max(1, ttlMs / 4), remaining()));
-        }
-      };
-      context.signal.addEventListener("abort", clearRenewal, { once: true });
-      schedule();
-    };
+    const renewal = runLease && createAgentRenewal({
+      context, ttlMs, now, stop: () => sessionStop.abort(),
+      renewLease: () => renewBotComputerLease(db, {
+        ...where, generation: row.generation, runLease, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS,
+        now, authorityExpiresAt: context.authority.expiresAt, signal: context.signal,
+        ...(options.computerMode === "team" ? { teamAccess: true } : {}),
+      }),
+      onUnsupported: () => logEvent({ event: "sandbox.stdio_renewal_unsupported", botId: scope.botId, runId: runLease.runId, generation: row.generation }),
+    });
     let computer: ComputerRef | undefined;
     let dirty = false;
     let failed = true;
@@ -302,7 +268,7 @@ export function createSandboxLifecycle(options: {
       const workspaceClaim = () => ({ ...where, generation: row.generation, now: now() });
       const session: ComputerSession = {
         computer, provider, context,
-        ...(runLease ? { keepAgentAlive } : {}),
+        ...(renewal ? { keepAgentAlive: renewal.keepAlive } : {}),
         markDirty: () => void (dirty = true),
         async markWorkspacePending() {
           if (!await markBotComputerWorkspacePending(db, workspaceClaim())) throw new Error("the computer claim was lost");
@@ -314,8 +280,7 @@ export function createSandboxLifecycle(options: {
       try {
         result = await operation(session);
       } finally {
-        clearRenewal();
-        context.signal.removeEventListener("abort", clearRenewal);
+        renewal?.close();
         sessionStop.abort();
         if (key && agentSessions.get(key) === session) agentSessions.delete(key);
         // A failed metadata write leaves pending set for the next operation or idle stop.
