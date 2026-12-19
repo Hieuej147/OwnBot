@@ -76,6 +76,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     runs, listen: handle.listen,
     shortCall: createProviderShortCall(cli, sessions),
     eventPipeline: { ...env.eventPipeline, checkpointMs: Math.min(25, env.eventPipeline.checkpointMs || 25) },
+    remoteSecrets: secrets,
     remoteRuntime: (bot) => createRemoteAgUiRuntime({ bot, settings: env.remoteAgents, credential: remoteCredential }),
     cliRuntime: createProviderRuntimes(sessions),
     ...createToolSources({

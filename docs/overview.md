@@ -182,7 +182,7 @@ The browser gets separate actions for previewing and downloading files. A file o
 
 Threads keep the current message head and context boundaries. A reset starts fresh working context. A compaction can preserve a summary of earlier work for a supported runtime. The history and export endpoints use the thread’s authorized state, including when the user asks for earlier messages.
 
-Bot memory and pinned skills come from their repositories. Skills are revisioned so a change to the library can be reviewed before switching a bot’s revision. The runner gathers the context usable by the current runtime. A remote endpoint can receive the included memory, instructions, skills, and attachment data.
+Bot memory and pinned skills come from their repositories. Skills are revisioned so a change to the library can be reviewed before switching a bot’s revision. The runner gathers the context usable by the current runtime. A remote endpoint can receive the display name, host guidance, memory, skills, and attachment data.
 
 ## Runtimes
 

@@ -20,6 +20,7 @@ async function pinnedSkill(context: ToolContext, skillId: string) {
 }
 
 export const listSkills = defineTool({
+  surfaces: ["chat", "task", "routine", "group"],
   name: LIST_SKILLS_TOOL,
   description: "List this bot's enabled skills and pinned revisions.",
   exposure: "deferred",
@@ -37,6 +38,7 @@ export const listSkills = defineTool({
 });
 
 export const readSkill = defineTool({
+  surfaces: ["chat", "task", "routine", "group"],
   name: READ_SKILL_TOOL,
   description: "Read the pinned SKILL.md for an enabled skill of this bot.",
   exposure: "deferred",
@@ -59,6 +61,7 @@ export const readSkill = defineTool({
 });
 
 export const readSkillFile = defineTool({
+  surfaces: ["chat", "task", "routine", "group"],
   name: READ_SKILL_FILE_TOOL,
   description: "Read a UTF-8 supporting file from a pinned skill by its exact path. For binary files, return metadata.",
   exposure: "deferred",
@@ -216,9 +219,9 @@ export function createSkillWriteTools(sandbox?: SandboxLifecycle) {
     return path ? { path } : {};
   };
   return [
-    defineTool({ name: CREATE_SKILL_TOOL, intent: "write", inputSchema: createInput, prepare, describe: ({ sourcePath }) => source(sourcePath), execute: unprepared,
+    defineTool({ surfaces: ["chat", "task", "routine", "group"], name: CREATE_SKILL_TOOL, intent: "write", inputSchema: createInput, prepare, describe: ({ sourcePath }) => source(sourcePath), execute: unprepared,
       description: "Propose a new skill for approval and enable it for this bot. Provide name (slug), description, body (Markdown without frontmatter), and optional text files keyed by path, or a sourcePath directory inside /workspace." }),
-    defineTool({ name: UPDATE_SKILL_TOOL, intent: "write", inputSchema: updateInput, prepare, describe: ({ skillId, sourcePath }) => ({ skillId, ...source(sourcePath) }), execute: unprepared,
+    defineTool({ surfaces: ["chat", "task", "routine", "group"], name: UPDATE_SKILL_TOOL, intent: "write", inputSchema: updateInput, prepare, describe: ({ skillId, sourcePath }) => ({ skillId, ...source(sourcePath) }), execute: unprepared,
       description: "Propose a new revision of an owned skill and move this bot's pin. Supply the current expectedRevision number or ID. Omitted fields keep their current values. A supplied files map or sourcePath replaces the supporting files." }),
   ];
 }

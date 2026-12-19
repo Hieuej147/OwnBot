@@ -128,7 +128,8 @@ export default function BotSettings(props: Props) {
 
 function SettingsPanelBody(props: Props) {
   const leave = useLeaveGuard();
-  const { bot, motion, section, onSection, onClose, onAppearanceChange } = props;
+  const { bot, motion, onSection, onClose, onAppearanceChange } = props;
+  const section = bot.runtime.kind === "agui_remote" && props.section === "instructions" ? null : props.section;
 
   if (section === null) {
     const runtimeSummary =
@@ -150,7 +151,7 @@ function SettingsPanelBody(props: Props) {
         </div>
         {SECTION_GROUPS.map((group) => (
           <SettingsGroup key={group.title} title={group.title} label={group.title}>
-            {group.items.map((item) => (
+            {group.items.filter((item) => bot.runtime.kind !== "agui_remote" || item.id !== "instructions").map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -208,9 +209,6 @@ function SettingsBody({
   return (
     <div className="flex min-h-full flex-col gap-4">
       {section === "general" && <AppearancePicker bot={bot} motion={motion} onChange={onAppearanceChange} />}
-      {section === "instructions" && bot.runtime.kind === "agui_remote" && (
-        <p className="text-sm text-muted-foreground">OwnBot sends these instructions to the external agent with every run.</p>
-      )}
       {(section === "general" || section === "instructions" || section === "runtime") && (
         <BotEditor
           key={`${bot.id}:${section}:${revision}`}
@@ -235,7 +233,7 @@ function SettingsBody({
         </>
       )}
       {section === "routines" && <RoutinesSection bot={bot} initialRoutine={initialRoutine} />}
-      {section === "general" && <BotTemplateExport key={bot.id} botId={bot.id} />}
+      {section === "general" && <BotTemplateExport key={bot.id} botId={bot.id} remote={bot.runtime.kind === "agui_remote"} />}
     </div>
   );
 }

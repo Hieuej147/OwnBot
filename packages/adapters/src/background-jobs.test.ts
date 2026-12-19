@@ -7,7 +7,7 @@ import { GraphileJobPublisher, GraphileJobWorkerHost, createQueueLogger } from "
 vi.mock("graphile-worker", async (original) => ({ ...await original<typeof import("graphile-worker")>(), run: vi.fn() }));
 afterEach(() => vi.clearAllMocks());
 
-const handlers: BackgroundJobHandlers = { "task.start": async () => {}, "task.continue": async () => {}, "task.notice": async () => {}, "run.continue": async () => {}, "routine.recover": async () => {}, "routine.wakeup": async () => {}, "messaging.deliver": async () => {}, "bot.delivery": async () => {}, "chat.queue": async () => {}, "bot.reply": async () => {}, "channel.task": async () => {}, "channel.result": async () => {}, "channel.route": async () => {}, "channel.summary": async () => {}, "memory.review": async () => {}, "memory.sync": async () => {}, "teach.expire": async () => {} };
+const handlers: BackgroundJobHandlers = { "task.start": async () => {}, "task.continue": async () => {}, "task.notice": async () => {}, "remote.delete": async () => {}, "run.continue": async () => {}, "routine.recover": async () => {}, "routine.wakeup": async () => {}, "messaging.deliver": async () => {}, "bot.delivery": async () => {}, "chat.queue": async () => {}, "bot.reply": async () => {}, "channel.task": async () => {}, "channel.result": async () => {}, "channel.route": async () => {}, "channel.summary": async () => {}, "memory.review": async () => {}, "memory.sync": async () => {}, "teach.expire": async () => {} };
 
 describe("queue lifecycle and logging", () => {
   test("transactional publication retains the serial queue, revision flag, and retry backoff", async () => {

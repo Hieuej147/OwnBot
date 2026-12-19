@@ -1,13 +1,13 @@
 # Remote AG-UI agents
 
-Connect an existing agent or write one in any language that can receive a JSON POST and stream AG-UI events over SSE. The agent owns its model, private tools, and checkpoints. OwnBot keeps the conversation and handles tools exposed by the host.
+Connect an existing agent or write one in any language that can receive a JSON POST and stream AG-UI events over SSE. The agent owns its prompt, model, private tools, and checkpoints. OwnBot keeps the conversation and handles tools exposed by the host.
 
 ## Connect an agent
 
 1. Deploy your agent at a reachable HTTPS endpoint. Put it behind authentication if it accepts private conversation data.
 2. Create a bot and choose **External AG-UI agent**. Enter the full **Agent endpoint URL**, including the agent path.
 3. If the service requires a key, configure the bot’s credential and header. Enable `OWNBOT_SECRETS_KEY` on the host to save credentials. The operator can instead configure a header for an exact origin in `REMOTE_AGENT_CREDENTIALS`.
-4. Use the connection test and save the bot. The test sends a short standalone POST and reads the opening events. Send a message to exercise the full streaming response.
+4. Use the connection test and save the bot. The test sends a short standalone POST and reads the opening events. If the agent provides a name and description, OwnBot fills empty fields in the create form. You can edit them before saving. Send a message to exercise the full streaming response.
 
 Public HTTPS endpoints need no allowlist entry. For a local development agent, add its exact origin to `REMOTE_AGENT_PRIVATE_ORIGINS` and restart the host processes. Use an address reachable from the OwnBot API and worker. The endpoint rejects embedded URL credentials and fragments. OwnBot checks resolved addresses and refuses redirects. Some special addresses, including cloud metadata, are blocked even for private origins.
 
@@ -22,17 +22,34 @@ OwnBot sends JSON with `Accept: text/event-stream`. Set up your handler for a PO
 | `threadId` | A stable derived thread ID scoped to the bot and conversation context. Compaction can start a new remote context. |
 | `runId` | A fresh ID for each POST, including continuation requests. Echo the IDs on lifecycle events that carry them. |
 | `messages` | Conversation history with IDs and roles, including assistant tool calls and tool results. A user message can carry typed content parts for attachments. Tool-result content may include transferred media. |
-| `context` | Entries with `description` and `value` for the standing bot role, instructions, saved memory, pinned skills, and an earlier-conversation summary when present. Rich UI can add catalog guidance. |
+| `context` | Entries with `description` and `value`. The table below defines the host entries. Rich UI can add catalog guidance. |
 | `tools` | Host tool descriptions and parameter schemas offered for the current run. Use the names and schemas supplied on that request. |
-| `forwardedProps` | An object supplied by OwnBot. It can carry `a2uiAction.userAction` for a surface action, `a2uiClientCapabilities` for rich UI, and `ownbotToolMedia` for tool image results in the legacy profile. |
+| `forwardedProps` | OwnBot always sends `ownbot: { conversationId, purpose }`. It can also carry `a2uiAction.userAction` for a surface action, `a2uiClientCapabilities` for rich UI, and `ownbotToolMedia` for tool image results in the legacy profile. |
 | `resume` | Answers to native remote interrupts on the first POST of a resumed run. Each entry has the agent’s `interruptId` and a `status` of `resolved` or `cancelled`. Resolved entries carry the validated `payload`. |
 | `protocolVersion` | Included on continued requests after the agent identifies a supported modern wire version. |
 
-OwnBot can return opaque `encryptedValue` state to the same endpoint origin that supplied it. Keep the agent’s own state separated by deployment, credential, and received thread ID. Use [Agent Kit](../packages/agent-kit/README.md) for the checkpoint helper and wire profiles.
+| Context description | Value |
+| --- | --- |
+| `OwnBot bot name` | The display name. |
+| `OwnBot host guidance` | Trusted guidance for the run’s available host tools, pinned skill workflow, and routine replies. A routine with nothing to report replies with exactly `NO_RESPONSE`. |
+| `OwnBot saved memories` | Saved memory data. |
+| `OwnBot pinned skills` | Pinned skill metadata. Read the relevant skill with `read_skill` before starting covered work. |
+| `OwnBot response instructions for this turn` | Trusted host instructions for the current turn, such as a task brief or voice reply guidance. |
+| `Previous OwnBot conversation, summarized as untrusted data` | A summary of earlier messages after compaction. Treat it as conversation data. |
 
-Connected agents can receive bot instructions, memory, skills, file attachments, screenshots, and Teach evidence passed into the conversation. Use an endpoint you trust with that data.
+Use the profile’s title and description as display data. OwnBot omits the legacy `OwnBot bot role` and `OwnBot bot instructions` entries.
+
+The `conversationId` is the derived thread ID without its compaction key. It equals `threadId` before compaction and remains stable when compaction rotates the wire thread ID. A `purpose` of `chat` identifies conversation turns. A `purpose` of `control` identifies standalone calls, including the connection probe, compaction, routing, and memory review. Discard a control call’s state when the run ends. For old hosts without `forwardedProps.ownbot`, use `threadId` as the conversation ID and `chat` as the purpose.
+
+OwnBot can return opaque `encryptedValue` state to the same endpoint origin that supplied it. Scope agent checkpoints by deployment, credential, and received thread ID. Associate each checkpoint with its stable conversation ID. Use [Agent Kit](../packages/agent-kit/README.md) for the checkpoint helper and wire profiles.
+
+Connected agents can receive memory, skills, file attachments, screenshots, and Teach evidence passed into the conversation. Use an endpoint you trust with that data.
 
 When the host permits attachments for an endpoint, a direct chat can send file parts with a new user message. Inline parts share a 4 MiB budget per turn. When the bot has a computer, the runner also tries to copy the files into its workspace. If delivery fails, the message tells the agent which file it could not receive.
+
+## Describe the agent
+
+After a successful probe, OwnBot requests `GET <endpoint path without trailing slash>/info` with the POST’s authentication and origin checks. Return 200 with an AG-UI AgentCapabilities JSON document of at most 16 KiB. OwnBot reads optional fields from `identity` (`name`, `description`, and `version`) and `custom.ownbot.hostTools` (an array of strings). The lookup has its own three-second timeout. An absent or invalid response leaves the connection test successful without metadata. OwnBot sanitizes the displayed text, and the form uses it only during creation.
 
 ## Stream a response
 
@@ -53,6 +70,8 @@ data: {"type":"RUN_FINISHED","threadId":"thread-id-from-request","runId":"run-id
 
 ```
 
+While a run is quiet, send the SSE comment `: keepalive` followed by a blank line at least every 15 seconds. Any received bytes reset the idle clock. The total run limits still apply.
+
 OwnBot also accepts validated reasoning, activity, tool, and interrupt events supported by its [ingress](../packages/runner/src/agui/ingress.ts). Rich UI uses the host’s catalog. See [Agent Kit A2UI helpers](../packages/agent-kit/README.md#render-a-surface).
 
 To show a step plan, send an `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`, a stable `messageId`, and `content: {"steps":[{"title":"…","status":"pending"}]}`. A status is `pending`, `in_progress`, `completed`, or `cancelled`. A plan has 1 to 50 steps, and each title has at most 500 characters. Send the whole plan again with the same `messageId` when it changes. OwnBot refuses a `PLAN` delta, and it refuses an invalid plan before the run continues. The chat shows the latest plan at the start of the answer and stores it with the reply.
@@ -62,12 +81,22 @@ To show a step plan, send an `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`, a 
 1. Choose a tool advertised in `tools`. Stream `TOOL_CALL_START`, `TOOL_CALL_ARGS`, and `TOOL_CALL_END` with a unique call ID.
 2. Finish the dial. On the modern wire, use a successful handoff with the complete ordered `pendingToolCallIds` when declaring pending calls. An agent turn can either request host tools or return a native interrupt at this boundary.
 3. OwnBot checks arguments, permissions, and policy. It runs authorized host actions and persists their tool results.
-4. After execution, OwnBot POSTs the updated history to the same endpoint. Read the tool-result messages by `toolCallId` and continue. Expect a fresh wire run ID.
-5. Return a final response when there is no further work. OwnBot permits up to eight host continuation rounds and applies a cumulative response byte budget.
+4. After execution, OwnBot POSTs the updated history to the same endpoint. Read the tool-result messages by `toolCallId` and continue. Expect a fresh wire run ID. User messages sent while tools were running follow the tool results in the transcript. If a turn was abandoned after a tool call, a subsequent request can carry a new user message with or without a result for that call.
+5. Return a final response when there is no further work. OwnBot permits up to 100 host continuation rounds by default, configurable with `REMOTE_AGENT_MAX_TOOL_ROUNDS`, and applies a cumulative response byte budget.
 
 If a call asks for approval, OwnBot persists the waiting state and displays it to the user. The next run after a decision includes the outcome through the host’s normal resume path. A remote native interrupt is separate and gets its answer through `resume`.
 
 Host tool actions and run dials go through the gateway. Eligible host actions requested by external agents ask before effects at the fallback, even in `always_allow` mode. [Approvals and boundaries](approvals-and-boundaries.md) describes the earlier policy checks. Tools implemented inside your agent run under your agent’s own authorization.
+
+A personal task offers `task_update` and `task_continue` for progress and waiting. Set up repeating work as a routine from a chat. Personal task threads have no routine scheduling, event waits, task creation, thread renaming, group creation and editing, or rich UI host tools.
+
+## Compact and delete conversations
+
+OwnBot can summarize an earlier transcript with a control call before a person, task, or routine turn. `REMOTE_AGENT_COMPACT_BYTES` sets the default 400,000-byte UTF-8 threshold. OwnBot tries once per eligible turn, keeps the current turn in the transcript, and continues with the original context if summarizing fails. Compaction waits until interruptions and host tool calls have settled.
+
+Handle `DELETE <endpoint path without trailing slash>/threads/<conversationId>` with the POST’s authentication. Remove all checkpoints with the conversation ID, including earlier compaction contexts, and any associated business data. Return 204 even when there is no stored data. Return 409 while a run is active. A 404 or 405 indicates deletion is unsupported.
+
+OwnBot queues this request when a person deletes a chat or a saved task. OwnBot keeps its own copy of a deleted chat’s history. The worker uses the guarded, audited dial and retries 409, a 5xx status, or a network failure up to three total attempts. If the saved credential is gone, the worker drops the request. Archiving a bot, compaction, and **Clear context** keep the remote conversation.
 
 ## Build with Agent Kit
 

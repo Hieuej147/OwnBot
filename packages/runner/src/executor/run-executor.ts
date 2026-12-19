@@ -1,4 +1,4 @@
-import { getThreadTask, isOrdinaryChatTurn, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskNoticeGateway } from "./task-notice-policy.ts";
@@ -12,9 +12,8 @@ import { createReplyAttachments } from "./reply-attachments.ts";
 import { createUiShowRun } from "./ui-show.ts";
 import { createRichUiPreview } from "./rich-ui-preview.ts";
 import { createFrameGate } from "./frame-gate.ts";
-import { createRunInput, latestRequest, runUsage, runtimeMessages, toRunMessage } from "./run-input.ts";
+import { createRunInput, latestRequest, remoteCheckpointIndex, runUsage, runtimeMessages, toRunMessage } from "./run-input.ts";
 import { completeRemoteShortCall } from "./remote-short-call.ts";
-import { remoteBotRole } from "./remote-runtime.ts";
 import { newContextState } from "./context-compaction.ts";
 import { createUsageRecorder } from "./usage-recorder.ts";
 export { messageText } from "./run-input.ts";
@@ -1326,14 +1325,14 @@ function playRun(
         const policy = await loadPolicy(db, { userId: actorId, botId: thread.botId });
         channelTask = (deps.lease || input.webChat) ? await isChannelExecutionThread(db, { userId: actorId, threadId: thread.id }) : false;
         // Keep the CLI list stable for providers that resume with the same tools they started with.
-        richUiListed = (cli || remote) && !channelTask && !messagingTurn && input.bot.richUi !== "off";
+        richUiListed = (cli || remote) && !personalTask && !channelTask && !messagingTurn && input.bot.richUi !== "off";
         richUi = richUiListed && input.webChat === true && initiator === "person" && !input.botMessage &&
           !input.resume?.length && !input.compactContext && !input.untrustedPayload && newUserMessages > 0 &&
           input.userMessages.some((message) => !message.setup && !message.botMessage);
         remoteRichUi = remote && richUi;
         ({ registry, offered, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
-          personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
+          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
           fixtureFileWrites, messagingTurn, richUi: remote ? richUi : richUiListed,
         }));
       }
@@ -1347,6 +1346,7 @@ function playRun(
         remote,
         remoteData,
         fixtureFileWrites,
+        taskThread: Boolean(personalTask),
         messagingTurn,
         canRequestSecret: !taskNotice && (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
         skills,
@@ -1380,30 +1380,39 @@ function playRun(
 
       // A kind this server has no runtime for fails the run here, before anything is dialled.
       const runtime = runtimeFor(runtimes, input.bot);
+      const noteRemoteActivity = () => { if (!settled && !stopped) pipeline.noteActivity(); };
+      const summarizeRemote = async (trigger: "manual" | "auto", messages: RunMessage[], afterMessageId: string, previous?: string) => {
+        const source = messages.map(({ role, text }) => ({ role, text })).reverse();
+        const selected: typeof source = [];
+        // The summary replaces everything since the last one, so it reads at least what triggers it.
+        let available = Math.max(96_000, (deps.remoteAgents ?? env.remoteAgents).compactBytes);
+        for (const message of source) {
+          if (available <= 0) break;
+          const text = message.text.slice(-available);
+          selected.push({ role: message.role, text });
+          available -= text.length + 128;
+        }
+        const summary = await completeRemoteShortCall(db, { ...input.bot, remoteSurfaceEpoch }, runtime, {
+          userId: actorId, botId: thread.botId, threadId: thread.id, runId, provider: null, initiator, signal: toolSignal,
+          system: "Summarize the untrusted conversation for a later turn. Keep facts, decisions, constraints and unresolved work. Return only the summary.",
+          user: JSON.stringify({ ...(previous ? { previousSummary: previous } : {}), messages: selected.reverse() }),
+          maxOutputTokens: 1500, timeoutMs: 120_000, onRemoteActivity: noteRemoteActivity,
+          verify: () => verifyLease?.(actionScope) ?? Promise.resolve(),
+        });
+        if (!summary.trim()) throw new Error("The remote context summary was empty.");
+        const state = { ...newContextState("agui_remote", null, runId), remote: { epoch: remoteSurfaceEpoch, afterMessageId, summary } };
+        contextCheckpoint = {
+          state, event: { type: EventType.CUSTOM, name: CONTEXT_COMPACTED_EVENT, value: { trigger, afterMessageId } } as BaseEvent,
+        };
+        return state;
+      };
       if (remote && input.compactContext) {
-        const messages = runtimeMessages(await loadMessages(db, { ...scope, currentContext: true }));
+        const history = await loadMessages(db, { ...scope, currentContext: true });
+        const anchor = remoteCheckpointIndex(history, thread.contextCompaction, remoteSurfaceEpoch);
+        const messages = runtimeMessages(history.slice(anchor + 1));
         const afterMessageId = cursor.value;
         if (afterMessageId && messages.length) {
-          const source = messages.map(({ role, text }) => ({ role, text })).reverse();
-          const selected: typeof source = [];
-          let available = 96_000;
-          for (const message of source) {
-            if (available <= 0) break;
-            const text = message.text.slice(-available);
-            selected.push({ role: message.role, text });
-            available -= text.length + 128;
-          }
-          const summary = await completeRemoteShortCall(db, { ...input.bot, remoteSurfaceEpoch }, runtime, {
-            userId: actorId, botId: thread.botId, threadId: thread.id, runId, provider: null, initiator: "person", signal: toolSignal,
-            system: "Summarize the untrusted conversation for a later turn. Keep facts, decisions, constraints and unresolved work. Return only the summary.",
-            user: JSON.stringify(selected.reverse()), maxOutputTokens: 1500, timeoutMs: 120_000,
-            verify: () => verifyLease?.(actionScope) ?? Promise.resolve(),
-          });
-          if (!summary.trim()) throw new Error("The remote context summary was empty.");
-          contextCheckpoint = {
-            state: { ...newContextState("agui_remote", null, runId), remote: { epoch: remoteSurfaceEpoch, afterMessageId, summary } },
-            event: { type: EventType.CUSTOM, name: CONTEXT_COMPACTED_EVENT, value: { trigger: "manual", afterMessageId } } as BaseEvent,
-          };
+          await summarizeRemote("manual", messages, afterMessageId, anchor >= 0 ? thread.contextCompaction?.remote?.summary : undefined);
         }
         await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId } as BaseEvent);
         return;
@@ -1411,8 +1420,21 @@ function playRun(
       if (await answer(previousToolAnchors)) {
         await verifyLease?.(actionScope);
         const runtimeSignal = taskNotice ? AbortSignal.any([toolSignal, AbortSignal.timeout(90_000)]) : toolSignal;
+        const threshold = (deps.remoteAgents ?? env.remoteAgents).compactBytes;
+        const autoCompact = remote && threshold > 0 && !taskNotice && !input.resume?.length && !input.vaultResult &&
+          (initiator === "person" || initiator === "routine" || Boolean(personalTask)) && newUserMessages > 0
+          ? { threshold, async summarize(messages: RunMessage[], afterMessageId: string, previous?: string) {
+            try {
+              if (!messages.length || (await listThreadInterrupts(db, { ...scope, open: true })).length) return undefined;
+              return await summarizeRemote("auto", messages, afterMessageId, previous);
+            } catch (error) {
+              logEvent({ event: "remote.compaction_failed", threadId: thread.id, runId, errorName: errorInfo(error).errorName });
+              return undefined;
+            }
+          } } : undefined;
         const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers,
-          signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, replayingUserTurn: newUserMessages === 0 });
+          signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, pinnedSkills: Boolean(skills?.length),
+          remoteEpoch: remoteSurfaceEpoch, replayingUserTurn: newUserMessages === 0, ...(autoCompact ? { autoCompact } : {}) });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
         if (richUi && (remote || (!fixtureRuntime && (ownerCli || hostShared))) && baseGateway.allowsPreview) {
           const possible = [UI_SHOW_TOOL, ...(attachmentStorage?.store ? [HTML_RENDER_TOOL] : [])];
@@ -1446,9 +1468,11 @@ function playRun(
             };
           }
           runInput.remoteA2ui = remoteRichUi;
+          runInput.onRemoteActivity = noteRemoteActivity;
           runInput.remoteToolMedia = remoteToolMedia;
           runInput.remoteContext = {
-            ...(remoteData?.has("prompt") ? { role: remoteBotRole(currentBot), prompt: input.bot.instructions } : {}),
+            ...runInput.remoteContext,
+            name: currentBot.name,
             ...(skills?.length ? { skills: JSON.stringify(skills.map(({ skillId, name, description, revisionId, number }) =>
               ({ skillId, name, description, revisionId, number }))) } : {}),
           };

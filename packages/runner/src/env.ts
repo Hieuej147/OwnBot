@@ -72,9 +72,11 @@ export interface RemoteAgentSettings {
   maxEventBytes: number;
   /** Most bytes one dial may read. */
   maxRunBytes: number;
+  maxToolRounds: number;
+  compactBytes: number;
 }
 
-const remoteDataKinds = ["prompt", "memory", "skills", "attachments", "screenshots", "teach"] as const;
+const remoteDataKinds = ["memory", "skills", "attachments", "screenshots", "teach"] as const;
 export type RemoteDataKind = (typeof remoteDataKinds)[number];
 
 /** Every data kind goes to a valid endpoint, as a CLI bot reads it locally (owner decision 2026-12-06). */
@@ -137,6 +139,8 @@ export function parseRemoteAgentSettings(source: Record<string, string | undefin
     idleTimeoutMs: integerSetting(source, "REMOTE_AGENT_IDLE_TIMEOUT_MS", 120_000, 1),
     maxEventBytes,
     maxRunBytes: integerSetting(source, "REMOTE_AGENT_MAX_RUN_BYTES", 16 * 1024 * 1024, maxEventBytes),
+    maxToolRounds: integerSetting(source, "REMOTE_AGENT_MAX_TOOL_ROUNDS", 100, 1),
+    compactBytes: integerSetting(source, "REMOTE_AGENT_COMPACT_BYTES", 400_000, 0),
   };
 }
 

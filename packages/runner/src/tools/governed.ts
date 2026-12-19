@@ -49,7 +49,7 @@ import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_READ_TOO
 import type { EnabledSkill } from "@ownbot/db";
 import { visibleToolNames } from "./visibility.ts";
 import type { CommandActivity } from "./activity.ts";
-import type { PreparedToolAction, ToolEffect, ToolPreparationContext } from "./types.ts";
+import type { PreparedToolAction, ToolEffect, ToolPreparationContext, ToolSurface } from "./types.ts";
 import { HISTORY_TOOLS, type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedError, type ToolRegistry, toolRegistry, htmlRender, uiClose, uiShow, uiUpdate } from "./registry.ts";
 
 export type { ComposioOperation, ConnectorTools, McpConnectionTest, ToolRegistry } from "./registry.ts";
@@ -65,6 +65,7 @@ type RuntimeToolContext = {
   initiator: InitiatorKind;
   hasLease?: boolean;
   channelTask?: boolean;
+  taskThread?: boolean;
   personalTask?: boolean;
   messagingTurn?: boolean;
   cli?: boolean;
@@ -73,7 +74,8 @@ type RuntimeToolContext = {
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+  const surface: ToolSurface = taskThread ? "task" : channelTask ? "group" : initiator === "routine" ? "routine" : "chat";
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
   const outside: readonly string[] = [
@@ -95,7 +97,11 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
     ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL]),
   ];
-  return registry.filter(({ name }) => (hasLease || !leased.includes(name)) && !outside.includes(name))
+  return registry.filter(({ name, surfaces }) => {
+    if ((!hasLease && leased.includes(name)) || outside.includes(name)) return false;
+    // An unspecified channel context preserves the collaboration tools already selected for this run.
+    return !surfaces || surfaces.includes(surface) || (!taskThread && channelTask === undefined && surfaces.includes("group"));
+  })
     .map((entry) => (cli || remote) && (entry.name === INTERRUPT_AGENT_TOOL || CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name))
       ? { ...entry, exposure: "deferred" as const } : entry);
 }
@@ -110,6 +116,9 @@ export function runTools(input: {
   hasLease?: boolean;
   /** The run answers a channel task (its thread is a channel execution thread). */
   channelTask?: boolean;
+  /** Whether the thread belongs to a task, regardless of its state. */
+  taskThread?: boolean;
+  /** Whether task progress tools can act on an open task. */
   personalTask?: boolean;
   /** The run has a verified Slack or Teams origin. */
   messagingTurn?: boolean;
@@ -277,6 +286,7 @@ export function createDbEffectLedger(db: Db, scope: RunActionScope, lease?: RunL
 export type RunActionScope = ActionScope & { threadId: string; runId: string };
 
 export interface GovernedToolsOptions {
+  taskThread?: boolean;
   canRequestSecret?: boolean;
   lease?: RunLease;
   cli?: boolean;

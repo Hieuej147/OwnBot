@@ -291,3 +291,52 @@ test("a run that can use the browser learns that other conversations share it", 
     expect(instructions).toContain("Do not sign out unless asked");
   }
 });
+
+const taskExcludedTools = [
+  "schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait",
+  "task_create", "rename_thread", "create_channel", "update_channel", "ui_show", "ui_update", "ui_close", "html_render",
+];
+
+test.each([
+  [{ initiator: "person", channelTask: false }, ["task_create", "history_read", "send_message", "ui_show"], ["channel_history", "report_outcome"]],
+  [{ initiator: "routine", channelTask: false }, ["task_create", "report_outcome", "schedule_list"], ["schedule_update", "channel_history"]],
+  [{ initiator: "person", channelTask: true }, ["channel_history", "task_create"], ["history_read", "send_message", "ui_show", "report_outcome"]],
+  [{ initiator: "person", channelTask: false, messagingTurn: true }, ["rename_thread", "schedule_list"], ["history_read", "task_create", "ui_show", "attach_files"]],
+] as const)("preserves fixed tool eligibility outside personal tasks (%j)", (surface, included, excluded) => {
+  const at = runTools({ base: createToolRegistry({ schedules: {} as never }), connectors: [], policy: allow,
+    cli: true, richUi: true, hasLease: true, personalTask: false, ...surface });
+  const names = at.registry.map(({ name }) => name);
+  expect(names).toEqual(expect.arrayContaining([...included]));
+  for (const name of excluded) expect(names).not.toContain(name);
+});
+
+test("every fixed definition declares its surfaces", () => {
+  const base = createToolRegistry({
+    schedules: {} as never, sandbox: { providerKind: "docker" } as never, secretsKey: "fixture",
+    attachments: { store: {}, sandbox: {} } as never, semanticMemory: { db: {}, embedder: {} } as never,
+  });
+  const at = runTools({ base, connectors: [], policy: allow, initiator: "routine", cli: true, hasLease: true, richUi: true });
+  for (const tool of [...base, ...at.registry.filter(({ name }) => taskExcludedTools.includes(name))]) {
+    expect(tool.surfaces?.length, tool.name).toBeGreaterThan(0);
+  }
+});
+
+test.each([{},{ cli: true }, { remote: true }])("removes task-ineligible tools from the registry and guidance (%j)", async (runtime) => {
+  const base = createToolRegistry({ schedules: {} as never });
+  for (const initiator of ["person", "bot", "routine"] as const) {
+    for (const personalTask of [true, false]) {
+      const at = runTools({ ...runtime, base, connectors: [entry("fixture_connector", "deferred")], policy: allow, initiator,
+        channelTask: false, taskThread: true, personalTask, richUi: true, hasLease: true });
+      const names = at.registry.map(({ name }) => name);
+      for (const name of taskExcludedTools) {
+        expect(names).not.toContain(name);
+        expect(at.instructions).not.toContain(name);
+      }
+      expect(names).toEqual(expect.arrayContaining(["list_agents", "send_message", "interrupt_agent", "list_channels", "send_to_channel", "fixture_connector"]));
+      expect(names.includes("task_update")).toBe(personalTask);
+      expect(names.includes("task_continue")).toBe(personalTask);
+      const { tools } = await browse(at, TOOL_SEARCH, { query: "task_create" }) as { tools: Array<{ id: string }> };
+      expect(tools.map(({ id }) => id)).not.toContain("task_create");
+    }
+  }
+});

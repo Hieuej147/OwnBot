@@ -108,6 +108,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
   };
   return [
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "browser_navigate", description: 'Open a public HTTP(S) URL in the visible browser tab. Return element refs when ready, or completed downloads (including PDFs) saved in /workspace. If the result includes fallback "computer_act", use computer_observe and computer_act.',
       guidance: [SHARED_BROWSER],
       inputSchema: navigation, intent: "fetch", recordsEffect: true,
@@ -115,33 +116,39 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "navigate", ...args }, permit, context), context),
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "browser_snapshot", description: 'Read the visible tab and get element refs for browser_act. Use query to find matching controls. If loading is true, take another snapshot before deciding what the page shows. If the result includes fallback "computer_act", use computer_observe and computer_act.',
       inputSchema: DesktopSnapshotSchema, intent: "read", describe: () => ({}),
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "snapshot", ...args }, permit, context), context),
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "browser_act", description: 'Click, fill, type at the caret, or set a file input from /workspace using refs from the latest page snapshot. Frame origins appear next to frame controls. Completed downloads are saved in /workspace. Use fill_secret with a saved login name and field label to enter a credential on its saved site. Ask the owner to save logins in settings and never ask for a password in chat. If the result includes fallback "computer_act", use computer_observe and computer_act.',
       guidance: [SHARED_BROWSER],
       inputSchema: DesktopBrowserActSchema, intent: "write", describe: () => ({}),
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "act", ...args }, permit, context), context),
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "computer_observe", description: "Take a screenshot of the bot's desktop. Use its pixel coordinates with computer_act.",
       inputSchema: DesktopEmptySchema, intent: "read", describe: () => ({}),
       execute: (_, permit, context) => execute({ command: "observe" }, permit, context),
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "computer_save_screenshot", description: "Save a screenshot of the visible bot desktop, including its browser, in /workspace. To share it in chat, pass the returned path to attach_files.",
       inputSchema: DesktopEmptySchema, intent: "write", describe: () => ({}),
       execute: (_, permit, context) => execute({ command: "observe", save: true }, permit, context),
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "computer_act", description: "Interact with the desktop using pixel coordinates, clicks, scrolling, typing and key combinations. Use open_app with app browser to focus or open the managed browser.",
       guidance: [SHARED_BROWSER],
       inputSchema: DesktopActSchema, intent: "write", describe: () => ({}),
       execute: (args, permit, context) => execute({ command: "actions", ...args }, permit, context),
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "request_takeover", description: "Ask the owner to take over the live desktop. Waits for the owner to choose I’m done or Skip.",
       inputSchema: DesktopEmptySchema, intent: "read", describe: () => ({}),
       execute: (_, permit, context) => execute({ command: "takeover" }, permit, context),

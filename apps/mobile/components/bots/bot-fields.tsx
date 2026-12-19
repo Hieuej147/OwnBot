@@ -1,5 +1,5 @@
 import { BOT_DESCRIPTION_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH, BOT_NAME_MAX_LENGTH, BOT_TITLE_MAX_LENGTH, BusyMessageModeSchema, CLI_APPROVAL_LIMIT,
-  PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId } from "@ownbot/contracts";
+  PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId, type RemoteAgentIdentity } from "@ownbot/contracts";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { testRemoteAgent } from "../../lib/bots/api";
@@ -16,23 +16,24 @@ export function GeneralFields({ form, disabled, update }: FieldsProps) {
   return <>
     <TextField label="Name" testID="bot-name" value={form.name} editable={!disabled} maxLength={BOT_NAME_MAX_LENGTH} onChangeText={(name) => update({ name })} />
     {form.kind === "agui_remote" && <TextField label="Title" value={form.title} editable={!disabled} maxLength={BOT_TITLE_MAX_LENGTH}
-      note="The agent is told its name, title and description as its role with every message." onChangeText={(title) => update({ title })} />}
+      note="The title appears on the bot profile." onChangeText={(title) => update({ title })} />}
     <TextField label="Description" testID="bot-description" lines={3} value={form.description} editable={!disabled} maxLength={BOT_DESCRIPTION_MAX_LENGTH}
       placeholder="What this bot is for" onChangeText={(description) => update({ description })} />
   </>;
 }
 
 export function InstructionFields({ form, disabled, update, lines }: FieldsProps & { lines: number }) {
+  if (form.kind === "agui_remote") return null;
   return <TextField label="Instructions" testID="bot-instructions" lines={lines} value={form.instructions} editable={!disabled}
-    maxLength={BOT_INSTRUCTIONS_MAX_LENGTH} onChangeText={(instructions) => update({ instructions })}
-    note={form.kind === "agui_remote" ? "OwnBot sends these instructions to the external agent with every run." : undefined} />;
+    maxLength={BOT_INSTRUCTIONS_MAX_LENGTH} onChangeText={(instructions) => update({ instructions })} />;
 }
 
-export function RuntimeFields({ form, disabled, update, creating, locked, botId, keyText, setKeyText, keySaved }: FieldsProps & {
+export function RuntimeFields({ form, disabled, update, creating, locked, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
   creating: boolean;
   /** A member's bot keeps the runtime the host gave it. */
   locked: boolean;
   botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
+  onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
 }) {
   const member = useMember();
   const owner = useRole() === "owner";
@@ -57,7 +58,7 @@ export function RuntimeFields({ form, disabled, update, creating, locked, botId,
     {!locked && !member && <SelectField label="Runs on" testID="bot-runtime" value={form.kind} disabled={disabled} onChange={(kind) => update({ kind })}
       options={[{ value: "cli", label: "Provider CLI" }, { value: "agui_remote", label: "External AG-UI agent" }]} />}
     {remote ? !locked && !member && <RemoteFields form={form} disabled={disabled} update={update} botId={botId}
-      keyText={keyText} setKeyText={setKeyText} keySaved={keySaved} /> : <>
+      keyText={keyText} setKeyText={setKeyText} keySaved={keySaved} onIdentity={creating ? onIdentity : undefined} /> : <>
       {!locked && <SelectField label="Provider" testID="bot-provider" value={form.provider ?? ""} disabled={disabled || (creating && !providers.data?.length)}
         options={listed.map((id) => ({ value: id as ProviderId | "", label: PROVIDER_NAMES[id] }))}
         error={creating && providers.isError ? "Could not load providers. Check your connection." : undefined}
@@ -98,8 +99,9 @@ export function BehaviorFields({ form, disabled, update }: FieldsProps) {
   </>;
 }
 
-function RemoteFields({ form, disabled, update, botId, keyText, setKeyText, keySaved }: FieldsProps & {
+function RemoteFields({ form, disabled, update, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
   botId: string | undefined; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
+  onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
 }) {
   const { request } = useSession();
   const [test, setTest] = useState<{ ok?: boolean; text: string }>();
@@ -108,6 +110,7 @@ function RemoteFields({ form, disabled, update, botId, keyText, setKeyText, keyS
     try {
       const result = await testRemoteAgent(request, { endpointUrl: form.endpointUrl.trim(), ...(botId ? { botId } : {}),
         ...(keyText ? { credential: { header: form.secretHeader.trim(), value: keyText } } : {}) });
+      if (result.ok && result.identity) onIdentity?.(result.identity, form.endpointUrl.trim());
       setTest(result.ok ? { ok: true, text: "The agent answered." } : { ok: false, text: agentProblem(result.reason) });
     } catch { setTest({ ok: false, text: "Could not test the connection. Check your connection and try again." }); }
   }

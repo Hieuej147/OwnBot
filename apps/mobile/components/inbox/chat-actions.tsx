@@ -108,7 +108,7 @@ export function ChatActions({ thread, onClose, onArchived, onMarkUnread, context
       <TextField label="Chat name" testID="chat-name" autoFocus value={title} maxLength={200} editable={!busy} onChangeText={setTitle} />
       <Button label="Save" testID="chat-name-save" disabled={busy || !title.trim()} onPress={() => { void rename(); }} />
     </View> : confirming ? <View className="gap-3 px-3 py-1">
-      <Text className="text-foreground">The chat leaves your list. The host keeps its history.</Text>
+      <Text className="text-foreground">The chat leaves your list. The host keeps its history. An external agent is asked to delete its own data for this chat.</Text>
       <Button label="Archive chat" testID="chat-archive-confirm" disabled={busy} onPress={() => { void archive(); }} />
       <Button label="Cancel" secondary disabled={busy} onPress={onClose} />
     </View> : <>

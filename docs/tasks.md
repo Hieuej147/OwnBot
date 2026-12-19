@@ -51,4 +51,4 @@ Scheduled wake times and queued starts survive a host restart. Overdue work can 
 
 ## Limits on creating tasks
 
-Bots and [routines](routines.md#create-tasks-from-a-check-in) can keep up to 20 open or saved tasks per person across their bots. Mark a task done or archive it to free a slot. Tasks you create yourself are outside this cap. A task you create can hand work to another task. Tasks created by a bot or routine cannot create more tasks.
+Bots and [routines](routines.md#create-tasks-from-a-check-in) can keep up to 20 open or saved tasks per person across their bots. Mark a task done or archive it to free a slot. Tasks you create yourself are outside this cap. A task can ask another bot for help through bot messaging. To create a separate task or set up a repeating routine, start from a chat. A task that needs to wait can use `task_continue`.

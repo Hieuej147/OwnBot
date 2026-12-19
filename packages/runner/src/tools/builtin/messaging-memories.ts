@@ -25,6 +25,7 @@ function unavailable(status: "direct" | "unavailable"): never {
 }
 
 export const messagingRemember = defineTool({
+  surfaces: ["chat", "task", "routine", "group"],
   name: MESSAGING_REMEMBER_TOOL,
   description: `Save a durable fact for this messaging binding immediately. Each fact can be up to ${MESSAGING_MEMORY_MAX_CHARACTERS} characters. A binding keeps up to ${MESSAGING_MEMORY_LIMIT} facts. Use this only in a channel conversation.`,
   inputSchema: MessagingRememberInputSchema,
@@ -41,6 +42,7 @@ export const messagingRemember = defineTool({
 });
 
 export const messagingForgetMemory = defineTool({
+  surfaces: ["chat", "task", "routine", "group"],
   name: MESSAGING_FORGET_MEMORY_TOOL,
   description: "Delete a fact from this messaging binding immediately. Use its id from the saved memory list. Use this only in a channel conversation.",
   inputSchema: MessagingForgetMemoryInputSchema,

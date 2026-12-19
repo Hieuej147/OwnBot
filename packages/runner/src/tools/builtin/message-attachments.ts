@@ -77,6 +77,7 @@ export async function collectAttachments(
 
 export function createAttachFiles(storage: AttachmentStorage) {
   return defineTool({
+    surfaces: ["chat", "task", "routine", "group"],
     name: ATTACH_FILES_TOOL,
     description: "Attach files from this bot’s /workspace to the current chat reply. Pass workspace-relative paths or absolute paths inside /workspace. Up to ten files per reply. Images appear inline and other files are downloadable.",
     guidance: ["Use attach_files to share files you created for the user. For a screenshot of the visible desktop or browser, use computer_save_screenshot and attach the path it returns."],

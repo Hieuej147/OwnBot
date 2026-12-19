@@ -12,7 +12,7 @@ import { plainTaskPreview, taskFailureReason, taskPendingMessage } from "./task-
 const reportEvent = and(eq(events.type, "CUSTOM"), isNull(events.runId), sql`${events.payload}->>'name' = ${TASK_REPORT_EVENT}`);
 
 /** The origin's row lock orders reports with its other thread events, without joining its message branch. */
-export async function lockTaskReportOrigin(tx: DbTransaction, userId: string, threadId: string) {
+async function lockTaskReportOrigin(tx: DbTransaction, userId: string, threadId: string) {
   const [origin] = await tx.select({ id: threads.id, head: threads.headMessageId }).from(threads)
     .innerJoin(bots, and(eq(bots.id, threads.botId), botAccessCondition(userId)))
     .where(and(eq(threads.userId, userId), eq(threads.id, threadId))).for("no key update", { of: threads });

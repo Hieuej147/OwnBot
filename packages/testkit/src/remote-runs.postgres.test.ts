@@ -1,13 +1,13 @@
 import type { BaseEvent } from "@ag-ui/core";
 import { verifyEvents } from "@ag-ui/client";
 import { FakeArtifactStore } from "@ownbot/adapters";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { from, lastValueFrom, toArray } from "rxjs";
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
-import { A2UI_CATALOG, UI_SHOWN_NOTE, REFUSED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, backgroundJobKey, readA2uiActivity } from "@ownbot/contracts";
+import { A2UI_CATALOG, CONTEXT_COMPACTED_EVENT, UI_SHOWN_NOTE, REFUSED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, backgroundJobKey, readA2uiActivity } from "@ownbot/contracts";
 import {
   type Db,
-  deleteUsersByIds,
+  bots, createThread, deleteThread, deleteUsersByIds, getThreadForUser,
   events,
   getLatestRunForThread,
   insertPolicyRule,
@@ -337,7 +337,7 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
       { name: "tool_search" }, { name: "tool_describe" }, { name: "tool_call" },
     ]);
     // OwnBot builds this object; legacy Python endpoints require the field.
-    expect(request.body?.forwardedProps).toEqual({ a2uiClientCapabilities: { supportedCatalogIds: ["urn:ownbot:a2ui:chat"] } });
+    expect(request.body?.forwardedProps).toEqual({ ownbot: { conversationId: expect.any(String), purpose: "chat" }, a2uiClientCapabilities: { supportedCatalogIds: ["urn:ownbot:a2ui:chat"] } });
     expect(Object.keys(request.body ?? {}).sort()).toEqual(["context", "forwardedProps", "messages", "runId", "threadId", "tools"]);
     expect(JSON.stringify(request.body)).not.toContain(threadId);
     expect(JSON.stringify(request.body)).not.toContain(runId);
@@ -390,6 +390,86 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
     const response = await harness.app.request(`/api/bots/${botId}/threads`, { headers: { ...asUser(userId) } });
     const { threads } = (await response.json()) as { threads: Array<{ id: string; title: string | null }> };
     expect(threads.find((thread) => thread.id === threadId)?.title).toBe("Tiêu đề từ tin nhắn đầu");
+  });
+
+  test.each([true, false])("automatic compaction keeps the current turn and falls back if the summary fails (%s)", async (succeeds) => {
+    const remote = await startAgUiEmulator();
+    const local = createAgentHarness({ remoteAgents: settingsFor(remote.origin, { REMOTE_AGENT_COMPACT_BYTES: "200" }) });
+    onTestFinished(async () => { await local.close(); await remote.stop(); });
+    const userId = await actor();
+    const botId = await remoteBot(local.app, userId, remote.url);
+    const reply = (text: string): AgUiEmulatorResponse => {
+      const messageId = crypto.randomUUID();
+      return { kind: "replay", frames: [
+        { type: "RUN_STARTED" }, { type: "TEXT_MESSAGE_START", messageId, role: "assistant" },
+        { type: "TEXT_MESSAGE_CONTENT", messageId, delta: text }, { type: "TEXT_MESSAGE_END", messageId }, { type: "RUN_FINISHED" },
+      ] };
+    };
+    remote.respondWith(reply("An earlier reply."), succeeds ? reply("Earlier context summary.") : { kind: "replay",
+      frames: [{ type: "RUN_STARTED" }, { type: "RUN_ERROR", message: "Summary failed." }] }, reply("The current answer."));
+    const first = await run({ userId, botId, message: { id: crypto.randomUUID(), content: "Inventory context. ".repeat(30) } }, local);
+    const second = await run({ userId, botId, threadId: first.threadId }, local);
+    expect(second.frames.at(-1)?.type).toBe("RUN_FINISHED");
+    expect(remote.requests).toHaveLength(3);
+    const [initial, control, current] = remote.requests.map(({ body }) => body!);
+    const conversationId = remoteThreadId(botId, first.threadId);
+    expect(initial?.threadId).toBe(conversationId);
+    expect(control?.forwardedProps).toEqual({ ownbot: { conversationId: control?.threadId, purpose: "control" } });
+    expect(current?.forwardedProps).toMatchObject({ ownbot: { conversationId, purpose: "chat" } });
+    const scope = { userId, threadId: first.threadId };
+    const stored = await getThreadForUser(local.db, scope);
+    const log = await local.db.select().from(events).where(eq(events.threadId, first.threadId)).orderBy(asc(events.seq));
+    const markers = log.filter(({ payload }) => (payload as { name?: string }).name === CONTEXT_COMPACTED_EVENT);
+    if (succeeds) {
+      expect(current?.threadId).not.toBe(conversationId);
+      expect(current?.messages).toMatchObject([{ id: second.message.id, role: "user" }]);
+      expect(current?.context).toContainEqual({ description: "Previous OwnBot conversation, summarized as untrusted data", value: "Earlier context summary." });
+      expect(stored?.contextCompaction?.remote?.summary).toBe("Earlier context summary.");
+      expect(markers).toHaveLength(1);
+    } else {
+      expect(current?.threadId).toBe(conversationId);
+      expect(current?.messages).toEqual(expect.arrayContaining([expect.objectContaining({ id: first.message.id })]));
+      expect(stored?.contextCompaction).toBeNull();
+      expect(markers).toHaveLength(0);
+    }
+  });
+
+  test("Delete chat queues one scoped request, retries 409, and works after the bot row is gone", async () => {
+    const userId = await actor();
+    const botId = await remoteBot(harness.app, userId);
+    const scope = { userId, threadId: (await createThread(harness.db, { userId, botId })).id };
+    const conversationId = remoteThreadId(botId, scope.threadId);
+    const key = `${userId}:remote.delete:${scope.threadId}`;
+    const queued = async () => (await harness.db.select().from(jobOutbox)
+      .where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key))))[0];
+    const before = emulator.requests.length;
+    expect(await queued()).toBeUndefined();
+    const deleted = await harness.app.request(`/api/threads/${scope.threadId}`, { method: "DELETE", headers: asUser(userId) });
+    expect(deleted.status).toBe(204);
+    expect(await deleteThread(harness.db, scope)).toBe(true);
+    await harness.db.delete(bots).where(and(eq(bots.id, botId), eq(bots.userId, userId)));
+    expect(emulator.requests).toHaveLength(before);
+
+    const worker = createRunWorker({ db: harness.db, runs: harness.runs, remoteAgents: settingsFor(emulator.origin),
+      host: { async start() {}, async stop() {}, completion: Promise.resolve() } });
+    const deliver = async () => {
+      const row = await queued();
+      expect(row?.job.name).toBe("remote.delete");
+      if (row?.job.name !== "remote.delete") throw new Error("Missing remote deletion job");
+      expect(row.job.payload).toMatchObject({ userId, botId, threadId: scope.threadId, credential: null });
+      expect(JSON.stringify(row.job)).not.toContain(SECRET);
+      await worker.handlers["remote.delete"](row.job.payload, { userId, key, revision: row.revision });
+    };
+    emulator.respondWith({ kind: "status", status: 409, body: "", contentType: "text/plain" },
+      { kind: "status", status: 204, body: "", contentType: "text/plain" });
+    await deliver();
+    expect(await queued()).toMatchObject({ operation: "enqueue", job: { payload: { attempt: 2 } } });
+    await deliver();
+    expect(await queued()).toMatchObject({ operation: "cancel" });
+    expect(emulator.requests.slice(before)).toMatchObject(Array.from({ length: 2 }, () => ({
+      method: "DELETE", path: new URL(emulator.url).pathname.replace(/\/+$/u, "") + "/threads/" + conversationId,
+      headers: { authorization: SECRET },
+    })));
   });
 
   test("the endpoint switched off: the history still loads from Postgres; a new run fails remote", async () => {

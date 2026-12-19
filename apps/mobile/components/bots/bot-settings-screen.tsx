@@ -55,7 +55,7 @@ function BotSettings({ bot }: { bot: BotOverview }) {
         <Text className="text-center text-muted-foreground">{runtime}</Text>
       </View>
       {editable && <RowGroup>
-        {(Object.keys(botSections) as BotSection[]).map((section) => <Row key={section} {...botSections[section]} testID={`bot-${section}`}
+        {(Object.keys(botSections) as BotSection[]).filter((section) => bot.runtime.kind !== "agui_remote" || section !== "instructions").map((section) => <Row key={section} {...botSections[section]} testID={`bot-${section}`}
           onPress={() => router.push({ pathname: "/bot/[botId]/[section]", params: { botId: bot.id, section } })} />)}
       </RowGroup>}
       <RowGroup>

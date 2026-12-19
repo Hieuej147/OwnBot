@@ -102,7 +102,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("bot reasoning settings", (
       if (display === "off") expect(JSON.stringify(log)).not.toContain("private-thought");
       if (remote) {
         // OwnBot's own object: the A2UI catalog it renders, never the provider state.
-        expect(emulator!.requests.at(-1)?.body?.forwardedProps).toEqual({ a2uiClientCapabilities: { supportedCatalogIds: ["urn:ownbot:a2ui:chat"] } });
+        expect(emulator!.requests.at(-1)?.body?.forwardedProps).toEqual({ ownbot: { conversationId: expect.any(String), purpose: "chat" }, a2uiClientCapabilities: { supportedCatalogIds: ["urn:ownbot:a2ui:chat"] } });
       }
     }
   });

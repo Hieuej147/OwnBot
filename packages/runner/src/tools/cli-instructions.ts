@@ -1,7 +1,7 @@
 import { HTML_RENDER_TOOL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, LIST_BOT_PEERS_TOOL, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_SEARCH, ownBotToolNamespace, type ProviderId } from "@ownbot/contracts";
 
 /** How each CLI finds and calls OwnBot tools, added to its instructions. */
-export function cliToolInstructions(provider: ProviderId, tools: readonly { name: string }[]): string {
+export function cliToolInstructions(provider: ProviderId | undefined, tools: readonly { name: string }[]): string {
   const offered = new Set(tools.map(({ name }) => name));
   if (!offered.size) return "";
   const catalog = offered.has(TOOL_SEARCH) && offered.has(TOOL_CALL);
@@ -26,7 +26,7 @@ export function cliToolInstructions(provider: ProviderId, tools: readonly { name
       : "",
     provider === "opencode"
       ? `Inside execute, only listed tools are available under ${namespaces.map((name) => `tools.${name}`).join(" and ")}.${catalog
-        ? ' For a catalog-only tool, call tools.ownbot.tool_call with the dotted id, such as { id: "ownbot.schedule_list", arguments: {} }. Use the namespace for the tool and its id from tool_search.'
+        ? ' For a catalog-only tool, call tools.ownbot.tool_call with the dotted id returned by tool_search.'
         : ""}`
       : "",
     provider === "grok" && catalog

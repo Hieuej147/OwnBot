@@ -30,7 +30,7 @@ export async function queueBotWelcome(db: Db | DbTransaction, input: { userId: s
     await storeExecutionIntent(tx, scope, ExecutionIntentSchema.parse({
       version: 1,
       bot: {
-        id: bot.id, instructions: bot.instructions, modelId: bot.modelId, runtimeKind: bot.runtimeKind, provider: bot.provider,
+        id: bot.id, instructions: bot.runtimeKind === "agui_remote" ? "" : bot.instructions, modelId: bot.modelId, runtimeKind: bot.runtimeKind, provider: bot.provider,
         runtimeEndpointUrl: bot.runtimeEndpointUrl, thinkingLevel: bot.thinkingLevel, reasoningDisplay: bot.reasoningDisplay, memberEdited: bot.memberEdited,
       },
       initiator: "person", continuesRoutine: false,

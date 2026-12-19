@@ -165,7 +165,7 @@ export async function reviewMemory(
   const canReviewMemories = !remote || sharing?.has("memory") === true;
   const skillLearning = !remote || sharing?.has("skills") ? read.skillLearning : undefined;
   const { system, user, conversation, turnIds, versions } = memoryReviewPrompt({ ...read, skillLearning,
-    bot: remote && !sharing?.has("prompt") ? { ...bot, instructions: "" } : bot,
+    bot: remote ? { ...bot, description: "", instructions: "" } : bot,
     memories: canReviewMemories ? read.memories : [],
   });
   let answer: ReturnType<typeof parseReviewAnswer>;

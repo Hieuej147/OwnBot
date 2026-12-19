@@ -83,6 +83,7 @@ const ownRoutines = (rows: Schedule[], botId: string) => rows.filter((row) => ro
 export function createScheduleTools(schedules: ScheduleService): RegisteredTool[] {
   return [
     defineTool({
+      surfaces: ["chat", "routine", "group"],
       name: "schedule_create",
       description:
         'Create a reminder or recurring job for this bot in this conversation. Use for "remind me in 10 minutes" or "every morning send a summary". Repeats: cron (5 fields, optional IANA timezone) or every + unit. One-shot: runAt (ISO datetime with offset), delayMinutes or delaySeconds. prompt is what the bot is asked when it runs.',
@@ -98,6 +99,7 @@ export function createScheduleTools(schedules: ScheduleService): RegisteredTool[
       },
     }),
     defineTool({
+      surfaces: ["chat", "routine", "group"],
       name: SCHEDULE_UPDATE_TOOL,
       description: "Update a routine belonging to this bot. Use schedule_list to get its routineId.",
       inputSchema: z.object({
@@ -119,6 +121,7 @@ notify: z.boolean().optional().describe("Whether routine runs should send notifi
       },
     }),
     defineTool({
+      surfaces: ["chat", "routine", "group"],
       name: "schedule_list",
       description: "List this bot's schedules (routines), enabled and disabled.",
       inputSchema: z.object({}).strict(),
@@ -132,6 +135,7 @@ notify: z.boolean().optional().describe("Whether routine runs should send notifi
       },
     }),
     defineTool({
+      surfaces: ["chat", "routine", "group"],
       name: "schedule_cancel",
       description: "Cancel (delete) one of this bot's schedules by routineId, or by its exact name.",
       inputSchema: z

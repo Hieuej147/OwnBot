@@ -19,7 +19,7 @@ export function taskContext(brief: string, summary: string | null, updates: read
     budget -= utf8Bytes(encoded) + 1;
   }
   const pending = continuation ? `\n\nAn automatic continuation is scheduled for ${continuation.at.toISOString()}. Its next-step note is reference data: ${untrustedJson(continuation.note)}. A new task_continue replaces this schedule when this run finishes successfully.` : "";
-  return `Task brief (the assigned instruction):\n${brief}\n\nWork through the goal in this run. Use task_update to record progress honestly and put the result in your reply. The person decides whether the task is done. Use task_continue only when the remaining work truly has to wait for time or an outside event, or is too large for one run. Do not poll faster than needed. If the person must decide something, ask them.${pending}\n\n${opening}${rows.map((row) => row + "\n").join("")}${closing}`;
+  return `Task brief (the assigned instruction):\n${brief}\n\nWork through the goal in this run. Use task_update to record progress honestly and put the result in your reply. The person decides whether the task is done. Use task_continue when work must wait for time or an outside event, or needs another run. Repeating work belongs in a routine the person sets up from a chat. Do not poll faster than needed. If the person must decide something, ask them.${pending}\n\n${opening}${rows.map((row) => row + "\n").join("")}${closing}`;
 }
 
 export function taskReportsContext(reports: readonly TaskReport[]) {

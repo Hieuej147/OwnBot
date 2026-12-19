@@ -7,7 +7,7 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
 } from "@ownbot/contracts";
 import {
-  CHANGE_CHANNEL, appendMessages, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
+  CHANGE_CHANNEL, appendMessages, openBotWait, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
   archiveBot, dispatchTaskContinuation, finishRun, getTaskContinuationReceipt, requestTaskContinuation, settleRunningRuns,
   enqueueChatMessage, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
   recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError,
@@ -261,9 +261,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       { response: { kind: "tool-calls", calls } },
       { response: { kind: "stream", chunks: ["Suggestions are ready."] } },
     ]);
-    const task = await at.add();
-    const run = await at.start(task);
-    await at.continueRun(task.threadId, run.id);
+    const origin = await createThread(at.db, { userId: at.userId, botId: at.bot.id, title: "Planning chat" });
+    const chat = await at.chat(origin.id, "Suggest follow-up tasks.");
+    await at.continueRun(origin.id, chat.runId);
+    await chat.finished;
     const suggestions = TaskListSchema.parse(await (await at.call("GET", "/api/tasks?scope=up_next")).json()).tasks;
     expect(suggestions).toHaveLength(BOT_TASK_OPEN_LIMIT);
     expect(suggestions.every((row) => row.status === "saved" && row.suggestedByBotId === at.bot.id)).toBe(true);
@@ -344,6 +345,46 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(task).toMatchObject({ originThreadId: origin.id });
     return { origin, task: task!, runId: chat.runId };
   }
+
+  test("routine creation and retargeting hide task execution threads", async () => {
+    const at = await setup();
+    const saved = await at.add(false);
+    const ordinary = await at.call("POST", "/api/routines", { botId: at.bot.id, name: "Inventory",
+      prompt: "Check the inventory.", crons: ["0 9 * * *"], timezone: "UTC" });
+    const { schedule } = ScheduleResponseSchema.parse(await ordinary.json());
+    for (const threadId of [saved.threadId, crypto.randomUUID()]) {
+      const create = await at.call("POST", "/api/routines", { botId: at.bot.id, threadId, name: "Check costs",
+        prompt: "Check the costs.", crons: ["0 9 * * *"], timezone: "UTC" });
+      const change = await at.call("PATCH", `/api/routines/${schedule.id}`, { threadId });
+      for (const response of [create, change]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "not_found" });
+      }
+    }
+  });
+
+  test("the task repository refuses children even for a task the person created", async () => {
+    const at = await setup();
+    const task = await at.add();
+    const run = await at.start(task);
+    const fromRun = { userId: at.userId, threadId: task.threadId, runId: run.id };
+    const lease = await claimRunLease(at.db, { ...fromRun, owner: crypto.randomUUID(), durationMs: 30_000 });
+    if (!lease || typeof lease === "string") throw new Error("Task run was not claimed");
+    expect(await createTask(at.db, { userId: at.userId, botId: at.bot.id, fromRun, lease,
+      text: "Review the supporting documents.", start: false })).toBeUndefined();
+  });
+
+  test("a running task cannot wait for a routine in another chat", async () => {
+    const at = await setup([answer("First result.")]);
+    const task = await at.add();
+    const run = await at.start(task);
+    await at.continueRun(task.threadId, run.id);
+    const created = await at.call("POST", "/api/routines", { botId: at.bot.id, name: "Inventory",
+      prompt: "Check the inventory.", crons: ["0 9 * * *"], timezone: "UTC" });
+    const { schedule } = ScheduleResponseSchema.parse(await created.json());
+    expect(await openBotWait(at.db, { userId: at.userId, botId: at.bot.id, threadId: task.threadId,
+      runId: run.id, note: "Check later.", scheduleId: schedule.id })).toEqual({ status: "task_thread" });
+  });
 
   test("a continuation waits without reporting, then admits one fresh turn carrying the next step", async () => {
     const at = await setup([taskCall, answer("I started it."), continuationCall(nextStep, "The first draft is saved."),

@@ -87,3 +87,24 @@ test("Test shows the event names on success and fixed words on failure", async (
   });
   expect(text(mounted.container)).toContain("The agent refused the request.");
 });
+
+test("a remote connection fills empty create fields and preserves the person's edits", async () => {
+  mounted = await mount(createElement(BotEditor, { bot: null, onSave: vi.fn() }));
+  await click(mounted.container.querySelector<HTMLInputElement>('input[value="agui_remote"]')!);
+  expect(text(mounted.container)).not.toContain("Instructions (system prompt)");
+  const name = field<HTMLInputElement>(mounted.container, "Name");
+  const description = field<HTMLTextAreaElement>(mounted.container, "What should this bot help with?");
+  await type(field(mounted.container, "Agent endpoint URL"), "https://agent.example/");
+  let finish!: (result: { ok: boolean; events: string[]; identity: { name: string; description: string } }) => void;
+  remote.testRemoteAgent.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  await click(button(mounted.container, "Test"));
+  await type(name, "My ledger");
+  await settled(() => finish({ ok: true, events: ["RUN_STARTED"], identity: { name: "Agent", description: "Tracks expenses." } }));
+  expect(name.value).toBe("My ledger");
+  expect(description.value).toBe("Tracks expenses.");
+  await settled(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(description, "Team expenses only.");
+    description.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  expect(description.value).toBe("Team expenses only.");
+});

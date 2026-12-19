@@ -30,6 +30,8 @@ export type AgUiEmulatorResponse =
   | { kind: "status"; status: number; contentType: string; body: string };
 
 export interface AgUiEmulatorRequest {
+  method: string | undefined;
+  path: string | undefined;
   headers: IncomingHttpHeaders;
   /** The posted body, parsed; null when it was not JSON. */
   body: Record<string, unknown> | null;
@@ -128,6 +130,8 @@ export async function startAgUiEmulator(...initial: AgUiEmulatorResponse[]): Pro
         body = null;
       }
       const record: AgUiEmulatorRequest = {
+        method: req.method,
+        path: req.url,
         headers: req.headers,
         body,
         validInput: RunAgentInputSchema.safeParse(body).success,

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { createSecretStore } from "@ownbot/adapters";
-import { deleteUsersByIds, getBotForUser } from "@ownbot/db";
+import { and, eq } from "drizzle-orm";
+import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
+import { createSecretStore, SecretStoreError } from "@ownbot/adapters";
+import { archiveThread, bots, createThread, deleteThread, deleteUsersByIds, getBotForUser, jobOutbox } from "@ownbot/db";
 import { parseRemoteAgentSettings } from "@ownbot/runner/env.ts";
 import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -67,11 +69,11 @@ describe.skipIf(!enabled)("remote bot secret (Postgres, emulator)", () => {
     { type: "RUN_FINISHED" },
   ] });
 
-  test("the bot's key and role reach its agent; the host credential is not sent with it", async () => {
+  test("the bot's key and display name reach its agent; the host credential is not sent with it", async () => {
     const userId = await actor();
     const secretId = await secret(userId);
     const created = await remoteBot(userId, { endpointUrl: emulator.url, secretId, secretHeader: "X-Api-Key" },
-      { title: "Finance Operations", description: "Tracks team expenses." });
+      { title: "Finance Operations", description: "Tracks team expenses.", instructions: "Private standing instructions." });
     expect(created.status).toBe(201);
     const { bot } = (await created.json()) as { bot: { id: string; runtime: Record<string, unknown> } };
     expect(bot.runtime).toEqual({ kind: "agui_remote", endpointUrl: emulator.url, secretId, secretHeader: "X-Api-Key" });
@@ -87,10 +89,11 @@ describe.skipIf(!enabled)("remote bot secret (Postgres, emulator)", () => {
     const request = emulator.requests[before]!;
     expect(request.headers["x-api-key"]).toBe(KEY);
     expect(request.headers.authorization).toBeUndefined();
-    expect(request.body?.context).toEqual(expect.arrayContaining([{
-      description: "OwnBot bot role",
-      value: expect.stringMatching(/^You are Ledger, Finance Operations\. Tracks team expenses\./),
-    }]));
+    expect(request.body?.context).toEqual(expect.arrayContaining([
+      { description: "OwnBot bot name", value: "Ledger" },
+      { description: "OwnBot host guidance", value: expect.any(String) },
+    ]));
+    expect(JSON.stringify(request.body?.context)).not.toMatch(/OwnBot bot role|OwnBot bot instructions|Finance Operations|Tracks team expenses|Private standing instructions/);
   });
 
   test("a bot cannot name another user's secret, nor a secret without its header", async () => {
@@ -131,6 +134,37 @@ describe.skipIf(!enabled)("remote bot secret (Postgres, emulator)", () => {
     const released = await call(userId, "PATCH", `/api/bots/${botId}`, { runtime: { kind: "agui_remote", endpointUrl: emulator.url } });
     expect(released.status).toBe(200);
     expect((await call(userId, "DELETE", `/api/secrets/${secretId}`)).status).toBe(204);
+  });
+
+  test("a deleted bot's cleanup drops a missing saved credential without trying the host key", async () => {
+    const userId = await actor();
+    const secretId = await secret(userId);
+    const created = await remoteBot(userId, { endpointUrl: emulator.url, secretId, secretHeader: "X-Api-Key" });
+    const botId = ((await created.json()) as { bot: { id: string } }).bot.id;
+    const { id: threadId } = await createThread(harness.db, { userId, botId });
+    await archiveThread(harness.db, { userId, threadId });
+    expect(await deleteThread(harness.db, { userId, threadId })).toBe(true);
+    await harness.db.delete(bots).where(and(eq(bots.id, botId), eq(bots.userId, userId)));
+    expect((await call(userId, "DELETE", `/api/secrets/${secretId}`)).status).toBe(204);
+    const key = `${userId}:remote.delete:${threadId}`;
+    const scope = and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key));
+    const [row] = await harness.db.select().from(jobOutbox).where(scope);
+    if (row?.job.name !== "remote.delete") throw new Error("Missing remote deletion job");
+    expect(row.job.payload.credential).toEqual({ userId, secretId, header: "X-Api-Key" });
+    expect(JSON.stringify(row.job)).not.toContain(KEY);
+    const before = emulator.requests.length;
+    const worker = createRunWorker({ db: harness.db, runs: harness.runs,
+      remoteAgents: parseRemoteAgentSettings({
+        REMOTE_AGENT_PRIVATE_ORIGINS: emulator.origin,
+        REMOTE_AGENT_CREDENTIALS: JSON.stringify({ [emulator.origin]: { header: "Authorization", value: ENV_KEY } }),
+      }),
+      remoteSecrets: { load: async () => { throw new SecretStoreError("not_found"); } },
+      host: { async start() {}, async stop() {}, completion: Promise.resolve() },
+    });
+    await worker.handlers["remote.delete"](row.job.payload, { userId, key, revision: row.revision });
+    const [retired] = await harness.db.select().from(jobOutbox).where(scope);
+    expect(retired?.operation).toBe("cancel");
+    expect(emulator.requests).toHaveLength(before);
   });
 
   test("Test button: a typed key, the bot's saved key for its origin only, and failures", async () => {

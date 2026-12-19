@@ -1,12 +1,13 @@
 import { withInboundPayload } from "./inbound-payload.ts";
 import type { ActionGateway, ActionScope } from "@ownbot/adapter-kit";
-import { type InternalMessageRole, PROVIDER_ACTIVITY_TOOL, isRichUiTool, storedCallTarget } from "@ownbot/contracts";
+import { type ContextCompactionState, type InternalMessageRole, utf8Bytes, PROVIDER_ACTIVITY_TOOL, isRichUiTool, storedCallTarget } from "@ownbot/contracts";
 import { isSubagentMessage, readMessageContent, toAgUiMessage } from "@ownbot/core";
 import { type RemoteResumed, checkMessagingRunSource, executionThreadChannel, findMemberBot, getAccessibleBot, getChannelForUser,
   insertUsageRecord, loadMessages, withRunLease } from "@ownbot/db";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { describeIncomingAttachments, remoteAttachmentParts } from "../services/attachment-delivery.ts";
 import type { RemoteDataKind } from "../env.ts";
+import { cliToolInstructions } from "../tools/cli-instructions.ts";
 import type { GovernedToolSet } from "../tools/governed.ts";
 import type { RemoteResume, RunInput, RunMessage } from "./agent-runtime.ts";
 import { remoteDial } from "./remote-runtime.ts";
@@ -79,6 +80,11 @@ export function runtimeMessages(rows: readonly StoredRow[]): RunMessage[] {
   });
 }
 
+export function remoteCheckpointIndex(history: readonly StoredRow[], state: ContextCompactionState | null, epoch: number) {
+  const remote = state?.provider === "agui_remote" ? state.remote : undefined;
+  return remote?.epoch === epoch ? history.findIndex(({ id }) => id === remote.afterMessageId) : -1;
+}
+
 export function createRunInput(options: {
   deps: RunExecutorDeps;
   input: ExecuteRunInput;
@@ -93,25 +99,53 @@ export function createRunInput(options: {
   tools: GovernedToolSet;
   offered: ReadonlySet<string>;
   toolInstructions: string;
+  pinnedSkills?: boolean;
+  remoteEpoch?: number;
+  autoCompact?: {
+    threshold: number;
+    summarize(messages: RunMessage[], afterMessageId: string, previous?: string): Promise<ContextCompactionState | undefined>;
+  };
 }): Promise<RunInput> {
   const { deps, input, actionScope, gateway, verifyLease, remoteAnswers, signal, remote, tools, offered, toolInstructions } = options;
   const { db } = deps;
+  const guidance = [
+    toolInstructions,
+    actionScope.initiator === "routine" ? "If this routine has nothing to report, reply with exactly NO_RESPONSE." : "",
+    remote ? cliToolInstructions(undefined, tools.tools) : "",
+    remote && options.pinnedSkills ? "Before starting work covered by a pinned skill, read the fitting skill with read_skill." : "",
+  ].filter((text) => text.trim()).join("\n\n");
   const { thread, runId, actorId } = input;
   const scope = { threadId: thread.id, userId: actorId };
 
   /**
    * The run's input, read once the answers' results are in the thread. A CLI runtime gets the
-   * bot's prompt, model and tools and books each LLM call; a remote one gets the transcript only,
-   * dials through the gateway and books what the remote reports (one usage source per run).
+   * bot's prompt, model and tools and books each LLM call. The remote input carries the transcript
+   * and host guidance, dials through the gateway, and books the usage the remote reports.
    */
   const runInput = async (): Promise<RunInput> => {
     const usage = runUsage(deps, actionScope, { userId: actorId, botId: thread.botId, threadId: thread.id, runId });
     const history = await loadMessages(db, { ...scope, currentContext: true });
-    const checkpoint = remote && thread.contextCompaction?.provider === "agui_remote" ? thread.contextCompaction : undefined;
+    let checkpoint = remote && thread.contextCompaction?.provider === "agui_remote" ? thread.contextCompaction : null;
+    let anchor = remoteCheckpointIndex(history, checkpoint, options.remoteEpoch ?? input.bot.remoteSurfaceEpoch ?? 0);
+    let historyMessages = runtimeMessages(history.slice(anchor + 1));
+    const { autoCompact } = options;
+    if (autoCompact && historyMessages.reduce((bytes, message) => bytes + utf8Bytes(message.text) +
+      (message.toolCalls?.reduce((sum, call) => sum + utf8Bytes(call.function.arguments), 0) ?? 0), 0) > autoCompact.threshold) {
+      // Keep the new turn verbatim. The checkpoint is the last stored message before it.
+      const incomingIds = new Set(input.userMessages.map(({ id }) => id));
+      const turnStart = history.findIndex((message) => message.runId === runId || incomingIds.has(message.id));
+      const afterMessage = turnStart > 0 ? history[turnStart - 1] : undefined;
+      if (afterMessage && turnStart - 1 > anchor) {
+        const compacted = await autoCompact.summarize(runtimeMessages(history.slice(anchor + 1, turnStart)),
+          afterMessage.id, anchor >= 0 ? checkpoint?.remote?.summary : undefined);
+        if (compacted) {
+          checkpoint = compacted;
+          anchor = turnStart - 1;
+          historyMessages = runtimeMessages(history.slice(anchor + 1));
+        }
+      }
+    }
     const compacted = checkpoint?.remote;
-    const anchor = compacted && compacted.epoch === (input.bot.remoteSurfaceEpoch ?? 0)
-      ? history.findIndex(({ id }) => id === compacted.afterMessageId) : -1;
-    const historyMessages = runtimeMessages(history.slice(anchor + 1));
     const notice = input.taskReports?.notice === true;
     const messages: RunMessage[] = notice
       ? historyMessages.filter(({ role, setup, text }) => !setup && text.trim() && (role === "user" || role === "assistant"))
@@ -179,13 +213,13 @@ export function createRunInput(options: {
         const channel = await getChannelForUser(db, { userId: actorId, channelId: group.channelId });
         return Boolean(channel && !channel.archivedAt && (await findMemberBot(db, { kind: "bot", userId: actorId, botId: bot.id }, group.channelId)).length);
       } : undefined;
-      return { ...base, dial: remoteDial(gateway, actionScope, stillAuthorized), recordRunUsage: createRunUsageRecorder(usage), ...(resume.length > 0 ? { resume } : {}),
+      return { ...base, remoteContext: { guidance }, dial: remoteDial(gateway, actionScope, stillAuthorized), recordRunUsage: createRunUsageRecorder(usage), ...(resume.length > 0 ? { resume } : {}),
         ...(anchor >= 0 && checkpoint && compacted ? { remoteCompaction: { key: checkpoint.sessionId, summary: compacted.summary } } : {}),
         ...(input.surfaceAction ? { surfaceAction: input.surfaceAction } : {}) };
     }
     return {
       ...base,
-      instructions: [input.bot.instructions, toolInstructions, actionScope.initiator === "routine" ? "If this routine has nothing to report, reply with exactly NO_RESPONSE." : ""].filter((text) => text.trim()).join("\n\n"),
+      instructions: [input.bot.instructions, guidance].filter((text) => text.trim()).join("\n\n"),
       modelId: input.bot.modelId ?? undefined,
       thinkingLevel: input.thinkingLevel ?? input.bot.thinkingLevel ?? undefined,
       untrustedPayload: input.untrustedPayload,

@@ -19,7 +19,9 @@ import { LookEditor } from "./look-editor";
 export function BotSectionScreen() {
   const { section } = useLocalSearchParams<{ section: string }>();
   const known = Object.hasOwn(botSections, section) ? section as BotSection : "general";
-  return <BotScreen title={botSections[known].label}>{(bot) => <Section bot={bot} section={known} />}</BotScreen>;
+  return <BotScreen title={botSections[known].label}>{(bot) =>
+    <Section bot={bot} section={bot.runtime.kind === "agui_remote" && known === "instructions" ? "general" : known} />
+  }</BotScreen>;
 }
 
 function Section({ bot, section }: { bot: BotOverview; section: BotSection }) {

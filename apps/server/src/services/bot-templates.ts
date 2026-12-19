@@ -151,7 +151,7 @@ export function createBotTemplateService({ db, readyProviders }: { db: Db; ready
         if (!prepared.skills) throw new BotTemplateError(prepared.problems);
         if (!await lockSkillLibrary(tx, userId)) throw new BotError("not_found");
         const { name, title, description, instructions, avatar, color } = template;
-        const bot = await createBot(tx, { userId, name, title, description, instructions, avatar, color,
+        const bot = await createBot(tx, { userId, name, title, description, ...(instructions !== undefined ? { instructions } : {}), avatar, color,
           provider: runtime?.provider ?? null, modelId: runtime?.modelId ?? null, thinkingLevel: runtime?.thinkingLevel ?? null });
         const scope = { userId, botId: bot.id };
         const reserved = new Set(template.skills.flatMap((skill) => skill.kind === "embedded" ? [skill.slug] : []));
@@ -217,7 +217,7 @@ export function createBotTemplateService({ db, readyProviders }: { db: Db; ready
         });
         const parsed = parseBotTemplate({
           format: BOT_TEMPLATE_FORMAT, version: BOT_TEMPLATE_VERSION, name: bot.name, title: bot.title, description: bot.description,
-          instructions: bot.instructions, avatar: resolveAvatar(bot), color: bot.color, skills, routines,
+          ...(bot.runtimeKind === "cli" ? { instructions: bot.instructions } : {}), avatar: resolveAvatar(bot), color: bot.color, skills, routines,
           ...(bot.runtimeKind === "cli" && bot.provider ? { runtime: { provider: bot.provider, modelId: bot.modelId, thinkingLevel: bot.thinkingLevel } } : {}),
         });
         if (!parsed.template) throw new BotTemplateError(parsed.problems, 409);

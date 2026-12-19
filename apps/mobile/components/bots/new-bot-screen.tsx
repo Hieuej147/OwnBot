@@ -45,6 +45,7 @@ function NewBot() {
       setDraft(ready);
       setKeyText("");
       const { title, voice: _voice, ...body } = botBody(ready);
+      if (ready.kind === "agui_remote") body.instructions = "";
       const bot = await createBot(request, { ...body, ...(title ? { title } : {}), ...look, welcome: true });
       void changed();
       router.replace({ pathname: "/bot/[botId]", params: { botId: bot.id } });
@@ -56,7 +57,10 @@ function NewBot() {
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
       {member && <Text className="text-muted-foreground">Your bot will be visible to you and host administrators.</Text>}
       <GeneralFields form={form} disabled={saving} update={update} />
-      <RuntimeFields form={form} disabled={saving} update={update} creating locked={false} keyText={keyText} setKeyText={setKeyText} keySaved={keepsKey(blank, form)} />
+      <RuntimeFields form={form} disabled={saving} update={update} creating locked={false} keyText={keyText} setKeyText={setKeyText} keySaved={keepsKey(blank, form)}
+        onIdentity={(identity, address) => setDraft((current) => current.kind === "agui_remote" && current.endpointUrl.trim() === address
+          ? { ...current, name: current.name || identity.name || "", description: current.description || identity.description || "" }
+          : current)} />
       <InstructionFields form={form} disabled={saving} update={update} lines={6} />
       <Disclosure label="Look"><LookEditor look={look} name={form.name} disabled={saving} onChange={setLook} /></Disclosure>
       <Disclosure label="Advanced"><BehaviorFields form={form} disabled={saving} update={update} /></Disclosure>

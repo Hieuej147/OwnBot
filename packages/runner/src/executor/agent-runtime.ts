@@ -108,9 +108,11 @@ export interface RunInput {
   dial?: DialGovernor;
   surfaceAction?: A2uiUserAction;
   remoteA2ui?: boolean;
-  remoteContext?: Partial<Record<"role" | "prompt" | "memory" | "skills", string>>;
+  remoteContext?: Partial<Record<"name" | "guidance" | "memory" | "skills", string>>;
   remoteToolMedia?: ReadonlyMap<string, ImagePart>;
   remoteCompaction?: { key: string; summary: string };
+  remotePurpose?: "chat" | "control";
+  onRemoteActivity?: () => void;
   takeRemoteSteers?: () => Promise<boolean>;
   /** Server-owned tools executed after the remote finishes a successful POST. */
   remoteTools?: {

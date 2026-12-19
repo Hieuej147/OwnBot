@@ -1,10 +1,8 @@
 import { getThreadTask, publishTasksChange } from "./task-activity.ts";
-import { stageMobilePush } from "./mobile-push.ts";
 import { and, count, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { botWaits, bots, channelBotThreads, messages, runs, schedules, threads } from "../schema.ts";
 import { TERMINAL_RUN_STATUSES } from "./run-result.ts";
-import { lockTaskReportOrigin, recordTaskNeedsInput } from "./task-reports.ts";
 
 export const BOT_WAIT_LIMIT: number = 17;
 const REQUEST_MAX = 16_384;
@@ -16,7 +14,7 @@ export type OpenBotWaitResult =
   /** This run continues waits it woke: they stay open, and no new wait is opened. */
   | { status: "continued"; waits: BotWaitRow[] }
   | { status: "limit"; waits: BotWaitRow[] }
-  | { status: "group_thread" | "no_request" | "no_routine" | "routine_not_found" };
+  | { status: "group_thread" | "task_thread" | "no_request" | "no_routine" | "routine_not_found" };
 
 const messageText = sql<string>`case
   when jsonb_typeof(${messages.content}) = 'string' then ${messages.content} #>> '{}'
@@ -43,9 +41,7 @@ async function latestRequest(tx: DbTransaction, input: { userId: string; botId: 
  */
 export async function openBotWait(db: Db, input: { userId: string; botId: string; threadId: string; runId: string; note: string; scheduleId?: string }): Promise<OpenBotWaitResult> {
   return db.transaction(async (tx) => {
-    const task = await getThreadTask(tx, input);
-    // A turn in the origin can lock its thread before it looks up the same bot to create a task.
-    if (task?.originThreadId) await lockTaskReportOrigin(tx, input.userId, task.originThreadId);
+    if (await getThreadTask(tx, input)) return { status: "task_thread" };
     // The bot's row orders concurrent opens, so the limit holds.
     const [bot] = await tx.select({ id: bots.id }).from(bots)
       .where(and(eq(bots.id, input.botId), eq(bots.userId, input.userId), isNull(bots.archivedAt)))
@@ -77,8 +73,6 @@ export async function openBotWait(db: Db, input: { userId: string; botId: string
       userId: input.userId, botId: input.botId, scheduleId: input.scheduleId ?? null, requestThreadId: input.threadId,
       requestText: request, note: input.note,
     }).returning();
-    await recordTaskNeedsInput(tx, input);
-    if (task) await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: wait!.id, kind: "waiting" });
     return { status: "opened", wait: wait!, open: open!.n + 1 };
   });
 }

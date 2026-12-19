@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { RemoteAgentTestResult } from "@ownbot/contracts";
+import type { RemoteAgentIdentity, RemoteAgentTestResult } from "@ownbot/contracts";
 import { testRemoteAgent } from "../../lib/bots/remote-agent";
 import { endpointUrlReason } from "../../lib/bots/bot-runtime";
 import { Button } from "../ui/button";
@@ -35,6 +35,7 @@ interface RemoteAgentConnectionProps {
   onHeaderChange(header: string): void;
   onKeyChange(value: string): void;
   onRemoveKey(): void;
+  onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
 }
 
 /**
@@ -56,6 +57,7 @@ export default function RemoteAgentConnection(props: RemoteAgentConnectionProps)
         ...(typed ? { credential: { header: header.trim(), value: keyValue } } : {}),
         ...(!typed && keySaved && botId ? { botId } : {}),
       });
+      if (answer.ok && answer.identity) props.onIdentity?.(answer.identity, endpointUrl.trim());
       setResult({ ok: answer.ok, text: testResultText(answer) });
     } catch {
       setResult({ ok: false, text: "The test could not run. Check the URL and the header name." });

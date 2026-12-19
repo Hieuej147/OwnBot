@@ -17,11 +17,11 @@ test.each([["claude", CLAUDE_QUESTION_TOOL, ASK_USER_TOOL], ["codex", ASK_USER_T
   },
 );
 
-test("a remote bot's welcome is a greeting without tools, and an empty purpose falls back to general help", () => {
-  const prompt = welcomePrompt({ name: "Remote", description: "  ", runtimeKind: "agui_remote" });
-  expect(prompt).toContain("Remote");
+test("a remote bot's welcome is a greeting without standing role text or tools", () => {
+  const prompt = welcomePrompt({ name: "Remote", description: "Private description", runtimeKind: "agui_remote" });
+  expect(prompt).not.toContain("Private description");
   expect(prompt).not.toContain(ASK_USER_TOOL);
   expect(prompt).not.toContain(CLAUDE_QUESTION_TOOL);
   expect(prompt).toMatch(/without calling tools/i);
-  expect(prompt).toMatch(/Role: \S/);
+  expect(prompt).not.toContain("Role:");
 });

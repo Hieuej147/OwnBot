@@ -3,13 +3,15 @@ import { GuardedHttpError, guardedRequest } from "@ownbot/adapters";
 import type { BaseEvent } from "@ag-ui/core";
 import { A2UI_SCHEMA_CONTEXT_DESCRIPTION } from "@ag-ui/a2ui-middleware";
 import { A2UI_CATALOG, a2uiCompositionCatalog, defaultPolicy, REFUSED_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
-import type { UsageRecordInput } from "@ownbot/db";
+import type { Db, UsageRecordInput } from "@ownbot/db";
 import { parseRemoteAgentSettings } from "../env.ts";
 import { type AgentRuntime, type RunInput } from "./agent-runtime.ts";
 import { createRemoteAgUiRuntime, remoteDial, remoteThreadId } from "./remote-runtime.ts";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { RuntimeUnavailableError, runtimeFor } from "./runtime-registry.ts";
 import { createRunUsageRecorder } from "./usage-recorder.ts";
+import { RunRegistry } from "./run-registry.ts";
+import { RunEventPipeline } from "./event-pipeline.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -33,7 +35,10 @@ describe("remote host tool continuation", () => {
   const finished = { ...started, type: "RUN_FINISHED" };
   const error = { type: "RUN_ERROR", message: "Agent failed" };
 
-  function scenario(first: object[], toolName = "ui_show", waitFor?: string, extra?: Partial<RunInput>) {
+  function scenario(first: object[], toolName = "ui_show", waitFor?: string, extra?: Partial<RunInput>, options?: {
+    next: object[];
+    maxToolRounds: number;
+  }) {
     const receive = vi.mocked(guardedRequest);
     receive.mockReset();
     const sequence: string[] = [];
@@ -52,7 +57,7 @@ describe("remote host tool continuation", () => {
       return events.map((event) => "threadId" in event ? { ...event, threadId, runId } : event);
     };
     receive.mockImplementationOnce(async ({ body }) => serve(fromRequest(first, body)))
-      .mockImplementationOnce(async () => serve([started, finished]));
+      .mockImplementationOnce(async () => serve(options?.next ?? [started, finished]));
     const calls: NonNullable<RunInput["remoteTools"]> = {
       tools: [{ name: toolName, description: "Test host tool", parameters: {} }],
       execute: vi.fn(async (id): Promise<true | "waiting"> => {
@@ -69,7 +74,11 @@ describe("remote host tool continuation", () => {
       ...extra,
     } satisfies RunInput;
     const outbound: BaseEvent[] = [];
-    return { calls, receive, sequence, outbound, run: () => runtime.run(run, async (event) => { outbound.push(event); }) };
+    const selectedRuntime = options ? createRemoteAgUiRuntime({
+      bot: { id: "bot", runtimeKind: "agui_remote", runtimeEndpointUrl: origin },
+      settings: { ...parseRemoteAgentSettings({}), maxToolRounds: options.maxToolRounds },
+    }) : runtime;
+    return { calls, receive, sequence, outbound, run: () => selectedRuntime.run(run, async (event) => { outbound.push(event); }) };
   }
 
   test.each([
@@ -90,9 +99,22 @@ describe("remote host tool continuation", () => {
     expect(exchange.sequence.slice(7, 11)).toEqual(["receive:RUN_FINISHED", "receive:eof", "execute:first", "execute:second"]);
     const [start, next] = exchange.receive.mock.calls.map(([request]) => JSON.parse(request.body!));
     expect(start.threadId).toBe(next.threadId);
+    expect(start.forwardedProps.ownbot).toEqual({ conversationId: start.threadId, purpose: "chat" });
+    expect(next.forwardedProps.ownbot).toEqual(start.forwardedProps.ownbot);
     expect(start.runId).not.toBe(next.runId);
     expect(next.messages).toMatchObject([{ role: "tool", toolCallId: "first" }, { role: "tool", toolCallId: "second" }]);
     expect(exchange.outbound.at(-1)?.type).toBe("RUN_FINISHED");
+  });
+
+  test("enforces the configured host tool round limit before executing excess calls", async () => {
+    const secondRound = calls.map((call) => ({ ...call, toolCallId: `next-${call.toolCallId}` }));
+    const exchange = scenario([started, ...calls, finished], "ui_show", undefined, undefined, {
+      maxToolRounds: 1, next: [started, ...secondRound, finished],
+    });
+    await exchange.run();
+    expect(exchange.receive).toHaveBeenCalledTimes(2);
+    expect(exchange.calls.execute).toHaveBeenCalledTimes(2);
+    expect(exchange.outbound.at(-1)).toMatchObject({ type: "RUN_ERROR", code: "remote" });
   });
 
   test("offers streamed arguments to the host preview before the tool can execute", async () => {
@@ -123,7 +145,7 @@ describe("remote host tool continuation", () => {
     expect(vi.mocked(exchange.calls.execute).mock.calls.map(([id]) => id)).toEqual(["second", "first"]);
     const requests = exchange.receive.mock.calls.map(([request]) => JSON.parse(request.body ?? "{}"));
     expect(requests[0]).not.toHaveProperty("protocolVersion");
-    expect(requests[1]).toMatchObject({ protocolVersion: "1.0", forwardedProps: {} });
+    expect(requests[1]).toMatchObject({ protocolVersion: "1.0", forwardedProps: { ownbot: requests[0].forwardedProps.ownbot } });
   });
 
   test("sends a trusted surface action in forwardedProps only on the first POST", async () => {
@@ -134,7 +156,7 @@ describe("remote host tool continuation", () => {
     await exchange.run();
     const [initial, next] = exchange.receive.mock.calls.map(([request]) => JSON.parse(request.body ?? "{}"));
     expect(initial).toMatchObject({ forwardedProps: { a2uiAction: { userAction } }, messages: [{ role: "user", content: messages[0]!.text }] });
-    expect(next).toMatchObject({ forwardedProps: {} });
+    expect(next.forwardedProps).toEqual({ ownbot: { conversationId: initial.threadId, purpose: "chat" } });
   });
 
   test("declares the rendered catalog on the initial and continuation POSTs without adding tools", async () => {
@@ -156,13 +178,14 @@ describe("remote host tool continuation", () => {
   });
 
   test("sends the bot's host context like a CLI bot reads it, with secrets redacted", async () => {
-    const extra = { remoteContext: { prompt: "Use metric units. Authorization: Bearer secret_example_12345", memory: "Prefers short answers", skills: "Pinned reference" } };
+    const extra = { remoteContext: { name: "Ledger", guidance: "Use metric units. Authorization: Bearer secret_example_12345", memory: "Prefers short answers", skills: "Pinned reference" } };
     const exchange = scenario([started, ...calls, finished], "ui_show", undefined, extra);
     await exchange.run();
     for (const [{ body }] of exchange.receive.mock.calls) {
       const { context } = JSON.parse(body ?? "{}");
       expect(context).toEqual(expect.arrayContaining([
-        { description: "OwnBot bot instructions", value: expect.stringContaining("Use metric units.") },
+        { description: "OwnBot bot name", value: "Ledger" },
+        { description: "OwnBot host guidance", value: expect.stringContaining("Use metric units.") },
         { description: "OwnBot saved memories", value: "Prefers short answers" },
         { description: "OwnBot pinned skills", value: "Pinned reference" },
       ]));
@@ -294,7 +317,16 @@ describe("parseRemoteAgentSettings", () => {
       idleTimeoutMs: 120_000,
       maxEventBytes: 1024 * 1024,
       maxRunBytes: 16 * 1024 * 1024,
+      maxToolRounds: 100,
+      compactBytes: 400_000,
     });
+  });
+
+  test("tool rounds require a positive integer and automatic compaction can be disabled", () => {
+    expect(parseRemoteAgentSettings({ REMOTE_AGENT_MAX_TOOL_ROUNDS: "5", REMOTE_AGENT_COMPACT_BYTES: "0" }))
+      .toMatchObject({ maxToolRounds: 5, compactBytes: 0 });
+    expect(() => parseRemoteAgentSettings({ REMOTE_AGENT_MAX_TOOL_ROUNDS: "0" })).toThrow(/REMOTE_AGENT_MAX_TOOL_ROUNDS/);
+    expect(() => parseRemoteAgentSettings({ REMOTE_AGENT_COMPACT_BYTES: "-1" })).toThrow(/REMOTE_AGENT_COMPACT_BYTES/);
   });
 
   test("private origins are normalized and need no other list", () => {
@@ -381,4 +413,68 @@ test.each([
   }, async (frame) => { frames.push(frame); });
   expect(frames).toEqual([{ type: "RUN_ERROR", code: failure === "address_not_allowed" ? "refused" : "remote", message }]);
   expect(transport).toHaveBeenCalledTimes(1);
+});
+
+/** A promise the test settles when it chooses. */
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+test("SSE comments keep the registry idle clock alive without extending its total limit", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const pending = Array.from({ length: 6 }, gate);
+  const read = Array.from({ length: 7 }, gate);
+  const encoder = new TextEncoder();
+  const request = vi.mocked(guardedRequest).mockReset().mockImplementation(async ({ signal }) => ({
+    status: 200, headers: new Headers(), address: "203.0.113.1",
+    body: (async function* () {
+      for (const [index, step] of pending.entries()) {
+        read[index]!.resolve();
+        await step.promise;
+        signal.throwIfAborted();
+        yield encoder.encode(": keepalive\n\n");
+      }
+      read[6]!.resolve();
+      if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      signal.throwIfAborted();
+    })(),
+  }));
+  const runtime = createRemoteAgUiRuntime({
+    bot: { id: "bot", runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example" },
+    settings: parseRemoteAgentSettings({}),
+  });
+  const runs = new RunRegistry({ db: {} as Db, maxDurationMs: 5_000, idleTimeoutMs: 1_000 });
+  const pipeline = new RunEventPipeline({ config: { checkpointMs: 0, batchMaxBytes: 4096, batchMaxFrames: 8 },
+    writeBatch: async () => ({ lastSeq: 0 }), onHalt: () => { throw new Error("Pipeline stopped"); } });
+  let signal!: AbortSignal;
+  const frames: BaseEvent[] = [];
+  const done = runs.start({ threadId: "thread", runId: "run", userId: "user", play(runSignal) {
+    signal = runSignal;
+    return { pipeline, done: runtime.run({ threadId: "thread", runId: "run", messages: [], signal,
+      onRemoteActivity: () => pipeline.noteActivity(), recordRunUsage: async () => {},
+      dial: { govern: async (_host, execute) => execute({} as never), redeem() {} },
+    }, async (frame) => { frames.push(frame); }) };
+  } });
+  try {
+    for (const [index, step] of pending.entries()) {
+      await read[index]!.promise;
+      await vi.advanceTimersByTimeAsync(750);
+      expect(signal.aborted).toBe(false);
+      step.resolve();
+    }
+    await read[6]!.promise;
+    expect(frames).toEqual([]);
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+    expect(signal.reason).toBe("timeout");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(frames).toMatchObject([{ type: "RUN_ERROR", code: "cancelled" }]);
+  } finally {
+    for (const step of pending) step.resolve();
+    runs.stop({ threadId: "thread", runId: "run", reason: "stop" });
+    await done;
+    vi.useRealTimers();
+  }
 });

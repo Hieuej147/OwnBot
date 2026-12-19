@@ -59,6 +59,7 @@ export type ServerLogEvent =
   | ({ event: "run.listener_dropped" } & RunRef)
   | { event: "run.preview_subscription_failed" }
   | ({ event: "remote.duplicate_tool_result"; toolCallIdHash: string; source: "stream" | "snapshot"; sameContent: boolean } & RunRef)
+  | ({ event: "remote.compaction_failed"; errorName: string } & RunRef)
   | ({ event: "remote.run_failed"; failure: string; status?: number; remoteCode?: string } & RunRef)
   | ({ event: "remote.frames_dropped"; dropped: Record<string, number> } & RunRef)
   | ({ event: "provider_state.dropped"; reason: "too_large" | "unknown_target" | "invalid"; bytes: number } & RunRef)

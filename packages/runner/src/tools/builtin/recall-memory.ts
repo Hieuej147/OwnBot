@@ -6,6 +6,7 @@ import { defineTool } from "../define-tool.ts";
 
 export function createRecallMemoryTool(provider: SemanticMemoryProvider, host: string) {
   return defineTool({
+    surfaces: ["chat", "task", "routine"],
     name: RECALL_MEMORY_TOOL,
     description: "Find your saved memories by meaning. The configured embeddings service receives the query.",
     inputSchema: z.object({
