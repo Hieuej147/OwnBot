@@ -198,13 +198,14 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
     await lockThreadForWrite(tx, scope);
     const task = await getThreadTask(tx, scope);
     if (task?.archivedAt || task?.state === "saved") return { ok: false, reason: "thread_archived" };
-    if (task?.state === "done") {
-      if (!input.taskReplyIds?.length) return { ok: false, reason: "thread_archived" };
+    let newTaskReply = false;
+    if (task && input.taskReplyIds?.length && (task.state === "done" || !input.admission)) {
       const prior = await tx.select({ id: messages.id }).from(messages)
         .where(and(eq(messages.threadId, task.executionThreadId), inArray(messages.id, [...new Set(input.taskReplyIds)])));
       const existing = new Set(prior.map(({ id }) => id));
-      if (input.taskReplyIds.every((id) => existing.has(id))) return { ok: false, reason: "thread_archived" };
+      newTaskReply = input.taskReplyIds.some((id) => !existing.has(id));
     }
+    if (task?.state === "done" && !newTaskReply) return { ok: false, reason: "thread_archived" };
     await expireThreadInterrupts(tx, scope);
 
     const pending = await tx
@@ -452,7 +453,7 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
     const begun = { ok: true as const, run, resumed, remote, routine: routine ?? null };
     if (input.chatAttachments) await keepChatAttachments(tx, input.userId, input.chatAttachments.botId, input.chatAttachments.files);
     if (input.admission) await input.admission(tx, begun);
-    else if (task?.state === "done") await reopenTaskForReply(tx, scope);
+    else if (newTaskReply) await reopenTaskForReply(tx, scope);
     await publishThreadBotChange(tx, scope);
     return begun;
   });

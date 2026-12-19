@@ -14,7 +14,12 @@ export const TASK_SOURCES = ["person", "bot", "routine"] as const;
 export const TASK_UPDATE_KINDS = ["note", "decision", "reopened"] as const;
 /** Unresolved tasks that bots and routines made, per person. */
 export const BOT_TASK_OPEN_LIMIT = 20;
-export const TASK_TOOLS = ["task_create", "task_update"] as const;
+export const TASK_CONTINUE_MIN_MINUTES = 15;
+export const TASK_CONTINUE_MAX_MINUTES = 10_080;
+export const TASK_CONTINUE_NEXT_LIMIT = 2_000;
+export const TASK_CONTINUATION_LIMIT = 50;
+export const TASK_NO_PROGRESS_LIMIT = 3;
+export const TASK_TOOLS = ["task_create", "task_update", "task_continue"] as const;
 export const TaskDisplayStatusSchema = z.enum(["saved", "resolved", "needs_input", "working", "failed", "stopped", "ready_for_review"]);
 export type TaskDisplayStatus = z.infer<typeof TaskDisplayStatusSchema>;
 export const TASK_REPORT_EVENT = "ownbot.task.report";
@@ -34,8 +39,15 @@ export const TaskCreateToolInputSchema = z.object({ botId: id.optional(), title,
 export const TaskCreateToolResultSchema = z.object({ taskId: id, threadId: id }).strict();
 export const TaskUpdateInputSchema = z.object({ summary: z.string().trim().min(1).max(2_000).refine(noNull).optional(), note: note.optional() })
   .strict().refine(({ summary, note }) => summary !== undefined || note !== undefined);
+export const TaskContinueInputSchema = z.object({
+  afterMinutes: z.number().int().min(TASK_CONTINUE_MIN_MINUTES).max(TASK_CONTINUE_MAX_MINUTES),
+  next: z.string().trim().min(1).max(TASK_CONTINUE_NEXT_LIMIT).refine(noNull),
+  progress: note.optional(),
+}).strict();
+export type TaskContinueInput = z.infer<typeof TaskContinueInputSchema>;
 export const TaskActionInputSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start") }).strict(),
+  z.object({ action: z.literal("continue") }).strict(),
   z.object({ action: z.literal("done") }).strict(),
   z.object({ action: z.literal("retry"), runId: id.optional() }).strict(),
   z.object({ action: z.literal("stop") }).strict(),
@@ -51,6 +63,8 @@ export type TaskActionInput = z.infer<typeof TaskActionInputSchema>;
 export const TaskSchema = z.object({
   id, botId: id, title: z.string(), brief: z.string(), state: z.enum(TASK_STATES), source: z.enum(TASK_SOURCES),
   status: TaskDisplayStatusSchema, next: z.string().max(160).regex(/^[^\r\n]*$/u).nullable(),
+  continueAt: date.nullable().optional(),
+  continueNote: z.string().max(TASK_CONTINUE_NEXT_LIMIT).nullable().optional(),
   threadId: id, scheduleId: id.nullable(), routineName: z.string().nullable(), suggestedByBotId: id.nullable(), summary: z.string().nullable(),
   originThreadId: id.nullable().optional(),
   activeRunId: id.nullable(), latestRunId: id.nullable(), seenAt: date.nullable(), lastActivityAt: date, createdAt: date, updatedAt: date, archivedAt: date.nullable(),

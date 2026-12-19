@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { IconArrowLeft, IconDots, IconLayoutSidebarRight, IconX } from "@tabler/icons-react";
-import { taskHasNewActivity } from "@ownbot/client-core";
+import { taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
 import { TASK_TITLE_LIMIT, type TaskActionInput } from "@ownbot/contracts";
 import { taskPath } from "../../app/routes";
 import { useAppFrame } from "../../app/use-app-frame";
@@ -35,6 +35,7 @@ export function TaskPage({ id }: { id: string }) {
   const unseen = task && taskHasNewActivity(task);
   const busy = action.isPending;
   const canEdit = !!task && !task.archivedAt;
+  const waiting = task && canEdit ? taskWaitingLabel(task) : undefined;
   useEffect(() => {
     if (activityAt && unseen) void actOnTask(id, { action: "seen", through: activityAt }).catch(() => undefined);
   }, [activityAt, id, unseen]);
@@ -44,13 +45,19 @@ export function TaskPage({ id }: { id: string }) {
   }
 
   return <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-3 py-2 sm:gap-3 sm:px-4">
+    <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 sm:gap-3 sm:px-4">
       <Link to={taskPath()} aria-label="Back to Tasks" className="grid size-9 shrink-0 place-items-center rounded-full hover:bg-muted"><IconArrowLeft size={20} /></Link>
       <div className="min-w-0 flex-1">
         <h1 className="truncate font-semibold">{task?.title ?? "Task"}</h1>
-        {task && <div className="text-xs text-muted-foreground"><TaskStatus status={task.status} />{task.archivedAt && " · Archived"}</div>}
+        {task && <div className="text-xs text-muted-foreground">
+          {(!waiting || task.status === "needs_input") && <TaskStatus status={task.status} />}{task.archivedAt && " · Archived"}
+          {waiting && (task.status === "needs_input" ? <p>{waiting}</p> : waiting)}
+          {waiting && <p className="break-words">{task.continueNote ?? task.next}</p>}
+          {task.status === "needs_input" && task.next && <p className="break-words">{task.next}</p>}
+        </div>}
       </div>
       {task && <>
+        {waiting && <Button size="sm" variant="outline" disabled={busy} onClick={() => apply({ action: "continue" })}>Continue now</Button>}
         {canEdit && task.state === "open" && <Button size="sm" disabled={busy} onClick={() => apply({ action: "done" }, () => showDone(() => apply({ action: "reopen" })))}>Mark as done</Button>}
         {canEdit && task.state === "saved" && <Button size="sm" disabled={busy} onClick={() => apply({ action: "start" })}>Start</Button>}
         <IconButton label="Task details" icon={<IconLayoutSidebarRight />} aria-expanded={details} onClick={() => setDetails(!details)} />
@@ -60,7 +67,7 @@ export function TaskPage({ id }: { id: string }) {
             {canEdit && <>
               <DropdownMenuItem disabled={busy} onClick={() => { setTitle(task.title); setRenaming(true); }}>Rename</DropdownMenuItem>
               <DropdownMenuItem disabled={busy} onClick={() => apply({ action: "archive" })}>Archive</DropdownMenuItem>
-              {task.activeRunId && <DropdownMenuItem disabled={busy} onClick={() => apply({ action: "stop" })}>Stop</DropdownMenuItem>}
+              {(task.activeRunId || waiting) && <DropdownMenuItem disabled={busy} onClick={() => apply({ action: "stop" })}>Stop</DropdownMenuItem>}
               {task.state === "done" && <DropdownMenuItem disabled={busy} onClick={() => apply({ action: "reopen" })}>Reopen</DropdownMenuItem>}
             </>}
             {task.archivedAt && <DropdownMenuItem disabled={busy} onClick={() => apply({ action: "unarchive" })}>Unarchive</DropdownMenuItem>}

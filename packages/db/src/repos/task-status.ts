@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { PROVIDER_RUN_ERROR_MESSAGES, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, type RunStatus, type Task } from "@ownbot/contracts";
+import { PROVIDER_RUN_ERROR_MESSAGES, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, TASK_CONTINUATION_LIMIT, TASK_NO_PROGRESS_LIMIT, type RunStatus, type Task } from "@ownbot/contracts";
 import { botWaits, chatQueue, events, externalEffects, jobOutbox, runInterrupts, runs, tasks } from "../schema.ts";
 
 export const LIVE_TASK_RUNS = ["queued", "leased", "running"] as const;
@@ -19,6 +19,9 @@ export const taskActiveRun = sql<string | null>`(select ${runs.id} from ${runs}
   order by case ${runs.status} when 'running' then 0 when 'leased' then 1 else 2 end, ${runs.createdAt} limit 1)`;
 
 export const taskPendingMessage = sql<string | null>`coalesce(
+  (case ${tasks.continuationPause}
+    when 'limit' then ${`This task has run ${TASK_CONTINUATION_LIMIT} times on its own. Reply to let it go on.`}
+    when 'no_progress' then ${`The last ${TASK_NO_PROGRESS_LIMIT} runs made no progress. Reply with what to do next.`} end),
   (select coalesce(nullif(${runInterrupts.question}->0->>'question', ''),
     ${runInterrupts.confirmBlock}->>'title', ${runInterrupts.secretPrompt}->>'label', case
       when ${runInterrupts.kind} = 'hand_off' then coalesce(${runInterrupts.handOffReason}, 'Take over to continue')
@@ -54,7 +57,7 @@ const taskTeammatePending = sql<boolean>`exists (select 1 from bot_deliveries de
           or exists (select 1 from job_outbox job where job.user_id = delivery.user_id and job.operation = 'enqueue'
             and job.job->>'name' = 'bot.reply' and job.job->'payload'->>'deliveryId' = delivery.id::text)))))))`;
 
-export const taskWorkPending = sql<boolean>`${taskStartPending} or ${taskTeammatePending} or exists (select 1 from ${chatQueue}
+export const taskWorkPending = sql<boolean>`${tasks.continueAt} is not null or ${taskStartPending} or ${taskTeammatePending} or exists (select 1 from ${chatQueue}
   where ${chatQueue.userId} = ${tasks.userId} and ${chatQueue.threadId} = ${tasks.executionThreadId}
     and ${chatQueue.status} in ('queued', 'steering'))`;
 

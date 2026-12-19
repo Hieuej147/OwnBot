@@ -1332,7 +1332,8 @@ function playRun(
           input.userMessages.some((message) => !message.setup && !message.botMessage);
         remoteRichUi = remote && richUi;
         ({ registry, offered, instructions: toolInstructions } = runTools({
-          base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask, personalTask: Boolean(personalTask), cli, remote, remoteData,
+          base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
+          personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
           fixtureFileWrites, messagingTurn, richUi: remote ? richUi : richUiListed,
         }));
       }
@@ -1548,7 +1549,8 @@ function playRun(
         if (personalTask) {
           const updates = await listTaskUpdates(db, { userId: scope.userId, taskId: personalTask.id }, 12);
           const block = taskContext(personalTask.brief, personalTask.summary,
-            updates.filter(({ runId }) => runId !== null).map(({ text }) => text));
+            updates.filter(({ runId }) => runId !== null).map(({ text }) => text),
+            personalTask.continueAt && personalTask.continueNote ? { at: personalTask.continueAt, note: personalTask.continueNote } : undefined);
           if (runInput.cli || remote) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
           } else runInput.messages = withMemoryBlock(runInput.messages, block);

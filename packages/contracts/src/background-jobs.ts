@@ -5,6 +5,7 @@ export const BackgroundJobSchema = z.discriminatedUnion("name", [
   z.object({ name: z.literal("task.start"), payload: z.object({
     userId, taskId: z.string().uuid(), updateId: z.string().uuid().optional(), retryOfRunId: z.string().uuid().optional(),
   }).strict() }).strict(),
+  z.object({ name: z.literal("task.continue"), payload: z.object({ userId, taskId: z.string().uuid() }).strict() }).strict(),
   z.object({ name: z.literal("task.notice"), payload: z.object({ userId, threadId: z.string().uuid() }).strict() }).strict(),
   z.object({ name: z.literal("run.continue"), payload: z.object({ userId, threadId: z.string().uuid(), runId: z.string().uuid() }).strict() }).strict(),
   z.object({ name: z.literal("routine.recover"), payload: z.object({ userId, threadId: z.string().uuid(), runId: z.string().uuid(), action: z.enum(["retry", "backoff", "clear"]) }).strict() }).strict(),
@@ -44,7 +45,7 @@ export function backgroundJobKey(input: BackgroundJob): string {
     return `${userId.toLowerCase()}:${job.name}:${botId.toLowerCase()}:${id.toLowerCase()}`;
   }
   const entity = job.name === "run.continue" || job.name === "routine.recover" ? job.payload.runId : job.name === "routine.wakeup" ? job.payload.routineId
-    : job.name === "task.start" || job.name === "channel.task" || job.name === "channel.result" ? job.payload.taskId : job.name === "channel.route" ? job.payload.sendId : job.name === "channel.summary" ? job.payload.channelId : job.name === "chat.queue" || job.name === "memory.review" || job.name === "task.notice" ? job.payload.threadId : job.payload.deliveryId;
+    : job.name === "task.start" || job.name === "task.continue" || job.name === "channel.task" || job.name === "channel.result" ? job.payload.taskId : job.name === "channel.route" ? job.payload.sendId : job.name === "channel.summary" ? job.payload.channelId : job.name === "chat.queue" || job.name === "memory.review" || job.name === "task.notice" ? job.payload.threadId : job.payload.deliveryId;
   const scope = job.name === "run.continue" || job.name === "routine.recover" ? `${job.payload.threadId.toLowerCase()}:`
     : job.name === "bot.reply" || job.name === "channel.result" ? `${job.payload.runId.toLowerCase()}:` : "";
   return `${job.payload.userId.toLowerCase()}:${job.name}:${scope}${entity.toLowerCase()}`;

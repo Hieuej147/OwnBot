@@ -1,5 +1,5 @@
-import { BOT_TASK_OPEN_LIMIT, TaskCreateToolInputSchema, TaskUpdateInputSchema } from "@ownbot/contracts";
-import { createTask, getTask, hasTaskProgressReceipt, writeTaskProgress } from "@ownbot/db";
+import { BOT_TASK_OPEN_LIMIT, TaskContinueInputSchema, TaskCreateToolInputSchema, TaskUpdateInputSchema } from "@ownbot/contracts";
+import { createTask, getTask, getTaskContinuationReceipt, hasTaskProgressReceipt, requestTaskContinuation, writeTaskProgress } from "@ownbot/db";
 import { defineTool } from "../define-tool.ts";
 import { ToolRefusedError, type ToolCallContext, type ToolEffect } from "../types.ts";
 
@@ -11,6 +11,7 @@ const TASK_OR_REPLY = [
   "- Use task_create only for work that is both large and separate: many dependent steps, deliverables the person will review later, or a long run they would not wait for. Also use it when the person asks for a task or wants the work done in the background.",
   "If you are unsure, do the work in this reply. If it turns out much larger than expected, create one task for the remaining work and include what you have found. Keep one goal in one task.",
   "A task cannot see this chat, so its brief must contain all necessary context. Tell the person in one line what you started or saved, then continue the conversation.",
+  "A task can continue over several days.",
 ].join("\n");
 
 export const taskCreate = defineTool({
@@ -56,5 +57,28 @@ export const taskUpdate = defineTool({
       throw new ToolRefusedError("Only a run in an open task can update its progress.");
     }
     return { recorded: true };
+  },
+});
+
+function continuationResult(at: Date) {
+  return { continueAt: at.toISOString(), instruction: "Finish this turn now." };
+}
+
+export const taskContinue = defineTool({
+  name: "task_continue",
+  description: "Schedule a new turn in this task. Supply the delay in minutes and what to do on waking. You can also record a progress note. Use this when work truly has to wait or cannot fit in the current run.",
+  inputSchema: TaskContinueInputSchema,
+  intent: "write",
+  describe: (_args, context) => ({ threadId: context.threadId }),
+  async recoverCommitted(context, effect) {
+    const at = await getTaskContinuationReceipt(context.db, context, effect.id);
+    return at && continuationResult(at);
+  },
+  async execute(args, permit, context) {
+    context.signal.throwIfAborted();
+    context.redeem(permit);
+    const at = context.effect && await requestTaskContinuation(context.db, context, args, context.effect);
+    if (!at) throw new ToolRefusedError("Only a run in an open task can schedule a continuation.");
+    return continuationResult(at);
   },
 });

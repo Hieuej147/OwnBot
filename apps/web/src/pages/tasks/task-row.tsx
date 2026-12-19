@@ -2,7 +2,7 @@ import { IconCheck, IconDots } from "@tabler/icons-react";
 import { motion } from "motion/react";
 import { useId } from "react";
 import { Link } from "react-router-dom";
-import { taskHasNewActivity } from "@ownbot/client-core";
+import { taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
 import type { Task, TaskActionInput } from "@ownbot/contracts";
 import type { BotRecord } from "../../lib/bots/types";
 import { taskPath } from "../../app/routes";
@@ -25,6 +25,7 @@ export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck
   const mayCheck = task.state === "open" && !task.archivedAt;
   const saved = task.state === "saved" && !task.archivedAt;
   const unread = taskHasNewActivity(task);
+  const waiting = !checking && mayCheck ? taskWaitingLabel(task) : undefined;
   const statusId = useId();
   const context = [task.routineName, task.state === "saved" && task.source !== "person"
     ? "Suggested by " + (suggestedBy?.name ?? "a bot") : null].filter(Boolean).join(" · ");
@@ -39,13 +40,22 @@ export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck
     <Link to={taskPath(task.id)} className="grid min-w-0 flex-1 gap-0.5 py-3" aria-label={task.title} aria-describedby={statusId}>
       <span className="truncate text-sm font-semibold sm:text-base">{task.title}</span>
       <span id={statusId} className="truncate text-sm text-muted-foreground">
-        <TaskStatus status={checking ? "resolved" : task.status} />{task.next && !checking && " · " + task.next}
+        {(!waiting || task.status === "needs_input") && <>
+          <TaskStatus status={checking ? "resolved" : task.status} />{task.next && !checking && " · " + task.next}
+        </>}
+        {waiting && task.status !== "needs_input" && waiting}
       </span>
+      {waiting && task.status === "needs_input" && <span className="truncate text-sm text-muted-foreground">{waiting}</span>}
+      {waiting && <span className="truncate text-sm text-muted-foreground">{task.continueNote ?? task.next}</span>}
       {context && <span className="truncate text-xs text-muted-foreground">{context}</span>}
     </Link>
     {bot && <span title={bot.name} aria-label={bot.name}><Avatar bot={bot} size="sm" className="size-8" /></span>}
     <span aria-label={unread ? "Unread activity" : undefined} role={unread ? "img" : undefined}
       className={"size-1.5 shrink-0 rounded-full " + (unread ? "bg-primary" : "")} />
+    {waiting && <>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction({ action: "continue" })}>Continue now</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => onAction({ action: "stop" })}>Stop</Button>
+    </>}
     {saved && <>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction({ action: "start" })}>Start</Button>
       <DropdownMenu>

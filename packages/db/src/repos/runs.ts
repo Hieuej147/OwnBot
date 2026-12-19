@@ -11,6 +11,7 @@ import { type RunBatch, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { recordTerminalReply } from "./thread-read-state.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
+import { settleTaskContinuation } from "./task-continuations.ts";
 import { recordTaskNeedsInput } from "./task-reports.ts";
 import { notifyRoutineOutcome } from "./notifications.ts";
 import { recordMemoryReviewTurn } from "./memory-review.ts";
@@ -275,10 +276,12 @@ export async function finishRun(
     }
     else if (["failed", "cancelled"].includes(input.to)) await discardRunMemoryChanges(tx, input);
     if (["completed", "failed", "cancelled"].includes(input.to)) await stageRunOutcome(tx, input.userId, result.run, current);
-    else if ((input.to === "waiting_input" || input.to === "waiting_takeover") &&
-      (result.run.initiator === "routine" || result.run.taskId !== null)) {
-      await notifyRoutineOutcome(tx);
-      if (current === "running") await wakeRoutineCapacityWaiters(tx, input.userId);
+    else if (input.to === "waiting_input" || input.to === "waiting_takeover") {
+      await settleTaskContinuation(tx, input.userId, result.run);
+      if (result.run.initiator === "routine" || result.run.taskId !== null) {
+        await notifyRoutineOutcome(tx);
+        if (current === "running") await wakeRoutineCapacityWaiters(tx, input.userId);
+      }
     }
     await publishThreadBotChange(tx, input);
     return { ...result, events: logged };

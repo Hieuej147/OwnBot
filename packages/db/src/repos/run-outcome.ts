@@ -14,6 +14,7 @@ import { notifyRoutineOutcome } from "./notifications.ts";
 import { taskCanNotify } from "./task-status.ts";
 import { writeTaskReport } from "./task-reports.ts";
 import { stageTaskNotice } from "./task-notices.ts";
+import { settleTaskContinuation } from "./task-continuations.ts";
 
 /** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
 export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
@@ -56,6 +57,9 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   const channelResultStaged = await stageChannelTaskResult(tx, userId, run);
   const task = notice ? undefined : await getThreadTask(tx, { userId, threadId: run.threadId });
   if (task) {
+    if (await settleTaskContinuation(tx, userId, run)) {
+      await writeTaskReport(tx, { userId, threadId: run.threadId, runId: run.id }, "needs_input");
+    }
     const [eligible] = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.userId, userId), eq(tasks.executionThreadId, run.threadId), taskCanNotify(run.id)));
     if (eligible && task.originThreadId) {

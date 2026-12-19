@@ -48,8 +48,6 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. On `{"topic":"tasks"}`, refresh task lists and details. |
-
-Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. Pending named provider tools include `provider` and `providerTool`. |
 | `GET /api/bots/:botId/policy-rules`, `POST /api/bots/:botId/policy-rules`, `DELETE /api/bots/:botId/policy-rules/:ruleId` | Use `AllowRulesResponseSchema` to list rules and `AllowToolBodySchema` to save one. For `run_agent_tool`, send the pending `interruptId` and the `providerTool` qualifier object. Saved rules expose the qualifier in `match.providerTool`. Deletion returns 204. |
@@ -67,6 +65,10 @@ Thread history can include `taskReports`. Render these host-written events at th
 When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the deny has committed. A host manager can retry revoke to finish local cleanup. Restore returns the same response if it cannot complete that cleanup.
 
 Both chat lists include `unread` on each thread. Current chat history supplies `readPosition`. Send `{"action":"read","seq":<displayed sequence>}` once that position is visible. The server advances the read position monotonically and returns 400 for a sequence beyond the latest available position. To leave a reminder, send `{"action":"unread"}`. A later open can acknowledge that marker. Either action preserves the chat's list order.
+
+Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
+
+A scheduled task continuation uses the existing `working` display status while idle. `TaskSchema` includes optional nullable `continueAt` and `continueNote` fields for the scheduled time and next-step note. Send the `continue` task action to move a pending wake-up to now or `stop` to cancel it when no run is live. The governed `task_continue` tool uses `TaskContinueInputSchema` and a `task.continue` background job admits the next turn.
 
 ## Chat files
 

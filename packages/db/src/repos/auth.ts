@@ -1,13 +1,14 @@
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { AUTH_AUDIT_EVENT_TYPES, type AuthAuditEventType, type AuditTarget, type ChangeEvent, type UserRole } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
-import { accounts, auditEvents, bots, channels, hostDeviceKeys, revokedAccess, schedules, sessions, threads, userRoles, users } from "../schema.ts";
+import { accounts, auditEvents, bots, channels, hostDeviceKeys, revokedAccess, schedules, sessions, tasks, threads, userRoles, users } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { activeBotAccessCondition } from "./host-access.ts";
 import { ACTOR_REVOKED_CHANNEL, actorAccessCondition, lockActorRevocation } from "./actor-access.ts";
 import { cleanUpActorAccess } from "./offboarding.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
+import { cancelTaskContinuations } from "./task-continuations.ts";
 
 /** One spelling of an address for every comparison (revoked list, configured admins). */
 export function normalizeEmail(email: string): string {
@@ -93,6 +94,9 @@ export async function changePersonRole(db: Db, input: { actorId: string; personI
     const previous = await getUserRole(tx, input.personId);
     const losesChannelAccess = input.role === "member" && previous === "admin" && await getHostOwnerId(tx) !== undefined;
     await setUserRole(tx, input.personId, input.role);
+    if (losesChannelAccess) await cancelTaskContinuations(tx, sql`${tasks.userId} = ${input.personId} and not exists (
+      select 1 from ${bots} where ${bots.id} = ${tasks.botId} and ${activeBotAccessCondition(input.personId)}
+    )`);
     if (input.role === "member") await pauseRoutines(tx, sql`${schedules.userId} = ${input.personId} and (
       ${schedules.webhookEnabled} or ${schedules.githubEnabled} or not exists (
         select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${activeBotAccessCondition(input.personId)}

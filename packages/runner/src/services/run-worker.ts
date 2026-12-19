@@ -1,5 +1,5 @@
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
-import { dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
+import { dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
@@ -34,6 +34,18 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   let recovering: Promise<unknown> | undefined;
   // Recovery settles runs without finishRun; their held memory changes are dropped after it.
   const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
+  const admitTask: Parameters<typeof dispatchTaskStart>[3] = async (tx, { bot, thread, userMessages, initiator, runId }) => {
+    try {
+      await admitRun(tx, {
+        actorId: thread.userId, bot, thread, runId: runId ?? crypto.randomUUID(), webChat: true,
+        initiator, userMessages, backgroundWork: true,
+      }, { fromTaskJob: true });
+      return true;
+    } catch (error) {
+      if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return false;
+      throw error;
+    }
+  };
   const handlers: BackgroundJobHandlers = {
     "task.notice": (scope, receipt) => dispatchTaskNotice(deps.db, scope, receipt, async (tx, { bot, thread, reports }) => {
       try {
@@ -47,18 +59,8 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
         throw error;
       }
     }),
-    "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, async (tx, { bot, thread, userMessages, initiator }) => {
-      try {
-        await admitRun(tx, {
-          actorId: scope.userId, bot, thread, runId: crypto.randomUUID(), webChat: true,
-          initiator, userMessages, backgroundWork: true,
-        });
-        return true;
-      } catch (error) {
-        if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return false;
-        throw error;
-      }
-    }),
+    "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, admitTask),
+    "task.continue": (scope, receipt) => dispatchTaskContinuation(deps.db, scope, receipt, admitTask),
     "run.continue": async (scope, receipt) => {
       const queuedIntent = deps.cliSandbox ? await loadExecutionIntent(deps.db, scope) : undefined;
       const mayWait = queuedIntent?.bot.runtimeKind === "cli" &&

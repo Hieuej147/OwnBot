@@ -5,9 +5,10 @@ import { and, desc, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, threads, users, userRoles } from "../schema.ts";
+import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
 import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
+import { cancelTaskContinuations } from "./task-continuations.ts";
 import { invalidateBotComputers } from "./bot-computers.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 
@@ -140,6 +141,7 @@ export async function updateHostAccess(db: Db, input: HostAccessChange & { actor
       else {
         await tx.delete(hostBotGrants).where(and(eq(hostBotGrants.userId, person.userId), eq(hostBotGrants.botId, bot.id)));
         if (targetRole === "member") {
+          await cancelTaskContinuations(tx, and(eq(tasks.userId, person.userId), eq(tasks.botId, bot.id))!);
           await pauseRoutines(tx, and(eq(schedules.userId, person.userId), eq(schedules.botId, bot.id))!, input.actorId, "access_revoked");
           await invalidateBotComputers(tx, and(eq(botComputers.userId, person.userId), eq(botComputers.botId, bot.id))!);
         }
@@ -180,6 +182,8 @@ export async function updateHostMemberProvider(db: Db, input: { actorId: string;
     if (input.allow) await tx.insert(hostMemberProviders).values({ provider: input.provider }).onConflictDoNothing();
     else {
       await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
+      await cancelTaskContinuations(tx, sql`exists (select 1 from ${bots}
+        where ${bots.id} = ${tasks.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`);
       await pauseRoutines(tx, sql`exists (select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`, input.actorId, "access_revoked");
     }
     await recordAuthEvent(tx, {

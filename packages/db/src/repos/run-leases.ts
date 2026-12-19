@@ -16,6 +16,7 @@ import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
+import { settleTaskContinuation } from "./task-continuations.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
 import { pendingRunSecretRequest } from "./interrupts.ts";
 import { hasActiveBotAccess, publishThreadBotChange } from "./host-access.ts";
@@ -219,7 +220,10 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       await recordTerminalReply(tx, scope, settled.run, logged);
       await cancelBackgroundJob(tx, job);
       if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run, "running");
-      else if (run.initiator === "routine" || run.taskId !== null) await wakeRoutineCapacityWaiters(tx, scope.userId);
+      else {
+        await settleTaskContinuation(tx, scope.userId, settled.run);
+        if (run.initiator === "routine" || run.taskId !== null) await wakeRoutineCapacityWaiters(tx, scope.userId);
+      }
       await tx.execute(sql`select pg_notify(${RUN_EVENT_CHANNEL}, ${scope.threadId})`);
       await publishThreadBotChange(tx, scope);
       return "settled" as const;

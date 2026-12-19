@@ -1,6 +1,6 @@
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createElement } from "react";
-import { filterTasks, groupTasks, taskHasNewActivity } from "@ownbot/client-core";
+import { filterTasks, groupTasks, taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
 import type { Task } from "@ownbot/contracts";
 import { button, click, mount, settled } from "../../components/bots/connectors/test-dom";
 
@@ -21,12 +21,15 @@ vi.mock("../../lib/tasks/queries", () => ({
 
 const { TaskComposer } = await import("./task-composer");
 const { TaskFailedNotice } = await import("./task-failed-notice");
+const { TaskRow } = await import("./task-row");
 const { ChatTaskCard, ChatTaskReports } = await import("../../components/tasks/chat-task-card");
 const { default: TasksPage } = await import("./tasks-page");
 const { ApiError } = await import("../../api/client");
 const { MemoryRouter } = await import("react-router-dom");
 // Popup positioning can finish after a test has restored its stubs.
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+globalThis.requestAnimationFrame ??= ((callback: FrameRequestCallback) => setTimeout(() => callback(0), 0)) as unknown as typeof requestAnimationFrame;
+globalThis.cancelAnimationFrame ??= (handle) => clearTimeout(handle);
 const now = "2026-12-17T00:00:00.000Z";
 const fixture: Task = {
   id: "00000000-0000-4000-8000-000000000001", botId: "00000000-0000-4000-8000-000000000002",
@@ -37,6 +40,50 @@ const fixture: Task = {
 };
 
 afterEach(() => vi.resetAllMocks());
+
+test("the waiting label uses the local time and adds the day for a later wake", () => {
+  const localMorning = new Date(2026, 11, 17, 9);
+  const waiting = { ...fixture, status: "working" as const, continueAt: new Date(2026, 11, 17, 17, 30).toISOString() };
+  expect(taskWaitingLabel(waiting, localMorning, "en-US")).toMatch(/^Waiting until 5:30/);
+  const tomorrow = { ...waiting, continueAt: new Date(2026, 11, 18, 17, 30).toISOString() };
+  expect(taskWaitingLabel(tomorrow, localMorning, "en-US")).toMatch(/Waiting until .*Dec 18.*5:30/);
+  expect(taskWaitingLabel({ ...waiting, activeRunId: fixture.threadId }, localMorning, "en-US")).toBeUndefined();
+  expect(taskWaitingLabel(fixture, localMorning, "en-US")).toBeUndefined();
+});
+
+test("a waiting row shows the note and sends Continue now and Stop actions", async () => {
+  const task: Task = { ...fixture, status: "working", continueAt: now, next: "Check the draft.", continueNote: "Check the draft and send the review." };
+  const onAction = vi.fn();
+  const view = await mount(createElement(MemoryRouter, null, createElement(TaskRow, {
+    task, bots: [], checking: false, busy: false, reduced: true, onAction, onCheck: vi.fn(),
+  })));
+  try {
+    expect(view.container.textContent).toContain("Waiting until");
+    expect(view.container.textContent).toContain(task.continueNote);
+    await click(button(view.container, "Continue now"));
+    await click(button(view.container, "Stop"));
+    expect(onAction.mock.calls).toEqual([[{ action: "continue" }], [{ action: "stop" }]]);
+  } finally { view.unmount(); }
+});
+
+test("the task header offers Continue now and keeps Stop when the task is waiting", async () => {
+  const { TaskPage } = await vi.importActual<typeof import("./task-page")>("./task-page");
+  const task = { ...fixture, status: "working", seenAt: now, continueAt: now, next: "Check the draft." };
+  mocks.useTask.mockReturnValue({ data: { task } });
+  const view = await mount(createElement(MemoryRouter, null, createElement(TaskPage, { id: fixture.id })));
+  try {
+    expect(view.container.querySelector("header")?.textContent).toContain("Waiting until");
+    expect(view.container.querySelector("header")?.textContent).toContain(task.next);
+    await click(button(view.container, "Continue now"));
+    await click(button(view.container, "Task options"));
+    const stop = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "Stop");
+    expect(stop).toBeDefined();
+    await click(stop!);
+    expect(mocks.mutate.mock.calls.map(([input]) => input)).toEqual([
+      { id: task.id, input: { action: "continue" } }, { id: task.id, input: { action: "stop" } },
+    ]);
+  } finally { view.unmount(); }
+});
 
 test("uses the same group order, hides empty groups, and searches by title", () => {
   const working = { ...fixture, title: "Budget", status: "working" } as const;

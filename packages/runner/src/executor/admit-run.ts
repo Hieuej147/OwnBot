@@ -45,11 +45,11 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
 }
 
 /** Admission never invokes a runtime, tool catalog, or external provider. */
-export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { fromChatQueue?: true; surfaceActionFingerprint?: string }): Promise<void> {
+export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { fromChatQueue?: true; fromTaskJob?: true; surfaceActionFingerprint?: string }): Promise<void> {
   const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
   const begun = await beginRun(db, {
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
-    taskReplyIds: taskReplyIds(input),
+    taskReplyIds: options?.fromTaskJob ? [] : taskReplyIds(input),
     admission: async (tx, admitted) => {
       const intent = executionSnapshot({ ...input, initiator: admitted.run.initiator, botMessage: admitted.run.botMessage ?? undefined }, admitted.routine, admitted);
       if (!intent.backgroundWork && input.bot.runtimeKind === "cli" && await getThreadTask(tx, scope)) intent.backgroundWork = true;
@@ -100,7 +100,7 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
         const title = shortThreadTitle(first.text) ?? shortThreadTitle(first.attachments?.[0]?.name ?? "");
         if (title !== undefined) await setFirstMessageTitle(tx, { ...scope, title });
       }
-      if (taskReplyIds(intent).length) {
+      if (!options?.fromTaskJob && !options?.fromChatQueue && taskReplyIds(intent).length) {
         await reopenTaskForReply(tx, scope);
       }
       await storeExecutionIntent(tx, scope, intent);

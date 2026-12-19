@@ -1,4 +1,4 @@
-import { taskCreate, taskUpdate } from "./builtin/tasks.ts";
+import { taskContinue, taskCreate, taskUpdate } from "./builtin/tasks.ts";
 import type { SecretStore } from "@ownbot/adapter-kit";
 import type { ComposioClient, ComposioSettings, GuardedFetch, McpSettings, MemoryEmbedder } from "@ownbot/adapters";
 import type { Db } from "@ownbot/db";
@@ -62,7 +62,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
   return Object.freeze([
     getCurrentTime,
     reportRoutineOutcome,
-    taskCreate, taskUpdate,
+    taskCreate, taskUpdate, taskContinue,
     askUser,
     askUi,
     ...(secretsKey ? createVaultTools(secretsKey, vaultFetch) : []),

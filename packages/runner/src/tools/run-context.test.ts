@@ -75,10 +75,20 @@ test("remote discovery indexes only tools in the remote policy catalog", async (
   const at = runTools({ remote: true, connectors: [], policy: defaultPolicy({
     personalRules: [{ id: "deny-title", effect: "deny", botId: null, label: "Deny title changes", match: { tools: ["rename_thread"] } }],
   }), mode: "always_allow", initiator: "person" });
-  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", "task_create", "task_update", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
+  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", "task_create", "task_update", "task_continue", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
   expect(await browse(at, TOOL_SEARCH, { query: "get_current_time" })).toMatchObject({ tools: [{ id: "get_current_time" }] });
   expect(await browse(at, TOOL_SEARCH, { query: "rename_thread" })).toMatchObject({ tools: [] });
   expect(await browse(at, TOOL_SEARCH, { query: "run_command" })).toMatchObject({ tools: [] });
+});
+
+test("the continuation follows task update visibility for every runtime", () => {
+  for (const runtime of [{}, { cli: true }, { remote: true }]) {
+    for (const personalTask of [true, false]) {
+      const { offered } = runTools({ ...runtime, personalTask, connectors: [], policy: allow, initiator: "person" });
+      expect(offered.has("task_update")).toBe(personalTask);
+      expect(offered.has("task_continue")).toBe(personalTask);
+    }
+  }
 });
 
 test("remote private chat can discover history while group work and external senders cannot", async () => {

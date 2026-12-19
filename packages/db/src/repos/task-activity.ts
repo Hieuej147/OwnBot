@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { tasks, taskUpdates } from "../schema.ts";
 
@@ -23,9 +23,17 @@ export async function recordTaskThreadActivity(tx: DbTransaction, scope: { userI
 
 /** The thread lock orders accepted replies and decisions. */
 export async function reopenTaskForReply(tx: DbTransaction, scope: { userId: string; threadId: string }): Promise<void> {
+  const [reset] = await tx.update(tasks).set({
+    automaticRunId: null, continuationCount: 0, noProgressCount: 0, continuationPause: null,
+  }).where(and(taskThreadScope(scope), isNull(tasks.archivedAt), or(
+    gt(tasks.continuationCount, 0), isNotNull(tasks.continuationPause),
+  ))).returning({ id: tasks.id });
   const [task] = await tx.update(tasks).set({ state: "open", updatedAt: sql`clock_timestamp()` })
     .where(and(taskThreadScope(scope), eq(tasks.state, "done"), isNull(tasks.archivedAt))).returning();
-  if (!task) return;
+  if (!task) {
+    if (reset) await recordTaskThreadActivity(tx, scope);
+    return;
+  }
   await tx.insert(taskUpdates).values({
     userId: scope.userId, taskId: task.id, executionThreadId: scope.threadId, kind: "reopened", text: "Reopened by a reply.",
   });

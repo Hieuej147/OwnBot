@@ -1,9 +1,10 @@
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { DbTransaction } from "../client.ts";
+import { cancelTaskContinuations } from "./task-continuations.ts";
 import {
   apiKeys, botComputers, botConnectionGrants, botDeliveries, botIntegrations, botMcpServers, channelTasks, chatQueue, connectionConnectStates, connections,
   externalEffects, hostBotGrants, hostInvitations, hostMcpGrants, mcpMemberCredentials, messagingBindings, messagingDeliveries,
-  policyRules, runInterrupts, runs, schedules, skillQuestions, threads,
+  policyRules, runInterrupts, runs, schedules, skillQuestions, tasks, threads,
 } from "../schema.ts";
 import { publishBotChanges } from "./host-access.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
@@ -64,6 +65,7 @@ export async function cleanUpActorAccess(tx: DbTransaction, userId: string, acto
   await tx.update(hostInvitations).set({ revokedAt: sql`clock_timestamp()` })
     .where(and(or(eq(hostInvitations.createdBy, userId), eq(hostInvitations.email, email)),
       isNull(hostInvitations.acceptedAt), isNull(hostInvitations.revokedAt)));
+  await cancelTaskContinuations(tx, eq(tasks.userId, userId));
   await cancelActorAutomationJobs(tx, userId);
   // An already-authorized send keeps its lease so it can record a known ACK or
   // be recovered as uncertain. Pending work can be cancelled immediately.

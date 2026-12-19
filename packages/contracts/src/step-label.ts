@@ -6,7 +6,7 @@ export const PROVIDER_ACTIVITY_TOOL = "ownbot_provider_activity";
 
 export const STEP_LABEL_TOOLS: ReadonlySet<string> = new Set([
   PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, "run_command", "read_file", "list_files", "write_file", "fetch_url", "web_search",
-  "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui",
+  "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui", "task_continue",
 ]);
 
 /**
@@ -79,6 +79,7 @@ function commandLabel(command: string): string | undefined {
 
 /** The same display label for the live step and its card. */
 export function stepLabel(tool: string, args: unknown): string {
+  if (tool === "task_continue") return "Schedule task continuation";
   if (tool === RUN_AGENT_TOOL) {
     const qualifier = ProviderToolQualifierSchema.safeParse(args).data;
     if (qualifier) {

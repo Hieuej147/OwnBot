@@ -56,6 +56,18 @@ export const taskStatusLabels: Record<Task["status"], string> = {
   ready_for_review: "Ready for review", failed: "Failed", stopped: "Stopped",
 };
 
+export function taskWaitingLabel(task: Pick<Task, "activeRunId" | "continueAt">, now = new Date(), locale?: string): string | undefined {
+  if (!task.continueAt || task.activeRunId) return;
+  const wake = new Date(task.continueAt);
+  const today = wake.toDateString() === now.toDateString();
+  const time = wake.toLocaleString(locale, {
+    hour: "numeric", minute: "2-digit",
+    ...(today ? {} : { weekday: "short", month: "short", day: "numeric" }),
+    ...(wake.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+  });
+  return `Waiting until ${time}`;
+}
+
 export function groupTasks(tasks: readonly Task[]) {
   return (["ready_for_review", "needs_input", "working", "failed", "stopped"] as const)
     .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }))

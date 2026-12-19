@@ -1,4 +1,4 @@
-import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
+import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
@@ -1306,6 +1306,7 @@ export const externalEffects = pgTable(
     decidedAuditId: uuid("decided_audit_id").notNull(),
     // The run that executed it after approval: another run of the same thread.
     executedRunId: uuid("executed_run_id"),
+    taskContinueAt: timestamp("task_continue_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1326,6 +1327,7 @@ export const externalEffects = pgTable(
       foreignColumns: [runs.threadId, runs.id],
     }).onDelete("cascade"),
     check("external_effects_status_check", oneOf(table.status, EFFECT_STATUSES)),
+    check("external_effects_task_continue_check", sql`${table.taskContinueAt} is null or ${table.tool} = 'task_continue'`),
     check("external_effects_args_fingerprint_check", sql`${table.argsFingerprint} ~ '^[0-9a-f]{64}$'`),
   ],
 );
@@ -2448,6 +2450,16 @@ export const tasks = pgTable("tasks", {
   scheduleId: uuid("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
   suggestedByBotId: uuid("suggested_by_bot_id").references(() => bots.id, { onDelete: "set null" }),
   summary: text("summary"),
+  requestedContinueRunId: uuid("requested_continue_run_id"),
+  requestedContinueAt: timestamp("requested_continue_at", { withTimezone: true }),
+  requestedContinueNote: text("requested_continue_note"),
+  continueAt: timestamp("continue_at", { withTimezone: true }),
+  continueNote: text("continue_note"),
+  continueAfterInterruption: boolean("continue_after_interruption").notNull().default(false),
+  automaticRunId: uuid("automatic_run_id"),
+  continuationCount: integer("continuation_count").notNull().default(0),
+  noProgressCount: integer("no_progress_count").notNull().default(0),
+  continuationPause: text("continuation_pause").$type<"limit" | "no_progress">(),
   seenAt: timestamp("seen_at", { withTimezone: true }),
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2467,6 +2479,17 @@ export const tasks = pgTable("tasks", {
   check("tasks_title_check", sql`char_length(${table.title}) between 1 and 200`),
   check("tasks_brief_check", sql`char_length(${table.brief}) between 1 and 20000`),
   check("tasks_summary_check", sql`char_length(${table.summary}) <= 2000`),
+  check("tasks_continue_request_check", sql`(${table.requestedContinueAt} is null) = (${table.requestedContinueRunId} is null)
+    and (${table.requestedContinueAt} is null) = (${table.requestedContinueNote} is null)
+    and char_length(${table.requestedContinueNote}) between 1 and ${sql.raw(String(TASK_CONTINUE_NEXT_LIMIT))}`),
+  check("tasks_continue_pending_check", sql`(${table.continueAt} is null) = (${table.continueNote} is null)
+    and (${table.continueAt} is not null or not ${table.continueAfterInterruption})
+    and (${table.continueAt} is null or ${table.continuationPause} is null)
+    and char_length(${table.continueNote}) between 1 and ${sql.raw(String(TASK_CONTINUE_NEXT_LIMIT))}`),
+  check("tasks_continue_count_check", sql`${table.continuationCount} between 0 and ${sql.raw(String(TASK_CONTINUATION_LIMIT))}
+    and ${table.noProgressCount} between 0 and ${sql.raw(String(TASK_NO_PROGRESS_LIMIT))}
+    and ${table.noProgressCount} <= ${table.continuationCount}`),
+  check("tasks_continue_pause_check", oneOf(table.continuationPause, ["limit", "no_progress"])),
 ]);
 
 export const taskUpdates = pgTable("task_updates", {

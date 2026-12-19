@@ -1,12 +1,13 @@
 import { and, asc, desc, eq, getTableColumns, isNull, ne, sql } from "drizzle-orm";
 import { A2UI_ACTION_MESSAGE_PREFIX, PROVIDER_RUN_ERROR_MESSAGES, type AvatarConfig, type BotRunActivity, type MemoryReviewInterval, type ProviderId, type RuntimeKind, type ThinkingLevel } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { auditEvents, botDeliveries, bots, events, hostBotGrants, messageSearchText, messages, notSetupMessage, runs, schedules, threads, type Bot } from "../schema.ts";
+import { auditEvents, botDeliveries, bots, events, hostBotGrants, messageSearchText, messages, notSetupMessage, runs, schedules, tasks, threads, type Bot } from "../schema.ts";
 import { botAccessCondition, hasActiveBotAccess, hostManagerCondition, publishBotChanges, visibleBotLevel } from "./host-access.ts";
 import { channelThreadGuard } from "./threads.ts";
 import { hasBotMemoryEmbeddings, stageBotMemorySync } from "./bot-memory-embeddings.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
+import { cancelTaskContinuations } from "./task-continuations.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { archiveBotApiKeys } from "./api-keys.ts";
 import { unreadThread } from "./thread-read-state.ts";
@@ -224,6 +225,7 @@ export async function updateBot(
         for (const { userId } of grants) {
           if (await hasActiveBotAccess(tx, { userId, botId: input.botId })) continue;
           revokedUsers.push(userId);
+          await cancelTaskContinuations(tx, and(eq(tasks.userId, userId), eq(tasks.botId, input.botId))!);
           await pauseRoutines(tx, and(eq(schedules.botId, input.botId), eq(schedules.userId, userId))!, input.actorId ?? input.userId, "access_revoked");
         }
       }
@@ -297,6 +299,7 @@ export async function archiveBot(
     // Archiving pauses the bot's routines (rakazo wakeRoutine); a person re-enables them.
     if (bot) {
       await archiveBotApiKeys(tx, input);
+      await cancelTaskContinuations(tx, eq(tasks.botId, bot.id));
       await publishBotChanges(tx, [bot.id], { includeArchived: true });
       await publishThreadChangesWhere(tx, eq(threads.botId, bot.id));
       await pauseRoutines(tx, and(eq(schedules.botId, bot.id), eq(schedules.enabled, true))!, input.actorId ?? input.userId, "bot_archived");

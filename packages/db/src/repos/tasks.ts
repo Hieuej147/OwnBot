@@ -2,13 +2,13 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core";
 import {
   BOT_TASK_OPEN_LIMIT, MESSAGE_LINKED_EVENT, PLAN_ACTIVITY, PlanActivitySchema, TASK_TITLE_LIMIT, backgroundJobKey, planProgress, type BackgroundJob, type CreateTaskInput, type ExecutionIntent, type JobReceipt, type RunLease,
-  type RunScope, type Task, type TaskActionInput, type TaskScope,
+  type RunScope, type Task, type TaskActionInput, type TaskContinueInput, type TaskScope,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botWaits, bots, channelTasks, chatQueue, events, messages, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
+import { botWaits, bots, channelTasks, chatQueue, events, externalEffects, messages, runInterrupts, runs, scheduleFires, schedules, tasks, taskUpdates, threads, type Bot, type Thread } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { activeBotAccessCondition, botAccessCondition, hasActiveBotAccess } from "./host-access.ts";
-import { cancelBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
+import { cancelBackgroundJob, deferBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { requestRunStop } from "./run-leases.ts";
 import { getRunRoutineLinks } from "./execution-intents.ts";
@@ -19,10 +19,14 @@ import { settleInterruptInTransaction } from "./interrupts.ts";
 import { transitionEffect } from "./effects.ts";
 import { transitionRun } from "./runs.ts";
 import { LIVE_TASK_RUNS, plainTaskPreview, taskActiveRun, taskDisplayStatus, taskFailureReason, taskLatestRunId, taskPendingMessage, taskWorkPending } from "./task-status.ts";
+import { cancelTaskContinuations, noPendingContinuation, taskContinuationJob } from "./task-continuations.ts";
 
 type TaskRow = typeof tasks.$inferSelect;
 type TaskKey = { userId: string; taskId: string };
 type TaskStart = Extract<BackgroundJob, { name: "task.start" }>["payload"];
+type AdmitTaskRun = (
+  tx: DbTransaction, input: { bot: Bot; thread: Thread; userMessages: ExecutionIntent["userMessages"]; initiator: ExecutionIntent["initiator"]; runId?: string },
+) => Promise<boolean>;
 const taskKey = ({ userId, taskId }: TaskKey) => and(eq(tasks.userId, userId), eq(tasks.id, taskId));
 const latestRun = alias(runs, "task_latest_run");
 
@@ -60,13 +64,17 @@ function toTask({ row, activeRun, pending, queued, latest, failure, answer, plan
   const { id, botId, title, brief, state, source, executionThreadId, scheduleId, suggestedByBotId, summary, seenAt, lastActivityAt, createdAt, updatedAt, archivedAt } = row;
   const status = taskDisplayStatus(state, pending !== null, Boolean(activeRun) || queued, latest?.stopped ? "cancelled" : latest?.status ?? null);
   const progress = status === "working" ? PlanActivitySchema.safeParse(plan).data : undefined;
+  const continueAt = row.continueAt?.toISOString() ?? null;
+  const continuationPreview = row.continueNote?.replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim()
+    .slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").trimEnd() ?? null;
   const next = status === "needs_input" ? plainTaskPreview(pending) ?? "Answer the bot to continue"
     : status === "failed" ? taskFailureReason(failure?.code ?? null, failure?.message ?? null)
-    : status === "working" ? progress ? planProgress(progress) : plainTaskPreview(summary)
+    : status === "working" ? continueAt && !activeRun ? continuationPreview
+      : progress ? planProgress(progress) : plainTaskPreview(summary)
     : status === "ready_for_review" || status === "stopped" ? plainTaskPreview(answer, 160, true) : null;
   return {
     id, botId, title, brief, state, source, threadId: executionThreadId, scheduleId, routineName, suggestedByBotId, summary,
-    status, next, activeRunId: activeRun, latestRunId: latest?.id ?? null, originThreadId: row.originThreadId,
+    status, next, continueAt, continueNote: row.continueNote, activeRunId: activeRun, latestRunId: latest?.id ?? null, originThreadId: row.originThreadId,
     seenAt: seenAt?.toISOString() ?? null, lastActivityAt: lastActivityAt.toISOString(),
     createdAt: createdAt.toISOString(), updatedAt: updatedAt.toISOString(), archivedAt: archivedAt?.toISOString() ?? null,
   };
@@ -180,6 +188,7 @@ export async function createTask(db: Db, input: CreateTaskInput & { userId: stri
 
 async function stopTaskWork(tx: DbTransaction, task: TaskRow) {
   const scope = { userId: task.userId, threadId: task.executionThreadId };
+  await cancelTaskContinuations(tx, taskKey({ userId: task.userId, taskId: task.id })!);
   await cancelBackgroundJob(tx, startJob({ userId: task.userId, taskId: task.id }));
   await cancelBackgroundJob(tx, { name: "chat.queue", payload: scope });
   await tx.update(chatQueue).set({ status: "cancelled", reason: null, runId: null, updatedAt: sql`clock_timestamp()` })
@@ -240,6 +249,7 @@ export async function applyTaskAction(db: Db, scope: TaskKey, input: TaskActionI
         break;
       case "delete":
         if (task.state !== "saved") return "task_conflict";
+        await cancelTaskContinuations(tx, key!);
         await tx.delete(threads).where(and(eq(threads.id, task.executionThreadId), eq(threads.userId, scope.userId)));
         await publishTasksChange(tx, scope.userId);
         return { stopping };
@@ -257,12 +267,21 @@ export async function applyTaskAction(db: Db, scope: TaskKey, input: TaskActionI
         await stageStart(tx, { ...scope, retryOfRunId: target });
         break;
       }
+      case "continue": {
+        const [waiting] = await tx.select({ at: tasks.continueAt }).from(tasks).where(key).for("update");
+        if (!waiting?.at) return { stopping };
+        if (!await hasActiveBotAccess(tx, task)) return "task_conflict";
+        const now = new Date();
+        patch.continueAt = waiting.at > now ? now : waiting.at;
+        await stageBackgroundJob(tx, { job: taskContinuationJob(scope), availableAt: now });
+        break;
+      }
       case "stop": {
         const runId = projection.activeRun;
         if (runId) {
           const runScope = { userId: scope.userId, threadId: task.executionThreadId, runId };
           if (await requestRunStop(tx, runScope) === "requested") stopping.push(runScope);
-        }
+        } else await cancelTaskContinuations(tx, key!);
         break;
       }
       case "done":
@@ -288,9 +307,7 @@ export async function applyTaskAction(db: Db, scope: TaskKey, input: TaskActionI
   });
 }
 
-export async function dispatchTaskStart(db: Db, scope: TaskStart, receipt: JobReceipt, admit: (
-  tx: DbTransaction, input: { bot: Bot; thread: Thread; userMessages: ExecutionIntent["userMessages"]; initiator: ExecutionIntent["initiator"] },
-) => Promise<boolean>): Promise<void> {
+export async function dispatchTaskStart(db: Db, scope: TaskStart, receipt: JobReceipt, admit: AdmitTaskRun): Promise<void> {
   if (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey(startJob(scope))) return;
   await db.transaction(async (tx) => {
     const allowed = await lockActorAccess(tx, scope.userId);
@@ -314,6 +331,50 @@ export async function dispatchTaskStart(db: Db, scope: TaskStart, receipt: JobRe
           return;
         }
       }
+    }
+    await retireBackgroundJob(tx, receipt);
+    await publishTasksChange(tx, scope.userId);
+  });
+}
+
+export async function dispatchTaskContinuation(db: Db, scope: TaskKey, receipt: JobReceipt, admit: AdmitTaskRun, now?: Date): Promise<void> {
+  if (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey(taskContinuationJob(scope))) return;
+  await db.transaction(async (tx) => {
+    const allowed = await lockActorAccess(tx, scope.userId);
+    const [found] = await tx.select({ threadId: threads.id, botId: threads.botId }).from(tasks).innerJoin(threads,
+      and(eq(threads.id, tasks.executionThreadId), eq(threads.userId, tasks.userId)))
+      .where(taskKey(scope)).for("update", { of: threads });
+    const [bot] = allowed && found ? await tx.select().from(bots)
+      .where(and(eq(bots.id, found.botId), activeBotAccessCondition(scope.userId))).for("share") : [];
+    const [waiting] = found ? await tx.select({ task: tasks, pending: taskPendingMessage }).from(tasks)
+      // The join keeps column names qualified inside the shared status SQL.
+      .innerJoin(threads, eq(threads.id, tasks.executionThreadId)).where(taskKey(scope)).for("update", { of: tasks }) : [];
+    const task = waiting?.task;
+    if (!await lockCurrentBackgroundJob(tx, receipt)) return;
+    const thread = bot && task?.state === "open" && !task.archivedAt
+      ? await getThreadForUser(tx, { userId: scope.userId, threadId: task.executionThreadId }) : undefined;
+    if (task?.continueAt && bot && thread && !thread.archivedAt && await hasActiveBotAccess(tx, task)) {
+      if (task.continueAt > (now ?? new Date())) {
+        await deferBackgroundJob(tx, receipt, task.continueAt);
+        return;
+      }
+      const text = [
+        "This is an automatic continuation of the task.",
+        ...(task.continueAfterInterruption ? [
+          "The previous run was cut off. Check what was already done. Do not repeat an action with outside effects unless you have verified that it did not happen.",
+        ] : []),
+        `Next step: ${task.continueNote}`,
+      ].join("\n\n");
+      const runId = crypto.randomUUID();
+      if (waiting?.pending || !await admit(tx, { bot, thread, runId, initiator: "bot", userMessages: [{ id: crypto.randomUUID(), text }] })) {
+        await deferBusyBackgroundJob(tx, receipt, { threadId: thread.id });
+        return;
+      }
+      await tx.update(tasks).set({
+        ...noPendingContinuation, automaticRunId: runId, continuationCount: task.continuationCount + 1,
+      }).where(taskKey(scope));
+    } else if (task?.continueAt) {
+      await tx.update(tasks).set(noPendingContinuation).where(taskKey(scope));
     }
     await retireBackgroundJob(tx, receipt);
     await publishTasksChange(tx, scope.userId);
@@ -356,17 +417,51 @@ export async function writeTaskProgress(db: Db, scope: RunScope, input: { summar
     if (!await verifyTaskToolRun(tx, scope, effect.lease)) return false;
     const [task] = await tx.select().from(tasks).where(taskThreadScope(scope));
     if (!task || task.archivedAt || task.state !== "open" || !await hasActiveBotAccess(tx, task)) return false;
-    const [update] = await tx.insert(taskUpdates).values({
-      id: effect.id, taskId: task.id, userId: scope.userId, executionThreadId: scope.threadId,
-      kind: "note", text: input.note ?? input.summary!, runId: scope.runId,
-    }).onConflictDoNothing().returning();
-    if (!update) return false;
+    if (!await insertTaskProgress(tx, task, scope, effect.id, input.note ?? input.summary!)) return false;
     await tx.update(tasks).set({
       ...(input.summary !== undefined ? { summary: input.summary } : {}),
       lastActivityAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()`,
     }).where(taskKey({ userId: scope.userId, taskId: task.id }));
     await publishTasksChange(tx, scope.userId);
     return true;
+  });
+}
+
+async function insertTaskProgress(tx: DbTransaction, task: TaskRow, scope: RunScope, effectId: string, text: string) {
+  const [update] = await tx.insert(taskUpdates).values({
+    id: effectId, taskId: task.id, userId: scope.userId, executionThreadId: scope.threadId, kind: "note", text, runId: scope.runId,
+  }).onConflictDoNothing().returning({ id: taskUpdates.id });
+  return Boolean(update);
+}
+
+const continuationEffect = (scope: RunScope, id: string) => and(eq(externalEffects.id, id),
+  eq(externalEffects.userId, scope.userId), eq(externalEffects.threadId, scope.threadId), eq(externalEffects.tool, "task_continue"),
+  sql`coalesce(${externalEffects.executedRunId}, ${externalEffects.runId}) = ${scope.runId}`);
+
+export async function getTaskContinuationReceipt(db: Db | DbTransaction, scope: RunScope, id: string) {
+  const [effect] = await db.select({ at: externalEffects.taskContinueAt }).from(externalEffects).where(continuationEffect(scope, id));
+  return effect?.at ?? undefined;
+}
+
+export async function requestTaskContinuation(db: Db, scope: RunScope, input: TaskContinueInput, effect: { id: string; lease?: RunLease }, now?: Date) {
+  return db.transaction(async (tx) => {
+    if (!await verifyTaskToolRun(tx, scope, effect.lease)) return;
+    const [task] = await tx.select().from(tasks).where(taskThreadScope(scope)).for("update");
+    if (!task || task.archivedAt || task.state !== "open" || !await hasActiveBotAccess(tx, task)) return;
+    const existing = await getTaskContinuationReceipt(tx, scope, effect.id);
+    if (existing) return existing;
+    const at = new Date((now ?? new Date()).getTime() + input.afterMinutes * 60_000);
+    const [committed] = await tx.update(externalEffects).set({ taskContinueAt: at })
+      .where(and(continuationEffect(scope, effect.id), eq(externalEffects.status, "executing"), isNull(externalEffects.taskContinueAt)))
+      .returning({ id: externalEffects.id });
+    if (!committed) return;
+    if (input.progress) await insertTaskProgress(tx, task, scope, effect.id, input.progress);
+    await tx.update(tasks).set({
+      requestedContinueRunId: scope.runId, requestedContinueAt: at, requestedContinueNote: input.next,
+      lastActivityAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()`,
+    }).where(taskKey({ userId: scope.userId, taskId: task.id }));
+    await publishTasksChange(tx, scope.userId);
+    return at;
   });
 }
 

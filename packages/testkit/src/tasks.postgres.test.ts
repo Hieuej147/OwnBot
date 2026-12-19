@@ -2,17 +2,19 @@ import { and, asc, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
-  BOT_TASK_OPEN_LIMIT, ChangeNotificationSchema, PLAN_ACTIVITY, RoutineRunNowResponseSchema, ScheduleResponseSchema, TASK_REPORT_EVENT, TaskDetailSchema, TaskListSchema, ThreadHistoryResponseSchema,
-  backgroundJobKey, type BackgroundJob, type Task, type TaskActionInput,
+  BOT_TASK_OPEN_LIMIT, ChangeNotificationSchema, PLAN_ACTIVITY, RoutineRunNowResponseSchema, ScheduleResponseSchema, TASK_NO_PROGRESS_LIMIT, TASK_CONTINUATION_LIMIT, TASK_REPORT_EVENT, TaskDetailSchema, TaskListSchema, ThreadHistoryResponseSchema,
+  backgroundJobKey, type BackgroundJob, type JobReceipt, type Task, type TaskActionInput,
   PROVIDER_RUN_ERROR_MESSAGES,
 } from "@ownbot/contracts";
 import {
   CHANGE_CHANNEL, appendMessages, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
+  archiveBot, dispatchTaskContinuation, finishRun, getTaskContinuationReceipt, requestTaskContinuation, settleRunningRuns,
   enqueueChatMessage, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
-  recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads,
+  recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
+import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { createApp } from "@ownbot/server";
@@ -292,6 +294,35 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
   const answer = (text: string): ScriptedStep => ({ response: { kind: "stream", chunks: [text] } });
   const failure: ScriptedStep = { response: { kind: "error", status: 500, message: "Private provider diagnostics." } };
   const noticeJob = (userId: string, threadId: string) => ({ name: "task.notice" as const, payload: { userId, threadId } });
+  const continuationJob = (userId: string, taskId: string) => ({ name: "task.continue" as const, payload: { userId, taskId } });
+  const nextStep = "Review the updated packet.";
+  const continuationCall = (next = nextStep, progress?: string, id = "call_continue"): ScriptedStep => ({
+    response: { kind: "tool-calls", calls: [{ id, name: "task_continue", arguments: JSON.stringify({ afterMinutes: 15, next, progress }) }] },
+  });
+
+  async function wake(at: Awaited<ReturnType<typeof setup>>, task: Task, now: Date, receipt?: JobReceipt) {
+    const job = continuationJob(at.userId, task.id);
+    await dispatchTaskContinuation(at.db, job.payload, receipt ?? await at.receipt(job), async (tx, { bot, thread, runId, initiator, userMessages }) => {
+      try {
+        await admitRun(tx, { actorId: at.userId, bot, thread, runId: runId!, initiator, userMessages, backgroundWork: true, webChat: true }, { fromTaskJob: true });
+        return true;
+      } catch (error) {
+        if (error instanceof ThreadBusyError) return false;
+        throw error;
+      }
+    }, now);
+    return (await at.detail(task.id)).task;
+  }
+
+  async function timeout(at: Awaited<ReturnType<typeof setup>>, threadId: string, runId: string, finishedAt: Date) {
+    const scope = { userId: at.userId, threadId, runId };
+    const lease = await claimRunLease(at.db, { ...scope, owner: crypto.randomUUID(), durationMs: 30_000 });
+    if (!lease || typeof lease === "string") throw new Error("Task run was not claimed");
+    const terminal = { type: "RUN_ERROR" as const, code: "timeout", message: "The run took longer than the time limit." };
+    expect(await finishRun(at.db, { ...scope, from: ["running"], to: "failed", finishedAt, batch: { lease, pending: [], project: () => [] },
+      events: [{ type: terminal.type, runId, payload: terminal }],
+    })).toMatchObject({ ok: true });
+  }
 
   async function noticeRuns(at: Awaited<ReturnType<typeof setup>>, threadId: string) {
     return (await at.db.select().from(runs).where(eq(runs.threadId, threadId))).filter(({ executionIntent }) => executionIntent?.taskReports?.notice);
@@ -313,6 +344,120 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(task).toMatchObject({ originThreadId: origin.id });
     return { origin, task: task!, runId: chat.runId };
   }
+
+  test("a continuation waits without reporting, then admits one fresh turn carrying the next step", async () => {
+    const at = await setup([taskCall, answer("I started it."), continuationCall(nextStep, "The first draft is saved."),
+      answer("I will check again."), answer("The updated packet is ready.")]);
+    await registerPhone(at);
+    const { origin, task } = await originate(at);
+    const run = await at.start(task);
+    await at.continueRun(task.threadId, run.id);
+    const waiting = await at.detail(task.id);
+    expect(waiting.task).toMatchObject({ status: "working", next: nextStep, activeRunId: null, continueAt: expect.any(String) });
+    expect(JSON.stringify(at.emulator.requests.at(-1)?.body)).toContain("Finish this turn now.");
+    expect(waiting.updates).toMatchObject([{ runId: run.id, kind: "note", text: "The first draft is saved." }]);
+    expect(await listTaskReports(at.db, { userId: at.userId, threadId: origin.id })).toEqual([]);
+    expect(await hasNoticeJob(at, origin.id)).toBe(false);
+    expect(await noticeRuns(at, origin.id)).toEqual([]);
+    expect(await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.subjectId, run.id))).toEqual([]);
+    const scheduled = new Date(waiting.task.continueAt!);
+    const job = continuationJob(at.userId, task.id);
+    const [staged] = await at.db.select().from(jobOutbox).where(eq(jobOutbox.key, backgroundJobKey(job)));
+    expect(staged?.availableAt).toEqual(scheduled);
+    expect((await wake(at, task, new Date(scheduled.getTime() - 1))).activeRunId).toBeNull();
+    const receipt = await at.receipt(job);
+    const resumed = await wake(at, task, new Date(scheduled.getTime() + 86_400_000), receipt);
+    expect(resumed).toMatchObject({ continueAt: null, activeRunId: expect.any(String) });
+    expect(resumed.activeRunId).not.toBe(run.id);
+    await wake(at, task, scheduled, receipt);
+    const turnEvents = await at.db.select().from(events).where(eq(events.threadId, task.threadId)).orderBy(asc(events.seq));
+    expect(turnEvents.filter((event) => event.type === "RUN_STARTED").map((event) => event.runId)).toEqual([run.id, resumed.activeRunId]);
+    const [fresh] = await at.db.select().from(runs).where(eq(runs.id, resumed.activeRunId!));
+    expect(fresh).toMatchObject({ initiator: "bot", executionIntent: { backgroundWork: true, resume: null,
+      userMessages: [{ text: expect.stringContaining("This is an automatic continuation of the task.") }] } });
+    expect(fresh?.executionIntent?.userMessages[0]?.text).toContain(nextStep);
+    await at.continueRun(task.threadId, resumed.activeRunId!);
+    expect((await at.detail(task.id)).task.status).toBe("ready_for_review");
+  });
+
+  test("a replayed tool effect keeps its first receipt and cannot undo a newer request", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const at = await setup([continuationCall(nextStep, "Draft saved.", "call_first"),
+      continuationCall("Read the final packet.", undefined, "call_second"),
+      { response: { kind: "stream", chunks: ["Waiting."], before: async () => { entered.resolve(); await release.promise; } } }]);
+    const task = await at.add();
+    const run = await at.start(task);
+    const live = at.continueRun(task.threadId, run.id);
+    try {
+      await Promise.race([entered.promise, live.then(() => { throw new Error("The run ended before its replay gate"); })]);
+      const scope = { userId: at.userId, threadId: task.threadId, runId: run.id };
+      const [first] = await at.db.select().from(externalEffects).where(and(eq(externalEffects.runId, run.id), eq(externalEffects.toolCallId, "call_first")));
+      expect(first?.status).toBe("completed");
+      expect(await getTaskContinuationReceipt(at.db, scope, first!.id)).toEqual(first!.taskContinueAt);
+      expect(await requestTaskContinuation(at.db, scope, { afterMinutes: 15, next: nextStep, progress: "Draft saved." }, { id: first!.id }, new Date(0)))
+        .toEqual(first!.taskContinueAt);
+      expect((await at.detail(task.id)).updates).toHaveLength(1);
+      expect((await at.detail(task.id)).task.continueAt).toBeNull();
+    } finally { release.resolve(); await live; }
+    expect((await at.detail(task.id)).task.next).toBe("Read the final packet.");
+  });
+
+  test("a human turn runs while a continuation is pending and may replace the schedule", async () => {
+    const at = await setup([continuationCall(), answer("Waiting."), continuationCall("Read the revised checklist."), answer("I saved the new plan.")]);
+    const task = await at.add();
+    const start = await at.start(task);
+    await at.continueRun(task.threadId, start.id);
+    const job = continuationJob(at.userId, task.id);
+    const firstReceipt = await at.receipt(job);
+    const scheduled = (await at.detail(task.id)).task.continueAt!;
+    const human = await at.chat(task.threadId, "Use my revised checklist.");
+    expect((await at.detail(task.id)).task).toMatchObject({ activeRunId: human.runId, continueAt: scheduled });
+    expect((await wake(at, task, new Date(scheduled), firstReceipt)).activeRunId).toBe(human.runId);
+    await at.continueRun(task.threadId, human.runId);
+    await human.finished;
+    const trace = JSON.stringify(at.emulator.requests.at(-1)?.body);
+    expect(trace).toContain(scheduled);
+    expect(trace).toContain(nextStep);
+    const newer = await at.receipt(job);
+    expect(newer.revision).toBeGreaterThan(firstReceipt.revision);
+    await wake(at, task, new Date(scheduled), firstReceipt);
+    expect((await at.detail(task.id)).task).toMatchObject({ next: "Read the revised checklist.", activeRunId: null });
+  });
+
+  test("Continue now racing a worker admits a single continuation owned by the task's person", async () => {
+    const at = await setup([continuationCall(), answer("Waiting."), answer("Done.")]);
+    const task = await at.add();
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    const scheduled = (await at.detail(task.id)).task.continueAt!;
+    const receipt = await at.receipt(continuationJob(at.userId, task.id));
+    const stranger = await seedActor(at.db);
+    const foreignJob = continuationJob(stranger, task.id);
+    expect((await at.call("POST", "/api/tasks/" + task.id + "/actions", { action: "continue" }, stranger)).status).toBe(404);
+    await at.handlers["task.continue"](foreignJob.payload, { userId: stranger, key: backgroundJobKey(foreignJob), revision: receipt.revision });
+    expect((await at.detail(task.id)).task.continueAt).toBe(scheduled);
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = at.db.transaction(async (tx) => {
+      await lockThreadForWrite(tx, { userId: at.userId, threadId: task.threadId });
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const manual = at.action(task.id, { action: "continue" });
+    const worker = wake(at, task, new Date(scheduled), receipt);
+    release.resolve();
+    const [response] = await Promise.all([manual, worker, holder]);
+    expect(response.status).toBe(204);
+    const pending = (await at.detail(task.id)).task;
+    if (!pending.activeRunId) await at.handlers["task.continue"](continuationJob(at.userId, task.id).payload, await at.receipt(continuationJob(at.userId, task.id)));
+    const delivered = await at.db.select().from(runs).where(eq(runs.threadId, task.threadId));
+    expect(delivered).toHaveLength(2);
+    const resumed = delivered.find(({ id }) => id !== first.id)!;
+    expect(resumed.initiator).toBe("bot");
+    await at.continueRun(task.threadId, resumed.id);
+  });
 
   test("a task reports once while its origin chat is running and the next turn sees the report as data", async () => {
     const entered = Promise.withResolvers<void>();
@@ -415,8 +560,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(await noticeRuns(at, origin.id)).toHaveLength(1);
   });
 
-  test("expired task and notice leases are settled without another notice or a chat error", async () => {
-    const at = await setup([taskCall, answer("I started it.")]);
+  test("expired task leases continue and expired notice leases settle without a duplicate notice or chat error", async () => {
+    const at = await setup([taskCall, answer("I started it."), failure]);
     const { origin, task } = await originate(at);
     const taskRun = await at.start(task);
     const crash = async (threadId: string, runId: string) => {
@@ -426,11 +571,21 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       expect(await recoverExpiredRunLeases(at.db, { userId: at.userId })).toEqual({ requeued: 0, settled: 1 });
     };
     await crash(task.threadId, taskRun.id);
+    const waiting = (await at.detail(task.id)).task;
+    expect(waiting).toMatchObject({ status: "working", activeRunId: null, continueAt: expect.any(String) });
+    expect(await hasNoticeJob(at, origin.id)).toBe(false);
+    expect(await listTaskReports(at.db, { userId: at.userId, threadId: origin.id })).toEqual([]);
+    const resumed = await wake(at, task, new Date(waiting.continueAt!));
+    const [fresh] = await at.db.select().from(runs).where(eq(runs.id, resumed.activeRunId!));
+    expect(fresh?.executionIntent?.userMessages[0]?.text).toContain("The previous run was cut off.");
+    expect(fresh?.executionIntent?.userMessages[0]?.text).toContain("unless you have verified that it did not happen");
+    await at.continueRun(task.threadId, fresh!.id);
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "failed", continueAt: null });
     const job = noticeJob(at.userId, origin.id);
     const receipt = await at.receipt(job);
     await at.handlers["task.notice"](job.payload, receipt);
     const [notice] = await noticeRuns(at, origin.id);
-    expect(notice?.executionIntent?.taskReports?.context).toContain("The host stopped during the run.");
+    expect(notice?.executionIntent?.taskReports?.context).toContain(PROVIDER_RUN_ERROR_MESSAGES.other);
     const before = ThreadHistoryResponseSchema.parse(await (await at.call("GET", "/api/threads/" + origin.id + "/messages")).json());
     await crash(origin.id, notice!.id);
     await at.handlers["task.notice"](job.payload, receipt);
@@ -441,6 +596,162 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(history.taskReports).toMatchObject([{ taskId: task.id, status: "failed" }]);
     expect(history.messages).toEqual(before.messages);
     expect(await hasNoticeJob(at, origin.id)).toBe(false);
+  });
+
+  test("orphan settlement uses an earlier tool request's note and a one-minute interruption delay", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const at = await setup([continuationCall(), {
+      response: { kind: "stream", chunks: ["I was interrupted."], before: async () => { entered.resolve(); await release.promise; } },
+    }, answer("The packet is ready.")]);
+    const task = await at.add();
+    const run = await at.start(task);
+    const active = at.continueRun(task.threadId, run.id);
+    const finishedAt = new Date("2030-01-01T00:00:00Z");
+    try {
+      await Promise.race([entered.promise, active.then(() => { throw new Error("The run ended before orphan settlement"); })]);
+      await settleRunningRuns(at.db, {
+        finishedAt, events: ({ runId }) => [{ runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "interrupted", message: "The run was interrupted." } }],
+      });
+      const waiting = (await at.detail(task.id)).task;
+      expect(waiting).toMatchObject({ continueAt: "2030-01-01T00:01:00.000Z", next: nextStep, status: "working" });
+    } finally { release.resolve(); await active; }
+    const resumed = await wake(at, task, new Date("2030-01-01T00:01:00Z"));
+    const [fresh] = await at.db.select().from(runs).where(eq(runs.id, resumed.activeRunId!));
+    expect(fresh?.executionIntent?.userMessages[0]?.text).toContain(nextStep);
+    await at.continueRun(task.threadId, fresh!.id);
+  });
+
+  test.each(["stop", "archive", "done", "bot access"] as const)("%s cancels a pending continuation and its receipt", async (action) => {
+    const at = await setup([continuationCall(), answer("Waiting.")]);
+    const task = await at.add();
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    const job = continuationJob(at.userId, task.id);
+    const receipt = await at.receipt(job);
+    if (action === "bot access") await archiveBot(at.db, { userId: at.userId, botId: at.bot.id });
+    else expect((await at.action(task.id, { action })).status).toBe(204);
+    await at.handlers["task.continue"](job.payload, receipt);
+    const [row] = await at.db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row?.continueAt).toBeNull();
+    const [outbox] = await at.db.select().from(jobOutbox).where(eq(jobOutbox.key, receipt.key));
+    expect(outbox).toMatchObject({ operation: "cancel" });
+    expect(await at.db.select().from(runs).where(eq(runs.threadId, task.threadId))).toHaveLength(1);
+  });
+
+  test("a provider failure drops the request and leaves the failed run available to retry", async () => {
+    const at = await setup([continuationCall(), failure]);
+    const task = await at.add();
+    const run = await at.start(task);
+    await at.continueRun(task.threadId, run.id);
+    const [row] = await at.db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row).toMatchObject({ requestedContinueAt: null, continueAt: null });
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "failed", latestRunId: run.id });
+    expect((await at.action(task.id, { action: "retry", runId: run.id })).status).toBe(204);
+  });
+
+  test("a stop request prevents interruption recovery even with a committed continuation request", async () => {
+    const at = await setup();
+    const task = await at.add();
+    const run = await at.start(task);
+    const scope = { userId: at.userId, threadId: task.threadId, runId: run.id };
+    expect(await claimRunLease(at.db, { ...scope, owner: crypto.randomUUID(), durationMs: 30_000 })).toMatchObject({ runId: run.id });
+    await at.db.update(tasks).set({
+      requestedContinueRunId: run.id, requestedContinueAt: new Date("2030-01-01T00:15:00Z"), requestedContinueNote: nextStep,
+    }).where(eq(tasks.id, task.id));
+    expect((await at.action(task.id, { action: "stop" })).status).toBe(204);
+    await at.db.update(runs).set({ leaseUntil: new Date(0) }).where(eq(runs.id, run.id));
+    expect(await recoverExpiredRunLeases(at.db, { userId: at.userId })).toEqual({ requeued: 0, settled: 1 });
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "stopped", continueAt: null });
+    const [row] = await at.db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row?.requestedContinueAt).toBeNull();
+  });
+
+  test("three automatic timeouts without progress pause the task, report and reset on a person's reply", async () => {
+    const at = await setup([taskCall, answer("I started it."), answer("I will follow the new plan.")]);
+    const { origin, task } = await originate(at);
+    const first = await at.start(task);
+    let end = new Date("2030-01-01T00:00:00Z");
+    await timeout(at, task.threadId, first.id, end);
+    for (let count = 1; count <= TASK_NO_PROGRESS_LIMIT; count++) {
+      const due = new Date(end.getTime() + 60_000);
+      expect((await at.detail(task.id)).task.continueAt).toBe(due.toISOString());
+      const resumed = await wake(at, task, due);
+      end = new Date(due.getTime() + 60_000);
+      await timeout(at, task.threadId, resumed.activeRunId!, end);
+    }
+    const pause = "The last 3 runs made no progress. Reply with what to do next.";
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "needs_input", next: pause, continueAt: null });
+    expect(await listTaskReports(at.db, { userId: at.userId, threadId: origin.id })).toMatchObject([{ status: "needs_input", preview: pause }]);
+    expect(await hasNoticeJob(at, origin.id)).toBe(false);
+    const human = await at.chat(task.threadId, "Use my updated plan.");
+    expect((await at.detail(task.id)).task.status).toBe("working");
+    const [row] = await at.db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row).toMatchObject({ continuationCount: 0, noProgressCount: 0, continuationPause: null });
+    await at.continueRun(task.threadId, human.runId);
+    await human.finished;
+  });
+
+  test.each([
+    { counts: { continuationCount: TASK_CONTINUATION_LIMIT - 1, noProgressCount: 0 }, progress: "I saved the latest draft.", noProgress: 0,
+      pause: "This task has run 50 times on its own. Reply to let it go on." },
+    { counts: { continuationCount: 4, noProgressCount: TASK_NO_PROGRESS_LIMIT - 1 }, progress: undefined, noProgress: TASK_NO_PROGRESS_LIMIT,
+      pause: "The last 3 runs made no progress. Reply with what to do next." },
+  ])("a run at a limit that asks to wait again pauses and reports: $pause", async ({ counts, progress, noProgress, pause }) => {
+    const at = await setup([taskCall, answer("I started it."), continuationCall(), answer("Waiting."),
+      continuationCall(nextStep, progress), answer("I have to wait again.")]);
+    const { origin, task } = await originate(at);
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    await at.db.update(tasks).set(counts).where(eq(tasks.id, task.id));
+    const waiting = (await at.detail(task.id)).task;
+    const resumed = await wake(at, task, new Date(waiting.continueAt!));
+    await at.continueRun(task.threadId, resumed.activeRunId!);
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "needs_input", next: pause, continueAt: null });
+    expect(await listTaskReports(at.db, { userId: at.userId, threadId: origin.id })).toMatchObject([{ status: "needs_input", preview: pause }]);
+    const [row] = await at.db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row).toMatchObject({ continuationCount: counts.continuationCount + 1, noProgressCount: noProgress });
+  });
+
+  test("a run that finishes the task at both limits is ready for review", async () => {
+    const at = await setup([taskCall, answer("I started it."), continuationCall(), answer("Waiting."), answer("The final result is ready.")]);
+    const { origin, task } = await originate(at);
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    await at.db.update(tasks).set({ continuationCount: TASK_CONTINUATION_LIMIT - 1, noProgressCount: TASK_NO_PROGRESS_LIMIT - 1 }).where(eq(tasks.id, task.id));
+    const waiting = (await at.detail(task.id)).task;
+    const resumed = await wake(at, task, new Date(waiting.continueAt!));
+    await at.continueRun(task.threadId, resumed.activeRunId!);
+    expect((await at.detail(task.id)).task).toMatchObject({ status: "ready_for_review", next: "The final result is ready.", continueAt: null });
+    expect(await listTaskReports(at.db, { userId: at.userId, threadId: origin.id })).toMatchObject([{ status: "ready_for_review" }]);
+    expect(await hasNoticeJob(at, origin.id)).toBe(true);
+  });
+
+  test.each(["task update", "artifact"] as const)("a new %s breaks the automatic no-progress streak", async (progress) => {
+    const steps = [continuationCall(), answer("Waiting.")];
+    if (progress === "task update") steps.push({ response: { kind: "tool-calls", calls: [{
+      id: "call_update", name: "task_update", arguments: JSON.stringify({ note: "I finished checking the draft." }),
+    }] } });
+    steps.push(answer("I finished checking the draft."));
+    const at = await setup(steps);
+    const task = await at.add();
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    const waiting = (await at.detail(task.id)).task;
+    await at.db.update(tasks).set({ continuationCount: 2, noProgressCount: 2 }).where(eq(tasks.id, task.id));
+    const resumed = await wake(at, task, new Date(waiting.continueAt!));
+    if (progress === "artifact") {
+      const id = crypto.randomUUID();
+      await at.db.insert(artifacts).values({
+        id, userId: at.userId, botId: at.bot.id, familyId: id, version: 1, name: "draft.txt",
+        mediaType: "text/plain", sizeBytes: 10, sha256: "0".repeat(64), storageKey: id, operationKey: id,
+        sourceThreadId: task.threadId, sourceRunId: resumed.activeRunId!,
+      });
+    }
+    await at.continueRun(task.threadId, resumed.activeRunId!);
+    const [row] = await at.db.select().from(tasks).where(eq(tasks.id, task.id));
+    expect(row).toMatchObject({ continuationCount: 3, noProgressCount: 0, continuationPause: null });
+    expect((await at.detail(task.id)).task.status).toBe("ready_for_review");
   });
 
   test("two tasks that finish during a live chat share one notice turn", async () => {
