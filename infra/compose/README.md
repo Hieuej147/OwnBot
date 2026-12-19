@@ -130,7 +130,7 @@ Use `c stop` to stop services and keep their volumes. For a release update, repl
 
 The units expect a deployment checkout at `/srv/ownbot` and a service account named `ownbot` with access to the checkout, the backup destination, and Docker. Adjust the unit paths if you use a different checkout location. Run from the checkout root. Edit the environment file to set the backup destination and any notification command. Start the first backup during a maintenance window because it stops and restarts the app.
 
-The daily backup pauses job pickup and gives active runs up to 30 minutes to finish. When the wait expires it reports the remaining runs and proceeds with the backup. The worker resumes queued messages, tasks, and routines after the backup clears the drain.
+See how the [backup waits for running work](../../docs/self-hosting.md#back-up-data).
 
 ```bash
 sudo install -d -m 0750 /etc/ownbot
@@ -168,7 +168,7 @@ sudo systemd-run --wait --pty --collect -p User=ownbot -p SupplementaryGroups=do
 
 Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest before the quiesced backup, so a failed download leaves the running release untouched. An interrupted pull is retried up to four times and resumes from the layers already downloaded. The final error includes Docker's reason without signed URL parameters. It then checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
 
-After the pull, `apply` pauses job pickup and waits up to 30 minutes. At an interactive terminal you can wait another 30 minutes, update immediately, or cancel. Without a terminal it cancels when the wait expires. `apply --now` pauses pickup and proceeds immediately. The update holds the drain through the backup and the release switch. A release without the drain command, or a stopped worker, falls back to updating immediately after the pull.
+After the pull, `apply` pauses job pickup and gives active runs up to 30 minutes to finish. At an interactive terminal you can wait another 30 minutes, update immediately, or cancel. A manual apply without a terminal cancels if runs are still active at the deadline. `apply --now` pauses pickup and proceeds immediately. The update holds the drain through the backup and the release switch. If the running release or worker cannot wait for active runs, the updater can proceed after the pull.
 
 ```bash
 sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py rollback

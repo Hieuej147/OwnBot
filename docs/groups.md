@@ -20,6 +20,8 @@ A group is a channel where you and your bots can post messages, assign work, and
 
 Open **Work** to see open tasks and waiting items. A bot can post its result in the group and can assign subtasks through the channel tools when offered. Use a task’s stop, resume, or cancel controls when available. Choose a recipient when handing work to another bot.
 
+For work you want to follow in its own chat with a bot, see [Tasks](tasks.md).
+
 ### Limits for one request
 
 | Limit | Value |

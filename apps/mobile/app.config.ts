@@ -19,11 +19,13 @@ const config: ExpoConfig = {
   slug: "ownbot",
   version: "0.2.0",
   scheme: "ownbot",
+  icon: "./assets/icon.png",
   userInterfaceStyle: "automatic",
   updates: { enabled: false, checkAutomatically: "NEVER" },
   android: {
     package: "run.ownbot.mobile",
     versionCode: 2,
+    adaptiveIcon: { foregroundImage: "./assets/icon-foreground.png", monochromeImage: "./assets/icon-monochrome.png", backgroundColor: splash.backgroundColor },
     ...(googleServicesFile ? { googleServicesFile } : {}),
     softwareKeyboardLayoutMode: "resize",
     allowBackup: false,
@@ -45,7 +47,7 @@ const config: ExpoConfig = {
     // Voice works only while the app is open, so it needs no background service.
     ["expo-audio", { microphonePermission: "OwnBot uses the microphone for dictation and voice calls with your bots.",
       enableBackgroundPlayback: false, enableBackgroundRecording: false }],
-    ["expo-notifications", { defaultChannel: "messages", enableRemoteNotifications: iosPush, mode: "production" }],
+    ["expo-notifications", { icon: "./assets/notification-icon.png", color: "#4a7a64", defaultChannel: "messages", enableRemoteNotifications: iosPush, mode: "production" }],
     "./plugins/with-release-signing.cjs",
   ],
 };

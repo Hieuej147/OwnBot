@@ -50,7 +50,7 @@ See [identity provider setup](self-hosting.md#configure-sign-in) for callback pa
 | `OWNBOT_MOBILE_PUSH_ENABLED` | `false` | Set to `true` in the API and worker environment to enable device registration and delivery through Expo Push. |
 | `OWNBOT_EXPO_ACCESS_TOKEN` | Unset | Set in the worker environment if the Expo project requires enhanced push security. |
 
-Each person turns on push from the mobile app. Expo receives the installation push token, a generic alert, and a thread ID. The app loads the chat using its signed-in device key. Disabling a device in **Settings → Devices** removes its registration. Follow the [mobile build and push setup](../apps/mobile/README.md) to configure your Expo project and Firebase credentials.
+Each person turns on push from the mobile app. Expo receives the installation push token and routing data. Deliveries without an Android background task include generic alert text. The app loads the alert target using its signed-in device key. Disabling a device in **Settings → Devices** removes its registration. Follow the [mobile build and push setup](../apps/mobile/README.md#set-up-optional-push-notifications) and [recreate the host services](troubleshooting.md#mobile-alerts-do-not-arrive) after changing their push settings.
 
 ## Set run and routine limits
 

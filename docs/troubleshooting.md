@@ -40,7 +40,21 @@ The test harness accepts only a database named `ownbot_test` in `TEST_DATABASE_U
 | Provider shows **Unavailable** | Enable the Docker sandbox and resolve supervisor readiness first. |
 | Provider is installed but signed out | Open **Settings → Providers** and complete the displayed connection flow. Confirm the provider becomes ready before running a bot. |
 | Provider sign-in fails or expires | Retry the connection from the provider page. Check the network path and confirm that the provider home volume persists across restarts. |
-| Screen disconnects after a restart | Reopen the panel to obtain a capability for the new computer generation. Check the HTTPS relay origin and proxy WebSocket forwarding. |
+| Screen disconnects after a restart | The panel follows the active computer. If its desktop is off, select **Open screen**. If it still cannot connect, check the HTTPS relay origin and proxy WebSocket forwarding. |
+
+## Mobile alerts do not arrive
+
+Open **Settings → This phone** on your phone. Check **Push notifications** and the switch under **Notification types** for the alert you're expecting.
+
+| What the app shows | What to check |
+| --- | --- |
+| **This host has push notifications turned off.** | Set `OWNBOT_MOBILE_PUSH_ENABLED=true` for both the API and worker, then recreate both services so they read the setting. In production Compose, use `c up -d --force-recreate api worker` with the [Compose command for your stack](../infra/compose/README.md#pull-and-start). |
+| **This build has no push support.** | On Android, build and install an APK with both `OWNBOT_EXPO_PROJECT_ID` and the Firebase app file set through `OWNBOT_ANDROID_GOOGLE_SERVICES_FILE`. See [push setup](../apps/mobile/README.md#set-up-optional-push-notifications). |
+| **Allow notifications in your device settings to turn them on.** | Allow OwnBot notifications in the phone's system settings, then turn on **Push notifications** in OwnBot. |
+| **Could not check notification settings.** or **Could not load notification types.** | Check whether the app can reach your host and is still signed in. |
+| **Could not change notification settings. Try again.** | Check connectivity to your host and Expo, then retry. For Android registration, check that the Firebase app file matches the APK's package name. |
+
+If **Push notifications** is on and Android alerts still don't arrive, check the phone's system permission and the Firebase Cloud Messaging v1 service-account credential in your Expo project's Android push credentials. If Expo enhanced push security is enabled, set `OWNBOT_EXPO_ACCESS_TOKEN` in the worker's environment and recreate the worker.
 
 ## An update cannot pull an image
 
@@ -57,5 +71,9 @@ With Web access on, a firewall requirement means the supervisor could not attest
 ## A run or routine appears stuck
 
 Check worker readiness, then open the thread or routine history. A waiting call may require approval or input. This state can persist until a person answers. Check whether the bot or thread was archived or the actor’s access was revoked.
+
+For slow or interrupted output, check the [provider reconnect status](overview.md#runs-tools-and-approvals) and [run limits](configuration.md#set-run-and-routine-limits).
+
+While a submitted message is queued for host maintenance, chat can show **OwnBot is about to update. Your message runs right after.** or **OwnBot is making a backup. Your message runs right after.** The worker can pick up the message when the pause ends. See [updates](../infra/compose/README.md#update-with-the-host-command) and [backups](self-hosting.md#back-up-data).
 
 Use the relevant [CI test](development.md#test-changes) to reproduce with a fake provider when reporting a bug.

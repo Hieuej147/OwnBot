@@ -9,6 +9,7 @@
 | [Voice](voice.md) | Set up a speech server and talk to a bot in its chat. |
 | [Memory and skills](memory-and-skills.md) | Save facts, import skills, and choose revisions. |
 | [Groups](groups.md) | Assign work and keep context in a group. |
+| [Tasks](tasks.md) | Start work with its own chat, follow progress, and review results. |
 | [Routines](routines.md) | Schedule work and run bots on verified events. |
 | [Approvals and boundaries](approvals-and-boundaries.md) | Control actions and inspect decisions in the audit trail. |
 | [Integrations](integrations.md) | Connect MCP and Composio and grant tools. |
@@ -50,7 +51,7 @@
 | [API server](../apps/server/README.md) | Find request, auth, and stream entry points. |
 | [Supervisor](../apps/supervisor/README.md) | Set up Docker, provider runtimes, and screens. |
 | [Web client](../apps/web/README.md) | Run the app and browser tests. |
-| [Mobile client](../apps/mobile/README.md) | Open an existing OwnBot chat on an Android emulator. |
+| [Mobile client](../apps/mobile/README.md) | Use chats, groups, tasks, routines, approvals, voice, computers, message search, settings, and push alerts. |
 | [Worker](../apps/worker/README.md) | Run jobs, routines, and recovery. |
 | [Adapter Kit](../packages/adapter-kit/README.md) | Find the ports implemented by runtime adapters. |
 | [Adapters](../packages/adapters/README.md) | Find concrete HTTP, provider, and sandbox clients. |

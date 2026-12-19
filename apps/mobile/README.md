@@ -1,6 +1,6 @@
 # OwnBot mobile
 
-OwnBot mobile opens chats from your OwnBot host and streams new replies.
+Use OwnBot on your phone to chat with bots, work in groups, and manage [tasks](../../docs/tasks.md) and routines. You can search messages, answer approvals, talk to a bot by voice, and view or control its computer. Use **Settings** to manage the app and turn on push notifications.
 
 Use an OwnBot host with provider sign-in. Enter its HTTPS origin and tap **Sign in**. In your browser, sign in to the host if prompted, check the device name and tap **Allow**. If your browser stays open, tap **Return to OwnBot**. The app remembers the host address and saves the device key in secure storage.
 
@@ -30,8 +30,10 @@ To enter a key manually, create one in the web app under **Settings → Devices*
 
 1. Create a project in the Expo dashboard and set `OWNBOT_EXPO_PROJECT_ID` to its project UUID on the build machine. The Expo project is used to relay push. Build and sign the APK locally.
 2. Create a Firebase project and add an Android app with package name `run.ownbot.mobile`. Download `google-services.json`, keep it outside the repository or in its ignored location, and set `OWNBOT_ANDROID_GOOGLE_SERVICES_FILE` to its absolute path. Add the Firebase Cloud Messaging v1 service-account credential to the Android push credentials for your Expo project. The Firebase app file goes into the Android build. Keep the service-account credential in Expo and your secure backup.
-3. Set `OWNBOT_MOBILE_PUSH_ENABLED=true` for both the host API and worker. When using Expo enhanced push security, supply `OWNBOT_EXPO_ACCESS_TOKEN` in the worker's environment. Restart both services after changing their configuration.
-4. Build and install the APK, sign in, and allow the phone's permission prompt. If no prompt appears, go to **Settings → This phone** and turn on **Push notifications**. Use the switches there to choose which alerts this phone receives. Android builds with a registered background task fetch the bot name, group name, and preview directly from the signed-in OwnBot host. When the task cannot reach the host, it shows a generic alert. Older builds and iOS receive generic alerts from Expo. Expo receives opaque identifiers, the alert kind, and the unread count. Tapping an alert opens its chat or group. Supported launchers show the number of unread chats and groups. An Android build without the Firebase file shows that push is unavailable. For iOS builds with working APNs credentials in Expo, set `OWNBOT_IOS_PUSH_ENABLED=true` on the build machine.
+3. Enable [mobile push on the host](../../docs/configuration.md#enable-mobile-push).
+4. Build and install the APK, sign in, and allow the phone's permission prompt. If no prompt appears, go to **Settings → This phone** and turn on **Push notifications**. Use the switches there to choose which alerts this phone receives. Android builds with a registered background task fetch the bot name, group name, and preview directly from the signed-in OwnBot host. When the task cannot reach the host, it shows a generic alert. Builds without the Android background task use generic alerts from Expo. Expo receives opaque identifiers, the alert kind, and the unread count. Tapping an alert opens its chat, group, or task. Supported launchers show the number of unread chats and groups. For an iOS build with working APNs credentials in Expo, set `OWNBOT_IOS_PUSH_ENABLED=true` on the build machine.
+
+If alerts don't arrive, check [mobile push troubleshooting](../../docs/troubleshooting.md#mobile-alerts-do-not-arrive).
 
 ## Android emulator
 
@@ -72,6 +74,6 @@ The **Needs you** list opens chats with pending requests. Answer approvals, ques
 
 The Maestro flows `.maestro/visual-form.yaml`, `.maestro/approval.yaml`, and `.maestro/question.yaml` start from an open, signed-in chat on a host running the fake provider fixtures.
 
-Use **Search messages** on the home screen to find replies and prompts across your bots. Tap a result to open its message when the host history includes it. Scheduled tasks show when they will continue, with **Continue now** and **Stop** available while they wait.
+Use **Search messages** on the home screen to find replies and prompts across your bots. Tap a result to open its message when the host history includes it.
 
 **Chat options** includes context compaction for supported chats and context clearing for the bot's main chat. The transcript keeps context markers in saved copies. **Show earlier messages** loads history from the host. When the transcript includes multiple message versions, use **Previous** and **Next** to browse them.

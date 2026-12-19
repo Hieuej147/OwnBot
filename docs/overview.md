@@ -28,7 +28,7 @@ Browser screen session --> API screen relay --> supervisor --> computer
 | Component | Responsibility |
 | --- | --- |
 | [Web](../apps/web/README.md) | Renders chats, groups, settings, approvals, screens, and other host state. Sends user intent and consumes live events. |
-| [Mobile](../apps/mobile/README.md) | Opens an existing chat, streams replies, and reconnects in the foreground. |
+| [Mobile](../apps/mobile/README.md) | Streams replies and reconnects in the foreground. Supports chats, groups, tasks, routines, approvals, voice, computers, message search, settings, and push alerts. |
 | [API](../apps/server/README.md) | Authenticates requests, validates resources and contracts, admits runs, and serves HTTP and SSE. |
 | [Worker](../apps/worker/README.md) | Claims jobs, drives admitted runs, dispatches routines, and reconciles interrupted work. |
 | [Runner](../packages/runner/README.md) | Owns run execution, runtime adaptation, tools, and event persistence. |
@@ -116,7 +116,7 @@ The runtime only receives inputs intended for it. A remote native interrupt resu
 | Rich UI action | The API resolves the surface and validates the action against the stored contract before admitting the next turn. |
 | Background housekeeping | The worker can handle queued work such as title generation, maintenance, and memory or skill jobs. |
 
-When a task created in a private chat finishes, the chat keeps its task report card. Once the chat is free, the bot can also post one short update covering the finished tasks. If the person starts a turn first, their turn gets the pending results. The update uses the task's existing review notification.
+[Tasks](tasks.md#review-the-work) report results to their private origin chat when they have one. The short bot update uses the task's existing review notification.
 
 A saved group task can be waiting for a person, stopped, or resumed. A routine’s scheduled occurrence and resulting chat run have separate identities. The durable fire record lets the API show skipped or coalesced occurrences even when no bot turn was started.
 
@@ -221,8 +221,8 @@ Every OwnBot tool execution goes through `govern()`. An adapter can execute a ho
 | Execute | For allowed calls, issue a permit. Use the effect ledger where applicable before performing the action. |
 | Resume or finish | Persist results, pending approval, handoff, or failure. Check the current policy on replay. |
 
-When a provider reports a retry, chat shows a reconnecting status until the next text, reasoning, tool, or terminal event.
-Retry notices reset the idle limit. The total run limit still applies. Terminal failures use fixed `RUN_ERROR` messages,
+When a provider reports a retry, chat shows **Reconnecting to the provider…**, with an attempt number when available, until the next text, reasoning, tool, or terminal event.
+Retry notices reset the idle timer. The [total run limit](configuration.md#set-run-and-routine-limits) still applies. Terminal failures use fixed `RUN_ERROR` messages,
 including separate messages for a busy computer, a lost computer connection, and an unreachable or interrupted external agent.
 A retry notice never makes OwnBot send the turn again. OwnBot repeats a turn only when nothing of it was shown or run.
 
@@ -248,13 +248,13 @@ The API and worker talk to the supervisor over loopback. The supervisor owns acc
 
 A screen capability binds a computer generation, scope, and expiry. The API checks authorization for the current computer. The relay and supervisor validate the capability and connection target. Control sessions support input. A view session only renders the live screen. A replacement invalidates older-generation capabilities.
 
-The desktop starts when a browser or desktop tool needs it, or when a person explicitly opens the screen or takes control. Terminal and Files can use a running computer before its desktop starts. The web and mobile Computer panels ask the supervisor whether the desktop is attached through their regular status refresh. They connect to an attached desktop and otherwise offer **Open screen**. View refreshes, reconnects, and the relay only use an attached desktop. Older clients can still request the original status and view responses.
+See [desktop startup and screen controls](computers.md#view-or-take-over-a-screen). The web and mobile Computer panels ask the supervisor whether the desktop is attached through their regular status refresh. View refreshes, reconnects, and the relay only use an attached desktop. Older clients can still request the original status and view responses.
 
 Exclusive lifecycle holds cover boot, replacement, stop, maintenance, and idle removal. The lifecycle hold advances the computer’s fence. Each admitted CLI or tool operation has a separate leased session on the current generation and fence. The booting caller trades its hold for a session in one database transaction. Tool operations have their own bounded capacity. Older computer images advertise no session capacity and get one slot shared by CLI launches and tools.
 
 Each CLI renews its signed session authority against the run lease and current bot access. A session failure ends that session. A dirty computer stops accepting new sessions and is removed after the last session leaves. The last session also checkpoints pending workspace metadata. Sessions share `/workspace`, so a bot should avoid overwriting files it did not create for its current request. Web access changes and actor revocation can stop the affected generation while sessions are live.
 
-Browser and desktop tools hold the same exclusive resource for a run across calls. A different run can take it when the holder ends, its worker lease expires, or the desktop has been idle for two minutes. An operation in progress keeps its own lease. Chat tools wait up to five seconds for the resource and background tools wait up to a minute. If it stays held, the tool returns `in_use` and the run can continue. Shell and file tools use their regular operation sessions. Website logins stay shared on each computer, and a person's screen controls remain available through the screen relay.
+To [share the desktop between conversations](computers.md#work-in-the-browser-shell-and-desktop), browser and desktop tools hold the same resource for a run across calls. A different run can take it when the holder ends, its worker lease expires, or the desktop has been idle for two minutes. An operation in progress keeps its own lease. Chat tools wait up to five seconds for the resource and background tools wait up to a minute. If it stays held, the tool returns `in_use` and the run can continue. Website logins stay shared on each computer, and a person's screen controls remain available through the screen relay.
 
 ### Limit network reach
 
