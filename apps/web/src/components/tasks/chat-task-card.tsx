@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { taskWaitingLabel } from "@ownbot/client-core";
 import type { TaskReport } from "@ownbot/contracts";
 import { isNotFound } from "../../lib/api-errors";
 import { taskPath } from "../../app/routes";
@@ -14,9 +15,10 @@ export function ChatTaskCard({ id }: { id: string }) {
   const task = detail.data?.task;
   if (isNotFound(detail.error)) return <p className="my-2 text-sm text-muted-foreground">Task is no longer available</p>;
   if (!task) return <p role="status" className="my-2 text-sm text-muted-foreground">{detail.isError ? "Could not load this task" : "Loading task…"}</p>;
+  const waiting = task.status === "working" ? taskWaitingLabel(task) : undefined;
   return <section aria-label="Task" className={card}>
     <Link to={taskPath(id)} className="block break-words font-semibold hover:underline">{task.title}</Link>
-    <p><TaskStatus status={task.status} /></p>
+    <p>{waiting ?? <TaskStatus status={task.status} />}</p>
     {task.next && <p className="break-words text-muted-foreground">{task.next}</p>}
     {task.state === "saved" && !task.archivedAt && <Button size="sm" disabled={action.isPending}
       onClick={() => action.mutate({ id, input: { action: "start" } })}>Start</Button>}

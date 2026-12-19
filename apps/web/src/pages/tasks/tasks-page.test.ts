@@ -142,6 +142,10 @@ test("the chat task card reads live status, starts a saved task and handles a mi
     await view.rerender(element());
     expect(view.container.textContent).toContain("Working");
     expect(view.container.textContent).toContain("1 of 2 done");
+    mocks.useTask.mockReturnValue({ data: { task: { ...fixture, status: "working", continueAt: now, next: "Check the draft." } } });
+    await view.rerender(element());
+    expect(view.container.textContent).toContain("Waiting until");
+    expect(view.container.textContent).not.toContain("Working");
     mocks.useTask.mockReturnValue({ data: { task: fixture } });
     await view.rerender(element());
     expect(view.container.textContent).toContain("Ready for review");
