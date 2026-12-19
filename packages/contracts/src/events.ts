@@ -50,10 +50,10 @@ export interface RunFailedPayload {
   message: string;
   /**
    * "provider" for a model provider error; "interrupted" for a run the server stopped (shutdown, or
-   * the startup sweep found it still running); "timeout" for a run past RUN_MAX_DURATION_MS;
+   * the startup sweep found it still running); "timeout" for a run past its total or idle limit;
    * absent means "internal".
    */
-  code?: "provider" | "internal" | "interrupted" | "timeout";
+  code?: "provider" | "internal" | "interrupted" | "timeout" | "sandbox_busy";
 }
 
 export interface RunCancelledPayload {

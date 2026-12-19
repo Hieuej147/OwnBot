@@ -1,13 +1,15 @@
 import { expect, test } from "vitest";
-import { taskDisplayStatus } from "./tasks.ts";
+import { taskDisplayStatus } from "./task-status.ts";
 
-test("derives the status of open tasks with input taking precedence over work", () => {
-  expect(taskDisplayStatus("open", true, true)).toBe("needs_input");
-  expect(taskDisplayStatus("open", true, false)).toBe("needs_input");
-  expect(taskDisplayStatus("open", false, true)).toBe("working");
-  expect(taskDisplayStatus("open", false, false)).toBe("idle");
-});
-
-test.each(["review", "done", "cancelled"] as const)("keeps the person's task state %s", (state) => {
-  expect(taskDisplayStatus(state, true, true)).toBe(state);
+test.each([
+  ["saved", true, true, "failed", "saved"],
+  ["done", true, true, "failed", "resolved"],
+  ["open", true, true, "failed", "needs_input"],
+  ["open", false, true, "failed", "working"],
+  ["open", false, false, "failed", "failed"],
+  ["open", false, false, "completed", "ready_for_review"],
+  ["open", false, false, "cancelled", "stopped"],
+  ["open", false, false, null, "ready_for_review"],
+] as const)("derives status for %s / waiting %s / working %s / last run %s", (state, waiting, working, latest, expected) => {
+  expect(taskDisplayStatus(state, waiting, working, latest)).toBe(expected);
 });

@@ -18,6 +18,7 @@ export const MOBILE_PUSH_CHANNELS = { reply: "messages", waiting: "attention", r
 export const MobilePushDataSchema = z.object({
   threadId: z.string().uuid(), groupId: z.string().uuid().optional(), groupMessageId: z.string().uuid().optional(),
   taskId: z.string().uuid().optional(), subjectId: z.string().uuid().optional(), kind: MobilePushKindSchema.optional(), unreadCount: z.number().int().nonnegative().optional(),
+  taskStatus: z.enum(["ready_for_review", "failed"]).optional(),
 }).strict();
 export type MobilePushData = z.infer<typeof MobilePushDataSchema>;
 export const AndroidHeadlessPushDataSchema = MobilePushDataSchema.extend({
@@ -31,4 +32,4 @@ export type NotificationCompletion = z.infer<typeof NotificationCompletionSchema
 export const NotificationSchema = z.object({ id: z.string().uuid(), botId: z.string().uuid(), threadId: z.string().uuid(), runId: z.string().uuid(), outcome: z.enum(RUN_STATUSES), title: z.string(), preview: z.string().optional(), read: z.boolean(), externalSkipped: z.number().int().nonnegative(), createdAt: z.string().datetime(),
   completion: NotificationCompletionSchema.optional() });
 export const NotificationListSchema = z.object({ notifications: z.array(NotificationSchema), nextCursor: z.string().uuid().nullable(), unread: z.number().int().nonnegative() });
-export const WorkerStatusSchema = z.object({ ready: z.boolean(), workers: z.number().int().nonnegative(), queued: z.number().int().nonnegative(), unpublished: z.number().int().nonnegative(), pendingDeliveries: z.number().int().nonnegative(), uncertainDeliveries: z.number().int().nonnegative() });
+export const WorkerStatusSchema = z.object({ ready: z.boolean(), workers: z.number().int().nonnegative(), queued: z.number().int().nonnegative(), unpublished: z.number().int().nonnegative(), pendingDeliveries: z.number().int().nonnegative(), uncertainDeliveries: z.number().int().nonnegative(), draining: z.enum(["backup", "update"]).optional() });

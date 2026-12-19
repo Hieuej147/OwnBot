@@ -13,11 +13,14 @@ export function IconButton({ icon, label, onPress, testID, primary }: {
   );
 }
 
-export function ScreenHeader({ title, back, children }: { title: string; back?: () => void; children?: ReactNode }) {
+export function ScreenHeader({ title, subtitle, back, children }: { title: string; subtitle?: ReactNode; back?: () => void; children?: ReactNode }) {
   return (
     <View className="flex-row items-center gap-2 px-4 py-2.5">
       {back && <IconButton icon="back" label="Back" onPress={back} testID="screen-back" />}
-      <Text accessibilityRole="header" numberOfLines={1} className="mx-1 flex-1 text-[26px] font-semibold tracking-tight text-foreground">{title}</Text>
+      <View className="mx-1 min-w-0 flex-1">
+        <Text accessibilityRole="header" numberOfLines={1} className={subtitle ? "text-lg font-semibold text-foreground" : "text-[26px] font-semibold tracking-tight text-foreground"}>{title}</Text>
+        {subtitle}
+      </View>
       {children}
     </View>
   );

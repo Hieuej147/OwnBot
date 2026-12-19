@@ -1,4 +1,4 @@
-import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type Task, type MobilePushKind } from "@ownbot/contracts";
+import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
@@ -422,6 +422,7 @@ export const threads = pgTable(
     index("threads_user_bot_unread_idx").on(table.userId, table.botId).where(sql`${table.archivedAt} is null
       and greatest(${table.replySeq}, ${table.manualUnreadSeq}) > greatest(${table.readSeq}, ${table.resetSeq})`),
     unique("threads_id_user_bot_unique").on(table.id, table.userId, table.botId),
+    unique("threads_id_user_unique").on(table.id, table.userId),
     check("threads_title_source_check", oneOf(table.titleSource, THREAD_TITLE_SOURCES)),
     // A title always has a source, and a source a title.
     check("threads_title_has_source_check", sql`(${table.title} is null) = (${table.titleSource} is null)`),
@@ -581,6 +582,12 @@ export const events = pgTable(
     index("events_thread_id_run_id_idx").on(table.threadId, table.runId),
   ],
 );
+
+/** Task reports the bot has not told the person about. The turn that takes one removes its row. */
+export const pendingTaskReports = pgTable("pending_task_reports", {
+  eventId: uuid("event_id").primaryKey().references(() => events.id, { onDelete: "cascade" }),
+  threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+}, (table) => [index("pending_task_reports_thread_id_idx").on(table.threadId)]);
 
 /** The partial unique index holding at most one running run per thread. */
 export const RUNS_ONE_RUNNING_PER_THREAD = "runs_one_running_per_thread";
@@ -941,6 +948,17 @@ export const workerHeartbeats = pgTable("worker_heartbeats", {
   id: uuid("id").primaryKey(), ready: boolean("ready").notNull(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const hostDrain = pgTable("host_drain", {
+  id: integer("id").primaryKey(),
+  reason: text("reason").$type<"backup" | "update">().notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  owner: uuid("owner").notNull(),
+}, (table) => [
+  check("host_drain_singleton_check", sql`${table.id} = 1`),
+  check("host_drain_reason_check", sql`${table.reason} in ('backup', 'update')`),
+]);
+
 const teachSessionStatuses = ["recording", "drafting", "draft", "saved", "discarded", "expired"] as const;
 export const teachSessions = pgTable("teach_sessions", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -1288,6 +1306,7 @@ export const externalEffects = pgTable(
     decidedAuditId: uuid("decided_audit_id").notNull(),
     // The run that executed it after approval: another run of the same thread.
     executedRunId: uuid("executed_run_id"),
+    taskContinueAt: timestamp("task_continue_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1308,6 +1327,7 @@ export const externalEffects = pgTable(
       foreignColumns: [runs.threadId, runs.id],
     }).onDelete("cascade"),
     check("external_effects_status_check", oneOf(table.status, EFFECT_STATUSES)),
+    check("external_effects_task_continue_check", sql`${table.taskContinueAt} is null or ${table.tool} = 'task_continue'`),
     check("external_effects_args_fingerprint_check", sql`${table.argsFingerprint} ~ '^[0-9a-f]{64}$'`),
   ],
 );
@@ -2321,6 +2341,8 @@ export const botComputers = pgTable(
     leaseOwner: uuid("lease_owner"),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     dirty: boolean("dirty").notNull().default(false),
+    sessionCapacity: integer("session_capacity"),
+    revocationPending: boolean("revocation_pending").notNull().default(false),
     workspacePending: boolean("workspace_pending").notNull().default(false),
     workspaceRevision: integer("workspace_revision").notNull().default(0),
     workspaceCheckpointAt: timestamp("workspace_checkpoint_at", { withTimezone: true }),
@@ -2339,6 +2361,41 @@ export const botComputers = pgTable(
     check("bot_computers_lease_check", sql`(${table.leaseOwner} is null) = (${table.leaseUntil} is null)`),
   ],
 );
+
+/** Live operations sharing one computer. Rows carry its epoch and never raise the fence. */
+export const botComputerSessions = pgTable("bot_computer_sessions", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull(),
+  botId: uuid("bot_id").notNull(),
+  generation: integer("generation").notNull(),
+  fence: integer("fence").notNull(),
+  lane: text("lane").$type<ComputerSessionLane>().notNull(),
+  runId: uuid("run_id"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  foreignKey({ columns: [table.userId, table.botId], foreignColumns: [botComputers.userId, botComputers.botId] }).onDelete("cascade"),
+  index("bot_computer_sessions_scope_idx").on(table.userId, table.botId, table.leaseUntil),
+]);
+
+/** A run's hold between operations and the current operation's bounded lease. */
+export const botComputerResources = pgTable("bot_computer_resources", {
+  userId: uuid("user_id").notNull(),
+  botId: uuid("bot_id").notNull(),
+  resource: text("resource").$type<ComputerResource>().notNull(),
+  generation: integer("generation").notNull(),
+  threadId: uuid("thread_id").notNull(),
+  runId: uuid("run_id").notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull(),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  operationId: uuid("operation_id"),
+  // Null before the first handoff. After a handoff tools record which views are fresh.
+  confirmedViews: text("confirmed_views").array(),
+}, (table) => [
+  primaryKey({ columns: [table.userId, table.botId, table.resource] }),
+  foreignKey({ columns: [table.userId, table.botId], foreignColumns: [botComputers.userId, botComputers.botId] }).onDelete("cascade"),
+  check("bot_computer_resources_lease_check", sql`(${table.operationId} is null) = (${table.leaseUntil} is null)`),
+]);
 
 /**
  * A bot's sandbox network allowlist: the owner's exact hosts and
@@ -2388,8 +2445,21 @@ export const tasks = pgTable("tasks", {
   state: text("state").$type<Task["state"]>().notNull().default("open"),
   source: text("source").$type<Task["source"]>().notNull(),
   executionThreadId: uuid("execution_thread_id").notNull().unique(),
+  originThreadId: uuid("origin_thread_id"),
+  originThreadUserId: uuid("origin_thread_user_id"),
   scheduleId: uuid("schedule_id").references(() => schedules.id, { onDelete: "set null" }),
+  suggestedByBotId: uuid("suggested_by_bot_id").references(() => bots.id, { onDelete: "set null" }),
   summary: text("summary"),
+  requestedContinueRunId: uuid("requested_continue_run_id"),
+  requestedContinueAt: timestamp("requested_continue_at", { withTimezone: true }),
+  requestedContinueNote: text("requested_continue_note"),
+  continueAt: timestamp("continue_at", { withTimezone: true }),
+  continueNote: text("continue_note"),
+  continueAfterInterruption: boolean("continue_after_interruption").notNull().default(false),
+  automaticRunId: uuid("automatic_run_id"),
+  continuationCount: integer("continuation_count").notNull().default(0),
+  noProgressCount: integer("no_progress_count").notNull().default(0),
+  continuationPause: text("continuation_pause").$type<"limit" | "no_progress">(),
   seenAt: timestamp("seen_at", { withTimezone: true }),
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2399,12 +2469,27 @@ export const tasks = pgTable("tasks", {
   unique("tasks_update_scope_unique").on(table.id, table.userId, table.executionThreadId),
   foreignKey({ name: "tasks_bot_scope_fk", columns: [table.botId, table.botOwnerId], foreignColumns: [bots.id, bots.userId] }).onDelete("cascade"),
   foreignKey({ name: "tasks_thread_scope_fk", columns: [table.executionThreadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),
+  foreignKey({ name: "tasks_origin_thread_scope_fk", columns: [table.originThreadId, table.originThreadUserId], foreignColumns: [threads.id, threads.userId] }).onDelete("set null"),
+  index("tasks_origin_thread_idx").on(table.originThreadId, table.originThreadUserId),
+  check("tasks_origin_owner_check", sql`(${table.originThreadId} is null and ${table.originThreadUserId} is null)
+    or (${table.originThreadId} is not null and ${table.originThreadUserId} is not null and ${table.originThreadUserId} = ${table.userId})`),
   index("tasks_user_activity_idx").on(table.userId, table.lastActivityAt.desc(), table.id),
   check("tasks_state_check", oneOf(table.state, TASK_STATES)),
   check("tasks_source_check", oneOf(table.source, TASK_SOURCES)),
   check("tasks_title_check", sql`char_length(${table.title}) between 1 and 200`),
   check("tasks_brief_check", sql`char_length(${table.brief}) between 1 and 20000`),
   check("tasks_summary_check", sql`char_length(${table.summary}) <= 2000`),
+  check("tasks_continue_request_check", sql`(${table.requestedContinueAt} is null) = (${table.requestedContinueRunId} is null)
+    and (${table.requestedContinueAt} is null) = (${table.requestedContinueNote} is null)
+    and char_length(${table.requestedContinueNote}) between 1 and ${sql.raw(String(TASK_CONTINUE_NEXT_LIMIT))}`),
+  check("tasks_continue_pending_check", sql`(${table.continueAt} is null) = (${table.continueNote} is null)
+    and (${table.continueAt} is not null or not ${table.continueAfterInterruption})
+    and (${table.continueAt} is null or ${table.continuationPause} is null)
+    and char_length(${table.continueNote}) between 1 and ${sql.raw(String(TASK_CONTINUE_NEXT_LIMIT))}`),
+  check("tasks_continue_count_check", sql`${table.continuationCount} between 0 and ${sql.raw(String(TASK_CONTINUATION_LIMIT))}
+    and ${table.noProgressCount} between 0 and ${sql.raw(String(TASK_NO_PROGRESS_LIMIT))}
+    and ${table.noProgressCount} <= ${table.continuationCount}`),
+  check("tasks_continue_pause_check", oneOf(table.continuationPause, ["limit", "no_progress"])),
 ]);
 
 export const taskUpdates = pgTable("task_updates", {

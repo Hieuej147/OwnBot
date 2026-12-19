@@ -13,6 +13,8 @@ const scope = z.object({
   expiresAt: z.number().int().positive().safe(),
 });
 const claims = z.discriminatedUnion("purpose", [
+  scope.extend({ purpose: z.literal("instance") }).strict(),
+  scope.extend({ purpose: z.literal("view-if-attached") }).strict(),
   scope.merge(ScreenInstanceSchema.partial()).extend({ purpose: z.literal("session"), action: ScreenActionSchema, takeoverId: ScreenTakeoverAnswerSchema.shape.takeoverId.optional() }).strict(),
   scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("relay"), mode: ScreenModeSchema }).strict(),
   scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("renew") }).strict(),

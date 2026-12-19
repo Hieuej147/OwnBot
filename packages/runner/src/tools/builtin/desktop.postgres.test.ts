@@ -1,8 +1,8 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { FakeSandboxProvider } from "@ownbot/adapters";
 import type { DesktopDispatch, DesktopResult } from "@ownbot/contracts";
 import {
-  botIntegrations, createBot, createBotMemory, createDb, createRun, createThread, deleteUsersByIds, insertPolicyRule, messagingBindings,
+  botIntegrations, createBot, createBotMemory, createDb, createRun, createThread, deleteUsersByIds, finishRun, insertPolicyRule, messagingBindings,
   messagingInbound, messagingRunOrigins, updateApprovalPreferences, users,
 } from "@ownbot/db";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../../gateway/gateway.ts";
@@ -31,23 +31,31 @@ async function setup(desktop: (operation: DesktopDispatch) => DesktopResult) {
   // browser_act is a command on the bot's computer: asked about by default whatever a rule allows.
   await updateApprovalPreferences(db, userId, { sandboxCommands: "allow" });
   await insertPolicyRule(db, {
-    userId, effect: "allow", match: { tools: ["browser_navigate", "browser_snapshot", "browser_act"] },
+    userId, effect: "allow", match: { tools: ["browser_navigate", "browser_snapshot", "browser_act", "computer_act", "computer_observe"] },
   });
   const provider = Object.assign(new FakeSandboxProvider(), {
     desktop: async (_computer: unknown, operation: DesktopDispatch) => desktop(operation),
   });
   const lifecycle = createSandboxLifecycle({ db, provider, deployment: "test", egressCeiling: new Set() });
   const gateway = createActionGateway({ audit: createDbAuditStore(db), policies: createDbPolicySource(db) });
-  const stored = new Map<string, string>();
-  const { tools } = governedTools({
-    db, gateway, registry: createDesktopTools(lifecycle),
-    scope: { userId, botId: bot.id, threadId: thread.id, runId: run.id, initiator: "person" },
-    storedArguments: async (id) => stored.get(id)!,
-  });
-  async function call(name: string, input: object) {
-    const toolCallId = crypto.randomUUID();
-    stored.set(toolCallId, JSON.stringify(input));
-    return tools.find((tool) => tool.name === name)!.execute(input, { toolCallId });
+  function caller(threadId: string, runId: string) {
+    const stored = new Map<string, string>();
+    const { tools } = governedTools({
+      db, gateway, registry: createDesktopTools(lifecycle),
+      scope: { userId, botId: bot.id, threadId, runId, initiator: "person" },
+      storedArguments: async (id) => stored.get(id)!,
+    });
+    return async (name: string, input: object) => {
+      const toolCallId = crypto.randomUUID();
+      stored.set(toolCallId, JSON.stringify(input));
+      return tools.find((tool) => tool.name === name)!.execute(input, { toolCallId });
+    };
+  }
+  async function handoff() {
+    await finishRun(db, { userId, threadId: thread.id, runId: run.id, from: ["running"], to: "completed", finishedAt: new Date(), events: [] });
+    const next = await createThread(db, { userId, botId: bot.id });
+    const nextRun = await createRun(db, { threadId: next.id, status: "running" });
+    return caller(next.id, nextRun.id);
   }
   async function save(text: string, site: string, inclusion: "essential" | "searchable" = "searchable", owner = bot) {
     const result = await createBotMemory(db, { userId: owner.userId, botId: owner.id, text, site, inclusion });
@@ -66,7 +74,7 @@ async function setup(desktop: (operation: DesktopDispatch) => DesktopResult) {
     }).returning();
     await db.insert(messagingRunOrigins).values({ userId, threadId: thread.id, runId: run.id, inboundId: inbound!.id });
   }
-  return { call, save, fromMessaging, otherBot: () => createBot(db, { userId: otherId, name: "Other browser" }) };
+  return { call: caller(thread.id, run.id), handoff, save, fromMessaging, otherBot: () => createBot(db, { userId: otherId, name: "Other browser" }) };
 }
 
 test.skipIf(process.env.VERIFY_DATABASE !== "1")("browser page results include up to five redacted site memories for this bot and its parent domains", async () => {
@@ -111,4 +119,44 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("browser results without a page
 
   expect(await call("browser_snapshot", {})).toEqual(noPage);
   expect(await call("browser_act", { actions: [{ kind: "click", ref: "e1" }] })).toEqual(failed);
+});
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("a desktop handoff asks for an observation before dispatching pixel actions", async () => {
+  const desktop = vi.fn((operation: DesktopDispatch): DesktopResult => operation.command === "observe"
+    ? { image: "fixture", mimeType: "image/jpeg", width: 1280, height: 800 }
+    : { ok: true });
+  const { call, handoff } = await setup(desktop);
+  await call("computer_observe", {});
+  const next = await handoff();
+  const click = { actions: [{ kind: "pointer", type: "click", x: 12, y: 24 }] };
+  expect(await next("computer_act", click)).toMatchObject({
+    error: "action_refused", message: expect.stringContaining("computer_observe"),
+    resourceNote: expect.stringContaining("may have changed the page"),
+  });
+  expect(desktop).toHaveBeenCalledOnce();
+  expect(await next("computer_act", click)).toMatchObject({ error: "action_refused" });
+  await expect(next("computer_observe", {})).resolves.toMatchObject({ image: "fixture" });
+  await expect(next("computer_act", click)).resolves.toEqual({ ok: true });
+  expect(desktop.mock.calls.map(([operation]) => operation.command)).toEqual(["observe", "observe", "actions"]);
+});
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("a browser handoff refuses old refs before and after the next snapshot", async () => {
+  let sequence = 0;
+  const desktop = vi.fn((operation: DesktopDispatch): DesktopResult => {
+    if (operation.command === "snapshot") {
+      sequence += 1;
+      return { ...page, elements: [{ ref: `e${sequence}`, role: "button", name: "Submit" }] };
+    }
+    if (operation.command === "act" && operation.actions.every((action) => action.ref === `e${sequence}`)) return { ok: true };
+    return { error: "stale_ref" };
+  });
+  const { call, handoff } = await setup(desktop);
+  await expect(call("browser_snapshot", {})).resolves.toMatchObject({ elements: [{ ref: "e1" }] });
+  const next = await handoff();
+  const click = (ref: string) => next("browser_act", { actions: [{ kind: "click", ref }] });
+  await expect(click("e1")).resolves.toMatchObject({ error: "stale_ref", resourceNote: expect.any(String) });
+  expect(desktop).toHaveBeenCalledOnce();
+  await expect(next("browser_snapshot", {})).resolves.toMatchObject({ elements: [{ ref: "e2" }] });
+  await expect(click("e1")).resolves.toMatchObject({ error: "stale_ref" });
+  await expect(click("e2")).resolves.toEqual({ ok: true });
 });

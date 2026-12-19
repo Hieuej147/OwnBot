@@ -1,5 +1,5 @@
 import {
-  ComputerActivitySchema, ComputerPanelStatusSchema, OwnerFileListSchema, PendingTakeoversSchema, ScreenSessionSchema,
+  ComputerActivitySchema, ComputerPanelStatusSchema, ComputerScreenStatusSchema, ConditionalScreenSessionSchema, OwnerFileListSchema, PendingTakeoversSchema, ScreenSessionSchema,
   type ComputerLifecycleAction, type ScreenAction, type ScreenSession,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
@@ -9,7 +9,7 @@ import { screenCapability } from "./screen-session";
 const root = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/sandbox`;
 
 export const readComputer = (request: HostRequest, botId: string, signal: AbortSignal) =>
-  hostJson(request, `${root(botId)}/screen/status`, ComputerPanelStatusSchema, { signal });
+  hostJson(request, `${root(botId)}/screen/status?desktop=1`, ComputerScreenStatusSchema, { signal });
 
 export const changeComputer = (request: HostRequest, botId: string, action: ComputerLifecycleAction) =>
   hostJson(request, `${root(botId)}/screen/${action}`, ComputerPanelStatusSchema, { method: "POST" });
@@ -20,9 +20,10 @@ export const readTakeovers = (request: HostRequest, signal: AbortSignal) =>
 export const openScreen = (request: HostRequest, botId: string, action: ScreenAction, takeoverId?: string) =>
   hostJson(request, `${root(botId)}/screen/${action}`, ScreenSessionSchema, takeoverId ? jsonInit("POST", { takeoverId }) : { method: "POST" });
 
-/** Keeps control for longer. Watching needs no hold, so it just opens a new screen. */
+export const viewScreenIfAttached = (request: HostRequest, botId: string) =>
+  hostJson(request, `${root(botId)}/screen/view?ifAttached=1`, ConditionalScreenSessionSchema, { method: "POST" });
+
 export function renewScreen(request: HostRequest, botId: string, session: ScreenSession) {
-  if (session.mode === "view") return openScreen(request, botId, "view");
   return hostJson(request, `${root(botId)}/screen/renew`, ScreenSessionSchema, jsonInit("POST", { capability: screenCapability(session) }));
 }
 

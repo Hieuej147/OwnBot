@@ -3,7 +3,9 @@ import {
   INTERNAL_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
-  REMOTE_RUN_ERROR_MESSAGE,
+  SANDBOX_BUSY_RUN_ERROR_MESSAGE,
+  remoteRunErrorMessage,
+  providerRunErrorMessage,
   TIMEOUT_RUN_ERROR_MESSAGE,
   type InternalEvent,
   type InternalMessageRole,
@@ -51,6 +53,7 @@ function textRole(role: InternalMessageRole): "assistant" | "user" | "system" {
 export function runErrorFrame(code: RunErrorCode, message: string): MapperFrame {
   switch (code) {
     case "provider":
+      return { type: EventType.RUN_ERROR, message: providerRunErrorMessage(message), code };
     case "cancelled":
       return { type: EventType.RUN_ERROR, message, code };
     case "interrupted":
@@ -58,9 +61,11 @@ export function runErrorFrame(code: RunErrorCode, message: string): MapperFrame 
     case "timeout":
       return { type: EventType.RUN_ERROR, message: TIMEOUT_RUN_ERROR_MESSAGE, code };
     case "remote":
-      return { type: EventType.RUN_ERROR, message: REMOTE_RUN_ERROR_MESSAGE, code };
+      return { type: EventType.RUN_ERROR, message: remoteRunErrorMessage(message), code };
     case "refused":
       return { type: EventType.RUN_ERROR, message: REFUSED_RUN_ERROR_MESSAGE, code };
+    case "sandbox_busy":
+      return { type: EventType.RUN_ERROR, message: SANDBOX_BUSY_RUN_ERROR_MESSAGE, code };
     default:
       return { type: EventType.RUN_ERROR, message: INTERNAL_RUN_ERROR_MESSAGE, code: "internal" };
   }

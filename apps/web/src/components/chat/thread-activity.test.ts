@@ -3,7 +3,8 @@ import { createElement, Fragment } from "react";
 import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessage, type ThreadAssistantMessagePart, type ToolCallMessagePart } from "@assistant-ui/react";
 import { button, click, mount, settled, type Mounted } from "../bots/connectors/test-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, RUN_AGENT_TOOL } from "@ownbot/contracts";
+import { clearProviderRetry, noteProviderRetryFrame } from "@ownbot/client-core";
 import ThreadActivity from "./thread-activity";
 import Message from "./message";
 import { TurnStepsProvider } from "./tool-card";
@@ -12,8 +13,8 @@ import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { useRunActivity } from "../../lib/chat/use-run-activity";
 
-const worker = vi.hoisted(() => ({ ready: true }));
-vi.mock("../../api/notifications", () => ({ workerStatus: async () => ({ ready: worker.ready, workers: worker.ready ? 1 : 0, queued: 1, unpublished: 0, pendingDeliveries: 0, uncertainDeliveries: 0 }) }));
+const worker = vi.hoisted(() => ({ ready: true, draining: undefined as "backup" | "update" | undefined }));
+vi.mock("../../api/notifications", () => ({ workerStatus: async () => ({ ...worker, workers: worker.ready ? 1 : 0, queued: 1, unpublished: 0, pendingDeliveries: 0, uncertainDeliveries: 0 }) }));
 vi.mock("../bots/bot-avatar", () => ({ Avatar: (props: { bot: { id: string }; motion: string; waiting?: boolean }) => createElement("span", {
   "data-avatar": props.bot.id, "data-motion": props.motion, "data-waiting": props.waiting ?? props.motion === "waiting",
 }) }));
@@ -24,9 +25,9 @@ globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
 let mounted: Mounted | undefined;
 let turn = 0;
-afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; turn++; });
+afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; turn++; });
 const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-afterEach(() => queries.clear());
+afterEach(() => { queries.clear(); clearProviderRetry("thread", "run"); });
 
 const runErrors = createRunErrorStore();
 const completed = () => {};
@@ -48,7 +49,7 @@ function Example({ parts = [], running = true, loading = false, status = "runnin
   messages.push(message);
   if (finalParts) messages.push({ ...message, id: "final", content: finalParts });
   const runtime = useExternalStoreRuntime({ messages: noAssistant ? [] : messages, isRunning: running, isLoading: loading, convertMessage: (m) => m, onNew: async () => {} });
-  const activity = createElement(ThreadActivity, { bot, waitingApproval: liveApproval });
+  const activity = createElement(ThreadActivity, { bot, threadId: "thread", waitingApproval: liveApproval });
   const transcript = createElement(ThreadReactionsProvider, {
     children: createElement(TurnStepsProvider, { bot, waitingApproval: liveApproval, children: createElement(Fragment, null,
       createElement(ThreadPrimitive.Messages, { children: () => createElement(Message) }), activity,
@@ -314,4 +315,25 @@ test("says it waits for a worker when none is online before the run's first outp
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Waiting for a worker… Your message runs as soon as one is online.");
   await mounted!.rerender(createElement(Example, { parts: [text("Answer")] }));
   expect(container.textContent).toBe("Writing…");
+});
+
+test.each([
+  ["update", "OwnBot is about to update. Your message runs right after."],
+  ["backup", "OwnBot is making a backup. Your message runs right after."],
+] as const)("shows the %s message while a turn is waiting", async (reason, message) => {
+  worker.draining = reason;
+  const container = await render({ noAssistant: true });
+  await settled(() => {});
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
+  await mounted!.rerender(createElement(Example, { parts: [text("Answer")] }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Writing…");
+});
+
+test.each([false, true])("shows a provider retry before output or with an active steps row (steps: %s)", async (steps) => {
+  const container = await render(steps ? { renderMessages: true, parts: [tool()] } : { noAssistant: true });
+  if (steps) expect(container.querySelector("[data-turn-steps]")).not.toBeNull();
+  await settled(() => noteProviderRetryFrame("thread", "run", { type: "CUSTOM", name: PROVIDER_RETRY_EVENT, value: { attempt: 2 } }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Reconnecting to the provider… (attempt 2)");
+  await settled(() => noteProviderRetryFrame("thread", "run", { type: steps ? "TOOL_CALL_RESULT" : "TEXT_MESSAGE_CONTENT" }));
+  expect(container.textContent).not.toContain("Reconnecting");
 });

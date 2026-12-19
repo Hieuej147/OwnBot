@@ -26,4 +26,6 @@ test("uses fixed fallback text for each kind", () => {
   expect(genericPushBody("reply")).toBe("There is an update in your chat");
   expect(genericPushBody("waiting")).toBe("A bot needs your answer");
   expect(genericPushBody("routine")).toBe("A bot routine ended");
+  expect(genericPushBody("task_review", "ready_for_review")).toBe("A task is ready for review");
+  expect(genericPushBody("task_review", "failed")).toBe("A task run failed");
 });

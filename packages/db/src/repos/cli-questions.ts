@@ -1,11 +1,12 @@
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition } from "./host-access.ts";
-import { and, eq, gt, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
 import { ASK_UI_TOOL, ASK_USER_TOOL, confirmAnswer, redactCliOutput, type AnswerQuestionBody, type CliInputPrompt, type CliInputResult, type InterruptQuestionAnswer } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { bots, runInterrupts, runs, threads } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { insertInterruptInTransaction, settleInterruptInTransaction } from "./interrupts.ts";
+import { liveRun } from "./run-fence.ts";
 import { lockThreadForWrite } from "./threads.ts";
 
 type ThreadScope = { userId: string; botId: string; threadId: string };
@@ -49,8 +50,7 @@ export async function answerCliQuestion(db: Db, scope: QuestionScope, body: Answ
     })
       .from(runInterrupts)
       .innerJoin(bots, and(eq(bots.id, scope.botId), botAccessCondition(scope.userId), isNull(bots.archivedAt)))
-      .innerJoin(runs, and(eq(runs.threadId, scope.threadId), eq(runs.id, runInterrupts.runId), eq(runs.status, "running"),
-        isNull(runs.stopRequestedAt), or(isNull(runs.leaseOwner), gt(runs.leaseUntil, sql`clock_timestamp()`))))
+      .innerJoin(runs, and(eq(runs.threadId, scope.threadId), eq(runs.id, runInterrupts.runId), liveRun()))
       .where(and(questionScope(scope), eq(runInterrupts.status, "pending"), gt(runInterrupts.expiresAt, sql`clock_timestamp()`)))
       .for("update", { of: runs });
     if (!interrupt || (!interrupt.question && !interrupt.confirmBlock)) return null;

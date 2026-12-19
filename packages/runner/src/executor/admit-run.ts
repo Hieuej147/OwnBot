@@ -6,6 +6,13 @@ import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
 import { RunRefusedError } from "./run-errors.ts";
+import { getThreadTask, isOrdinaryChatTurn, markTaskReportsAnnounced, pendingTaskNotices, readTaskNoticeResults } from "@ownbot/db";
+import { taskNoticeContext } from "./task-context.ts";
+
+export function taskReplyIds(input: Pick<ExecuteRunInput, "initiator" | "botMessage" | "userMessages">): string[] {
+  if ((input.initiator ?? "person") !== "person" || input.botMessage) return [];
+  return input.userMessages.filter((message) => !message.botMessage && !message.setup).map(({ id }) => id);
+}
 
 export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContext | null, answers: { resumed: unknown[]; remote: unknown[] }) {
   return ExecutionIntentSchema.parse({
@@ -25,8 +32,10 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
     untrustedPayload: routine?.untrustedPayload ?? input.untrustedPayload,
     compactContext: input.compactContext,
     webChat: input.webChat,
+    taskReports: input.taskReports,
     surfaceAction: input.surfaceAction,
     continuesRoutine: routine !== null || input.continuesRoutine === true,
+    backgroundWork: input.backgroundWork,
     userMessages: input.userMessages,
     resume: input.resume ?? null,
     resumed: answers.resumed,
@@ -36,12 +45,14 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
 }
 
 /** Admission never invokes a runtime, tool catalog, or external provider. */
-export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { fromChatQueue?: true; surfaceActionFingerprint?: string }): Promise<void> {
+export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { fromChatQueue?: true; fromTaskJob?: true; surfaceActionFingerprint?: string }): Promise<void> {
   const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
   const begun = await beginRun(db, {
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
+    taskReplyIds: options?.fromTaskJob ? [] : taskReplyIds(input),
     admission: async (tx, admitted) => {
       const intent = executionSnapshot({ ...input, initiator: admitted.run.initiator, botMessage: admitted.run.botMessage ?? undefined }, admitted.routine, admitted);
+      if (!intent.backgroundWork && input.bot.runtimeKind === "cli" && await getThreadTask(tx, scope)) intent.backgroundWork = true;
       if (options?.surfaceActionFingerprint) intent.surfaceActionFingerprint = options.surfaceActionFingerprint;
       if (!options?.fromChatQueue && intent.userMessages.length > 0) {
         const pending = await pendingChatMessageIds(tx, scope);
@@ -72,6 +83,13 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
       const ids = new Set(linked.inserted.map((message) => message.id));
       if (input.botMessage && ids.size !== input.userMessages.length) throw new Error("Bot dispatch did not insert every message");
       intent.userMessages = intent.userMessages.filter((message) => ids.has(message.id));
+      if (intent.webChat && await isOrdinaryChatTurn(tx, scope)) {
+        const reports = await pendingTaskNotices(tx, scope);
+        if (reports.length) {
+          intent.taskReports = { context: taskNoticeContext(await readTaskNoticeResults(tx, scope.userId, reports), false) };
+          await markTaskReportsAnnounced(tx, scope, reports.map(({ id }) => id));
+        }
+      }
       if (input.chatUploads || options?.fromChatQueue) {
         await keepChatAttachments(tx, scope.userId, input.bot.id, intent.userMessages.flatMap(({ attachments }) => attachments ?? []));
       }
@@ -82,7 +100,9 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
         const title = shortThreadTitle(first.text) ?? shortThreadTitle(first.attachments?.[0]?.name ?? "");
         if (title !== undefined) await setFirstMessageTitle(tx, { ...scope, title });
       }
-      if (intent.initiator === "person" && intent.userMessages.length > 0) await reopenTaskForReply(tx, scope);
+      if (!options?.fromTaskJob && !options?.fromChatQueue && taskReplyIds(intent).length) {
+        await reopenTaskForReply(tx, scope);
+      }
       await storeExecutionIntent(tx, scope, intent);
       await inheritMessagingRunOrigin(tx, scope, [...admitted.resumed.map((call) => call.interruptedRunId), ...admitted.remote.map((call) => call.interruptedRunId)]);
     },

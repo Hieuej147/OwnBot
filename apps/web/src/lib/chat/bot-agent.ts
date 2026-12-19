@@ -1,7 +1,7 @@
 import { EventType, FunctionMiddleware, HttpAgent } from "@ag-ui/client";
 import { catchError, filter, from, map, mergeMap, switchMap, tap, finalize, throwError } from "rxjs";
 import { apiFetch } from "../../api/client.js";
-import { agentRunPath, createSnapshotNormalizer, omitChatAttachmentMetadata } from "@ownbot/client-core";
+import { agentRunPath, clearProviderRetry, noteProviderRetryFrame, createSnapshotNormalizer, omitChatAttachmentMetadata } from "@ownbot/client-core";
 import { noteToolResult } from "./live-tool-errors.js";
 import { clearLiveReasoning, createReasoningVisibilityNormalizer, noteReasoningFrame } from "@ownbot/client-core";
 import { clearActiveRun, setActiveRun } from "./active-run.js";
@@ -63,6 +63,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
           return next.run(input).pipe(
             tap((event) => {
               admitted = true;
+              noteProviderRetryFrame(threadId, runId, event);
               terminal ||= event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR;
               if (event.type === EventType.RUN_ERROR && event.code !== "cancelled") onRunFailure?.(runId);
             }),
@@ -81,6 +82,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
               if (noteSteeredFrame(threadId, runId, event) || (event.type === EventType.CUSTOM && event.name === CONTEXT_COMPACTED_EVENT)) onSteered?.(threadId);
             }),
             finalize(() => {
+              clearProviderRetry(threadId, runId);
               clearActiveRun(threadId, runId);
               // The run's reasoning flags are kept while its live parts may still be read: every
               // ended run is reloaded from history (which carries them) before they are forgotten.

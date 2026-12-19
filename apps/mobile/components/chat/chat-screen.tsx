@@ -43,7 +43,9 @@ export function ChatRoute() {
   return id && signedIn ? <OpenChat key={id} id={id} /> : null;
 }
 
-export function OpenChat({ id, task, taskPanel }: { id: string; task?: Task; taskPanel?: ReactNode }) {
+export function OpenChat({ id, task, taskPanel, taskSubtitle, beforeComposer }: {
+  id: string; task?: Task; taskPanel?: ReactNode; taskSubtitle?: ReactNode; beforeComposer?: ReactNode;
+}) {
   const router = useRouter();
   const focused = useIsFocused();
   const client = useQueryClient();
@@ -83,8 +85,8 @@ export function OpenChat({ id, task, taskPanel }: { id: string; task?: Task; tas
   return (
     <SafeArea className="flex-1 bg-background">
       {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
-        focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} /> : <>
-        <ScreenHeader title={task?.title ?? "Chat"} back={back} />
+        focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} taskSubtitle={taskSubtitle} beforeComposer={beforeComposer} /> : <>
+        <ScreenHeader title={task?.title ?? "Chat"} subtitle={taskSubtitle} back={back} />
         {chat.isError ? <View className="gap-2 px-4 py-2">
           <Text accessibilityRole="alert" className="text-destructive">
             {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
@@ -103,7 +105,7 @@ function VisibleRunInterrupt({ id, onVisible }: { id: string | undefined; onVisi
   return null;
 }
 
-export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel }: {
+export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel, taskSubtitle, beforeComposer }: {
   thread: ThreadRecord;
   request: HostRequest;
   foreground: AbortSignal | undefined;
@@ -112,6 +114,8 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   initial?: ThreadHistoryResponse;
   task?: Task | undefined;
   taskPanel?: ReactNode;
+  taskSubtitle?: ReactNode;
+  beforeComposer?: ReactNode;
 }) {
   const { changes, saved, attachmentDrafts } = useSessionServices();
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
@@ -132,7 +136,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   const suppressRead = useChatRead(thread.id, readPosition, focused, foreground, request, displayed && !task && !options && !calling);
   const endCall = useCallback(() => setCalling(false), []);
   const voice = useVoiceStatus().data?.enabled === true;
-  const readOnly = task && (task.archivedAt || task.state === "done" || task.state === "cancelled");
+  const readOnly = !!task?.archivedAt;
   const loading = showInitialLoading({
     isPending: !!foreground && !chat.ready && !chat.error && !chat.missing,
     hasContent: initial !== undefined || chat.showingSaved || chat.historyVersion > 0,
@@ -141,14 +145,14 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   return (
     <AssistantRuntimeProvider runtime={chat.runtime}>
       <VisibleRunInterrupt id={interruptId} onVisible={setVisibleInterruptId} />
-      <ScreenHeader title={task?.title ?? (thread.title || "Chat")} back={onBack}>
+      <ScreenHeader title={task?.title ?? (thread.title || "Chat")} subtitle={taskSubtitle} back={onBack}>
         {!task && voice && chat.ready && <IconButton icon="phone" label="Start voice call" testID="chat-call" onPress={() => { void allowMicrophone().then((granted) => { if (granted) setCalling(true); }); }} />}
         {task ? taskPanel : <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />}
       </ScreenHeader>
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead} />}
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready} onReactions={chat.updateReactions}>
-        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading}
+        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} reportHistory={chat.reportHistory}
           readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
           readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
       </MessageMenuProvider>
@@ -156,12 +160,13 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
         chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
           {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
         </Text> : null}
-      {chat.error && !chat.showingSaved && (
+      {chat.error && !chat.showingSaved && task?.status !== "failed" && (
         <View accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="gap-2 px-4 py-2">
           <Text className="font-semibold text-destructive">{chat.error.title}</Text>
           <Text className="text-foreground">{chat.error.hint}</Text>
         </View>
       )}
+      {beforeComposer}
       {!readOnly && <ChatComposer thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion}
         foreground={foreground} queue={chat.readView?.queue}
         canStop={chat.canStop} stop={() => { void chat.stop(); }} />}

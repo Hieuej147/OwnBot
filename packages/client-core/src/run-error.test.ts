@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
+  REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
+  PROVIDER_RUN_ERROR_MESSAGES,
+  SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
-import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import { describeRunError } from "./run-error.ts";
 
 describe("describeRunError", () => {
+  it("shows the fixed busy message in both clients", () => {
+    const { title, hint } = describeRunError(SANDBOX_BUSY_RUN_ERROR_MESSAGE);
+    expect(`${title} ${hint}`).toBe(SANDBOX_BUSY_RUN_ERROR_MESSAGE);
+  });
   it.each([
     ["provider error: 429 rate limited — too many requests, please try again later", "Rate limited"],
     ["HTTP error! status: 429", "Rate limited"],
@@ -50,6 +58,10 @@ describe("describeRunError", () => {
     });
   });
 
+  it("shows when a run timed out from inactivity", () => {
+    expect(describeRunError(IDLE_TIMEOUT_RUN_ERROR_MESSAGE)).toMatchObject({ kind: "timeout", title: "Run stopped after no activity" });
+  });
+
   it.each([
     [REMOTE_RUN_ERROR_MESSAGE, "External agent failed", "unavailable"],
     [REFUSED_RUN_ERROR_MESSAGE, "External agent not allowed", "forbidden"],
@@ -57,6 +69,14 @@ describe("describeRunError", () => {
     const description = describeRunError(message);
     expect(description).toMatchObject({ title, kind });
     expect(description.hint).not.toBe(message);
+  });
+
+  it.each([
+    [PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, "Bot computer disconnected", "Try again."],
+    [REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, "External agent disconnected", "Try again."],
+    [REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, "External agent unreachable", "Check that the agent is running and that the host can reach it over the network."],
+  ])("gives a specific title and hint for %j", (message, title, hint) => {
+    expect(describeRunError(message)).toEqual({ kind: "network", title, hint });
   });
 
   it("describes each fixed provider failure of a CLI bot", () => {

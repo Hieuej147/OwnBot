@@ -1,15 +1,15 @@
 import { FakeSandboxProvider } from "@ownbot/adapters";
 import type { Db } from "@ownbot/db";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { createSandboxTools } from "../tools/builtin/sandbox.ts";
 import type { ToolCallContext } from "../tools/types.ts";
 import { createSandboxLifecycle, SandboxBusyError } from "./lifecycle.ts";
 
 const storage = vi.hoisted(() => ({
   beginBotComputerStop: vi.fn(),
-  claimBotComputer: vi.fn(),
-  checkpointBotComputerWorkspace: vi.fn(),
-  markBotComputerWorkspacePending: vi.fn(),
+  admitBotComputerSession: vi.fn(),
+  endBotComputerSession: vi.fn(),
+  markSessionWorkspacePending: vi.fn(),
   getAccessibleBot: vi.fn(async (_db: Db, scope: { userId: string; botId: string }): Promise<{
     id: string; userId: string; webAccess: boolean; runtimeKind: string; memberEdited?: boolean; memberPrivate?: boolean;
   }> => ({ id: scope.botId, userId: "owner", webAccess: false, runtimeKind: "agui_remote" })),
@@ -23,16 +23,23 @@ vi.mock("@ownbot/db", () => ({
   recordBotComputer: async () => true,
 }));
 
-test("read tools skip checkpoint writes, and a failed checkpoint is retried under the next fence", async () => {
+function admitted(input: { id: string; userId?: string; botId?: string }) {
+  return { kind: "session", session: { id: input.id, row: {
+    userId: input.userId, botId: input.botId, fence: 1, generation: 1, sessionCapacity: 3,
+  } } };
+}
+
+beforeEach(() => {
+  storage.admitBotComputerSession.mockReset().mockImplementation(async (_db: Db, input: Parameters<typeof admitted>[0]) => admitted(input));
+  storage.endBotComputerSession.mockReset().mockResolvedValue(undefined);
+  storage.markSessionWorkspacePending.mockReset().mockResolvedValue(true);
+});
+
+test("read tools skip checkpoint writes, and a failed checkpoint is retried when the next session ends", async () => {
   let pending = false;
-  let fence = 0;
-  storage.claimBotComputer.mockImplementation(async (_db: Db, { owner }: { owner: string }) => ({
-    owner, fence: ++fence, row: { generation: 1, workspacePending: pending },
-  }));
-  storage.markBotComputerWorkspacePending.mockImplementation(async () => { pending = true; return true; });
-  storage.checkpointBotComputerWorkspace.mockRejectedValueOnce(new Error("Database unavailable")).mockImplementationOnce(async () => {
+  storage.markSessionWorkspacePending.mockImplementation(async () => { pending = true; return true; });
+  storage.endBotComputerSession.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Database unavailable")).mockImplementationOnce(async () => {
     pending = false;
-    return true;
   });
   const provider = new FakeSandboxProvider();
   const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set() });
@@ -45,24 +52,19 @@ test("read tools skip checkpoint writes, and a failed checkpoint is retried unde
   const execute = (name: string, args: object) => tools.find((tool) => tool.name === name)!.execute(args, {} as never, scope);
 
   await execute("list_files", {});
-  expect(storage.markBotComputerWorkspacePending).not.toHaveBeenCalled();
-  expect(storage.checkpointBotComputerWorkspace).not.toHaveBeenCalled();
+  expect(storage.markSessionWorkspacePending).not.toHaveBeenCalled();
+  expect(storage.endBotComputerSession).toHaveBeenCalledTimes(1);
   await expect(execute("write_file", { path: "fixture.txt", content: "file" })).resolves.toMatchObject({ bytes: 4 });
   expect(pending).toBe(true);
-  expect(storage.markBotComputerWorkspacePending).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ fence: 2, generation: 1 }));
+  expect(storage.markSessionWorkspacePending).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ row: expect.objectContaining({ fence: 1, generation: 1 }) }), expect.anything());
   await execute("list_files", {});
   expect(pending).toBe(false);
-  expect(storage.checkpointBotComputerWorkspace.mock.calls.map(([, claim]) => claim.fence)).toEqual([2, 3]);
+  expect(storage.endBotComputerSession.mock.calls.map(([, claim]) => claim.row.fence)).toEqual([1, 1, 1]);
   expect(provider.files("bot").get("fixture.txt")).toBe("file");
 });
 
 test("shared bot workspaces keep each person's files across turns", async () => {
   const provider = new FakeSandboxProvider();
-  storage.claimBotComputer.mockImplementation(async (_db: Db, { owner }: { owner: string }) => ({
-    owner, fence: 1, row: { generation: 1, workspacePending: false },
-  }));
-  storage.markBotComputerWorkspacePending.mockResolvedValue(true);
-  storage.checkpointBotComputerWorkspace.mockResolvedValue(true);
   const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set() });
   const tools = createSandboxTools(lifecycle);
   const execute = (userId: string, tool: string, args: object) => tools.find(({ name }) => name === tool)!.execute(args, {} as never, {
@@ -82,8 +84,7 @@ test("an operation with waitMs takes the computer once another one leaves it, st
   vi.useFakeTimers();
   try {
     let busy = true;
-    storage.claimBotComputer.mockReset().mockImplementation(async (_db: Db, { owner }: { owner: string }) => busy
-      ? "busy" : { owner, fence: 1, row: { generation: 1, workspacePending: false } });
+    storage.admitBotComputerSession.mockImplementation(async (_db: Db, input: Parameters<typeof admitted>[0]) => busy ? "busy" : admitted(input));
     const lifecycle = createSandboxLifecycle({ db: {} as Db, provider: new FakeSandboxProvider(), deployment: "test", egressCeiling: new Set() });
     const run = (waitMs?: number, signal = new AbortController().signal) => lifecycle.run(
       { userId: "owner", botId: "bot", threadId: "thread", runId: "run", signal, ttlMs: 1_000, ...(waitMs ? { waitMs } : {}) },
@@ -111,67 +112,7 @@ test("an operation with waitMs takes the computer once another one leaves it, st
   }
 });
 
-test("team partners acquire and release by bot, and an expired holder cannot stop its replacement", async () => {
-  let time = 100_000;
-  const leases = new Map<string, { fence: number; expiresAt: number }>();
-  storage.claimBotComputer.mockReset().mockImplementation(async (_db: Db, input: { botId: string; owner: string; now: Date; leaseMs: number }) => {
-    const previous = leases.get(input.botId);
-    const claimedAt = input.now.getTime();
-    if (previous && previous.expiresAt > claimedAt) return "busy";
-    const fence = (previous?.fence ?? 0) + 1;
-    leases.set(input.botId, { fence, expiresAt: claimedAt + input.leaseMs });
-    return { owner: input.owner, fence, row: { generation: 1, workspacePending: false } };
-  });
-  storage.releaseBotComputer.mockImplementation(async (_db, { botId, fence }) => {
-    const lease = leases.get(botId);
-    if (lease?.fence !== fence) return false;
-    lease.expiresAt = time;
-    return true;
-  });
-  storage.beginBotComputerStop.mockResolvedValue({ status: "lost" });
-
-  const provider = new FakeSandboxProvider();
-  const provision = vi.spyOn(provider, "provision");
-  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set(), computerMode: "team", now: () => new Date(time) });
-  const run = (botId: string, operation: Parameters<typeof lifecycle.run>[2]) => lifecycle.run(
-    { userId: "owner", botId, threadId: "thread", runId: "run", signal: new AbortController().signal, ttlMs: 1_000 }, {} as never, operation,
-  );
-  let startOperation!: () => void;
-  let finishOperation!: () => void;
-  const entered = new Promise<void>((resolve) => { startOperation = resolve; });
-  const finish = new Promise<void>((resolve) => { finishOperation = resolve; });
-  const first = run("a", async ({ markDirty }) => {
-    startOperation();
-    await finish;
-    markDirty();
-  });
-  try {
-    await entered;
-    await expect(run("a", async () => {})).rejects.toThrow(SandboxBusyError);
-    await run("b", async () => {});
-    await run("b", async ({ context }) => expect(context.authority.fence).toBe(2));
-    expect(provision.mock.calls[0]?.[0].teamKey).toMatch(/^[0-9a-f]{64}$/);
-    expect(provision.mock.calls[1]?.[0].teamKey).toBe(provision.mock.calls[0]?.[0].teamKey);
-    expect(provision.mock.calls[1]?.[0].ownerKey).not.toBe(provision.mock.calls[0]?.[0].ownerKey);
-
-    time += 31_000;
-    await run("a", async ({ context }) => {
-      finishOperation();
-      await first;
-      expect(context.authority.fence).toBe(2);
-      expect(leases.get("a")?.expiresAt).toBeGreaterThan(time);
-      expect(provider.calls.some((call) => call.method === "stop")).toBe(false);
-    });
-    expect(leases.get("a")?.expiresAt).toBe(time);
-  } finally {
-    finishOperation();
-    await first;
-    storage.releaseBotComputer.mockReset().mockResolvedValue(true);
-  }
-});
-
 test("Team mounts shared storage for every admitted actor, including on a member's own bot", async () => {
-  storage.claimBotComputer.mockReset().mockResolvedValue({ fence: 1, row: { generation: 1, workspacePending: false } });
   storage.getAccessibleBot
     .mockResolvedValueOnce({ id: "cli", userId: "owner", webAccess: false, runtimeKind: "cli" })
     .mockResolvedValueOnce({ id: "remote", userId: "owner", webAccess: false, runtimeKind: "agui_remote" })
@@ -195,7 +136,7 @@ test("Team mounts shared storage for every admitted actor, including on a member
   expect(edited).not.toHaveProperty("teamKey");
   expect(edited).not.toHaveProperty("teamShared");
 
-  storage.claimBotComputer.mockResolvedValueOnce("not_found");
+  storage.admitBotComputerSession.mockResolvedValueOnce("not_found");
   await expect(run("member", "remote")).rejects.toThrow("the bot is gone");
   expect(provision).toHaveBeenCalledTimes(4);
 });

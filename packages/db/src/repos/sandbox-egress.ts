@@ -1,8 +1,9 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "../client.ts";
 import { type BotSandboxEgressRow, botComputers, botSandboxEgress, bots } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { publishBotChanges } from "./host-access.ts";
+import { invalidateBotComputers } from "./bot-computers.ts";
 
 const where = (scope: { userId: string; botId: string }) => and(eq(botSandboxEgress.userId, scope.userId), eq(botSandboxEgress.botId, scope.botId));
 
@@ -14,16 +15,15 @@ export async function putBotWebAccess(db: Db, input: { userId: string; botId: st
     if (!bot) return { status: "not_found" } as const;
     if (bot.archivedAt !== null) return { status: "bot_archived" } as const;
 
-    const computerScope = and(eq(botComputers.userId, input.userId), eq(botComputers.botId, input.botId),
-      ne(botComputers.state, "stopped"), ne(botComputers.state, "suspended"));
+    const computerScope = and(eq(botComputers.userId, input.userId), eq(botComputers.botId, input.botId))!;
     if (bot.webAccess === input.webAccess) {
-      const [pending] = await tx.select({ generation: botComputers.generation }).from(botComputers).where(and(computerScope, eq(botComputers.state, "error"), eq(botComputers.dirty, true)));
+      const [pending] = await tx.select({ generation: botComputers.generation }).from(botComputers).where(and(computerScope, eq(botComputers.revocationPending, true)));
       return { status: "saved", generation: pending?.generation } as const;
     }
 
     await tx.update(bots).set({ webAccess: input.webAccess, updatedAt: new Date() }).where(botScope);
     await publishBotChanges(tx, [input.botId]);
-    const [computer] = await tx.update(botComputers).set({ dirty: true }).where(computerScope).returning({ generation: botComputers.generation });
+    const [computer] = await invalidateBotComputers(tx, computerScope);
     await insertAuditEvent(tx, {
       userId: input.userId,
       botId: input.botId,

@@ -28,6 +28,7 @@ export function frameRunResponse(
   history: RunAgentInput["messages"],
   schedule: ScheduleFrame = animationFrame,
   onTerminal?: () => void,
+  observe?: (event?: BaseEvent) => void,
 ): Response {
   if (!response.ok) return response;
   const encoder = new TextEncoder();
@@ -53,6 +54,7 @@ export function frameRunResponse(
           if (!raw || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string") {
             throw new Error("OwnBot sent an invalid run event.");
           }
+          observe?.(raw as BaseEvent);
           for (const normalized of normalize(raw as BaseEvent)) {
             const event = contentEvent(normalized);
             if (!event) continue;
@@ -82,11 +84,14 @@ export function frameRunResponse(
       } catch (error) {
         cancelFrame?.();
         if (!cancelRead.signal.aborted) controller.error(error);
+      } finally {
+        observe?.();
       }
     },
     cancel() {
       cancelFrame?.();
       cancelRead.abort();
+      observe?.();
     },
   });
   // React Native's global Response constructor cannot wrap a ReadableStream.

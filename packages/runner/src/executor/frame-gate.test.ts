@@ -1,5 +1,5 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY, PLAN_ACTIVITY } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY, PLAN_ACTIVITY, PROVIDER_RETRY_EVENT } from "@ownbot/contracts";
 import type { Thread } from "@ownbot/db";
 import { expect, test } from "vitest";
 import { createFrameGate } from "./frame-gate.ts";
@@ -7,12 +7,12 @@ import { FrameRefusedError } from "./run-errors.ts";
 
 type SurfaceLookup = NonNullable<Parameters<typeof createFrameGate>[0]["getRemoteSurface"]>;
 
-function gate(richUi?: "auto" | "off", maxMessages = 100, getRemoteSurface?: SurfaceLookup) {
+function gate(richUi?: "auto" | "off", maxMessages = 100, getRemoteSurface?: SurfaceLookup, remote = true) {
   const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID() } as Thread;
   return createFrameGate({
     thread, bot: { id: thread.botId, runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example",
       provider: null, instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off", richUi },
-    runId: crypto.randomUUID(), remote: true,
+    runId: crypto.randomUUID(), remote,
     limits: { maxMessages, maxToolCalls: 100, maxSubagents: 10 },
     resumed: [], remoteAnswers: [], now: Date.now, uuid: () => crypto.randomUUID(), approvalTtlHours: 1, getRemoteSurface,
   });
@@ -155,4 +155,12 @@ test("a whole, valid plan snapshot passes; a plan delta or a malformed plan is r
     { ...plan, content: { steps: [{ title: "Ship", status: "blocked" }] } },
     { ...plan, content: { steps: [{ title: "Ship", status: "pending" }], script: "x" } },
   ]) expect(() => frameGate.admit(refused as BaseEvent)).toThrow(FrameRefusedError);
+});
+
+test("only local retry notices with a valid counter payload reach the event log", () => {
+  const retry = { type: EventType.CUSTOM, name: PROVIDER_RETRY_EVENT, value: { attempt: 2, privateDetail: "Provider detail" } } as const;
+  expect(gate().admit(retry)).toBeNull();
+  const cli = gate(undefined, 100, undefined, false);
+  expect(cli.admit(retry)).toEqual({ ...retry, value: { attempt: 2 } });
+  expect(cli.admit({ ...retry, value: { attempt: "2" } })).toBeNull();
 });

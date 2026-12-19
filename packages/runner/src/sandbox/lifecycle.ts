@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
-import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
-import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
+import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type AgentStdioSession, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
+import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
 import {
-  type Db, type ComputerClaim, beginBotComputerStop, bootMaintainedBotComputer, checkpointBotComputerWorkspace, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
-  claimIdleBotComputers, getBotComputer, getAccessibleBot, getBotSandboxEgress, getHostOwnerId, hasSharedCliAccess, insertAuditEvent, markBotComputerWorkspacePending,
-  recordBotComputer, releaseBotComputer, touchRunningBotComputer,
+  type Db, type ComputerClaim, admitBotComputerSession, bootMaintainedBotComputer, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
+  claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getHostOwnerId, hasSharedCliAccess, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
+  recordBotComputer, releaseBotComputer, renewBotComputerSession, startBootedBotComputerSession, touchRunningBotComputer,
+  type ComputerResourceClaim, type ComputerSessionClaim,
 } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
+import { createAgentRenewal } from "./agent-renewal.ts";
 import { PROVIDER_SKILLS_MODE, ProviderIdSchema } from "@ownbot/contracts";
 import { loadEnabledSkills, type EnabledSkill } from "@ownbot/db";
 import { skillsDigest } from "../../../contracts/src/skills.node.ts";
@@ -14,38 +16,62 @@ import { computerOwnerKey } from "../../../contracts/src/sandbox-supervisor.node
 
 export { computerOwnerKey };
 
-/** How long the provider may take to stop a computer, and the lease a removal (stop, reap, egress change) holds. */
-const STOP_TIMEOUT_MS = 30_000;
-const STOP_LEASE_MS = 60_000;
-const BUSY_RETRY_MS = 250;
-/** A turn waits for a short call on the same computer, such as the memory review after Clear context (its limit is 120 s). */
-export const COMPUTER_WAIT_MS = 130_000;
+import { COMPUTER_RESOURCE_POLICY, COMPUTER_SESSION_POLICY, computerResourceWaitMs, redactCliOutput, untrustedJson, type ComputerResource, type ComputerResourceLane, type ComputerSessionLane } from "@ownbot/contracts";
+import { acquireComputerSession, computerAuthority, computerWaitMs, ComputerLaunchBusy, SandboxBusyError, waitForComputerAdmission, waitForComputerResource } from "./session-admission.ts";
+import { createLifecycleStop, STOP_LEASE_MS } from "./lifecycle-hold.ts";
+import { finishComputerSession } from "./session-end.ts";
 
-/** Another operation holds the bot's computer: nothing ran. */
-export class SandboxBusyError extends Error {
-  constructor() {
-    super("the sandbox is busy");
-    this.name = "SandboxBusyError";
-  }
-}
+export { SandboxBusyError } from "./session-admission.ts";
+
+const AGENT_LEASE_GRACE_MS = 30_000;
+class ComputerProvisionBusy extends SandboxBusyError {}
+/** A computer admitted this session but did not answer before anything ran in it. */
+class ComputerJoinError extends Error {}
 
 interface ComputerScope { userId: string; botId: string }
 type ProvisionScope = ComputerScope & { signal: AbortSignal; ttlMs: number };
-type RunScope = ComputerScope & {
+type RunScope<T = never> = ComputerScope & {
   threadId: string; runId: string; signal: AbortSignal; ttlMs: number;
   profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean;
+  runLease?: RunLease;
   skills?: readonly EnabledSkill[];
-  /** How long to wait for another operation to leave the computer. Default: none. */
+  /** Optional deadline override for a caller with a shorter or longer operation budget. */
   waitMs?: number;
+  lane?: ComputerSessionLane;
+  onAdmissionWait?: (waiting: boolean) => void;
+  resource?: {
+    name: ComputerResource;
+    lane: ComputerResourceLane;
+    pauseIdle?: () => () => void;
+    inUse(message: string): T;
+  };
 };
+type RunSource<T> = { run: RunScope<T>; permit: ActionPermit; replace?: boolean; resourceDeadline: number };
+
+function resourceInUse(resource: ComputerResource, title: string | null): string {
+  const conversation = title ? `the conversation with title ${untrustedJson(redactCliOutput(title))}` : "another conversation";
+  return `This resource is in use by ${conversation}. ${COMPUTER_RESOURCE_POLICY[resource].inUseAdvice} Tell the person if you cannot continue.`;
+}
 
 /** What an operation gets: its computer, the provider and context to call it with, and a way to say it left processes. */
 export interface ComputerSession {
   computer: ComputerRef;
   provider: SandboxProvider;
   context: SandboxContext;
-  /** The operation left something running: the computer is removed when it ends. */
+  resource?: {
+    changed: boolean;
+    needsRefresh(view: string): boolean;
+    confirm(view: string): void;
+  };
+  /** Starts renewal for the stdio channel of this claimed CLI run. */
+  keepAgentAlive?(stdio: AgentStdioSession): void;
+  /** The operation left something running. The final session will retire the computer. */
   markDirty(): void;
+  /**
+   * The operation ended without a report from the computer (a Stop or a lost connection). The computer
+   * cleans up by itself, so others keep working; it is replaced only when nobody uses it.
+   */
+  markUnconfirmed(): void;
   /** Persist a pending checkpoint before dispatching an operation that can write to the workspace. */
   markWorkspacePending(): Promise<void>;
 }
@@ -53,15 +79,12 @@ export interface ComputerSession {
 export interface SandboxLifecycle {
   readonly providerKind: ComputerProviderKind;
   /**
-   * Runs one governed operation on the bot's computer, with the permit the caller already
-   * redeemed: claim (still busy after `waitMs` → SandboxBusyError), provision, persist the ref, prepare, then `operation`.
-   * The computer is removed when the operation was aborted (a Stop or a lost lease), failed in the
-   * provider, or left processes, and only while this operation still holds the claim: a claim another
-   * operation took over stops nothing and marks the row dirty for its holder or the reaper.
-   * Every removal is audited first (sandbox.computer_stopped). Otherwise it stays for reuse until idle.
+   * Run a governed operation under a shared session. A cold start holds the lifecycle lease
+   * until it can transfer that hold to the session. A dirty session leaves retirement to the
+   * last session or to the reaper, which audits removal before dispatching it.
    */
   run<T>(
-    scope: RunScope,
+    scope: RunScope<T>,
     permit: ActionPermit,
     operation: (session: ComputerSession) => Promise<T>,
   ): Promise<T>;
@@ -89,11 +112,8 @@ export interface SandboxLifecycle {
 
 
 /**
- * The lifecycle of bots' computers on the bot_computers row: every operation
- * claims the row (a fence the computer checks, a lease, a new generation from stopped), the ref is
- * stored before any fallible setup, and every removal goes through the same row so an old worker
- * never removes a newer generation. State lives in the database: the idle sweep (worker) finds
- * what to remove after any restart.
+ * Lifecycle changes use the computer row. Operations use sessions scoped to that row's
+ * generation and fence. Record a new runtime before preparing it so the reaper can recover it.
  */
 export function createSandboxLifecycle(options: {
   db: Db;
@@ -103,110 +123,120 @@ export function createSandboxLifecycle(options: {
   /** The operator's network ceiling (SANDBOX_EGRESS_ALLOWED_HOSTS); empty: no bot reaches anything. */
   egressCeiling: ReadonlySet<string>;
   idleMs?: number;
+  cliLimit?: number;
   now?: () => Date;
   canUseAgentProfile?: (actorId: string) => Promise<boolean>;
 }): SandboxLifecycle {
   const { db, provider, deployment } = options;
   const idleMs = options.idleMs ?? SANDBOX_IDLE_MS;
   const now = options.now ?? (() => new Date());
-  const agentSessions = new Map<string, ComputerSession>();
+  const agentSessions = new Map<string, { session: ComputerSession; claim: ComputerSessionClaim }>();
 
-  /**
-   * Removes the claim's computer only while the claim still holds the row: the
-   * decision, the audit row and a lease covering the stop are one transaction before the provider
-   * is asked. A taken-over claim stops nothing ("lost": the row is marked dirty for its holder or
-   * the reaper); "kept" when there was nothing to remove.
-   */
-  const stopIfHeld = async (
-    claim: { userId: string; botId: string; owner: string; fence: number },
-    computer: { providerRef: string; generation: number },
-    reason: ComputerStopReason | null,
-    run?: { threadId: string; runId: string },
-    revoke = false,
-    ifExited = false,
-  ): Promise<"stopped" | "suspended" | "kept" | "lost" | "busy" | "failed"> => {
+  const stopIfHeld = createLifecycleStop(db, provider, deployment, idleMs, now);
+  const cliLimit = options.cliLimit ?? 3;
+  const access = options.computerMode === "team" ? { teamAccess: true as const } : {};
+
+  async function settleResource(claim: ComputerResourceClaim) {
     try {
-      const timestamp = now();
-      const decided = await beginBotComputerStop(db, {
-        ...claim, generation: computer.generation, reason, run, leaseMs: STOP_LEASE_MS, now: timestamp,
-        ...(reason === "idle" ? { idleBefore: new Date(timestamp.getTime() - idleMs) } : {}),
-      });
-      if (decided.status === "keep") return "kept";
-      if (decided.status === "lost") {
-        if (reason !== null) logEvent({ event: "sandbox.claim_lost", botId: claim.botId, generation: computer.generation });
-        return "lost";
-      }
-      await provider.stop(
-        { botId: claim.botId, providerRef: computer.providerRef, generation: computer.generation },
-        {
-          ownerKey: computerOwnerKey(deployment, claim.userId, claim.botId), fence: claim.fence,
-          ...(revoke ? { revoke: true } : {}),
-          ...(ifExited ? { ifExited: true } : {}),
-          ...(decided.reason === "idle" || decided.reason === "owner" ? { graceful: true, activity: decided.reason } : {}),
-        },
-        AbortSignal.timeout(STOP_TIMEOUT_MS),
-      );
-      return decided.reason === "idle" ? "suspended" : "stopped";
+      await finishComputerResource(db, claim, now());
     } catch (error) {
-      if (error instanceof SandboxInUseError) {
-        return await recordBotComputer(db, { ...claim, state: "running", now: now() }) ? "busy" : "lost";
-      }
-      logEvent({ event: "sandbox.stop_failed", botId: claim.botId, generation: computer.generation, errorName: error instanceof Error ? error.name : typeof error });
-      return "failed";
+      logEvent({ event: "sandbox.resource_finish_failed", botId: claim.botId, generation: claim.generation,
+        errorName: error instanceof Error ? error.name : typeof error });
     }
-  };
+  }
 
-  function withComputer<T>(scope: RunScope, source: { run: RunScope; permit: ActionPermit }, operation: (session: ComputerSession) => Promise<T>): Promise<T>;
+  function withResource(session: ComputerSession, claim?: ComputerResourceClaim): ComputerSession {
+    if (!claim) return session;
+    return { ...session, resource: {
+      changed: claim.changed,
+      needsRefresh: (view) => claim.confirmedViews !== null && !claim.confirmedViews.includes(view),
+      confirm(view) {
+        if (claim.confirmedViews && !claim.confirmedViews.includes(view)) claim.confirmedViews.push(view);
+      },
+    } };
+  }
+
+  function withComputer<T>(scope: RunScope<T>, source: RunSource<T>, operation: (session: ComputerSession) => Promise<T>): Promise<T>;
   function withComputer(scope: ProvisionScope, source: { action: "start" | "wake" | ComputerMaintenance["action"]; claim?: ComputerClaim }, operation: (session: ComputerSession) => Promise<void>): Promise<void>;
   async function withComputer<T>(
     scope: ProvisionScope,
-    source: { run: RunScope; permit: ActionPermit } | { action: "start" | "wake" | ComputerMaintenance["action"]; claim?: ComputerClaim },
+    source: RunSource<T> | { action: "start" | "wake" | ComputerMaintenance["action"]; claim?: ComputerClaim },
     operation: (session: ComputerSession) => Promise<T>,
   ): Promise<T | undefined> {
     const ttlMs = Math.min(scope.ttlMs, SANDBOX_AUTHORITY_MAX_TTL_MS);
     const run = "run" in source ? source.run : undefined;
     const key = run && `${scope.userId}:${scope.botId}:${run.threadId}:${run.runId}`;
-    const agent = run?.reuseAgent && key ? agentSessions.get(key) : undefined;
-    if (agent) {
+    const activeAgent = run?.reuseAgent && key ? agentSessions.get(key) : undefined;
+    const reserved = "claim" in source ? source.claim : undefined;
+    const id = reserved?.owner ?? crypto.randomUUID();
+    const resourceOptions = run?.resource;
+    const resource = resourceOptions && run && {
+      name: resourceOptions.name, threadId: run.threadId, runId: run.runId, operationId: id,
+      leaseMs: ttlMs + AGENT_LEASE_GRACE_MS, now, signal: scope.signal,
+    };
+    const resourceDeadline = "run" in source ? source.resourceDeadline : 0;
+    if (activeAgent && !activeAgent.session.context.authority.sessionId) {
+      const agent = activeAgent.session;
       const signal = AbortSignal.any([scope.signal, agent.context.signal]);
       signal.throwIfAborted();
-      const issuedAt = now().getTime();
-      const expiresAt = Math.min(issuedAt + ttlMs, agent.context.authority.expiresAt);
-      if (expiresAt <= issuedAt) throw new SandboxBusyError();
-      const authority = { ...agent.context.authority, operationId: crypto.randomUUID(), issuedAt, expiresAt };
-      return operation({ ...agent, context: { ...agent.context, authority, signal } });
+      const claim = resource && await waitForComputerResource(
+        () => holdResourceInComputerSession(db, { ...scope, ...access }, activeAgent.claim, { ...resource, signal }),
+        signal, resourceDeadline, resourceOptions?.pauseIdle,
+      );
+      if (claim === "busy") throw new SandboxBusyError();
+      if (claim === "not_found") throw new Error("the computer session was lost");
+      if (claim && "kind" in claim) return resourceOptions!.inUse(resourceInUse(resourceOptions!.name, claim.title));
+      try {
+        const issuedAt = now().getTime();
+        const expiresAt = Math.min(issuedAt + ttlMs, agent.context.authority.expiresAt);
+        if (expiresAt <= issuedAt) throw new SandboxBusyError();
+        const authority = { ...agent.context.authority, operationId: id, issuedAt, expiresAt };
+        return await operation(withResource({ ...agent, context: { ...agent.context, authority, signal } }, claim));
+      } finally {
+        if (claim) await settleResource(claim);
+      }
     }
-    const reserved = "claim" in source ? source.claim : undefined;
-    const owner = reserved?.owner ?? crypto.randomUUID();
-    const claimComputer = () => claimBotComputer(db, {
-      userId: scope.userId, botId: scope.botId, owner, providerKind: provider.kind, leaseMs: ttlMs + 30_000, now: now(),
-      ...("action" in source ? { ownerStart: true } : {}),
-      ...(options.computerMode === "team" ? { teamAccess: true } : {}),
-    });
-    let claim = reserved ?? await claimComputer();
-    const waitUntil = performance.now() + (run?.waitMs ?? 0);
-    while (claim === "busy" && performance.now() < waitUntil) {
-      await new Promise<void>((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
-      scope.signal.throwIfAborted();
-      claim = await claimComputer();
-    }
-    if (claim === "busy") throw new SandboxBusyError();
-    if (claim === "warm") return;
-    if (claim === "not_found") throw new Error("the bot is gone");
-    const { row, fence } = claim;
-    const issuedAt = now().getTime();
+    const admission = { ...scope, ...access, id, runId: run?.runId, lane: run?.lane ?? "operation" as const,
+      providerKind: provider.kind, cliLimit, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS,
+      replace: "replace" in source && source.replace };
+    const admit = () => acquireComputerSession(admission, (input) => admitBotComputerSession(db, input, resource),
+      now, run?.waitMs, run?.onAdmissionWait);
+    const admitted = run
+      ? resource ? await waitForComputerResource(admit, scope.signal, resourceDeadline, resourceOptions?.pauseIdle) : await admit()
+      : reserved ?? await claimBotComputer(db, { ...admission, owner: id, ownerStart: true, now: now() });
+    if (admitted === "busy") throw new SandboxBusyError();
+    if (admitted === "warm") return;
+    if (admitted === "not_found") throw new Error("the bot is gone");
+    if ("kind" in admitted && admitted.kind === "in_use") return resourceOptions!.inUse(resourceInUse(resourceOptions!.name, admitted.title));
+    const resourceClaim = "kind" in admitted ? admitted.resource : undefined;
+    const boot = "kind" in admitted ? admitted.kind === "boot" ? admitted.claim : undefined : admitted;
+    let shared = "kind" in admitted && admitted.kind === "session" ? admitted.session : undefined;
+    const row = (boot?.row ?? shared?.row)!;
+    const fence = row.fence;
+    const where = { userId: scope.userId, botId: scope.botId, owner: id, fence };
+    const runLease = run?.runLease?.runId === run?.runId && run?.runLease?.threadId === run?.threadId ? run?.runLease : undefined;
+    const sessionStop = new AbortController();
     const context: SandboxContext = {
-      userId: scope.userId,
-      botId: scope.botId,
-      signal: scope.signal,
-      authority: { userId: scope.userId, botId: scope.botId, runId: run?.runId ?? owner, generation: row.generation, fence, operationId: owner, issuedAt, expiresAt: issuedAt + ttlMs },
+      userId: scope.userId, botId: scope.botId,
+      // Only a renewed CLI session ends with its hold; callers may finish using an operation result afterwards.
+      signal: runLease ? AbortSignal.any([scope.signal, sessionStop.signal]) : scope.signal,
+      authority: computerAuthority(scope, row, id, ttlMs, now(), run?.runId, shared?.row.sessionCapacity != null),
     };
-    const where = { userId: scope.userId, botId: scope.botId, owner, fence };
+    const renewal = runLease && createAgentRenewal({
+      context, ttlMs, now, stop: () => sessionStop.abort(),
+      renewLease: () => shared ? renewBotComputerSession(db, shared, {
+        ...scope, ...access, runLease, leaseMs: ttlMs + AGENT_LEASE_GRACE_MS,
+        now, authorityExpiresAt: context.authority.expiresAt, signal: context.signal,
+      }) : Promise.resolve(undefined),
+      onUnsupported: () => logEvent({ event: "sandbox.stdio_renewal_unsupported", botId: scope.botId, runId: runLease.runId, generation: row.generation }),
+    });
     let computer: ComputerRef | undefined;
     let dirty = false;
     let failed = true;
     let firewallRequired = false;
     let provisioning = false;
+    let prepared = false;
+    let unconfirmed = false;
     try {
       // The network policy is read for every operation: a saved change (new revision) replaces the
       // bot's proxy at its next ensure, and the old proxy's tunnels die with it.
@@ -239,68 +269,84 @@ export function createSandboxLifecycle(options: {
         egress: bot.webAccess && !bot.memberPrivate && !bot.memberEdited && bot.userId === scope.userId ? { ...egress, mode: "open" } : egress,
         ...(profile ? { profile } : {}), ...(agentProvider ? { agentProvider } : {}),
         ...(run?.agentVersion ? { agentVersion: run.agentVersion } : {}),
+        ...(shared ? { join: true } : {}),
         ...(pinned ? { skills: {
           digest: skillsDigest(pinned),
           skills: pinned.map(({ slug, revisionId, contentDigest, content, files }) => ({ slug, revisionId, contentDigest, content, files })),
         } } : {}),
       }, permit, context);
       // The ref is stored before anything else can fail: a crash after this still knows what to remove.
-      if (!(await recordBotComputer(db, { ...where, state: "running", providerRef: computer.providerRef, now: now() }))) throw new Error("the computer claim was lost");
+      if (boot && !(await recordBotComputer(db, { ...where, state: "running", providerRef: computer.providerRef,
+        sessionCapacity: computer.sessionCapacity ?? null, now: now() }))) throw new Error("the computer claim was lost");
       if (computer.fresh) logEvent({ event: "sandbox.computer_started", botId: scope.botId, generation: row.generation });
       await provider.prepare(computer, permit, context);
-      let workspacePending = row.workspacePending;
-      const workspaceClaim = () => ({ ...where, generation: row.generation, now: now() });
+      prepared = true;
+      if (boot && run) {
+        shared = await startBootedBotComputerSession(db, {
+          ...admission, claim: boot, sessionCapacity: computer.sessionCapacity, now: now(),
+        });
+        if (!shared) throw new Error("the computer claim was lost");
+        context.authority = computerAuthority(scope, row, id, ttlMs, now(), run.runId, shared.row.sessionCapacity !== null);
+      }
       const session: ComputerSession = {
         computer, provider, context,
+        ...(renewal ? { keepAgentAlive: renewal.keepAlive } : {}),
         markDirty: () => void (dirty = true),
+        markUnconfirmed: () => void (unconfirmed = true),
         async markWorkspacePending() {
-          if (!await markBotComputerWorkspacePending(db, workspaceClaim())) throw new Error("the computer claim was lost");
-          workspacePending = true;
+          if (!shared || !await markSessionWorkspacePending(db, shared, { ...scope, ...access, now: now() })) {
+            throw new Error("the computer session was lost");
+          }
         },
       };
-      if (key && run?.profile === "agent") agentSessions.set(key, session);
-      let result;
+      if (key && shared && COMPUTER_SESSION_POLICY[admission.lane].capacity === "cli") agentSessions.set(key, { session, claim: shared });
       try {
-        result = await operation(session);
+        const result = await operation(withResource(session, resourceClaim));
+        failed = false;
+        return result;
       } finally {
-        if (key && agentSessions.get(key) === session) agentSessions.delete(key);
-        // A failed metadata write leaves pending set for the next operation or idle stop.
-        if (workspacePending) {
-          await checkpointBotComputerWorkspace(db, workspaceClaim()).catch(() => {
-            logEvent({ event: "sandbox.workspace_checkpoint_failed", botId: scope.botId, generation: row.generation });
-          });
-        }
+        if (key && agentSessions.get(key)?.session === session) agentSessions.delete(key);
       }
-      failed = false;
-      return result;
     } catch (error) {
-      if (computer && error instanceof SandboxRequestError && error.code === "busy") failed = false;
+      if (computer && error instanceof SandboxRequestError && error.code === "busy") {
+        failed = false;
+        throw new SandboxBusyError();
+      }
       firewallRequired = !computer && error instanceof SandboxUnavailableError && error.reason === "egress_firewall_required";
       if (!computer && (error instanceof SandboxInUseError || (error instanceof SandboxUnavailableError && error.reason === "provider_private_only"))) {
         provisioning = false;
         if (error instanceof SandboxInUseError) {
+          if (run) {
+            if (boot && row.state === "running") failed = false;
+            throw new ComputerProvisionBusy();
+          }
           if (row.state === "running") failed = false;
           throw new SandboxBusyError();
         }
       }
+      const unreachable = !prepared && !scope.signal.aborted;
+      unconfirmed ||= unreachable;
+      if (shared && unreachable && error instanceof SandboxUnavailableError) throw new ComputerJoinError(undefined, { cause: error });
       throw error;
     } finally {
-      const reason: ComputerStopReason | null = dirty ? "dirty" : scope.signal.aborted ? "aborted" : failed ? "failed" : null;
-      let stopped = false;
-      // The common case, nothing to remove and the row clean: released in one statement. Otherwise
-      // (a reason, a dirty row, or a lost claim) the stop is decided in a transaction holding the row.
-      const releasedClean = computer !== undefined && reason === null && (await releaseBotComputer(db, { ...where, onlyClean: true, now: now() }).catch(() => false));
-      if (!releasedClean) {
-        if (computer) {
+      renewal?.close();
+      sessionStop.abort();
+      // Ending a request also cancels it on the computer, so a failure or Stop must not keep the resource.
+      if (resourceClaim) await settleResource(resourceClaim);
+      if (shared) {
+        await finishComputerSession(db, shared, { dirty, unconfirmed, now, stop: stopIfHeld, run });
+      } else if (boot) {
+        const reason: ComputerStopReason | null = dirty ? "dirty" : scope.signal.aborted ? "aborted" : failed ? "failed" : null;
+        let stopped = false;
+        if (computer && reason) {
           const outcome = await stopIfHeld(where, computer, reason, run);
           stopped = outcome === "stopped";
-          if (outcome === "failed") await recordBotComputer(db, { ...where, state: "error", now: now() }).catch(() => false);
-        } else if (reason !== null) {
-          // An owner boot can lose the supervisor reply after the runtime was created.
+          if (outcome === "failed") await recordBotComputer(db, { ...where, state: "error", dirty: true, now: now() });
+        } else if (!computer && reason) {
           const cleanup = provisioning && !firewallRequired;
-          await recordBotComputer(db, { ...where, state: "error", firewallRequired, ...(cleanup ? { dirty: true } : {}), now: now() }).catch(() => false);
+          await recordBotComputer(db, { ...where, state: "error", firewallRequired, ...(cleanup ? { dirty: true } : {}), now: now() });
         }
-        await releaseBotComputer(db, { ...where, stopped, now: now() }).catch(() => false);
+        await releaseBotComputer(db, { ...where, stopped, now: now() });
       }
     }
   }
@@ -309,7 +355,33 @@ export function createSandboxLifecycle(options: {
     providerKind: provider.kind,
 
     async run(scope, permit, operation) {
-      return withComputer(scope, { run: scope, permit }, operation);
+      const started = performance.now();
+      const resourceDeadline = scope.resource ? started + computerResourceWaitMs(scope.resource.name, scope.resource.lane, scope.ttlMs) : started;
+      if (scope.resource) scope = { ...scope, signal: AbortSignal.any([scope.signal, AbortSignal.timeout(scope.ttlMs)]) };
+      const deadline = performance.now() + computerWaitMs(scope.lane ?? "operation", scope.waitMs);
+      let replace = false;
+      let rejoined = false;
+      for (;;) {
+        try {
+          return await withComputer({ ...scope, waitMs: Math.max(0, deadline - performance.now()) },
+            { run: scope, permit, replace, resourceDeadline }, operation);
+        } catch (error) {
+          if (error instanceof ComputerLaunchBusy) {
+            await waitForComputerAdmission(scope.signal, deadline, scope.onAdmissionWait);
+            replace = false;
+            continue;
+          }
+          if (error instanceof ComputerJoinError) {
+            // The last session retired an unreachable computer, so one more admission boots its replacement.
+            if (rejoined) throw error.cause;
+            rejoined = true;
+            continue;
+          }
+          if (!(error instanceof ComputerProvisionBusy)) throw error;
+          if (replace) await waitForComputerAdmission(scope.signal, deadline, scope.onAdmissionWait);
+          replace = true;
+        }
+      }
     },
 
     async start(scope, action) {
@@ -372,22 +444,20 @@ export function createSandboxLifecycle(options: {
       if (!provider.commandJob) throw new SandboxUnavailableError();
       const generation = Number(jobId.split(".")[0]);
       const owner = crypto.randomUUID();
-      const claim = await claimBotComputer(db, {
-        ...scope, owner, providerKind: provider.kind, jobGeneration: generation, leaseMs: scope.ttlMs + 30_000, now: now(),
-        ...(options.computerMode === "team" ? { teamAccess: true } : {}),
+      const admitted = await admitBotComputerSession(db, {
+        ...scope, ...access, id: owner, providerKind: provider.kind, jobGeneration: generation,
+        lane: "operation", cliLimit, leaseMs: scope.ttlMs + AGENT_LEASE_GRACE_MS, now: now(),
       });
-      if (claim === "busy") throw new SandboxBusyError();
-      if (claim === "not_found" || claim === "warm") throw new SandboxRequestError("not_found");
-      const { fence } = claim;
-      const issuedAt = now().getTime();
-      const { userId, botId, runId } = scope;
+      if (admitted === "busy") throw new SandboxBusyError();
+      if (admitted === "not_found" || admitted.kind !== "session") throw new SandboxRequestError("not_found");
+      const { session } = admitted;
       try {
-        return await provider.commandJob(botId, {
-          ownerKey: computerOwnerKey(deployment, userId, botId), generation, fence, action, jobId,
-          authority: { userId, botId, runId, generation, fence, operationId: owner, issuedAt, expiresAt: issuedAt + scope.ttlMs },
+        return await provider.commandJob(scope.botId, {
+          ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation, fence: session.row.fence, action, jobId,
+          authority: computerAuthority(scope, session.row, session.id, scope.ttlMs, now(), scope.runId, session.row.sessionCapacity !== null),
         }, permit, scope.signal);
       } finally {
-        await releaseBotComputer(db, { userId, botId, owner, fence, preserveActivity: action === "status", now: now() });
+        await finishComputerSession(db, session, { dirty: false, now, stop: stopIfHeld, preserveActivity: action === "status" });
       }
     },
 
@@ -427,7 +497,8 @@ export function createSandboxLifecycle(options: {
         // A row that never got a ref has no computer to remove.
         const crashed = !row.dirty && exited.some((entry) => entry.providerRef === row.providerRef && entry.botId === row.botId && entry.generation === row.generation);
         const outcome = row.providerRef === null && !row.dirty && row.state !== "suspending" ? "stopped"
-          : await stopIfHeld(claim, { providerRef: row.providerRef ?? "", generation: row.generation }, row.dirty ? "dirty" : crashed ? "failed" : "idle", undefined, row.dirty, crashed);
+          : await stopIfHeld(claim, { providerRef: row.providerRef ?? "", generation: row.generation },
+            row.dirty ? "dirty" : crashed ? "failed" : "idle", undefined, row.dirty, crashed);
         const stopped = outcome === "stopped" || outcome === "suspended";
         if (stopped) removed += 1;
         if (outcome === "failed") await recordBotComputer(db, { ...claim, state: "error", now: now() }).catch(() => false);
@@ -450,7 +521,7 @@ export function createSandboxLifecycle(options: {
       if (outcome === "failed") await recordBotComputer(db, { ...held, state: "error", now: now() }).catch(() => false);
       await releaseBotComputer(db, { ...held, stopped, now: now() }).catch(() => false);
       // A claim taken over in between is another operation's computer now: busy, not a failure.
-      return stopped ? "removed" : outcome === "lost" ? "busy" : "failed";
+      return stopped ? "removed" : outcome === "lost" || outcome === "busy" ? "busy" : "failed";
     },
 
     async expectedGeneration(scope) {

@@ -1,4 +1,4 @@
-import { ContextCompactedSchema, ContextUsageSchema, planFromEntries, type PlanActivity, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
+import { ContextCompactedSchema, ContextUsageSchema, planFromEntries, type PlanActivity, type ProviderRetry, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
 import { setTimeout as delay } from "node:timers/promises";
 
 export const CLI_HAND_OFF_DONE = "The person did this themselves. Do not repeat this action.";
@@ -30,7 +30,15 @@ export interface ProviderUsage {
   costUsd: number | null;
 }
 
+export class ProviderTurnError extends Error {
+  constructor(readonly cause: "limit" | "rateLimit" | "signIn" | "model" | "unavailable", message: string) {
+    super(message);
+    this.name = "ProviderTurnError";
+  }
+}
+
 export type ProviderEvent =
+  | ({ type: "retrying" } & ProviderRetry)
   | { type: "text" | "reasoning"; delta: string }
   | { type: "tool-arguments"; callKey: string; tool: string; delta: string; discarded?: true }
   | { type: "reasoning-start" | "reasoning-end" }

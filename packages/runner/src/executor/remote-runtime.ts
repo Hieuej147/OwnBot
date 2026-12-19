@@ -11,6 +11,7 @@ import {
   sseData,
 } from "@ownbot/adapters";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES,
+  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
   isA2uiTool, isRichUiTool, redactCliOutput, REMOTE_AGENT_TOOL, type ProviderStateSource, type StoredProviderState } from "@ownbot/contracts";
 import { createIngress, IngressError } from "../agui/ingress.ts";
 import { remoteA2uiCatalog } from "../agui/a2ui-middleware.ts";
@@ -165,11 +166,17 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
         }
         if (error instanceof GuardedHttpError) {
           log({ failure: error.failure, ...(error.status !== undefined ? { status: error.status } : {}) });
-          return frames(runErrorFrame("remote", "remote"));
+          if (error.failure === "address_not_allowed") return frames(runErrorFrame("refused", "refused"));
+          const message = error.failure === "dns_failed" || error.failure === "connect_failed" || error.failure === "connect_timeout"
+            ? REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE
+            : error.failure === "disconnected" || error.failure === "idle_timeout"
+              ? REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE
+              : REMOTE_RUN_ERROR_MESSAGE;
+          return frames(runErrorFrame("remote", message));
         }
         if (error instanceof SseError || error instanceof IngressError) {
           log({ failure: error.failure });
-          return frames(runErrorFrame("remote", "remote"));
+          return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
         }
         throw error;
       };
@@ -319,14 +326,14 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
           if (terminal.outcome?.type === "cancelled") return frames(runErrorFrame("cancelled", "cancelled by the agent"));
           if (requested.length > 0 && !ingress.canDispatchHostTools) {
             log({ failure: "unsupported_handoff_outcome" });
-            return frames(runErrorFrame("remote", "remote"));
+            return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
           }
           if (terminal.outcome?.type === "success" && terminal.outcome.pendingToolCallIds) {
             const declared = terminal.outcome.pendingToolCallIds;
             const calls = new Set(requested.map(({ id }) => id));
             if (declared.length !== calls.size || new Set(declared).size !== calls.size || !declared.every((id) => calls.has(id))) {
               log({ failure: "pending_tool_call_mismatch" });
-              return frames(runErrorFrame("remote", "remote"));
+              return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
             }
             const argumentsById = new Map(requested.map(({ id, args }) => [id, args]));
             requested.splice(0, requested.length, ...declared.map((id) => ({ id, args: argumentsById.get(id) ?? null })));
@@ -337,14 +344,14 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
           if (terminal.outcome?.type === "interrupt" || round >= MAX_CONTINUATION_ROUNDS) {
             if (requested.length === 0) return frames(terminal);
             log({ failure: terminal.outcome?.type === "interrupt" ? "mixed_interrupt" : "host_round_limit" });
-            return frames(runErrorFrame("remote", "remote"));
+            return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
           }
           try {
             let waiting = false;
             for (const { id, args } of requested) {
               signal.throwIfAborted();
               const executed = await remoteTools.execute(id, args);
-              if (!executed) return frames(runErrorFrame("remote", "remote"));
+              if (!executed) return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
               waiting ||= executed === "waiting";
             }
             if (waiting) return frames(terminal);
@@ -359,10 +366,10 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
         }
         const { outcome } = ingress;
         log(outcome.kind === "remote_error" ? { failure: "remote_error", remoteCode: outcome.code } : { failure: "no_terminal" });
-        return frames(runErrorFrame("remote", "remote"));
+        return frames(runErrorFrame("remote", outcome.kind === "remote_error" ? REMOTE_RUN_ERROR_MESSAGE : REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE));
       }
       log({ failure: "body_too_large" });
-      return frames(runErrorFrame("remote", "remote"));
+      return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
     },
   };
 }

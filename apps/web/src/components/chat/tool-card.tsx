@@ -20,7 +20,8 @@ import { type BatchOutcome, approvalBatch, asksFromSubagent, isAgentApproval, is
 import { Button } from "../ui/button";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
 import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
-import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, reasoningFlags } from "@ownbot/client-core";
+import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, readTaskCreateResult, reasoningFlags } from "@ownbot/client-core";
+import { ChatTaskCard } from "../tasks/chat-task-card";
 import { PlanPart } from "./plan-card";
 import { ApprovalDetails } from "../approvals/approval-details";
 import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
@@ -95,7 +96,7 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
   if (part.type === "data") return part.name !== ACTIVITY_PART_NAME;
   if (part.type !== "tool-call") return true;
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
-  return !!(part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL || isRichUiTool(target)
+  return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL || isRichUiTool(target)
     || part.messages?.some((message) => message.status?.type === "requires-action" ||
       (message.role === "assistant" && message.content.some((child) =>
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
@@ -625,6 +626,8 @@ const FallbackCard: ToolCallMessagePartComponent = (part) => {
   // A call through the catalog shows as the tool it runs, like a direct call of that tool.
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const { interrupts } = useRunState();
+  const task = readTaskCreateResult(part);
+  if (task) return <ChatTaskCard id={task.taskId} />;
   const composio = composioToolLabel(target.name, {
     approvalMetadata: interrupts.find((interrupt) => interrupt.id === part.approval?.id)?.metadata,
     result: part.result,

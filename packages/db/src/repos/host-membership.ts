@@ -1,13 +1,15 @@
 import { publishBotChanges } from "./host-access.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, threads, users, userRoles } from "../schema.ts";
+import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
 import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
+import { cancelTaskContinuations } from "./task-continuations.ts";
+import { invalidateBotComputers } from "./bot-computers.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 
 const INVITATION_LIFETIME_MS = 24 * 60 * 60 * 1000;
@@ -139,11 +141,9 @@ export async function updateHostAccess(db: Db, input: HostAccessChange & { actor
       else {
         await tx.delete(hostBotGrants).where(and(eq(hostBotGrants.userId, person.userId), eq(hostBotGrants.botId, bot.id)));
         if (targetRole === "member") {
+          await cancelTaskContinuations(tx, and(eq(tasks.userId, person.userId), eq(tasks.botId, bot.id))!);
           await pauseRoutines(tx, and(eq(schedules.userId, person.userId), eq(schedules.botId, bot.id))!, input.actorId, "access_revoked");
-          await tx.update(botComputers).set({ dirty: true, updatedAt: sql`clock_timestamp()` }).where(and(
-            eq(botComputers.userId, person.userId), eq(botComputers.botId, bot.id),
-            inArray(botComputers.state, ["booting", "running", "suspending", "error"]),
-          ));
+          await invalidateBotComputers(tx, and(eq(botComputers.userId, person.userId), eq(botComputers.botId, bot.id))!);
         }
       }
       await publishBotChanges(tx, [bot.id], input.level === "none" ? { also: [person.userId] } : undefined);
@@ -182,6 +182,8 @@ export async function updateHostMemberProvider(db: Db, input: { actorId: string;
     if (input.allow) await tx.insert(hostMemberProviders).values({ provider: input.provider }).onConflictDoNothing();
     else {
       await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
+      await cancelTaskContinuations(tx, sql`exists (select 1 from ${bots}
+        where ${bots.id} = ${tasks.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`);
       await pauseRoutines(tx, sql`exists (select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`, input.actorId, "access_revoked");
     }
     await recordAuthEvent(tx, {

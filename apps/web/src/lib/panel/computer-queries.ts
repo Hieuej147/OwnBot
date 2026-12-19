@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { getComputerStatus, getPendingTakeovers } from "../../api/sandbox-screen";
+import { getComputerScreenStatus, getComputerStatus, getPendingTakeovers } from "../../api/sandbox-screen";
 
 export const pendingTakeoversKey = ["sandbox", "takeovers"] as const;
 export const computerStatusKey = (botId: string) => ["sandbox", "screen", botId] as const;
+export const computerScreenStatusKey = (botId: string) => [...computerStatusKey(botId), "desktop"] as const;
 
 export function usePendingTakeovers(enabled = true) {
   return useQuery({
@@ -14,6 +15,13 @@ export function usePendingTakeovers(enabled = true) {
 export function useComputerStatus(botId: string) {
   return useQuery({
     queryKey: computerStatusKey(botId), queryFn: ({ signal }) => getComputerStatus(botId, signal),
+    refetchInterval: 4_000, retry: false,
+  });
+}
+
+export function useComputerScreenStatus(botId: string) {
+  return useQuery({
+    queryKey: computerScreenStatusKey(botId), queryFn: ({ signal }) => getComputerScreenStatus(botId, signal),
     refetchInterval: 4_000, retry: false,
   });
 }

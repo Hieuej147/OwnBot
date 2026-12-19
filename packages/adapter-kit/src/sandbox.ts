@@ -1,4 +1,4 @@
-import { PROVIDER_RUN_ERROR_MESSAGES, SANDBOX_EGRESS_FIREWALL_MESSAGE } from "@ownbot/contracts";
+import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import type { AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest } from "@ownbot/contracts";
 import type { ActionPermit } from "./interfaces.ts";
 import type { DesktopDispatch, DesktopResult } from "@ownbot/contracts";
@@ -23,6 +23,7 @@ export interface ComputerRef {
   generation: number;
   /** Created by this provision (not found running). */
   fresh: boolean;
+  sessionCapacity?: number;
   /** The locked CLI version mounted for this claim, if the supervisor reports one. */
   agentVersion?: string;
 }
@@ -57,6 +58,7 @@ export interface ProvisionRequest {
   teamShared?: true;
   generation: number;
   fence: number;
+  join?: true;
   /** The bot's effective network policy (owner ∩ operator, from the database), enforced by its own proxy. */
   egress: EgressPolicy;
   profile?: SandboxProfile;
@@ -73,6 +75,8 @@ export interface AgentStdioSession {
   closeStdin(): Promise<void>;
   /** Answers one mcp_request frame of the session's relay. */
   answerRelay(response: AgentRelayResponse): Promise<void>;
+  /** Present only when the computer announces support. Resolves after the computer acknowledges the authority. */
+  renewAuthority?(authority: SandboxAuthority): Promise<boolean>;
   stop(): void;
 }
 
@@ -90,12 +94,12 @@ export class AgentStdioError extends Error {
 /** No computer can be reached (provider none, Docker or the supervisor down): nothing ran. Fixed message. */
 export class SandboxUnavailableError extends Error {
   constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed") {
-    super(reason === "egress_firewall_required" ? SANDBOX_EGRESS_FIREWALL_MESSAGE
-      : reason === "skills_snapshot_invalid" ? "The read-only skill snapshot could not be verified or mounted."
-      : reason === "provider_config_invalid" ? "The read-only provider configuration could not be verified or mounted."
+    super(reason === "egress_firewall_required" ? PROVIDER_RUN_ERROR_MESSAGES.egressFirewallRequired
+      : reason === "skills_snapshot_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.skillsSnapshotInvalid
+      : reason === "provider_config_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.providerConfigInvalid
       : reason === "provider_not_installed" ? PROVIDER_RUN_ERROR_MESSAGES.notInstalled
-      : reason === "provider_private_only" ? "This provider or sign-in method requires Private Computer mode."
-      : "the sandbox is unavailable");
+      : reason === "provider_private_only" ? PROVIDER_RUN_ERROR_MESSAGES.providerPrivateOnly
+      : PROVIDER_RUN_ERROR_MESSAGES.sandboxUnavailable);
     this.name = "SandboxUnavailableError";
   }
 }
@@ -160,6 +164,7 @@ export {
   AGENT_STDIO_MAX_BYTES,
   AGENT_STDIO_MAX_CHUNK,
   AGENT_STDIO_PROTOCOL,
+  AGENT_STDIO_RENEWAL_HEADER,
   AGENT_STDIO_OUTPUT_MAX_LINE,
   AGENT_RELAY_REQUEST_MAX_BYTES,
   AgentStdioOutputSchema,

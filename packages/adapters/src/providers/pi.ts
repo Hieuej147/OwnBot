@@ -1,4 +1,4 @@
-import { AGENT_CLI_ARG_MAX_CHARS, CliSessionMissingError, contextCompacted, contextUsage, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory, type ThinkingLevel } from "@ownbot/adapter-kit";
+import { AgentStdioError, SandboxRequestError, AGENT_CLI_ARG_MAX_CHARS, CliSessionMissingError, contextCompacted, contextUsage, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory, type ThinkingLevel } from "@ownbot/adapter-kit";
 import { isOwnBotMcpTool, streamedRichUiTool } from "../provider-mcp.ts";
 import { jsonLines } from "./json-rpc.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
@@ -44,6 +44,7 @@ function piPeer(process: ProviderProcess, onEvent: (record: PiRecord) => void) {
   const pending = new Map<string, { resolve(data: Record<string, unknown>): void; reject(error: Error): void }>();
   let next = 0;
   const send = (record: object) => process.write(`${JSON.stringify(record)}\n`);
+  let failure: Error | undefined;
   const closed = (async () => {
     try {
       for await (const raw of jsonLines(process.stdout)) {
@@ -56,14 +57,19 @@ function piPeer(process: ProviderProcess, onEvent: (record: PiRecord) => void) {
         if (record.success === true) waiter.resolve(record.data && typeof record.data === "object" ? record.data as Record<string, unknown> : {});
         else waiter.reject(new Error(typeof record.error === "string" ? record.error.slice(0, 500) : "Pi refused the command"));
       }
-    } catch { /* the process is gone */ }
-    for (const waiter of pending.values()) waiter.reject(new Error("Pi exited"));
+    } catch (error) {
+      if (error instanceof Error) failure = error;
+    }
+    failure ??= new Error("Pi exited");
+    for (const waiter of pending.values()) waiter.reject(failure);
     pending.clear();
+    return failure;
   })();
   return {
     send,
     closed,
     request(command: Record<string, unknown>): Promise<Record<string, unknown>> {
+      if (failure) return Promise.reject(failure);
       const id = `ownbot-${++next}`;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
@@ -197,7 +203,7 @@ export function piSession(options: { provider?: string } = {}): ProviderSessionF
         }
       }
     });
-    void process.exited.then(() => events.fail(new Error("Pi exited")));
+    void peer.closed.then((error) => events.fail(error));
 
     try {
       if (start.sessionId) {
@@ -211,18 +217,25 @@ export function piSession(options: { provider?: string } = {}): ProviderSessionF
           if (separator > 0) {
             selection = { provider: model.slice(0, separator), modelId: model.slice(separator + 1) };
           } else {
-            const { model: resolved } = await peer.request({ type: "get_state" }).catch(() => ({ model: undefined }));
+            const { model: resolved } = await peer.request({ type: "get_state" }).catch((error: unknown) => {
+              if (error instanceof AgentStdioError || error instanceof SandboxRequestError) throw error;
+              return { model: undefined };
+            });
             const active = resolved as { id?: unknown; provider?: unknown } | undefined;
             if (typeof active?.id !== "string" || typeof active.provider !== "string") throw new Error("Pi could not resolve the selected model");
             selection = { provider: active.provider, modelId: active.id };
           }
         }
-        const loaded = await peer.request({ type: "switch_session", sessionPath }).catch(() => ({ cancelled: true }));
+        const loaded = await peer.request({ type: "switch_session", sessionPath }).catch((error: unknown) => {
+          if (error instanceof AgentStdioError || error instanceof SandboxRequestError) throw error;
+          return { cancelled: true };
+        });
         if (loaded.cancelled === true) throw new CliSessionMissingError();
         try {
           if (selection) await peer.request({ type: "set_model", ...selection });
           if (start.thinkingLevel) await peer.request({ type: "set_thinking_level", level: THINKING[start.thinkingLevel] });
-        } catch {
+        } catch (error) {
+          if (error instanceof AgentStdioError || error instanceof SandboxRequestError) throw error;
           throw new Error("Pi could not apply the selected model or effort");
         }
       }

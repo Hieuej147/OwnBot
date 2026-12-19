@@ -8,8 +8,11 @@ import {
   DEFAULT_POLICY_RULES,
   botComputers,
   claimBotComputer,
-  checkpointBotComputerWorkspace,
-  markBotComputerWorkspacePending,
+  admitBotComputerSession,
+  endBotComputerSession,
+  markSessionWorkspacePending,
+  markTerminalWorkspacePending,
+  startBootedBotComputerSession,
   createDb,
   deleteUsersByIds,
   externalEffects,
@@ -129,31 +132,29 @@ describe.skipIf(!enabled)("sandbox tools", () => {
     expect(await computerRow(at)).toMatchObject({ workspaceRevision: 0, workspaceCheckpointAt: null, workspacePending: false });
   });
 
-  test("workspace metadata survives a new generation and rejects an expired or replaced claim", async () => {
+  test("workspace metadata survives a lost session and rejects its expired authority", async () => {
     const at = await setup([answer]);
     const db = observer.db;
-    const scope = { userId: at.userId, botId: at.botId, providerKind: "fake" as const, leaseMs: 1000 };
     const start = new Date();
-    const first = await claimBotComputer(db, { ...scope, owner: crypto.randomUUID(), now: start });
-    if (typeof first === "string") throw new Error("Expected a workspace claim");
-    const old = { ...scope, owner: first.owner, fence: first.fence, generation: first.row.generation, now: start };
-    expect(await markBotComputerWorkspacePending(db, old)).toBe(true);
+    const scope = { userId: at.userId, botId: at.botId, providerKind: "fake" as const,
+      lane: "operation" as const, cliLimit: 3, leaseMs: 1000 };
+    const input = { ...scope, id: crypto.randomUUID(), now: start };
+    const first = await admitBotComputerSession(db, input);
+    if (typeof first === "string" || first.kind !== "boot") throw new Error("Expected a boot hold");
+    await recordBotComputer(db, { ...scope, owner: first.claim.owner, fence: first.claim.fence,
+      state: "running", providerRef: "fixture", now: start });
+    const old = await startBootedBotComputerSession(db, { ...input, claim: first.claim, sessionCapacity: 3 });
+    if (!old) throw new Error("Expected a session");
+    expect(await markSessionWorkspacePending(db, old, input)).toBe(true);
     const later = new Date(start.getTime() + 2000);
-    expect(await checkpointBotComputerWorkspace(db, { ...old, now: later })).toBe(false);
-    const second = await claimBotComputer(db, { ...scope, owner: crypto.randomUUID(), now: later });
-    if (typeof second === "string") throw new Error("Expected a new workspace claim");
-    const next = { ...scope, owner: second.owner, fence: second.fence, generation: second.row.generation, now: later };
-    expect(next.generation).toBe(old.generation);
-    expect(await checkpointBotComputerWorkspace(db, { ...old, now: later })).toBe(false);
-    expect(await markBotComputerWorkspacePending(db, { ...next, generation: old.generation + 1 })).toBe(false);
-    expect(await checkpointBotComputerWorkspace(db, next)).toBe(true);
-    expect(await checkpointBotComputerWorkspace(db, next)).toBe(false);
-
-    await recordBotComputer(db, { ...next, state: "error" });
-    const last = await claimBotComputer(db, { ...scope, owner: crypto.randomUUID(), now: new Date(later.getTime() + 2000) });
-    if (typeof last === "string") throw new Error("Expected a new generation");
-    expect(last.row).toMatchObject({ generation: old.generation + 1, workspaceRevision: 1, workspaceCheckpointAt: later });
-    expect(await checkpointBotComputerWorkspace(db, { ...next, owner: last.owner, fence: last.fence })).toBe(false);
+    expect(await markSessionWorkspacePending(db, old, { ...input, now: later })).toBe(false);
+    const next = await admitBotComputerSession(db, { ...scope, id: crypto.randomUUID(), now: later });
+    if (typeof next === "string" || next.kind !== "session") throw new Error("Expected a new session");
+    expect(next.session.row).toMatchObject({ generation: old.row.generation, fence: old.row.fence, workspacePending: true });
+    expect(await markSessionWorkspacePending(db, { ...next.session, row: { ...next.session.row, generation: old.row.generation + 1 } },
+      { ...scope, now: later })).toBe(false);
+    await endBotComputerSession(db, next.session, { dirty: false, now: later, stopLeaseMs: 60_000 });
+    expect(await computerRow(at)).toMatchObject({ workspaceRevision: 1, workspaceCheckpointAt: later, workspacePending: false });
   });
 
   test("idle stop flushes pending metadata before asking the provider to stop", async () => {
@@ -165,7 +166,7 @@ describe.skipIf(!enabled)("sandbox tools", () => {
     if (typeof claim === "string") throw new Error("Expected a workspace claim");
     const held = { ...scope, owner: claim.owner, fence: claim.fence, generation: claim.row.generation, now };
     await recordBotComputer(db, { ...held, state: "running", providerRef: "fixture", used: true, now: new Date(now.getTime() - 610_000) });
-    expect(await markBotComputerWorkspacePending(db, held)).toBe(true);
+    await markTerminalWorkspacePending(db, held);
     const provider = new FakeSandboxProvider();
     const duringStop: unknown[] = [];
     provider.stop = async (stopping) => {
@@ -182,7 +183,10 @@ describe.skipIf(!enabled)("sandbox tools", () => {
     const egressOf = () => at.provider.calls.filter((entry) => entry.method === "provision").map((entry) => (entry.detail as { egress: unknown }).egress);
     // Web access is on by default. Turning it off enables the existing allowlist policy.
     await at.lifecycle.run({ userId: at.userId, botId: at.botId, threadId: at.threadId, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000), ttlMs: 60_000 }, {} as never, async () => undefined);
-    await putBotWebAccess(observer.db, { userId: at.userId, botId: at.botId, webAccess: false });
+    const mode = await putBotWebAccess(observer.db, { userId: at.userId, botId: at.botId, webAccess: false });
+    if (mode.status === "saved" && mode.generation !== undefined) {
+      await at.lifecycle.removeNow({ userId: at.userId, botId: at.botId, revokeGeneration: mode.generation });
+    }
     await putBotSandboxEgress(observer.db, { userId: at.userId, botId: at.botId, enabled: true, hosts: ["api.example.com", "blocked.example.com"] });
     const frames = await run(at, { text: "liệt kê" });
     expect(frames.filter((frame) => frame.type === "TOOL_CALL_RESULT")).toMatchObject([
@@ -234,73 +238,20 @@ describe.skipIf(!enabled)("sandbox tools", () => {
     expect(await claimBotComputer(observer.db, { userId: stranger, botId: at.botId, owner: crypto.randomUUID(), providerKind: "fake", leaseMs: 60_000 })).toBe("not_found");
   });
 
-  test("an operation whose claim was taken over never removes the computer; it marks the row dirty and the holder removes it, audited first", async () => {
+  test("a dirty session with no peer stops its generation and audits before removal", async () => {
     const at = await setup([answer]);
+    const db = observer.db;
     const scope = { userId: at.userId, botId: at.botId, threadId: at.threadId, ttlMs: 60_000 };
-    const stops = () => at.provider.calls.filter((entry) => entry.method === "stop");
-    // B is another worker that claims the row once A's lease (ttl + 30 s) ran out.
-    const later = createSandboxLifecycle({ db: observer.db, provider: at.provider, deployment: "test", egressCeiling: CEILING, now: () => new Date(Date.now() + 120_000) });
-    let releaseB!: () => void;
-    const gateB = new Promise<void>((resolve) => (releaseB = resolve));
-    let startedB!: () => void;
-    const runningB = new Promise<void>((resolve) => (startedB = resolve));
-    let runB: Promise<void> | undefined;
-    await at.lifecycle.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never, async (session) => {
-      session.markDirty();
-      runB = later.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never, async () => {
-        startedB();
-        await gateB;
-      });
-      await runningB;
-    });
-    // A ended dirty without its claim: B's computer is not stopped, the row is dirty and still B's.
-    expect(stops()).toEqual([]);
-    expect(await computerRow(at)).toMatchObject({ state: "running", generation: 1, dirty: true, leaseOwner: expect.any(String) });
-    const stoppedRows = async () => (await listAuditEvents(observer.db, { userId: at.userId })).filter((row) => row.eventType === "sandbox.computer_stopped");
-    expect(await stoppedRows()).toEqual([]);
-
-    // B holds the claim: it removes the dirty computer when it ends, after an audit row.
-    releaseB();
-    await runB;
-    expect(stops()).toHaveLength(1);
+    const originalStop = at.provider.stop.bind(at.provider);
+    at.provider.stop = async (computer) => {
+      const audit = await listAuditEvents(db, { userId: at.userId });
+      expect(audit).toContainEqual(expect.objectContaining({ eventType: "sandbox.computer_stopped",
+        threadId: at.threadId, target: { computerGeneration: "1", stopReason: "dirty" } }));
+      await originalStop(computer);
+    };
+    await at.lifecycle.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never,
+      async (session) => session.markDirty());
     expect(await computerRow(at)).toMatchObject({ state: "stopped", dirty: false, leaseOwner: null, providerRef: null });
-    const [stopped] = await stoppedRows();
-    expect(stopped).toMatchObject({ botId: at.botId, threadId: at.threadId, initiatorKind: "system", action: "sandbox.computer_stop", decision: "allow", decisionSource: "lifecycle", carriedOut: true, target: { computerGeneration: "1", stopReason: "dirty" } });
-  });
-
-  test("the next operation never reuses a computer a taken-over claim marked dirty; it starts a new generation", async () => {
-    const at = await setup([answer]);
-    const scope = { userId: at.userId, botId: at.botId, threadId: at.threadId, ttlMs: 60_000 };
-    const later = createSandboxLifecycle({ db: observer.db, provider: at.provider, deployment: "test", egressCeiling: CEILING, now: () => new Date(Date.now() + 120_000) });
-    await at.lifecycle.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never, async (session) => {
-      session.markDirty();
-      // Another worker takes the row over after A's lease and finishes before A does.
-      await later.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never, async () => undefined);
-    });
-    expect(await computerRow(at)).toMatchObject({ dirty: true, generation: 1, leaseOwner: null });
-    at.provider.calls.length = 0;
-    await later.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never, async () => undefined);
-    expect(at.provider.calls.filter((entry) => entry.method === "provision").map((entry) => entry.generation)).toEqual([2]);
-    expect(await computerRow(at)).toMatchObject({ dirty: false, generation: 2, state: "running" });
-  });
-
-  test("a dirty row whose holder died is reaped as soon as its lease ends, not after 10 minutes", async () => {
-    const at = await setup([answer]);
-    const scope = { userId: at.userId, botId: at.botId, threadId: at.threadId, ttlMs: 60_000 };
-    let taken: Awaited<ReturnType<typeof claimBotComputer>> | undefined;
-    await at.lifecycle.run({ ...scope, runId: crypto.randomUUID(), signal: AbortSignal.timeout(10_000) }, {} as never, async (session) => {
-      session.markDirty();
-      // A worker takes the row over after A's lease, then dies holding it (lease 1 s).
-      taken = await claimBotComputer(observer.db, { userId: at.userId, botId: at.botId, owner: crypto.randomUUID(), providerKind: "fake", leaseMs: 1_000, now: new Date(Date.now() + 120_000) });
-    });
-    expect(taken).toMatchObject({ row: { generation: 1 } });
-    expect(await computerRow(at)).toMatchObject({ dirty: true, state: "running" });
-    const soon = createSandboxLifecycle({ db: observer.db, provider: at.provider, deployment: "test", egressCeiling: CEILING, now: () => new Date(Date.now() + 125_000) });
-    expect(await soon.reapIdle(new AbortController().signal)).toBeGreaterThanOrEqual(1);
-    expect(at.provider.calls.filter((entry) => entry.method === "stop" && entry.botId === at.botId)).toHaveLength(1);
-    expect(await computerRow(at)).toMatchObject({ state: "stopped", dirty: false, leaseOwner: null });
-    const stopped = (await listAuditEvents(observer.db, { userId: at.userId })).filter((row) => row.eventType === "sandbox.computer_stopped");
-    expect(stopped.map((row) => [row.threadId, row.target])).toEqual([[null, { computerGeneration: "1", stopReason: "dirty" }]]);
   });
 
   test("the worker reaps abandoned claims at expiry and sleeps clean computers after ten minutes", async () => {

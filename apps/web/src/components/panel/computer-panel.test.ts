@@ -3,7 +3,7 @@ import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, typ
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { toThreadMessages } from "@ownbot/client-core";
 import { FILE_PREVIEW_SIZE_HEADER, FILE_PREVIEW_TYPE_HEADER, type ComputerPanelStatus, type ScreenAction, type ScreenSession, type TeachDraftCard } from "@ownbot/contracts";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { button, click, field, mount, mountComponent, type as enterText } from "../bots/connectors/test-dom";
 import Message from "../chat/message";
 import { ComputerPanel } from "./computer-panel";
@@ -18,7 +18,8 @@ const mock = vi.hoisted(() => ({
   generation: 1,
   status: "off" as ComputerPanelStatus["state"],
   pending: [] as { botId: string; takeoverId: string }[],
-  post: vi.fn(), refresh: vi.fn(), manage: vi.fn(),
+  attached: true,
+  preview: vi.fn(), post: vi.fn(), refresh: vi.fn(), manage: vi.fn(),
   teach: { get: vi.fn(), capabilities: vi.fn(), start: vi.fn(), stop: vi.fn(), save: vi.fn(), test: vi.fn(), discard: vi.fn(), routine: vi.fn(), protectedInput: vi.fn() },
   runtime: { kind: "cli", provider: "claude" } as { kind: string; provider: string },
 }));
@@ -26,10 +27,11 @@ vi.mock("../../lib/bots/queries", () => ({ useBotList: () => ({ data: [{ id: "bo
 vi.mock("../../lib/panel/computer-queries", () => ({
   computerStatusKey: () => ["status"],
   pendingTakeoversKey: ["takeovers"],
-  useComputerStatus: () => ({ data: { state: mock.status, generation: mock.generation } }),
+  computerScreenStatusKey: () => ["status", "desktop"],
+  useComputerScreenStatus: () => ({ data: { state: mock.status, generation: mock.generation, desktopAttached: mock.attached } }),
   usePendingTakeovers: () => ({ data: { items: mock.pending } }),
 }));
-vi.mock("../../api/sandbox-screen", () => ({ postScreenAction: mock.post, refreshScreen: mock.refresh, postComputerAction: mock.manage }));
+vi.mock("../../api/sandbox-screen", () => ({ postScreenAction: mock.post, viewScreenIfAttached: mock.preview, refreshScreen: mock.refresh, postComputerAction: mock.manage }));
 vi.mock("../../api/teach-task", () => ({
   getTeaching: mock.teach.get, getTeachingCapabilities: mock.teach.capabilities, startTeaching: mock.teach.start, stopTeaching: mock.teach.stop,
   saveTeaching: mock.teach.save, testTeaching: mock.teach.test, discardTeaching: mock.teach.discard,
@@ -59,10 +61,14 @@ function Panel({ id = botId }: { id?: string }) {
   return createElement(MemoryRouter, null, createElement(ComputerPanel, { botId: id, botName: "Bot" }));
 }
 
+beforeEach(() => { mock.preview.mockImplementation(async () => session("view")); });
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   mock.post.mockReset();
+  mock.preview.mockReset();
+  mock.attached = true;
   mock.refresh.mockReset();
   mock.manage.mockReset();
   mock.manage.mockResolvedValue({ state: "running", generation: 1 });
@@ -75,7 +81,6 @@ afterEach(() => {
 
 test("offers teaching only for a provider that can draft the taught task", async () => {
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   mock.runtime = { kind: "cli", provider: "opencode" };
   const mounted = await mountComponent(Panel, {});
   try {
@@ -90,7 +95,6 @@ test("offers teaching only for a provider that can draft the taught task", async
 
 test("offers remote teaching when the server reports that the endpoint is opted in", async () => {
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   mock.runtime = { kind: "agui_remote", provider: "" };
   mock.teach.capabilities.mockResolvedValue({ enabled: true });
   const mounted = await mountComponent(Panel, {});
@@ -213,7 +217,6 @@ test("wakes only on an explicit click and coalesces duplicate clicks during boot
 
 test("Stop computer reports a busy computer and sends only the lifecycle stop action", async () => {
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   let refuseStop!: (reason: Error) => void;
   const stopped = new Promise((_, reject) => { refuseStop = reject; });
   mock.manage.mockImplementation(async (_id, action) => {
@@ -230,7 +233,8 @@ test("Stop computer reports a busy computer and sends only the lifecycle stop ac
     await act(async () => { refuseStop(new ApiError("busy", 409, { error: "busy" })); });
     expect(dialog.textContent).toContain("The bot is using the computer. Stop the run in the chat first.");
     expect(mock.manage.mock.calls.filter(([, action]) => action !== "heartbeat")).toEqual([[botId, "stop"]]);
-    expect(mock.post).toHaveBeenCalledExactlyOnceWith(botId, "view", undefined);
+    expect(mock.preview).toHaveBeenCalledExactlyOnceWith(botId);
+    expect(mock.post).not.toHaveBeenCalled();
   } finally {
     mounted.unmount();
   }
@@ -240,7 +244,6 @@ test("heartbeats stop while hidden and resume only while mounted and visible", a
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   mock.refresh.mockResolvedValue(session("view"));
   mock.manage.mockResolvedValue({ state: "running", generation: 1 });
   const mounted = await mountComponent(Panel, {});
@@ -280,7 +283,47 @@ test.each([
     expect(mounted.container.textContent).toContain(copy);
     expect(mounted.container.querySelector(frameSelector)).toBeNull();
     expect(mock.post).not.toHaveBeenCalled();
+    expect(mock.preview).not.toHaveBeenCalled();
     expect(mounted.container.querySelector('a[href="/bots/bot/sandbox#website-logins"]')?.textContent).toBe("Website logins");
+  } finally {
+    mounted.unmount();
+  }
+});
+
+test("an off desktop offers an explicit open and a status update connects the preview", async () => {
+  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+  const client = new QueryClient();
+  const panel = () => createElement(QueryClientProvider, { client }, createElement(Panel));
+  mock.status = "running";
+  mock.attached = false;
+  const mounted = await mount(panel());
+  try {
+    const offCopy = "The bot is working without a screen.";
+    expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe(offCopy);
+    expect(mounted.container.querySelector(frameSelector)).toBeNull();
+    const open = button(mounted.container, "Open screen");
+    open.focus();
+    expect(mock.preview).not.toHaveBeenCalled();
+    expect(mock.post).not.toHaveBeenCalled();
+
+    mock.attached = true;
+    await mounted.rerender(panel());
+    expect(mock.preview).toHaveBeenCalledExactlyOnceWith(botId);
+    expect(mounted.container.querySelector(frameSelector)).not.toBeNull();
+    expect(document.activeElement).toBe(button(mounted.container, "Open"));
+
+    mock.generation += 1;
+    mock.attached = false;
+    await mounted.rerender(panel());
+    expect(mounted.container.querySelector(frameSelector)).toBeNull();
+    expect(mounted.container.querySelector('[role="status"]')?.textContent).toBe(offCopy);
+    expect(mock.preview).toHaveBeenCalledOnce();
+    expect(mock.post).not.toHaveBeenCalled();
+
+    mock.post.mockResolvedValueOnce(session("view"));
+    await click(button(mounted.container, "Open screen"));
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith(botId, "view", undefined);
+    expect(mounted.container.querySelector(frameSelector)).not.toBeNull();
   } finally {
     mounted.unmount();
   }
@@ -294,7 +337,7 @@ test.each(["done", "skip"] as const)("the overlay opens from the preview, runs c
   mock.post.mockImplementation(async (_botId: string, name: ScreenAction) => session(name === "control" ? "control" : "view"));
   const mounted = await mountComponent(Panel, {});
   try {
-    expect(mock.post).toHaveBeenCalledWith(botId, "view", undefined);
+    expect(mock.preview).toHaveBeenCalledExactlyOnceWith(botId);
     const previewFrame = mounted.container.querySelector(frameSelector);
     expect(previewFrame?.getAttribute("sandbox")).toBe("allow-scripts allow-pointer-lock");
     expect(previewFrame?.getAttribute("tabindex")).toBe("-1");
@@ -332,7 +375,7 @@ test.each(["done", "skip"] as const)("the overlay opens from the preview, runs c
 
 test("a refused screen can be retried", async () => {
   mock.status = "running";
-  mock.post.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce(session("view"));
+  mock.preview.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce(session("view"));
   const mounted = await mountComponent(Panel, {});
   try {
     expect(mounted.container.querySelector('[role="alert"]')?.textContent).toContain("Could not connect");
@@ -353,7 +396,6 @@ test("the Files tab opens previews inside the overlay and offers eligible downlo
   } }));
   vi.stubGlobal("fetch", fetch);
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   const mounted = await mountComponent(Panel, {});
   try {
     await click(button(mounted.container, "Open"));
@@ -388,7 +430,6 @@ test("the overlay keeps one active iframe and returns to the preview card on clo
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
   vi.stubGlobal("cancelAnimationFrame", clearTimeout);
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   const mounted = await mountComponent(Panel, {});
   try {
     const frame = mounted.container.querySelector<HTMLIFrameElement>(frameSelector)!;
@@ -403,7 +444,8 @@ test("the overlay keeps one active iframe and returns to the preview card on clo
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(mounted.container.querySelector(frameSelector)).toBe(frame);
     expect(frame.contentWindow).toBe(frameWindow);
-    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.preview).toHaveBeenCalledTimes(1);
+    expect(mock.post).not.toHaveBeenCalled();
   } finally {
     mounted.unmount();
   }
@@ -413,7 +455,7 @@ test("refreshes the iframe fifteen seconds before the capability expires", async
   mock.status = "running";
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const first = session("view");
-  mock.post.mockResolvedValue(first);
+  mock.preview.mockResolvedValue(first);
   mock.refresh.mockImplementation(async () => session("view", "fresh"));
   const mounting = mountComponent(Panel, {});
   // mountComponent dynamically loads the query client before the helper schedules its barrier.
@@ -426,7 +468,8 @@ test("refreshes the iframe fifteen seconds before the capability expires", async
     expect(mock.refresh).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(1));
     expect(mock.refresh).toHaveBeenCalledExactlyOnceWith(botId, first);
-    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.preview).toHaveBeenCalledTimes(1);
+    expect(mock.post).not.toHaveBeenCalled();
     expect(mounted.container.querySelector(frameSelector)).not.toBe(iframe);
     expect(mounted.container.querySelector(frameSelector)?.getAttribute("src")).toContain("/fresh/");
   } finally {
@@ -436,7 +479,7 @@ test("refreshes the iframe fifteen seconds before the capability expires", async
 
 test("a disconnected frame is replaced exactly once by retry", async () => {
   mock.status = "running";
-  mock.post.mockResolvedValueOnce(session("view")).mockResolvedValueOnce(session("view", "retry"));
+  mock.refresh.mockResolvedValueOnce(session("view", "retry"));
   const mounted = await mountComponent(Panel, {});
   try {
     await click(button(mounted.container, "Open"));
@@ -446,10 +489,10 @@ test("a disconnected frame is replaced exactly once by retry", async () => {
         data: { ownbotScreen: "disconnected" }, origin: "null", source: frame.contentWindow,
       }));
     });
-    mock.refresh.mockImplementation((id: string) => mock.post(id, "view"));
     await click(button(mounted.container, "Retry screen"));
     expect(mounted.container.querySelector(frameSelector)).not.toBe(frame);
-    expect(mock.post.mock.calls.map((call) => call.slice(0, 2))).toEqual([[botId, "view"], [botId, "view"]]);
+    expect(mock.refresh).toHaveBeenCalledOnce();
+    expect(mock.post).not.toHaveBeenCalled();
   } finally {
     mounted.unmount();
   }
@@ -457,8 +500,7 @@ test("a disconnected frame is replaced exactly once by retry", async () => {
 
 test("a preview whose screen closes asks for a fresh screen once by itself", async () => {
   mock.status = "running";
-  mock.post.mockResolvedValueOnce(session("view")).mockResolvedValue(session("view", "again"));
-  mock.refresh.mockImplementation((id: string) => mock.post(id, "view"));
+  mock.refresh.mockResolvedValue(session("view", "again"));
   const mounted = await mountComponent(Panel, {});
   const disconnect = (frame: HTMLIFrameElement) => act(async () => {
     window.dispatchEvent(new window.MessageEvent("message", {
@@ -475,7 +517,8 @@ test("a preview whose screen closes asks for a fresh screen once by itself", asy
     // A screen that closes again is shown as closed: no retry loop.
     await disconnect(second);
     expect(mounted.container.querySelector(frameSelector)).toBe(second);
-    expect(mock.post).toHaveBeenCalledTimes(2);
+    expect(mock.refresh).toHaveBeenCalledOnce();
+    expect(mock.post).not.toHaveBeenCalled();
   } finally {
     mounted.unmount();
   }
@@ -486,7 +529,6 @@ test("generation and bot changes discard old frames and request a fresh view", a
   const client = new QueryClient();
   const panel = (id: string) => createElement(QueryClientProvider, { client }, createElement(Panel, { id }));
   mock.status = "running";
-  mock.post.mockResolvedValue(session("view"));
   const mounted = await mount(panel(botId));
   try {
     const first = mounted.container.querySelector(frameSelector);
@@ -496,7 +538,8 @@ test("generation and bot changes discard old frames and request a fresh view", a
     expect(second).not.toBe(first);
     await mounted.rerender(panel("other"));
     expect(mounted.container.querySelector(frameSelector)).not.toBe(second);
-    expect(mock.post.mock.calls).toEqual([[botId, "view", undefined], [botId, "view", undefined], ["other", "view", undefined]]);
+    expect(mock.preview.mock.calls).toEqual([[botId], [botId], ["other"]]);
+    expect(mock.post).not.toHaveBeenCalled();
   } finally {
     mounted.unmount();
   }

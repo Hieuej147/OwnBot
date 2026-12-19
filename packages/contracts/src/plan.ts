@@ -33,6 +33,12 @@ export const PlanActivitySchema = z.object({
 }).strict();
 export type PlanActivity = z.infer<typeof PlanActivitySchema>;
 
+/** Steps cancelled along the way do not count toward the total. */
+export function planProgress(plan: PlanActivity): string {
+  const counted = plan.steps.filter((step) => step.status !== "cancelled");
+  return `${counted.filter((step) => step.status === "completed").length} of ${counted.length} done`;
+}
+
 /** Provider statuses, lower case without separators. */
 const STATUS_ALIASES: Readonly<Record<string, PlanStepStatus>> = {
   pending: "pending",

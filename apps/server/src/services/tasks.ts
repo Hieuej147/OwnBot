@@ -1,4 +1,4 @@
-import type { CreateTaskInput, TaskActionInput, TaskScope } from "@ownbot/contracts";
+import type { CreateTaskInput, RunScope, TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { applyTaskAction, createTask, getTask, listTasks, listTaskUpdates, listThreadArtifacts, type Db } from "@ownbot/db";
 
 export class TaskError extends Error {
@@ -7,7 +7,7 @@ export class TaskError extends Error {
   }
 }
 
-export function createTaskService(db: Db) {
+export function createTaskService(db: Db, stopLocal?: (scope: RunScope) => void) {
   async function requireTask(userId: string, taskId: string) {
     const task = await getTask(db, { userId, taskId });
     if (!task) throw new TaskError("not_found");
@@ -28,8 +28,10 @@ export function createTaskService(db: Db) {
       return { task, updates, resources };
     },
     async action(userId: string, taskId: string, input: TaskActionInput) {
-      const status = await applyTaskAction(db, { userId, taskId }, input);
-      if (status !== "ok") throw new TaskError(status);
+      const action = input.action === "retry" && input.runId ? { ...input, runId: input.runId.toLowerCase() } : input;
+      const result = await applyTaskAction(db, { userId, taskId }, action);
+      if (typeof result === "string") throw new TaskError(result);
+      for (const scope of result.stopping) stopLocal?.(scope);
     },
   };
 }

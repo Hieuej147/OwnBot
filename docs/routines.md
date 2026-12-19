@@ -29,9 +29,11 @@ For work that needs your sign-off, the agent can request completion in an immedi
 
 ## Create tasks from a check-in
 
-For a bot routine, choose **Use task check-in prompt** or write an instruction that tells the bot when to call `task_create`. Name the sources it should check and the follow-up that warrants a task. The resulting work appears in **Tasks → Scheduled** with the routine that created it.
+For a bot routine, choose **Use task check-in prompt** or write an instruction that tells the bot when to call `task_create`. Name the sources it should check and the follow-up that warrants a task. Started tasks appear in **Tasks → Active** with the routine name. A suggestion made with `start: false` appears in **Up next** until someone starts it.
 
-Each task has its own conversation with the assigned bot. Open the task to reply, review progress, or stop a run. When a bot proposes a result, choose **Mark as done** or **Request changes**. Task review alerts use the phone’s **Attention** notification setting.
+Each task has its own chat with the assigned bot. A task that finishes its work is **Ready for review**. Choose **Mark as done** or reply in the chat with what to change. A failed run shows a short reason and a **Try again** button. Task alerts use the phone’s **Attention** notification setting.
+
+A bot can continue a task over several days. If it needs to wait for an event or needs another run, the task shows the local wake time and what it plans to do next. Choose **Continue now** to wake it early, **Stop** to cancel the pending run, or reply to start a turn while it waits. After a timeout or host interruption, a new turn checks the work already done. The task asks for a reply after 50 automatic turns or three in a row without an update or a new file.
 
 ## Run on an event
 

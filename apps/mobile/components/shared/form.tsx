@@ -6,9 +6,9 @@ import { Icon, type IconName } from "./icon";
 const box = "min-h-12 rounded-xl border border-border bg-card px-4 py-2.5 text-base text-foreground";
 
 /** A panel from the bottom of the screen. Back and a tap outside close it. */
-export function Sheet({ title, open, onClose, children }: { title: string; open: boolean; onClose: () => void; children: ReactNode }) {
+export function Sheet({ title, open, onClose, children, reducedMotion }: { title: string; open: boolean; onClose: () => void; children: ReactNode; reducedMotion?: boolean }) {
   const { bottom } = useSafeAreaInsets();
-  return <Modal visible={open} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
+  return <Modal visible={open} transparent animationType={reducedMotion ? "none" : "fade"} statusBarTranslucent navigationBarTranslucent onRequestClose={onClose}>
     <KeyboardAvoidingView className="flex-1 justify-end bg-black/40" behavior="padding" keyboardVerticalOffset={-bottom}>
       <Pressable accessibilityRole="button" accessibilityLabel={`Close ${title}`} className="absolute inset-0" onPress={onClose} />
       <View accessibilityViewIsModal className="max-h-[80vh] shrink rounded-t-3xl bg-card pt-2.5" style={{ paddingBottom: bottom + 12 }}>

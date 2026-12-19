@@ -10,6 +10,8 @@ import { ACTION_INTENTS } from "./policy.ts";
 import { RUNTIME_KINDS } from "./runtime.ts";
 import { ProviderIdSchema } from "./providers.ts";
 import { RoutineHookPayloadSchema, ThinkingLevelSchema } from "./schedules.ts";
+import { TASK_NOTICE_CONTEXT_BYTES } from "./tasks.ts";
+import { utf8Bytes } from "./untrusted-json.ts";
 import { VoiceTurnSchema } from "./voice.ts";
 
 const answer = z.enum(["approved", "rejected", "cancelled"]);
@@ -30,7 +32,12 @@ export const ExecutionIntentSchema = z.object({
   untrustedPayload: RoutineHookPayloadSchema.optional(),
   compactContext: z.literal(true).optional(),
   continuesRoutine: z.boolean(),
+  backgroundWork: z.literal(true).optional(),
   webChat: z.boolean().optional(),
+  taskReports: z.object({
+    context: z.string().max(TASK_NOTICE_CONTEXT_BYTES).refine((value) => utf8Bytes(value) <= TASK_NOTICE_CONTEXT_BYTES),
+    notice: z.literal(true).optional(),
+  }).strict().optional(),
   vaultResult: z.object({
     name: ApiKeyNameSchema,
     status: z.enum(["saved", "skipped"]),
@@ -59,5 +66,8 @@ export const ExecutionIntentSchema = z.object({
   admitted: z.boolean(),
   // A private delivery always runs as the bot that sent it. A bot's request to a group runs as a bot
   // too, with no delivery: its answer goes to the group, not back to a sender.
-}).strict().refine((intent) => intent.botMessage === undefined || intent.initiator === "bot", "Delivery provenance requires a bot initiator");
+}).strict().refine((intent) => intent.botMessage === undefined || intent.initiator === "bot", "Delivery provenance requires a bot initiator")
+  .refine((intent) => !intent.taskReports?.notice || (intent.initiator === "bot" &&
+    !intent.userMessages.length && !intent.botMessage && !intent.resume && !intent.resumed.length && !intent.remote.length &&
+    !intent.compactContext && !intent.continuesRoutine && !intent.surfaceAction), "Task notices require an assistant-only turn");
 export type ExecutionIntent = z.infer<typeof ExecutionIntentSchema>;

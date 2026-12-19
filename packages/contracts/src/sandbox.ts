@@ -133,6 +133,7 @@ export const SandboxAuthoritySchema = z
     generation: z.number().int().min(1),
     fence: z.number().int().min(0),
     operationId: z.string().uuid(),
+    sessionId: z.string().uuid().optional(),
     /** Epoch milliseconds. */
     issuedAt: z.number().int().min(0),
     expiresAt: z.number().int().min(0),
@@ -142,8 +143,9 @@ export type SandboxAuthority = z.infer<typeof SandboxAuthoritySchema>;
 
 /** The exact text the authority signature covers: fixed field order, no whitespace. */
 export function authorityPayload(authority: SandboxAuthority): string {
-  const { userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt } = authority;
-  return JSON.stringify(["ownbot.sandbox.v1", userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt]);
+  const { userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt, sessionId } = authority;
+  return JSON.stringify(["ownbot.sandbox.v1", userId, botId, runId, generation, fence, operationId, issuedAt, expiresAt,
+    ...(sessionId ? [sessionId] : [])]);
 }
 
 const Signed = { authority: SandboxAuthoritySchema, signature: z.string().regex(/^[0-9a-f]{64}$/) };
@@ -152,6 +154,8 @@ export const SandboxProfileSchema = z.enum(["tool", "agent"]);
 export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
 
 export const AGENT_STDIO_PROTOCOL = "ownbot-stdio-v1";
+export const AGENT_STDIO_RENEWAL_HEADER = "ownbot-stdio-renewal";
+export const COMPUTER_SESSIONS_HEADER = "ownbot-computer-sessions";
 export const AGENT_STDIO_MAX_CHUNK = 64 * 1024;
 export const AGENT_STDIO_MAX_LINE = 2 * AGENT_STDIO_MAX_CHUNK;
 export const AGENT_STDIO_MAX_BYTES = 32 * 1024 * 1024;
@@ -184,6 +188,7 @@ export const AgentStdioRequestSchema = z.object({
 export const AgentStdioInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stdin"), data: AgentStdioData }).strict(),
   z.object({ type: z.literal("eof") }).strict(),
+  z.object({ type: z.literal("renew_authority"), ...Signed }).strict(),
   z.object({
     type: z.literal("mcp_response"), id: AgentRelayId, status: z.number().int().min(100).max(599), headers: AgentRelayHeaders,
     body: z.string().min(4).max(AGENT_RELAY_RESPONSE_BASE64_LENGTH)
@@ -193,6 +198,7 @@ export const AgentStdioInputSchema = z.discriminatedUnion("type", [
 const AgentStdioFailureSchema = z.enum(["authority_expired", "spawn_failed", "invalid_input", "stdin_failed", "output_limit", "output_failed"]);
 export type AgentStdioFailure = z.infer<typeof AgentStdioFailureSchema>;
 export const AgentStdioOutputSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("authority_renewal"), operationId: SandboxAuthoritySchema.shape.operationId, accepted: z.boolean() }).strict(),
   z.object({ type: z.literal("auth_status"), hasSignInFile: z.boolean() }).strict(),
   z.object({ type: z.literal("stdout"), data: AgentStdioData }).strict(),
   z.object({ type: z.literal("stderr"), data: AgentStdioData }).strict(),
@@ -202,9 +208,9 @@ export const AgentStdioOutputSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("relay"), port: z.number().int().min(1).max(65_535), token: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
   z.object({ type: z.literal("mcp_request"), id: AgentRelayId, method: z.enum(["GET", "POST", "DELETE"]), namespace: z.enum(OWNBOT_TOOL_NAMESPACES).optional(), headers: AgentRelayHeaders, body: AgentRelayRequestBody.optional() }).strict(),
-  z.object({ type: z.literal("error"), code: z.enum(["invalid_request", "authority_refused", "unknown_profile", "failed"]) }).strict(),
+  z.object({ type: z.literal("error"), code: z.enum(["invalid_request", "authority_refused", "unknown_profile", "busy", "failed"]) }).strict(),
 ]);
-export type AgentStdioOutput = Exclude<z.infer<typeof AgentStdioOutputSchema>, { type: "error" }>;
+export type AgentStdioOutput = Exclude<z.infer<typeof AgentStdioOutputSchema>, { type: "error" | "authority_renewal" }>;
 
 /** Parses bounded lines without decoding incomplete UTF-8 or accumulating an unbounded frame. */
 export async function* readAgentStdioLines(source: AsyncIterable<Uint8Array>, maxLine = AGENT_STDIO_MAX_LINE, firstLineMax = maxLine): AsyncGenerator<unknown> {
@@ -387,6 +393,7 @@ export const EnsureRequestSchema = z.object({
   sharedWorkspace: z.literal(true).optional(),
   teamKey: TeamComputerKeySchema.optional(),
   teamShared: z.literal(true).optional(),
+  join: z.literal(true).optional(),
 }).strict().refine((request) => (!request.agentProvider || request.profile === "agent") &&
   (!request.agentVersion || request.agentProvider) &&
   (!request.teamShared || request.teamKey));
@@ -432,6 +439,7 @@ export const EnsureResponseSchema = z
     token: z.string().regex(/^[0-9a-f]{64}$/),
     specHash: z.string().regex(/^[0-9a-f]{64}$/),
     fresh: z.boolean(),
+    sessionCapacity: z.number().int().min(1).max(8).optional(),
     agentVersion: z.string().min(1).max(80).optional(),
   })
   .strict();

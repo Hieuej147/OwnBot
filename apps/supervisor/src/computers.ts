@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { authorityPayload, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
+import { authorityPayload, COMPUTER_SESSIONS_HEADER, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
@@ -103,6 +103,7 @@ export function createComputerService(options: {
   const gracefulStops = new Map<string, Set<AbortController>>();
   const closing = new Map<string, number>();
   const fences = new Map<string, { generation: number; fence: number }>();
+  const egressRevisions = new Map<string, { generation: number; revision: number }>();
   const revokedGenerations = new Map<string, number>();
 
   function advanceFence(request: Pick<EnsureRequest, "ownerKey" | "generation" | "fence">, botId: string, labels?: Record<string, string>) {
@@ -196,14 +197,16 @@ export function createComputerService(options: {
     }).catch(() => { throw new SupervisorError("unavailable"); });
   }
 
-  async function jobInUse(botId: string, ownerKey: string, runtime: Runtime) {
-    if (!options.fetch || !runtime.running) return false;
+  async function runtimeActivity(botId: string, ownerKey: string, runtime: Runtime): Promise<{ active: boolean; sessionCapacity?: number }> {
+    if (!options.fetch || !runtime.running) return { active: false };
     const response = await runtimeRequest(botId, ownerKey, runtime, "/jobs/activity", AbortSignal.timeout(3_000));
-    if (response.status === 404) { await response.body?.cancel(); return false; } // Older computer images.
+    if (response.status === 404) { await response.body?.cancel(); return { active: false }; } // Older computer images.
     const activity = await response.json().catch(() => null) as { active?: unknown } | null;
     if (!response.ok || typeof activity?.active !== "boolean") throw new SupervisorError("unavailable");
-    return activity.active;
+    const capacity = response.headers.get(COMPUTER_SESSIONS_HEADER);
+    return { active: activity.active, ...(capacity && /^[1-8]$/.test(capacity) ? { sessionCapacity: Number(capacity) } : {}) };
   }
+  const runtimeInUse = async (...args: Parameters<typeof runtimeActivity>) => (await runtimeActivity(...args)).active;
 
   /**
    * The bot's bridge of this kind, created when absent. One of this owner's made with other options
@@ -257,21 +260,6 @@ export function createComputerService(options: {
     names.volume = await selectedWorkspace(botId, request.ownerKey, names.volume);
     await engine.ping();
     if (!(await engine.imageExists(config.image)) || !(await engine.imageExists(config.proxyImage))) throw new SupervisorError("unavailable");
-    const release = request.agentProvider
-      ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(request.agentProvider, request.agentVersion)
-      : undefined;
-    if (request.agentProvider && !release) throw new SupervisorError("provider_not_installed");
-    if (team && request.profile === "agent" && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
-    const skillPlan = planSkillMounts(config, request.ownerKey, botId, release?.id, request.skills);
-    if (release) {
-      const volumes = providerVolumeNames(config.deployment, release);
-      for (const kind of ["runtime", "home"] as const) {
-        const found = await engine.inspectVolume(volumes[kind]);
-        if (!found) throw new SupervisorError(kind === "runtime" ? "provider_not_installed" : "unavailable");
-        if (!labelsMatch(found.labels, providerVolumeLabels(config.deployment, release.id, kind))) throw new SupervisorError("conflict");
-      }
-    }
-
     // An older generation's computer or proxy is never touched by an old worker's request.
     const existing = await owned(names.container, request.ownerKey, botId, "computer");
     const existingProxy = await owned(names.proxy, request.ownerKey, botId, "proxy");
@@ -281,6 +269,36 @@ export function createComputerService(options: {
     }
     if (existing && existing.labels[LABEL.generation] === String(request.generation) && existing.labels[LABEL.team] !== team?.key) {
       throw new SupervisorError("conflict");
+    }
+
+    const running = existing?.running && existing.ip ? existing : undefined;
+    const sameGeneration = running?.labels[LABEL.generation] === String(request.generation);
+    // A newer generation means the database retired the old runtime: it is replaced even if it no longer answers.
+    const runningActivity = running && sameGeneration ? await runtimeActivity(botId, request.ownerKey, running) : undefined;
+    const protectRuntime = request.join || runningActivity?.active;
+    if (protectRuntime && running && (
+      running.labels[LABEL.workspace] !== names.volume || running.labels[LABEL.image] !== config.image ||
+      running.labels[LABEL.webAccess] !== String(request.egress.mode === "open") ||
+      running.labels[LABEL.teamWorkspace] !== team?.sharedVolume
+    )) throw new SupervisorError("busy");
+    if (protectRuntime && (!sameGeneration || !running)) throw new SupervisorError("busy");
+    if (protectRuntime && running && request.profile &&
+        (running.labels[LABEL.profile] !== request.profile || running.labels[LABEL.provider] !== request.agentProvider)) {
+      throw new SupervisorError("busy");
+    }
+    const provider = protectRuntime ? running?.labels[LABEL.provider] : request.agentProvider;
+    const version = protectRuntime ? running?.labels[LABEL.providerVersion] : request.agentVersion;
+    const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version) : undefined;
+    if (provider && !release) throw new SupervisorError("provider_not_installed");
+    if (team && request.profile === "agent" && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    const skillPlan = protectRuntime ? undefined : planSkillMounts(config, request.ownerKey, botId, release?.id, request.skills);
+    if (release) {
+      const volumes = providerVolumeNames(config.deployment, release);
+      for (const kind of ["runtime", "home"] as const) {
+        const found = await engine.inspectVolume(volumes[kind]);
+        if (!found) throw new SupervisorError(kind === "runtime" ? "provider_not_installed" : "unavailable");
+        if (!labelsMatch(found.labels, providerVolumeLabels(config.deployment, release.id, kind))) throw new SupervisorError("conflict");
+      }
     }
 
     // The two persistent volumes are independently scoped to this owner and bot.
@@ -301,6 +319,7 @@ export function createComputerService(options: {
 
     let replaced = false;
     const removeAttached = async () => {
+      if (protectRuntime) throw new SupervisorError("busy");
       replaced = true;
       options.revokeScreen?.(botId, request.ownerKey);
       await engine.removeContainer(names.container);
@@ -330,11 +349,20 @@ export function createComputerService(options: {
       : request.egress;
     const proxy = proxySpec(config, request.ownerKey, botId, request.generation, egress, names);
     const currentProxy = replaced ? null : existingProxy;
+    const key = `${request.ownerKey}:${botId}`;
+    const previousEgress = egressRevisions.get(key);
+    const currentProxyRevision = currentProxy?.labels[LABEL.generation] === String(request.generation)
+      ? Number(currentProxy.labels[LABEL.egressRevision] ?? 0) : 0;
+    const enforcedRevision = Math.max(currentProxyRevision, previousEgress?.generation === request.generation ? previousEgress.revision : 0);
+    const staleEgress = egress.revision < enforcedRevision;
+    // Shared workers send the same lifecycle fence. A delayed ensure must not restore a revoked host.
+    if (staleEgress && (!currentProxy?.running || currentProxyRevision < enforcedRevision)) throw new SupervisorError("unavailable");
+    if (!staleEgress) egressRevisions.set(key, { generation: request.generation, revision: egress.revision });
     const proxyKept =
       currentProxy !== null &&
       currentProxy.running &&
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
-      currentProxy.labels[LABEL.egress] === proxy.policyHash;
+      (staleEgress || currentProxy.labels[LABEL.egress] === proxy.policyHash);
     if (!proxyKept) {
       // Removing the old proxy closes every tunnel it carried: a revoked host is unreachable from here on.
       if (currentProxy) await engine.removeContainer(names.proxy);
@@ -353,14 +381,30 @@ export function createComputerService(options: {
     const spec = computerSpec(config, { ownerKey: request.ownerKey, botId, generation: request.generation,
       profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop });
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
+    const verifyMounts = async () => {
+      if (providerConfig) {
+        await engine.verifyReadOnlyMounts(names.container, providerConfig.mounts).catch(() => { throw new ProviderConfigError(); });
+      }
+      if (spec.credentialMount) {
+        await engine.verifyReadOnlyMounts(names.container, [{ ...spec.credentialMount, directory: true }]).catch(() => { throw new ProviderConfigError(); });
+      }
+    };
     const current = replaced ? null : existing;
     let fresh = true;
     if (current) {
       const running = Number(current.labels[LABEL.generation]);
       if (running === request.generation && current.running && current.labels[LABEL.spec] === spec.specHash && current.ip) {
         fresh = false;
+      } else if (protectRuntime && sameGeneration && current.ip && (!request.profile || current.labels[LABEL.profile])) {
+        await verifyMounts();
+        return {
+          providerRef: names.container, generation: request.generation, endpoint: { host: current.ip, port: COMPUTER_PORT },
+          token: computerToken(config, request.ownerKey, botId, request.generation, current.labels[LABEL.boot]),
+          specHash: current.labels[LABEL.spec]!, fresh: false, sessionCapacity: runningActivity?.sessionCapacity,
+          agentVersion: current.labels[LABEL.providerVersion],
+        };
       } else {
-        if (running === request.generation && await jobInUse(botId, request.ownerKey, current)) throw new SupervisorError("busy");
+        if (protectRuntime) throw new SupervisorError("busy");
         // An older generation, another spec or a stopped container: removed before the new one exists.
         options.revokeScreen?.(botId, request.ownerKey);
         await engine.removeContainer(names.container);
@@ -370,8 +414,8 @@ export function createComputerService(options: {
     const boot = fresh ? randomUUID() : current?.labels[LABEL.boot];
     const token = computerToken(config, request.ownerKey, botId, request.generation, boot);
     try {
-      if (skillPlan && release) await ensureSkillVolumes(engine, config, request.ownerKey, botId, release, skillPlan, names);
-      if (providerConfig && release) {
+      if (!protectRuntime && skillPlan && release) await ensureSkillVolumes(engine, config, request.ownerKey, botId, release, skillPlan, names);
+      if (!protectRuntime && providerConfig && release) {
         await ensureReadOnlyVolumes(engine, config.image, `${names.container}-provider-config`,
           ownerLabels(config, request.ownerKey, botId, "provider-config"), providerConfig,
           team ? cliStateVolume(names, release.id) : providerVolumeNames(config.deployment, release).home, names.volume).catch(() => { throw new ProviderConfigError(); });
@@ -387,15 +431,12 @@ export function createComputerService(options: {
           throw skillPlan ? new SkillSnapshotError() : error;
         }
       }
-      if (providerConfig) {
-        await engine.verifyReadOnlyMounts(names.container, providerConfig.mounts).catch(() => { throw new ProviderConfigError(); });
-      }
-      if (spec.credentialMount) {
-        await engine.verifyReadOnlyMounts(names.container, [{ ...spec.credentialMount, directory: true }]).catch(() => { throw new ProviderConfigError(); });
-      }
+      await verifyMounts();
     } catch (error) {
-      await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
-      await cleanSnapshotVolumes(request.ownerKey, botId);
+      if (fresh) {
+        await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
+        await cleanSnapshotVolumes(request.ownerKey, botId);
+      }
       throw error;
     }
     const started = await engine.inspectContainer(names.container);
@@ -413,6 +454,7 @@ export function createComputerService(options: {
       throw new SupervisorError("unavailable");
     }
     if (fresh) logEvent({ event: "supervisor.computer_started", botId, generation: request.generation });
+    const activity = fresh ? await runtimeActivity(botId, request.ownerKey, started) : runningActivity;
     await cleanSnapshotVolumes(request.ownerKey, botId, [...skillPlan?.volumes ?? [], ...providerConfig?.volumes ?? []].map(({ name }) => name));
     return {
       providerRef: names.container,
@@ -421,6 +463,7 @@ export function createComputerService(options: {
       token,
       specHash: spec.specHash,
       fresh,
+      sessionCapacity: activity?.sessionCapacity,
       ...(release ? { agentVersion: release.version } : {}),
     };
   };
@@ -448,7 +491,7 @@ export function createComputerService(options: {
         if (request.activity && !request.revoke && options.screenInUse?.(botId, generation, request.activity, request.ownerKey)) {
           throw new SupervisorError("busy");
         }
-        if ((request.activity === "idle" || maintenance) && !request.revoke && await jobInUse(botId, request.ownerKey, existing)) throw new SupervisorError("busy");
+        if (!request.revoke && await runtimeInUse(botId, request.ownerKey, existing)) throw new SupervisorError("busy");
         options.revokeScreen?.(botId, request.ownerKey);
         // A desktop that was never started has no browser profile to flush.
         if (existing.running && request.graceful && !request.revoke && generation === request.generation && !aborted.aborted &&
@@ -527,7 +570,7 @@ export function createComputerService(options: {
     let published = false;
     try {
       if (existing && options.screenInUse?.(botId, currentGeneration, "maintenance", ownerKey)) throw new SupervisorError("busy");
-      if (existing && await jobInUse(botId, ownerKey, existing)) throw new SupervisorError("busy");
+      if (existing && await runtimeInUse(botId, ownerKey, existing)) throw new SupervisorError("busy");
       try {
         await backups.fenceMaintenance(scope, generation, request.fence);
         // Collect inactive staged volumes from an interrupted supervisor before allocating another.

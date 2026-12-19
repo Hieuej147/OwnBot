@@ -2,6 +2,8 @@ import { type AuthEventsResponse, type PeopleResponse, type UserRole, mayManageH
 import { type Db, changePersonRole, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
 import { AuthRequestError } from "../auth/errors.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
+import { disconnectRevokedComputers } from "./computer-revocation.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 
 /**
  * not_found: no such person (or a malformed id); self: an administrator acting on themselves
@@ -30,7 +32,7 @@ export interface PeopleService {
  * changes they may make. Every change and its audit row are one transaction (packages/db auth.ts).
  * The caller checked that the actor is an administrator.
  */
-export function createPeopleService(deps: { db: Db }): PeopleService {
+export function createPeopleService(deps: { db: Db; sandbox?: Pick<SandboxLifecycle, "removeNow"> }): PeopleService {
   async function changeable(actorId: string, personId: string): Promise<void> {
     const [actor, target] = await Promise.all([getUserRole(deps.db, actorId), getUserRole(deps.db, personId)]);
     if (!target) throw new PeopleError("not_found");
@@ -62,12 +64,14 @@ export function createPeopleService(deps: { db: Db }): PeopleService {
       await changeable(actorId, personId);
       if (!(await revokeUserAccess(deps.db, { userId: personId, revokedBy: actorId }))) throw new PeopleError("not_found");
       logEvent({ event: "auth.access_revoked", userId: personId, revokedBy: actorId });
+      await disconnectRevokedComputers(deps.db, deps.sandbox, { userId: personId });
     },
 
     async leave(actorId) {
       const role = await getUserRole(deps.db, actorId);
       if (!role || role === "owner") throw new AuthRequestError("forbidden");
       if (!await revokeUserAccess(deps.db, { userId: actorId, revokedBy: actorId })) throw new PeopleError("not_found");
+      await disconnectRevokedComputers(deps.db, deps.sandbox, { userId: actorId });
     },
 
     async restore(actorId, personId) {

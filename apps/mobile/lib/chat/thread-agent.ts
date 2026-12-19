@@ -2,7 +2,7 @@ import {
   HttpAgent, runHttpRequest, transformHttpEventStream,
   type AgentSubscriber, type RunAgentInput, type RunAgentParameters,
 } from "@ag-ui/client";
-import { agentRunPath, omitChatAttachmentMetadata, threadReplayPath } from "@ownbot/client-core";
+import { agentRunPath, clearProviderRetry, noteProviderRetryFrame, omitChatAttachmentMetadata, threadReplayPath } from "@ownbot/client-core";
 import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ChatArtifactIdsSchema, type ThreadHistoryActiveRun, type ThreadRecord } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { ATTACHMENTS_ACTIVITY } from "../content/surface-events";
@@ -36,7 +36,7 @@ export class ThreadAgent extends HttpAgent {
         this.onAdmitted(runId);
       }
       if (messageId && response.status === 404 && !signal.aborted) this.onMissingArtifacts?.(messageId);
-      return this.frameResponse(response, signal, history);
+      return this.frameResponse(response, signal, history, runId);
     };
   }
 
@@ -64,7 +64,7 @@ export class ThreadAgent extends HttpAgent {
       const path = threadReplayPath(this.thread.id, run.startSeq, run.runId);
       const response = await this.request(path, { signal, headers: { Accept: "text/event-stream" } });
       if (response.ok && !signal.aborted) this.onAdmitted(run.runId);
-      return this.frameResponse(response, signal, input.messages);
+      return this.frameResponse(response, signal, input.messages, run.runId);
     }), false);
   }
 
@@ -86,7 +86,11 @@ export class ThreadAgent extends HttpAgent {
     return super.requestInit({ ...input, messages });
   }
 
-  private frameResponse(response: Response, signal: AbortSignal, history: RunAgentInput["messages"]) {
-    return frameRunResponse(response, signal, history, this.schedule, () => { this.completed = true; });
+  private frameResponse(response: Response, signal: AbortSignal, history: RunAgentInput["messages"], runId: string | undefined) {
+    return frameRunResponse(response, signal, history, this.schedule, () => { this.completed = true; }, (event) => {
+      if (!runId) return;
+      if (event) noteProviderRetryFrame(this.thread.id, runId, event);
+      else clearProviderRetry(this.thread.id, runId);
+    });
   }
 }

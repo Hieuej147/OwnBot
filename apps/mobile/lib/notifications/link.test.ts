@@ -42,8 +42,12 @@ test("dismisses all alerts for the open group and only direct alerts for the ope
 
 test("opens task review and attention alerts in the task screen", () => {
   const taskId = "44444444-4444-4444-8444-444444444444";
-  for (const kind of ["task_review", "waiting"] as const) {
-    const data = notificationThread({ threadId, taskId, kind }, registration, registration);
+  for (const alert of [
+    { kind: "task_review", taskStatus: "ready_for_review" },
+    { kind: "task_review", taskStatus: "failed" },
+    { kind: "waiting" },
+  ] as const) {
+    const data = notificationThread({ threadId, taskId, ...alert }, registration, registration);
     expect(notificationTarget(data!)).toEqual({ taskId });
     expect(openNotificationTarget(`/tasks/${taskId}`)).toEqual({ taskId });
     expect(matchesNotificationTarget(data!, { taskId })).toBe(true);

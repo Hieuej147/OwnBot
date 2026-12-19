@@ -4,7 +4,8 @@ import { AGENT_RELAY_RESPONSE_MAX_BYTES, type AgentStdioOutput } from "@ownbot/c
 /** Answers the CLI's MCP HTTP exchanges (the run's bridge); its token is added by the caller. */
 export type RelayHandler = (request: Request) => Promise<Response>;
 
-type ProviderExit = { code: number | null; clean: boolean; failure?: AgentStdioError | SandboxRequestError };
+/** `clean` is absent when the connection ended before the computer reported the exit. */
+type ProviderExit = { code: number | null; clean?: boolean; failure?: AgentStdioError | SandboxRequestError };
 
 /** A byte queue one reader drains; `end` finishes it, `fail` makes the reader throw. */
 function channel() {
@@ -70,7 +71,7 @@ export async function openProviderProcess(stdio: AgentStdioSession, relay?: Rela
   let failure: unknown;
   let closing = false;
   const result = (async () => {
-    let exit = { code: null as number | null, clean: false };
+    let exit: ProviderExit = { code: null };
     try {
       for await (const frame of stdio.events) {
         if (frame.type === "exit") {

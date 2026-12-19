@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { SANDBOX_EGRESS_FIREWALL_MESSAGE } from "./sandbox.ts";
+
 /**
  * The thread event log stores the AG-UI frames the server emits (events.type = frame type,
  * events.payload = the frame), plus OwnBot events under this prefix that are stored only and
@@ -23,7 +26,9 @@ export interface MessageLinkedPayload {
  * remote agent failed or sent what OwnBot refuses; "refused": the policy (or the operator's
  * origins) did not allow dialling it.
  */
-export type RunErrorCode = "cancelled" | "provider" | "internal" | "interrupted" | "timeout" | "remote" | "refused";
+export type RunErrorCode = "cancelled" | "provider" | "internal" | "interrupted" | "timeout" | "remote" | "refused" | "sandbox_busy";
+
+export const SANDBOX_BUSY_RUN_ERROR_MESSAGE = "This bot is busy with other work. Try again in a moment.";
 
 /**
  * The RUN_ERROR.message every client and the event log get for code "internal". The cause stays
@@ -40,11 +45,21 @@ export const INTERRUPTED_RUN_ERROR_MESSAGE = "The run was interrupted because th
 /** The RUN_ERROR.message for code "timeout": the run reached RUN_MAX_DURATION_MS and was stopped. Fixed. */
 export const TIMEOUT_RUN_ERROR_MESSAGE = "The run was stopped because it took longer than the time limit.";
 
+export const IDLE_TIMEOUT_RUN_ERROR_MESSAGE = "The run was stopped because there was no activity within the idle time limit.";
+
 /**
  * The RUN_ERROR.message for code "remote". Fixed: what the remote agent said (its own RUN_ERROR,
  * an HTTP error body) never reaches a client; the reason stays in the server log.
  */
 export const REMOTE_RUN_ERROR_MESSAGE = "The bot's external agent failed or sent a response OwnBot does not accept.";
+
+export const REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE = "The bot's external agent could not be reached.";
+export const REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE = "The connection to the bot's external agent was interrupted.";
+
+export function remoteRunErrorMessage(message: unknown): string {
+  if (message === REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE || message === REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE) return message;
+  return REMOTE_RUN_ERROR_MESSAGE;
+}
 
 /** The RUN_ERROR.message for code "refused": dialling the bot's external agent is not allowed. Fixed. */
 export const REFUSED_RUN_ERROR_MESSAGE = "The bot's external agent may not be called: a policy or the server's settings refuse it.";
@@ -59,7 +74,32 @@ export const PROVIDER_RUN_ERROR_MESSAGES = {
   mcpLoad: "The provider could not load an MCP server. Check its configuration and try again.",
   other: "The CLI provider could not complete this run.",
   notInstalled: "The provider CLI is not installed.",
+  computerDisconnected: "The connection to the bot's computer was lost. Try again.",
+  inaccessible: "This run cannot access the CLI provider.",
+  unsupported: "This provider is not available yet.",
+  missing: "Choose a provider in this bot's settings before running it.",
+  botUnavailable: "This bot is no longer available to you.",
+  botProviderUnavailable: "This provider is unavailable for this bot.",
+  egressFirewallRequired: SANDBOX_EGRESS_FIREWALL_MESSAGE,
+  skillsSnapshotInvalid: "The read-only skill snapshot could not be verified or mounted.",
+  providerConfigInvalid: "The read-only provider configuration could not be verified or mounted.",
+  providerPrivateOnly: "This provider or sign-in method requires Private Computer mode.",
+  sandboxUnavailable: "the sandbox is unavailable",
+  pinnedSkillsInvalid: "The bot's pinned skill snapshot could not be verified.",
 } as const;
+
+export function providerRunErrorMessage(message: unknown): string {
+  return Object.values(PROVIDER_RUN_ERROR_MESSAGES).find((known) => known === message) ?? PROVIDER_RUN_ERROR_MESSAGES.other;
+}
+
+export const PROVIDER_RETRY_EVENT = "ownbot.provider_retry";
+
+export const ProviderRetrySchema = z.object({
+  attempt: z.number().int().positive().optional(),
+  maxAttempts: z.number().int().positive().optional(),
+});
+
+export type ProviderRetry = z.infer<typeof ProviderRetrySchema>;
 
 export function isProviderMcpLoadFailure(text: string): boolean {
   return /^\s*(?:⚠\uFE0F?\s*|Agent execution error:\s*)?(?:The MCP server '[\w-]+' failed to initialize\b|MCP load failed for [\w-]+\b)/i.test(text);

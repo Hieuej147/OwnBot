@@ -24,3 +24,14 @@ test("a malformed plan part shows no plan", () => {
   const rows = projectTranscript([reply("only", [{ type: "data", name: "agui-activity/PLAN", data: { steps: [] } }])]);
   expect(rows[0]?.plan).toBeUndefined();
 });
+
+test("a successful task creation is displayed inline on mobile and pending approval steps stay available", () => {
+  const ids = { taskId: "00000000-0000-4000-8000-000000000001", threadId: "00000000-0000-4000-8000-000000000002" };
+  const part = { type: "tool-call" as const, toolName: "task_create", args: {}, argsText: "{}" };
+  const [row] = projectTranscript([reply("created", [
+    { ...part, toolCallId: "done", result: ids },
+    { ...part, toolCallId: "pending" },
+  ])]);
+  expect(row?.tasks).toEqual([{ id: ids.taskId, callId: "done" }]);
+  expect(row?.steps.map(({ toolCallId }) => toolCallId)).toEqual(["pending"]);
+});

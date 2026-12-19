@@ -42,6 +42,7 @@ export function rpcPeer(process: ProviderProcess, handlers: {
   let next = 0;
   const envelope = handlers.version ? { jsonrpc: handlers.version } : {};
   const send = (message: object) => process.write(`${JSON.stringify({ ...envelope, ...message })}\n`);
+  let failure: Error | undefined;
   const closed = (async () => {
     try {
       for await (const raw of jsonLines(process.stdout)) {
@@ -62,16 +63,18 @@ export function rpcPeer(process: ProviderProcess, handlers: {
           else waiter?.resolve(message.result);
         }
       }
-    } catch {
-      // A broken stream ends the session; waiters below learn it.
-    } finally {
-      for (const waiter of pending.values()) waiter.reject(new Error("provider exited"));
-      pending.clear();
+    } catch (error) {
+      if (error instanceof Error) failure = error;
     }
+    failure ??= new Error("provider exited");
+    for (const waiter of pending.values()) waiter.reject(failure);
+    pending.clear();
+    return failure;
   })();
   return {
     closed,
     request<T>(method: string, params: unknown): Promise<T> {
+      if (failure) return Promise.reject(failure);
       const id = ++next;
       return new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (value: unknown) => void, reject });

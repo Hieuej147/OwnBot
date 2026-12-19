@@ -2,7 +2,7 @@ import { ThreadPrimitive, useAuiState } from "@assistant-ui/react";
 import { ReadonlyThreadProvider } from "@assistant-ui/core/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { toThreadMessages } from "@ownbot/client-core";
+import { taskReportsByMessage, toThreadMessages } from "@ownbot/client-core";
 import type { ContextCompactionMarker, ThreadContextReset, ThreadHistoryResponse } from "@ownbot/contracts";
 import { chatMessageTarget } from "../../app/routes";
 import { EarlierChatHistoryContext, useChatHistory, useEarlierChatHistory } from "../../lib/threads/queries";
@@ -10,6 +10,7 @@ import { ThreadReactionsProvider } from "../reactions/thread-reactions";
 import BotMailbox from "./bot-mailbox";
 import { RoutineRows, routineRowsByMessage } from "./routine-events";
 import { TurnStepsProvider } from "./tool-card";
+import { ChatTaskReports } from "../tasks/chat-task-card";
 import Message from "./message";
 
 function Dividers({ markers }: { markers?: readonly ContextCompactionMarker[] }) {
@@ -22,9 +23,10 @@ function Dividers({ markers }: { markers?: readonly ContextCompactionMarker[] })
   ));
 }
 
-function ChatMessage({ markers, routineRows, threadId, target }: {
+function ChatMessage({ markers, routineRows, taskReports, threadId, target }: {
   markers: ReadonlyMap<string | null, ContextCompactionMarker[]>;
   routineRows: ReturnType<typeof routineRowsByMessage>;
+  taskReports: ReturnType<typeof taskReportsByMessage>;
   threadId: string | undefined;
   target: string | undefined;
 }) {
@@ -37,6 +39,7 @@ function ChatMessage({ markers, routineRows, threadId, target }: {
     <Message />
     <Dividers markers={markers.get(id)} />
     <RoutineRows rows={routineRows.get(id)} threadId={threadId} />
+    <ChatTaskReports reports={taskReports.get(id)} />
   </div>;
 }
 
@@ -45,6 +48,7 @@ function TimelineMessages({ data, threadId, target }: {
 }) {
   const messages = useAuiState((state) => state.thread.messages);
   const routineRows = useMemo(() => routineRowsByMessage(data?.routineEvents, messages, data?.messages), [data, messages]);
+  const taskReports = useMemo(() => taskReportsByMessage(data?.taskReports, messages, data?.messages), [data, messages]);
   const markers = useMemo(() => {
     const grouped = new Map<string | null, ContextCompactionMarker[]>();
     if (!data?.contextCompaction?.markers.length) return grouped;
@@ -65,7 +69,9 @@ function TimelineMessages({ data, threadId, target }: {
   return <>
     <Dividers markers={markers.get(null)} />
     <RoutineRows rows={routineRows.get(null)} threadId={threadId} />
-    <ThreadPrimitive.Messages>{() => <ChatMessage markers={markers} routineRows={routineRows} threadId={threadId} target={target} />}</ThreadPrimitive.Messages>
+    <ChatTaskReports reports={taskReports.get(null)} />
+    <ThreadPrimitive.Messages>{() => <ChatMessage markers={markers} routineRows={routineRows} taskReports={taskReports}
+      threadId={threadId} target={target} />}</ThreadPrimitive.Messages>
   </>;
 }
 

@@ -10,7 +10,7 @@ import type { parseSandboxSettings } from "../env.ts";
  */
 export function sandboxLifecycle(
   db: Db,
-  settings: Omit<ReturnType<typeof parseSandboxSettings>, "computerMode"> & { computerMode?: "private" | "team" },
+  settings: Omit<ReturnType<typeof parseSandboxSettings>, "computerMode" | "cliLimit"> & { computerMode?: "private" | "team"; cliLimit?: number },
   canUseAgentProfile?: (actorId: string) => Promise<boolean>,
 ): SandboxLifecycle | undefined {
   if (settings.provider === "none") return undefined;
@@ -19,6 +19,6 @@ export function sandboxLifecycle(
   return createSandboxLifecycle({
     db, provider: provider as typeof provider & { kind: "docker" | "fake" },
     deployment: settings.deployment, egressCeiling: settings.egressCeiling, canUseAgentProfile,
-    computerMode: settings.computerMode,
+    computerMode: settings.computerMode, cliLimit: settings.cliLimit,
   });
 }

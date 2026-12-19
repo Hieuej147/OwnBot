@@ -41,7 +41,7 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
   task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
   task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
-  task_propose_done: { result: "Báo cáo đã sẵn sàng." },
+  task_continue: { afterMinutes: 60, next: "Review the updated draft." },
   ask_user: { questions: [{ question: "Which colour?" }] },
   ask_ui: { block: { type: "confirm", title: "Publish?", actions: [{ id: "publish", label: "Publish" }] } },
   rename_thread: { title: "Kế hoạch tuần 🚀" },
@@ -200,7 +200,10 @@ test("managed shell launch and cancellation go through approvals and job status 
 test.each([
   { name: "schedule_create", viaCatalog: true, ask: true, result: { routineId: "routine" } },
   { name: "computer_observe", viaCatalog: false, ask: true, result: { image: "YWJj", mimeType: "image/jpeg", width: 1280, height: 800 } },
-  { name: "computer_observe", viaCatalog: true, ask: false, result: { image: "YWJj", mimeType: "image/jpeg", width: 1280, height: 800 } },
+  { name: "computer_observe", viaCatalog: true, ask: false, result: {
+    image: "YWJj", mimeType: "image/jpeg", width: 1280, height: 800, resourceNote: "Another conversation may have changed the page.",
+  } },
+  { name: "computer_observe", viaCatalog: false, ask: false, result: { error: "in_use", message: "The desktop is in use." } },
 ])("CLI delivers $name through governance (catalog=$viaCatalog, approval=$ask)", async ({ name, viaCatalog, ask, result }) => {
   const execute = vi.fn(async () => result);
   const policy = defaultPolicy({ personalRules: [
@@ -246,12 +249,13 @@ test.each([
   expect(approve).toHaveBeenCalledTimes(ask ? 1 : 0);
   expect(execute, JSON.stringify({ outcome, rows })).toHaveBeenCalledExactlyOnceWith(args, expect.anything(), expect.anything());
   expect(rows.map(({ action, decision }) => [action, decision])).toEqual(ask ? [[name, "ask"], [name, "allow"]] : [[name, "allow"]]);
-  if (name === "computer_observe") {
+  if ("image" in result) {
+    const note = result.resourceNote ? `\n${result.resourceNote}` : "";
     expect(outcome).toMatchObject({ error: false, image: { data: "YWJj", mimeType: "image/jpeg" } });
-    expect(persisted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "Desktop screenshot (1280 × 800 pixels)." }));
+    expect(persisted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: `Desktop screenshot (1280 × 800 pixels).${note}` }));
   } else {
     expect(outcome).toEqual({ error: false, text: JSON.stringify(result) });
-    expect(effects.get("effect")?.status).toBe("completed");
+    if (name === "schedule_create") expect(effects.get("effect")?.status).toBe("completed");
   }
 });
 
@@ -626,7 +630,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_create", "task_propose_done", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 

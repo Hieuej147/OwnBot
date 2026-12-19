@@ -9,7 +9,7 @@ import {
 import { answerApproval } from "../../api/governance";
 import { allowToolForBot } from "../../api/policy-rules";
 import { historyMessages, isOpenTask, type SendAttempt } from "@ownbot/client-core";
-import { isNotFound } from "./channel-errors";
+import { isNotFound } from "../api-errors";
 import { ChangeFeedReady } from "../use-change-events";
 
 /** How often an open task is read again while live changes are unavailable. */

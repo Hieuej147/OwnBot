@@ -6,6 +6,8 @@ import {
   type ComputerError,
   type ComputerHealth,
   AGENT_STDIO_PROTOCOL,
+  AGENT_STDIO_RENEWAL_HEADER,
+  COMPUTER_SESSIONS_HEADER,
   CommandJobControlSchema,
   CommandJobStartSchema,
   ExecRequestSchema,
@@ -20,6 +22,7 @@ import {
 import { ARTIFACT_MAX_BYTES, ARTIFACT_TRANSFER_TIMEOUT_MS } from "../../../packages/contracts/src/artifacts.ts";
 import type { z } from "zod";
 import { sameSecret } from "./authority.ts";
+import { createSessionRegistry } from "./session-registry.ts";
 import { type AgentProfile, serveAgentStdio } from "./agent-stdio.ts";
 import { createShellJobs, runCommand, strayProcesses } from "./shell.ts";
 import { computerScreenAsset, computerScreenSocket } from "./screen.ts";
@@ -74,6 +77,7 @@ export interface ComputerApiOptions {
   /** A managed desktop, started by the supervisor only when a desktop operation needs it. */
   desktop?: ComputerDesktop;
   agent?: { catalog: ReadonlyMap<string, AgentProfile>; retire(): void };
+  sessionCapacity?: number;
 }
 
 class RequestError extends Error {
@@ -132,16 +136,23 @@ export function readBody(request: IncomingMessage, max: number = SANDBOX_BODY_MA
 /**
  * /health reports readiness booleans. Private routes check COMPUTER_TOKEN before reading input.
  * Tool requests also need signed authority and a bounded body. The terminal runs concurrently
- * with the bot; agent and tool operations share one execution slot. A tool command stops when its
+ * with the bot. A tool command stops when its
  * deadline or authority expires or when the caller disconnects. Errors are fixed codes.
  */
 export function createComputerServer(options: ComputerApiOptions): Server {
-  let active = false;
-  let agentActive = false;
-  let agentAuthority: SandboxAuthority | undefined;
+  const capacity = options.sessionCapacity ?? 3;
+  const sessions = createSessionRegistry(capacity);
   let terminalActive = false;
+  let executing = false;
+  let retired = false;
   const strays = options.strays ?? strayProcesses;
-  const jobs = createShellJobs(strays);
+  const jobs = createShellJobs(() => sessions.agentsActive || executing ? [] : strays());
+  const retireIfIdle = () => {
+    if (!retired && sessions.retiring && !sessions.active && !terminalActive) {
+      retired = true;
+      options.agent?.retire();
+    }
+  };
   const hasToken = (request: IncomingMessage) => {
     const header = request.headers.authorization ?? "";
     return header.startsWith("Bearer ") && sameSecret(header.slice(7), options.token);
@@ -158,7 +169,10 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     const path = request.url ?? "";
     if (request.method === "GET" && path === "/health") return send(response, 200, await options.health());
     if (!hasToken(request)) return refuse(response, "unauthorized");
-    if (request.method === "GET" && path === "/jobs/activity") return send(response, 200, { active: jobs.active });
+    if (request.method === "GET" && path === "/jobs/activity") {
+      response.setHeader(COMPUTER_SESSIONS_HEADER, String(capacity));
+      return send(response, 200, { active: jobs.active || sessions.active || (sessions.retiring && terminalActive) });
+    }
     if (request.method === "POST" && (path === "/jobs/status" || path === "/jobs/cancel")) {
       try {
         const { authority, jobId } = authorized(CommandJobControlSchema, await readBody(request, SANDBOX_BODY_MAX_BYTES));
@@ -283,11 +297,11 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     const readRaw = path === "/files/read-raw";
     const writeRaw = path === "/files/write-raw";
     if (request.method !== "POST" || !["/exec", "/jobs/start", "/files/list", "/files/read", "/files/write", "/files/read-raw", "/files/write-raw"].includes(path)) return refuse(response, "not_found");
-    if (active || (agentActive && !readRaw) || (path === "/exec" && (jobs.active || jobs.dirty))) {
+    const end = path === "/exec" && (executing || jobs.active || jobs.dirty) ? undefined : sessions.startOperation(readRaw);
+    if (!end) {
       request.resume();
       return refuse(response, "busy");
     }
-    active = true;
     try {
       if (writeRaw) {
         const header = request.headers["content-length"];
@@ -316,8 +330,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       const body = await readBody(request, SANDBOX_BODY_MAX_BYTES);
       if (readRaw) {
         const read = authorized(ReadRawRequestSchema, body);
-        if (agentActive && (!agentAuthority || read.authority.runId !== agentAuthority.runId ||
-          read.authority.userId !== agentAuthority.userId || read.authority.fence !== agentAuthority.fence)) {
+        if (!sessions.acceptsRead(read.authority)) {
           return refuse(response, "busy");
         }
         const { size, stream } = options.workspace.download(read.path, read.maxBytes);
@@ -336,7 +349,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         const existing = jobs.status(id);
         if (!options.checkAuthority(spec.authority, spec.signature, existing !== undefined)) return refuse(response, "authority_refused");
         if (existing) return send(response, 200, existing);
-        if (jobs.active || jobs.dirty) return refuse(response, "busy");
+        if (executing || jobs.active || jobs.dirty) return refuse(response, "busy");
         if (response.destroyed || spec.authority.expiresAt <= Date.now()) return refuse(response, "authority_refused");
         const cwd = options.workspace.openDirectory(spec.cwd ?? ".");
         try {
@@ -362,7 +375,8 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       return refuse(response, "failed");
     } finally {
       if (writeRaw && !request.complete) request.resume();
-      active = false;
+      end();
+      retireIfIdle();
     }
   };
 
@@ -372,6 +386,8 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     // The caller left: the command stops.
     response.on("close", () => abort.abort());
     const timeoutMs = Math.max(1, Math.min(request.timeoutMs, request.authority.expiresAt - Date.now()));
+    if (executing || jobs.active || jobs.dirty) { closeSync(cwdFd); return refuse(response, "busy"); }
+    executing = true;
     response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
     try {
       await runCommand({
@@ -379,10 +395,11 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         cwd: `/proc/self/fd/${cwdFd}`,
         timeoutMs,
         signal: abort.signal,
-        strays,
+        strays: () => sessions.agentsActive ? [] : strays(),
         onFrame: (frame) => void response.write(`${JSON.stringify(frame)}\n`),
       });
     } finally {
+      executing = false;
       closeSync(cwdFd);
       response.end();
     }
@@ -398,7 +415,10 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         return;
       }
       terminalActive = true;
-      void serveTerminal(request, socket, head, options.terminalCwd).catch(() => socket.destroy()).finally(() => { terminalActive = false; });
+      void serveTerminal(request, socket, head, options.terminalCwd).catch(() => socket.destroy()).finally(() => {
+        terminalActive = false;
+        retireIfIdle();
+      });
       return;
     }
     const screen = options.desktop?.screen();
@@ -416,15 +436,17 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
-    if (!options.agent || active || agentActive || jobs.active || jobs.dirty) {
+    const agent = options.agent && !jobs.dirty ? sessions.startAgent() : undefined;
+    if (!options.agent || !agent) {
       socket.end("HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
-    agentActive = true;
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n\r\n`);
-    void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace, strays,
-      onAuthorized: (authority) => { agentAuthority = authority; },
-    }).finally(() => { agentAuthority = undefined; agentActive = false; });
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${AGENT_STDIO_RENEWAL_HEADER}: 1\r\n\r\n`);
+    void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace,
+      strays: () => agent.finishProcess() || executing || jobs.active ? [] : strays(),
+      onAuthorized: agent.authorize, onProcessSession: agent.setProcessSession,
+      onDirty: sessions.markDirty, retire: retireIfIdle,
+    }).finally(() => { agent.end(); retireIfIdle(); });
   });
   return server;
 }

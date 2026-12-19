@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { ActionPermit } from "@ownbot/adapter-kit";
-import type { UiShowFailure, UiShowResult, ActionIntent, AuditTarget, InitiatorKind, PolicyContext, RunLease, SkillApprovalPreview, ToolCallErrorCode } from "@ownbot/contracts";
+import type { UiShowFailure, UiShowResult, ActionIntent, AuditTarget, ComputerResourceLane, InitiatorKind, PolicyContext, RunLease, SkillApprovalPreview, ToolCallErrorCode } from "@ownbot/contracts";
 import type { Db, EnabledSkill } from "@ownbot/db";
 import type { ReportCommand } from "./activity.ts";
 
@@ -51,10 +51,13 @@ export interface ToolCallContext extends ToolContext {
   toolCallId: string;
   canRequestSecret?: boolean;
   initiator: InitiatorKind;
+  resourceLane?: ComputerResourceLane;
   /** Server-owned authority and identity of a write already reserved by the ledger. */
   effect?: ToolEffect;
   /** Stops with the run. */
   signal: AbortSignal;
+  /** Suspends run idle tracking during a host-owned interaction. Call the returned function when it ends. */
+  waitForPerson?: () => () => void;
   /**
    * Shows the output of a command this call runs while it runs (ACTIVITY_*, contracts activity.ts);
    * absent when the run has nowhere to show it. The call still returns its whole result.

@@ -4,6 +4,7 @@ import { RunFinishedEventSchema } from "@ag-ui/core/schemas";
 import {
   INTERNAL_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
+  PROVIDER_RUN_ERROR_MESSAGES,
   type InternalEvent,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
@@ -66,7 +67,7 @@ describe("ag-ui mapper", () => {
     ]);
 
     expect(errors).toEqual([
-      { type: EventType.RUN_ERROR, message: "provider error: 500", code: "provider" },
+      { type: EventType.RUN_ERROR, message: PROVIDER_RUN_ERROR_MESSAGES.other, code: "provider" },
       { type: EventType.RUN_ERROR, message: INTERNAL_RUN_ERROR_MESSAGE, code: "internal" },
       { type: EventType.RUN_ERROR, message: "cancelled by user", code: "cancelled" },
     ]);

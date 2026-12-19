@@ -5,12 +5,14 @@ import type { ActionIntent, BotMessageOrigin, ContextCompactionState, InitiatorK
 import type { Db, DbTransaction } from "../client.ts";
 import { RUNS_ONE_RUNNING_PER_THREAD, events, externalEffects, routineTasks, runs, threads, type Event, type Run } from "../schema.ts";
 import { recordEffect } from "./effects.ts";
-import { type ThreadEventInput, insertEvents } from "./events.ts";
+import { type ThreadEventInput, insertEvents, taskNoticeTerminalEvents } from "./events.ts";
 import { insertInterruptInTransaction, pendingRunSecretRequest } from "./interrupts.ts";
 import { type RunBatch, lockRunStatus, logRunEvents } from "./run-batch.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { recordTerminalReply } from "./thread-read-state.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
+import { settleTaskContinuation } from "./task-continuations.ts";
+import { recordTaskNeedsInput } from "./task-reports.ts";
 import { notifyRoutineOutcome } from "./notifications.ts";
 import { recordMemoryReviewTurn } from "./memory-review.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
@@ -202,17 +204,18 @@ export async function finishRun(
     }
     if (result.run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.id, result.run.taskId), eq(routineTasks.userId, input.userId), eq(routineTasks.threadId, input.threadId)));
     const { batch } = input;
+    const frames = taskNoticeTerminalEvents(result.run, input.events);
     const logged = batch
       ? await logRunEvents(tx, {
           threadId: input.threadId,
           userId: input.userId,
           runId: input.runId,
-          events: [...batch.pending.map((event) => ({ ...event, runId: input.runId })), ...input.events],
+          events: [...batch.pending.map((event) => ({ ...event, runId: input.runId })), ...frames],
           project: batch.project,
           projectSinceSeq: batch.projectSinceSeq,
           createdAt: input.finishedAt,
         })
-      : await insertEvents(tx, { threadId: input.threadId, events: input.events, createdAt: input.finishedAt });
+      : await insertEvents(tx, { threadId: input.threadId, events: frames, createdAt: input.finishedAt });
     await recordTerminalReply(tx, input, result.run, logged);
     for (const approval of input.approvals?.pending ?? []) {
       const scope = { userId: input.userId, botId: input.approvals!.botId, threadId: input.threadId, runId: input.runId };
@@ -262,6 +265,7 @@ export async function finishRun(
       });
     }
     if (input.to === "waiting_input") await releaseChatSteers(tx, input);
+    if (input.to === "waiting_takeover") await recordTaskNeedsInput(tx, input);
     // The bot's memory changes of this turn take effect only if it completed.
     if (input.to === "completed") {
       const changes = await commitBotMemoryChanges(tx, input);
@@ -272,10 +276,12 @@ export async function finishRun(
     }
     else if (["failed", "cancelled"].includes(input.to)) await discardRunMemoryChanges(tx, input);
     if (["completed", "failed", "cancelled"].includes(input.to)) await stageRunOutcome(tx, input.userId, result.run, current);
-    else if ((input.to === "waiting_input" || input.to === "waiting_takeover") &&
-      (result.run.initiator === "routine" || result.run.taskId !== null)) {
-      await notifyRoutineOutcome(tx);
-      if (current === "running") await wakeRoutineCapacityWaiters(tx, input.userId);
+    else if (input.to === "waiting_input" || input.to === "waiting_takeover") {
+      await settleTaskContinuation(tx, input.userId, result.run);
+      if (result.run.initiator === "routine" || result.run.taskId !== null) {
+        await notifyRoutineOutcome(tx);
+        if (current === "running") await wakeRoutineCapacityWaiters(tx, input.userId);
+      }
     }
     await publishThreadBotChange(tx, input);
     return { ...result, events: logged };
@@ -326,7 +332,7 @@ export async function settleRunningRuns(
         const events = input.events({ threadId: owner.threadId, runId: run.id });
         const logged = await insertEvents(tx, {
           threadId: owner.threadId,
-          events: events.map((event) => ({ ...event, runId: run.id })),
+          events: taskNoticeTerminalEvents(result.run, events.map((event) => ({ ...event, runId: run.id }))),
           createdAt: input.finishedAt,
         });
         await recordTerminalReply(tx, owner, result.run, logged);
@@ -396,7 +402,7 @@ export async function getLatestRunForThread(
 /** Call after checking thread membership in the same snapshot as the history projection. */
 export async function getLatestRunFailureForThread(tx: DbTransaction, input: { threadId: string; reset?: { resetSeq: number; clearedAt: string } | undefined }) {
   const run = await getLatestRunForThread(tx, input);
-  if (run?.status !== "failed") return undefined;
+  if (run?.status !== "failed" || run.executionIntent?.taskReports?.notice) return undefined;
   const [event] = await tx.select({ type: events.type, payload: events.payload, seq: events.seq })
     .from(events)
     .where(and(eq(events.threadId, input.threadId), eq(events.runId, run.id), eq(events.type, "RUN_ERROR")))

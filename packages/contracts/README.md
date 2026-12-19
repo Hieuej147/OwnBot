@@ -27,6 +27,10 @@ The server resolves the key's user and their current role and resource grants on
 
 ## Client endpoints and contracts
 
+Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a value matching
+`ProviderRetrySchema`. The optional attempt counts describe the provider's retry. Subsequent
+text, reasoning, tool, or terminal frames clear the status for that run.
+
 | Method and path | Contract |
 | --- | --- |
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |
@@ -38,9 +42,9 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/channels/:id/read-state`, `POST /api/channels/:id/read-state` | Parse `ChannelReadPositionSchema`. POST uses `ReadThroughBodySchema` and advances through the latest message sequence the client displayed. A persisted change emits the existing `channel` hint to the owner. |
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
-| `GET /api/tasks?scope=active\|scheduled\|done\|archived` | `TaskListSchema` includes server-derived status and schedule records for linked tasks in the Scheduled view. |
-| `POST /api/tasks`, `GET /api/tasks/:id` | Send `CreateTaskInputSchema` on creation. Both endpoints return `TaskDetailSchema`, including the execution thread ID. |
-| `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204. The seen action records the latest activity timestamp the client displayed. |
+| `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Resolved and archived each return at most 50 tasks. |
+| `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in chat. |
+| `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. On `{"topic":"tasks"}`, refresh task lists and details. |
@@ -52,6 +56,8 @@ The server resolves the key's user and their current role and resource grants on
 | `GET /api/usage` | `UsageQuerySchema` and `UsageResponseSchema`. Pass `provider` to limit the authenticated user's summary to calls recorded for that CLI. |
 | `POST /api/provider-settings/:id`, `GET /api/provider-settings/:id/models` | Send `{ "action": "refresh_models" }` using `ProviderCommandSchema` as the owner to invalidate the saved model list. The command returns `ProviderSettingSchema`. Read the list again with `ProviderModelsSchema`. |
 | `GET /api/bots/:botId/sandbox/activity` | `ComputerActivitySchema`. Each recent shell activity includes the command when recorded, its status and the end of its recorded output. |
+| `GET /api/bots/:botId/sandbox/screen/status?desktop=1` | `ComputerScreenStatusSchema` includes `desktopAttached`. Omit the query parameter to receive `ComputerPanelStatusSchema`. |
+| `POST /api/bots/:botId/sandbox/screen/view?ifAttached=1` | `ConditionalScreenSessionSchema` returns a view session when the desktop is attached and `null` when it is off or unreachable. Use this form for automatic viewing, refreshes, and reconnects. An explicit `POST` to `/view` without the query parameter can start the desktop and returns `ScreenSessionSchema`. |
 | `GET /api/routines`, `POST /api/routines/:id/run` | Routine contracts in [schedules.ts](src/schedules.ts). |
 | `POST /api/me/leave` | A signed-in member or administrator leaves the host. A 204 revokes their browser sessions and device keys, stops their automations and retains their data. The owner is protected. |
 | `POST /api/admin/people/:personId/revoke`, `POST /api/admin/people/:personId/restore` | Host management operations return 204. Restore permits a new sign-in. Prior keys, sessions, approvals and automation remain revoked. |
@@ -59,6 +65,10 @@ The server resolves the key's user and their current role and resource grants on
 When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the deny has committed. A host manager can retry revoke to finish local cleanup. Restore returns the same response if it cannot complete that cleanup.
 
 Both chat lists include `unread` on each thread. Current chat history supplies `readPosition`. Send `{"action":"read","seq":<displayed sequence>}` once that position is visible. The server advances the read position monotonically and returns 400 for a sequence beyond the latest available position. To leave a reminder, send `{"action":"unread"}`. A later open can acknowledge that marker. Either action preserves the chat's list order.
+
+Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
+
+A scheduled task continuation uses the existing `working` display status while idle. `TaskSchema` includes optional nullable `continueAt` and `continueNote` fields for the scheduled time and next-step note. Send the `continue` task action to move a pending wake-up to now or `stop` to cancel it when no run is live. The governed `task_continue` tool uses `TaskContinueInputSchema` and a `task.continue` background job admits the next turn.
 
 ## Chat files
 
@@ -110,3 +120,7 @@ Test the producer and consumer when changing a contract. See [Architecture](../.
 Signed-in members can read `GET /api/voice/status`. To transcribe, send `POST /api/voice/:botId/transcribe` with `Content-Type: audio/wav` and canonical 44-byte-header PCM WAV (16-bit mono, 16 kHz, at most 30 seconds). The response is `{ text }`. To synthesize one utterance of up to 2,000 characters, send `{ text }` as JSON to `POST /api/voice/:botId/speak`. A successful response contains audio. Both routes accept an optional `threadId` query parameter for a stored chat and check access to the bot and supplied thread.
 
 A run submission can set `forwardedProps.runConfig.voice` to `true`. The flag applies to its latest user message. The thread queue accepts the same flag as an optional `voice` field and dispatches the message in a fresh turn. Stored voice messages can carry `voice: true` in thread history.
+
+## Worker status
+
+`GET /api/worker-status` can include `draining: "backup" | "update"` while the host is waiting for active runs to finish or performing maintenance. Clients can use it to explain why a submitted message is waiting. The response omits `draining` when the host drain is absent or expired.

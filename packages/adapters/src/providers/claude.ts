@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { hasProviderMcpTool, isOwnBotMcpTool, listedProviderMcpTool, providerMcpFailure, providerMcpResult, streamedRichUiTool } from "../provider-mcp.ts";
-import { CLAUDE_QUESTION_TOOL, CLAUDE_TODO_TOOL, CLAUDE_SKILLS_PATH, CLAUDE_SKILL_PLUGIN_NAME, CLI_APPROVAL_WAIT_SECONDS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, providerPlan, ownBotToolNamespace, readContextUsage, type OwnBotToolNamespace, type ProviderEvent, type ProviderSession, type ProviderSessionFactory, type ProviderTools } from "@ownbot/adapter-kit";
+import { AgentStdioError, ProviderTurnError, CLAUDE_QUESTION_TOOL, CLAUDE_TODO_TOOL, CLAUDE_SKILLS_PATH, CLAUDE_SKILL_PLUGIN_NAME, CLI_APPROVAL_WAIT_SECONDS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, providerPlan, ownBotToolNamespace, readContextUsage, type OwnBotToolNamespace, type ProviderEvent, type ProviderSession, type ProviderSessionFactory, type ProviderTools } from "@ownbot/adapter-kit";
 import type { ThinkingLevel } from "@ownbot/adapter-kit";
 import { answerClaudeQuestion } from "./claude-question.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
@@ -17,6 +17,21 @@ const EFFORT: Record<ThinkingLevel, "low" | "medium" | "high" | "xhigh"> = {
 };
 
 const MCP_STREAM_WAIT_MS = 1_000;
+
+function positiveCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function assistantFailure(error: unknown): ProviderTurnError["cause"] | undefined {
+  switch (error) {
+    case "authentication_failed": return "signIn";
+    case "billing_error": return "limit";
+    case "rate_limit": return "rateLimit";
+    case "overloaded":
+    case "server_error": return "unavailable";
+    default: return undefined;
+  }
+}
 
 /**
  * Claude Code tools a bot never sees (a deny rule removes them from the model's context):
@@ -169,10 +184,13 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
       };
       const blocked = new Set<string>();
       const skills = start.noTools || start.hostShared ? [] : (start.pluginSkillSlugs ?? []).map((slug) => `${CLAUDE_SKILL_PLUGIN_NAME}:${slug}`);
+      let processFailure: unknown;
       const options: Options = {
         abortController: abort,
         pathToClaudeCodeExecutable: CLAUDE_EXECUTABLE,
-        spawnClaudeCodeProcess: ({ args }) => spawnedProvider(start.launch, args, start.signal),
+        spawnClaudeCodeProcess: ({ args }) => spawnedProvider(start.launch, args, start.signal, (error) => {
+          if (!(error instanceof AgentStdioError && error.reason === "process_exited")) processFailure ??= error;
+        }),
         settingSources: [],
         strictMcpConfig: true,
         skills,
@@ -211,10 +229,19 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
           const activeQuery = query({ prompt: prompt(), options });
           let boundary = false;
           let mainId: string | undefined;
+          let failureCause: ProviderTurnError["cause"] | undefined;
           let lastMainUsage: { model: string; tokens: number } | undefined;
           for await (const message of activeQuery as AsyncIterable<SDKMessage>) {
             if (message.type === "system" && message.subtype === "init") {
               events.push({ type: "session", sessionId: message.session_id });
+            } else if (message.type === "system" && message.subtype === "api_retry") {
+              if (!manual && (!("parent_tool_use_id" in message) || message.parent_tool_use_id == null)) {
+                failureCause = undefined;
+                const attempt = positiveCount(message.attempt);
+                const maxAttempts = positiveCount(message.max_retries);
+                events.push({ type: "retrying", ...(attempt === undefined ? {} : { attempt }),
+                  ...(maxAttempts === undefined ? {} : { maxAttempts }) });
+              }
             } else if (message.type === "system" && message.subtype === "compact_boundary") {
               const { trigger, pre_tokens, post_tokens } = message.compact_metadata;
               boundary = true;
@@ -252,6 +279,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
                 richBlocks.clear();
               }
             } else if (message.type === "assistant" && message.parent_tool_use_id === null) {
+              failureCause = assistantFailure("error" in message ? message.error : undefined);
               const { id, model, usage } = message.message;
               if (id !== mainId) lastMainUsage = undefined;
               mainId = id;
@@ -308,16 +336,19 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
                 release();
                 // Its cause goes to the (redacted) worker log; the client gets a fixed message.
                 const cause = message.subtype === "success" ? message.result : message.errors.join("; ");
-                throw new Error(`Claude reported an error (${message.subtype}): ${cause.slice(0, 500)}`);
+                const detail = `Claude reported an error (${message.subtype}): ${cause.slice(0, 500)}`;
+                const typed = assistantFailure("error" in message ? message.error : undefined) ?? failureCause;
+                throw typed ? new ProviderTurnError(typed, detail) : new Error(detail);
               }
               if (manual && !boundary) throw new Error("Claude did not confirm context compaction");
               events.push({ type: "done" });
               release();
             }
           }
+          if (processFailure !== undefined) throw processFailure;
           events.close();
         } catch (error) {
-          events.fail(error);
+          events.fail(processFailure ?? error);
         } finally {
           turnFinished.abort();
           release();

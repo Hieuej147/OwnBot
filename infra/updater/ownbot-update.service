@@ -14,4 +14,4 @@ ExecStart=/usr/bin/python3 -B /srv/ownbot/infra/updater/update.py scheduled
 UMask=0077
 PrivateTmp=true
 NoNewPrivileges=true
-TimeoutStartSec=3h
+TimeoutStartSec=4h

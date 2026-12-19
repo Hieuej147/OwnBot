@@ -13,6 +13,7 @@ export const ComputerPanelStatusSchema = z.object({
   generation: z.number().int().positive().safe().optional(),
 }).strict();
 export type ComputerPanelStatus = z.infer<typeof ComputerPanelStatusSchema>;
+export const ComputerScreenStatusSchema = ComputerPanelStatusSchema.extend({ desktopAttached: z.boolean() });
 export const PendingTakeoverSchema = z.object({
   botId: z.string().uuid(), takeoverId: z.string().uuid(),
 }).strict();
@@ -29,6 +30,7 @@ export const ScreenSessionSchema = z.object({
   url: z.string().url(),
   takeoverId: ScreenTakeoverAnswerSchema.shape.takeoverId.optional(),
 }).strict();
+export const ConditionalScreenSessionSchema = ScreenSessionSchema.nullable();
 
 export const ScreenInstanceSchema = z.object({ instance: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 export const ScreenModeResultSchema = ScreenInstanceSchema.extend({ takeoverId: ScreenTakeoverAnswerSchema.shape.takeoverId.optional() });

@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { openArtifactStore, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createBackgroundJobPool, createMemoryEmbedder, createPostgresReconciliationLeadership, createSecretStore, GraphileJobPublisher, GraphileJobWorkerHost } from "@ownbot/adapters";
-import { createDb, databaseUrl, isCurrentBackgroundJob } from "@ownbot/db";
+import { createDb, databaseUrl, deferBackgroundJob, isCurrentBackgroundJob, readHostDrain } from "@ownbot/db";
 import { env } from "@ownbot/runner/env.ts";
 import type { AgentRuntime } from "@ownbot/runner/executor/agent-runtime.ts";
 import { createProviderShortCall } from "@ownbot/runner/executor/provider-short-call.ts";
@@ -50,7 +50,11 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   const workerId = crypto.randomUUID();
   const host = new GraphileJobWorkerHost(pool, {
     isCurrent: (receipt) => isCurrentBackgroundJob(handle.db, receipt), report,
-    concurrency: env.routines.maxConcurrent,
+    drain: {
+      isActive: async () => Boolean(await readHostDrain(handle.db)),
+      defer: (receipt) => deferBackgroundJob(handle.db, receipt),
+    },
+    concurrency: env.routines.maxConcurrent + (sandbox ? 1 : 0),
     onFatal: () => { failed = true; void shutdown(); },
   });
   const messaging = createMessagingDeliveryService({ db: handle.db, secrets, surface: createMessagingSurface(env.messaging), publicUrl: env.publicUrl });
@@ -88,6 +92,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   });
   const lifecycle = createWorkerLifecycle({
     db: handle.db, listen: handle.listen, workerId, worker, outbox: reconciler, messaging, sandbox,
+    refreshDrain: () => host.refreshDrain(),
     auditRetentionDays, eventDeltaRetentionDays, routineDigestUtcHour, artifactStore: store, report,
   });
   let stopping: Promise<void> | undefined;

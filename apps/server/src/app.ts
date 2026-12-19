@@ -193,7 +193,7 @@ export function createApp(deps: AppDeps): Hono {
   const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
   const checkRequestBudget = createRequestLimits();
-  const hostMembership = createHostMembershipService(deps.db);
+  const hostMembership = createHostMembershipService(deps.db, sandbox);
   app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
   app.route("/api/device-sign-in", publicMobileSignInRoutes(hostMembership, deviceKeysEnabled(auth, publicUrl), checkRequestBudget));
   app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget, publicUrl));
@@ -206,7 +206,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api", actorRoutes(deps.db));
   app.route("/api/admin", hostMembershipRoutes(hostMembership));
   app.route("/api/me/devices", deviceRoutes(hostMembership));
-  const people = createPeopleService({ db: deps.db });
+  const people = createPeopleService({ db: deps.db, sandbox });
   const voice = createVoiceService({
     db: deps.db, encryptionKey: env.secretsKey,
     privateOrigins: parseAllowedOrigins(process.env.VOICE_PRIVATE_ORIGINS, "VOICE_PRIVATE_ORIGINS"),
@@ -239,7 +239,6 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/remote-agents", remoteAgentRoutes(createRemoteAgentTestService({ db: deps.db, secrets, bots: botService, settings: remoteAgents })));
   app.route("/api/bots", botRoutes(botService, templates));
   app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
-  app.route("/api/tasks", taskRoutes(createTaskService(deps.db)));
   app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
   app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
   const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes);
@@ -309,6 +308,9 @@ export function createApp(deps: AppDeps): Hono {
     };
   }
   const executor = durable ? undefined : createInProcessExecutor();
+  app.route("/api/tasks", taskRoutes(createTaskService(deps.db, executor
+    ? (scope) => { executor.runs.stop({ ...scope, reason: "stop" }); }
+    : undefined)));
   const runRequests = createRunRequestService(executor
     ? { mode: "in_process", db: deps.db, runs: executor.runs, start: (input) => startRun(executor, input) }
     : { mode: "durable", db: deps.db, listen: deps.listen });

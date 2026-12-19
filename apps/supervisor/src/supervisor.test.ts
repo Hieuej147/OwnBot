@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { EnsureResponseSchema, SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -220,6 +220,62 @@ test("idle removal waits for a managed job, then removes the runtime and hides t
   expect(containers.has(current.providerRef)).toBe(false);
   await computers.ensure(BOT, ensureOf(2, 5));
   expect((await status(6)).status).toBe(404);
+});
+
+test("a new generation replaces a runtime that no longer answers, and a join reports it unavailable", async () => {
+  const { engine, containers } = memoryEngine();
+  let wedged: unknown;
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, ready: async () => true, proxyReady: async () => true,
+    fetch: async () => {
+      if (wedged !== undefined && containers.get(resourceNames(config, BOT).container)?.instance === wedged) throw new Error("no answer");
+      return Response.json({ active: false });
+    },
+  });
+  const first = await computers.ensure(BOT, ensureOf(1, 1));
+  wedged = containers.get(first.providerRef)!.instance;
+  await expect(computers.ensure(BOT, { ...ensureOf(1, 1), join: true })).rejects.toMatchObject({ code: "unavailable" });
+  expect(containers.get(first.providerRef)?.instance).toBe(wedged);
+  expect(await computers.ensure(BOT, ensureOf(2, 2))).toMatchObject({ fresh: true, generation: 2 });
+  expect(containers.get(first.providerRef)?.instance).not.toBe(wedged);
+});
+
+test("ensure joins unchanged security settings while sessions are live and replaces an idle runtime", async () => {
+  const { engine, containers, volumes } = memoryEngine();
+  for (const id of ["codex", "pi"] as const) {
+    const release = inspectProviderRelease(id)!;
+    const names = providerVolumeNames(config.deployment, release);
+    volumes.set(names.runtime, providerVolumeLabels(config.deployment, id, "runtime"));
+    volumes.set(names.home, providerVolumeLabels(config.deployment, id, "home"));
+  }
+  let active = false;
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, ready: async () => true, proxyReady: async () => true,
+    fetch: async () => Response.json({ active }, { headers: { [COMPUTER_SESSIONS_HEADER]: "3" } }),
+  });
+  const request = { ...ensureOf(1, 1), profile: "agent" as const, agentProvider: "codex", skills: pinnedSnapshot() };
+  const first = await computers.ensure(BOT, request);
+  const instance = containers.get(first.providerRef)?.instance;
+  expect(first.sessionCapacity).toBe(3);
+  active = true;
+  const edited = { ...request, skills: pinnedSnapshot(OTHER_BOT) };
+  expect(await computers.ensure(BOT, edited)).toMatchObject({ fresh: false, specHash: first.specHash });
+  expect(containers.get(first.providerRef)?.instance).toBe(instance);
+  const proxyName = resourceNames(config, BOT).proxy;
+  const proxyInstance = containers.get(proxyName)?.instance;
+  expect(await computers.ensure(BOT, { ...ensureOf(1, 1), join: true })).toMatchObject({ fresh: false, specHash: first.specHash });
+  expect(containers.get(proxyName)?.instance).toBe(proxyInstance);
+  const restricted = { ...edited, egress: { revision: 3, hosts: [] } };
+  await computers.ensure(BOT, restricted);
+  await computers.ensure(BOT, edited);
+  const proxy = containers.get(resourceNames(config, BOT).proxy);
+  expect(proxy?.spec.body.Labels[LABEL.egressRevision]).toBe("3");
+  await expect(computers.ensure(BOT, { ...request, agentProvider: "pi" })).rejects.toMatchObject({ code: "busy" });
+  await expect(computers.stop(BOT, { ownerKey: OWNER, generation: 1, fence: 1 })).rejects.toMatchObject({ code: "busy" });
+  active = false;
+  expect(await computers.ensure(BOT, { ...restricted, fence: 2 })).toMatchObject({ fresh: true });
+  expect(containers.get(first.providerRef)?.instance).not.toBe(instance);
+  active = true;
+  await computers.stop(BOT, { ownerKey: OWNER, generation: 1, fence: 3, revoke: true });
+  expect(containers.has(first.providerRef)).toBe(false);
 });
 
 test("a provider update preserves a running computer and switches the next claim to the verified runtime", async () => {
@@ -461,7 +517,7 @@ describe("computer isolation and resource settings", () => {
     expect(JSON.stringify(spec)).not.toContain("docker.sock");
     // No secret in the environment at all: the token goes on stdin at start (no environ, no inspect).
     expect(spec.body.Env).toEqual([
-      "OWNBOT_MANAGED_DESKTOP=1", "HTTPS_PROXY=http://egress-proxy:4750", "HTTP_PROXY=http://egress-proxy:4750", "NO_PROXY=",
+      "SANDBOX_MAX_SESSIONS=3", "OWNBOT_MANAGED_DESKTOP=1", "HTTPS_PROXY=http://egress-proxy:4750", "HTTP_PROXY=http://egress-proxy:4750", "NO_PROXY=",
       `OWNBOT_BOT_ID=${BOT}`, "OWNBOT_GENERATION=3",
     ]);
     expect(host.Tmpfs["/tmp"]).toContain("size=256m");
@@ -484,8 +540,8 @@ describe("computer isolation and resource settings", () => {
     const agent = computerSpec(config, { ...specTarget, profile: "agent", release, webAccess: true, desktop: false });
     expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
       {
-        "agent": "e2bb3d8532ef5cb5b73a35d45099ec3dd63ce5438fb397d83ae9db400b2ecad9",
-        "tool": "7655f2a77860b66a59fb93a5f27e73e18170cb91abb47078fa2262b2712309c7",
+        "agent": "3d92866db394623c0d3f3bfae007302f8555155989868146abe9bd901e392bc2",
+        "tool": "165a6e4ee845374eda3112967db147aa2ee3ef3ad5c16046011d771251dad8bd",
       }
     `);
   });
@@ -638,6 +694,85 @@ test("a desktop operation is refused when the desktop cannot attach", async () =
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("conditional viewing and relay leave a command-only desktop off", async () => {
+  const { engine, containers, calls } = memoryEngine();
+  const computers = service(engine);
+  const computer = await computers.ensure(BOT, ensureOf(1, 1));
+  const instance = containers.get(computer.providerRef)!.instance;
+  const key = "screen-key".repeat(4);
+  let now = 1_800_000_000_000;
+  let attached = false;
+  const probe = vi.fn(async () => attached);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, { probe });
+  const scope = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, sessionId: BOT, generation: 1, expiresAt: now + 20_000 };
+  const auth = (claim: ScreenClaims) => `Bearer ${signScreenToken(key, claim)}`;
+  const view = { ...scope, purpose: "view-if-attached" } as const;
+  expect(await screens.mode(BOT, auth({ ...scope, purpose: "instance" }))).toEqual({ instance });
+  expect(probe).not.toHaveBeenCalled();
+  expect(await screens.mode(BOT, auth(view))).toEqual({ desktopAttached: false });
+  expect(probe).toHaveBeenCalledExactlyOnceWith(expect.any(String), 250);
+  probe.mockRejectedValueOnce(new Error("probe unreachable"));
+  expect(await screens.mode(BOT, auth(view))).toEqual({ desktopAttached: false });
+  attached = true;
+  expect(await screens.mode(BOT, auth(view))).toEqual({ instance });
+  attached = false;
+  expect(await screens.mode(BOT, auth(view))).toEqual({ desktopAttached: false });
+  const result = await screens.asset(BOT, auth({ ...scope, instance, purpose: "relay", mode: "view" }), "embed.html", new AbortController().signal);
+  expect(result).toBeNull();
+  expect(await screens.mode(BOT, auth({ ...scope, instance, purpose: "renew" }))).toBeNull();
+  expect(calls.filter((call) => call.startsWith("startDesktop "))).toEqual([]);
+  now = scope.expiresAt;
+  expect(await screens.mode(BOT, auth(view))).toBeNull();
+});
+
+test("concurrent explicit opens share one start and a legacy view starts an off desktop", async () => {
+  const { engine, calls } = memoryEngine();
+  const computers = service(engine);
+  await computers.ensure(BOT, ensureOf(1, 1));
+  const key = "screen-key".repeat(4);
+  const now = 1_800_000_000_000;
+  function barrier() {
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => { release = resolve; });
+    return { reached, release };
+  }
+  const started = barrier();
+  const finish = barrier();
+  const secondTargetChecked = barrier();
+  let secondChecks = 0;
+  let openingSecond = false;
+  let attached = false;
+  const attach = vi.fn(async () => {
+    started.release();
+    await finish.reached;
+    attached = true;
+    return true;
+  });
+  const screens = createSupervisorScreens(config, engine, key, () => now, () => {
+    if (openingSecond && ++secondChecks === 2) secondTargetChecked.release();
+    return false;
+  }, { probe: async () => attached, attach });
+  const scope = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, generation: 1, expiresAt: now + 20_000 };
+  const open = (sessionId: string) => screens.mode(BOT, `Bearer ${signScreenToken(key, { ...scope, sessionId, purpose: "session", action: "view" })}`);
+  const first = open(BOT);
+  await started.reached;
+  openingSecond = true;
+  const second = open(OTHER_BOT);
+  await secondTargetChecked.reached;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const startsWhileWaiting = attach.mock.calls.length;
+  finish.release();
+  expect(startsWhileWaiting).toBe(1);
+  const result = await first;
+  expect(result).toEqual({ instance: expect.any(String) });
+  expect(await second).toEqual(result);
+  expect(attach).toHaveBeenCalledOnce();
+  attached = false;
+  expect(await open(BOT)).toEqual(result);
+  expect(attach).toHaveBeenCalledTimes(2);
+  expect(calls.filter((call) => call.startsWith("startDesktop "))).toHaveLength(2);
 });
 
 test("screen mode and relay enforce purpose, owner, bot, generation, boot and active control", async () => {
@@ -1281,19 +1416,17 @@ describe("Team Computer", () => {
     const ownerClaim = { ...ownerScope, instance: containers.get(owner.providerRef)!.instance, purpose: "session", action: "control" } as const;
     const memberClaim = { ...memberScope, instance: containers.get(member.providerRef)!.instance, purpose: "session", action: "control" } as const;
     const mode = (claim: ScreenClaims) => screens.mode(BOT, `Bearer ${signScreenToken(key, claim)}`);
-    const ownerMode = await mode(ownerClaim);
-    const memberMode = await mode(memberClaim);
-    expect(ownerMode?.instance).toBe(containers.get(owner.providerRef)?.instance);
-    expect(memberMode?.instance).toBe(containers.get(member.providerRef)?.instance);
-    expect(memberMode?.instance).not.toBe(ownerMode?.instance);
+    expect(await mode(ownerClaim)).toEqual({ instance: ownerClaim.instance });
+    expect(await mode(memberClaim)).toEqual({ instance: memberClaim.instance });
+    expect(memberClaim.instance).not.toBe(ownerClaim.instance);
     expect(await mode({ ...memberClaim, ownerKey: OWNER })).toBeNull();
-    expect(await mode({ ...memberScope, purpose: "renew", instance: ownerMode!.instance })).toBeNull();
+    expect(await mode({ ...memberScope, purpose: "renew", instance: ownerClaim.instance })).toBeNull();
     containers.get(member.providerRef)!.running = false;
     const next = await computers.ensure(BOT, { ...memberRequest, fence: 2 });
     expect(next.token).not.toBe(member.token);
     expect(await mode(memberClaim)).toBeNull();
-    expect(await mode({ ...memberScope, purpose: "renew", instance: memberMode!.instance })).toBeNull();
-    expect(await mode({ ...ownerScope, purpose: "renew", instance: ownerMode!.instance })).toBeTruthy();
+    expect(await mode({ ...memberScope, purpose: "renew", instance: memberClaim.instance })).toBeNull();
+    expect(await mode({ ...ownerScope, purpose: "renew", instance: ownerClaim.instance })).toBeTruthy();
   });
 
   test("partners share a machine and shared volume with distinct workspaces, desktop profiles and egress", async () => {

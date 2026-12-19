@@ -6,9 +6,9 @@ import { createBackgroundJobPool, createPostgresReconciliationLeadership, Graphi
 import { backgroundJobKey, ThreadHistoryResponseSchema } from "@ownbot/contracts";
 import { compareProjection } from "@ownbot/core";
 import {
-  archiveBot, archiveThread, botDeliveries, claimRunLease, createBot, createDb, createRun, createThread, deleteUsersByIds,
+  archiveBot, archiveThread, beginHostDrain, botDeliveries, claimRunLease, countRunningHostRuns, createBot, createDb, createRun, createThread, deferBackgroundJob, deleteUsersByIds, endHostDrain,
   dispatchBotDelivery, ensureLocalBotInbox, getBotDeliveryForThread, getRunForThreadUser, isCurrentBackgroundJob, jobOutbox,
-  finishRun, listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents,
+  finishRun, listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents, readHostDrain,
   ensureDefaultPolicy, externalEffects, insertPolicyRule, publishJobOutboxBatch, interruptBotWork, listSteerableDeliveries, queueBotDelivery, readBotDeliveryReceipt, recordEffect, requestRunStop, type DatabaseHandle,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -636,6 +636,92 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       expect.objectContaining({ toolCallId: "after", status: "completed", argsFingerprint: argumentsFingerprint(text) }),
     ]));
     expect(await db.select().from(botDeliveries).where(eq(botDeliveries.userId, userId))).toHaveLength(1);
+  });
+
+  test.each([false, true])("preserves queued runs through a drain (worker starts drained: %s)", async (startsDrained) => {
+    const report = vi.fn();
+    const pool = createBackgroundJobPool({ connectionString: scratch.url, report });
+    const publisher = new GraphileJobPublisher(pool, report);
+    const owner = crypto.randomUUID();
+    const begin = () => beginHostDrain(handle.db, { reason: "update", owner, ttlMs: 60_000 });
+    const drainObserved = deferred();
+    const host = new GraphileJobWorkerHost(pool, {
+      isCurrent: (receipt) => isCurrentBackgroundJob(handle.db, receipt), report, onFatal: vi.fn(), concurrency: 1,
+      drain: {
+        async isActive() {
+          const active = Boolean(await readHostDrain(handle.db));
+          if (active) drainObserved.resolve();
+          return active;
+        },
+        defer: (receipt) => deferBackgroundJob(handle.db, receipt),
+      },
+    });
+    const script = scriptedRuntime();
+    const entered = deferred();
+    const finish = deferred();
+    const completed = new Map<string, ReturnType<typeof deferred>>();
+    const responses: Response[] = [];
+    const handlers = worker(script.runtime);
+    const start = () => host.start({
+      ...handlers,
+      async "run.continue"(payload, receipt) {
+        await handlers["run.continue"](payload, receipt);
+        completed.get(payload.runId)?.resolve();
+      },
+    });
+    const queueChat = async (botId: string, target: string) => {
+      const { runId, response } = await submit(botId, target);
+      responses.push(response);
+      completed.set(runId, deferred());
+      const queuedJob = { name: "run.continue", payload: { userId, threadId: target, runId } } as const;
+      const { receipt } = await job(backgroundJobKey(queuedJob));
+      await publisher.enqueue({ job: queuedJob, receipt }, { availableAt: new Date(0), maxAttempts: 10 });
+      return { scope: queuedJob.payload, receipt };
+    };
+    try {
+      let first: Awaited<ReturnType<typeof queueChat>> | undefined;
+      if (startsDrained) {
+        expect(await begin()).toBeDefined();
+      } else {
+        script.next(async ({ runId }, sink) => {
+          entered.resolve();
+          await finish.promise;
+          await sink({ type: "run.completed", payload: { threadId, runId } });
+        });
+        first = await queueChat(recipientId, threadId);
+        await start();
+        await entered.promise;
+        expect(await begin()).toBeDefined();
+        expect(await countRunningHostRuns(handle.db)).toBe(1);
+      }
+      script.next(async ({ runId }, sink) => { await sink({ type: "run.completed", payload: { threadId: source, runId } }); });
+      const queued = await queueChat(senderId, source);
+      if (first) {
+        finish.resolve();
+        await completed.get(first.scope.runId)!.promise;
+        expect(await getRunForThreadUser(handle.db, first.scope)).toMatchObject({ status: "completed" });
+        const stored = (await loadThreadEvents(handle.db, first.scope)).filter((event) => event.runId === first.scope.runId);
+        expect(stored[0]?.type).toBe("RUN_STARTED");
+        expect(stored.slice(1).some((event) => event.type === "RUN_FINISHED")).toBe(true);
+      }
+      if (startsDrained) await start();
+      await drainObserved.promise;
+      const queuedJob = await pool.query("select attempts from graphile_worker.jobs where key = $1", [queued.receipt.key]);
+      expect(queuedJob.rows).toEqual([{ attempts: 0 }]);
+      expect(await getRunForThreadUser(handle.db, queued.scope)).toMatchObject({ status: "queued" });
+      expect(await countRunningHostRuns(handle.db)).toBe(0);
+      await endHostDrain(handle.db, owner);
+      await host.refreshDrain();
+      await completed.get(queued.scope.runId)!.promise;
+      expect(await getRunForThreadUser(handle.db, queued.scope)).toMatchObject({ status: "completed" });
+    } finally {
+      finish.resolve();
+      await host.stop();
+      await endHostDrain(handle.db, owner);
+      await Promise.all(responses.map((response) => response.body?.cancel()));
+      await publisher.close();
+      await pool.end();
+    }
   });
 
   test("runs a durable bot job through Graphile after the initial publisher is gone", async () => {

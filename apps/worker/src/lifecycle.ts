@@ -42,6 +42,7 @@ export function createWorkerLifecycle(deps: {
   listen?: DatabaseHandle["listen"];
   workerId: string;
   worker: Pick<ReturnType<typeof createRunWorker>, "start" | "stop">;
+  refreshDrain?(): Promise<void>;
   outbox: Pick<ReturnType<typeof createJobReconciler>, "start" | "stop">;
   messaging: Pick<ReturnType<typeof createMessagingDeliveryService>, "reconcile" | "stop">;
   sandbox?: Pick<SandboxLifecycle, "reapIdle">;
@@ -85,6 +86,7 @@ export function createWorkerLifecycle(deps: {
   }
 
   const heartbeat = () => heartbeating ??= heartbeatWorker(db, workerId, true)
+    .then(() => deps.refreshDrain?.())
     .finally(() => { heartbeating = undefined; });
 
   const sweep = () => sweeping ??= (async () => {

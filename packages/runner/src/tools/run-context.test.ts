@@ -75,10 +75,20 @@ test("remote discovery indexes only tools in the remote policy catalog", async (
   const at = runTools({ remote: true, connectors: [], policy: defaultPolicy({
     personalRules: [{ id: "deny-title", effect: "deny", botId: null, label: "Deny title changes", match: { tools: ["rename_thread"] } }],
   }), mode: "always_allow", initiator: "person" });
-  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", "task_create", "task_propose_done", "task_update", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
+  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", "task_create", "task_update", "task_continue", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
   expect(await browse(at, TOOL_SEARCH, { query: "get_current_time" })).toMatchObject({ tools: [{ id: "get_current_time" }] });
   expect(await browse(at, TOOL_SEARCH, { query: "rename_thread" })).toMatchObject({ tools: [] });
   expect(await browse(at, TOOL_SEARCH, { query: "run_command" })).toMatchObject({ tools: [] });
+});
+
+test("the continuation follows task update visibility for every runtime", () => {
+  for (const runtime of [{}, { cli: true }, { remote: true }]) {
+    for (const personalTask of [true, false]) {
+      const { offered } = runTools({ ...runtime, personalTask, connectors: [], policy: allow, initiator: "person" });
+      expect(offered.has("task_update")).toBe(personalTask);
+      expect(offered.has("task_continue")).toBe(personalTask);
+    }
+  }
 });
 
 test("remote private chat can discover history while group work and external senders cannot", async () => {
@@ -269,4 +279,15 @@ describe("run tool context", () => {
     expect(() => context([entry("same"), entry("same")])).toThrow("duplicate");
     expect(() => context([entry(TOOL_CALL)])).toThrow("reserved");
   });
+});
+
+test("a run that can use the browser learns that other conversations share it", () => {
+  const base = createToolRegistry({ sandbox: { providerKind: "docker" } as never });
+  for (const cli of [false, true]) {
+    const { instructions, offered } = runTools({ base, connectors: [], policy: defaultPolicy(), initiator: "person", hasLease: true, cli });
+    expect([...offered]).toContain("browser_navigate");
+    expect(instructions.split("Only one conversation uses it at a time.")).toHaveLength(2);
+    expect(instructions).toContain("If a tool returns in_use");
+    expect(instructions).toContain("Do not sign out unless asked");
+  }
 });

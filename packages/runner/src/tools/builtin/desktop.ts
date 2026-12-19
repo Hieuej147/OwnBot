@@ -2,24 +2,32 @@ import { SandboxUnavailableError, type ActionPermit } from "@ownbot/adapter-kit"
 import { checkWebUrl, SecretStoreError, webHost } from "@ownbot/adapters";
 import {
   DesktopActSchema, DesktopBrowserActSchema, DesktopEmptySchema, DesktopNavigateSchema, DesktopSnapshotSchema,
-  type DesktopDispatch, type DesktopResult, normalizeMemorySite, redactCliOutput,
+  type DesktopDispatch, type DesktopResult, computerTurnLane, normalizeMemorySite, redactCliOutput,
 } from "@ownbot/contracts";
 import { botMemoriesForSite, getMessagingRunSource, isChannelExecutionThread } from "@ownbot/db";
 import type { z } from "zod";
-import { SandboxBusyError, type SandboxLifecycle } from "../../sandbox/lifecycle.ts";
+import { SandboxBusyError, type ComputerSession, type SandboxLifecycle } from "../../sandbox/lifecycle.ts";
 import type { WebsiteLoginStore } from "../../services/website-logins.ts";
 import { defineTool } from "../define-tool.ts";
 import type { RegisteredTool, ToolCallContext } from "../types.ts";
 
 const navigation = DesktopNavigateSchema.extend({ url: DesktopNavigateSchema.shape.url.refine((url) => checkWebUrl(url) !== null, "Expected a public HTTP(S) URL") });
 
+const SHARED_BROWSER = [
+  "Use the browser in chats and tasks whenever the work needs it. Only one conversation uses it at a time.",
+  "If a tool returns in_use, keep working on something else or try again later. Do not loop.",
+  "Website logins are shared. Do not sign out unless asked.",
+].join(" ");
+
 type ToolOperation = Exclude<DesktopDispatch, { command: "act" }> | ({ command: "act" } & z.infer<typeof DesktopBrowserActSchema>);
+type DesktopToolResult = (DesktopResult & { resourceNote?: string }) | { error: "in_use"; message: string };
+const HANDOFF_NOTE = "Another conversation may have changed the page. Use a fresh browser snapshot before acting on elements, or computer_observe before using pixel coordinates.";
 
 /**
  * A page the bot opened can carry up to five searchable memories about its host or a parent
  * domain. Group work receives no site memories.
  */
-async function withSiteMemories(result: DesktopResult, context: ToolCallContext): Promise<DesktopResult | (DesktopResult & { siteMemories: unknown[]; siteMemoriesNote: string })> {
+async function withSiteMemories(result: DesktopToolResult, context: ToolCallContext) {
   if (context.omitSiteMemories || !("url" in result) || result.ok !== true) return result;
   const host = normalizeMemorySite(result.url);
   if (!host) return result;
@@ -35,36 +43,62 @@ async function withSiteMemories(result: DesktopResult, context: ToolCallContext)
 }
 
 export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<WebsiteLoginStore, "fill">): RegisteredTool[] {
-  const execute = async (operation: ToolOperation, permit: ActionPermit, context: ToolCallContext): Promise<DesktopResult> => {
+  const dispatch = async (operation: ToolOperation, permit: ActionPermit, context: ToolCallContext,
+    { computer, provider, context: sandbox, markWorkspacePending }: ComputerSession): Promise<DesktopResult> => {
+    if (!provider.desktop) throw new SandboxUnavailableError();
+    if (operation.command !== "act") {
+      if (operation.command === "navigate" || operation.command === "actions" || operation.command === "takeover" ||
+          (operation.command === "observe" && operation.save)) await markWorkspacePending();
+      if (operation.command !== "takeover") return provider.desktop(computer, operation, permit, sandbox);
+      const resumeIdle = context.waitForPerson?.();
+      try {
+        return await provider.desktop(computer, operation, permit, sandbox);
+      } finally {
+        resumeIdle?.();
+      }
+    }
+    const actions: Extract<DesktopDispatch, { command: "act" }>["actions"] = [];
+    try {
+      for (const action of operation.actions) {
+        if (action.kind !== "fill_secret") {
+          actions.push(action);
+          continue;
+        }
+        if (!logins) return { error: "action_refused" };
+        const fill = await logins.fill({ userId: context.userId, botId: context.botId }, action.secret, action.field);
+        actions.push({ kind: action.kind, ref: action.ref, fill });
+      }
+    } catch (error) {
+      if (error instanceof SecretStoreError) return { error: "action_refused" };
+      throw error;
+    }
+    await markWorkspacePending();
+    return provider.desktop(computer, { command: "act", actions }, permit, sandbox);
+  };
+
+  const execute = async (operation: ToolOperation, permit: ActionPermit, context: ToolCallContext): Promise<DesktopToolResult> => {
     context.redeem(permit);
     try {
-      return await lifecycle.run({
+      return await lifecycle.run<DesktopToolResult>({
         userId: context.userId, botId: context.botId, threadId: context.threadId, runId: context.runId,
         signal: context.signal, ttlMs: operation.command === "takeover" ? 210_000 : 100_000, reuseAgent: true,
-      }, permit, async ({ computer, provider, context: sandbox, markWorkspacePending }) => {
-        if (!provider.desktop) throw new SandboxUnavailableError();
-        if (operation.command !== "act") {
-          if (operation.command === "navigate" || operation.command === "actions" || operation.command === "takeover" ||
-              (operation.command === "observe" && operation.save)) await markWorkspacePending();
-          return provider.desktop(computer, operation, permit, sandbox);
+        resource: {
+          name: "desktop", lane: context.resourceLane ?? computerTurnLane(context), pauseIdle: context.waitForPerson,
+          inUse: (message) => ({ error: "in_use", message }),
+        },
+      }, permit, async (session) => {
+        const { resource } = session;
+        const note = resource?.changed ? { resourceNote: HANDOFF_NOTE } : {};
+        if (operation.command === "actions" && resource?.needsRefresh("pixels")) {
+          return { error: "action_refused", message: "Use computer_observe before sending desktop actions.", ...note };
         }
-        const actions: Extract<DesktopDispatch, { command: "act" }>["actions"] = [];
-        try {
-          for (const action of operation.actions) {
-            if (action.kind !== "fill_secret") {
-              actions.push(action);
-              continue;
-            }
-            if (!logins) return { error: "action_refused" };
-            const fill = await logins.fill({ userId: context.userId, botId: context.botId }, action.secret, action.field);
-            actions.push({ kind: action.kind, ref: action.ref, fill });
-          }
-        } catch (error) {
-          if (error instanceof SecretStoreError) return { error: "action_refused" };
-          throw error;
+        if (operation.command === "act" && resource?.needsRefresh("elements")) {
+          return { error: "stale_ref", message: "Take a fresh browser_snapshot before acting on elements.", ...note };
         }
-        await markWorkspacePending();
-        return provider.desktop(computer, { command: "act", actions }, permit, sandbox);
+        const result = await dispatch(operation, permit, context, session);
+        if (operation.command === "observe" && !operation.save && "image" in result) resource?.confirm("pixels");
+        if ((operation.command === "navigate" || operation.command === "snapshot") && "elements" in result) resource?.confirm("elements");
+        return { ...result, ...note };
       });
     } catch (error) {
       if (error instanceof SandboxBusyError) return { error: "busy" };
@@ -75,6 +109,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
   return [
     defineTool({
       name: "browser_navigate", description: 'Open a public HTTP(S) URL in the visible browser tab. Return element refs when ready, or completed downloads (including PDFs) saved in /workspace. If the result includes fallback "computer_act", use computer_observe and computer_act.',
+      guidance: [SHARED_BROWSER],
       inputSchema: navigation, intent: "fetch", recordsEffect: true,
       describe: ({ url }) => ({ host: webHost(new URL(url)) }),
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "navigate", ...args }, permit, context), context),
@@ -86,6 +121,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
     }),
     defineTool({
       name: "browser_act", description: 'Click, fill, type at the caret, or set a file input from /workspace using refs from the latest page snapshot. Frame origins appear next to frame controls. Completed downloads are saved in /workspace. Use fill_secret with a saved login name and field label to enter a credential on its saved site. Ask the owner to save logins in settings and never ask for a password in chat. If the result includes fallback "computer_act", use computer_observe and computer_act.',
+      guidance: [SHARED_BROWSER],
       inputSchema: DesktopBrowserActSchema, intent: "write", describe: () => ({}),
       execute: async (args, permit, context) => withSiteMemories(await execute({ command: "act", ...args }, permit, context), context),
     }),
@@ -101,6 +137,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
     }),
     defineTool({
       name: "computer_act", description: "Interact with the desktop using pixel coordinates, clicks, scrolling, typing and key combinations. Use open_app with app browser to focus or open the managed browser.",
+      guidance: [SHARED_BROWSER],
       inputSchema: DesktopActSchema, intent: "write", describe: () => ({}),
       execute: (args, permit, context) => execute({ command: "actions", ...args }, permit, context),
     }),

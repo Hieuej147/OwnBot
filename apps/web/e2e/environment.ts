@@ -60,3 +60,5 @@ export const SKILL_PLUGIN_ABSENT = "The OwnBot skill plugin is absent.";
 
 export const TASK_REVIEW_BRIEF = "Prepare the sample review packet.";
 export const TASK_REVIEW_RESULT = "The sample packet is ready.";
+export const TASK_DELEGATE_PROMPT = "Please start a task to review the sample packet.";
+export const TASK_DELEGATE_TITLE = "Review the sample packet";

@@ -53,7 +53,7 @@ function ReadMarker({ id, history }: { id: string; history: ThreadHistoryRespons
 }
 
 /** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
-export default function Chat({ bot, motion, threadId, waitingApproval, groupChat, taskThread, readOnly }: {
+export default function Chat({ bot, motion, threadId, waitingApproval, groupChat, taskThread, readOnly, beforeComposer }: {
   bot: Bot;
   motion: AvatarMotionId;
   threadId: string | undefined;
@@ -61,6 +61,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
   groupChat?: boolean;
   taskThread?: boolean;
   readOnly?: boolean;
+  beforeComposer?: React.ReactNode;
 }) {
   const { data, isFetchedAfterMount, isError } = useChatHistory(threadId, false, true);
   const secretRequests = useSecretRequests();
@@ -90,9 +91,9 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
                 ))}
                 <LiveSteered />
                 <BotMailbox />
-                <ThreadActivity bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
+                <ThreadActivity threadId={threadId} bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
               </TurnStepsProvider>
-              <RunErrorNotice />
+              {!taskThread && <RunErrorNotice />}
               {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
             </div>
           </ThreadPrimitive.Viewport>
@@ -104,6 +105,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
             <SecretRequestCard key={request.id} request={request} answer={secretRequests.answer} />
           ))}
           <AwaitingReplies />
+          {beforeComposer}
           {!readOnly && <Composer opening={opening} busyMessageMode={bot.busyMessageMode} groupChat={groupChat}
             canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />}
         </div>

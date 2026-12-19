@@ -1,9 +1,10 @@
-import { publishTasksChange, recordTaskThreadActivity } from "./task-activity.ts";
+import { getThreadTask, publishTasksChange } from "./task-activity.ts";
 import { stageMobilePush } from "./mobile-push.ts";
 import { and, count, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
-import { botWaits, bots, channelBotThreads, messages, runs, schedules, tasks, threads } from "../schema.ts";
+import { botWaits, bots, channelBotThreads, messages, runs, schedules, threads } from "../schema.ts";
 import { TERMINAL_RUN_STATUSES } from "./run-result.ts";
+import { lockTaskReportOrigin, recordTaskNeedsInput } from "./task-reports.ts";
 
 export const BOT_WAIT_LIMIT: number = 17;
 const REQUEST_MAX = 16_384;
@@ -42,6 +43,9 @@ async function latestRequest(tx: DbTransaction, input: { userId: string; botId: 
  */
 export async function openBotWait(db: Db, input: { userId: string; botId: string; threadId: string; runId: string; note: string; scheduleId?: string }): Promise<OpenBotWaitResult> {
   return db.transaction(async (tx) => {
+    const task = await getThreadTask(tx, input);
+    // A turn in the origin can lock its thread before it looks up the same bot to create a task.
+    if (task?.originThreadId) await lockTaskReportOrigin(tx, input.userId, task.originThreadId);
     // The bot's row orders concurrent opens, so the limit holds.
     const [bot] = await tx.select({ id: bots.id }).from(bots)
       .where(and(eq(bots.id, input.botId), eq(bots.userId, input.userId), isNull(bots.archivedAt)))
@@ -73,8 +77,7 @@ export async function openBotWait(db: Db, input: { userId: string; botId: string
       userId: input.userId, botId: input.botId, scheduleId: input.scheduleId ?? null, requestThreadId: input.threadId,
       requestText: request, note: input.note,
     }).returning();
-    await recordTaskThreadActivity(tx, input);
-    const [task] = await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.userId, input.userId), eq(tasks.executionThreadId, input.threadId)));
+    await recordTaskNeedsInput(tx, input);
     if (task) await stageMobilePush(tx, { userId: input.userId, threadId: input.threadId, subjectId: wait!.id, kind: "waiting" });
     return { status: "opened", wait: wait!, open: open!.n + 1 };
   });

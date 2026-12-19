@@ -20,6 +20,7 @@ const takeoverId = "44444444-4444-4444-8444-444444444444";
 function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[0]["canUseComputer"],
   recovery?: Pick<NonNullable<Parameters<typeof createSandboxScreenService>[2]>, "workspaceFiles" | "maintain">) {
   const claims: Array<ReturnType<typeof verifyScreenToken>> = [];
+  let desktop: "off" | "on" | "unreachable" = "off";
   let frames = 0;
   const auditScreenshot = vi.fn(async () => {});
   const markUploadPending = vi.fn(async () => {});
@@ -29,6 +30,10 @@ function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[
   const transport: typeof fetch = async (input, init) => {
     const claim = verifyScreenToken(key, new Headers(init?.headers).get("authorization")!.slice(7), now);
     claims.push(claim);
+    if (claim?.purpose === "view-if-attached") {
+      if (desktop === "unreachable") throw new Error("probe unreachable");
+      return Response.json(desktop === "on" ? { instance } : { desktopAttached: false });
+    }
     if (claim?.purpose === "takeover-list") return Response.json({ items: [
       { botId, generation: 8, takeoverId }, { botId: other, generation: 8, takeoverId },
     ] });
@@ -65,7 +70,7 @@ function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[
   const service = createSandboxScreenService({
     ownsBot: async (scope) => scope.userId === userId && scope.botId === botId,
     canUseComputer, auditScreenshot, markUploadPending, auditUpload, commandEvents,
-    generation, panelStatus: async () => ({ state: "running" }), audit, auditDownload, fetch: transport, now: () => now,
+    generation, panelStatus: async () => ({ state: "running", generation: 8 }), audit, auditDownload, fetch: transport, now: () => now,
   }, { key, origin, deployment: "test", supervisorUrl: "http://127.0.0.1:4300" }, lifecycle);
   const app = new Hono();
   app.use("*", async (c, next) => {
@@ -92,8 +97,49 @@ function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[
   const screenshot = (actor: string, capability: string) => owner(actor, botId, "screen/screenshot", {
     method: "POST", headers: { "x-ownbot-screen-capability": capability },
   });
-  return { get, post, owner, screenshot, claims, generation, audit, auditDownload, auditScreenshot, markUploadPending, auditUpload, commandEvents, lifecycle, service };
+  return { get, post, owner, screenshot, claims, generation, audit, auditDownload, auditScreenshot, markUploadPending, auditUpload, commandEvents, lifecycle, service,
+    setDesktop(value: typeof desktop) { desktop = value; } };
 }
+
+test("legacy mobile status and view retain their exact response shapes", async () => {
+  const { get, post, claims } = harness();
+  const response = await get(userId, `/api/bots/${botId}/sandbox/screen/status`);
+  expect(await response.json()).toEqual({ state: "running", generation: 8 });
+  expect(claims).toEqual([]);
+  const view = await post(userId, botId, "view");
+  expect(view.status).toBe(200);
+  const raw = await view.json();
+  expect(raw).toEqual({ mode: "view", expiresAt: new Date(now + SCREEN_TTL_MS).toISOString(), url: expect.any(String) });
+  expect(ScreenSessionSchema.parse(raw).mode).toBe("view");
+  expect(claims.at(-1)).toMatchObject({ purpose: "session", action: "view" });
+});
+
+test("opt-in screen status and view use the supervisor's attached desktop and hide other bots", async () => {
+  const { get, post, owner, claims, setDesktop } = harness();
+  const status = `/api/bots/${botId}/sandbox/screen/status?desktop=1`;
+  for (const denied of [await get(other, status), await post(other, botId, "view?ifAttached=1"), await post(userId, botId, "view?ifAttached=0"),
+    await post(userId, "invalid", "view?ifAttached=1"), await post(userId, other, "view?ifAttached=1")]) {
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toEqual({ error: "not_found" });
+  }
+  expect(claims).toEqual([]);
+  expect(await (await get(userId, status)).json()).toEqual({ state: "running", generation: 8, desktopAttached: false });
+  const off = await post(userId, botId, "view?ifAttached=1");
+  expect(off.status).toBe(200);
+  expect(await off.json()).toBeNull();
+  expect((await owner(userId, botId, "terminal", { method: "POST" })).status).toBe(200);
+  expect((await owner(userId, botId, "files")).status).toBe(200);
+  expect(claims.filter((claim) => claim?.purpose === "instance")).toHaveLength(2);
+  expect(claims.some((claim) => claim?.purpose === "session")).toBe(false);
+  setDesktop("unreachable");
+  expect(await (await get(userId, status)).json()).toEqual({ state: "running", generation: 8, desktopAttached: false });
+  setDesktop("on");
+  expect(await (await get(userId, status)).json()).toEqual({ state: "running", generation: 8, desktopAttached: true });
+  const on = await post(userId, botId, "view?ifAttached=1");
+  expect(on.status).toBe(200);
+  expect(ScreenSessionSchema.parse(await on.json()).mode).toBe("view");
+  expect(claims.at(-1)).toMatchObject({ purpose: "view-if-attached", userId, botId, generation: 8 });
+});
 
 test("parity screenshot downloads a fresh private frame and audits only metadata", async () => {
   const { post, screenshot, auditScreenshot, claims } = harness();
@@ -384,7 +430,7 @@ describe("bot screen routes", () => {
       expect(await masked.json()).toEqual({ error: "not_found" });
     }
     const status = await get(userId, `/api/bots/${botId}/sandbox/screen/status`);
-    expect(await status.json()).toEqual({ state: "running" });
+    expect(await status.json()).toEqual({ state: "running", generation: 8 });
     const pending = (actor: string) => get(actor, "/api/sandbox/takeovers");
     expect(await (await pending(userId)).json()).toEqual({ items: [{ botId, takeoverId }] });
     expect(claims.at(-1)).toEqual({ purpose: "takeover-list", userId, expiresAt: now + 10_000 });

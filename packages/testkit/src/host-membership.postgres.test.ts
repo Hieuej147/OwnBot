@@ -9,7 +9,7 @@ import {
 import {
   auditEvents, claimBotComputer, claimHostOwner, claimIdleBotComputers, createBot, createCliApproval, createMcpServer, createRun, createThread, getBotComputer,
   getThreadForUser, hasSharedCliAccess, hostDeviceKeys, hostInvitations, insertAuditEvent, insertPolicyRule, listGrantedMcpServers,
-  markBotComputerWorkspacePending, mcpMemberCredentials, messages, mobilePushTokens, putBotMcpGrant, recordBotComputer, releaseBotComputer, sessions, users,
+  markSessionWorkspacePending, startBootedBotComputerSession, mcpMemberCredentials, messages, mobilePushTokens, putBotMcpGrant, recordBotComputer, releaseBotComputer, sessions, users,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { computerOwnerKey, createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -347,6 +347,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect(await getBotComputer(db, ownerScope)).toEqual(ownerRuntime);
 
     expect((await call(owner, "PUT", botGrant(bot.id), { level: "chat" })).status).toBe(204);
+    // The revoked runtime is removed before a restored grant may start a new one.
+    await expect(lifecycle.start(scope, "wake")).rejects.toThrow("busy");
+    expect(await lifecycle.reapIdle(new AbortController().signal)).toBe(1);
     await lifecycle.start(scope, "wake");
     expect(provision.mock.calls[2]?.[0]).toMatchObject({ generation: 2, teamKey: ownerRequest?.teamKey, teamShared: true });
     await lifecycle.stop(scope);
@@ -489,6 +492,11 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     if (typeof memberClaim === "string") throw new Error("Member must have a Team claim");
     const held = { ...scope, owner: memberClaim.owner, fence: memberClaim.fence, generation: memberClaim.row.generation, now };
     expect(await recordBotComputer(db, { ...held, state: "running", providerRef: "offboarded-member-container" })).toBe(true);
+    const computerSession = await startBootedBotComputerSession(db, {
+      ...scope, id: crypto.randomUUID(), providerKind: "docker", lane: "interactive", cliLimit: 3,
+      claim: memberClaim, sessionCapacity: 3, teamAccess: true, leaseMs: 60_000, now,
+    });
+    if (!computerSession) throw new Error("Expected a member computer session");
     const device = HostDeviceCreatedSchema.parse(await (await call(member, "POST", "/api/me/devices", { name: "Phone" })).json());
     const bearer = { Authorization: `Bearer ${device.key}` };
     expect((await call(owner, "POST", "/api/me/leave")).status).toBe(403);
@@ -498,8 +506,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect((await call(owner, "GET", "/api/me")).status).toBe(200);
     expect(await db.select().from(mcpMemberCredentials).where(eq(mcpMemberCredentials.serverId, serverId))).toEqual([credentials[1]]);
     expect(await claim(scope, true)).toBe("not_found");
-    expect(await getBotComputer(db, scope)).toMatchObject({ dirty: true, fence: held.fence, leaseOwner: held.owner });
-    expect(await markBotComputerWorkspacePending(db, held)).toBe(false);
+    expect(await getBotComputer(db, scope)).toMatchObject({ dirty: true, revocationPending: true, fence: held.fence, leaseOwner: null });
+    expect(await markSessionWorkspacePending(db, computerSession, { ...scope, teamAccess: true, now })).toBe(false);
     expect(await claim(privateScope)).toBe("not_found");
     expect(await getBotComputer(db, privateScope)).toBeUndefined();
     expect((await call(owner, "POST", `${personPath()}/restore`)).status).toBe(204);

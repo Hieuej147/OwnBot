@@ -1,4 +1,5 @@
 // Adapted from Rakazo (packages/adapters/src/runs/wakeups/wakeup.ts), Apache-2.0. Modified by OwnBot contributors.
+import { EventEmitter } from "node:events";
 import { type BackgroundJobHandlers, type JobPublisher, type JobReceipt, type JobTransaction, type JobWorkerHost, type QueuedJob, JobReceiptSchema, QueuedJobSchema, type ReconciliationLeadership } from "@ownbot/adapter-kit";
 import { Logger, makeWorkerUtils, run, type Runner, type WorkerUtils } from "graphile-worker";
 import { Pool, type PoolClient } from "pg";
@@ -88,32 +89,77 @@ export class GraphileJobPublisher implements JobPublisher {
   }
 }
 
+function pause(): { promise: Promise<void>; resolve(): void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
 export class GraphileJobWorkerHost implements JobWorkerHost {
   private runner: Runner | undefined;
   private starting: Promise<void> | undefined;
   private stopping = false;
   private finished: Promise<void> = Promise.resolve();
+  private drainCheck: Promise<boolean> | undefined;
+  private drainPause: { promise: Promise<void>; resolve(): void } | undefined;
 
   constructor(private readonly pool: Pool, private readonly options: {
     isCurrent(receipt: JobReceipt): Promise<boolean>;
     report: QueueLogSink;
     onFatal(): void;
+    drain?: { isActive(): Promise<boolean>; defer(receipt: JobReceipt): Promise<void> };
     concurrency?: number;
     pollInterval?: number;
   }) {}
 
   get completion(): Promise<void> { return this.finished; }
 
+  private checkDrain(): Promise<boolean> {
+    return this.drainCheck ??= this.options.drain!.isActive().finally(() => { this.drainCheck = undefined; });
+  }
+
+  private resumeAcquisition() {
+    this.drainPause?.resolve();
+    this.drainPause = undefined;
+  }
+
+  /** The worker heartbeat wakes acquisition after the drain ends or expires. */
+  async refreshDrain(): Promise<void> {
+    if (this.drainPause && !await this.checkDrain()) this.resumeAcquisition();
+  }
+
   async start(handlers: BackgroundJobHandlers): Promise<void> {
     if (this.starting) return this.starting;
     if (this.runner) return;
     this.stopping = false;
     this.starting = (async () => {
+      const drain = this.options.drain;
+      const events = new EventEmitter() as NonNullable<Parameters<typeof run>[0]["events"]>;
+      let poolStopping = false;
+      const stopWaiting = () => { poolStopping = true; this.resumeAcquisition(); };
+      events.once("pool:gracefulShutdown", stopWaiting);
+      events.once("pool:forcefulShutdown", stopWaiting);
+      const waitForAcquisition = async () => {
+        // Graphile evaluates forbiddenFlags before every fetch. Hold idle slots without
+        // touching the runner or its active jobs, including at worker startup.
+        while (!poolStopping) {
+          if (!this.drainPause && !await this.checkDrain()) break;
+          if (poolStopping) break;
+          this.drainPause ??= pause();
+          await this.drainPause.promise;
+        }
+        return null;
+      };
       const taskList = Object.fromEntries(Object.keys(handlers).map((name) => [name, async (payload: unknown) => {
         try {
           const envelope = QueuedJobSchema.parse(payload);
           if (envelope.job.name !== name) throw new Error("Job name mismatch");
           if (!(await this.options.isCurrent(envelope.receipt))) return;
+          if (drain && await drain.isActive()) {
+            // Reoffer a fetch that crossed the drain boundary without consuming an outbox attempt.
+            await drain.defer(envelope.receipt);
+            return;
+          }
           const handler = handlers[envelope.job.name] as (input: typeof envelope.job.payload, receipt: JobReceipt) => Promise<void>;
           await handler(envelope.job.payload, envelope.receipt);
         } catch {
@@ -123,7 +169,8 @@ export class GraphileJobWorkerHost implements JobWorkerHost {
         }
       }]));
       this.runner = await run({
-        pgPool: this.pool, taskList, logger: createQueueLogger(this.options.report), noHandleSignals: true,
+        pgPool: this.pool, taskList, logger: createQueueLogger(this.options.report), noHandleSignals: true, events,
+        ...(drain ? { forbiddenFlags: waitForAcquisition } : {}),
         concurrency: this.options.concurrency ?? 4, pollInterval: this.options.pollInterval ?? 500,
         // The disabled batcher does not await completeJob; the enabled batcher flushes on stop.
         preset: { worker: { completeJobBatchDelay: 0, failJobBatchDelay: 0 } },

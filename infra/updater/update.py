@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "infra/compose"))
@@ -37,6 +38,8 @@ ASSIGNMENT = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Z][A-Z0-9_]*)[ \t]*=(.*)")
 GOOGLE_KEYS = ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET")
 PULL_ATTEMPTS = 4
 PULL_RETRY_SECONDS = (15, 30, 60)
+DRAIN_SCRIPT = "apps/server/src/scripts/host-drain.ts"
+DRAIN_WAIT_SECONDS = 30 * 60
 # Registry blob URLs carry signed query strings; keep only the scheme, host, and path.
 SIGNED_URL = re.compile(r"""(https?://)(?:[^\s/@"']*@)?([^\s?#"']*)(?:[?#][^\s"']*)?""")
 TERMINAL_CONTROL = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -179,7 +182,7 @@ def start(manifest, computers):
             "Live production smoke check failed. Inspect Compose service health and HTTPS.", env=TOOL_ENV, timeout=300)
 
 
-def checkpoint(current, computers):
+def checkpoint(current, computers, drain_owner):
     RECOVERY.parent.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=RECOVERY.parent) as stage:
         directory = Path(stage) / "rollback"
@@ -187,23 +190,82 @@ def checkpoint(current, computers):
         atomic_write(directory / ".env", ENV.read_text())
         atomic_write(directory / release.ASSET, current.text)
         atomic_write(directory / "computers", "yes" if computers else "no")
+        if drain_owner:
+            atomic_write(directory / "drain-owner", drain_owner)
         directory.rename(RECOVERY)
 
 
-def rollback():
+def rollback(*, clear_drain=True):
     if not RECOVERY.is_dir():
         raise ProofError("No interrupted update is available to roll back.")
     previous = release.Manifest.parse((RECOVERY / release.ASSET).read_text())
     computers = (RECOVERY / "computers").read_text() == "yes"
-    git("switch", "--quiet", "--detach", "--no-overwrite-ignore", previous.commit)
-    atomic_write(ENV, (RECOVERY / ".env").read_text())
-    atomic_write(MANIFEST, previous.text)
-    start(previous, computers)
+    owner_file = RECOVERY / "drain-owner"
+    owner = owner_file.read_text() if clear_drain and owner_file.is_file() else None
+    try:
+        git("switch", "--quiet", "--detach", "--no-overwrite-ignore", previous.commit)
+        atomic_write(ENV, (RECOVERY / ".env").read_text())
+        atomic_write(MANIFEST, previous.text)
+        start(previous, computers)
+    finally:
+        if owner:
+            end_update_drain(stack(computers), owner)
     shutil.rmtree(RECOVERY)
     print(f"Restored the cached {previous.version} stack. Applied database migrations remain in place.")
 
 
-def apply(current, candidate):
+def drain_command(target, mode, *args, timeout=60):
+    try:
+        return subprocess.run((*target.compose, *mode, "worker", "node", DRAIN_SCRIPT, *args),
+                              stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              env=target.env, timeout=timeout, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return 6
+
+
+def wait_for_runs(target, owner, *, now, scheduled):
+    wait = 0 if now else DRAIN_WAIT_SECONDS
+    owned = False
+    while True:
+        result = drain_command(target, ("exec", "-T"), "begin", "--owner", owner, "--reason", "update",
+                               "--wait", str(wait), timeout=wait + 60)
+        if result in (1, 4, 126, 127):
+            print("The running release or worker cannot wait for running work. Continuing with the update.")
+            return True, owned or result == 4
+        if result == 0 or (result == 3 and now):
+            return True, True
+        if result != 3:
+            raise ProofError("Could not begin or renew the OwnBot update drain.")
+        owned = True
+        if scheduled:
+            print("Runs are still active. The update will be checked again at the next timer.")
+            return False, True
+        if not sys.stdin.isatty():
+            print("Runs are still active. Cancelling the update because there is no interactive terminal. Use apply --now to proceed immediately.")
+            return False, True
+        while True:
+            try:
+                answer = input("Runs are still active. [w]ait 30 more minutes, update [n]ow, or [c]ancel? ").strip().lower()
+            except EOFError:
+                answer = "c"
+            if answer in ("w", "wait"):
+                break
+            if answer in ("n", "now"):
+                return True, True
+            if answer in ("", "c", "cancel"):
+                print("OwnBot update cancelled.")
+                return False, True
+
+
+def end_update_drain(target, owner):
+    args = ("end", "--owner", owner)
+    if drain_command(target, ("exec", "-T"), *args) == 0:
+        return
+    if drain_command(target, ("run", "--rm", "--no-deps", "--pull", "never", "-T"), *args) != 0:
+        print("Could not clear the OwnBot update drain. It will expire automatically.", file=sys.stderr)
+
+
+def apply(current, candidate, *, now=False, scheduled=False):
     if git("rev-parse", "HEAD") != current.commit or git("status", "--porcelain", "--untracked-files=no"):
         raise ProofError("Use a clean checkout matching the current release manifest.")
     computers = has_computers()
@@ -214,11 +276,26 @@ def apply(current, candidate):
     verify_checkout(candidate)
     # Download first: a failed pull must not quiesce the running release for a backup.
     pull_images(candidate, computers)
-    command(("bash", str(ROOT / "apps/server/production/backup.sh"), "--quiesce"),
-            "Pre-update backup failed. Inspect the deployment backup destination and settings.",
-            env={**TOOL_ENV, **BACKUP_ENV, "DOCKER_HOST": DOCKER[2]}, timeout=3600)
+    owner = str(uuid4())
+    cleanup_drain = True
+    try:
+        proceed, cleanup_drain = wait_for_runs(target, owner, now=now, scheduled=scheduled)
+        if not proceed:
+            return
+        command(("bash", str(ROOT / "apps/server/production/backup.sh"), "--quiesce"),
+                "Pre-update backup failed. Inspect the deployment backup destination and settings.",
+                env={**TOOL_ENV, **BACKUP_ENV, "DOCKER_HOST": DOCKER[2], "OWNBOT_PRE_UPDATE_BACKUP": "1"}, timeout=3600)
+        switch_release(current, candidate, computers, pins, owner if cleanup_drain else None)
+    finally:
+        if cleanup_drain:
+            # Resolve Compose from the current checkout after startup or rollback.
+            end_update_drain(stack(computers), owner)
+    print(f"OwnBot updated to {candidate.version}.")
+
+
+def switch_release(current, candidate, computers, pins, drain_owner):
     with exclusive(BACKUP_LOCK):
-        checkpoint(current, computers)
+        checkpoint(current, computers, drain_owner)
         try:
             git("switch", "--quiet", "--detach", "--no-overwrite-ignore", candidate.commit)
             atomic_write(ENV, pins)
@@ -233,15 +310,14 @@ def apply(current, candidate):
             if isinstance(error, ProofError):
                 print(str(error), file=sys.stderr)
             try:
-                rollback()
+                rollback(clear_drain=False)
             except (ProofError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt):
                 raise ProofError("Update and rollback failed. The recovery checkpoint and pre-update backup are available.") from None
             raise ProofError("Update failed. The previous release manifest and stack were restored.") from None
         shutil.rmtree(RECOVERY)
-    print(f"OwnBot updated to {candidate.version}.")
 
 
-def update(action, version):
+def update(action, version, *, now=False):
     current = release.Manifest.parse(MANIFEST.read_text())
     target_version = version or release.latest()
     if release.stable_version(target_version) <= release.stable_version(current.version):
@@ -250,7 +326,7 @@ def update(action, version):
     candidate = release.fetch(target_version)
     release.verify_images(candidate)
     if action == "apply" or (action == "scheduled" and os.getenv("OWNBOT_UPDATE_AUTO_APPLY") == "1"):
-        apply(current, candidate)
+        apply(current, candidate, now=now, scheduled=action == "scheduled")
     elif action == "scheduled":
         command(("bash", str(ROOT / "infra/systemd/notify.sh"), "ownbot-update.service", candidate.version),
                 "Could not deliver the OwnBot update notification.")
@@ -293,7 +369,10 @@ def main():
     parser = ProofArguments(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("check", "apply"):
-        actions.add_parser(action).add_argument("version", nargs="?", help="stable version (default: latest)")
+        subparser = actions.add_parser(action)
+        subparser.add_argument("version", nargs="?", help="stable version (default: latest)")
+        if action == "apply":
+            subparser.add_argument("--now", action="store_true", help="set the drain and apply without waiting for active runs")
     for action in ("scheduled", "rollback", "start"):
         actions.add_parser(action)
     setup = actions.add_parser("bootstrap")
@@ -318,7 +397,7 @@ def main():
             target.run("pull", "--policy", "missing", "postgres", failure="Could not pull pinned Postgres.", timeout=900)
             start(manifest, computers=True)
         else:
-            update(args.action, getattr(args, "version", None))
+            update(args.action, getattr(args, "version", None), now=getattr(args, "now", False))
 
 
 if __name__ == "__main__":

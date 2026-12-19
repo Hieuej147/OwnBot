@@ -1,11 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { taskKeys } from "@ownbot/client-core";
-import type { Task, TaskActionInput, TaskScope } from "@ownbot/contracts";
+import type { TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { actOnTask, addTask, listTasks, readTask } from "../../api/tasks";
-import { stopRun } from "../../api/stop-run";
 
-export function useTasks(scope: TaskScope) {
-  return useQuery({ queryKey: taskKeys.list(scope), queryFn: () => listTasks(scope), refetchInterval: 30_000 });
+export function useTasks(scope: TaskScope, enabled = true) {
+  return useQuery({ queryKey: taskKeys.list(scope), queryFn: () => listTasks(scope), enabled, refetchInterval: 30_000 });
 }
 
 export function useTask(id: string) {
@@ -20,15 +19,11 @@ export function useCreateTask() {
   } });
 }
 
-export function useTaskAction(task: Task) {
+export function useTaskAction() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: async (action: TaskActionInput | { action: "stop" }) => {
-      if (action.action === "stop") {
-        if (task.activeRunId) await stopRun(task.threadId, task.activeRunId);
-      } else await actOnTask(task.id, action);
-    },
-    onSettled: () => { void client.invalidateQueries({ queryKey: taskKeys.all }); },
+    mutationFn: ({ id, input }: { id: string; input: TaskActionInput }) => actOnTask(id, input),
+    onSettled: () => client.invalidateQueries({ queryKey: taskKeys.all }),
   });
 }
 

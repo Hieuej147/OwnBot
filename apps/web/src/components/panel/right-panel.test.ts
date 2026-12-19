@@ -122,6 +122,9 @@ beforeEach(() => {
     if (text.endsWith(`/bots/${botId}/threads/inbox`)) return { ok: true, status: 200, json: async () => ({ thread }) } as Response;
     if (text.endsWith(`/threads/${threadId}`)) return { ok: true, status: 200, json: async () => ({ thread }) } as Response;
     if (text.endsWith(`/bots/${botId}/sandbox/screen/status`)) return { ok: true, status: 200, json: async () => computerStatus } as Response;
+    if (text.endsWith(`/bots/${botId}/sandbox/screen/status?desktop=1`)) return {
+      ok: true, status: 200, json: async () => ({ ...computerStatus, desktopAttached: false }),
+    } as Response;
     if (text.endsWith("/api/sandbox/takeovers")) return { ok: true, status: 200, json: async () => ({ items: [] }) } as Response;
     if (text.endsWith(`/bots/${botId}/sandbox/files?path=.`)) {
       return { ok: true, status: 200, json: async () => ({ entries: [], truncated: false }) } as Response;

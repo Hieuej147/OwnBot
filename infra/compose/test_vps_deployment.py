@@ -133,7 +133,7 @@ class UpdateTests(unittest.TestCase):
             with patch.object(update, "apply") as apply:
                 update.update("apply", "v1.10.0")
                 verify.assert_called_once_with(self.new)
-                apply.assert_called_once_with(self.old, self.new)
+                apply.assert_called_once_with(self.old, self.new, now=False, scheduled=False)
 
     def test_failed_image_verification_never_attempts_backup_or_apply(self):
         with patch.object(release, "fetch", return_value=self.new), patch.object(
@@ -154,11 +154,14 @@ class UpdateTests(unittest.TestCase):
                 command.reset_mock()
                 with patch.dict(update.os.environ, {"OWNBOT_UPDATE_AUTO_APPLY": "1"}):
                     update.update("scheduled", None)
-                apply.assert_called_once_with(self.old, self.new)
+                apply.assert_called_once_with(self.old, self.new, now=False, scheduled=True)
                 command.assert_not_called()
 
-    def run_apply(self, *, fail_smoke=False, fail_backup=False, fail_rollback=False):
+    def run_apply(self, *, fail_smoke=False, fail_backup=False, fail_rollback=False, drain=(0,),
+                  now=False, scheduled=False, tty=False, answers=()):
         events = []
+        results = iter(drain)
+        drain_owner = None
 
         def git(*args):
             if args[0] == "rev-parse":
@@ -169,6 +172,7 @@ class UpdateTests(unittest.TestCase):
 
         def command(args, *_options, **_kwargs):
             if args[-1] == "--quiesce":
+                self.assertEqual(_kwargs["env"]["OWNBOT_PRE_UPDATE_BACKUP"], "1")
                 events.append(("backup",))
                 if fail_backup:
                     raise ProofError("Pre-update backup failed.")
@@ -177,23 +181,94 @@ class UpdateTests(unittest.TestCase):
                 if fail_smoke and (events.count(("smoke",)) == 1 or fail_rollback):
                     raise ProofError("Live production smoke check failed.")
 
+        def drain_command(_target, mode, action, flag, owner, *args, **_options):
+            nonlocal drain_owner
+            self.assertEqual(flag, "--owner")
+            if action == "begin":
+                self.assertEqual(mode, ("exec", "-T"))
+                self.assertEqual(args[:3], ("--reason", "update", "--wait"))
+                drain_owner = drain_owner or owner
+                self.assertEqual(owner, drain_owner)
+                events.append(("drain", int(args[3])))
+                result = next(results)
+                if isinstance(result, BaseException):
+                    raise result
+                return result
+            self.assertEqual(action, "end")
+            self.assertEqual(owner, drain_owner)
+            events.append(("end",))
+            return 0
+
         target = Mock()
         target.run.side_effect = lambda *args, **_kwargs: events.append(args)
         with patch.multiple(update, git=Mock(side_effect=git), rendered=Mock(return_value="bot.example.com"),
                             require_cached_release=Mock(), stack=Mock(return_value=target),
                             has_computers=Mock(return_value=True), verify_checkout=Mock(),
-                            command=Mock(side_effect=command), pull_images=Mock(side_effect=lambda *_: events.append(("pull",)))):
+                            command=Mock(side_effect=command), pull_images=Mock(side_effect=lambda *_: events.append(("pull",))),
+                            drain_command=Mock(side_effect=drain_command)), patch.object(sys.stdin, "isatty", return_value=tty), \
+                patch("builtins.input", side_effect=answers), redirect_stdout(io.StringIO()) as stdout:
             try:
-                update.apply(self.old, self.new)
+                update.apply(self.old, self.new, now=now, scheduled=scheduled)
             except ProofError as error:
                 return events, str(error)
+            except KeyboardInterrupt:
+                return events, "interrupted"
+            finally:
+                self.apply_output = stdout.getvalue()
         return events, ""
 
     def test_failed_backup_leaves_the_running_release_untouched(self):
         events, error = self.run_apply(fail_backup=True)
         self.assertEqual(error, "Pre-update backup failed.")
-        self.assertEqual(events, [("pull",), ("backup",)])
+        self.assertEqual(events, [("pull",), ("drain", 1800), ("backup",), ("end",)])
         self.assertFalse(self.recovery.exists())
+
+    def test_timeout_can_wait_another_half_hour(self):
+        events, error = self.run_apply(drain=(3, 0), tty=True, answers=("w",))
+        self.assertEqual(error, "")
+        self.assertEqual(events[:4], [("pull",), ("drain", 1800), ("drain", 1800), ("backup",)])
+        self.assertEqual(events[-1], ("end",))
+
+    def test_timeout_can_update_now(self):
+        events, error = self.run_apply(drain=(3,), tty=True, answers=("n",))
+        self.assertEqual(error, "")
+        self.assertEqual(events[:3], [("pull",), ("drain", 1800), ("backup",)])
+        self.assertEqual(events[-1], ("end",))
+
+    def test_timeouts_cancel_or_skip_and_clear_the_drain(self):
+        for options, message in (({"tty": True, "answers": ("c",)}, "cancelled"),
+                                 ({}, "no interactive terminal"), ({"scheduled": True}, "next timer")):
+            with self.subTest(options=options):
+                events, error = self.run_apply(drain=(3,), **options)
+                self.assertEqual(error, "")
+                self.assertEqual(events, [("pull",), ("drain", 1800), ("end",)])
+                self.assertIn(message, self.apply_output)
+                self.assertEqual(self.manifest_path.read_text(), self.old.text)
+
+    def test_apply_now_still_drains(self):
+        events, error = self.run_apply(drain=(3,), now=True)
+        self.assertEqual(error, "")
+        self.assertEqual(events[:4], [("pull",), ("drain", 0), ("backup",), ("switch", self.new.commit)])
+        self.assertEqual(events[-1], ("end",))
+
+    def test_missing_drain_command_keeps_the_legacy_update_path(self):
+        events, error = self.run_apply(drain=(1,))
+        self.assertEqual(error, "")
+        self.assertIn("cannot wait for running work", self.apply_output)
+        self.assertEqual(events[:4], [("pull",), ("drain", 1800), ("backup",), ("switch", self.new.commit)])
+        self.assertEqual(events[-1], ("smoke",))
+
+    def test_worker_down_after_begin_continues_and_clears_the_drain(self):
+        events, error = self.run_apply(drain=(4,))
+        self.assertEqual(error, "")
+        self.assertIn("cannot wait for running work", self.apply_output)
+        self.assertEqual(events[:3], [("pull",), ("drain", 1800), ("backup",)])
+        self.assertEqual(events[-1], ("end",))
+
+    def test_interrupt_during_begin_clears_an_uncertain_drain(self):
+        events, error = self.run_apply(drain=(KeyboardInterrupt(),))
+        self.assertEqual(error, "interrupted")
+        self.assertEqual(events, [("pull",), ("drain", 1800), ("end",)])
 
     def test_failed_pull_neither_quiesces_for_a_backup_nor_switches(self):
         events = []
@@ -291,10 +366,10 @@ class UpdateTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             events, error = self.run_apply(fail_smoke=True)
         self.assertIn("previous release manifest and stack were restored", error)
-        self.assertEqual(events[:3], [("pull",), ("backup",), ("switch", self.new.commit)])
-        self.assertEqual(events[-3:][0], ("switch", self.old.commit))
-        self.assertEqual(events[-2][:7], ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout"))
-        self.assertEqual(events[-1], ("smoke",))
+        self.assertEqual(events[:4], [("pull",), ("drain", 1800), ("backup",), ("switch", self.new.commit)])
+        self.assertEqual(events[-4], ("switch", self.old.commit))
+        self.assertEqual(events[-3][:7], ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout"))
+        self.assertEqual(events[-2:], [("smoke",), ("end",)])
         self.assertEqual(self.env.read_text(), self.previous_env)
         self.assertEqual(self.manifest_path.read_text(), self.old.text)
         self.assertEqual(self.env.stat().st_mode & 0o777, 0o600)
@@ -302,14 +377,16 @@ class UpdateTests(unittest.TestCase):
 
     def test_rollback_failure_retains_the_recovery_checkpoint(self):
         with redirect_stderr(io.StringIO()):
-            _, error = self.run_apply(fail_smoke=True, fail_rollback=True)
+            events, error = self.run_apply(fail_smoke=True, fail_rollback=True)
         self.assertIn("Update and rollback failed", error)
+        self.assertEqual(events[-1], ("end",))
         self.assertEqual((self.recovery / release.ASSET).read_text(), self.old.text)
 
     def test_accepts_a_release_only_after_smoke_and_preserves_other_env_values(self):
         events, error = self.run_apply()
         self.assertEqual(error, "")
-        self.assertEqual(events[-1], ("smoke",))
+        self.assertEqual(events[:4], [("pull",), ("drain", 1800), ("backup",), ("switch", self.new.commit)])
+        self.assertEqual(events[-2:], [("smoke",), ("end",)])
         self.assertEqual(self.manifest_path.read_text(), self.new.text)
         self.assertIn("BETTER_AUTH_SECRET=synthetic-private-value\n", self.env.read_text())
         self.assertIn(f"OWNBOT_APP_DIGEST={self.new.pins['OWNBOT_APP_DIGEST']}\n", self.env.read_text())

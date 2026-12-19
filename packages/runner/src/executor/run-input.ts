@@ -23,11 +23,13 @@ export function messageText(content: unknown): string {
   return "";
 }
 
+type StoredRow = { id: string; role: string; content: unknown; runId?: string | null };
+
 /**
  * A stored message as the runtime reads it: text, the tool call fields (core toAgUiMessage), and
  * its provider state, which a runtime sends back only to the source that gave it.
  */
-export function toRunMessage(row: { id: string; role: string; content: unknown }): RunMessage {
+export function toRunMessage(row: StoredRow): RunMessage {
   const message = toAgUiMessage(row);
   const { providerState, botMessage, setup } = readMessageContent(row.content);
   const state = providerState !== undefined ? { providerState } : {};
@@ -37,6 +39,7 @@ export function toRunMessage(row: { id: string; role: string; content: unknown }
         id: row.id,
         role: "assistant",
         text: message.content,
+        ...(row.runId ? { runId: row.runId } : {}),
         ...(message.toolCalls !== undefined ? { toolCalls: message.toolCalls } : {}),
         ...state,
       };
@@ -64,7 +67,7 @@ export function toRunMessage(row: { id: string; role: string; content: unknown }
 }
 
 /** Keep display steps in thread history while excluding their calls and results from model input. */
-export function runtimeMessages(rows: ReadonlyArray<{ id: string; role: string; content: unknown }>): RunMessage[] {
+export function runtimeMessages(rows: readonly StoredRow[]): RunMessage[] {
   const messages = rows.filter((row) => row.role !== "reasoning" && !isSubagentMessage(row)).map(toRunMessage);
   const activity = new Set(messages.flatMap((message) =>
     message.toolCalls?.filter((call) => call.function.name === PROVIDER_ACTIVITY_TOOL || isRichUiTool(storedCallTarget(call.function).name)).map((call) => call.id) ?? []));
@@ -108,12 +111,19 @@ export function createRunInput(options: {
     const compacted = checkpoint?.remote;
     const anchor = compacted && compacted.epoch === (input.bot.remoteSurfaceEpoch ?? 0)
       ? history.findIndex(({ id }) => id === compacted.afterMessageId) : -1;
+    const historyMessages = runtimeMessages(history.slice(anchor + 1));
+    const notice = input.taskReports?.notice === true;
+    const messages: RunMessage[] = notice
+      ? historyMessages.filter(({ role, setup, text }) => !setup && text.trim() && (role === "user" || role === "assistant"))
+        .slice(-8).map(({ id, role, text }) => ({ id, role, text: text.slice(0, 600) }))
+      : historyMessages;
     const base = {
       ...(input.userMessages.some(({ voice }) => voice)
         ? { turnInstruction: "The user is listening. Reply briefly and conversationally in the user's language. Avoid tables, code, and Markdown unless asked." } : {}),
+      ...(notice ? { noTools: true as const } : {}),
       threadId: thread.id,
       runId,
-      messages: runtimeMessages(history.slice(anchor + 1)),
+      messages,
       signal: signal,
     };
     const incoming = options.replayingUserTurn ? [] : input.userMessages.filter((message) => message.attachments?.length);

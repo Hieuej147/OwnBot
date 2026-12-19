@@ -8,7 +8,9 @@ import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
-import { COMPUTER_WAIT_MS, type SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import { ComputerLaunchBusy } from "../sandbox/session-admission.ts";
+import type { ComputerSessionLane } from "@ownbot/contracts";
 import { DialRefusedError, type FrameSink } from "./agent-runtime.ts";
 import { openProviderProcess } from "./provider-process.ts";
 import { cliToolArgs, type CliRunAccess } from "./cli-runtime.ts";
@@ -86,9 +88,10 @@ type RunPermissionContext = {
   lease: RunLease | undefined;
   push: FrameSink;
   signal: AbortSignal;
+  waitForPerson?: () => () => void;
 };
 
-export function createRunQuestion({ db, scope, lease, push, signal }: RunPermissionContext): CliRunAccess["ask"] {
+export function createRunQuestion({ db, scope, lease, push, signal, waitForPerson }: RunPermissionContext): CliRunAccess["ask"] {
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
     ? withRunLease(db, lease, scope, action, { allowStop })
     : db.transaction(action);
@@ -101,6 +104,7 @@ export function createRunQuestion({ db, scope, lease, push, signal }: RunPermiss
     const { id: interruptId } = await change((tx) => createCliQuestion(tx, {
       ...scope, toolCallId: pending.toolCallId, anchorMessageId, ...pending.prompt, expiresAt, originalToolName: pending.originalToolName,
     }));
+    const resumeIdle = waitForPerson?.();
     try {
       await push({ type: EventType.CUSTOM, name: event, value: { interruptId } } as BaseEvent);
       for (;;) {
@@ -116,6 +120,7 @@ export function createRunQuestion({ db, scope, lease, push, signal }: RunPermiss
         await delay(150, undefined, { signal: waitSignal });
       }
     } finally {
+      resumeIdle?.();
       if (!(lease && protectedRequest && waitSignal.reason === "shutdown")) {
         await change((tx) => settleInterruptInTransaction(tx, { ...scope, interruptId, to: "cancelled", resolvedByRunId: null }), true).catch(() => {});
       }
@@ -124,7 +129,7 @@ export function createRunQuestion({ db, scope, lease, push, signal }: RunPermiss
   };
 }
 
-export function createRunApproval({ db, scope, lease, push, signal }: RunPermissionContext): CliRunAccess["approve"] {
+export function createRunApproval({ db, scope, lease, push, signal, waitForPerson }: RunPermissionContext): CliRunAccess["approve"] {
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
     ? withRunLease(db, lease, scope, action, { allowStop })
     : db.transaction(action);
@@ -140,6 +145,7 @@ export function createRunApproval({ db, scope, lease, push, signal }: RunPermiss
       skillPreview: pending.skillPreview,
     }));
     const effectId = interrupt.effectId!;
+    const resumeIdle = waitForPerson?.();
     try {
       await push({
         type: EventType.CUSTOM, name: "ownbot.cli.approval",
@@ -156,6 +162,7 @@ export function createRunApproval({ db, scope, lease, push, signal }: RunPermiss
         await delay(150, undefined, { signal: waitSignal });
       }
     } finally {
+      resumeIdle?.();
       await change((tx) => cancelCliApproval(tx, interrupt), true).catch(() => {});
       if (!signal.aborted) await push({ type: EventType.CUSTOM, name: "ownbot.cli.approval.settled", value: { interruptId: interrupt.id } } as BaseEvent);
     }
@@ -166,6 +173,8 @@ export function cliPermissions(options: RunPermissionContext & {
   gateway: ActionGateway;
   provider: ProviderId;
   skills?: readonly EnabledSkill[];
+  lane?: ComputerSessionLane;
+  waitForComputer?: () => () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
   sandbox?: { lifecycle: SandboxLifecycle; provider: string };
 }): CliRunAccess {
@@ -193,7 +202,8 @@ export function cliPermissions(options: RunPermissionContext & {
         decision: "observed", decisionSource: "provider_observation", carriedOut: false,
       }), true);
     },
-    ...governedProviderLaunch({ scope, gateway, sandbox: options.sandbox, skills: options.skills, waitMs: COMPUTER_WAIT_MS }),
+    ...governedProviderLaunch({ scope, gateway, sandbox: options.sandbox, skills: options.skills,
+      lane: options.lane, waitForComputer: options.waitForComputer, lease }),
     async permission(request, requestSignal) {
       const toolCallId = crypto.randomUUID();
       // A tool OwnBot does not know (a coding CLI has many) is asked about as a generic provider tool.
@@ -252,12 +262,15 @@ export function cliPermissions(options: RunPermissionContext & {
   return access;
 }
 
-export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs }: {
+export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer }: {
   scope: RunActionScope;
   gateway: ActionGateway;
   sandbox?: { lifecycle: SandboxLifecycle; provider: string };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
+  lane?: ComputerSessionLane;
+  waitForComputer?: () => () => void;
+  lease?: RunLease;
 }): Pick<CliRunAccess, "launch" | "drain"> {
   /**
    * Starts the provider CLI in the bot's agent computer, decided and audited first (action
@@ -277,10 +290,15 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
       execute: async (_args, permit) => {
         gateway.redeem(permit);
         const ids = { userId: scope.userId, botId: scope.botId, threadId: scope.threadId, runId: scope.runId };
+        let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs,
-        }, permit, async ({ computer, provider, context, markDirty, markWorkspacePending }) => {
+          skills, agentVersion, waitMs, runLease: lease, lane,
+          onAdmissionWait(waiting) {
+            if (waiting) resumeIdle = waitForComputer?.();
+            else { resumeIdle?.(); resumeIdle = undefined; }
+          },
+        }, permit, async ({ computer, provider, context, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
           await markWorkspacePending();
@@ -295,6 +313,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
           };
           try {
             const stdio = await provider.openAgentStdio(computer, { profile: sandbox.provider, args, ...(relay ? { relay: true } : {}) }, permit, context);
+            keepAgentAlive?.(stdio);
             const process = await openProviderProcess(stdio, relay);
             opened = true;
             // A retry can claim the computer as soon as this launch has released it.
@@ -303,9 +322,12 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
               return code;
             }) });
             const exit = await process.result;
-            if (!exit.clean) markDirty();
+            if (exit.clean === undefined) markUnconfirmed();
+            else if (!exit.clean) markDirty();
             report(exit.failure);
           } catch (error) {
+            if (!opened && error instanceof SandboxRequestError && error.code === "busy") throw new ComputerLaunchBusy();
+            markUnconfirmed();
             report(error);
             throw error;
           }

@@ -1,4 +1,4 @@
-import { recordTaskThreadActivity, taskThreadIsClosed } from "./task-activity.ts";
+import { recordTaskThreadActivity, reopenTaskForReply, taskThreadIsClosed } from "./task-activity.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { botAccessCondition } from "./host-access.ts";
 import { and, eq, inArray, max, min, sql } from "drizzle-orm";
@@ -7,7 +7,7 @@ import {
   type Attachment, type ChatQueueStatus, type JobReceipt, type PendingChatQueueItem, type RunScope,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { bots, chatQueue, messages, runs, threads, type Bot, type Thread } from "../schema.ts";
+import { bots, chatQueue, events, messages, pendingTaskReports, runs, threads, type Bot, type Thread } from "../schema.ts";
 import { RUN_STEER_CHANNEL } from "./bot-deliveries.ts";
 import { deferBusyBackgroundJob, isCurrentBackgroundJob, retireBackgroundJob, stageBackgroundJob } from "./job-outbox.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
@@ -55,9 +55,17 @@ async function notifySteer(tx: DbTransaction, threadId: string) {
 }
 
 function supportsSteer(bot: Bot, run: Awaited<ReturnType<typeof activeRun>>) {
+  if (run?.executionIntent?.taskReports?.notice) return false;
   const { runtimeKind, provider } = run?.executionIntent?.bot ?? bot;
   if (runtimeKind === "agui_remote") return Boolean(run?.leaseOwner && run.executionIntent?.webChat && !run.executionIntent.compactContext);
   return runtimeKind === "cli" && provider !== null && provider !== undefined && STEERABLE_PROVIDERS.includes(provider);
+}
+
+async function hasPendingTaskReports(tx: DbTransaction, thread: Thread) {
+  const [report] = await tx.select({ id: events.id }).from(pendingTaskReports)
+    .innerJoin(events, eq(events.id, pendingTaskReports.eventId))
+    .where(and(eq(pendingTaskReports.threadId, thread.id), sql`${events.seq} > ${thread.resetSeq}`)).limit(1);
+  return !!report;
 }
 
 export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: string; voice?: true | undefined; artifactIds?: string[] }): Promise<QueueResult> {
@@ -72,7 +80,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     };
     const replay = await existing();
     if (replay) return replay;
-    if (thread.archivedAt || await taskThreadIsClosed(tx, scope)) return "thread_archived";
+    if (thread.archivedAt || await taskThreadIsClosed(tx, scope, true)) return "thread_archived";
     const bot = await threadBot(tx, thread);
     if (!bot || bot.archivedAt) return "bot_archived";
     const attachments = await resolveChatAttachments(tx, scope.userId, bot.id, scope.artifactIds ?? [], true);
@@ -84,9 +92,9 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
     if (!run) return "thread_idle";
     const cli = (run.executionIntent?.bot ?? bot).runtimeKind === "cli";
     const canSteer = supportsSteer(bot, run);
-    // A voice follow-up starts a fresh turn so its per-turn instruction is applied.
+    // Voice guidance and pending task results belong to a new turn.
     const autoSteer = !scope.voice && !attachments.length && canSteer && run.status === "running" && !run.stopRequestedAt
-      && (bot.busyMessageMode ?? DEFAULT_BUSY_MESSAGE_MODE) === "steer";
+      && (bot.busyMessageMode ?? DEFAULT_BUSY_MESSAGE_MODE) === "steer" && !await hasPendingTaskReports(tx, thread);
     const [end] = await tx.select({ position: max(chatQueue.position) }).from(chatQueue)
       .where(and(inThread(scope), pending));
     const status = autoSteer ? "steering" : "queued";
@@ -98,6 +106,7 @@ export async function enqueueChatMessage(db: Db, scope: MessageScope & { text: s
       createdAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()`,
     }).onConflictDoNothing().returning({ id: chatQueue.id });
     if (!inserted) return (await existing()) ?? "message_conflict";
+    await reopenTaskForReply(tx, scope);
     if (autoSteer) await notifySteer(tx, thread.id);
     await publishThreadChanges(tx, [thread.id]);
     await recordTaskThreadActivity(tx, scope);
@@ -136,7 +145,7 @@ export async function changeChatMessage(db: Db, scope: MessageScope, action: Que
         const bot = await threadBot(tx, thread);
         const run = await activeRun(tx, thread);
         if (!bot || bot.archivedAt || thread.archivedAt || !run || run.status !== "running"
-          || run.stopRequestedAt || !supportsSteer(bot, run)) return "steer_unavailable";
+          || run.stopRequestedAt || !supportsSteer(bot, run) || await hasPendingTaskReports(tx, thread)) return "steer_unavailable";
         fields.status = "steering";
         fields.runId = run.id;
         fields.reason = null;

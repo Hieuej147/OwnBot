@@ -20,7 +20,10 @@ export * from "./repos/chat-queue.ts";
 export * from "./repos/run-batch.ts";
 export * from "./repos/event-tail-snapshot.ts";
 export * from "./repos/run-leases.ts";
+export { beginHostDrain, countRunningHostRuns, endHostDrain, readHostDrain, renewHostDrain } from "./repos/host-drain.ts";
 export { stageRunOutcome } from "./repos/run-outcome.ts";
+export { isOrdinaryChatTurn, listTaskReports } from "./repos/task-reports.ts";
+export { dispatchTaskNotice, markTaskReportsAnnounced, pendingTaskNotices, readTaskNoticeResults, type TaskNoticeResult } from "./repos/task-notices.ts";
 export * from "./repos/execution-intents.ts";
 export * from "./repos/reactions.ts";
 export * from "./repos/search.ts";
@@ -58,6 +61,7 @@ export { ACTOR_REVOKED_CHANNEL, ActorAccessRevokedError, getActorAccessEpoch, ha
 export * from "./repos/host-access.ts";
 export * from "./repos/host-membership.ts";
 export * from "./repos/bot-computers.ts";
+export { finishComputerResource, type ComputerResourceClaim, type ComputerResourceInUse } from "./repos/bot-computer-resources.ts";
 export * from "./repos/sandbox-egress.ts";
 export { resetDevelopmentDatabase, validateDevDatabaseUrl } from "./reset-dev-db.ts";
 export * from "./repos/channel-sends.ts";

@@ -4,9 +4,9 @@ import {
 } from "@assistant-ui/core";
 import { EventType, runHttpRequest, transformHttpEventStream, type BaseEvent } from "@ag-ui/client";
 import type { QueryClient } from "@tanstack/react-query";
-import { from, mergeMap } from "rxjs";
+import { from, mergeMap, tap } from "rxjs";
 import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, readA2uiActivity, readRichUiPreview } from "@ownbot/contracts";
-import { createSnapshotNormalizer, foldResumeEvents, historyRepository, queryKeys } from "@ownbot/client-core";
+import { clearProviderRetry, noteProviderRetryFrame, createSnapshotNormalizer, foldResumeEvents, historyRepository, queryKeys } from "@ownbot/client-core";
 import { loadHistory, resumeHistory, storeThreadHistory, type ThreadMessagesResponse } from "../lib/threads/history.js";
 import { clearActiveRun, setActiveRun } from "../lib/chat/active-run.js";
 import { clearLiveSteered, noteSteeredFrame } from "../lib/chat/live-steered.js";
@@ -62,6 +62,7 @@ export function createHistoryAdapter({
       try {
         yield* resume(run, options.abortSignal);
       } finally {
+        clearProviderRetry(threadId, run.runId);
         clearActiveRun(threadId, run.runId);
         clearLiveSteered(threadId, run.runId);
       }
@@ -94,7 +95,10 @@ export function createHistoryAdapter({
     let wake: (() => void) | undefined;
     const notify = () => { wake?.(); wake = undefined; };
     const subscription = transformHttpEventStream(runHttpRequest(async () => response))
-      .pipe(mergeMap((event) => from(normalize(event))))
+      .pipe(
+        tap((event) => noteProviderRetryFrame(threadId, run.runId, event)),
+        mergeMap((event) => from(normalize(event))),
+      )
       .subscribe({
         next: (event) => {
           if (event.type === EventType.ACTIVITY_SNAPSHOT && "activityType" in event && event.activityType === A2UI_ACTIVITY) {

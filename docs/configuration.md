@@ -61,7 +61,8 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `EVENT_CHECKPOINT_MS` | Template `25`. Parser fallback `2000`. | Integer ≥ `0`. The worker caps the effective checkpoint at 25 ms and treats `0` as 25 ms. |
 | `EVENT_BATCH_MAX_BYTES` | `65536` | Integer ≥ `1`. Flush pending event deltas at this byte threshold. |
 | `EVENT_BATCH_MAX_FRAMES` | `512` | Integer ≥ `1`. Flush pending event deltas at this frame threshold. |
-| `RUN_MAX_DURATION_MS` | `600000` | Integer ≥ `1000`. A run that exceeds this duration is stopped with a timeout error. |
+| `RUN_MAX_DURATION_MS` | `14400000` (4 hours) | Integer ≥ `1000`. Total run time, including waits for a person. |
+| `RUN_IDLE_TIMEOUT_MS` | `1800000` (30 minutes) | Integer ≥ `1000`. Maximum time without a run event. Approval, question, and desktop takeover waits suspend the idle timer. |
 | `SHUTDOWN_GRACE_MS` | `10000` | Integer ≥ `0`. Grace period for interrupted runs to persist their terminal events during shutdown. |
 | `RUN_MAX_MESSAGES` | `2000` | Integer ≥ `1`. Caps messages emitted by one run. |
 | `RUN_MAX_TOOL_CALLS` | `1000` | Integer ≥ `1`. Caps tool calls emitted by one run. |
@@ -70,6 +71,8 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap. |
 | `THREAD_TITLES` | `on` | `on` or `off`. Generate a title after the first run when supported. `off` keeps the first-message title. |
 | `THREAD_TITLE_MODEL` | Bot model | Optional model ID override for title generation. |
+
+Both run limits end the run with a timeout error. An existing `.env` with `RUN_MAX_DURATION_MS=600000` keeps the ten-minute total limit until you change or remove the setting. CLI runs on older computer images still have a ten-minute session authority and need a computer image that supports renewal to run longer.
 
 ## Enable semantic memory and skill imports
 
@@ -130,6 +133,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
 | `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `fake` is for tests and startup rejects it in production. |
+| `SANDBOX_MAX_SESSIONS` | `3` | Integer from `1` to `8`. Sets the number of concurrent provider CLI sessions on each computer. Set the same value on the API, worker, and supervisor. The container picks it up on its next boot. |
 | `SANDBOX_SUPERVISOR_URL` | `http://127.0.0.1:4300` | Loopback HTTP URL for the Docker supervisor. |
 | `SANDBOX_SUPERVISOR_TOKEN` | Unset | At least 32 characters for `docker`. Must match the supervisor’s `SUPERVISOR_TOKEN`. |
 | `SANDBOX_DEPLOYMENT` | `dev` | `[a-z0-9-]{1,24}`. Stable namespace matching `SUPERVISOR_DEPLOYMENT`. The Compose overlay sets `production`. |
@@ -138,6 +142,8 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | `SANDBOX_SCREEN_ORIGIN` | `http://127.0.0.1:4301` with the default port | API-only screen origin. HTTPS or loopback HTTP. In production it must be the HTTPS app origin. |
 | `SANDBOX_SCREEN_PORT` | `4301` | API-only loopback relay port from `1024` to `65535`. Proxy `/screen/` including WebSockets. |
 | `SANDBOX_COMPUTER_MODE` | `private` | `private` or `team`. Optional setting forwarded by the production overlay. See [Computer ownership](computers.md#choose-who-uses-the-computer). |
+
+Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
 
 ### Configure the supervisor
 

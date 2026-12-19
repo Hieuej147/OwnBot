@@ -11,6 +11,7 @@ import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./re
  */
 
 export interface SupervisorConfig {
+  sessionCapacity?: number;
   /** Namespace of this deployment's resources: [a-z0-9-]{1,24}. */
   deployment: string;
   /** Pinned image reference (name@sha256:...): never pulled, never built here. */
@@ -51,6 +52,13 @@ export const LABEL = {
   fence: "ownbot.fence",
   boot: "ownbot.boot",
   spec: "ownbot.spec",
+  profile: "ownbot.profile",
+  workspace: "ownbot.workspace",
+  image: "ownbot.image",
+  webAccess: "ownbot.web-access",
+  teamWorkspace: "ownbot.team-workspace",
+  provider: "ownbot.provider",
+  providerVersion: "ownbot.provider-version",
   kind: "ownbot.kind",
   /** A proxy's policy: its revision, and the hash of what it enforces. */
   egressRevision: "ownbot.egress-revision",
@@ -245,7 +253,8 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const webEnv = webAccess ? ["OWNBOT_WEB_ACCESS=true"] : [];
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
-  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv })).digest("hex");
+  const sessionCapacity = config.sessionCapacity ?? 3;
+  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity })).digest("hex");
   return {
     name: names.container,
     specHash,
@@ -254,6 +263,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     body: {
       ...base,
       Env: [
+        `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
         ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
         ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
         `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),
@@ -272,7 +282,14 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       StdinOnce: true as const,
       AttachStdin: true as const,
       Tty: false as const,
-      Labels: { ...ownerLabels(config, ownerKey, botId, "computer"), [LABEL.generation]: String(generation), [LABEL.spec]: specHash, ...(team ? { [LABEL.team]: team.key } : {}) },
+      Labels: {
+        ...ownerLabels(config, ownerKey, botId, "computer"), [LABEL.generation]: String(generation), [LABEL.spec]: specHash,
+        [LABEL.profile]: profile, [LABEL.workspace]: names.volume, [LABEL.image]: config.image,
+        [LABEL.webAccess]: String(webAccess),
+        ...(release ? { [LABEL.provider]: release.id, [LABEL.providerVersion]: release.version } : {}),
+        ...(team ? { [LABEL.team]: team.key } : {}),
+        ...(team?.sharedVolume ? { [LABEL.teamWorkspace]: team.sharedVolume } : {}),
+      },
     },
   };
 }

@@ -1,5 +1,43 @@
 import { PLAN_PART_NAME } from "./resume-fold.ts";
-import { PlanActivitySchema, type Task, type TaskScope } from "@ownbot/contracts";
+import { PlanActivitySchema, TaskCreateToolResultSchema, storedCallTarget, type Task, type TaskReport, type TaskScope } from "@ownbot/contracts";
+
+export function readTaskCreateResult(part: { toolName: string; argsText?: string; result?: unknown; isError?: boolean }) {
+  if (part.isError || storedCallTarget({ name: part.toolName, arguments: part.argsText ?? "" }).name !== "task_create") return;
+  let result = part.result;
+  if (typeof result === "string") {
+    try { result = JSON.parse(result); } catch { return; }
+  }
+  return TaskCreateToolResultSchema.safeParse(result).data;
+}
+
+/** Follow stored parents when a tool or reasoning row was folded into another message. */
+export function taskReportsByMessage(
+  reports: readonly TaskReport[] | undefined,
+  shown: readonly { id: string; createdAt: Date }[],
+  stored: readonly { id: string; parentId: string | null }[] | undefined,
+) {
+  const groups = new Map<string | null, TaskReport[]>();
+  if (!reports?.length) return groups;
+  const visible = new Set(shown.map(({ id }) => id));
+  const parents = new Map(stored?.map(({ id, parentId }) => [id, parentId]));
+  for (const report of reports) {
+    let anchor = report.afterMessageId;
+    const visited = new Set<string>();
+    while (anchor && !visible.has(anchor)) {
+      if (visited.has(anchor) || !parents.has(anchor)) {
+        const time = Date.parse(report.createdAt);
+        anchor = shown.filter(({ createdAt }) => createdAt.getTime() <= time).at(-1)?.id ?? null;
+        break;
+      }
+      visited.add(anchor);
+      anchor = parents.get(anchor) ?? null;
+    }
+    const group = groups.get(anchor) ?? [];
+    group.push(report);
+    groups.set(anchor, group);
+  }
+  return groups;
+}
 
 export const taskKeys = {
   all: ["tasks"] as const,
@@ -9,19 +47,41 @@ export const taskKeys = {
 
 export const taskApiPath = (id?: string) => id === undefined ? "/api/tasks" : `/api/tasks/${encodeURIComponent(id)}`;
 
-export const taskScopes = [
-  { value: "active", label: "All" }, { value: "scheduled", label: "Scheduled" },
-  { value: "done", label: "Done" }, { value: "archived", label: "Archived" },
+export const taskTabs = [
+  { value: "active", label: "Active" }, { value: "up_next", label: "Up next" },
 ] as const;
 
 export const taskStatusLabels: Record<Task["status"], string> = {
-  needs_input: "Needs input", working: "Working", review: "Ready for review",
-  idle: "Idle", done: "Done", cancelled: "Cancelled",
+  saved: "Up next", resolved: "Resolved", needs_input: "Needs input", working: "Working",
+  ready_for_review: "Ready for review", failed: "Failed", stopped: "Stopped",
 };
 
+export function taskWaitingLabel(task: Pick<Task, "activeRunId" | "continueAt">, now = new Date(), locale?: string): string | undefined {
+  if (!task.continueAt || task.activeRunId) return;
+  const wake = new Date(task.continueAt);
+  const today = wake.toDateString() === now.toDateString();
+  const time = wake.toLocaleString(locale, {
+    hour: "numeric", minute: "2-digit",
+    ...(today ? {} : { weekday: "short", month: "short", day: "numeric" }),
+    ...(wake.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+  });
+  return `Waiting until ${time}`;
+}
+
 export function groupTasks(tasks: readonly Task[]) {
-  return (["needs_input", "working", "review", "idle", "done", "cancelled"] as const)
-    .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }));
+  return (["ready_for_review", "needs_input", "working", "failed", "stopped"] as const)
+    .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }))
+    .filter((group) => group.tasks.length > 0);
+}
+
+export const taskSorts = [{ value: "recent", label: "Recent activity" }, { value: "newest", label: "Newest" }] as const;
+export type TaskSort = (typeof taskSorts)[number]["value"];
+
+export function filterTasks(tasks: readonly Task[], search: string, sort: TaskSort) {
+  const title = search.trim().toLocaleLowerCase();
+  const by = sort === "newest" ? "createdAt" : "lastActivityAt";
+  return tasks.filter((task) => task.title.toLocaleLowerCase().includes(title))
+    .sort((a, b) => b[by].localeCompare(a[by]) || b.id.localeCompare(a.id));
 }
 
 export function taskHasNewActivity(task: Pick<Task, "lastActivityAt" | "seenAt">): boolean {
