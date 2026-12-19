@@ -252,3 +252,4 @@ async def test_model_exception_and_private_message_are_absent_from_error_and_log
         events = await post(agent, messages=[{**USER, "content": private_text}])
     assert events[-1]["type"] == "RUN_ERROR"
     assert private_text not in json.dumps(events) + caplog.text
+    assert "Agent run failed: RuntimeError" in caplog.text

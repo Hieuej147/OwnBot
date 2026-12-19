@@ -26,7 +26,17 @@ _AGENT_RUNNING: ContextVar[bool] = ContextVar("ownbot_agent_running", default=Fa
 
 class _PrivateRunLogs(logging.Filter):
     def filter(self, record):
-        return not _AGENT_RUNNING.get()
+        if not _AGENT_RUNNING.get():
+            return True
+        error = record.exc_info[1] if record.exc_info else None
+        if error is None:
+            return False
+        # Keep what an operator needs to act on. The text can hold messages and arguments.
+        status = getattr(error, "status_code", None)
+        record.msg = "Agent run failed: %s%s"
+        record.args = (type(error).__name__, f" (HTTP {status})" if isinstance(status, int) else "")
+        record.exc_info = record.exc_text = None
+        return True
 
 
 # Upstream logs can include model exceptions, messages and arguments.
