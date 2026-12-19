@@ -14,10 +14,12 @@ import { readNotificationContent } from "./content";
 import { NotificationBadge, useDismissReadNotifications } from "./device-effects";
 import { matchesNotificationTarget, notificationTarget, notificationThread, type NotificationTarget } from "./link";
 import { syncBadge } from "./set-badge";
+import { RequestTimeoutError, withTimeout } from "./with-timeout";
 
 const TOKEN_PATH = "/api/me/devices/current/push-token";
 const settingsPath = (id: string) => `${TOKEN_PATH}/${id}/settings`;
 const LOCAL_PREFIX = "ownbot-rich:";
+const PUSH_REQUEST_TIMEOUT_MS = 30_000;
 const EXPO_TOKEN_URL = "https://exp.host/--/api/v2/push/getExpoPushToken";
 const config = Constants.expoConfig?.extra?.ownbotPush;
 const projectId = typeof config?.projectId === "string" ? config.projectId : undefined;
@@ -69,7 +71,8 @@ export function MobilePushProvider({ session, signedOut, openTarget, onOpen, chi
   const latest = useRef({ request, foreground, registrationId, openTarget, settings, signedOut });
   const checkedAt = useRef(0);
   const lastRequest = useRef<HostRequest | undefined>(undefined);
-  const finishSetup = useRef(false);
+  const finishSetup = useRef<HostRequest | undefined>(undefined);
+  const changing = useRef(false);
   const asked = useRef<HostRequest | undefined>(undefined);
   const readingSettings = useRef<AbortController | undefined>(undefined);
   const lastResponse = Notifications.useLastNotificationResponse();
@@ -198,48 +201,64 @@ export function MobilePushProvider({ session, signedOut, openTarget, onOpen, chi
   }, [current, foreground, lastResponse, onOpen, registrationId]);
 
   async function change(enabled: boolean) {
-    if (!supported || !request || !foreground || foreground.aborted || busy) return;
+    if (!supported || !request || !foreground || foreground.aborted || signedOut || busy || changing.current) return;
+    changing.current = true;
+    let scope = foreground;
+    const isCurrent = () => !latest.current.signedOut && latest.current.request === request;
     setBusy(true);
     setError("");
     try {
       if (enabled) {
-        const hostStatus = await readStatus(request, foreground);
-        if (foreground.aborted) return;
+        const hostStatus = await withTimeout((signal) => readStatus(request, signal), PUSH_REQUEST_TIMEOUT_MS, scope);
+        if (!isCurrent() || scope.aborted) return;
         if (!hostStatus.enabled) {
           setStatus({ ...hostStatus, request });
           return;
         }
         await prepareAndroidChannels();
-        if (foreground.aborted) return;
+        if (!isCurrent() || scope.aborted) return;
         const permissions = await Notifications.getPermissionsAsync();
-        if (foreground.aborted) return;
+        if (!isCurrent() || scope.aborted) return;
         if (!permissions.granted && !(await Notifications.requestPermissionsAsync()).granted) {
-          if (latest.current.request === request) setError("Allow notifications in your device settings to turn them on.");
+          if (isCurrent()) setError("Allow notifications in your device settings to turn them on.");
           return;
         }
         const active = latest.current;
-        if (active.request !== request || !active.foreground || active.foreground.aborted) {
+        if (!isCurrent()) return;
+        if (!active.foreground || active.foreground.aborted) {
           // Android pauses the app behind its permission prompt. Finish when the app is active again.
-          finishSetup.current = active.request === request;
+          finishSetup.current = request;
           return;
         }
-        const { data } = await Notifications.getExpoPushTokenAsync({ projectId, url: EXPO_TOKEN_URL });
-        if (active.foreground.aborted || latest.current.request !== request) return;
-        const response = await foregroundRequest(request, active.foreground)(TOKEN_PATH, {
-          method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: ExpoPushTokenSchema.parse(data) }),
-        });
-        if (!response.ok) throw new Error("Push registration failed.");
-        const saved = MobilePushRegistrationSchema.parse(await response.json());
-        if (latest.current.request === request) setStatus({ ...saved, request, enabled: true });
+        scope = active.foreground;
+        const { data } = await withTimeout(() => Notifications.getExpoPushTokenAsync({ projectId, url: EXPO_TOKEN_URL }),
+          PUSH_REQUEST_TIMEOUT_MS, scope);
+        if (!isCurrent() || scope.aborted) return;
+        const saved = await withTimeout(async (signal) => {
+          const response = await foregroundRequest(request, signal)(TOKEN_PATH, {
+            method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: ExpoPushTokenSchema.parse(data) }),
+          });
+          if (!response.ok) throw new Error("Push registration failed.");
+          return MobilePushRegistrationSchema.parse(await response.json());
+        }, PUSH_REQUEST_TIMEOUT_MS, scope);
+        if (isCurrent() && !scope.aborted) setStatus({ ...saved, request, enabled: true });
       } else {
-        const response = await foregroundRequest(request, foreground)(TOKEN_PATH, { method: "DELETE" });
-        if (response.status !== 204) throw new Error("Push removal failed.");
-        if (latest.current.request === request) setStatus({ request, enabled: true, registrationId: null });
-        if (Platform.OS === "android") await clearAndroidRegistration(foreground).catch(() => undefined);
+        await withTimeout(async (signal) => {
+          const response = await foregroundRequest(request, signal)(TOKEN_PATH, { method: "DELETE" });
+          if (response.status !== 204) throw new Error("Push removal failed.");
+        }, PUSH_REQUEST_TIMEOUT_MS, scope);
+        if (!isCurrent() || scope.aborted) return;
+        setStatus({ request, enabled: true, registrationId: null });
+        if (Platform.OS === "android") await clearAndroidRegistration(scope).catch(() => undefined);
       }
-    } catch {
-      if (latest.current.request === request && !foreground.aborted) setError("Could not change notification settings. Try again.");
+    } catch (failure) {
+      if (isCurrent() && !scope.aborted) {
+        setError(failure instanceof RequestTimeoutError
+          ? "Notifications took too long to turn on. Check your connection and try again."
+          : "Could not change notification settings. Try again.");
+      }
     } finally {
+      changing.current = false;
       setBusy(false);
     }
   }
@@ -262,10 +281,13 @@ export function MobilePushProvider({ session, signedOut, openTarget, onOpen, chi
 
   useEffect(() => {
     if (!foreground || foreground.aborted || busy || !current?.enabled || current.registrationId) return;
-    if (finishSetup.current) {
-      finishSetup.current = false;
-      void change(true);
-      return;
+    if (finishSetup.current !== undefined) {
+      const resume = finishSetup.current === current.request;
+      finishSetup.current = undefined;
+      if (resume) {
+        void change(true);
+        return;
+      }
     }
     if (asked.current === current.request) return;
     asked.current = current.request;

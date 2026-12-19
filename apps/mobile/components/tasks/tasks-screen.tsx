@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { getItemAsync, setItemAsync } from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
 import { LayoutAnimation, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { filterTasks, groupTasks, taskKeys, taskSorts, taskTabs, type TaskSort } from "@ownbot/client-core";
 import type { CreateTaskInput, Task, TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { foregroundRequest } from "../../lib/api/host";
@@ -19,6 +20,7 @@ import { useTaskAction, useTaskHost, useTasks } from "./task-queries";
 
 export function TasksScreen() {
   const router = useRouter();
+  const { bottom } = useSafeAreaInsets();
   const client = useQueryClient();
   const { request, foreground, enabled, userId } = useTaskHost();
   const reduced = useReducedMotion();
@@ -120,12 +122,15 @@ export function TasksScreen() {
           </Text>)}
       </View>}
     </ScrollView>
-    {undo && <View className="absolute right-20 bottom-4 left-4 flex-row items-center gap-2 rounded-2xl border border-border bg-card p-2">
+    {undo && <View className="absolute right-20 left-4 flex-row items-center gap-2 rounded-2xl border border-border bg-card p-2"
+      style={{ bottom: bottom + 16 }}>
       <Text className="flex-1 text-foreground">Task marked as done</Text>
       <Button label="Undo" secondary disabled={!enabled} onPress={() => { action.mutate({ id: undo.id, input: { action: "reopen" } }); setUndo(undefined); }} />
       <Pressable accessibilityRole="button" accessibilityLabel="Dismiss" onPress={() => setUndo(undefined)} className="p-2"><Icon name="close" className="text-muted-foreground" /></Pressable>
     </View>}
-    <View className="absolute right-4 bottom-4"><IconButton icon="plus" label="New task" primary testID="new-task" onPress={() => setComposing(true)} /></View>
+    <View className="absolute right-4" style={{ bottom: bottom + 16 }}>
+      <IconButton icon="plus" label="New task" primary testID="new-task" onPress={() => setComposing(true)} />
+    </View>
     <Sheet title="Task list options" open={menu} onClose={() => setMenu(false)} reducedMotion={reduced}>
       <SheetItem label={scope === "archived" ? "Back to active" : "Archived"} onPress={() => { setScope(scope === "archived" ? "active" : "archived"); setMenu(false); }} />
     </Sheet>
