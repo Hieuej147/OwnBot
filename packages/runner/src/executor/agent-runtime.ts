@@ -23,6 +23,8 @@ export interface RunMessage {
   setup?: true;
   /** Opted-in attachment bytes, held only for this remote run. */
   remoteAttachments?: ContentPart[];
+  /** Assistant: the run that wrote it. */
+  runId?: string;
   /** Assistant: the tool calls it made. */
   toolCalls?: StoredToolCall[];
   /** Tool: the call it answers, and why it has no result when it has none. */

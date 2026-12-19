@@ -23,11 +23,13 @@ export function messageText(content: unknown): string {
   return "";
 }
 
+type StoredRow = { id: string; role: string; content: unknown; runId?: string | null };
+
 /**
  * A stored message as the runtime reads it: text, the tool call fields (core toAgUiMessage), and
  * its provider state, which a runtime sends back only to the source that gave it.
  */
-export function toRunMessage(row: { id: string; role: string; content: unknown }): RunMessage {
+export function toRunMessage(row: StoredRow): RunMessage {
   const message = toAgUiMessage(row);
   const { providerState, botMessage, setup } = readMessageContent(row.content);
   const state = providerState !== undefined ? { providerState } : {};
@@ -37,6 +39,7 @@ export function toRunMessage(row: { id: string; role: string; content: unknown }
         id: row.id,
         role: "assistant",
         text: message.content,
+        ...(row.runId ? { runId: row.runId } : {}),
         ...(message.toolCalls !== undefined ? { toolCalls: message.toolCalls } : {}),
         ...state,
       };
@@ -64,7 +67,7 @@ export function toRunMessage(row: { id: string; role: string; content: unknown }
 }
 
 /** Keep display steps in thread history while excluding their calls and results from model input. */
-export function runtimeMessages(rows: ReadonlyArray<{ id: string; role: string; content: unknown }>): RunMessage[] {
+export function runtimeMessages(rows: readonly StoredRow[]): RunMessage[] {
   const messages = rows.filter((row) => row.role !== "reasoning" && !isSubagentMessage(row)).map(toRunMessage);
   const activity = new Set(messages.flatMap((message) =>
     message.toolCalls?.filter((call) => call.function.name === PROVIDER_ACTIVITY_TOOL || isRichUiTool(storedCallTarget(call.function).name)).map((call) => call.id) ?? []));

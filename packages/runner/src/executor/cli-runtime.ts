@@ -110,12 +110,13 @@ async function turnText(input: RunInput, sessionId?: string): Promise<string> {
   const previous = messages.filter(({ id }) => !newIds?.has(id));
   let transcript: string;
   if (sessionId) {
-    const offsets = previous.map(({ providerState }) =>
-      providerState?.some(({ source, value }) => source.kind === "cli" && value === sessionId) === true);
-    const checkpoint = offsets.lastIndexOf(true);
+    const checkpoint = previous.map(({ providerState }) =>
+      providerState?.some(({ source, value }) => source.kind === "cli" && value === sessionId) === true).lastIndexOf(true);
+    const known = previous[checkpoint]?.runId;
+    // A turn marks its session on its first message, so the session already has the rest of that run.
     // Assistant-only turns use a temporary session. Carry their visible text into the resumed chat.
-    const replies = checkpoint < 0 ? [] : previous.slice(checkpoint + 1)
-      .filter(({ role, text }) => role === "assistant" && text.trim());
+    const replies = known === undefined ? [] : previous.slice(checkpoint + 1)
+      .filter(({ role, runId, text }) => role === "assistant" && runId !== known && text.trim());
     const missed = replies.length ? buildHistoryTransfer(replies) : "";
     const request = (added.length > 0 ? added : messages.filter(({ role }) => role === "user").slice(-1))
       .map(({ text }) => text).join("\n\n");

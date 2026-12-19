@@ -492,6 +492,41 @@ test("a resumed CLI session receives binding memory and every user message admit
   expect(prompts).toEqual([`${block}\n\nFirst queued message\n\nSecond queued message`]);
 });
 
+test("a resumed CLI session receives a notice written outside it, and none of its own earlier turn", async () => {
+  const prompts: string[] = [];
+  const runtime = createCliRuntime({
+    provider: "codex",
+    start: async () => ({
+      async *turn({ text }): AsyncGenerator<ProviderEvent> {
+        prompts.push(text);
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  // A turn marks its session on its first message only.
+  const marked = [{ target: { kind: "message" }, source: { kind: "cli", provider: "codex" }, value: "existing-session" }];
+  const turn = [
+    { id: "a0", runId: "turn", role: "assistant", content: { text: "Let me look.", providerState: marked } },
+    { id: "a1", runId: "turn", role: "assistant", content: { text: "The answer is forty-two." } },
+  ];
+  const notice = { id: "n1", runId: "notice", role: "assistant", content: { text: "The review task is ready." } };
+  const next = { id: "u1", runId: "run", role: "user", content: "Thanks" };
+  for (const rows of [[...turn, next], [...turn, notice, next]]) {
+    await runtime.run({
+      threadId: "thread", runId: "run", messages: runtimeMessages(rows),
+      cli: {
+        permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(),
+        newUserMessageIds: new Set(["u1"]),
+      },
+    }, async () => {});
+  }
+  expect(prompts[0]).toBe("Thanks");
+  expect(prompts[1]).toContain("The review task is ready.");
+  expect(prompts[1]).not.toContain("forty-two");
+  expect(prompts[1]).toMatch(/Thanks$/);
+});
+
 test("a changed skill digest replaces the latest CLI session and replays history and full memory", async () => {
   const content = "---\nname: demo\ndescription: Example.\n---\nSkill text.";
   const skill = { skillId: "skill", slug: "demo", name: "demo", description: "Example.", revisionId: "r2", number: 2, content, contentDigest: skillContentDigest(content), files: {} };
