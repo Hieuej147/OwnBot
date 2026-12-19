@@ -93,7 +93,8 @@ export function taskFailureReason(code: string | null, message: string | null) {
 export function plainTaskPreview(text: string | null, limit = 160, firstSentence = false): string | null {
   const line = text?.replace(/!?\[([^\]]*)\]\([^\n)]*\)/g, "$1").replace(/<\/?[a-z][^>]*>/gi, "")
     .replace(/(^|\n)\s{0,3}(?:#{1,6}|>|[-+*])\s+/g, "$1")
-    .replace(/[*_`~]/g, "").replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim() ?? "";
+    .replace(/(?<![\p{L}\p{N}_])(_{1,2})(?![\s_])(.+?)(?<![\s_])\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/[*`~]/g, "").replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim() ?? "";
   const preview = firstSentence ? line.match(/^.*?(?:[.!?](?=\s|$)|[。！？])/u)?.[0] ?? line : line;
   return preview.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "").trimEnd() || null;
 }
