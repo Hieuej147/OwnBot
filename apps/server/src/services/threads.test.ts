@@ -79,6 +79,17 @@ describe("assembleThreadHistory", () => {
     expect(assembleThreadHistory(earlier, [], [], [], null, { scope: "earlier", messageId: "branch" })).toMatchObject({ headId: "branch" });
   });
 
+  test("an approval of a catalog call names the tool inside it, and an agent's own approval keeps its name", () => {
+    const call = { id: "call", type: "function", function: { name: "tool_call", arguments: JSON.stringify({ id: "schedule_create", arguments: { name: "Drink water" } }) } };
+    const row = { id: "a", parentId: null, threadId: "thread", runId: "run", role: "assistant", content: { text: "", toolCalls: [call] }, createdAt: at };
+    const response = assembleThreadHistory({ rows: [row], headId: "a", runId: null }, [], [
+      interrupt("host", "a", "call"), { ...interrupt("agent", "a", "call"), kind: "remote_approval" },
+    ], [], null);
+    expect(response.messages[0]!.interrupts?.map(({ message }) => message)).toEqual([
+      "Allow the assistant to run schedule_create?", "Allow the agent to run tool_call?",
+    ]);
+  });
+
   test("keeps message and reaction order, anchors approvals and omits orphan interrupts", () => {
     const call = { id: "call", type: "function", function: { name: "rename_thread", arguments: "{}" } };
     const history: History = {
