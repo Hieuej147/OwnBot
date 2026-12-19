@@ -129,7 +129,8 @@ export default function BotSettings(props: Props) {
 function SettingsPanelBody(props: Props) {
   const leave = useLeaveGuard();
   const { bot, motion, onSection, onClose, onAppearanceChange } = props;
-  const section = bot.runtime.kind === "agui_remote" && props.section === "instructions" ? null : props.section;
+  const available = (id: BotSection) => bot.runtime.kind !== "agui_remote" || (id !== "instructions" && id !== "sandbox");
+  const section = props.section && available(props.section) ? props.section : null;
 
   if (section === null) {
     const runtimeSummary =
@@ -151,7 +152,7 @@ function SettingsPanelBody(props: Props) {
         </div>
         {SECTION_GROUPS.map((group) => (
           <SettingsGroup key={group.title} title={group.title} label={group.title}>
-            {group.items.filter((item) => bot.runtime.kind !== "agui_remote" || item.id !== "instructions").map((item) => (
+            {group.items.filter((item) => available(item.id)).map((item) => (
               <button
                 key={item.id}
                 type="button"

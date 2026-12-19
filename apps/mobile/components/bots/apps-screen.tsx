@@ -25,7 +25,7 @@ function Apps({ bot }: { bot: BotOverview }) {
   return <>
     <ScreenHeader title="Apps" back={() => router.back()} />
     <ListBody query={connections} failure="Could not load the connections.">{(data) => !data.config.enabled ? <Text className="text-muted-foreground">{connectionsOff}</Text> : <>
-      <Text className="text-muted-foreground">Connected accounts this bot may use. An external agent asks before an action that changes something. A CLI bot runs it unless a permission rule stops it.</Text>
+      <Text className="text-muted-foreground">Connected accounts this bot may use. An external agent asks before an action that changes something. A CLI bot runs it unless your approval settings or a permission rule stop it.</Text>
       <Failure text={error ?? (grants.isError ? "Could not load this bot's apps." : undefined)} />
       {grants.data && <View className="gap-2">{data.connections.filter(({ status }) => status === "active").map((connection) => {
         const grant = grants.data.find((item) => item.connectionId === connection.id);

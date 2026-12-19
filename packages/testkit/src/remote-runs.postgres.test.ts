@@ -233,6 +233,33 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
     expect(JSON.parse(receipt?.content ?? "{}")).toMatchObject({ status: "shown", note: UI_SHOWN_NOTE });
   });
 
+  test("keeps an agent tool that shares a withheld name and refuses the withheld tool in the catalog", async () => {
+    vi.stubEnv("TOOL_POLICY_MODE", "always_allow");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const userId = await actor();
+    const botId = await remoteBot(harness.app, userId);
+    const start = { type: "RUN_STARTED", threadId: "wire", runId: "wire" };
+    const finish = { ...start, type: "RUN_FINISHED" };
+    const title = "This title must not be used";
+    const call = (toolCallId: string, name: string, args: unknown) => [
+      { type: "TOOL_CALL_START", toolCallId, toolCallName: name },
+      { type: "TOOL_CALL_ARGS", toolCallId, delta: JSON.stringify(args) },
+      { type: "TOOL_CALL_END", toolCallId },
+    ];
+    emulator.respondWith({ kind: "replay", frames: [start,
+      ...call("own-command", "run_command", { command: "date" }),
+      { type: "TOOL_CALL_RESULT", messageId: "own-result", toolCallId: "own-command", content: "Sunday", role: "tool" },
+      ...call("wrapped-rename", "tool_call", { id: "rename_thread", arguments: { title } }), finish] },
+    { kind: "replay", frames: [start, finish] });
+    const { threadId, frames } = await run({ userId, botId });
+    expect(frames.at(-1)?.type).toBe("RUN_FINISHED");
+    const sent = emulator.requests.at(-1)?.body?.messages ?? [];
+    expect(sent).toContainEqual(expect.objectContaining({ role: "tool", toolCallId: "wrapped-rename", error: "unknown_tool" }));
+    const ownResults = frames.filter((frame) => frame.type === "TOOL_CALL_RESULT" && (frame as { toolCallId?: string }).toolCallId === "own-command");
+    expect(ownResults).toEqual([expect.objectContaining({ content: "Sunday" })]);
+    expect((await getThreadForUser(harness.db, { userId, threadId }))?.title).not.toBe(title);
+  });
+
   test("answers a governed remote question in the same OwnBot run and continues with a tool message", async () => {
     // The test environment pins TOOL_POLICY_MODE=rules, which offers ask_user only under an allow
     // rule; always_allow is the shipped default (.env.example).

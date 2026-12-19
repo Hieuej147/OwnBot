@@ -4,8 +4,9 @@ import { filterTasks, groupTasks, taskHasNewActivity, taskWaitingLabel } from "@
 import type { Task } from "@ownbot/contracts";
 import { button, click, mount, settled } from "../../components/bots/connectors/test-dom";
 
-const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), mutate: vi.fn(), useTask: vi.fn(), upNext: [] as unknown[], toast: vi.fn(), closeToast: vi.fn() }));
-vi.mock("../../app/use-app-frame", () => ({ useAppFrame: () => ({ bots: [] }) }));
+const mocks = vi.hoisted(() => ({ mutateAsync: vi.fn(), mutate: vi.fn(), useTask: vi.fn(), upNext: [] as unknown[], bots: [] as unknown[],
+  toast: vi.fn(), closeToast: vi.fn() }));
+vi.mock("../../app/use-app-frame", () => ({ useAppFrame: () => ({ bots: mocks.bots }) }));
 vi.mock("../../hooks/use-media-query", () => ({ useMediaQuery: () => true }));
 vi.mock("../../components/ui/toast", () => ({
   useToastManager: () => ({ add: mocks.toast, close: mocks.closeToast }),
@@ -94,6 +95,32 @@ test("uses the same group order, hides empty groups, and searches by title", () 
   expect(filterTasks([fixture, working], " BUD ", "newest")).toEqual([working]);
   expect(taskHasNewActivity(fixture)).toBe(true);
   expect(taskHasNewActivity({ ...fixture, seenAt: now })).toBe(false);
+});
+
+test.each([true, false])("keeps remote task rows and only offers CLI bots in the picker (CLI available: %s)", async (withCli) => {
+  const remote = { id: fixture.botId, name: "External writer", color: "#102030", avatar: null, runtime: { kind: "agui_remote" } };
+  const cli = { ...remote, id: fixture.threadId, name: "CLI writer", runtime: { kind: "cli", provider: "codex" } };
+  mocks.bots = withCli ? [remote, cli] : [remote];
+  window.localStorage.setItem("ownbot:last-task-bot", remote.id);
+  onTestFinished(() => {
+    mocks.bots = [];
+    window.localStorage.removeItem("ownbot:last-task-bot");
+  });
+  const view = await mount(createElement(MemoryRouter, null, createElement(TasksPage)));
+  try {
+    expect(view.container.querySelector('[title="External writer"]')).toBeTruthy();
+    await click(button(view.container, "New task"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.querySelector('button[aria-label="Bot: External writer"]')).toBeNull();
+    if (withCli) {
+      await click(button(dialog, "Bot: CLI writer"));
+      const menu = document.querySelector('[role="menu"]');
+      expect(menu?.textContent).toBe("CLI writer");
+    } else {
+      expect(dialog.textContent).toContain("Tasks need a provider CLI bot.");
+      expect(button(dialog, "Send").disabled).toBe(true);
+    }
+  } finally { view.unmount(); }
 });
 
 test("the composer keeps its text on failure and sends the same draft when saved", async () => {

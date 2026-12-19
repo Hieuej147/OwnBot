@@ -8,9 +8,7 @@ import {
   REPORT_ROUTINE_OUTCOME_TOOL,
   TASK_TOOLS,
   REQUEST_SECRET_TOOL,
-  SECRET_REQUEST_TOOL,
   FORGET_SECRET_TOOL,
-  LIST_SECRETS_TOOL,
   ASK_UI_TOOL,
   ATTACH_FILES_TOOL,
   AuditTargetSchema,
@@ -45,12 +43,14 @@ import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "./fingerprint.ts";
 import { isQuestionPending, type QuestionPending } from "./builtin/ask-user.ts";
 import { createRunToolContext, type RunToolContext } from "./run-context.ts";
-import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_READ_TOOLS, SKILL_WRITE_TOOLS, type SkillApprovalPreview } from "@ownbot/contracts";
+import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_WRITE_TOOLS, type SkillApprovalPreview } from "@ownbot/contracts";
 import type { EnabledSkill } from "@ownbot/db";
 import { visibleToolNames } from "./visibility.ts";
 import type { CommandActivity } from "./activity.ts";
 import type { PreparedToolAction, ToolEffect, ToolPreparationContext, ToolSurface } from "./types.ts";
-import { HISTORY_TOOLS, type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedError, type ToolRegistry, toolRegistry, htmlRender, uiClose, uiShow, uiUpdate } from "./registry.ts";
+import { type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedError, type ToolRegistry, toolRegistry, htmlRender, uiClose, uiShow, uiUpdate } from "./registry.ts";
+import { HISTORY_TOOLS } from "./builtin/history.ts";
+import { offersRemoteTool } from "./remote-tools.ts";
 
 export type { ComposioOperation, ConnectorTools, McpConnectionTest, ToolRegistry } from "./registry.ts";
 export { isQuestionPending, QuestionPending } from "./builtin/ask-user.ts";
@@ -82,7 +82,7 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(visual && (cli || remote) ? [] : A2UI_TOOLS),
     ...(visual && (cli || remote) ? [] : [HTML_RENDER_TOOL]),
     ...(channelTask === undefined ? [] : channelTask
-      ? cli || remote ? [SEND_TO_CHANNEL_TOOL, SEND_BOT_MESSAGE_TOOL, INTERRUPT_AGENT_TOOL] : [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS]
+      ? cli || remote ? [SEND_TO_CHANNEL_TOOL, SEND_BOT_MESSAGE_TOOL, ...(cli ? [INTERRUPT_AGENT_TOOL] : [])] : [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS]
       : CHANNEL_TOOLS),
     // Group work reads its history with channel_history, and an outside sender must not read the
     // bot's private chats: both keep the history tools out of the catalog.
@@ -95,14 +95,17 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(messagingTurn ? TASK_TOOLS : personalTask === false ? TASK_TOOLS.slice(1) : []),
     ...(initiator === "routine" && !channelTask && !messagingTurn ? [] : [REPORT_ROUTINE_OUTCOME_TOOL]),
     // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
-    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : remote ? [] : [ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL]),
+    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : []),
+    ...(!cli && !remote ? [ASK_USER_TOOL, ASK_UI_TOOL] : []),
+    ...(!cli ? [REQUEST_SECRET_TOOL] : []),
   ];
   return registry.filter(({ name, surfaces }) => {
     if ((!hasLease && leased.includes(name)) || outside.includes(name)) return false;
     // An unspecified channel context preserves the collaboration tools already selected for this run.
     return !surfaces || surfaces.includes(surface) || (!taskThread && channelTask === undefined && surfaces.includes("group"));
   })
-    .map((entry) => (cli || remote) && (entry.name === INTERRUPT_AGENT_TOOL || CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name))
+    .map((entry) => (cli && entry.name === INTERRUPT_AGENT_TOOL) ||
+      ((cli || remote) && (CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name)))
       ? { ...entry, exposure: "deferred" as const }
       // A CLI loads pinned skills itself; a remote agent reads them with this tool.
       : remote && entry.name === READ_SKILL_TOOL ? { ...entry, exposure: "direct" as const } : entry);
@@ -134,18 +137,7 @@ export function runTools(input: {
   fixtureFileWrites?: boolean;
 }): RunToolContext {
   const configured = input.base ?? toolRegistry;
-  const remoteTools: readonly string[] = [
-    ...TASK_TOOLS, "get_current_time", "rename_thread", ASK_USER_TOOL, ASK_UI_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, ...HISTORY_TOOLS,
-    ...(input.remoteData?.has("memory") ? BOT_MEMORY_TOOLS : []),
-    ...(input.remoteData?.has("skills") ? [...SKILL_READ_TOOLS, ...SKILL_WRITE_TOOLS] : []),
-    ...CLI_NATIVE_TOOLS, "browser_navigate", "browser_snapshot", "browser_act", "computer_act", "request_takeover",
-    ATTACH_FILES_TOOL,
-    ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS,
-    ...(input.remoteData?.has("memory") ? MESSAGING_MEMORY_TOOLS : []),
-    ...(input.remoteData?.has("screenshots") ? ["computer_observe", "computer_save_screenshot"] : []),
-    "schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait", REPORT_ROUTINE_OUTCOME_TOOL,
-  ];
-  const base = input.remote ? configured.filter(({ name }) => remoteTools.includes(name)) : configured;
+  const base = input.remote ? configured.filter(({ name }) => offersRemoteTool(name, input.remoteData)) : configured;
   return createRunToolContext({
     ...input, includeCatalog: input.remote, deferConnectors: input.remote,
     base: runtimeRegistry(input.richUi ? [...base, uiShow, uiUpdate, uiClose, htmlRender] : base, input),

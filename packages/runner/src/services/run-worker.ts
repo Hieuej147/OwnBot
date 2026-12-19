@@ -174,7 +174,8 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
       try {
         await admitRun(tx, {
           actorId: scope.userId, bot, thread, runId, initiator: context.task.rootInitiator, backgroundWork: true,
-          userMessages: [{ id: crypto.randomUUID(), text: channelTaskMessage(context), attachments: context.request.attachments ?? undefined }],
+          userMessages: [{ id: crypto.randomUUID(), text: channelTaskMessage(context, bot.runtimeKind !== "agui_remote"),
+            attachments: context.request.attachments ?? undefined }],
         });
       } catch (error) {
         if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return undefined;

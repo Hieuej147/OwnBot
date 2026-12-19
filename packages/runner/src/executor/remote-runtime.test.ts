@@ -138,7 +138,7 @@ describe("remote host tool continuation", () => {
 
   test("stops at the host approval without opening a second POST", async () => {
     const exchange = scenario([started, ...calls.map((frame) =>
-      frame.type === "TOOL_CALL_START" ? { ...frame, toolCallName: "rename_thread" } : frame), finished], "rename_thread", "second");
+      frame.type === "TOOL_CALL_START" ? { ...frame, toolCallName: "tool_call" } : frame), finished], "tool_call", "second");
     await exchange.run();
     expect(exchange.calls.execute).toHaveBeenCalledTimes(2);
     expect(exchange.calls.messages).not.toHaveBeenCalled();
@@ -201,19 +201,18 @@ describe("remote host tool continuation", () => {
     }
   });
 
-  test("preserves old tool message strings and sends approved media in supported wire fields", async () => {
+  test("sends inline user attachments and text tool results on both wire profiles", async () => {
     const image = { type: "image" as const, source: { type: "data" as const, mimeType: "image/jpeg", value: "aGVsbG8=" } };
     const messages = [{ role: "user" as const, id: "message", text: "Inspect the picture", remoteAttachments: [image] }];
-    const extra = { messages, remoteToolMedia: new Map([["first", image]]) };
     for (const version of [undefined, "1.0"]) {
       const start = version ? { ...started, protocolVersion: version } : started;
-      const exchange = scenario([start, ...calls, finished], "ui_show", undefined, extra);
+      const exchange = scenario([start, ...calls, finished], "ui_show", undefined, { messages });
       await exchange.run();
       const [initial, next] = exchange.receive.mock.calls.map(([request]) => JSON.parse(request.body ?? "{}"));
       expect(initial.messages[0].content).toEqual([{ type: "text", text: "Inspect the picture" }, image]);
       const result = next.messages.find(({ toolCallId }: { toolCallId?: string }) => toolCallId === "first");
-      expect(result.content).toEqual(version ? [{ type: "text", text: "Result" }, image] : "Result");
-      if (!version) expect(next.forwardedProps.ownbotToolMedia).toEqual([{ toolCallId: "first", content: image }]);
+      expect(result.content).toBe("Result");
+      expect(next.forwardedProps).toEqual({ ownbot: initial.forwardedProps.ownbot });
     }
   });
 

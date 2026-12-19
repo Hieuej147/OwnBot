@@ -21,10 +21,10 @@ OwnBot sends JSON with `Accept: text/event-stream`. Set up your handler for a PO
 | --- | --- |
 | `threadId` | A stable derived thread ID scoped to the bot and conversation context. Compaction can start a new remote context. |
 | `runId` | A fresh ID for each POST, including continuation requests. Echo the IDs on lifecycle events that carry them. |
-| `messages` | Conversation history with IDs and roles, including assistant tool calls and tool results. A user message can carry typed content parts for attachments. Tool-result content may include transferred media. |
+| `messages` | Conversation history with IDs and roles, including assistant tool calls and text tool results. A user message can carry typed content parts for attachments. |
 | `context` | Entries with `description` and `value`. The table below defines the host entries. Rich UI can add catalog guidance. |
 | `tools` | Host tool descriptions and parameter schemas offered for the current run. Use the names and schemas supplied on that request. |
-| `forwardedProps` | OwnBot always sends `ownbot: { conversationId, purpose }`. It can also carry `a2uiAction.userAction` for a surface action, `a2uiClientCapabilities` for rich UI, and `ownbotToolMedia` for tool image results in the legacy profile. |
+| `forwardedProps` | OwnBot always sends `ownbot: { conversationId, purpose }`. It can also carry `a2uiAction.userAction` for a surface action and `a2uiClientCapabilities` for rich UI. |
 | `resume` | Answers to native remote interrupts on the first POST of a resumed run. Each entry has the agent’s `interruptId` and a `status` of `resolved` or `cancelled`. Resolved entries carry the validated `payload`. |
 | `protocolVersion` | Included on continued requests after the agent identifies a supported modern wire version. |
 
@@ -43,9 +43,9 @@ The `conversationId` is the derived thread ID without its compaction key. It equ
 
 OwnBot can return opaque `encryptedValue` state to the same endpoint origin that supplied it. Scope agent checkpoints by deployment, credential, and received thread ID. Associate each checkpoint with its stable conversation ID. Use [Agent Kit](../packages/agent-kit/README.md) for the checkpoint helper and wire profiles.
 
-Connected agents can receive memory, skills, file attachments, screenshots, and Teach evidence passed into the conversation. Use an endpoint you trust with that data.
+Connected agents can receive memory, pinned skills, and attachments when the endpoint is eligible to receive them. Use an endpoint you trust with that data.
 
-When the host permits attachments for an endpoint, a direct chat can send file parts with a new user message. Inline parts share a 4 MiB budget per turn. When the bot has a computer, the runner also tries to copy the files into its workspace. If delivery fails, the message tells the agent which file it could not receive.
+A direct chat sends attachments inline with a new user message. File parts share a 4 MiB budget per turn. The message identifies any unavailable or oversized file. Users can attach their own screenshots as images. OwnBot computer screenshots and Teach are unavailable for external agents.
 
 ## Describe the agent
 
@@ -76,7 +76,25 @@ OwnBot also accepts validated reasoning, activity, tool, and interrupt events su
 
 To show a step plan, send an `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`, a stable `messageId`, and `content: {"steps":[{"title":"…","status":"pending"}]}`. A status is `pending`, `in_progress`, `completed`, or `cancelled`. A plan has 1 to 50 steps, and each title has at most 500 characters. Send the whole plan again with the same `messageId` when it changes. OwnBot refuses a `PLAN` delta, and it refuses an invalid plan before the run continues. The chat shows the latest plan at the start of the answer and stores it with the reply.
 
-## Call a host tool
+## Use OwnBot tools
+
+OwnBot offers a small set of tools. The run surface, lease, data sharing, and policy determine what appears directly or in the catalog.
+
+| Group | Tools |
+| --- | --- |
+| Basics | `get_current_time`, `ask_user`, `ask_ui` |
+| Memory | `remember`, `forget_memory`, `search_memories`, `recall_memory`, `messaging_remember`, `messaging_forget_memory` when sharing permits |
+| Skills | `list_skills`, `read_skill`, `read_skill_file` when sharing permits |
+| Past chats | `history_search`, `history_read` in eligible private chats |
+| Other bots | `list_agents`, `send_message` |
+| Groups | `list_channels`, `send_to_channel`, `channel_history`, `channel_assign`, `channel_result`, `channel_reply`, `channel_transfer`, `channel_cancel`, `channel_remember`, `channel_forget_memory` |
+| Routines | `schedule_create`, `schedule_update`, `schedule_list`, `schedule_cancel`, `report_outcome` |
+| Visuals | `ui_show`, `ui_update`, `ui_close`, `html_render` |
+| Catalog and connections | `tool_search`, `tool_describe`, `tool_call`, and granted MCP and app tools |
+
+The external service owns its shell, files, browser, desktop, background work, and subagents. OwnBot withholds computer and sandbox tools, takeover, workspace attachments, secrets, skill editing, thread renaming, bot interruption, event waits, and group administration and group routine tools. A withheld tool requested through `tool_call` returns an unknown-tool error. Your own tools can use any name OwnBot does not advertise, including `run_command` or `read_file`. A pending approval for a withdrawn tool ends with a refusal.
+
+### Call a host tool
 
 1. Choose a tool advertised in `tools`. Stream `TOOL_CALL_START`, `TOOL_CALL_ARGS`, and `TOOL_CALL_END` with a unique call ID.
 2. Finish the dial. On the modern wire, use a successful handoff with the complete ordered `pendingToolCallIds` when declaring pending calls. An agent turn can either request host tools or return a native interrupt at this boundary.
@@ -88,7 +106,7 @@ If a call asks for approval, OwnBot persists the waiting state and displays it t
 
 Host tool actions and run dials go through the gateway. Eligible host actions requested by external agents ask before effects at the fallback, even in `always_allow` mode. [Approvals and boundaries](approvals-and-boundaries.md) describes the earlier policy checks. Tools implemented inside your agent run under your agent’s own authorization.
 
-A personal task offers `task_update` and `task_continue` for progress and waiting. Set up repeating work as a routine from a chat. Personal task threads have no routine scheduling, event waits, task creation, thread renaming, group creation and editing, or rich UI host tools.
+New [tasks](tasks.md) require a provider CLI bot. Existing tasks assigned to an external agent keep their chat and review actions. Their progress and continuation tools are unavailable. Repeating work can use a routine set up from a chat.
 
 ## Compact and delete conversations
 

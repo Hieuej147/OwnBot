@@ -47,7 +47,23 @@ app = create_app(
 )
 ```
 
-Add native tools as LangChain `@tool` functions in `tools`. Host tools are model-visible only when OwnBot advertises them and they appear in the agent's allowlist. `CHAT_HOST_TOOLS` covers questions, memories, skills, bots, groups, visuals, and the tool catalog; use a smaller set to withhold some. The `host_tools` argument to `create_app` describes that allowlist in the authenticated `GET /info` response. `identity` and its name, description, and version are optional. The server limits this response to 16 KiB.
+Host tools are model-visible when OwnBot advertises them and they appear in the agent's allowlist. Import these sets from `ownbot_agent_kit` or `ownbot_agent_kit.host_tools`.
+
+| Set | Tools |
+| --- | --- |
+| `QUESTION_HOST_TOOLS` | Current time, questions, and approval cards |
+| `MEMORY_HOST_TOOLS` | Remember, forget, search, and recall |
+| `SKILL_HOST_TOOLS` | List and read skills and their files |
+| `BOT_HOST_TOOLS` | List and message bots |
+| `GROUP_HOST_TOOLS` | Find and message groups, read history, and coordinate group work |
+| `ROUTINE_HOST_TOOLS` | Manage schedules and report a routine outcome |
+| `VISUAL_HOST_TOOLS` | Show, update, and close rich UI surfaces |
+| `CATALOG_HOST_TOOLS` | Search, describe, and call catalog tools |
+| `CHAT_HOST_TOOLS` | The seven chat groups above, excluding routines |
+
+Combine groups with `|`, for example `QUESTION_HOST_TOOLS | SKILL_HOST_TOOLS`. Add routines with `CHAT_HOST_TOOLS | ROUTINE_HOST_TOOLS`. The `host_tools` argument to `create_app` describes your allowlist in the authenticated `GET /info` response. `identity` and its name, description, and version are optional. The server limits this response to 16 KiB.
+
+Commands, file access, browsing, and long-running work are tools your agent runs in its own service. Write them as LangChain `@tool` functions, pass them in `tools`, and gate effects with `request_approval(runtime, message)` from `ownbot_agent_kit.langgraph.approval`.
 
 Both graph paths put the agent's system prompt first and give it precedence. The model then receives host guidance, turn instructions, and separately quoted bot name, memories, skills, additional context entries, and summary data in that order. The model can use additional entries such as an A2UI catalog as reference data for tool arguments. A quiet SSE connection sends a keepalive comment every 15 seconds. The endpoint also serves `GET /health`.
 

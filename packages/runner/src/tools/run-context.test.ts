@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { providerMcpToolSchema } from "@ownbot/adapters";
@@ -75,14 +76,14 @@ test("remote discovery indexes only tools in the remote policy catalog", async (
   const at = runTools({ remote: true, connectors: [], policy: defaultPolicy({
     personalRules: [{ id: "deny-title", effect: "deny", botId: null, label: "Deny title changes", match: { tools: ["rename_thread"] } }],
   }), mode: "always_allow", initiator: "person" });
-  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", "task_create", "task_update", "task_continue", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
+  expect([...at.offered].sort()).toEqual(["get_current_time", "ask_user", "ask_ui", TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH].sort());
   expect(await browse(at, TOOL_SEARCH, { query: "get_current_time" })).toMatchObject({ tools: [{ id: "get_current_time" }] });
   expect(await browse(at, TOOL_SEARCH, { query: "rename_thread" })).toMatchObject({ tools: [] });
   expect(await browse(at, TOOL_SEARCH, { query: "run_command" })).toMatchObject({ tools: [] });
 });
 
-test("the continuation follows task update visibility for every runtime", () => {
-  for (const runtime of [{}, { cli: true }, { remote: true }]) {
+test("the continuation follows task update visibility for OwnBot and CLI bots", () => {
+  for (const runtime of [{}, { cli: true }]) {
     for (const personalTask of [true, false]) {
       const { offered } = runTools({ ...runtime, personalTask, connectors: [], policy: allow, initiator: "person" });
       expect(offered.has("task_update")).toBe(personalTask);
@@ -105,7 +106,7 @@ test("remote routine tools follow service availability and the routine update re
   const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const };
   const names = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name);
   const scheduled = createToolRegistry({ schedules: {} as never });
-  const routineTools = ["schedule_create", "schedule_list", "schedule_cancel", "await_event", "list_waits", "close_wait"];
+  const routineTools = ["schedule_create", "schedule_list", "schedule_cancel"];
   expect(names(runTools({ ...options, initiator: "person" }))).not.toContain("schedule_create");
   expect(names(runTools({ ...options, initiator: "person", base: scheduled }))).toEqual(
     expect.arrayContaining([...routineTools, "schedule_update"]),
@@ -152,45 +153,60 @@ test("remote memory tools require the endpoint's owner opt-in and keep external 
     .not.toEqual(expect.arrayContaining(memory));
 });
 
-test("remote skill discovery and proposal tools require the endpoint's skill opt-in", async () => {
+test("remote skill reading requires the endpoint's skill opt-in", async () => {
   const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
   const disabled = runTools(options);
   const enabled = runTools({ ...options, remoteData: new Set(["skills"]) });
   await expect(browse(disabled, TOOL_DESCRIBE, { id: "read_skill" })).rejects.toMatchObject({ code: "unknown_tool" });
   expect(await browse(enabled, TOOL_DESCRIBE, { id: "read_skill" })).toMatchObject({ id: "read_skill" });
-  expect([...enabled.offered]).toEqual(expect.arrayContaining(["create_skill", "update_skill"]));
-  expect([...runTools({ ...options, remoteData: new Set(["skills"]), messagingTurn: true }).offered]).not.toContain("create_skill");
 });
 
-test("remote computer tools use the host's configured sandbox and separate screenshot opt-in", () => {
-  const options = { remote: true, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
-  const built = createToolRegistry({ sandbox: { providerKind: "docker" } as never });
-  const names = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name);
-  expect(names(runTools(options))).not.toContain("run_command");
-  const configured = names(runTools({ ...options, base: built }));
-  expect(configured).toEqual(expect.arrayContaining(["run_command", "read_file", "list_files", "write_file", "browser_snapshot", "browser_navigate", "browser_act", "request_takeover"]));
-  expect(configured).not.toContain("computer_observe");
-  expect(names(runTools({ ...options, base: built, remoteData: new Set(["screenshots"]) })))
-    .toEqual(expect.arrayContaining(["computer_observe", "computer_save_screenshot"]));
+test("a remote agent gets only the basic OwnBot tools on every surface", () => {
+  const sandbox = { providerKind: "docker" } as never;
+  const base = createToolRegistry({ schedules: {} as never, sandbox, secretsKey: "fixture", attachments: { store: {} as never, sandbox, maxBytes: 1024 } });
+  const options = { base, connectors: [], policy: allow, mode: "always_allow" as const, hasLease: true,
+    remoteData: new Set(["memory", "skills", "attachments"] as const) };
+  const withheld = [
+    "task_create", "task_update", "task_continue",
+    "run_command", "list_files", "read_file", "write_file", "command_job_status", "cancel_command_job", "attach_files",
+    "browser_navigate", "browser_snapshot", "browser_act", "computer_act", "computer_observe", "computer_save_screenshot", "request_takeover",
+    "request_secret", "secret_request", "list_secrets", "forget_secret", "create_skill", "update_skill",
+    "rename_thread", "interrupt_agent", "await_event", "list_waits", "close_wait", "create_channel", "update_channel",
+    "channel_add_member", "channel_remove_member", "channel_set_instructions",
+    "channel_list_routines", "channel_create_routine", "channel_update_routine", "channel_delete_routine",
+  ];
+  for (const surface of [
+    { initiator: "person", channelTask: false, personalTask: false, richUi: true }, { initiator: "person", channelTask: true },
+    { initiator: "person", taskThread: true, personalTask: true, channelTask: false }, { initiator: "routine", channelTask: false },
+    { initiator: "bot", channelTask: false }, { initiator: "person", messagingTurn: true, channelTask: false },
+  ] as const) {
+    const at = runTools({ ...options, ...surface, remote: true });
+    const names = at.registry.map(({ name }) => name);
+    expect(names.filter((name) => withheld.includes(name)), JSON.stringify(surface)).toEqual([]);
+    for (const name of withheld) expect(at.instructions, name).not.toContain(name);
+  }
 });
 
-test("remote replies can attach workspace files only with storage, a lease, and an eligible surface", () => {
-  const sandbox = { providerKind: "fake" } as never;
-  const base = createToolRegistry({ sandbox, attachments: { store: {} as never, sandbox, maxBytes: 1024 } });
-  const options = { remote: true, base, connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
-  expect(runTools({ ...options, hasLease: true }).offered.has("attach_files")).toBe(true);
-  expect(runTools(options).offered.has("attach_files")).toBe(false);
-  expect(runTools({ ...options, hasLease: true, messagingTurn: true }).offered.has("attach_files")).toBe(false);
+test("OwnBot offers a remote agent every tool the agent kit allows by default", () => {
+  const source = readFileSync(new URL("../../../agent-kit/src/ownbot_agent_kit/host_tools.py", import.meta.url), "utf8");
+  const kit = [...source.matchAll(/"([a-z_]+)"/g)].map(([, name]) => name!);
+  const options = { connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const, hasLease: true,
+    base: createToolRegistry({ schedules: {} as never, semanticMemory: { db: {}, embedder: {} } as never }), remote: true, remoteData: new Set(["memory", "skills"] as const) };
+  const offered = new Set([{ channelTask: false, richUi: true }, { channelTask: true }, { initiator: "routine" as const }]
+    .flatMap((surface) => runTools({ ...options, ...surface }).registry.map(({ name }) => name)));
+  expect(kit.length).toBeGreaterThan(20);
+  expect(kit.filter((name) => !offered.has(name))).toEqual([]);
 });
 
-test("remote mailbox and group tools follow the same run origin and lease rules as CLI", () => {
+test("remote mailbox and group work tools follow the run origin and lease", () => {
   const options = { connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const, hasLease: true };
   const direct = runTools({ ...options, remote: true, channelTask: false });
   expect([...direct.offered]).toContain(SEND_BOT_MESSAGE_TOOL);
   const group = runTools({ ...options, remote: true, channelTask: true });
-  const cli = runTools({ ...options, cli: true, channelTask: true });
-  const collaboration = (context: ReturnType<typeof runTools>) => context.registry.map(({ name }) => name).filter((name) => name.startsWith("channel_") || name === "list_agents");
-  expect(collaboration(group)).toEqual(collaboration(cli));
+  expect(group.registry.map(({ name }) => name).filter((name) => name.startsWith("channel_") || name === "list_agents")).toEqual([
+    "list_agents", "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
+    "channel_remember", "channel_forget_memory",
+  ]);
   expect([...runTools({ ...options, remote: true, hasLease: false }).offered]).not.toContain(SEND_BOT_MESSAGE_TOOL);
 });
 
@@ -321,7 +337,7 @@ test("every fixed definition declares its surfaces", () => {
   }
 });
 
-test.each([{},{ cli: true }, { remote: true }])("removes task-ineligible tools from the registry and guidance (%j)", async (runtime) => {
+test.each([{}, { cli: true }])("removes task-ineligible tools from the registry and guidance (%j)", async (runtime) => {
   const base = createToolRegistry({ schedules: {} as never });
   for (const initiator of ["person", "bot", "routine"] as const) {
     for (const personalTask of [true, false]) {

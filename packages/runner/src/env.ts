@@ -81,10 +81,10 @@ export interface RemoteAgentSettings {
   compactBytes: number;
 }
 
-const remoteDataKinds = ["memory", "skills", "attachments", "screenshots", "teach"] as const;
+const remoteDataKinds = ["memory", "skills", "attachments"] as const;
 export type RemoteDataKind = (typeof remoteDataKinds)[number];
 
-/** Every data kind goes to a valid endpoint, as a CLI bot reads it locally (owner decision 2026-12-06). */
+/** The owner shares these data kinds with a valid endpoint. */
 const allRemoteData: ReadonlySet<RemoteDataKind> = new Set(remoteDataKinds);
 
 export function checkRemoteEndpoint(settings: Pick<RemoteAgentSettings, "privateOrigins">, endpoint: string | null) {

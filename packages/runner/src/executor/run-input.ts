@@ -169,10 +169,14 @@ export function createRunInput(options: {
       }
     }
     if (incoming.length) {
-      // A stored delivery authorizes the transfer. Explicit policy rules still apply to the write.
-      const deliveryGateway = createActionGateway({ mode: "always_allow", policies: createDbPolicySource(db), audit: createDbAuditStore(db, deps.lease), verify: verifyLease });
       const byId = new Map(base.messages.map((message) => [message.id, message]));
       const shareFiles = remote && options.remoteData?.has("attachments");
+      // A stored delivery authorizes the workspace transfer. Explicit policy rules still apply.
+      const delivery = remote ? undefined : {
+        db, storage: deps.attachmentStorage, scope: { ...actionScope, threadId: thread.id, runId }, signal,
+        gateway: createActionGateway({ mode: "always_allow", policies: createDbPolicySource(db), audit: createDbAuditStore(db, deps.lease), verify: verifyLease }),
+        provider: input.bot.provider ?? undefined,
+      };
       const store = deps.attachmentStorage?.store;
       const parts = shareFiles && store ? await remoteAttachmentParts(incoming.filter(({ id }) => byId.has(id)), {
         db, store, userId: actorId, signal,
@@ -182,10 +186,8 @@ export function createRunInput(options: {
         if (!message) continue;
         const attached = parts?.get(item.id);
         if (attached?.length) message.remoteAttachments = attached.map(({ part }) => part);
-        const files = await describeIncomingAttachments(item.attachments!, {
-          db, storage: deps.attachmentStorage, gateway: deliveryGateway,
-          scope: { ...actionScope, threadId: thread.id, runId }, signal, remote, workspaceAllowed: !remote || Boolean(shareFiles),
-          sentParts: new Set(attached?.map(({ artifactId }) => artifactId)), provider: input.bot.provider ?? undefined,
+        const files = await describeIncomingAttachments(item.attachments!, delivery ?? {
+          shareFiles: Boolean(shareFiles), sentParts: new Set(attached?.map(({ artifactId }) => artifactId)),
         });
         message.text += `\n\n${files}`;
       }

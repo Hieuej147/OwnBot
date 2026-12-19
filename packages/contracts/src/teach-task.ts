@@ -100,7 +100,6 @@ export const TeachingSessionSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("saved"), id: TeachIdSchema, skillId: z.string().uuid(), name: z.string() }).strict(),
 ]);
 export const TeachingStatusSchema = TeachingSessionSchema.nullable();
-export const TeachingCapabilitiesSchema = z.object({ enabled: z.boolean() }).strict();
 export type TeachingSession = z.infer<typeof TeachingSessionSchema>;
 export const TeachingTestBodySchema = z.object({ draft: SkillProcedureSchema.optional() }).strict();
 export const TeachingTestSchema = z.object({ threadId: z.string().uuid(), runId: z.string().uuid() }).strict();

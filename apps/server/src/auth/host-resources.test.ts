@@ -228,7 +228,6 @@ const HOST_ONLY = [
   "GET /api/bots/:botId/sandbox/files/download",
   "GET /api/bots/:botId/sandbox/screen/status",
   "GET /api/bots/:botId/sandbox/teaching",
-  "GET /api/bots/:botId/sandbox/teaching/capabilities",
   "GET /api/bots/:botId/sandbox/website-logins",
   "GET /api/bots/:botId/sandbox/website-logins/:loginId",
   "GET /api/bots/:botId/sandbox/workspace-revisions",

@@ -161,7 +161,7 @@ export async function createTask(db: Db, input: CreateTaskInput & { userId: stri
         || !await botMayCreateTask(tx, input.fromRun)) return;
     }
     const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
-    if (!bot) return;
+    if (!bot || bot.runtimeKind === "agui_remote") return;
     const scheduleId = input.fromRun ? await taskRoutineId(tx, input.fromRun) : undefined;
     const originThreadId = input.fromRun && !scheduleId && await isOrdinaryChatTurn(tx, input.fromRun) ? input.fromRun.threadId : undefined;
     const suggestedBy = input.fromRun && await getThreadForUser(tx, input.fromRun);

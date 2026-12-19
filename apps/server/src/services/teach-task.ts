@@ -35,7 +35,7 @@ export async function postTeachDraft(tx: DbTransaction, { userId, botId, id }: S
   return inbox.id;
 }
 type Lease = { leaseId: string; generation: number; instance: string };
-type BotProvider = Pick<Bot, "provider" | "runtimeKind" | "runtimeEndpointUrl" | "modelId" | "thinkingLevel">;
+type BotProvider = Pick<Bot, "provider" | "runtimeKind" | "modelId" | "thinkingLevel">;
 /** The draft starts the provider CLI on the bot's computer and waits for a full answer, like a channel summary. */
 export const TEACH_DRAFT_TIMEOUT_MS = 120_000;
 
@@ -43,12 +43,10 @@ interface Ports {
   sessions: TeachSessionRepo;
   ownedBot(scope: Scope): Promise<BotProvider | null>;
   canUseProvider(userId: string): Promise<boolean>;
-  canUseRemoteDraft?(scope: Scope, endpoint: string | null): Promise<boolean>;
   teachingLease(scope: Scope, capability: string): Promise<Lease>;
   capture(scope: Scope, lease: Lease, command: CaptureCommand): Promise<CaptureReply>;
   protectedInput(scope: Scope, lease: Lease, id: string, value: string): Promise<TeachProtectedInputResult>;
   draft(input: Parameters<ProviderShortCall>[0]): Promise<string>;
-  remoteDraft?(endpoint: string, input: ProviderShortCallInput): Promise<string>;
   gateway: ActionGateway;
   audit: AuditStore;
   install(scope: Scope, slug: string, content: string, tx: DbTransaction): Promise<string>;
@@ -88,18 +86,14 @@ export function createTeachTaskService(ports: Ports) {
   async function requireOwner(scope: Scope) {
     const bot = await ports.ownedBot(scope);
     if (!bot) throw new TeachTaskError("not_found");
+    if (bot.runtimeKind === "agui_remote") throw new TeachTaskError("teach_unavailable");
     return bot;
   }
 
-  async function canDraft(scope: Scope, bot: BotProvider) {
-    if (bot.runtimeKind === "agui_remote") {
-      return Boolean(bot.runtimeEndpointUrl && ports.remoteDraft && await ports.canUseRemoteDraft?.(scope, bot.runtimeEndpointUrl));
-    }
-    return Boolean(bot.provider && TEACH_DRAFT_PROVIDERS.has(bot.provider) && await ports.canUseProvider(scope.userId));
-  }
-
   async function requireDraftProvider(scope: Scope, bot: BotProvider) {
-    if (!await canDraft(scope, bot)) throw new TeachTaskError("teach_unavailable");
+    if (!bot.provider || !TEACH_DRAFT_PROVIDERS.has(bot.provider) || !await ports.canUseProvider(scope.userId)) {
+      throw new TeachTaskError("teach_unavailable");
+    }
   }
 
   function requireSession(session: TeachSessionRow | undefined) {
@@ -131,7 +125,7 @@ export function createTeachTaskService(ports: Ports) {
         maxOutputTokens: 1_200, timeoutMs: TEACH_DRAFT_TIMEOUT_MS,
         verify: async () => {
           const currentBot = await requireOwner(scope);
-          if (currentBot.provider !== bot.provider || currentBot.runtimeKind !== bot.runtimeKind || currentBot.runtimeEndpointUrl !== bot.runtimeEndpointUrl) {
+          if (currentBot.provider !== bot.provider || currentBot.runtimeKind !== bot.runtimeKind) {
             throw new TeachTaskError("teach_unavailable");
           }
           const current = requireSession(await sessions.get(scope, session.id));
@@ -147,9 +141,7 @@ export function createTeachTaskService(ports: Ports) {
         ].join(" "),
         user: JSON.stringify({ goal: session.goal, untrustedRecording: recording }),
       };
-      const answer = bot.runtimeKind === "agui_remote"
-        ? await ports.remoteDraft!(bot.runtimeEndpointUrl!, { ...input, user: redactCliOutput(input.user) })
-        : await ports.draft(input);
+      const answer = await ports.draft(input);
       const parsed: unknown = JSON.parse(redactCliOutput(answer).trim().replace(/^```(?:json)?\s*([\s\S]+?)\s*```$/i, "$1"));
       return SkillProcedureSchema.parse(parsed);
     } catch (error) {
@@ -210,9 +202,6 @@ export function createTeachTaskService(ports: Ports) {
 
   return {
     requireOwner,
-    async capabilities(scope: Scope) {
-      return { enabled: await canDraft(scope, await requireOwner(scope)) };
-    },
     async get(scope: Scope, id?: string) {
       const row = await sessions.get(scope, id);
       return row ? view(row) : null;
@@ -225,7 +214,7 @@ export function createTeachTaskService(ports: Ports) {
       const id = randomUUID();
       let captureStarted = false;
       try {
-        const row = await sessions.start({ ...scope, id }, bot.runtimeKind === "agui_remote" ? redactCliOutput(goal) : goal, lease, async () => {
+        const row = await sessions.start({ ...scope, id }, goal, lease, async () => {
           captureStarted = true;
           const result = await ports.capture(scope, lease, { id, action: "start" });
           if (result.status !== "ok") {

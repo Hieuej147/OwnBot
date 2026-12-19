@@ -35,7 +35,7 @@ export const taskCreate = defineTool({
       title: args.title, text: args.brief, start: args.start, userId, botId: args.botId?.toLowerCase() ?? botId, fromRun: { userId, threadId, runId },
       effectId: effect.id, ...(effect.lease ? { lease: effect.lease } : {}),
     });
-    if (!task) throw new ToolRefusedError(`This run cannot create a task for that bot. Task execution threads cannot create tasks. Bots keep at most ${BOT_TASK_OPEN_LIMIT} open or saved tasks.`);
+    if (!task) throw new ToolRefusedError(`This run cannot create a task for that bot. External agents cannot run tasks. Task execution threads cannot create tasks. Bots keep at most ${BOT_TASK_OPEN_LIMIT} open or saved tasks.`);
     return { taskId: task.id, threadId: task.threadId };
   },
 });

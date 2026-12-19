@@ -8,6 +8,7 @@ import { foregroundRequest } from "../../lib/api/host";
 import { clearChatContext, compactChatContext } from "../../lib/chat/context";
 import { HostResponseError } from "../../lib/api/json";
 import { archiveChat, cacheChatUnread, mobileChatsKey, openInbox, renameChat, updateChatReadState } from "../../lib/inbox/inbox";
+import { useBots } from "../../lib/inbox/use-inbox";
 import { useSession } from "../../lib/session/session";
 import { useSessionServices } from "../../lib/session/session-root";
 import { Button } from "../shared/button";
@@ -22,6 +23,8 @@ export function ChatActions({ thread, onClose, onArchived, onMarkUnread, context
   const client = useQueryClient();
   const { request, foreground } = useSession();
   const { changes, saved } = useSessionServices();
+  const { data: bots } = useBots(!context?.isTask);
+  const hasComputer = bots?.find(({ id }) => id === thread.botId)?.runtime?.kind === "cli";
   const [title, setTitle] = useState<string>();
   const [confirming, setConfirming] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
@@ -122,8 +125,8 @@ export function ChatActions({ thread, onClose, onArchived, onMarkUnread, context
         <SheetItem icon="chat" label="Mark as unread" testID="chat-mark-unread" disabled={busy || changingContext || !foreground} onPress={() => { void markUnread(); }} />
         <SheetItem icon="settings" label="Bot settings" testID="chat-bot-settings" disabled={busy || changingContext}
           onPress={() => { onClose(); router.push({ pathname: "/bot/[botId]", params: { botId: thread.botId } }); }} />
-        <SheetItem icon="computer" label="Bot's computer" testID="chat-computer" disabled={busy || changingContext}
-          onPress={() => { onClose(); router.push({ pathname: "/bot/[botId]/computer", params: { botId: thread.botId } }); }} />
+        {hasComputer && <SheetItem icon="computer" label="Bot's computer" testID="chat-computer" disabled={busy || changingContext}
+          onPress={() => { onClose(); router.push({ pathname: "/bot/[botId]/computer", params: { botId: thread.botId } }); }} />}
         <SheetItem icon="close" label="Archive chat" testID="chat-archive" disabled={busy || changingContext} destructive onPress={() => setConfirming(true)} />
       </>}
     </>}

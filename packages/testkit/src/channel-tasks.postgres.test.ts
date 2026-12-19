@@ -434,6 +434,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     expect(await postResult(handlers, task, task.runId!)).toMatchObject({ status: "completed" });
     expect(emulator.requests).toHaveLength(1);
     expect(JSON.stringify(emulator.requests[0]!.body?.messages)).toContain("Summarize the plan.");
+    expect(JSON.stringify(emulator.requests[0]!.body?.messages)).not.toContain("Manage this group's routines");
     expect((await history(channel.id)).filter(({ text }) => text === "Remote member's answer.")).toHaveLength(1);
   });
 
@@ -518,6 +519,31 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     await runOnce(handlers, task.executionThreadId!, runId);
     const done = await postResult(handlers, task, runId);
     expect((await history(channel.id)).at(-1)).toMatchObject({ id: done.resultMessageId, text: "Renamed." });
+  });
+
+  test("a group approval for tool_call shows the target tool and its unwrapped arguments", async () => {
+    vi.stubEnv("TOOL_POLICY_MODE", "always_allow");
+    await askBefore(handle.db, userId, ["channel_result"]);
+    const toolCallId = "wrapped-group-result";
+    const args = { text: "The draft is ready." };
+    const emulator = await startAgUiEmulator({ kind: "replay", frames: [
+      { type: EventType.RUN_STARTED, threadId: "wire", runId: "wire" },
+      { type: EventType.TOOL_CALL_START, toolCallId, toolCallName: "tool_call" },
+      { type: EventType.TOOL_CALL_ARGS, toolCallId, delta: JSON.stringify({ id: "channel_result", arguments: args }) },
+      { type: EventType.TOOL_CALL_END, toolCallId },
+      { type: EventType.RUN_FINISHED, threadId: "wire", runId: "wire" },
+    ] });
+    onTestFinished(() => emulator.stop());
+    const settings = parseRemoteAgentSettings({ REMOTE_AGENT_PRIVATE_ORIGINS: emulator.origin });
+    const handlers = worker(scriptedRuntime().runtime, (bot) => createRemoteAgUiRuntime({ bot, settings }));
+    const { channel, bots: [writer] } = await channelWith("Writer");
+    await updateBot(handle.db, { userId, botId: writer!.id, fields: { runtimeKind: "agui_remote", runtimeEndpointUrl: emulator.url } });
+    const task = await dispatch(handlers, await assign(channel.id, { recipientBotId: writer!.id, text: "Write a draft", operationId: "wrapped" }));
+    await runOnce(handlers, task.executionThreadId!, task.runId!);
+    const response = await call("GET", `/api/channels/${channel.id}/waiting`);
+    expect(ChannelWaitingSchema.parse(await response.json()).items).toEqual([expect.objectContaining({
+      kind: "approval_required", taskId: task.id, toolName: "channel_result", arguments: JSON.stringify(args),
+    })]);
   });
 
   test("keeps the run's outcome but writes nothing when the bot left the channel before its result", async () => {

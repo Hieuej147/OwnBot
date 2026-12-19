@@ -61,8 +61,8 @@ function BotSettings({ bot }: { bot: BotOverview }) {
       <RowGroup>
         <Row icon="clock" label="Routines" detail="Work the bot does on a schedule" testID="bot-routines"
           onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} />
-        <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
-          onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />
+        {bot.runtime.kind !== "agui_remote" && <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
+          onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />}
         <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
           onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />
         {!member && <>

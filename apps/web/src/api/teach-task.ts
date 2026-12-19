@@ -1,4 +1,4 @@
-import { TeachingCapabilitiesSchema, TeachingSessionSchema, TeachingStatusSchema, TeachingTestSchema, type SkillProcedure, type ScreenSession } from "@ownbot/contracts";
+import { TeachingSessionSchema, TeachingStatusSchema, TeachingTestSchema, type SkillProcedure, type ScreenSession } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 import { screenCapability } from "./sandbox-screen";
 
@@ -7,10 +7,6 @@ const post = (body: object): RequestInit => ({ method: "POST", headers: { "conte
 
 export async function getTeaching(botId: string, signal?: AbortSignal) {
   return TeachingStatusSchema.parse(await apiJson<unknown>(path(botId), { signal }));
-}
-
-export async function getTeachingCapabilities(botId: string, signal?: AbortSignal) {
-  return TeachingCapabilitiesSchema.parse(await apiJson<unknown>(`${path(botId)}/capabilities`, { signal }));
 }
 
 export async function startTeaching(botId: string, goal: string, screen: ScreenSession) {

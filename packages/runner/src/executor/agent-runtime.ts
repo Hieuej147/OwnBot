@@ -1,4 +1,4 @@
-import type { BaseEvent, ContentPart, ImagePart } from "@ag-ui/core";
+import type { BaseEvent, ContentPart } from "@ag-ui/core";
 import type { ActionPermit } from "@ownbot/adapter-kit";
 import type { A2uiUserAction, InternalMessageRole, RoutineHookPayload, StoredProviderState, StoredToolCall, ThinkingLevel, MemoryContext } from "@ownbot/contracts";
 import type { GovernedToolSet } from "../tools/governed.ts";
@@ -109,7 +109,6 @@ export interface RunInput {
   surfaceAction?: A2uiUserAction;
   remoteA2ui?: boolean;
   remoteContext?: Partial<Record<"name" | "guidance" | "memory" | "skills", string>>;
-  remoteToolMedia?: ReadonlyMap<string, ImagePart>;
   remoteCompaction?: { key: string; summary: string };
   remotePurpose?: "chat" | "control";
   onRemoteActivity?: () => void;

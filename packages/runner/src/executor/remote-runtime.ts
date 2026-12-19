@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { A2UIForwardedProps } from "@ag-ui/a2ui-middleware";
 import type { ActionGateway, ActionScope } from "@ownbot/adapter-kit";
-import { EventType, PROTOCOL_VERSION, type ContentPart, type ImagePart, type RunFinishedEvent } from "@ag-ui/core";
+import { EventType, PROTOCOL_VERSION, type RunFinishedEvent } from "@ag-ui/core";
 import {
   type GuardedResponse,
   GuardedHttpError,
@@ -63,12 +63,11 @@ export function remoteDial(gateway: ActionGateway, scope: ActionScope, stillAuth
  * gave for its calls or for it as `encryptedValue`, only when `source` (this
  * endpoint's origin) is the one that gave it: never another endpoint's, never the built-in runtime's.
  */
-function wireMessage(message: RunMessage, source: ProviderStateSource | null, parts?: ContentPart[]): Record<string, unknown> {
+function wireMessage(message: RunMessage, source: ProviderStateSource | null): Record<string, unknown> {
   const stateOf = (target: (state: StoredProviderState) => boolean): { encryptedValue: string } | Record<string, never> => {
     const state = source?.kind !== "remote" ? undefined : message.providerState?.find((entry) => target(entry) && entry.source.kind === "remote" && entry.source.origin === source.origin);
     return state ? { encryptedValue: state.value } : {};
   };
-  const content = parts?.length ? [{ type: "text", text: message.text }, ...parts] : message.text;
   switch (message.role) {
     case "assistant":
       return {
@@ -88,13 +87,14 @@ function wireMessage(message: RunMessage, source: ProviderStateSource | null, pa
       return {
         id: message.id,
         role: "tool",
-        content,
+        content: message.text,
         toolCallId: message.toolCallId ?? "",
         ...(message.toolError !== undefined ? { error: message.toolError } : {}),
         ...stateOf(({ target }) => target.kind === "message"),
       };
     default:
-      return { id: message.id, role: message.role, content };
+      return { id: message.id, role: message.role, content: message.role === "user" && message.remoteAttachments?.length
+        ? [{ type: "text", text: message.text }, ...message.remoteAttachments] : message.text };
   }
 }
 
@@ -197,24 +197,13 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
       const seenHostCalls = new Set<string>();
       for (let round = 0; remainingBytes > 0; round++) {
         const wireIds = { threadId: remoteThreadId(bot.id, input.threadId, input.remoteCompaction?.key), runId: crypto.randomUUID() };
-        const toolMedia: Array<{ toolCallId: string; content: ImagePart }> = [];
-        const wireMessages = messages.map((message) => {
-          if (message.role === "tool" && message.toolCallId) {
-            const content = input.remoteToolMedia?.get(message.toolCallId);
-            if (content && modern) return wireMessage(message, stateSource, [content]);
-            if (content) toolMedia.push({ toolCallId: message.toolCallId, content });
-          }
-          const attachments = message.role === "user" ? message.remoteAttachments : undefined;
-          return wireMessage(message, stateSource, attachments);
-        });
+        const wireMessages = messages.map((message) => wireMessage(message, stateSource));
         const forwardedProps: A2UIForwardedProps & Partial<Pick<typeof remoteA2uiCatalog, "a2uiClientCapabilities">> & {
           ownbot: { conversationId: string; purpose: "chat" | "control" };
-          ownbotToolMedia?: typeof toolMedia;
         } = {
           ownbot: { conversationId, purpose: input.remotePurpose ?? "chat" },
           ...(round === 0 && input.surfaceAction ? { a2uiAction: { userAction: input.surfaceAction } } : {}),
           ...(input.remoteA2ui ? { a2uiClientCapabilities: remoteA2uiCatalog.a2uiClientCapabilities } : {}),
-          ...(toolMedia.length > 0 ? { ownbotToolMedia: toolMedia } : {}),
         };
         const body = JSON.stringify({
           ...wireIds,

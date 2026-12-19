@@ -6,6 +6,7 @@ import { FILE_PREVIEW_SIZE_HEADER, FILE_PREVIEW_TYPE_HEADER, type ComputerPanelS
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { button, click, field, mount, mountComponent, type as enterText } from "../bots/connectors/test-dom";
 import Message from "../chat/message";
+import { DraftSkillCard } from "../chat/teach-draft-card";
 import { ComputerPanel } from "./computer-panel";
 import { ApiError } from "../../api/client";
 
@@ -20,7 +21,7 @@ const mock = vi.hoisted(() => ({
   pending: [] as { botId: string; takeoverId: string }[],
   attached: true,
   preview: vi.fn(), post: vi.fn(), refresh: vi.fn(), manage: vi.fn(),
-  teach: { get: vi.fn(), capabilities: vi.fn(), start: vi.fn(), stop: vi.fn(), save: vi.fn(), test: vi.fn(), discard: vi.fn(), routine: vi.fn(), protectedInput: vi.fn() },
+  teach: { get: vi.fn(), start: vi.fn(), stop: vi.fn(), save: vi.fn(), test: vi.fn(), discard: vi.fn(), routine: vi.fn(), protectedInput: vi.fn() },
   runtime: { kind: "cli", provider: "claude" } as { kind: string; provider: string },
 }));
 vi.mock("../../lib/bots/queries", () => ({ useBotList: () => ({ data: [{ id: "bot", runtime: mock.runtime }] }) }));
@@ -33,7 +34,7 @@ vi.mock("../../lib/panel/computer-queries", () => ({
 }));
 vi.mock("../../api/sandbox-screen", () => ({ postScreenAction: mock.post, viewScreenIfAttached: mock.preview, refreshScreen: mock.refresh, postComputerAction: mock.manage }));
 vi.mock("../../api/teach-task", () => ({
-  getTeaching: mock.teach.get, getTeachingCapabilities: mock.teach.capabilities, startTeaching: mock.teach.start, stopTeaching: mock.teach.stop,
+  getTeaching: mock.teach.get, startTeaching: mock.teach.start, stopTeaching: mock.teach.stop,
   saveTeaching: mock.teach.save, testTeaching: mock.teach.test, discardTeaching: mock.teach.discard,
   sendTeachingProtectedInput: mock.teach.protectedInput,
 }));
@@ -93,18 +94,19 @@ test("offers teaching only for a provider that can draft the taught task", async
   }
 });
 
-test("offers remote teaching when the server reports that the endpoint is opted in", async () => {
-  mock.status = "running";
+test("a saved teaching draft is readable without Teach actions after switching to remote", async () => {
   mock.runtime = { kind: "agui_remote", provider: "" };
-  mock.teach.capabilities.mockResolvedValue({ enabled: true });
-  const mounted = await mountComponent(Panel, {});
+  const card: TeachDraftCard = {
+    botId, sessionId: "11111111-1111-4111-8111-111111111111", truncated: false,
+    draft: { name: "export-report", description: "Export the report", whenToUse: "When requested",
+      steps: ["Click Export"], inputs: [], checks: [], askFirst: [], source: "teach_task" },
+  };
+  const mounted = await mountComponent(DraftSkillCard, { card });
   try {
-    await click(button(mounted.container, "Open"));
-    await vi.waitFor(() => expect(mounted.container.textContent).toContain("Teach a task"));
-    expect(mock.teach.capabilities).toHaveBeenCalledWith("bot", expect.any(AbortSignal));
-  } finally {
-    mounted.unmount();
-  }
+    expect(mounted.container.querySelector("ol")?.textContent).toBe("Click Export");
+    expect(mounted.container.querySelector("button")).toBeNull();
+    expect(mock.teach.get).not.toHaveBeenCalled();
+  } finally { mounted.unmount(); }
 });
 
 test("starts teaching from the screen and lets the owner edit, schedule, test and save a draft", async () => {

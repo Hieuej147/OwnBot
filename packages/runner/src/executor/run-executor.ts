@@ -24,7 +24,7 @@ export { RunRefusedError, FrameRefusedError } from "./run-errors.ts";
 import { logRunTerminal } from "./run-logging.ts";
 import { createToolArguments } from "./tool-arguments.ts";
 import { createReasoningGate, type MemoryContext, memoryContextBlock, messagingMemoryContextBlock, ReasoningSequenceError } from "@ownbot/contracts";
-import { EventType, type BaseEvent, type ImagePart } from "@ag-ui/core";
+import { EventType, type BaseEvent } from "@ag-ui/core";
 import type { ActionGateway } from "@ownbot/adapter-kit";
 import { providerMcpToolSchema } from "@ownbot/adapters";
 import {
@@ -359,12 +359,6 @@ function playRun(
   const scope = { threadId: thread.id, userId: actorId };
   const taskNotice = input.taskReports?.notice === true;
   const remote = input.bot.runtimeKind === "agui_remote";
-  const remoteToolMedia = new Map<string, ImagePart>();
-  const rememberToolMedia = (toolCallId: string, outcome: ToolOutcome) => {
-    if (remote && outcome.image) remoteToolMedia.set(toolCallId, { type: "image", source: {
-      type: "data", value: outcome.image.data, mimeType: outcome.image.mimeType,
-    } });
-  };
   const fixtureRuntime = input.bot.provider ? undefined : deps.runtime;
   const runtimes: RuntimeRegistry = {
     agui_remote: deps.remoteRuntime,
@@ -587,7 +581,6 @@ function playRun(
             })
           : answerOutcome(call, reasons.get(call.interruptId));
       const frame = toolResultFrame({ messageId: crypto.randomUUID(), toolCallId: call.toolCallId, ...outcome });
-      rememberToolMedia(call.toolCallId, outcome);
       if (remote) await enqueue(() => handleNormalized(frame, undefined, true));
       else await push(frame);
     }
@@ -1124,9 +1117,7 @@ function playRun(
         : cliToolFailure(error);
     }
     await handleNormalized(toolResultFrame({ messageId: crypto.randomUUID(), toolCallId, ...outcome }), undefined, true);
-    const continued = !settled && !stopped && !pipeline.halted;
-    if (continued) rememberToolMedia(toolCallId, outcome);
-    return continued;
+    return !settled && !stopped && !pipeline.halted;
   };
 
   let remoteRichUi = false;
@@ -1348,7 +1339,7 @@ function playRun(
         fixtureFileWrites,
         taskThread: Boolean(personalTask),
         messagingTurn,
-        canRequestSecret: !taskNotice && (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
+        canRequestSecret: !taskNotice && cli && !channelTask && !messagingTurn && !input.botMessage,
         skills,
         signal: toolSignal,
         resourceLane: computerTurnLane({ ...input, initiator, backgroundWork: input.backgroundWork || Boolean(personalTask) || channelTask }),
@@ -1469,7 +1460,6 @@ function playRun(
           }
           runInput.remoteA2ui = remoteRichUi;
           runInput.onRemoteActivity = noteRemoteActivity;
-          runInput.remoteToolMedia = remoteToolMedia;
           runInput.remoteContext = {
             ...runInput.remoteContext,
             name: currentBot.name,
@@ -1574,7 +1564,8 @@ function playRun(
           const updates = await listTaskUpdates(db, { userId: scope.userId, taskId: personalTask.id }, 12);
           const block = taskContext(personalTask.brief, personalTask.summary,
             updates.filter(({ runId }) => runId !== null).map(({ text }) => text),
-            personalTask.continueAt && personalTask.continueNote ? { at: personalTask.continueAt, note: personalTask.continueNote } : undefined);
+            personalTask.continueAt && personalTask.continueNote ? { at: personalTask.continueAt, note: personalTask.continueNote } : undefined,
+            !remote);
           if (runInput.cli || remote) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
           } else runInput.messages = withMemoryBlock(runInput.messages, block);

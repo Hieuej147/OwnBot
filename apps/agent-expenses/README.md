@@ -2,6 +2,8 @@
 
 This remote AG-UI bot records expenses from a conversation, assigns categories, and totals amounts by currency. It uses [OwnBot Agent Kit](../../packages/agent-kit/README.md) and its own LangGraph `StateGraph`.
 
+The agent runs its own expense tools. It can use the OwnBot tools advertised for the turn and implement any additional capabilities in its own service.
+
 | Part | Where it lives |
 | --- | --- |
 | Agent tools | `record_expenses`, `set_expense_category`, `summarize_expenses`, and `remove_expense` in [server.py](expense_agent/server.py). |

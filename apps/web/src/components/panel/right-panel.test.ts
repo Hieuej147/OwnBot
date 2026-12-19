@@ -9,6 +9,7 @@ import { paths, readShellUrl } from "../../app/routes";
 import type { AppFrame } from "../../app/use-app-frame";
 import { useShellNavigation } from "../../app/use-shell-navigation";
 import { computerStatusKey } from "../../lib/panel/computer-queries";
+import { availablePanelFaces } from "../../lib/panel/side-panel-state";
 import BotPage from "../../pages/bots/bot-page";
 import ChatPage from "../../pages/chat/chat-page";
 import { TooltipProvider } from "../ui/tooltip";
@@ -173,7 +174,7 @@ function PanelHarness(props: Partial<RightPanelProps>) {
 
   return createElement(RightPanel, {
     ...props,
-    bot,
+    bot: props.bot ?? bot,
     motion: "idle",
     availableFaces: props.availableFaces ?? ["computer", "files", "routines", "settings"],
     open,
@@ -259,6 +260,22 @@ test("Files confirms computer status before requesting the folder from a cached 
   await settled(() => { void client.invalidateQueries({ queryKey: computerStatusKey(botId) }); });
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/sandbox/files?path=."))).toBe(true);
   expect(body.textContent).toContain("This folder is empty.");
+});
+
+test("a remote bot's saved computer tabs and sandbox link fall back to agent settings", async () => {
+  const remote: Bot = { ...bot, runtime: { kind: "agui_remote", endpointUrl: "https://agent.example" } };
+  const router = createMemoryRouter([{
+    path: "*",
+    element: createElement(PanelHarness, {
+      bot: remote, availableFaces: availablePanelFaces({ threadId: "chat", groupChat: false, remote: true }),
+      tabs: ["computer", "files", "settings"], active: "computer", settingsSection: "sandbox",
+    }),
+  }]);
+  const body = await show(createElement(RouterProvider, { router }));
+  const panel = body.querySelector('aside[aria-label="Right panel"]')!;
+  expect(panel.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("Agent settings");
+  expect(panel.textContent).not.toMatch(/Computer|Files|Sandbox|Website logins|Teach a task/);
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/sandbox/"))).toBe(false);
 });
 
 test("draft guard asks before leaving a dirty section via tab switch or close", async () => {

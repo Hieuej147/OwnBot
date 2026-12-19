@@ -142,7 +142,7 @@ export function TaskComposer({ open, bots, lastBot, enabled, reduced, onClose, o
         className="min-h-11 flex-row items-center gap-2 rounded-xl px-3 active:bg-muted">
         <BotAvatar bot={candidate} size={30} /><Text className="text-foreground">{candidate.name}</Text>
       </Pressable>)}
-      {!bot && <Text className="text-muted-foreground">Add a bot before creating a task.</Text>}
+      {!bot && <Text className="text-muted-foreground">Tasks need a provider CLI bot.</Text>}
       {error && <Text accessibilityRole="alert" className="text-destructive">Could not create the task. Try again.</Text>}
       {sendOptions && <View className="self-end rounded-xl border border-border bg-card">
         <SheetItem label="Save for later" disabled={disabled} onPress={() => void submit(false)} />

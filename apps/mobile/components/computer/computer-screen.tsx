@@ -1,5 +1,5 @@
 import type { BotOverview } from "@ownbot/contracts";
-import { useRouter } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, Platform, Pressable, Text, View } from "react-native";
 import { useLoadingStatus } from "../../lib/appearance/use-loading-status";
@@ -20,7 +20,9 @@ const stateText = {
 } as const;
 
 export function ComputerScreen() {
-  return <BotScreen title="Computer">{(bot) => <Computer bot={bot} />}</BotScreen>;
+  return <BotScreen title="Computer">{(bot) => bot.runtime.kind === "agui_remote"
+    ? <Redirect href={{ pathname: "/bot/[botId]", params: { botId: bot.id } }} />
+    : <Computer bot={bot} />}</BotScreen>;
 }
 
 function Computer({ bot }: { bot: BotOverview }) {

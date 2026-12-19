@@ -60,4 +60,6 @@ To include the Postgres tests, install the Postgres extra and set `AGENT_KIT_TES
 
 Use Python 3.11–3.14 and uv. [pyproject.toml](pyproject.toml) and the lockfile describe the environment. [server.py](ownbot_agent/server.py) builds the graph, reads the provider settings, and serves the AG-UI stream, readiness, identity, and conversation deletion through Agent Kit.
 
+The agent can use the OwnBot tools advertised for the turn. Implement commands, file access, browsing, and long-running work as tools in the agent service.
+
 See [Remote agents](../../docs/remote-agents.md) for the complete wire flow and [Providers](../../docs/providers.md#use-a-model-api) for the model API setup.

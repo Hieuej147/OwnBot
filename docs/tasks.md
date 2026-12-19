@@ -1,6 +1,8 @@
 # Tasks
 
-A task gives a bot a goal and a chat of its own. Use one for work with many dependent steps, a result you want to review later, or a run you want to leave in the background. Your bot can answer a question or use tools for short jobs in the current chat.
+A task gives a provider CLI bot a goal and a chat of its own. Use one for work with many dependent steps, a result you want to review later, or a run you want to leave in the background. Your bot can answer a question or use tools for short jobs in the current chat.
+
+If a bot switches to an external AG-UI agent, existing tasks keep their chats and review actions.
 
 ## Start a task
 

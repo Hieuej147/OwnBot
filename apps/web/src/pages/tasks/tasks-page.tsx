@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { IconChevronDown, IconDots, IconMenu2, IconPlus, IconSearch } from "@tabler/icons-react";
-import { filterTasks, groupTasks, taskSorts, taskTabs, type TaskSort } from "@ownbot/client-core";
+import { canRunTasks, filterTasks, groupTasks, taskSorts, taskTabs, type TaskSort } from "@ownbot/client-core";
 import type { Task, TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { taskPath } from "../../app/routes";
 import { useAppFrame } from "../../app/use-app-frame";
@@ -134,7 +134,7 @@ export default function TasksPage() {
     </div>
     <Button size="icon-lg" aria-label="New task" className="absolute right-5 bottom-5 size-12 rounded-full shadow-lg md:right-8 md:bottom-8"
       onClick={() => setComposing(true)}><IconPlus className="size-5" /></Button>
-    <TaskComposer open={composing} onClose={() => setComposing(false)} bots={bots} lastBot={lastBot} onCreate={async (input) => {
+    <TaskComposer open={composing} onClose={() => setComposing(false)} bots={bots.filter(canRunTasks)} lastBot={lastBot} onCreate={async (input) => {
       const { task } = await create.mutateAsync(input);
       setLastBot(input.botId);
       try { window.localStorage.setItem(lastBotKey, input.botId); } catch { /* The task was already saved. */ }

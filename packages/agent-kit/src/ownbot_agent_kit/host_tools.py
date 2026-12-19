@@ -1,11 +1,18 @@
 """Host tools a conversational agent usually allows. OwnBot decides which it offers and governs each call."""
 
-CHAT_HOST_TOOLS = frozenset({
-    "ask_user", "ask_ui", "get_current_time",
-    "remember", "forget_memory", "search_memories", "recall_memory",
-    "list_skills", "read_skill", "read_skill_file",
-    "list_agents", "send_message", "list_channels", "send_to_channel",
+QUESTION_HOST_TOOLS = frozenset({"ask_user", "ask_ui", "get_current_time"})
+MEMORY_HOST_TOOLS = frozenset({"remember", "forget_memory", "search_memories", "recall_memory"})
+SKILL_HOST_TOOLS = frozenset({"list_skills", "read_skill", "read_skill_file"})
+BOT_HOST_TOOLS = frozenset({"list_agents", "send_message"})
+GROUP_HOST_TOOLS = frozenset({
+    "list_channels", "send_to_channel",
     "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
-    "ui_show", "ui_update", "ui_close",
-    "tool_search", "tool_describe", "tool_call",
 })
+ROUTINE_HOST_TOOLS = frozenset({"schedule_create", "schedule_update", "schedule_list", "schedule_cancel", "report_outcome"})
+VISUAL_HOST_TOOLS = frozenset({"ui_show", "ui_update", "ui_close"})
+CATALOG_HOST_TOOLS = frozenset({"tool_search", "tool_describe", "tool_call"})
+
+CHAT_HOST_TOOLS = (
+    QUESTION_HOST_TOOLS | MEMORY_HOST_TOOLS | SKILL_HOST_TOOLS | BOT_HOST_TOOLS
+    | GROUP_HOST_TOOLS | VISUAL_HOST_TOOLS | CATALOG_HOST_TOOLS
+)
