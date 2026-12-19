@@ -2,7 +2,7 @@ import { ThreadPrimitive, useAuiState } from "@assistant-ui/react";
 import { ReadonlyThreadProvider } from "@assistant-ui/core/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { taskReportsByMessage, toThreadMessages } from "@ownbot/client-core";
+import { chatBranch, contextMarkersByMessage, taskReportsByMessage, toThreadMessages } from "@ownbot/client-core";
 import type { ContextCompactionMarker, ThreadContextReset, ThreadHistoryResponse } from "@ownbot/contracts";
 import { chatMessageTarget } from "../../app/routes";
 import { EarlierChatHistoryContext, useChatHistory, useEarlierChatHistory } from "../../lib/threads/queries";
@@ -49,23 +49,7 @@ function TimelineMessages({ data, threadId, target }: {
   const messages = useAuiState((state) => state.thread.messages);
   const routineRows = useMemo(() => routineRowsByMessage(data?.routineEvents, messages, data?.messages), [data, messages]);
   const taskReports = useMemo(() => taskReportsByMessage(data?.taskReports, messages, data?.messages), [data, messages]);
-  const markers = useMemo(() => {
-    const grouped = new Map<string | null, ContextCompactionMarker[]>();
-    if (!data?.contextCompaction?.markers.length) return grouped;
-    const shown = new Set(messages.map(({ id }) => id));
-    const parents = new Map(data.messages.map(({ id, parentId }) => [id, parentId]));
-    for (const marker of data.contextCompaction.markers) {
-      let anchor = marker.afterMessageId;
-      // The UI merges tool results and reasoning into other messages. Follow their stored parents.
-      while (anchor && !shown.has(anchor)) {
-        anchor = parents.has(anchor) ? parents.get(anchor)! : messages.at(-1)?.id ?? null;
-      }
-      const list = grouped.get(anchor) ?? [];
-      list.push(marker);
-      grouped.set(anchor, list);
-    }
-    return grouped;
-  }, [data, messages]);
+  const markers = useMemo(() => contextMarkersByMessage(data?.contextCompaction?.markers, messages, data?.messages ?? []), [data, messages]);
   return <>
     <Dividers markers={markers.get(null)} />
     <RoutineRows rows={routineRows.get(null)} threadId={threadId} />
@@ -80,15 +64,7 @@ function EarlierMessages({ history, messageId, resetSeq, threadId }: {
 }) {
   const messages = useMemo(() => {
     const { messages, headId } = toThreadMessages(history.messages, history.headId);
-    const byId = new Map(messages.map((entry) => [entry.message.id, entry]));
-    const branch = [];
-    for (let id = headId; id;) {
-      const entry = byId.get(id);
-      if (!entry) break;
-      branch.push(entry.message);
-      id = entry.parentId;
-    }
-    return branch.reverse();
+    return chatBranch(messages, headId);
   }, [history]);
   return <ReadonlyThreadProvider messages={messages}>
     <EarlierChatHistoryContext.Provider value={history}>

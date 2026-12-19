@@ -94,13 +94,19 @@ function InboxScreen() {
           onPress={searching ? closeSearch : () => setSearching(true)} />
         <IconButton icon="settings" label="Settings" testID="settings" onPress={() => router.push("/settings")} />
       </ScreenHeader>
-      {!searching && <View accessibilityRole="tablist" className="mx-4 mb-2 flex-row gap-2">
-        <Pressable accessibilityRole="tab" accessibilityState={{ selected: true }} className="min-h-11 justify-center rounded-full bg-primary px-4">
-          <Text className="font-semibold text-primary-foreground">Chats</Text>
-        </Pressable>
-        <Pressable accessibilityRole="tab" accessibilityState={{ selected: false }} onPress={() => router.push("/tasks")}
-          className="min-h-11 justify-center rounded-full border border-border bg-card px-4">
-          <Text className="font-semibold text-foreground">Tasks</Text>
+      {!searching && <View className="mx-4 mb-2 flex-row flex-wrap gap-2">
+        <View accessibilityRole="tablist" className="flex-row gap-2">
+          <Pressable accessibilityRole="tab" accessibilityState={{ selected: true }} className="min-h-11 justify-center rounded-full bg-primary px-4">
+            <Text className="font-semibold text-primary-foreground">Chats</Text>
+          </Pressable>
+          <Pressable accessibilityRole="tab" accessibilityState={{ selected: false }} onPress={() => router.push("/tasks")}
+            className="min-h-11 justify-center rounded-full border border-border bg-card px-4">
+            <Text className="font-semibold text-foreground">Tasks</Text>
+          </Pressable>
+        </View>
+        <Pressable accessibilityRole="button" testID="search-messages" onPress={() => router.push("/search")}
+          className="min-h-11 justify-center rounded-full border border-border bg-card px-4 active:bg-muted">
+          <Text className="font-semibold text-foreground">Search messages</Text>
         </Pressable>
       </View>}
       {searching && <TextInput autoFocus value={search} onChangeText={setSearch} accessibilityLabel="Search chats"

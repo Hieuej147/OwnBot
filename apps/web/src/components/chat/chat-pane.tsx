@@ -1,3 +1,4 @@
+import { canClearChatContext } from "@ownbot/client-core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isHostManager } from "@ownbot/contracts";
 import { useAuiState } from "@assistant-ui/react";
@@ -91,6 +92,7 @@ export default function ChatPane({
   const channel = useExecutionThreadChannel(manager ? threadId : undefined);
   const group = channel.data;
   const mainThread = useDefaultThread(bot);
+  const isMainChat = threadId !== undefined && mainThread.data === threadId;
   const availableFaces = availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined });
 
   const panel = useSidePanelState(me.data?.id, bot.id, openComputerFromLink, panelRequest);
@@ -146,8 +148,8 @@ export default function ChatPane({
           {/* ClearContextButton below is keyed by the same ID; sibling keys must differ. */}
           <VoiceCall key={"voice-" + threadKey} bot={bot} enabled={voice.data?.enabled === true} />
           <ExportMenu />
-          {threadId && mainThread.data === threadId && <ClearContextButton
-            key={threadId} threadId={threadId} disabled={phase !== "idle" || waitingApproval}
+          {threadId && isMainChat && <ClearContextButton
+            key={threadId} threadId={threadId} disabled={!canClearChatContext(isMainChat, phase !== "idle" || waitingApproval)}
           />}
           {threadId && <ChatReadMenu key={`read-${threadId}`} id={threadId} />}
           {manager && <>

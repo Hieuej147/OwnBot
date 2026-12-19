@@ -68,6 +68,11 @@ export function taskWaitingLabel(task: Pick<Task, "activeRunId" | "continueAt">,
   return `Waiting until ${time}`;
 }
 
+export function taskContinuation(task: Pick<Task, "archivedAt" | "activeRunId" | "continueAt" | "continueNote" | "next">) {
+  const waiting = task.archivedAt ? undefined : taskWaitingLabel(task);
+  return { waiting, note: waiting ? task.continueNote ?? task.next : task.next };
+}
+
 export function groupTasks(tasks: readonly Task[]) {
   return (["ready_for_review", "needs_input", "working", "failed", "stopped"] as const)
     .map((status) => ({ status, label: taskStatusLabels[status], tasks: tasks.filter((task) => task.status === status) }))

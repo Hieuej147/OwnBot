@@ -2,7 +2,7 @@ import type { ThreadMessage } from "@assistant-ui/react-native";
 import { rowToThreadMessage } from "@ownbot/client-core";
 import { PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
 import { expect, test } from "vitest";
-import { projectTranscript } from "./transcript-parts";
+import { awaitingOutput, projectTranscript } from "./transcript-parts";
 
 const plan = (status: "pending" | "in_progress" | "completed") => ({ steps: [{ title: "Đọc ghi chú", status }] });
 const reply = (id: string, content: ThreadMessage["content"]) =>
@@ -18,6 +18,14 @@ test("a turn shows its latest plan on the message that opens it, and a Claude to
   const rows = projectTranscript([user, first, second]);
   expect(rows.map(({ plan }) => plan)).toEqual([undefined, plan("completed"), undefined]);
   expect(rows[1]?.steps.map(({ toolCallId }) => toolCallId)).toEqual(["read"]);
+});
+
+test("an accepted turn waits until it shows output", () => {
+  const user = rowToThreadMessage({ id: "user", role: "user", content: "Hi", createdAt: new Date(0) });
+  expect(awaitingOutput([user])).toBe(true);
+  expect(awaitingOutput([user, reply("accepted", [])])).toBe(true);
+  expect(awaitingOutput([user, reply("text", [{ type: "text", text: "Hello" }])])).toBe(false);
+  expect(awaitingOutput([user, reply("tool", [step("read", "Read")])])).toBe(false);
 });
 
 test("a malformed plan part shows no plan", () => {

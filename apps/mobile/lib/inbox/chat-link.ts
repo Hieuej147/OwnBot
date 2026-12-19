@@ -1,4 +1,4 @@
-import { ThreadIdSchema } from "@ownbot/contracts";
+import { MessageIdSchema, ThreadIdSchema } from "@ownbot/contracts";
 
 let pending: string | undefined;
 const listeners = new Set<() => void>();
@@ -6,6 +6,16 @@ const listeners = new Set<() => void>();
 export function parseThreadId(value: unknown) {
   const parsed = ThreadIdSchema.safeParse(value);
   return parsed.success ? parsed.data.toLowerCase() : undefined;
+}
+
+export function parseChatMessageId(value: unknown) {
+  return MessageIdSchema.safeParse(value).data;
+}
+
+export function chatMessageLink(threadId: string, messageId: string) {
+  const chat = parseThreadId(threadId);
+  const target = parseChatMessageId(messageId);
+  return chat && target ? { pathname: "/chat/[threadId]" as const, params: { threadId: chat, messageId: target } } : undefined;
 }
 
 export function parseChatLink(path: string) {

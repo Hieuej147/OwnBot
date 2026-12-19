@@ -104,6 +104,16 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
     surfaces: surfaces.get(message.id) ?? none, attachments: attachments.get(message.id) ?? attachmentsOf(message) }));
 }
 
+/**
+ * True until the turn shows output. The host logs RUN_STARTED when it accepts the message, before a
+ * worker picks it up, so that frame says nothing about waiting.
+ */
+export function awaitingOutput(messages: readonly ThreadMessage[]) {
+  const newest = messages.at(-1);
+  return newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text ||
+    part.type === "tool-call" || part.type === "data");
+}
+
 export function sameList<Item>(left: readonly Item[], right: readonly Item[]) {
   return left === right || (left.length === right.length && left.every((item, index) => item === right[index]));
 }

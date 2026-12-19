@@ -19,7 +19,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const [synced, setSynced] = useState<AbortSignal>();
   const [historyVersion, setHistoryVersion] = useState(0);
   const [readView, setReadView] = useState<Pick<ThreadHistoryResponse, "readPosition" | "readTarget" | "mailbox" | "headId" | "queue">>();
-  const [reportHistory, setReportHistory] = useState<Pick<ThreadHistoryResponse, "taskReports" | "messages">>();
+  const [history, setHistory] = useState<ThreadHistoryResponse>();
   const savedUnread = useRef<boolean | undefined>(undefined);
   const [reactions, setReactions] = useState<ReactionMap>(new Map());
   const [runId, setRunId] = useState<string>();
@@ -58,7 +58,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     if (!initial || hasServerHistory.current || importedSaved.current) return;
     importedSaved.current = true;
     runtime.thread.import(historyRepository(initial));
-    if (initial.taskReports?.length) setReportHistory(initial);
+    setHistory(initial);
     setShowingSaved(true);
   }, [initial, runtime]);
 
@@ -87,7 +87,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
           void saved.removeChat(thread.id);
           setShowingSaved(false);
           setMissing(true);
-          setReportHistory(undefined);
+          setHistory(undefined);
           setSynced(undefined);
           setError(undefined);
           return;
@@ -95,7 +95,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const history = parseThreadHistoryResponse(await response.json());
         if (signal.aborted) return;
-        setReportHistory(history.taskReports?.length ? { taskReports: history.taskReports, messages: history.messages } : undefined);
+        setHistory(history);
         attachmentDrafts.reconcile(thread.id, [...history.messages, ...(history.queue ?? [])]);
         const view = { readPosition: history.readPosition, readTarget: history.readTarget, mailbox: history.mailbox, queue: history.queue };
         const unread = history.readPosition?.unread;
@@ -197,6 +197,11 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     setReactions((current) => new Map(current).set(messageId, next));
   }
 
-  return { runtime, ready, historyVersion, readView: ready ? readView : undefined, reportHistory,
-    reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
+  function refreshContext() {
+    setSynced(undefined);
+    changes.publish({ topic: "thread", id: thread.id });
+  }
+
+  return { runtime, ready, historyVersion, readView: ready ? readView : undefined, history,
+    refreshContext, reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
 }

@@ -118,3 +118,16 @@ test("an old generation gated in a write cannot repopulate a new session's saved
   expect((await next.readInbox())?.threads.map((row) => row.id)).toEqual([thread(2).id]);
   expect(files.size).toBe(1);
 });
+
+test("preserves the current reset and compaction dividers in a saved chat", async () => {
+  const { backend } = storage();
+  const cache = createSavedChats(backend, new AbortController().signal);
+  const row = thread(7);
+  const reset = { resetSeq: 8, clearedAt: at };
+  const marker = { seq: 12, afterMessageId: "message-0", trigger: "manual" } as const;
+  await cache.writeChat(row, { messages: [message(0)], headId: "message-0", reset,
+    contextCompaction: { supported: true, awaitingApproval: false, usage: null, warning: null, markers: [marker] } });
+  const saved = await cache.readChat(row.id);
+  expect(saved?.history.reset).toEqual(reset);
+  expect(saved?.history.contextCompaction?.markers).toEqual([marker]);
+});
