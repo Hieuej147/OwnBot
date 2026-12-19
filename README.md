@@ -16,9 +16,6 @@ OwnBot is a web app and a host for your bots. Give each bot instructions, select
 | External AG-UI agent | Connect an endpoint that accepts a turn over HTTP and streams AG-UI events back. |
 | Model API | Run an agent that calls your model endpoint, then connect the agent over AG-UI. The repository includes OpenAI-compatible examples. |
 
-<picture> block in README.md, section "What OwnBot runs", with:
-
-```html
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
   <img src="assets/architecture-light.svg" alt="OwnBot architecture. People use the web or mobile app to reach the OwnBot API on your own host. The server accepts a turn, a worker runs it and streams live events back, and Postgres keeps chats, run events, memory and audit. Bots run as a provider CLI such as Claude Code or Codex in the bot's Docker computer, or as an AG-UI agent: a bundled example or your own endpoint. Every tool call OwnBot runs passes through govern(): policy, a question to a person when needed, an audit record, then the call runs once. Only then does it reach the bot's computer, connectors such as MCP servers and Composio apps, or built-in tools for memory, skills, tasks, routines and groups.">
