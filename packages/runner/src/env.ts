@@ -60,6 +60,11 @@ export interface RemoteAgentCredential {
   value: string;
 }
 
+/** A key a person entered. Authorization needs a scheme, so a token without one is sent as a bearer token. */
+export function enteredCredential({ header, value }: RemoteAgentCredential): RemoteAgentCredential {
+  return { header, value: header.toLowerCase() === "authorization" && !/\s/.test(value) ? `Bearer ${value}` : value };
+}
+
 /** The origin allowlist and transport limits for remote AG-UI requests. */
 export interface RemoteAgentSettings {
   /** Origins that may use plain http or resolve to private or loopback addresses (REMOTE_AGENT_PRIVATE_ORIGINS). */

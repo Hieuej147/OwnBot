@@ -77,7 +77,7 @@ export default function RemoteAgentConnection(props: RemoteAgentConnectionProps)
         <label htmlFor={`${id}-key-value`} className="text-sm font-medium">Key</label>
         <Input id={`${id}-key-value`} type="password" value={keyValue} disabled={disabled} autoComplete="new-password" spellCheck={false}
           onChange={(event) => props.onKeyChange(event.target.value)}
-          placeholder={keySaved ? "Saved. Type a new key to replace it." : "Bearer …"} aria-describedby={`${id}-key-note`} />
+          placeholder={keySaved ? "Saved. Type a new key to replace it." : "Token"} aria-describedby={`${id}-key-note`} />
         <p id={`${id}-key-note`} className="text-xs text-muted-foreground">
           Optional. Saved encrypted as one of your secrets and sent only to this agent&apos;s address. Leave empty for an agent without a key.
         </p>

@@ -55,6 +55,19 @@ describe("connection test", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  test.each([
+    ["Authorization", "typed_key_value_123", "Bearer typed_key_value_123"],
+    ["authorization", "typed_key_value_123", "Bearer typed_key_value_123"],
+    ["Authorization", "Bearer typed_key_value_123", "Bearer typed_key_value_123"],
+    ["Authorization", "Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"],
+    ["X-Api-Key", "typed_key_value_123", "typed_key_value_123"],
+  ])("sends a key typed for %s as that header expects (%s)", async (header, value, sent) => {
+    const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([data(started), data({ type: "RUN_FINISHED" })]))
+      .mockResolvedValueOnce(stream([], 404));
+    await testRemoteAgentConnection({ endpointUrl: origin + "/", settings: envSettings, credential: { header, value } });
+    expect(request.mock.calls.map(([call]) => call.headers?.[header])).toEqual([sent, sent]);
+  });
+
   test("falls back to the host credential for the origin", async () => {
     const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([data(started), data({ type: "RUN_FINISHED" })]))
       .mockResolvedValueOnce(stream([], 404));

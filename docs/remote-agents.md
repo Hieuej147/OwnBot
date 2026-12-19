@@ -6,7 +6,7 @@ Connect an existing agent or write one in any language that can receive a JSON P
 
 1. Deploy your agent at a reachable HTTPS endpoint. Put it behind authentication if it accepts private conversation data.
 2. Create a bot and choose **External AG-UI agent**. Enter the full **Agent endpoint URL**, including the agent path.
-3. If the service requires a key, configure the bot’s credential and header. Enable `OWNBOT_SECRETS_KEY` on the host to save credentials. The operator can instead configure a header for an exact origin in `REMOTE_AGENT_CREDENTIALS`.
+3. If the service requires a key, configure the bot’s credential and header. A key for `Authorization` without a scheme is sent as `Bearer <key>`. Enable `OWNBOT_SECRETS_KEY` on the host to save credentials. The operator can instead configure a header for an exact origin in `REMOTE_AGENT_CREDENTIALS`.
 4. Use the connection test and save the bot. The test sends a short standalone POST and reads the opening events. If the agent provides a name and description, OwnBot fills empty fields in the create form. You can edit them before saving. Send a message to exercise the full streaming response.
 
 Public HTTPS endpoints need no allowlist entry. For a local development agent, add its exact origin to `REMOTE_AGENT_PRIVATE_ORIGINS` and restart the host processes. Use an address reachable from the OwnBot API and worker. The endpoint rejects embedded URL credentials and fragments. OwnBot checks resolved addresses and refuses redirects. Some special addresses, including cloud metadata, are blocked even for private origins.

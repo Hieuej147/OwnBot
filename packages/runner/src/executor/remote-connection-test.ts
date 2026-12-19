@@ -1,7 +1,7 @@
 import { GuardedHttpError, checkRemoteAgentEndpoint, guardedRequest, type Resolver } from "@ownbot/adapters";
 import { BOT_DESCRIPTION_MAX_LENGTH, BOT_NAME_MAX_LENGTH, redactCliOutput, type RemoteAgentIdentity, type RemoteAgentTestResult } from "@ownbot/contracts";
 import { z } from "zod";
-import type { RemoteAgentCredential, RemoteAgentSettings } from "../env.ts";
+import { enteredCredential, type RemoteAgentCredential, type RemoteAgentSettings } from "../env.ts";
 
 /** Whole test, connection included. */
 const REMOTE_AGENT_TEST_TIMEOUT_MS = 15_000;
@@ -112,7 +112,7 @@ export async function testRemoteAgentConnection(input: {
   const verdict = checkRemoteAgentEndpoint(input.endpointUrl, input.settings.privateOrigins);
   if (!verdict.ok) return { ok: false, reason: verdict.reason };
   const url = new URL(verdict.url);
-  const credential = input.credential ?? input.settings.credentials.get(url.origin);
+  const credential = input.credential ? enteredCredential(input.credential) : input.settings.credentials.get(url.origin);
   const controller = new AbortController();
   const timeoutMs = input.timeoutMs ?? REMOTE_AGENT_TEST_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
