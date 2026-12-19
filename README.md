@@ -16,9 +16,12 @@ OwnBot is a web app and a host for your bots. Give each bot instructions, select
 | External AG-UI agent | Connect an endpoint that accepts a turn over HTTP and streams AG-UI events back. |
 | Model API | Run an agent that calls your model endpoint, then connect the agent over AG-UI. The repository includes OpenAI-compatible examples. |
 
+<picture> block in README.md, section "What OwnBot runs", with:
+
+```html
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture-light.svg" alt="A turn goes from the web app to the server, which queues it for the worker. The runner drives the bot through a provider CLI in the bot's computer or an AG-UI agent, which can be your own endpoint or a bundled model agent. Every tool call from either runtime passes through govern(): policy and boundaries, a request to the owner when approval is required, an audit record, and an effect that runs once. Only then does it reach the bot's computer, an MCP or Composio connector, or a built-in tool. Postgres stores history, run events, audit and memory.">
+  <img src="assets/architecture-light.svg" alt="OwnBot architecture. People use the web or mobile app to reach the OwnBot API on your own host. The server accepts a turn, a worker runs it and streams live events back, and Postgres keeps chats, run events, memory and audit. Bots run as a provider CLI such as Claude Code or Codex in the bot's Docker computer, or as an AG-UI agent: a bundled example or your own endpoint. Every tool call OwnBot runs passes through govern(): policy, a question to a person when needed, an audit record, then the call runs once. Only then does it reach the bot's computer, connectors such as MCP servers and Composio apps, or built-in tools for memory, skills, tasks, routines and groups.">
 </picture>
 
 The API checks who can use the bot or thread and admits the turn. A worker runs it and records the stream. The browser can reconnect and continue reading. Every tool call OwnBot executes goes through `govern()` for policy and audit before it reaches the tool. An external agent can ask the host to perform an authorized action and continue after the result.
