@@ -340,3 +340,11 @@ test.each([{},{ cli: true }, { remote: true }])("removes task-ineligible tools f
     }
   }
 });
+
+test("only a remote agent is given read_skill directly, where its data allows skills", () => {
+  const options = { connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const };
+  const skills = new Set(["skills"] as const);
+  expect([...runTools({ ...options, remote: true, remoteData: skills }).offered]).toContain("read_skill");
+  expect([...runTools({ ...options, remote: true, remoteData: new Set() }).offered]).not.toContain("read_skill");
+  expect([...runTools({ ...options, cli: true }).offered]).not.toContain("read_skill");
+});

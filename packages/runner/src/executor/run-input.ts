@@ -112,7 +112,7 @@ export function createRunInput(options: {
     toolInstructions,
     actionScope.initiator === "routine" ? "If this routine has nothing to report, reply with exactly NO_RESPONSE." : "",
     remote ? cliToolInstructions(undefined, tools.tools) : "",
-    remote && options.pinnedSkills ? "Before starting work covered by a pinned skill, read the fitting skill with read_skill." : "",
+    remote && options.pinnedSkills ? "Pinned skills list how this bot should do certain work. When a request fits a skill's description, call read_skill with its skillId before you answer and follow the steps that fit the request. The list alone does not contain those steps." : "",
   ].filter((text) => text.trim()).join("\n\n");
   const { thread, runId, actorId } = input;
   const scope = { threadId: thread.id, userId: actorId };

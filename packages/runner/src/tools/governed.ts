@@ -103,7 +103,9 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     return !surfaces || surfaces.includes(surface) || (!taskThread && channelTask === undefined && surfaces.includes("group"));
   })
     .map((entry) => (cli || remote) && (entry.name === INTERRUPT_AGENT_TOOL || CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name))
-      ? { ...entry, exposure: "deferred" as const } : entry);
+      ? { ...entry, exposure: "deferred" as const }
+      // A CLI loads pinned skills itself; a remote agent reads them with this tool.
+      : remote && entry.name === READ_SKILL_TOOL ? { ...entry, exposure: "direct" as const } : entry);
 }
 
 /** Public entry into tool preparation; definitions remain behind the governed boundary. */
