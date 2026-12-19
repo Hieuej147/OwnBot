@@ -29,9 +29,12 @@ test("saves a task in Up next and starts it from its row", async ({ page }) => {
   const saved = page.getByRole("listitem").filter({ has: page.getByRole("link", { name: TASK_REVIEW_BRIEF, exact: true }) });
   await expect(saved.getByRole("button", { name: "Start", exact: true })).toBeVisible();
   await saved.getByRole("button", { name: "Start", exact: true }).click();
+  // The page follows the started task to Active, where its row keeps the same title.
+  await expect(page.getByRole("button", { name: "Active", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(saved.filter({ hasText: TASK_REVIEW_RESULT })).toBeVisible();
+  await page.getByRole("button", { name: "Up next", exact: true }).click();
+  await expect(page.getByText("Save a task for later to see it here.", { exact: true })).toBeVisible();
   await expect(saved).toHaveCount(0);
-  await page.getByRole("button", { name: "Active", exact: true }).click();
-  await expect(page.getByRole("listitem").filter({ hasText: TASK_REVIEW_RESULT })).toBeVisible();
 });
 
 test("delegates in chat, then opens and resolves the task from the report", async ({ page }) => {
