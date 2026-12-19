@@ -44,8 +44,9 @@ export function ChatRoute() {
   return id && signedIn ? <OpenChat key={id} id={id} targetMessage={parseChatMessageId(messageId)} /> : null;
 }
 
-export function OpenChat({ id, task, taskPanel, taskSubtitle, beforeComposer, targetMessage }: {
-  id: string; targetMessage?: string | undefined; task?: Task; taskPanel?: (openChatOptions: (() => void) | undefined) => ReactNode; taskSubtitle?: ReactNode; beforeComposer?: ReactNode;
+export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus, beforeComposer, targetMessage }: {
+  id: string; targetMessage?: string | undefined; task?: Task; taskPanel?: (openChatOptions: (() => void) | undefined) => ReactNode;
+  taskSubtitle?: ReactNode; taskWaitingStatus?: ReactNode; beforeComposer?: ReactNode;
 }) {
   const router = useRouter();
   const focused = useIsFocused();
@@ -86,8 +87,10 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, beforeComposer, ta
   return (
     <SafeArea className="flex-1 bg-background">
       {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
-        focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} taskSubtitle={taskSubtitle} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
+        focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} taskSubtitle={taskSubtitle}
+        taskWaitingStatus={taskWaitingStatus} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
         <ScreenHeader title={task?.title ?? "Chat"} subtitle={taskSubtitle} back={back} />
+        {taskWaitingStatus}
         {chat.isError ? <View className="gap-2 px-4 py-2">
           <Text accessibilityRole="alert" className="text-destructive">
             {denied ? "Chat not found." : "Could not open the chat. Check your connection and try again."}
@@ -106,7 +109,7 @@ function VisibleRunInterrupt({ id, onVisible }: { id: string | undefined; onVisi
   return null;
 }
 
-export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel, taskSubtitle, beforeComposer, targetMessage }: {
+export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel, taskSubtitle, taskWaitingStatus, beforeComposer, targetMessage }: {
   thread: ThreadRecord;
   request: HostRequest;
   foreground: AbortSignal | undefined;
@@ -116,6 +119,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   task?: Task | undefined;
   taskPanel?: (openChatOptions: (() => void) | undefined) => ReactNode;
   taskSubtitle?: ReactNode;
+  taskWaitingStatus?: ReactNode;
   beforeComposer?: ReactNode;
   targetMessage?: string | undefined;
 }) {
@@ -175,6 +179,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
         {taskPanel?.(history?.contextCompaction ? () => setOptions(true) : undefined)}
         {!task && <IconButton icon="more" label="Chat options" testID="chat-options" onPress={() => setOptions(true)} />}
       </ScreenHeader>
+      {taskWaitingStatus}
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead}
         context={{ data: history?.contextCompaction, foreground, isTask: !!task, onChanged: chat.refreshContext,
           blocked: readOnly || !chat.ready || running || !!history?.activeRun || !!awaitingAnswer || !!alternate || !!history?.contextCompaction?.awaitingApproval }} />}
