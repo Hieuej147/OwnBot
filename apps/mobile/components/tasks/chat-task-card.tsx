@@ -6,6 +6,7 @@ import { HostResponseError } from "../../lib/api/json";
 import { Button } from "../shared/button";
 import { TaskStatus } from "./task-components";
 import { useTask, useTaskAction, useTaskHost } from "./task-queries";
+import { TaskWaitingStatus } from "./task-waiting-status";
 
 const card = "my-1 gap-1.5 rounded-xl border border-border bg-card p-3";
 
@@ -19,7 +20,7 @@ export function ChatTaskCard({ id, historical }: { id: string; historical?: bool
   const { waiting, note } = taskContinuation(task);
   return <View className={card}>
     <Link href={{ pathname: "/tasks/[taskId]", params: { taskId: id } }} className="font-semibold text-foreground">{task.title}</Link>
-    <TaskStatus status={task.status} waiting={waiting} next={waiting ? note : null} />
+    {waiting ? <TaskWaitingStatus status={task.status} waiting={waiting} note={note} /> : <TaskStatus status={task.status} />}
     {!waiting && note && <Text className="text-muted-foreground">{note}</Text>}
     {waiting && !historical && <View className="flex-row flex-wrap gap-2">
       <Button label="Continue now" testID="task-card-continue" secondary disabled={!enabled || action.isPending}

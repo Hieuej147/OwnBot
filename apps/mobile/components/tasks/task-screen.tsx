@@ -16,6 +16,7 @@ import { Sheet, SheetItem, TextField } from "../shared/form";
 import { SafeArea } from "../shared/safe-area";
 import { TaskFailedNotice, TaskStatus } from "./task-components";
 import { useTask, useTaskAction, useTaskHost } from "./task-queries";
+import { TaskWaitingStatus } from "./task-waiting-status";
 
 export function TaskScreen() {
   const { taskId } = useLocalSearchParams<{ taskId: string }>();
@@ -58,7 +59,10 @@ export function TaskScreen() {
     </ScrollView>
   </SafeArea>;
   return <OpenChat key={task.threadId} id={task.threadId} task={task}
-    taskPanel={controls} taskSubtitle={<TaskStatus status={task.status} waiting={waiting} next={waiting ? note : null} reduced={reduced} />}
+    taskPanel={controls} taskSubtitle={waiting ? undefined : <TaskStatus status={task.status} reduced={reduced} />}
+    taskWaitingStatus={waiting && <View className="px-4 pb-2">
+      <TaskWaitingStatus status={task.status} waiting={waiting} note={note} compact />
+    </View>}
     beforeComposer={<>{error}{task.status === "failed" && !task.archivedAt && task.latestRunId && <TaskFailedNotice reason={task.next}
       busy={busy} retry={() => apply({ action: "retry", runId: task.latestRunId! })} />}</>} />;
 }
@@ -116,9 +120,14 @@ function LiveTaskDetails({ data }: { data: TaskDetail }) {
 }
 
 function TaskDetails({ data: { task, updates, resources }, plan }: { data: TaskDetail; plan?: ReturnType<typeof latestTaskPlan> }) {
+  const { waiting, note } = taskContinuation(task);
   return <View className="gap-4 px-3 pb-3">
     <View className="gap-1"><Text className="font-semibold text-foreground">Summary</Text>
       <Text className="text-foreground">{task.summary ?? task.brief}</Text></View>
+    {waiting && <View className="gap-1"><Text className="font-semibold text-foreground">Next turn</Text>
+      <Text className="text-foreground">{waiting}</Text>
+      {note && <Text className="text-foreground">{note}</Text>}
+    </View>}
     {plan ? <PlanCard plan={plan} /> : <View><Text className="font-semibold text-foreground">Plan</Text>
       <Text className="text-muted-foreground">No plan yet.</Text></View>}
     <View className="gap-1"><Text className="font-semibold text-foreground">Updates</Text>

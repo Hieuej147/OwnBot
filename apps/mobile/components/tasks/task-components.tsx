@@ -8,16 +8,17 @@ import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { Sheet, SheetItem } from "../shared/form";
 import { Icon } from "../shared/icon";
+import { TaskWaitingStatus } from "./task-waiting-status";
 
 const statusColor: Record<Task["status"], string> = {
   needs_input: "text-waiting", working: "text-working", ready_for_review: "text-done",
   resolved: "text-done", saved: "text-muted-foreground", failed: "text-destructive", stopped: "text-muted-foreground",
 };
 
-export function TaskStatus({ status, next, waiting, reduced = true }: { status: Task["status"]; next?: string | null; waiting?: string | undefined; reduced?: boolean }) {
+export function TaskStatus({ status, next, reduced = true }: { status: Task["status"]; next?: string | null; reduced?: boolean }) {
   const [opacity] = useState(() => new Animated.Value(1));
   useEffect(() => {
-    if (reduced || waiting) return;
+    if (reduced) return;
     opacity.setValue(status === "working" ? 1 : 0.65);
     const animation = status === "working" ? Animated.loop(Animated.sequence([
       Animated.timing(opacity, { toValue: 0.63, duration: 1000, useNativeDriver: true, isInteraction: false }),
@@ -25,12 +26,7 @@ export function TaskStatus({ status, next, waiting, reduced = true }: { status: 
     ])) : Animated.timing(opacity, { toValue: 1, duration: 160, useNativeDriver: true, isInteraction: false });
     animation.start();
     return () => { animation.stop(); opacity.setValue(1); };
-  }, [opacity, reduced, status, waiting]);
-  if (waiting) return <View>
-    {status === "needs_input" && <Text className="text-sm font-medium text-waiting">{taskStatusLabels[status]}</Text>}
-    <Text className="text-sm font-medium text-waiting">{waiting}</Text>
-    {next && <Text className="text-sm text-muted-foreground">{next}</Text>}
-  </View>;
+  }, [opacity, reduced, status]);
   return <Animated.View style={{ opacity }}><Text numberOfLines={1} className="text-sm text-muted-foreground">
     <Text className={"font-medium " + statusColor[status]}>{taskStatusLabels[status]}</Text>{next && " · " + next}
   </Text></Animated.View>;
@@ -66,7 +62,8 @@ export function TaskRow({ task, bots, checking, reduced, busy, onOpen, onCheck, 
         accessibilityHint={[(!waiting || status === "needs_input") && taskStatusLabels[status], waiting, !checking && note, context].filter(Boolean).join(". ")}
         onPress={onOpen} className="min-w-0 flex-1 gap-0.5 rounded-xl px-1 py-2 active:bg-muted">
         <Text numberOfLines={1} className="font-semibold text-foreground">{task.title}</Text>
-        <TaskStatus status={status} waiting={waiting} next={checking ? null : note} reduced={reduced} />
+        {waiting ? <TaskWaitingStatus status={status} waiting={waiting} note={note} compact />
+          : <TaskStatus status={status} next={checking ? null : note} reduced={reduced} />}
         {context && <Text numberOfLines={1} className="text-xs text-muted-foreground">{context}</Text>}
       </Pressable>
       {bot && <View accessible accessibilityLabel={bot.name}><BotAvatar bot={bot} size={34} /></View>}
