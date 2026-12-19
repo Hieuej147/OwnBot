@@ -4,7 +4,7 @@ import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { Task, ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
@@ -28,7 +28,7 @@ import { VoiceCallScreen } from "../voice/voice-call";
 import { allowMicrophone } from "../../lib/voice/audio";
 import { useVoiceStatus } from "../../lib/voice/use-voice";
 import { MessageMenuProvider } from "./message-menu";
-import { Transcript } from "./transcript";
+import { Transcript, type TranscriptHandle } from "./transcript";
 
 export function ChatRoute() {
   const { threadId, messageId } = useLocalSearchParams<{ threadId: string; messageId?: string }>();
@@ -142,6 +142,8 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   }, [running, targetMessage]);
   const [options, setOptions] = useState(false);
   const [calling, setCalling] = useState(false);
+  const transcript = useRef<TranscriptHandle>(null);
+  const onSend = useCallback(() => transcript.current?.releaseJump(), []);
   const [visibleSeq, setVisibleSeq] = useState<number>();
   const [visibleInterruptId, setVisibleInterruptId] = useState<string>();
   const approvals = useApprovalInbox();
@@ -176,9 +178,10 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       {options && <ChatActions thread={thread} onClose={() => setOptions(false)} onArchived={onBack} onMarkUnread={suppressRead}
         context={{ data: history?.contextCompaction, foreground, isTask: !!task, onChanged: chat.refreshContext,
           blocked: readOnly || !chat.ready || running || !!history?.activeRun || !!awaitingAnswer || !!alternate || !!history?.contextCompaction?.awaitingApproval }} />}
-      {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion} failed={!!chat.error} onClose={endCall} />}
+      {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion}
+        failed={!!chat.error} onClose={endCall} onSend={onSend} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready && !alternate} onReactions={chat.updateReactions}>
-        <Transcript thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
+        <Transcript ref={transcript} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
           request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
           branchSelection={alternate} onSelectVersion={selectVersion}
           readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
@@ -201,7 +204,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       </View>}
       {beforeComposer}
       {!readOnly && <ChatComposer thread={thread} runtime={chat.runtime.thread} ready={chat.ready && !alternate} historyVersion={chat.historyVersion}
-        foreground={foreground} queue={chat.readView?.queue}
+        foreground={foreground} queue={chat.readView?.queue} onSend={onSend}
         canStop={chat.canStop} stop={() => { void chat.stop(); }} />}
     </AssistantRuntimeProvider>
   );

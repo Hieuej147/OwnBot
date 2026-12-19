@@ -1,80 +1,84 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820" role="img" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
-<title>OwnBot architecture</title>
-<desc>People use the web app, which talks to the server over HTTP and server-sent events. The server queues each turn for the worker, whose runner drives the bot through a provider CLI running in the bot's computer or an AG-UI agent, which can be your own endpoint or a bundled model agent. Every tool call any bot makes passes through govern(): policy, approval by the owner when needed, and an audit record, before it reaches the bot's computer, an MCP or Composio connector, or a built-in tool. Postgres stores history, events, audit and memory.</desc>
-<defs><marker id="head-9aa7b4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa7b4"/></marker><marker id="head-e0a63a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#e0a63a"/></marker><marker id="head-8a9bf0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a9bf0"/></marker><marker id="head-56b9d8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#56b9d8"/></marker></defs>
-<rect width="1200" height="820" fill="#0d1117"/>
-<rect x="60" y="40" width="250" height="92" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-<text x="185.0" y="70" text-anchor="middle" font-size="17" font-weight="600" fill="#e6edf3">Web app</text>
-<text x="185.0" y="91" text-anchor="middle" font-size="13.5" fill="#9aa7b4">owner and invited members</text>
-<text x="185.0" y="112" text-anchor="middle" font-size="13.5" fill="#9aa7b4">chat, approvals, computer view</text>
-<rect x="470" y="40" width="300" height="92" rx="12" fill="#10293a" stroke="#56b9d8" stroke-width="1.5"/>
-<text x="620.0" y="70" text-anchor="middle" font-size="17" font-weight="600" fill="#56b9d8">Server</text>
-<text x="620.0" y="91" text-anchor="middle" font-size="13.5" fill="#9aa7b4">auth, HTTP API</text>
-<text x="620.0" y="112" text-anchor="middle" font-size="13.5" fill="#9aa7b4">live updates over SSE</text>
-<line x1="310" y1="76" x2="468" y2="76" stroke="#9aa7b4" stroke-width="1.8" marker-end="url(#head-9aa7b4)"/>
-<text x="389" y="68" text-anchor="middle" font-size="12.5" fill="#9aa7b4">HTTP</text>
-<line x1="468" y1="100" x2="312" y2="100" stroke="#9aa7b4" stroke-width="1.8" marker-end="url(#head-9aa7b4)"/>
-<text x="389" y="120" text-anchor="middle" font-size="12.5" fill="#9aa7b4">SSE events</text>
-<rect x="930" y="40" width="210" height="280" rx="12" fill="#1a1f36" stroke="#8a9bf0" stroke-width="1.5"/>
-<text x="1035.0" y="70" text-anchor="middle" font-size="17" font-weight="600" fill="#8a9bf0">Postgres</text>
-<text x="1035.0" y="91" text-anchor="middle" font-size="13.5" fill="#9aa7b4">threads and messages</text>
-<text x="1035.0" y="112" text-anchor="middle" font-size="13.5" fill="#9aa7b4">run events by seq</text>
-<text x="1035.0" y="133" text-anchor="middle" font-size="13.5" fill="#9aa7b4">audit and approvals</text>
-<text x="1035.0" y="154" text-anchor="middle" font-size="13.5" fill="#9aa7b4">bot memory and skills</text>
-<text x="1035.0" y="175" text-anchor="middle" font-size="13.5" fill="#9aa7b4">routines, groups,</text>
-<text x="1035.0" y="196" text-anchor="middle" font-size="13.5" fill="#9aa7b4">members</text>
-<rect x="470" y="190" width="300" height="92" rx="12" fill="#10293a" stroke="#56b9d8" stroke-width="1.5"/>
-<text x="620.0" y="220" text-anchor="middle" font-size="17" font-weight="600" fill="#56b9d8">Worker and runner</text>
-<text x="620.0" y="241" text-anchor="middle" font-size="13.5" fill="#9aa7b4">one run per turn</text>
-<text x="620.0" y="262" text-anchor="middle" font-size="13.5" fill="#9aa7b4">streams AG-UI events back</text>
-<line x1="620" y1="132" x2="620" y2="188" stroke="#9aa7b4" stroke-width="1.8" marker-end="url(#head-9aa7b4)"/>
-<text x="628.0" y="164.0" text-anchor="start" font-size="12.5" fill="#9aa7b4">queues the turn</text>
-<line x1="770" y1="86" x2="928" y2="120" stroke="#8a9bf0" stroke-width="1.8" marker-end="url(#head-8a9bf0)"/>
-<line x1="770" y1="236" x2="928" y2="236" stroke="#8a9bf0" stroke-width="1.8" marker-end="url(#head-8a9bf0)"/>
-<text x="849" y="228" text-anchor="middle" font-size="12.5" fill="#9aa7b4">stores</text>
-<rect x="170" y="350" width="380" height="92" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-<text x="360.0" y="380" text-anchor="middle" font-size="17" font-weight="600" fill="#e6edf3">Provider CLI bot</text>
-<text x="360.0" y="401" text-anchor="middle" font-size="13.5" fill="#9aa7b4">Claude Code, Codex and others</text>
-<text x="360.0" y="422" text-anchor="middle" font-size="13.5" fill="#9aa7b4">run inside the bot&#x27;s computer</text>
-<rect x="650" y="350" width="380" height="92" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-<text x="840.0" y="380" text-anchor="middle" font-size="17" font-weight="600" fill="#e6edf3">AG-UI agent bot</text>
-<text x="840.0" y="401" text-anchor="middle" font-size="13.5" fill="#9aa7b4">your endpoint, or the bundled model agents</text>
-<text x="840.0" y="422" text-anchor="middle" font-size="13.5" fill="#9aa7b4">host tools come back as calls</text>
-<line x1="620" y1="282" x2="360" y2="348" stroke="#9aa7b4" stroke-width="1.8" marker-end="url(#head-9aa7b4)"/>
-<line x1="620" y1="282" x2="840" y2="348" stroke="#9aa7b4" stroke-width="1.8" marker-end="url(#head-9aa7b4)"/>
-<rect x="60" y="500" width="1080" height="96" rx="14" fill="#2a2111" stroke="#e0a63a" stroke-width="2"/>
-<text x="150" y="532" text-anchor="start" font-size="18" font-weight="700" fill="#e0a63a">govern() — every tool call, from every runtime</text>
-<rect x="150" y="548" width="200" height="32" rx="16" fill="#0d1117" stroke="#e0a63a" stroke-width="1.2"/>
-<text x="250" y="569" text-anchor="middle" font-size="13.5" fill="#e6edf3">policy and boundaries</text>
-<line x1="352" y1="564" x2="408" y2="564" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<rect x="410" y="548" width="200" height="32" rx="16" fill="#0d1117" stroke="#e0a63a" stroke-width="1.2"/>
-<text x="510" y="569" text-anchor="middle" font-size="13.5" fill="#e6edf3">ask the owner when required</text>
-<line x1="612" y1="564" x2="668" y2="564" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<rect x="670" y="548" width="200" height="32" rx="16" fill="#0d1117" stroke="#e0a63a" stroke-width="1.2"/>
-<text x="770" y="569" text-anchor="middle" font-size="13.5" fill="#e6edf3">audit record</text>
-<line x1="872" y1="564" x2="928" y2="564" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<rect x="930" y="548" width="200" height="32" rx="16" fill="#0d1117" stroke="#e0a63a" stroke-width="1.2"/>
-<text x="1030" y="569" text-anchor="middle" font-size="13.5" fill="#e6edf3">effect runs once</text>
-<line x1="360" y1="442" x2="360" y2="498" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<line x1="840" y1="442" x2="840" y2="498" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<line x1="1140" y1="520" x2="1140" y2="322" stroke="#8a9bf0" stroke-width="1.8" marker-end="url(#head-8a9bf0)"/>
-<text x="1130" y="420" text-anchor="end" font-size="12.5" fill="#9aa7b4">audit</text>
-<rect x="60" y="660" width="330" height="120" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-<text x="225.0" y="690" text-anchor="middle" font-size="17" font-weight="600" fill="#e6edf3">Bot&#x27;s computer</text>
-<text x="225.0" y="711" text-anchor="middle" font-size="13.5" fill="#9aa7b4">one container per bot</text>
-<text x="225.0" y="732" text-anchor="middle" font-size="13.5" fill="#9aa7b4">browser, shell, desktop, files</text>
-<text x="225.0" y="753" text-anchor="middle" font-size="13.5" fill="#9aa7b4">egress proxy, started by the supervisor</text>
-<rect x="435" y="660" width="330" height="120" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-<text x="600.0" y="690" text-anchor="middle" font-size="17" font-weight="600" fill="#e6edf3">Connectors</text>
-<text x="600.0" y="711" text-anchor="middle" font-size="13.5" fill="#9aa7b4">MCP servers</text>
-<text x="600.0" y="732" text-anchor="middle" font-size="13.5" fill="#9aa7b4">Composio apps</text>
-<rect x="810" y="660" width="330" height="120" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
-<text x="975.0" y="690" text-anchor="middle" font-size="17" font-weight="600" fill="#e6edf3">Built-in tools</text>
-<text x="975.0" y="711" text-anchor="middle" font-size="13.5" fill="#9aa7b4">memory, skills, routines</text>
-<text x="975.0" y="732" text-anchor="middle" font-size="13.5" fill="#9aa7b4">groups, pages, history</text>
-<line x1="225" y1="596" x2="225" y2="658" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<line x1="600" y1="596" x2="600" y2="658" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<line x1="975" y1="596" x2="975" y2="658" stroke="#e0a63a" stroke-width="1.8" marker-end="url(#head-e0a63a)"/>
-<path d="M590,548 L590,480 L30,480 L30,86 L56,86" fill="none" stroke="#e0a63a" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#head-e0a63a)"/>
-<text x="40" y="472" font-size="12.5" fill="#e0a63a">approval request to the owner</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="title desc" font-family="ui-sans-serif, system-ui, -apple-system, &quot;Segoe UI&quot;, Roboto, &quot;Helvetica Neue&quot;, Arial, sans-serif" xmlns:c2pa="http://c2pa.org/manifest">
+  <title id="title">OwnBot architecture</title>
+  <desc id="desc">People use the web app or the mobile app. Both reach the OwnBot API on your own host, where the server accepts a turn, a worker runs it and live events stream back. Postgres keeps chats, run events, memory and audit. Bots run as a provider CLI such as Claude Code or Codex inside the bot's Docker computer, or as an AG-UI agent: a bundled example or your own endpoint. Every tool call OwnBot runs passes through govern(): policy, a question to a person when needed, an audit record, then the call runs once. Only then does it reach the bot's computer, connectors such as MCP servers and Composio apps, or built-in tools for memory, skills, tasks, routines and groups.</desc>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#d4914f"/></marker></defs>
+  <rect x="0" y="0" width="1200" height="680" rx="24" fill="#17131f"/>
+  <!-- People -->
+  <text x="48" y="50" font-size="19" font-weight="700" fill="#a693f2">People</text>
+  <text x="136" y="50" font-size="15" font-weight="400" fill="#a59eb6">owner and invited members</text>
+  <rect x="300" y="68" width="600" height="46" rx="23" fill="#1f1a2a" stroke="#3b3252" stroke-width="1.5"/>
+  <g fill="none" stroke="#c6bfd2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="400" y="83" width="21" height="16" rx="3"/><path d="M400 88 H421"/><rect x="626" y="81" width="13" height="20" rx="3"/><path d="M630.5 96.5 H634.5"/></g>
+  <text x="432" y="97" font-size="18" font-weight="600" fill="#efebf7">Web app</text>
+  <text x="651" y="97" font-size="18" font-weight="600" fill="#efebf7">Mobile app</text>
+  <path d="M600 114 L600 138" fill="none" stroke="#a693f2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Host -->
+  <text x="48" y="138" font-size="19" font-weight="700" fill="#a693f2">Your OwnBot host</text>
+  <rect x="40" y="152" width="1120" height="412" rx="18" fill="#1c1727" stroke="#a693f2" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <rect x="512" y="138" width="176" height="28" rx="14" fill="#6c57c4"/>
+  <text x="600" y="157" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle" letter-spacing="1.2">OWNBOT API</text>
+  <rect x="66" y="180" width="1068" height="76" rx="12" fill="#2a2140"/>
+  <text x="92" y="214" font-size="24" font-weight="700" fill="#ffffff">Server + worker</text>
+  <text x="92" y="241" font-size="16" font-weight="400" fill="#cfc8e0">accepts a turn, runs it, streams live events back</text>
+  <rect x="780" y="191" width="340" height="54" rx="9" fill="#31254a" stroke="#55467a" stroke-width="1"/>
+  <text x="798" y="213" font-size="17" font-weight="650" fill="#ffffff">Postgres</text>
+  <text x="798" y="235" font-size="15" font-weight="400" fill="#cfc8e0">chats, run events, memory, audit</text>
+  <!-- Bots lane -->
+  <path d="M96 256 L96 600" fill="none" stroke="#45b083" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="114" y="286" font-size="15" font-weight="700" fill="#45b083" letter-spacing="1.2">BOTS</text>
+  <g aria-hidden="true"><path d="M179 288.6 C179 270.7 213 270.7 213 288.6 L213 293.6 C213 299.6 209.6 299.6 196 299.6 C182.4 299.6 179 299.6 179 293.6 Z" fill="#4a7a64"/><rect x="190.9" y="286" width="2.2" height="4.8" rx="1.1" fill="#ffffff"/><rect x="199.0" y="286" width="2.2" height="4.8" rx="1.1" fill="#ffffff"/><path d="M196 275.8 q0.9 -4.3 6 -6 q-0.9 5.1 -6 6" fill="#6fae92"/></g>
+  <circle cx="96" cy="320" r="6.5" fill="#45b083"/>
+  <text x="114" y="326" font-size="18" font-weight="650" fill="#efebf7">Provider CLI</text>
+  <text x="114" y="350" font-size="15" font-weight="400" fill="#c6bfd2">Claude Code, Codex, others</text>
+  <text x="114" y="371" font-size="15" font-weight="400" fill="#c6bfd2">in the bot’s Docker computer</text>
+  <circle cx="96" cy="412" r="6.5" fill="#45b083"/>
+  <text x="114" y="418" font-size="18" font-weight="650" fill="#efebf7">AG-UI agent</text>
+  <text x="114" y="442" font-size="15" font-weight="400" fill="#c6bfd2">a bundled example agent</text>
+  <path d="M352 325 L394 325" fill="none" stroke="#d4914f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <path d="M318 417 L394 417" fill="none" stroke="#d4914f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="72.0" y="550" width="48" height="28" rx="14" fill="#1f7a55"/>
+  <text x="96" y="569" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">or</text>
+  <circle cx="96" cy="604" r="7" fill="#17131f" stroke="#45b083" stroke-width="3"/>
+  <text x="114" y="610" font-size="18" font-weight="650" fill="#efebf7">Your own AG-UI agent</text>
+  <text x="114" y="634" font-size="15" font-weight="400" fill="#c6bfd2">any endpoint that streams AG-UI</text>
+  <!-- govern() -->
+  <rect x="400" y="276" width="734" height="150" rx="12" fill="#2a2018" stroke="#d4914f" stroke-width="2"/>
+  <text x="424" y="306" font-size="15" font-weight="700" fill="#d4914f" letter-spacing="1.2">GOVERN()</text>
+  <text x="540" y="306" font-size="16" font-weight="500" fill="#c6bfd2">every tool call OwnBot runs</text>
+  <rect x="424" y="324" width="146" height="44" rx="22" fill="#17131f" stroke="#d4914f" stroke-width="1.5"/>
+  <text x="497" y="352" font-size="17" font-weight="600" fill="#efebf7" text-anchor="middle">policy</text>
+  <path d="M575 346 L593 346" fill="none" stroke="#d4914f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="600" y="324" width="146" height="44" rx="22" fill="#17131f" stroke="#d4914f" stroke-width="1.5"/>
+  <text x="673" y="352" font-size="17" font-weight="600" fill="#efebf7" text-anchor="middle">ask a person</text>
+  <path d="M751 346 L769 346" fill="none" stroke="#d4914f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="776" y="324" width="146" height="44" rx="22" fill="#17131f" stroke="#d4914f" stroke-width="1.5"/>
+  <text x="849" y="352" font-size="17" font-weight="600" fill="#efebf7" text-anchor="middle">audit</text>
+  <path d="M927 346 L945 346" fill="none" stroke="#d4914f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="952" y="324" width="146" height="44" rx="22" fill="#17131f" stroke="#d4914f" stroke-width="1.5"/>
+  <text x="1025" y="352" font-size="17" font-weight="600" fill="#efebf7" text-anchor="middle">run once</text>
+  <text x="424" y="404" font-size="15" font-weight="400" fill="#a59eb6">Allowed calls run once, after the decision is recorded.</text>
+  <!-- What bots can reach -->
+  <path d="M440 426 L440 548" fill="none" stroke="#a693f2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="456" y="456" font-size="15" font-weight="700" fill="#a693f2" letter-spacing="1.2">COMPUTER</text>
+  <circle cx="440" cy="488" r="6.5" fill="#a693f2"/>
+  <text x="458" y="494" font-size="18" font-weight="650" fill="#efebf7">The bot’s computer</text>
+  <text x="458" y="518" font-size="15" font-weight="400" fill="#c6bfd2">browser, shell, files</text>
+  <text x="458" y="539" font-size="15" font-weight="400" fill="#c6bfd2">one Docker container</text>
+  <path d="M690 426 L690 600" fill="none" stroke="#6a9fe6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="706" y="456" font-size="15" font-weight="700" fill="#6a9fe6" letter-spacing="1.2">CONNECTORS</text>
+  <circle cx="690" cy="488" r="6.5" fill="#6a9fe6"/>
+  <text x="708" y="494" font-size="18" font-weight="650" fill="#efebf7">Connector calls</text>
+  <text x="708" y="518" font-size="15" font-weight="400" fill="#c6bfd2">sent from the host</text>
+  <path d="M940 426 L940 548" fill="none" stroke="#a59eb6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="956" y="456" font-size="15" font-weight="700" fill="#a59eb6" letter-spacing="1.2">BUILT-IN TOOLS</text>
+  <circle cx="940" cy="488" r="6.5" fill="#a59eb6"/>
+  <text x="958" y="494" font-size="18" font-weight="650" fill="#efebf7">Memory and skills</text>
+  <text x="958" y="518" font-size="15" font-weight="400" fill="#c6bfd2">tasks, routines, groups</text>
+  <rect x="661.0" y="550" width="58" height="28" rx="14" fill="#2f6fc0"/>
+  <text x="690" y="569" font-size="15" font-weight="700" fill="#ffffff" text-anchor="middle">and</text>
+  <circle cx="690" cy="604" r="7" fill="#17131f" stroke="#6a9fe6" stroke-width="3"/>
+  <text x="708" y="610" font-size="18" font-weight="650" fill="#efebf7">MCP servers, Composio apps</text>
+  <text x="708" y="634" font-size="15" font-weight="400" fill="#c6bfd2">outside your host</text>
+  <!-- Approval path back to people -->
+  <path d="M1134 346 L1176 346 L1176 91 L906 91" fill="none" stroke="#d4914f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
+  <text x="1166" y="136" font-size="15" font-weight="600" fill="#d4914f" text-anchor="end">asks a person</text>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTpjZWE4OGEwMy00M2Q4LTQ5ZDMtOTQ0ZC0wNDM4MWE0MmNhZGQAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaJhs0mlbT0faKpa0KJ8axQwAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDo4MWMxNjE5Ny1mODBkLTQzZmItYjQ1MS1kNDZiMGVkMWQ0MjhscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoyrJ5rxiRCpFvIfNP1V93sgAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggZK90UOjABcMFgK0tzz2u6t9A5Qlwx1LCgeAT5tABKKakZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaCcUMWP+7+jNogMEiKaNo3IAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIBB4zw1WwfmUnC33vdHmlh3wajW+p5ZwZv/XRSLs6LVgZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GST2Zmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOmNlYTg4YTAzLTQzZDgtNDlkMy05NDRkLTA0MzgxYTQyY2FkZC9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjM3MzIxMTNiLTMwMzEtNDM5OC1hY2I3LWUxYzdmNjllM2RkMHJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBkr3RQ6MAFwwWArS3PPa7q30DlCXDHUsKB4BPm0AEopqJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggQlbgaqrzFmJbUA2Z+CB7hhPWXG9QwwOMOkQ7vBlYLCKiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggxNxVbfWw6/jVkeMSs7tBEGfmSaZtmKBnm4OIXfoecv90Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQEjo0APLGZP2J2VeOom/i80P8MhSQINNUDR6bnKoDL/Z5ECMc3IU8UI/sMkkNzRpvpkU3YMWniV47Vi1Fj8fCb8=</c2pa:manifest></metadata></svg>

@@ -19,12 +19,15 @@ const REPLY_DEADLINE_MS = 120_000;
 const status = { connecting: "Connecting…", listening: "Listening", transcribing: "Writing it down…", thinking: "Thinking…", speaking: "Speaking",
   waiting: "Waiting for you", ended: "Call ended" } as const;
 
-type Props = { thread: ThreadRecord; runtime: ThreadRuntime; ready: boolean; historyVersion: number; failed: boolean; onClose: () => void };
+type Props = {
+  thread: ThreadRecord; runtime: ThreadRuntime; ready: boolean; historyVersion: number; failed: boolean;
+  onClose: () => void; onSend: () => void;
+};
 
 /** A hands-free call with the chat's bot. It ends when the app leaves the screen. */
 export function VoiceCallScreen(props: Props) {
   const platform = useVoicePlatform();
-  const { onClose, runtime, thread, ready } = props;
+  const { onClose, onSend, runtime, thread, ready } = props;
   const [held, setHeld] = useState(platform);
   if (!held && platform) setHeld(platform);
   const [call, setCall] = useState<VoiceCall>();
@@ -50,6 +53,7 @@ export function VoiceCallScreen(props: Props) {
         signal.throwIfAborted();
         const id = uuid.v4();
         turn.current = { id };
+        onSend();
         runtime.append({ role: "user", content: [{ type: "text", text }], metadata: { custom: { voiceCallTurn: id, voice: true } }, runConfig: { custom: { voice: true } } });
       },
     }, {
@@ -59,7 +63,7 @@ export function VoiceCallScreen(props: Props) {
     setCall(next);
     void next.start();
     return () => next.end();
-  }, [held, runtime, thread.botId, thread.id, whenFree]);
+  }, [held, onSend, runtime, thread.botId, thread.id, whenFree]);
   useEffect(() => { if (held && platform !== held) call?.end(); }, [call, held, platform]);
 
   return <Modal visible animationType="fade" onRequestClose={onClose}>
