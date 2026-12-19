@@ -118,3 +118,7 @@ Test the producer and consumer when changing a contract. See [Architecture](../.
 Signed-in members can read `GET /api/voice/status`. To transcribe, send `POST /api/voice/:botId/transcribe` with `Content-Type: audio/wav` and canonical 44-byte-header PCM WAV (16-bit mono, 16 kHz, at most 30 seconds). The response is `{ text }`. To synthesize one utterance of up to 2,000 characters, send `{ text }` as JSON to `POST /api/voice/:botId/speak`. A successful response contains audio. Both routes accept an optional `threadId` query parameter for a stored chat and check access to the bot and supplied thread.
 
 A run submission can set `forwardedProps.runConfig.voice` to `true`. The flag applies to its latest user message. The thread queue accepts the same flag as an optional `voice` field and dispatches the message in a fresh turn. Stored voice messages can carry `voice: true` in thread history.
+
+## Worker status
+
+`GET /api/worker-status` can include `draining: "backup" | "update"` while the host is waiting for active runs to finish or performing maintenance. Clients can use it to explain why a submitted message is waiting. The response omits `draining` when the host drain is absent or expired.

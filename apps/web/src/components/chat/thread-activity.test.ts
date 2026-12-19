@@ -13,8 +13,8 @@ import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { useRunActivity } from "../../lib/chat/use-run-activity";
 
-const worker = vi.hoisted(() => ({ ready: true }));
-vi.mock("../../api/notifications", () => ({ workerStatus: async () => ({ ready: worker.ready, workers: worker.ready ? 1 : 0, queued: 1, unpublished: 0, pendingDeliveries: 0, uncertainDeliveries: 0 }) }));
+const worker = vi.hoisted(() => ({ ready: true, draining: undefined as "backup" | "update" | undefined }));
+vi.mock("../../api/notifications", () => ({ workerStatus: async () => ({ ...worker, workers: worker.ready ? 1 : 0, queued: 1, unpublished: 0, pendingDeliveries: 0, uncertainDeliveries: 0 }) }));
 vi.mock("../bots/bot-avatar", () => ({ Avatar: (props: { bot: { id: string }; motion: string; waiting?: boolean }) => createElement("span", {
   "data-avatar": props.bot.id, "data-motion": props.motion, "data-waiting": props.waiting ?? props.motion === "waiting",
 }) }));
@@ -25,7 +25,7 @@ globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
 let mounted: Mounted | undefined;
 let turn = 0;
-afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; turn++; });
+afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; turn++; });
 const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 afterEach(() => { queries.clear(); clearProviderRetry("thread", "run"); });
 
@@ -315,6 +315,18 @@ test("says it waits for a worker when none is online before the run's first outp
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Waiting for a worker… Your message runs as soon as one is online.");
   await mounted!.rerender(createElement(Example, { parts: [text("Answer")] }));
   expect(container.textContent).toBe("Writing…");
+});
+
+test.each([
+  ["update", "OwnBot is about to update. Your message runs right after."],
+  ["backup", "OwnBot is making a backup. Your message runs right after."],
+] as const)("shows the %s message while a turn is waiting", async (reason, message) => {
+  worker.draining = reason;
+  const container = await render({ noAssistant: true });
+  await settled(() => {});
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
+  await mounted!.rerender(createElement(Example, { parts: [text("Answer")] }));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("Writing…");
 });
 
 test.each([false, true])("shows a provider retry before output or with an active steps row (steps: %s)", async (steps) => {

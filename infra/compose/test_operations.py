@@ -150,17 +150,30 @@ esac
         self.assertEqual(unit("ownbot-alert@.service")["Service"]["ExecStart"],
                          "/usr/bin/bash /srv/ownbot/infra/systemd/notify.sh %i")
 
-    def backup(self):
+    def backup(self, *options):
         self.executable("docker", """
 case "$1 $2" in
   'container ls')
-    if [[ "$*" == *'label=com.docker.compose.project='* ]]; then printf 'postgres\n'; fi ;;
+    if [[ "$*" == *'label=com.docker.compose.project='* ]]; then
+      printf 'postgres\n'
+      if [[ "${TEST_QUIESCE:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\n'; fi
+    fi ;;
   'container inspect') printf 'archive-image\n' ;;
   'volume ls') ;;
   'compose --project-name')
     case "$*" in
+      *'/host-drain.ts begin '*'--reason backup --wait 1800')
+        printf 'begin\n' >> "$TEST_BACKUP_TRACE"
+        printf 'Running runs: 2\n'
+        exit "${TEST_DRAIN_RESULT:-0}" ;;
+      *'/host-drain.ts status') printf '{"running":2,"drain":{"reason":"backup"}}\n' ;;
+      *'/host-drain.ts end --owner '*) printf 'end\n' >> "$TEST_BACKUP_TRACE" ;;
+      *' stop api worker') touch "$TEST_BACKUP_TRACE.stopped"; printf 'stop\n' >> "$TEST_BACKUP_TRACE" ;;
+      *' start --wait --wait-timeout 240 api worker') printf 'start\n' >> "$TEST_BACKUP_TRACE" ;;
       *' ps -q postgres') printf 'postgres-id\n' ;;
       *' pg_dump '*)
+        if [[ "${TEST_QUIESCE:-}" == 1 ]]; then printf 'dump\n' >> "$TEST_BACKUP_TRACE"; fi
+        [[ "$*" == *'--exclude-table-data=public.host_drain' ]]
         [[ "${TEST_DUMP_FAILED:-}" != 1 ]] || { echo 'synthetic secret' >&2; exit 1; }
         printf 'synthetic dump\n' ;;
       *' pg_restore --list') grep -q 'synthetic dump' ;;
@@ -169,7 +182,29 @@ case "$1 $2" in
   *) exit 95 ;;
 esac
 """)
-        return self.run_script("bash", self.scripts / "backup.sh")
+        return self.run_script("bash", self.scripts / "backup.sh", *options)
+
+    def test_quiesced_backup_times_out_then_stops_and_restarts_before_ending_its_drain(self):
+        trace = self.root / "backup-trace"
+        self.env.update(TEST_QUIESCE="1", TEST_BACKUP_TRACE=str(trace), TEST_DRAIN_RESULT="3")
+        result = self.backup("--quiesce")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Interrupting 2 running run(s) for backup", result.stdout)
+        self.assertEqual(trace.read_text().splitlines(), ["begin", "stop", "dump", "start", "end"])
+
+    def test_quiesced_backup_clears_its_drain_after_dump_failure(self):
+        trace = self.root / "backup-trace"
+        self.env.update(TEST_QUIESCE="1", TEST_BACKUP_TRACE=str(trace), TEST_DUMP_FAILED="1")
+        result = self.backup("--quiesce")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(trace.read_text().splitlines(), ["begin", "stop", "dump", "start", "end"])
+
+    def test_pre_update_backup_keeps_the_update_drain(self):
+        trace = self.root / "backup-trace"
+        self.env.update(TEST_QUIESCE="1", TEST_BACKUP_TRACE=str(trace), OWNBOT_PRE_UPDATE_BACKUP="1")
+        result = self.backup("--quiesce")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.read_text().splitlines(), ["stop", "dump", "start"])
 
     def test_backup_marks_success_and_reports_dump_failure_without_leaking_diagnostics(self):
         self.env["TEST_DUMP_FAILED"] = "1"

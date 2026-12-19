@@ -20,6 +20,7 @@ import { releaseChatSteers } from "./chat-queue.ts";
 import { pendingRunSecretRequest } from "./interrupts.ts";
 import { hasActiveBotAccess, publishThreadBotChange } from "./host-access.ts";
 import { recordTerminalReply } from "./thread-read-state.ts";
+import { lockRunClaims, readHostDrain } from "./host-drain.ts";
 export { hasRunLease } from "./run-fence.ts";
 
 export const RUN_EVENT_CHANNEL = "ownbot_events";
@@ -37,7 +38,12 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
   if (receipt && (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "run.continue", payload: scope }))) return undefined;
   return db.transaction(async (tx) => {
     // A single lock covers the aggregate check and claim across every worker and user.
-    await tx.execute(sql`select pg_advisory_xact_lock(14598108)`);
+    await lockRunClaims(tx);
+    // A Graphile claim already in flight at the drain boundary may reach this transaction.
+    if (await readHostDrain(tx)) {
+      if (receipt) await deferBackgroundJob(tx, receipt);
+      return "busy";
+    }
     const [owned] = await tx.select({ botId: threads.botId }).from(threads).where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId)));
     if (!owned) return undefined;
     const actorAllowed = await lockActorAccess(tx, scope.userId);

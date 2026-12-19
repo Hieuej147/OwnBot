@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { NotificationListSchema, WorkerStatusSchema, type RoutineOutcome } from "@ownbot/contracts";
-import { ROUTINE_OUTCOME_CHANNEL, createRun, createSchedule, finishRun, heartbeatWorker, listRoutineNotifications, reconcileRoutineNotifications, recordRoutineOutcome, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
+import { ROUTINE_OUTCOME_CHANNEL, beginHostDrain, countRunningHostRuns, createRun, createSchedule, createThread, endHostDrain, finishRun, heartbeatWorker, listRoutineNotifications, readHostDrain, reconcileRoutineNotifications, recordRoutineOutcome, renewHostDrain, routineNotifications, routineTasks, runs, scheduleFires, schedules, workerHeartbeats } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor } from "./harness.ts";
@@ -64,6 +64,64 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("routine notifications and 
     expect(await read()).toMatchObject({ ready: false, workers: 0, queued: 1 });
     await heartbeatWorker(db(), worker, true); await heartbeatWorker(db(), worker, false); expect((await read()).ready).toBe(false);
     expect(await db().select().from(runs).where(eq(runs.threadId, other.threadId))).toHaveLength(2);
+  });
+  test("the maintenance drain expires and only its owner can renew or clear it", async () => {
+    const at = (milliseconds: number) => new Date(milliseconds);
+    const owner = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    const request = { owner, reason: "backup", ttlMs: 10_000 } as const;
+    await endHostDrain(db());
+    try {
+      expect(await beginHostDrain(db(), request, at(0))).toMatchObject({ startedAt: at(0), expiresAt: at(10_000), owner });
+      expect(await beginHostDrain(db(), { ...request, owner: other }, at(2_000))).toBeUndefined();
+      expect(await renewHostDrain(db(), other, 10_000, at(2_000))).toBeUndefined();
+      await endHostDrain(db(), other);
+      expect(await readHostDrain(db(), at(2_000))).toMatchObject({ owner });
+      expect(await renewHostDrain(db(), owner, 10_000, at(5_000))).toMatchObject({ startedAt: at(0), expiresAt: at(15_000) });
+      expect(await readHostDrain(db(), at(15_000))).toBeUndefined();
+      expect(await beginHostDrain(db(), { ...request, owner: other, reason: "update" }, at(15_000)))
+        .toMatchObject({ startedAt: at(15_000), expiresAt: at(25_000), owner: other, reason: "update" });
+      await endHostDrain(db(), owner);
+      expect(await readHostDrain(db(), at(20_000))).toMatchObject({ owner: other });
+      await endHostDrain(db(), other);
+      await endHostDrain(db(), other);
+      expect(await renewHostDrain(db(), other, 10_000, at(20_000))).toBeUndefined();
+      expect(await readHostDrain(db(), at(20_000))).toBeUndefined();
+    } finally { await endHostDrain(db()); }
+  });
+
+  test("counts active runs and exposes only the drain reason in worker status", async () => {
+    const bot = await seedBot(db(), { userId });
+    // Database fixture time is independent of the wall clock used by the authenticated route.
+    const now = new Date("2099-01-01T00:00:00Z");
+    const arrange = async (status: (typeof runs.$inferInsert)["status"], leaseUntil?: Date) => {
+      const thread = await createThread(db(), { userId, botId: bot.id });
+      await db().insert(runs).values({ threadId: thread.id, status, ...(leaseUntil && { leaseOwner: crypto.randomUUID(), leaseUntil }) });
+    };
+    // Earlier tests share the scratch database, so compare the delta from these fixtures.
+    const before = await countRunningHostRuns(db(), now);
+    await arrange("queued");
+    await arrange("waiting_input");
+    await arrange("waiting_takeover");
+    await arrange("completed");
+    await arrange("running", new Date(now.getTime() - 1));
+    expect(await countRunningHostRuns(db(), now)).toBe(before);
+    await arrange("leased", new Date(now.getTime() + 1));
+    await arrange("running", new Date(now.getTime() + 1));
+    expect(await countRunningHostRuns(db(), now)).toBe(before + 2);
+
+    const app = createApp({ db: db() });
+    const headers = asUser(otherId);
+    const read = async () => (await app.request("/api/worker-status", { headers })).json();
+    const idle = await read();
+    expect(WorkerStatusSchema.parse(idle).draining).toBeUndefined();
+    const owner = crypto.randomUUID();
+    try {
+      await beginHostDrain(db(), { reason: "update", owner, ttlMs: 60_000 });
+      expect(await read()).toEqual({ ...idle, draining: "update" });
+      expect(WorkerStatusSchema.parse(await read()).draining).toBe("update");
+    } finally { await endHostDrain(db(), owner); }
+    expect(await read()).toEqual(idle);
   });
   test("an approval continuation notifies completion through its original routine task", async () => {
     const row = await routine();

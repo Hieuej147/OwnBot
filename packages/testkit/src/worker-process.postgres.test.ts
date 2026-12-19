@@ -172,6 +172,43 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("production API and two wor
     });
     expect(await getRunForThreadUser(scratch.handle.db, scope(runId))).toMatchObject({ status: "completed", leaseFence: 1 });
   });
+  test("the drain command waits for running work and holds new work until it ends", async () => {
+    const owner = crypto.randomUUID();
+    const drain = async (...args: string[]) => {
+      const child = spawn(process.execPath, ["--experimental-transform-types", "apps/server/src/scripts/host-drain.ts", ...args], {
+        cwd: root, stdio: ["ignore", "pipe", "pipe"], env: { PATH: process.env.PATH, NODE_ENV: "production", DATABASE_URL: scratch.url },
+      });
+      children.push(child);
+      let output = "";
+      child.stdout.on("data", (chunk) => { output += String(chunk); });
+      const [code] = await once(child, "close");
+      return { code, output };
+    };
+    const begin = (wait: string) => drain("begin", "--owner", owner, "--reason", "update", "--wait", wait);
+    await startWorkers();
+    const first = crypto.randomUUID();
+    const running = await submit(first);
+    await entered.promise;
+    expect(await begin("0")).toEqual({ code: 3, output: "Running runs: 1\n" });
+    expect(await drain("begin", "--reason", "backup", "--wait", "0")).toMatchObject({ code: 5 });
+
+    const held = (await createThread(scratch.handle.db, { userId, botId })).id;
+    const second = crypto.randomUUID();
+    const waiting = await call(`${origin}/api/agents/${botId}/runs`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: runBody({ threadId: held, runId: second, messages: [{ id: crypto.randomUUID(), role: "user", content: "Hello" }] }),
+    });
+    release.open();
+    expect((await collect(running)).at(-1)?.event.type).toBe("RUN_FINISHED");
+    expect(await begin("30")).toMatchObject({ code: 0, output: expect.stringMatching(/Running runs: 0\n$/) });
+    expect(JSON.parse((await drain("status")).output)).toMatchObject({ running: 0, drain: { reason: "update" } });
+    expect(await getRunForThreadUser(scratch.handle.db, { userId, threadId: held, runId: second })).toMatchObject({ status: "queued" });
+    expect(requests).toHaveLength(1);
+
+    expect(await drain("end", "--owner", owner)).toMatchObject({ code: 0 });
+    expect((await collect(waiting)).at(-1)?.event.type).toBe("RUN_FINISHED");
+    expect(JSON.parse((await drain("status")).output)).toEqual({ running: 0, drain: null });
+  });
   test.each(["slack", "teams"] as const)("%s verified routines cross API and two workers into one provider reply", async (provider) => {
     await stop(api);
     messagingEmulator = await createMessagingEmulator(); const emulator = messagingEmulator;

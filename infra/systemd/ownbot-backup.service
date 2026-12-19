@@ -19,4 +19,5 @@ IOSchedulingPriority=7
 PrivateTmp=true
 NoNewPrivileges=true
 KillMode=mixed
+TimeoutStartSec=infinity
 TimeoutStopSec=5min

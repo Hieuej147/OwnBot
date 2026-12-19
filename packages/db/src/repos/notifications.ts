@@ -5,6 +5,7 @@ import { botIntegrations, jobOutbox, messages, messagingBindings, messagingDeliv
 import { readyWorkerCountSql } from "../worker-health.ts";
 import { stageBackgroundJob } from "./job-outbox.ts";
 import { stageMobilePush } from "./mobile-push.ts";
+import { readHostDrain } from "./host-drain.ts";
 
 // Approval continuations retain their original task; the occurrence ledger keeps the first run.
 const matchesRoutineRun = () => and(sql`${runs.threadId} = coalesce(${scheduleFires.runThreadId}, ${schedules.threadId})`, or(eq(runs.id, scheduleFires.runId), sql`${runs.taskId} is not null and ${runs.taskId} = (select source_run.task_id from ${runs} as source_run where source_run.thread_id = coalesce(${scheduleFires.runThreadId}, ${schedules.threadId}) and source_run.id = ${scheduleFires.runId})`));
@@ -144,5 +145,6 @@ export async function readWorkerStatus(db: Db, userId: string) {
   const [queued] = await db.select({ n: sql<number>`count(*)::int` }).from(runs).innerJoin(threads, and(eq(threads.id, runs.threadId), eq(threads.userId, userId))).where(inArray(runs.status, ["queued", "leased"]));
   const [unpublished] = await db.select({ n: sql<number>`count(*)::int` }).from(jobOutbox).where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.operation, "enqueue"), sql`${jobOutbox.publishedRevision} is distinct from ${jobOutbox.revision}`));
   const [deliveries] = await db.select({ pending: sql<number>`count(*) filter (where ${messagingDeliveries.status} in ('pending','sending'))::int`, uncertain: sql<number>`count(*) filter (where ${messagingDeliveries.status} = 'uncertain')::int` }).from(messagingDeliveries).where(eq(messagingDeliveries.userId, userId));
-  return { ready: workers > 0, workers, queued: queued!.n, unpublished: unpublished!.n, pendingDeliveries: deliveries!.pending, uncertainDeliveries: deliveries!.uncertain };
+  const drain = await readHostDrain(db);
+  return { ready: workers > 0, workers, queued: queued!.n, unpublished: unpublished!.n, pendingDeliveries: deliveries!.pending, uncertainDeliveries: deliveries!.uncertain, ...(drain && { draining: drain.reason }) };
 }

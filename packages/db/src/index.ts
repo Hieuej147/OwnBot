@@ -20,6 +20,7 @@ export * from "./repos/chat-queue.ts";
 export * from "./repos/run-batch.ts";
 export * from "./repos/event-tail-snapshot.ts";
 export * from "./repos/run-leases.ts";
+export { beginHostDrain, countRunningHostRuns, endHostDrain, readHostDrain, renewHostDrain } from "./repos/host-drain.ts";
 export { stageRunOutcome } from "./repos/run-outcome.ts";
 export { isOrdinaryChatTurn, listTaskReports } from "./repos/task-reports.ts";
 export { dispatchTaskNotice, markTaskReportsAnnounced, pendingTaskNotices, readTaskNoticeResults, type TaskNoticeResult } from "./repos/task-notices.ts";

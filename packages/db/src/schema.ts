@@ -948,6 +948,17 @@ export const workerHeartbeats = pgTable("worker_heartbeats", {
   id: uuid("id").primaryKey(), ready: boolean("ready").notNull(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const hostDrain = pgTable("host_drain", {
+  id: integer("id").primaryKey(),
+  reason: text("reason").$type<"backup" | "update">().notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  owner: uuid("owner").notNull(),
+}, (table) => [
+  check("host_drain_singleton_check", sql`${table.id} = 1`),
+  check("host_drain_reason_check", sql`${table.reason} in ('backup', 'update')`),
+]);
+
 const teachSessionStatuses = ["recording", "drafting", "draft", "saved", "discarded", "expired"] as const;
 export const teachSessions = pgTable("teach_sessions", {
   id: uuid("id").primaryKey().defaultRandom(),

@@ -58,8 +58,11 @@ export default function ThreadActivity({ bot, motion, waitingApproval, threadId 
 function Waiting({ bot, motion }: { bot: Pick<BotRecord, "id" | "avatar" | "color">; motion: AvatarMotionId }) {
   const status = useQuery({ queryKey: ["worker-status"], queryFn: workerStatus, refetchInterval: 5_000, retry: false });
   const offline = status.data?.ready === false;
+  const draining = status.data?.queued ? status.data.draining : undefined;
+  const drainNotice = draining === "update" ? "OwnBot is about to update. Your message runs right after."
+    : draining === "backup" ? "OwnBot is making a backup. Your message runs right after." : undefined;
   return <div role="status" aria-live="polite" aria-atomic="true" className="my-3 flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-    <Avatar bot={bot} size="sm" className="size-6" motion={motion} waiting={offline || motion === "waiting"} />
-    <span className="min-w-0 break-words font-medium">{offline ? "Waiting for a worker… Your message runs as soon as one is online." : "Thinking…"}</span>
+    <Avatar bot={bot} size="sm" className="size-6" motion={motion} waiting={Boolean(drainNotice) || offline || motion === "waiting"} />
+    <span className="min-w-0 break-words font-medium">{drainNotice ?? (offline ? "Waiting for a worker… Your message runs as soon as one is online." : "Thinking…")}</span>
   </div>;
 }

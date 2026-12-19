@@ -130,6 +130,8 @@ Use `c stop` to stop services and keep their volumes. For a release update, repl
 
 The units expect a deployment checkout at `/srv/ownbot` and a service account named `ownbot` with access to the checkout, the backup destination, and Docker. Adjust the unit paths if you use a different checkout location. Run from the checkout root. Edit the environment file to set the backup destination and any notification command. Start the first backup during a maintenance window because it stops and restarts the app.
 
+The daily backup pauses job pickup and gives active runs up to 30 minutes to finish. When the wait expires it reports the remaining runs and proceeds with the backup. The worker resumes queued messages, tasks, and routines after the backup clears the drain.
+
 ```bash
 sudo install -d -m 0750 /etc/ownbot
 sudo test -e /etc/ownbot/backup.env ||
@@ -159,12 +161,14 @@ Check for the highest stable release with a public manifest, then read its migra
 
 ```bash
 sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py check
-sudo systemd-run --wait --pipe --collect -p User=ownbot -p SupplementaryGroups=docker \
+sudo systemd-run --wait --pty --collect -p User=ownbot -p SupplementaryGroups=docker \
   -p EnvironmentFile=/etc/ownbot/backup.env \
   /usr/bin/python3 -B /srv/ownbot/infra/updater/update.py apply
 ```
 
 Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest before the quiesced backup, so a failed download leaves the running release untouched. An interrupted pull is retried up to four times and resumes from the layers already downloaded. The final error includes Docker's reason without signed URL parameters. It then checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
+
+After the pull, `apply` pauses job pickup and waits up to 30 minutes. At an interactive terminal you can wait another 30 minutes, update immediately, or cancel. Without a terminal it cancels when the wait expires. `apply --now` pauses pickup and proceeds immediately. The update holds the drain through the backup and the release switch. A release without the drain command, or a stopped worker, falls back to updating immediately after the pull.
 
 ```bash
 sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py rollback
@@ -180,4 +184,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ownbot-update.timer
 ```
 
-The timer reports verified releases through the existing alert command and journal. To let it apply updates, set `OWNBOT_UPDATE_AUTO_APPLY=1` in `/etc/ownbot/backup.env`. Use notification mode when upgrades require advance migration review. View results with `sudo journalctl -u ownbot-update.service`.
+The timer reports verified releases through the existing alert command and journal. To let it apply updates, set `OWNBOT_UPDATE_AUTO_APPLY=1` in `/etc/ownbot/backup.env`. Automatic apply releases the drain and defers the update to the next check if runs are still active after 30 minutes. Use notification mode when upgrades require advance migration review. View results with `sudo journalctl -u ownbot-update.service`.
+
+The app image includes `node apps/server/src/scripts/host-drain.ts`. `status` prints JSON with the active-run count and drain state. `begin --reason backup|update --wait <seconds>` prints the count when it changes and leaves the drain set. It exits `0` when runs finish, `3` when the wait expires with runs remaining, `4` when active runs remain and no worker is ready, or `5` if ownership cannot be established or is lost. `end` is idempotent. Automation supplies the same `--owner <uuid>` to `begin` and `end`. A drain expires automatically, allowing queued work to resume if the maintenance script exits unexpectedly.

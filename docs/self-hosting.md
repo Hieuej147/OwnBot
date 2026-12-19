@@ -82,6 +82,8 @@ To go back, reopen ports 80 and 443 to direct traffic if you restricted them. Se
 
 On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, pulls the pinned images, takes a quiesced backup, and lets Compose run the migration before application startup. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
 
+The updater pauses new work after downloading the images and gives active runs 30 minutes to finish. At an interactive terminal you can extend the wait, apply immediately, or cancel. Use `apply --now` to proceed immediately. Automatic apply defers to the next timer if the wait expires with runs still active.
+
 For a manual upgrade or a custom Compose deployment, follow these steps.
 
 1. Read the change and migration notes for the target version. Back up Postgres, files, and computer volumes before deploying.
@@ -106,7 +108,7 @@ The database continues to reject direct updates, deletes, and truncation on the 
 
 ## Back up data
 
-The [backup script](../apps/server/production/backup.sh) creates a checked Postgres dump and archives managed volumes. These include artifacts, Caddy data, supervisor state, and applicable computer and provider volumes. The script stops running app services and bot containers when invoked with `--quiesce`. It restarts the Compose services it stopped. Plan for downtime.
+The [backup script](../apps/server/production/backup.sh) creates a checked Postgres dump and archives managed volumes. These include artifacts, Caddy data, supervisor state, and applicable computer and provider volumes. With `--quiesce`, it first pauses job pickup and gives active runs up to 30 minutes to finish. It then stops app services and bot containers, even when some runs are still active. It restarts the Compose services it stopped and clears its drain so queued work resumes. Plan for downtime.
 
 Run from the production checkout. Choose an absolute destination on the appropriate backup disk. For a base-only deployment, stop Caddy, API, and worker so only Postgres remains running. Run the backup without `--quiesce`, then restart the stopped services.
 

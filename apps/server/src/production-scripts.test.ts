@@ -33,6 +33,7 @@ case "$1 $2" in
   'container inspect') printf 'sha256:example\\n' ;;
   'compose --project-name')
     case "$*" in
+      *'/host-drain.ts begin '*|*'/host-drain.ts end '*) ;;
       *' stop '*) touch "$TEST_STOPPED" ;;
       *' start --wait '*) rm -- "$TEST_STOPPED" ;;
       *'ps -q postgres') printf 'database-container\\n' ;;
@@ -76,6 +77,10 @@ test("quiesced base-only backups stop and restart services without loading the c
   const result = runBackup({ TEST_SERVICES: "postgres\ncaddy\napi\nworker" }, ["--quiesce"]);
   expect(result.status, result.stderr).toBe(0);
   const dockerCalls = readFileSync(calls, "utf8");
+  const step = (text: string) => dockerCalls.indexOf(text);
+  expect(step("host-drain.ts begin")).toBeGreaterThan(-1);
+  expect(step(" stop caddy api worker")).toBeGreaterThan(step("host-drain.ts begin"));
+  expect(step("host-drain.ts end")).toBeGreaterThan(step(" start --wait"));
   expect(dockerCalls).toContain(" stop caddy api worker");
   expect(dockerCalls).toContain(" start --wait --wait-timeout 240 caddy api worker");
   expect(dockerCalls).not.toContain("docker-compose.computers.yml");

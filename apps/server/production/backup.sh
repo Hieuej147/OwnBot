@@ -6,6 +6,9 @@ phase=configuration
 raw=
 staging=
 resume=()
+drain_owner=
+drain_pid=
+drain_command=(node apps/server/src/scripts/host-drain.ts)
 resume_services() {
   if ((${#resume[@]})); then
     "${stack[@]}" start --wait --wait-timeout 240 "${resume[@]}" || return
@@ -14,9 +17,18 @@ resume_services() {
 }
 cleanup() {
   local status=$?
+  if [[ -n "$drain_pid" ]]; then
+    kill "$drain_pid" 2>/dev/null || true
+    wait "$drain_pid" 2>/dev/null || true
+  fi
   if ! resume_services; then
     printf '%s\n' 'Could not restart OwnBot services after backup.' >&2
     status=1
+  fi
+  if [[ -n "$drain_owner" ]] && ! "${compose[@]}" exec -T worker "${drain_command[@]}" end --owner "$drain_owner" &&
+    ! "${compose[@]}" run --rm --no-deps --pull never -T worker "${drain_command[@]}" end --owner "$drain_owner"; then
+    printf '%s\n' 'Could not clear the OwnBot backup drain. It will expire automatically.' >&2
+    if ((status == 0)); then phase='drain cleanup'; status=1; fi
   fi
   [[ -z "$raw" || "$raw" == "$staging" ]] || rm -rf -- "$raw" || status=1
   [[ -z "$staging" ]] || rm -rf -- "$staging" || status=1
@@ -98,6 +110,41 @@ if $quiesce; then
       *) printf '%s\n' 'An unexpected Compose service is running.' >&2; exit 1 ;;
     esac
   done < <(printf '%s\n' "$running")
+  # The updater owns the drain across this backup and the release switch.
+  if [[ ${OWNBOT_PRE_UPDATE_BACKUP:-} != 1 ]]; then
+    phase='worker drain'
+    drain_mode=(exec -T)
+    if [[ $'\n'$running$'\n' != *$'\n'worker$'\n'* ]]; then
+      drain_mode=(run --rm --no-deps --pull never -T)
+    fi
+    read -r drain_owner </proc/sys/kernel/random/uuid
+    # Wait on a child so the signal traps can run while the CLI is polling.
+    (exec "${compose[@]}" "${drain_mode[@]}" worker "${drain_command[@]}" begin --owner "$drain_owner" --reason backup --wait 1800 2>/dev/null) &
+    drain_pid=$!
+    drain_result=0
+    wait "$drain_pid" || drain_result=$?
+    drain_pid=
+    case "$drain_result" in
+      0) ;;
+      3)
+        drain_status=$("${compose[@]}" "${drain_mode[@]}" worker "${drain_command[@]}" status) || drain_status=
+        if [[ "$drain_status" =~ \"running\":([0-9]+) ]]; then
+          printf 'Backup wait elapsed. Interrupting %s running run(s) for backup.\n' "${BASH_REMATCH[1]}"
+        else
+          printf '%s\n' 'Backup wait elapsed. Proceeding with backup while runs may still be active.'
+        fi ;;
+      4) printf '%s\n' 'The worker cannot wait for running work. Continuing with the backup.' ;;
+      1|126|127)
+        drain_owner=
+        printf '%s\n' 'The running release or worker cannot wait for running work. Continuing with the backup.' ;;
+      5)
+        printf '%s\n' 'Another operation owns the host drain.' >&2
+        exit 1 ;;
+      *)
+        printf '%s\n' 'Could not wait for running work. Continuing with the backup.' >&2 ;;
+    esac
+  fi
+  phase='service quiescence'
   if ((${#active[@]})); then
     resume=("${active[@]}")
     "${stack[@]}" stop "${resume[@]}"
@@ -127,7 +174,7 @@ if [[ -n "$recipients" ]]; then
 fi
 mkdir -- "$raw/volumes"
 
-"${compose[@]}" exec -T postgres pg_dump -U postgres -d ownbot --format=custom > "$raw/postgres.dump"
+"${compose[@]}" exec -T postgres pg_dump -U postgres -d ownbot --format=custom --exclude-table-data=public.host_drain > "$raw/postgres.dump"
 "${compose[@]}" exec -T postgres pg_restore --list < "$raw/postgres.dump" >/dev/null
 
 phase='volume archive'
