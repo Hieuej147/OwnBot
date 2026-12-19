@@ -21,9 +21,10 @@ import { QueuedChatMessages } from "./queued-chat-messages";
 
 const button = "size-11 items-center justify-center rounded-full bg-primary active:opacity-80 disabled:opacity-40";
 
-export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, stop, foreground, queue }: {
+export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, stop, foreground, queue, onSend }: {
   thread: ThreadRecord; runtime: ThreadRuntime; ready: boolean; historyVersion: number; canStop: boolean; stop: () => void;
   foreground?: AbortSignal; queue?: readonly PendingChatQueueItem[];
+  onSend: () => void;
 }) {
   const composer = runtime.composer;
   const running = useAuiState((state) => state.thread.isRunning);
@@ -86,6 +87,7 @@ export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, 
     setSendError(undefined);
     setSources(false);
     if (!runtime.getState().isRunning && !previous) {
+      onSend();
       if (!artifactIds.length) composer.send();
       else await Promise.resolve(append(text, voice, artifactIds)).catch(() => {});
       return;
@@ -95,6 +97,7 @@ export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, 
       setSendError("Enter a message of at most 100,000 characters.");
       return;
     }
+    onSend();
     queueAttempt.current = { key, messageId };
     if (artifactIds.length) attachmentDrafts.sending(thread.id, messageId, artifactIds);
     setSending(true);

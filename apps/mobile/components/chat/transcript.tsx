@@ -1,9 +1,11 @@
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
 import { chatBranch, chatBranchHead, chatSiblingVersions, contextMarkersByMessage, providerRetryLabel, subscribeProviderRetry, taskReportsByMessage, type toThreadMessages } from "@ownbot/client-core";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, FlatList, Text, View, type ListRenderItem, type ListViewToken } from "react-native";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type ComponentProps, type Ref } from "react";
+import { AccessibilityInfo, FlatList, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
+import { createMessageJump } from "../../lib/chat/message-jump";
 import { useWorkerWaitingNotice } from "../../lib/chat/use-worker-status";
 import { Button } from "../shared/button";
 import { ContextMarkers, ContextResetDivider, useEarlierMessages } from "./chat-context-timeline";
@@ -18,6 +20,7 @@ import { ChatTaskReports } from "../tasks/chat-task-card";
 const anchor = { minIndexForVisible: 0, autoscrollToTopThreshold: 80 };
 const visibility = { viewAreaCoveragePercentThreshold: 1 };
 type TimelineRow = TranscriptRow | { divider: true };
+type CellProps = ComponentProps<NonNullable<FlatListProps<TimelineRow>["CellRendererComponent"]>>;
 const divider: TimelineRow = { divider: true };
 const messageKey = (row: TimelineRow) => "divider" in row ? "context-divider" : row.message.id;
 const scheduleFrame = (flush: () => void) => {
@@ -25,13 +28,15 @@ const scheduleFrame = (flush: () => void) => {
   return () => cancelAnimationFrame(frame);
 };
 
+export type TranscriptHandle = { releaseJump: () => void };
+
 function lastUserMessage(messages: readonly ThreadMessage[]) {
   for (let index = messages.length - 1; index >= 0; index--) if (messages[index]!.role === "user") return messages[index]!.id;
   return undefined;
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, ref }: {
   thread: ThreadRuntime;
   threadId: string;
   delivery: BotMailboxEntry | undefined;
@@ -43,6 +48,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   targetMessage: string | undefined;
   branchSelection: string | undefined;
   onSelectVersion: (id: string) => void;
+  ref: Ref<TranscriptHandle>;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
   readSeq: number | undefined;
@@ -104,38 +110,46 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     latest.current = data;
   }, [currentRows, data, earlierRows]);
   const list = useRef<FlatList<TimelineRow>>(null);
+  const [jumpHold] = useState(createMessageJump);
+  const jump = branchSelection ?? targetMessage;
+  const indices = useMemo(() => new Map(data.map((row, index) => [messageKey(row), index])), [data]);
+  const jumpMetrics = useRef({
+    indices, cells: new Map<string, LayoutRectangle>(), offset: 0, viewport: 0, content: 0,
+  });
+  const frame = useRef<number | undefined>(undefined);
+  const followJump = useCallback(() => {
+    if (!jumpHold.holding() || frame.current !== undefined) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined;
+      const offset = jumpHold.offset(jumpMetrics.current);
+      if (offset !== undefined) list.current?.scrollToOffset({ offset, animated: false });
+    });
+  }, [jumpHold]);
+  useLayoutEffect(() => () => {
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
+    frame.current = undefined;
+  }, []);
+  useImperativeHandle(ref, () => ({ releaseJump: jumpHold.release }), [jumpHold]);
+  useLayoutEffect(() => {
+    jumpMetrics.current.indices = indices;
+    jumpHold.select(jump);
+    followJump();
+  }, [followJump, indices, jump, jumpHold]);
+  const Cell = useMemo(() => function JumpCell({ cellKey, children, onFocusCapture, onLayout, style }: CellProps) {
+    useLayoutEffect(() => () => { jumpMetrics.current.cells.delete(cellKey); }, [cellKey]);
+    return <View {...{ style, onFocusCapture }} onLayout={(event) => {
+      onLayout?.(event);
+      jumpMetrics.current.cells.set(cellKey, event.nativeEvent.layout);
+      followJump();
+    }}>{children}</View>;
+  }, [followJump]);
   const sent = lastUserMessage(messages);
   const lastSent = useRef(sent);
   useEffect(() => {
     // Sending shows the new message even when the reader had scrolled up.
-    if (sent !== lastSent.current) list.current?.scrollToOffset({ offset: 0, animated: false });
+    if (sent !== lastSent.current && !jumpHold.holding()) list.current?.scrollToOffset({ offset: 0, animated: false });
     lastSent.current = sent;
-  }, [sent]);
-  const jump = branchSelection ?? targetMessage;
-  const jumpIndex = jump ? data.findIndex((row) => !("divider" in row) && row.message.id === jump) : -1;
-  const attempted = useRef<{ id: string; index: number; attempts: number; retry: boolean } | undefined>(undefined);
-  if (jump !== attempted.current?.id || jumpIndex < 0) {
-    attempted.current = jump && jumpIndex >= 0 ? { id: jump, index: jumpIndex, attempts: 0, retry: true } : undefined;
-  } else if (attempted.current?.retry) {
-    attempted.current.index = jumpIndex;
-  }
-  const scrollToTarget = useCallback(() => {
-    const target = attempted.current;
-    if (!target?.retry || target.attempts >= 4 || !list.current) return;
-    target.attempts++;
-    target.retry = false;
-    list.current.scrollToIndex({ index: target.index, viewPosition: 0.5, animated: false });
-  }, []);
-  useEffect(() => {
-    const frame = requestAnimationFrame(scrollToTarget);
-    return () => cancelAnimationFrame(frame);
-  }, [jump, jumpIndex, scrollToTarget]);
-  const scrollFailed = useCallback(({ index, averageItemLength }: { index: number; averageItemLength: number }) => {
-    const target = attempted.current;
-    if (!target || target.index !== index) return;
-    target.retry = true;
-    list.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
-  }, []);
+  }, [jumpHold, sent]);
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {
     let active = true;
@@ -157,12 +171,11 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   }, [currentRows, messages, onVisibleSeq, readHead, readMessageId, readSeq, visibleKeys]);
   const viewChanged = useCallback(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
     setVisibleKeys(new Set(viewableItems.map(({ key }) => key)));
-    scrollToTarget();
     const indices = viewableItems.flatMap(({ index }) => typeof index === "number" ? [index] : []);
     if (!indices.length) { viewport.update([]); return; }
     const neighbors = latest.current.slice(Math.max(0, Math.min(...indices) - 2), Math.max(...indices) + 3);
     viewport.update([...viewableItems.map(({ key }) => key), ...neighbors.map(messageKey)]);
-  }, [scrollToTarget, viewport]);
+  }, [viewport]);
   const earlierIds = useMemo(() => new Set(earlierAnchors.map(({ id }) => id)), [earlierAnchors]);
   const renderMessage = useCallback<ListRenderItem<TimelineRow>>(({ item }) => {
     if ("divider" in item) return <View>
@@ -187,9 +200,13 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     </View>;
   }, [branchSelection, earlier, earlierIds, earlierMarkers, earlierReports, forms, history?.reset, markers, onSelectVersion, reduceMotion, reports, running, targetMessage, threadId, versions, viewport]);
   return <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
-    data={data} renderItem={renderMessage} keyExtractor={messageKey} inverted windowSize={9}
-    viewabilityConfig={visibility} onViewableItemsChanged={viewChanged} onScrollToIndexFailed={scrollFailed}
-    onContentSizeChange={scrollToTarget} maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
+    data={data} renderItem={renderMessage} keyExtractor={messageKey} CellRendererComponent={Cell} inverted windowSize={9}
+    viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
+    onLayout={({ nativeEvent }) => { jumpMetrics.current.viewport = nativeEvent.layout.height; followJump(); }}
+    onContentSizeChange={(_width, height) => { jumpMetrics.current.content = height; followJump(); }}
+    scrollEventThrottle={16} onScroll={({ nativeEvent }) => { jumpMetrics.current.offset = nativeEvent.contentOffset.y; followJump(); }}
+    onScrollBeginDrag={jumpHold.release}
+    maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
     ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
     ListEmptyComponent={loading && !delivery && !thinking ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
     ListHeaderComponent={(delivery || thinking || missingTarget) ? <View>
