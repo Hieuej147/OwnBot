@@ -1,15 +1,17 @@
-import { AgentStdioError, type ProviderEvent } from "@ownbot/adapter-kit";
+import { AgentStdioError, type ProviderEvent, type ProviderTools } from "@ownbot/adapter-kit";
 import { expect, test, vi } from "vitest";
 import { codexSession } from "./codex.ts";
 import { eventQueue } from "./queue.ts";
 
-async function openCodex(turnFrames: (send: (frame: object) => void) => void) {
+async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = []) {
   const stdout = eventQueue<Uint8Array>();
   const send = (frame: object) => stdout.push(Buffer.from(`${JSON.stringify(frame)}\n`));
   const signal = new AbortController().signal;
+  const sent: Array<{ id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }> = [];
+  const call = vi.fn<ProviderTools["call"]>(async () => ({ text: "Done", error: false }));
   const session = await codexSession({
     signal,
-    tools: { list: [], call: vi.fn(), mcp: { token: "unused", request: vi.fn() } },
+    tools: { list: tools, call, mcp: { token: "unused", request: vi.fn() } },
     launch: async () => ({
       stdout: stdout.drain(),
       stderr: (async function* () {})(),
@@ -17,7 +19,13 @@ async function openCodex(turnFrames: (send: (frame: object) => void) => void) {
       end: async () => { stdout.close(); },
       kill: () => stdout.close(),
       async write(data) {
-        const { id, method } = JSON.parse(data.toString());
+        const frame = JSON.parse(data.toString());
+        sent.push(frame);
+        const { id, method } = frame;
+        if (method === undefined) {
+          send({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+          return;
+        }
         if (id === undefined) return;
         if (method === "thread/start") send({ id, result: { thread: { id: "thread" } } });
         else if (method === "turn/start") {
@@ -36,7 +44,7 @@ async function openCodex(turnFrames: (send: (frame: object) => void) => void) {
       await session.close();
     }
   };
-  return { run, events, stdout };
+  return { run, events, stdout, sent, call };
 }
 
 test("Codex retries only the running turn and tolerates missing or malformed fields", async () => {
@@ -74,4 +82,16 @@ test("Codex preserves a disconnected stdio stream during its turn", async () => 
   const failure = new AgentStdioError("connection_lost");
   const { run, stdout } = await openCodex(() => stdout.fail(failure));
   await expect(run()).rejects.toBe(failure);
+});
+
+test("Codex gets connector tools without its reserved mcp__ prefix, and a call reaches the original tool", async () => {
+  const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object" as const } });
+  const { run, sent, call } = await openCodex((send) => send({ id: "call-1", method: "item/tool/call",
+    params: { threadId: "thread", turnId: "turn", namespace: "ownbot", tool: "mcp_docs__search", arguments: { q: "tea" } } }),
+  [tool("remember"), tool("mcp__docs__search")]);
+  await run();
+  const started = sent.find(({ method }) => method === "thread/start");
+  expect(started?.params?.dynamicTools).toMatchObject([{ name: "ownbot", tools: [{ name: "remember" }, { name: "mcp_docs__search" }] }]);
+  expect(call).toHaveBeenCalledExactlyOnceWith("mcp__docs__search", { q: "tea" });
+  expect(sent.find(({ id, method }) => id === "call-1" && !method)?.result).toMatchObject({ success: true });
 });
