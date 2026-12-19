@@ -23,7 +23,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
 const list = (apps: string[], connections: unknown[], pending: string[], connectMode: string) => ({ connections, connectors: [{ id: "composio", name: "Composio", connectMode, apps, pending }] });
 const stateOf = (container: HTMLElement, toolkit: string) => container.querySelector(`[data-app="${toolkit}"]`)?.getAttribute("data-status");
 const hold = () => { let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; }); return { gate, release }; };
-async function show(local = true) { const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); mounted = await mount(createElement(QueryClientProvider, { client }, createElement(AppsSection, { botId: bot, local }))); return mounted.container; }
+async function show() { const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); mounted = await mount(createElement(QueryClientProvider, { client }, createElement(AppsSection, { botId: bot }))); return mounted.container; }
 beforeEach(() => { vi.stubGlobal("fetch", fetchMock); answers = { "GET /api/config": { body: { enabled: true } }, "GET /api/connections/catalog": { body: { apps: [{ connectorId: "composio", slug: "gmail", name: "Gmail", logo: "https://logos.example/gmail.svg" }, { connectorId: "composio", slug: "github", name: "GitHub", logo: null }] } }, "GET /api/connections": { body: list(["gmail", "github"], [connection], ["github"], "verifier") }, [`GET /api/bots/${bot}/connection-grants`]: { body: { grants: [grant] } } }; });
 afterEach(() => { mounted?.unmount(); mounted = undefined; fetchMock.mockClear(); vi.unstubAllGlobals(); });
 
@@ -173,8 +173,6 @@ test("a Connect that Composio cannot serve shows only the fixed text, and closes
   expect(tab.close).toHaveBeenCalled();
   open.mockRestore();
 });
-
-test("remote bots see a note and no grant controls", async () => { const container = await show(false); expect(container.textContent).toContain("External agents"); expect(() => field(container, "Use gmail")).toThrow(); });
 
 test("shows each app with its Composio logo or first letter, and filters by search", async () => {
   const container = await show();

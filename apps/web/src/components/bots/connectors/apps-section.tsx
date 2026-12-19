@@ -48,10 +48,10 @@ const checkNote = (status: Exclude<ConnectCheck["status"], "connected">, connect
   no_pending: "This connect expired or was already used. Connect again.",
 })[status];
 
-function EnabledApps({ botId, local, scope }: { botId?: string; local: boolean; scope: Scope }) {
+function EnabledApps({ botId, scope }: { botId?: string; scope: Scope }) {
   const client = useQueryClient();
   const connections = useQuery({ queryKey: CONNECTIONS_KEY, queryFn: listConnections, refetchOnWindowFocus: true });
-  const grants = useQuery({ queryKey: [...CONNECTION_GRANTS_KEY, botId], queryFn: () => connectionGrants(botId!), enabled: local && !!botId && scope !== "accounts" });
+  const grants = useQuery({ queryKey: [...CONNECTION_GRANTS_KEY, botId], queryFn: () => connectionGrants(botId!), enabled: !!botId && scope !== "accounts" });
   const catalog = useQuery({ queryKey: ["connection-catalog"], queryFn: connectionCatalog, staleTime: 60 * 60 * 1000, retry: false });
   const [pending, setPending] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -131,7 +131,7 @@ function EnabledApps({ botId, local, scope }: { botId?: string; local: boolean; 
         {scope !== "grants" && <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => remove(open, detail)}>{confirm === keyOf(open) ? "Confirm remove" : "Remove"}</Button>}
       </div>
       <div className="grid gap-1 rounded-xl border border-border p-3"><p className="text-sm font-medium">Account</p><p className="text-xs text-muted-foreground">Connected {new Date(detail.createdAt).toLocaleDateString()} through {CONNECTOR_NAMES[detail.connectorId]}.</p></div>
-      {scope !== "accounts" && botId && local && (grants.isError ? <p role="alert">Could not load this bot's app access.</p> : !grants.data ? <p role="status">Loading this bot's app access…</p> : <div className="rounded-xl border border-border p-3"><Grant botId={botId} connection={detail} grant={grants.data.find((item) => item.connectionId === detail.id)} changed={refresh} /></div>)}
+      {scope !== "accounts" && botId && (grants.isError ? <p role="alert">Could not load this bot's app access.</p> : !grants.data ? <p role="status">Loading this bot's app access…</p> : <div className="rounded-xl border border-border p-3"><Grant botId={botId} connection={detail} grant={grants.data.find((item) => item.connectionId === detail.id)} changed={refresh} /></div>)}
       <ToolList connectionId={detail.id} />
     </div> : <>
       <div className="flex gap-2"><Input aria-label="Search apps" placeholder="Search apps" value={query} onChange={(event) => setQuery(event.target.value)} /><Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void run("refresh", refresh)}>Refresh status</Button></div>
@@ -154,7 +154,6 @@ function EnabledApps({ botId, local, scope }: { botId?: string; local: boolean; 
       {scope === "grants" && <p className="text-xs text-muted-foreground">Open an added app to choose what this bot may use. Add apps in account Connections.</p>}
     </>}
     {busy && <p role="status">Working…</p>}{error && <p role="alert">{error}</p>}
-    {scope !== "accounts" && !local && <p>External agents bring their own tools.</p>}
   </section>;
 }
 
@@ -175,9 +174,9 @@ function ToolList({ connectionId }: { connectionId: string }) {
 }
 
 /** Apps from every managed connector the server has on (rakazo integrations); nothing when none is. */
-export default function AppsSection({ botId, local, scope = "all" }: { botId?: string; local: boolean; scope?: Scope }) {
+export default function AppsSection({ botId, scope = "all" }: { botId?: string; scope?: Scope }) {
   const config = useQuery({ queryKey: ["connections-config"], queryFn: connectionsConfig });
   if (config.isError) return <p role="alert">Could not load connector configuration.</p>;
   if (!config.data) return <p role="status">Loading connector configuration…</p>;
-  return config.data.enabled ? <EnabledApps botId={botId} local={local} scope={scope} /> : null;
+  return config.data.enabled ? <EnabledApps botId={botId} scope={scope} /> : null;
 }

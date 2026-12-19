@@ -347,10 +347,9 @@ function ServersGroup({
 /** The Connectors section of the bot panel: the user's secrets and MCP servers, and what this bot may use. */
 export default function ConnectorsSection({ bot, scope = "all", onManage }: { bot: BotRecord; scope?: "all" | "bot"; onManage?: () => void }) {
   const queryClient = useQueryClient();
-  const local = bot.runtime.kind === "cli";
   const secrets = useQuery({ queryKey: queryKeys.secrets, queryFn: listSecrets, enabled: scope === "all" });
   const servers = useQuery({ queryKey: queryKeys.mcpServers, queryFn: listMcpServers });
-  const grants = useQuery({ queryKey: queryKeys.botMcpGrants(bot.id), queryFn: () => listBotMcpGrants(bot.id), enabled: local });
+  const grants = useQuery({ queryKey: queryKeys.botMcpGrants(bot.id), queryFn: () => listBotMcpGrants(bot.id) });
 
   const secretsChanged = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.secrets });
@@ -372,9 +371,7 @@ export default function ConnectorsSection({ bot, scope = "all", onManage }: { bo
     <div className="grid gap-5 border-t border-border pt-4">
       <h2 className="text-sm font-semibold">Connectors</h2>
       <Group title="This bot">
-        {!local ? (
-          <p className="text-xs text-muted-foreground">An external agent brings its own tools: connectors are for CLI bots.</p>
-        ) : !serverList.ready || !grantList.ready ? (
+        {!serverList.ready || !grantList.ready ? (
           <ListStatus failed={serverList.failed || grantList.failed} what="what this bot may use" />
         ) : (
           <BotGrants
@@ -393,7 +390,7 @@ export default function ConnectorsSection({ bot, scope = "all", onManage }: { bo
         )}
       </Group>
       {scope === "all" && <ServersGroup servers={serverList.ready} failed={serverList.failed} secrets={secretList.ready} onChanged={serversChanged} />}
-      {local && <AppsSection botId={bot.id} local={local} scope={scope === "bot" ? "grants" : "all"} />}
+      <AppsSection botId={bot.id} scope={scope === "bot" ? "grants" : "all"} />
       {scope === "all" && <SecretsGroup secrets={secretList.ready} failed={secretList.failed} onChanged={secretsChanged} />}
       {onManage && <Button variant="outline" onClick={onManage}>Manage account connections</Button>}
     </div>
@@ -414,9 +411,9 @@ export function AccountConnectors({ section, owner }: { section: "connections" |
     void client.invalidateQueries({ queryKey: mcpCredentialsQueryKey });
   };
   return <div className="grid gap-5">
-    <p className="text-sm text-muted-foreground">These resources belong to your account. Each CLI bot receives access separately in its Connections settings.</p>
+    <p className="text-sm text-muted-foreground">These resources belong to your account. Each bot receives access separately in its Connections settings.</p>
     {section === "connections" ? <>
-      <section aria-label="Integrations" className="grid gap-2"><h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Apps</h3><AppsSection local={false} scope="accounts" /></section>
+      <section aria-label="Integrations" className="grid gap-2"><h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Apps</h3><AppsSection scope="accounts" /></section>
       <McpCredentials showEmpty={false} />
       <details className="group rounded-xl border border-border p-3" open={serverList.ready ? serverList.ready.length > 0 : undefined}>
         <summary className="cursor-pointer list-none text-sm text-muted-foreground">Advanced · MCP servers</summary>

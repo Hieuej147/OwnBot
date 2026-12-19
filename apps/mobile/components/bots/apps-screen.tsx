@@ -25,9 +25,9 @@ function Apps({ bot }: { bot: BotOverview }) {
   return <>
     <ScreenHeader title="Apps" back={() => router.back()} />
     <ListBody query={connections} failure="Could not load the connections.">{(data) => !data.config.enabled ? <Text className="text-muted-foreground">{connectionsOff}</Text> : <>
-      <Text className="text-muted-foreground">{bot.runtime.kind === "agui_remote" ? "An external agent brings its own tools." : "Connected accounts this bot may use. It still asks before an action that changes something."}</Text>
+      <Text className="text-muted-foreground">Connected accounts this bot may use. It still asks before an action that changes something.</Text>
       <Failure text={error ?? (grants.isError ? "Could not load this bot's apps." : undefined)} />
-      {bot.runtime.kind !== "agui_remote" && grants.data && <View className="gap-2">{data.connections.filter(({ status }) => status === "active").map((connection) => {
+      {grants.data && <View className="gap-2">{data.connections.filter(({ status }) => status === "active").map((connection) => {
         const grant = grants.data.find((item) => item.connectionId === connection.id);
         return <View key={connection.id} className="rounded-xl bg-card px-4 py-2">
           <ToggleField label={data.catalog.find((item) => item.connectorId === connection.connectorId && item.slug === connection.app)?.name ?? connection.app} value={!!grant} disabled={busy}

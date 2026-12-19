@@ -1,6 +1,6 @@
 # Integrations
 
-Use connections to expose selected tools to a provider CLI bot. The connection decides which credentials and calls are available. OwnBot policy decides whether each call can run.
+Use connections to expose selected tools to a provider CLI bot or a remote agent. OwnBot makes each call, so a remote agent never receives the connection's credentials. It finds these tools through `tool_search`. The connection decides which credentials and calls are available. OwnBot policy decides whether each call can run.
 
 ## Add an MCP server
 
