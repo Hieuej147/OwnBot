@@ -1,5 +1,5 @@
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
-import { dispatchTaskStart } from "@ownbot/db";
+import { dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
@@ -21,6 +21,7 @@ import { reviewMemory } from "./memory-review.ts";
 import { createMemorySyncHandler } from "./semantic-memory.ts";
 import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
+import { taskNoticeContext } from "../executor/task-context.ts";
 
 export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder }) {
   const owner = deps.owner ?? crypto.randomUUID();
@@ -34,6 +35,18 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   // Recovery settles runs without finishRun; their held memory changes are dropped after it.
   const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
   const handlers: BackgroundJobHandlers = {
+    "task.notice": (scope, receipt) => dispatchTaskNotice(deps.db, scope, receipt, async (tx, { bot, thread, reports }) => {
+      try {
+        await admitRun(tx, {
+          actorId: scope.userId, bot, thread, runId: crypto.randomUUID(), initiator: "bot",
+          userMessages: [], backgroundWork: true, taskReports: { notice: true, context: taskNoticeContext(reports, true) },
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return false;
+        throw error;
+      }
+    }),
     "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, async (tx, { bot, thread, userMessages, initiator }) => {
       try {
         await admitRun(tx, {
@@ -104,6 +117,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
             initiator: intent.initiator, botMessage: intent.botMessage, thinkingLevel: intent.thinkingLevel, untrustedPayload: intent.untrustedPayload,
             continuesRoutine: intent.continuesRoutine, backgroundWork: intent.backgroundWork, admitted: intent.admitted, resume: intent.resume,
             compactContext: intent.compactContext, webChat: intent.webChat,
+            taskReports: intent.taskReports,
             vaultResult: intent.vaultResult,
             surfaceAction: intent.surfaceAction,
           }, intent.resumed, intent.remote);

@@ -58,11 +58,12 @@ export async function writeTaskReport(tx: DbTransaction, scope: RunScope, status
     const text = status === "needs_input" ? task.pending : await readRunResultText(tx, { ...scope, status: outcome ?? "completed" }, 320);
     preview = plainTaskPreview(text, 320) ?? (status === "needs_input" ? "Answer in the task to continue." : "The task run ended.");
   }
-  await insertEvents(tx, { threadId: origin.id, events: [{
+  const [event] = await insertEvents(tx, { threadId: origin.id, events: [{
     type: "CUSTOM", payload: { type: "CUSTOM", name: TASK_REPORT_EVENT, value: {
       ...key, title: task.title, preview, afterMessageId: origin.head,
     } },
   }] });
+  return event;
 }
 
 /** Every way a run starts waiting for its person goes through here, so a task always reports it. */

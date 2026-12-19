@@ -13,6 +13,7 @@ import { stageMobilePush } from "./mobile-push.ts";
 import { notifyRoutineOutcome } from "./notifications.ts";
 import { taskCanNotify } from "./task-status.ts";
 import { writeTaskReport } from "./task-reports.ts";
+import { stageTaskNotice } from "./task-notices.ts";
 
 /** A one-way delivery is shown as delivered in its sender's chat when its recipient run ends. */
 export async function publishSettledDeliveryChanges(tx: DbTransaction, scope: { userId: string; threadId: string; runId: string }) {
@@ -29,7 +30,8 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   const routine = run.initiator === "routine" || run.taskId !== null;
   if (routine) await notifyRoutineOutcome(tx);
   // A run that only handles another bot's message is not a reply to the person.
-  const internal = run.botMessage !== null && run.botMessage.replyToMessageId === undefined;
+  const notice = run.executionIntent?.taskReports?.notice === true;
+  const internal = notice || (run.botMessage !== null && run.botMessage.replyToMessageId === undefined);
   const report = routine && run.status === "completed" ? run.routineOutcome : null;
   const notifyNow = !routineOutcomeIsQuiet(report) && report?.urgency !== "digest";
   if (run.taskId && (run.status === "failed" || run.status === "completed")) {
@@ -52,13 +54,16 @@ export async function stageRunOutcome(tx: DbTransaction, userId: string, run: Ru
   await stageBotReply(tx, userId, run);
   await publishSettledDeliveryChanges(tx, { userId, threadId: run.threadId, runId: run.id });
   const channelResultStaged = await stageChannelTaskResult(tx, userId, run);
-  const task = await getThreadTask(tx, { userId, threadId: run.threadId });
+  const task = notice ? undefined : await getThreadTask(tx, { userId, threadId: run.threadId });
   if (task) {
     const [eligible] = await tx.select({ id: tasks.id }).from(tasks)
       .where(and(eq(tasks.userId, userId), eq(tasks.executionThreadId, run.threadId), taskCanNotify(run.id)));
     if (eligible && task.originThreadId) {
-      await writeTaskReport(tx, { userId, threadId: run.threadId, runId: run.id },
+      const written = await writeTaskReport(tx, { userId, threadId: run.threadId, runId: run.id },
         run.stopRequestedAt || run.status === "cancelled" ? "stopped" : run.status === "failed" ? "failed" : "ready_for_review", run.stopRequestedAt ? "cancelled" : run.status);
+      if (written && !run.stopRequestedAt && (run.status === "completed" || run.status === "failed")) {
+        await stageTaskNotice(tx, userId, written, run.finishedAt ?? written.createdAt);
+      }
     }
     await recordTaskThreadActivity(tx, { userId, threadId: run.threadId });
     if (eligible && !run.stopRequestedAt) await stageMobilePush(tx, { userId, threadId: run.threadId, subjectId: run.id, kind: "task_review" });

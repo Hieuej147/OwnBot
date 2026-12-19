@@ -108,12 +108,19 @@ export function createRunInput(options: {
     const compacted = checkpoint?.remote;
     const anchor = compacted && compacted.epoch === (input.bot.remoteSurfaceEpoch ?? 0)
       ? history.findIndex(({ id }) => id === compacted.afterMessageId) : -1;
+    const historyMessages = runtimeMessages(history.slice(anchor + 1));
+    const notice = input.taskReports?.notice === true;
+    const messages: RunMessage[] = notice
+      ? historyMessages.filter(({ role, setup, text }) => !setup && text.trim() && (role === "user" || role === "assistant"))
+        .slice(-8).map(({ id, role, text }) => ({ id, role, text: text.slice(0, 600) }))
+      : historyMessages;
     const base = {
       ...(input.userMessages.some(({ voice }) => voice)
         ? { turnInstruction: "The user is listening. Reply briefly and conversationally in the user's language. Avoid tables, code, and Markdown unless asked." } : {}),
+      ...(notice ? { noTools: true as const } : {}),
       threadId: thread.id,
       runId,
-      messages: runtimeMessages(history.slice(anchor + 1)),
+      messages,
       signal: signal,
     };
     const incoming = options.replayingUserTurn ? [] : input.userMessages.filter((message) => message.attachments?.length);

@@ -6,7 +6,8 @@ import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
 import { RunRefusedError } from "./run-errors.ts";
-import { getThreadTask } from "@ownbot/db";
+import { getThreadTask, isOrdinaryChatTurn, markTaskReportsAnnounced, pendingTaskNotices, readTaskNoticeResults } from "@ownbot/db";
+import { taskNoticeContext } from "./task-context.ts";
 
 export function taskReplyIds(input: Pick<ExecuteRunInput, "initiator" | "botMessage" | "userMessages">): string[] {
   if ((input.initiator ?? "person") !== "person" || input.botMessage) return [];
@@ -31,6 +32,7 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
     untrustedPayload: routine?.untrustedPayload ?? input.untrustedPayload,
     compactContext: input.compactContext,
     webChat: input.webChat,
+    taskReports: input.taskReports,
     surfaceAction: input.surfaceAction,
     continuesRoutine: routine !== null || input.continuesRoutine === true,
     backgroundWork: input.backgroundWork,
@@ -81,6 +83,13 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
       const ids = new Set(linked.inserted.map((message) => message.id));
       if (input.botMessage && ids.size !== input.userMessages.length) throw new Error("Bot dispatch did not insert every message");
       intent.userMessages = intent.userMessages.filter((message) => ids.has(message.id));
+      if (intent.webChat && await isOrdinaryChatTurn(tx, scope)) {
+        const reports = await pendingTaskNotices(tx, scope);
+        if (reports.length) {
+          intent.taskReports = { context: taskNoticeContext(await readTaskNoticeResults(tx, scope.userId, reports), false) };
+          await markTaskReportsAnnounced(tx, scope, reports.map(({ id }) => id));
+        }
+      }
       if (input.chatUploads || options?.fromChatQueue) {
         await keepChatAttachments(tx, scope.userId, input.bot.id, intent.userMessages.flatMap(({ attachments }) => attachments ?? []));
       }

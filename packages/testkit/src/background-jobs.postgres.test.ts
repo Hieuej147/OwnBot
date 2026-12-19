@@ -78,7 +78,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable queue foundation (
   function host(onRun: BackgroundJobHandlers["run.continue"]) {
     const worker = new GraphileJobWorkerHost(pool, { isCurrent: (receipt) => isCurrentBackgroundJob(handle.db, receipt), report, onFatal: vi.fn(), concurrency: 1 });
     stops.push(() => worker.stop());
-    return { worker, handlers: { "task.start": async () => {}, "run.continue": onRun, "routine.recover": async () => {}, "routine.wakeup": async () => {}, "messaging.deliver": async () => {}, "bot.delivery": async () => {}, "chat.queue": async () => {}, "bot.reply": async () => {}, "channel.task": async () => {}, "channel.result": async () => {}, "channel.route": async () => {}, "channel.summary": async () => {}, "memory.review": async () => {}, "memory.sync": async () => {}, "teach.expire": async () => {} } satisfies BackgroundJobHandlers };
+    return { worker, handlers: { "task.start": async () => {}, "task.notice": async () => {}, "run.continue": onRun, "routine.recover": async () => {}, "routine.wakeup": async () => {}, "messaging.deliver": async () => {}, "bot.delivery": async () => {}, "chat.queue": async () => {}, "bot.reply": async () => {}, "channel.task": async () => {}, "channel.result": async () => {}, "channel.route": async () => {}, "channel.summary": async () => {}, "memory.review": async () => {}, "memory.sync": async () => {}, "teach.expire": async () => {} } satisfies BackgroundJobHandlers };
   }
 
   test("a business rollback leaves no job, while a committed intent is publishable", async () => {

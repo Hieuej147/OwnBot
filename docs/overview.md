@@ -116,6 +116,8 @@ The runtime only receives inputs intended for it. A remote native interrupt resu
 | Rich UI action | The API resolves the surface and validates the action against the stored contract before admitting the next turn. |
 | Background housekeeping | The worker can handle queued work such as title generation, maintenance, and memory or skill jobs. |
 
+When a task created in a private chat finishes, the chat keeps its task report card. Once the chat is free, the bot can also post one short update covering the finished tasks. If the person starts a turn first, their turn gets the pending results. The update uses the task's existing review notification.
+
 A saved group task can be waiting for a person, stopped, or resumed. A routine’s scheduled occurrence and resulting chat run have separate identities. The durable fire record lets the API show skipped or coalesced occurrences even when no bot turn was started.
 
 CLI turns from tasks, routines, and bot deliveries share the background capacity of the computer. With two or more CLI slots, background work can use all but one slot. Interactive turns wait up to 130 seconds for a slot. Background turns can wait until Stop, shutdown, or the total run deadline. The idle clock pauses during admission. The worker keeps capacity available for chat and reoffers excess background jobs through the queue.

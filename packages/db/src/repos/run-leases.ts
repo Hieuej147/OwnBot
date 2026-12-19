@@ -7,7 +7,7 @@ import { events, externalEffects, routineTasks, runInterrupts, runs, threads } f
 import { lockThreadForWrite } from "./threads.ts";
 import { expireThreadInterrupts } from "./begin-run.ts";
 import { transitionRun } from "./runs.ts";
-import { insertEvents } from "./events.ts";
+import { insertEvents, taskNoticeTerminalEvents } from "./events.ts";
 import { logRunEvents, type ProjectRunMessages } from "./run-batch.ts";
 import type { Event } from "../schema.ts";
 import type { ThreadEventInput } from "./events.ts";
@@ -203,13 +203,13 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       if (protectedRequest) await releaseChatSteers(tx, scope);
       if (run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
       const history = await tx.select().from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq);
-      const logged = await logRunEvents(tx, { ...scope, createdAt: now, project: options.project ?? (() => []), events: [
+      const logged = await logRunEvents(tx, { ...scope, createdAt: now, project: options.project ?? (() => []), events: taskNoticeTerminalEvents(settled.run, [
         ...(!event ? [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId, input: { threadId: scope.threadId, runId: scope.runId, messages: [] } } }] : []),
         ...(options.repair?.(history, now) ?? []),
         protectedRequest
           ? { runId: scope.runId, type: "RUN_FINISHED", payload: { type: "RUN_FINISHED", threadId: scope.threadId, runId: scope.runId } }
           : { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: cancelled ? "cancelled" : "interrupted", message: cancelled ? "The run was cancelled." : INTERRUPTED_RUN_ERROR_MESSAGE } },
-      ] });
+      ]) });
       await recordTerminalReply(tx, scope, settled.run, logged);
       await cancelBackgroundJob(tx, job);
       if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run, "running");
@@ -241,10 +241,10 @@ export async function settleQueuedRunStop(db: Db, scope: RunScope, receipt?: Job
     const settled = await transitionRun(tx, { ...scope, from: ["queued"], to: "cancelled", finishedAt: now });
     if (!settled.ok) return false;
     const [started] = await tx.select({ id: events.id }).from(events).where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId))).orderBy(events.seq).limit(1);
-    await insertEvents(tx, { threadId: scope.threadId, createdAt: now, events: [
+    await insertEvents(tx, { threadId: scope.threadId, createdAt: now, events: taskNoticeTerminalEvents(settled.run, [
       ...(!started ? [{ runId: scope.runId, type: "RUN_STARTED", payload: { type: "RUN_STARTED", threadId: scope.threadId, runId: scope.runId, input: { threadId: scope.threadId, runId: scope.runId, messages: [] } } }] : []),
       { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: "cancelled", message: "The run was cancelled." } },
-    ] });
+    ]) });
     await stageRunOutcome(tx, scope.userId, settled.run);
     if (run.taskId) await tx.update(routineTasks).set({ status: "finished" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
     await publishThreadBotChange(tx, scope);

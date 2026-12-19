@@ -57,7 +57,7 @@ export async function recordThreadReply(tx: DbTransaction, scope: Scope, target:
 }
 
 export async function recordTerminalReply(tx: DbTransaction, scope: Scope, run: Run, logged: readonly Event[]) {
-  if (run.executionIntent?.compactContext) return;
+  if (run.executionIntent?.compactContext || run.executionIntent?.taskReports?.notice) return;
   const terminal = logged.find((event) => event.type === "RUN_FINISHED" || event.type === "RUN_ERROR");
   if (!terminal) return;
   if (run.status !== "failed" && !await visibleReply(tx, scope, eq(messages.runId, run.id))) return;

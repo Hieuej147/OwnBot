@@ -1,6 +1,8 @@
 import { getThreadTask, isOrdinaryChatTurn, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
+import { taskNoticeGateway } from "./task-notice-policy.ts";
+import { createTaskNoticeReply } from "./task-notice-reply.ts";
 import { taskReplyIds } from "./admit-run.ts";
 import { remoteA2uiToolResult } from "../agui/a2ui-middleware.ts";
 import type { AttachmentStorage } from "../services/attachment-delivery.ts";
@@ -228,6 +230,7 @@ export interface ExecuteRunInput {
   admitted?: boolean;
   /** Trusted provenance from web chat admission. */
   webChat?: boolean | undefined;
+  taskReports?: import("@ownbot/contracts").ExecutionIntent["taskReports"];
   /** The server resolved this turn's uploads from the person's own artifact IDs. */
   chatUploads?: true;
   vaultResult?: import("@ownbot/contracts").ExecutionIntent["vaultResult"];
@@ -354,6 +357,7 @@ function playRun(
   const { thread, runId, actorId } = input;
   let steerHandler: (() => void) | undefined;
   const scope = { threadId: thread.id, userId: actorId };
+  const taskNotice = input.taskReports?.notice === true;
   const remote = input.bot.runtimeKind === "agui_remote";
   const remoteToolMedia = new Map<string, ImagePart>();
   const rememberToolMedia = (toolCallId: string, outcome: ToolOutcome) => {
@@ -537,7 +541,7 @@ function playRun(
       void push({ type: EventType.RUN_ERROR, code: "cancelled", message: "The run was cancelled." } as BaseEvent).catch(() => {});
     }
   };
-  const gateway: ActionGateway = verifyLease ? {
+  const fencedGateway: ActionGateway = verifyLease ? {
     async check(scope, action) {
       try {
         await verifyLease(scope);
@@ -558,6 +562,7 @@ function playRun(
     },
     redeem: (permit) => baseGateway.redeem(permit),
   } : baseGateway;
+  const gateway = taskNotice ? taskNoticeGateway(fencedGateway) : fencedGateway;
 
   /**
    * Answers the calls the run resumes, each with a TOOL_CALL_RESULT of this run:
@@ -611,7 +616,7 @@ function playRun(
     onWonSettlement: () => { openStored.clear(); },
   });
 
-  const replyAttachments = createReplyAttachments(deps.lease && deps.attachmentStorage?.store && deps.attachmentStorage.sandbox
+  const replyAttachments = createReplyAttachments(!taskNotice && deps.lease && deps.attachmentStorage?.store && deps.attachmentStorage.sandbox
     ? {
       list: () => listReplyAttachments(db, { ...scope, runId }),
       openReply: (id, frames) => openMessage(id, "assistant", { text: "" }, frames),
@@ -970,7 +975,7 @@ function playRun(
           if (outcomeOf(frame) === "interrupt") {
             return await settle("waiting_input", reply, () => {}, { approvals: interruption, remoteApprovals: gate.remoteInterruption });
           }
-          return await settle("completed", reply, () => { shouldTitle = !remote && !input.compactContext; });
+          return await settle("completed", reply, () => { shouldTitle = !taskNotice && !remote && !input.compactContext; });
         }
         case EventType.RUN_ERROR: {
           preview?.close();
@@ -1156,6 +1161,15 @@ function playRun(
     const terminal = incoming.type === EventType.RUN_FINISHED || incoming.type === EventType.RUN_ERROR;
     if (stopped || pipeline.halted || (settled && !terminal)) return;
     try {
+      if (taskNotice && !settled && (incoming.type === EventType.TOOL_CALL_START ||
+        (incoming.type === EventType.RUN_FINISHED && outcomeOf(incoming) === "interrupt"))) {
+        if (incoming.type === EventType.TOOL_CALL_START) await gateway.refuseUnknownTool(actionScope, {
+          tool: fieldOf(incoming, "toolCallName"), toolCallId: fieldOf(incoming, "toolCallId"),
+        });
+        await handleNormalized(runErrorFrame("refused", "Task notices cannot use tools."));
+        stop.abort();
+        return;
+      }
       if (remote && isNativeA2uiActivity(incoming)) return await handleRemoteA2ui(incoming);
       for (const frame of reasoning(incoming)) {
         await handleNormalized(frame as BaseEvent, cause);
@@ -1168,11 +1182,11 @@ function playRun(
     }
   };
 
-  const routineReply = initiator === "routine" ? createRoutineReplyFilter() : undefined;
+  const replyFilter = taskNotice ? createTaskNoticeReply(admit) : initiator === "routine" ? createRoutineReplyFilter() : undefined;
   const push: FrameSink = (frame) => {
     if (!settled && !stopped) pipeline.noteActivity();
     return enqueue(async () => {
-      for (const visible of routineReply?.(frame) ?? [frame]) await handle(visible);
+      for (const visible of replyFilter?.(frame) ?? [frame]) await handle(visible);
     });
   };
   /** Ends the run with a failure the executor found; `message` only reaches run.internal_error. */
@@ -1266,7 +1280,7 @@ function playRun(
         return;
       }
       const currentBot = await getAccessibleBot(db, actionScope);
-      if (!currentBot || currentBot.archivedAt) {
+      if (!currentBot || currentBot.archivedAt || (taskNotice && thread.archivedAt)) {
         await push(runErrorFrame("provider", "This bot is no longer available to you."));
         await idle();
         pipeline.close();
@@ -1300,9 +1314,10 @@ function playRun(
       let richUiListed = false;
       const messagingSource = await getMessagingRunSource(db, { ...scope, runId });
       const messagingTurn = messagingSource !== undefined;
-      const skills = hostShared || (remote && !remoteData?.has("skills"))
+      const skills = taskNotice || hostShared || (remote && !remoteData?.has("skills"))
         ? undefined : await loadEnabledSkills(db, { userId: actorId, botId: thread.botId });
-      {
+      if (taskNotice) registry = [];
+      else {
         await verifyLease?.(actionScope);
         const connectorTools = restricted ? deps.restrictedConnectorTools : deps.connectorTools;
         const connectors = await connectorTools?.({ userId: actorId, botId: thread.botId, signal: toolSignal }) ?? [];
@@ -1331,7 +1346,7 @@ function playRun(
         remoteData,
         fixtureFileWrites,
         messagingTurn,
-        canRequestSecret: (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
+        canRequestSecret: !taskNotice && (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
         skills,
         signal: toolSignal,
         resourceLane: computerTurnLane({ ...input, initiator, backgroundWork: input.backgroundWork || Boolean(personalTask) || channelTask }),
@@ -1393,7 +1408,7 @@ function playRun(
       }
       if (await answer(previousToolAnchors)) {
         await verifyLease?.(actionScope);
-        const runtimeSignal = toolSignal;
+        const runtimeSignal = taskNotice ? AbortSignal.any([toolSignal, AbortSignal.timeout(90_000)]) : toolSignal;
         const runInput = await createRunInput({ deps, input, actionScope, gateway, verifyLease, remoteAnswers,
           signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, replayingUserTurn: newUserMessages === 0 });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
@@ -1491,7 +1506,7 @@ function playRun(
             onSteer: (handler) => { steerHandler = handler; },
           };
           if (!channelTask) runInput.loadHistoryWorkSteps = () => listHistoryWorkSteps(db, { ...scope, runId });
-          if (!channelTask && (deps.lease || !await isChannelExecutionThread(db, scope))) {
+          if (!taskNotice && !channelTask && (deps.lease || !await isChannelExecutionThread(db, scope))) {
             runInput.contextCompaction = {
               manual: input.compactContext === true,
               state: thread.contextCompaction,
@@ -1512,7 +1527,7 @@ function playRun(
         }
         // Each local execution thread keeps its own delivery checkpoint. Group facts are already in the channel packet.
         // A messaging turn answers an outside sender, so the bot's own memories stay out of it.
-        const memory = (remote && !remoteData?.has("memory")) || messagingTurn || input.compactContext
+        const memory = taskNotice || (remote && !remoteData?.has("memory")) || messagingTurn || input.compactContext
           ? undefined : await loadTurnMemoryContext(db, { userId: actorId, botId: thread.botId, threadId: thread.id });
         if (memory) {
           if (!remote) memoryCarried = memory.current;
@@ -1536,11 +1551,12 @@ function playRun(
           if (runInput.cli || remote) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
           } else runInput.messages = withMemoryBlock(runInput.messages, block);
-        } else if (input.webChat && await isOrdinaryChatTurn(db, { ...scope, runId })) {
-          const block = taskReportsContext(await listTaskReports(db, scope, 6));
+        } else if (input.taskReports || (input.webChat && await isOrdinaryChatTurn(db, { ...scope, runId }))) {
+          const block = input.taskReports?.context ?? taskReportsContext(await listTaskReports(db, scope, 6));
           if (block && (runInput.cli || remote)) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
-          } else if (block) runInput.messages = withMemoryBlock(runInput.messages, block);
+          } else if (block && taskNotice) runInput.messages.push({ id: runId, role: "user", text: block });
+          else if (block) runInput.messages = withMemoryBlock(runInput.messages, block);
         }
         await verifyLease?.(actionScope);
         // A run stopped before its runtime starts ends like a runtime that saw the stop. The abort

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, inArray, isNotNull, lte, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
-import { events, runs, threads, type Event } from "../schema.ts";
+import { events, runs, threads, type Event, type Run } from "../schema.ts";
 import { ACTIVITY_MAX_DELTAS, BOT_MEMORY_CHANGED_EVENT, COMPUTER_ACTIVITY_LIMIT, CONTEXT_COMPACTED_EVENT, PLAN_ACTIVITY, PROVIDER_ACTIVITY_TOOL, SANDBOX_COMMAND_ACTIVITY, TASK_REPORT_EVENT, type ChangeEvent } from "@ownbot/contracts";
 import { threadChange } from "./thread-changes.ts";
 import { getThreadTask, publishTasksChange } from "./task-activity.ts";
@@ -10,6 +10,14 @@ export interface ThreadEventInput {
   runId?: string | null;
   type: string;
   payload: unknown;
+}
+
+/** Keep the failure state for recovery and usage while closing the notice quietly in chat. */
+export function taskNoticeTerminalEvents(run: Run, frames: readonly ThreadEventInput[]): readonly ThreadEventInput[] {
+  if (!run.executionIntent?.taskReports?.notice) return frames;
+  return frames.map((frame) => frame.type === "RUN_ERROR" ? {
+    runId: run.id, type: "RUN_FINISHED", payload: { type: "RUN_FINISHED", threadId: run.threadId, runId: run.id },
+  } : frame);
 }
 
 function throughEventSeq(seq: number) {

@@ -18,6 +18,7 @@ export const TASK_TOOLS = ["task_create", "task_update"] as const;
 export const TaskDisplayStatusSchema = z.enum(["saved", "resolved", "needs_input", "working", "failed", "stopped", "ready_for_review"]);
 export type TaskDisplayStatus = z.infer<typeof TaskDisplayStatusSchema>;
 export const TASK_REPORT_EVENT = "ownbot.task.report";
+export const TASK_NOTICE_CONTEXT_BYTES = 6_144;
 export const TaskReportContentSchema = z.object({
   taskId: id, runId: id, title: z.string().min(1).max(TASK_TITLE_LIMIT * 2), status: z.enum(["ready_for_review", "failed", "stopped", "needs_input"]),
   preview: z.string().min(1).max(320), afterMessageId: z.string().nullable(),

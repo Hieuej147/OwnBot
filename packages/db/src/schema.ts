@@ -583,6 +583,12 @@ export const events = pgTable(
   ],
 );
 
+/** Task reports the bot has not told the person about. The turn that takes one removes its row. */
+export const pendingTaskReports = pgTable("pending_task_reports", {
+  eventId: uuid("event_id").primaryKey().references(() => events.id, { onDelete: "cascade" }),
+  threadId: uuid("thread_id").notNull().references(() => threads.id, { onDelete: "cascade" }),
+}, (table) => [index("pending_task_reports_thread_id_idx").on(table.threadId)]);
+
 /** The partial unique index holding at most one running run per thread. */
 export const RUNS_ONE_RUNNING_PER_THREAD = "runs_one_running_per_thread";
 

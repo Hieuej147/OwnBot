@@ -80,6 +80,8 @@ export interface RunInput {
   instructions?: string;
   /** Fixed host guidance for this turn, including when the CLI resumes a session. */
   turnInstruction?: string;
+  /** An assistant-only turn with no model tools and no persistent CLI session. */
+  noTools?: true;
   /** The bot's model; absent uses the runtime's configured default. */
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
