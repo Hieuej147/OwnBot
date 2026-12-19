@@ -20,7 +20,7 @@ Install the `serve` and `langgraph` extras for the integrations below. To serve 
 ```python
 from langchain.agents import create_agent
 
-from ownbot_agent_kit import AgentSettings, create_app
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, create_app
 from ownbot_agent_kit.langgraph import LangGraphAdapter
 from ownbot_agent_kit.langgraph.middleware import OwnBotMiddleware
 from ownbot_agent_kit.models import model_from_environment
@@ -28,7 +28,7 @@ from ownbot_agent_kit.storage import storage_from_environment
 
 settings = AgentSettings.from_environment()
 storage = storage_from_environment(settings)
-host_tools = {"tool_search", "tool_describe", "tool_call"}
+host_tools = CHAT_HOST_TOOLS
 graph = create_agent(
     model=model_from_environment(),
     system_prompt="Help the person organize their notes.",
@@ -47,7 +47,7 @@ app = create_app(
 )
 ```
 
-Add native tools as LangChain `@tool` functions in `tools`. Host tools are model-visible only when OwnBot advertises them and they appear in the agent's allowlist. The `host_tools` argument to `create_app` describes that allowlist in the authenticated `GET /info` response. `identity` and its name, description, and version are optional. The server limits this response to 16 KiB.
+Add native tools as LangChain `@tool` functions in `tools`. Host tools are model-visible only when OwnBot advertises them and they appear in the agent's allowlist. `CHAT_HOST_TOOLS` covers questions, memories, skills, bots, groups, visuals, and the tool catalog; use a smaller set to withhold some. The `host_tools` argument to `create_app` describes that allowlist in the authenticated `GET /info` response. `identity` and its name, description, and version are optional. The server limits this response to 16 KiB.
 
 Both graph paths put the agent's system prompt first and give it precedence. The model then receives host guidance, turn instructions, and separately quoted bot name, memories, skills, additional context entries, and summary data in that order. The model can use additional entries such as an A2UI catalog as reference data for tool arguments. A quiet SSE connection sends a keepalive comment every 15 seconds. The endpoint also serves `GET /health`.
 

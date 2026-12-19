@@ -6,7 +6,7 @@ from langchain_core.tools import tool
 from langgraph.graph import StateGraph
 from langgraph.prebuilt import ToolRuntime
 
-from ownbot_agent_kit import AgentSettings, create_app
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, create_app
 from ownbot_agent_kit.langgraph import LangGraphAdapter, attach_host_tools
 from ownbot_agent_kit.langgraph.approval import request_approval
 from ownbot_agent_kit.langgraph.graph import ChatState
@@ -22,9 +22,6 @@ IDENTITY = {
     "description": "Records, categorizes, and totals expenses by currency.",
     "version": "0.1.0",
 }
-HOST_TOOLS = frozenset({
-    "ask_user", "ask_ui", "ui_show", "ui_update", "ui_close", "tool_search", "tool_describe", "tool_call",
-})
 LEDGER_KEY = "ledger"
 
 
@@ -95,7 +92,7 @@ def build_graph(*, model, checkpointer, store, require_approval=False):
     prompt = (Path(__file__).resolve().parents[1] / "prompts" / "system.md").read_text(encoding="utf-8")
     builder = StateGraph(ChatState)
     attach_host_tools(
-        builder, model=model, prompt=prompt, allowed=HOST_TOOLS,
+        builder, model=model, prompt=prompt, allowed=CHAT_HOST_TOOLS,
         native_tools=[record_expenses, set_expense_category, summarize_expenses, remove_expense_tool(require_approval)],
     )
     return builder.compile(checkpointer=checkpointer, store=store)
@@ -108,8 +105,8 @@ def build_app(*, settings, model, checkpointer=None, store=None, storage=None, r
         model=model, checkpointer=storage.checkpointer, store=storage.store, require_approval=require_approval,
     )
     return create_app(
-        LangGraphAdapter(name="ownbot-expense-manager", graph=graph, allowed_host_tools=HOST_TOOLS, storage=storage),
-        settings=settings, identity=IDENTITY, host_tools=sorted(HOST_TOOLS),
+        LangGraphAdapter(name="ownbot-expense-manager", graph=graph, allowed_host_tools=CHAT_HOST_TOOLS, storage=storage),
+        settings=settings, identity=IDENTITY, host_tools=sorted(CHAT_HOST_TOOLS),
     )
 
 

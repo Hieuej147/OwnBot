@@ -259,6 +259,20 @@ test.each([
   }
 });
 
+test("a catalog call wrapped in an extra arguments object is told the exact shape, and runs nothing", async () => {
+  const policy = defaultPolicy({ personalRules: [rule("a", "allow")] });
+  const execute = vi.fn(async () => "ran");
+  const entry: RegisteredTool = { name: "probe", description: "probe", inputSchema: z.object({ text: z.string() }),
+    intent: "read", recordsEffect: false, exposure: "deferred", describe: () => ({}), execute };
+  const { registry, offered } = runTools({ base: [entry], connectors: [], policy, initiator: "person" });
+  const { tool, rows } = setup(policy, { registry: [...registry], spy: () => execute }, offered);
+  await expect(tool("tool_call").execute({ arguments: { id: "probe", arguments: { text: "a private fact" } } }, { toolCallId: "wrapped" }))
+    .rejects.toMatchObject({ code: "invalid_arguments",
+      message: 'invalid arguments: pass exactly {"id":"<tool ID>","arguments":{...}}, with id and arguments side by side' });
+  expect(execute).not.toHaveBeenCalled();
+  expect(rows).toEqual([]);
+});
+
 describe("governedTools", () => {
   test("every registry tool names its approval target in the audit's own shape", () => {
     const context = { threadId: "10000000-0000-4000-8000-000000000009", userId: "u", runId: "r", botId: "b" } as never;

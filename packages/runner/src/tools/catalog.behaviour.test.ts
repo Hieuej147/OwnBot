@@ -182,6 +182,7 @@ test("E10 model-facing descriptions explain browse, schema loading, and calling"
   expect(load!.description).toMatch(/schema/i);
   expect(execute.description).toMatch(/full id/i);
   expect(execute.description).toMatch(/arguments/i);
+  expect(execute.description).toContain('{"id":"remember","arguments":{"text":"..."}}');
 });
 
 test("E11 an oversized search description still advertises a small source", () => {

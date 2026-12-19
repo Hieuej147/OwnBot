@@ -5,7 +5,7 @@ from langchain.agents import create_agent
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
 
-from ownbot_agent_kit import AgentSettings, create_app
+from ownbot_agent_kit import CHAT_HOST_TOOLS, AgentSettings, create_app
 from ownbot_agent_kit.langgraph import LangGraphAdapter
 from ownbot_agent_kit.langgraph.approval import request_approval
 from ownbot_agent_kit.langgraph.middleware import OwnBotMiddleware
@@ -18,7 +18,6 @@ IDENTITY = {
     "description": "Counts words and demonstrates approval for a simulated note deletion.",
     "version": "0.1.0",
 }
-HOST_TOOLS = frozenset({"ui_show", "ui_update", "ui_close", "tool_search", "tool_describe", "tool_call"})
 
 
 @tool
@@ -44,12 +43,12 @@ def build_app(*, settings, model, checkpointer=None, storage=None, require_appro
     prompt = (Path(__file__).resolve().parents[1] / "prompts" / "system.md").read_text(encoding="utf-8")
     graph = create_agent(
         model=model, system_prompt=prompt, tools=[count_words, delete_note_tool(require_approval)],
-        middleware=[OwnBotMiddleware(allowed_host_tools=HOST_TOOLS)],
+        middleware=[OwnBotMiddleware(allowed_host_tools=CHAT_HOST_TOOLS)],
         checkpointer=storage.checkpointer, store=storage.store,
     )
     return create_app(
-        LangGraphAdapter(name="ownbot-langgraph", graph=graph, allowed_host_tools=HOST_TOOLS, storage=storage),
-        settings=settings, identity=IDENTITY, host_tools=sorted(HOST_TOOLS),
+        LangGraphAdapter(name="ownbot-langgraph", graph=graph, allowed_host_tools=CHAT_HOST_TOOLS, storage=storage),
+        settings=settings, identity=IDENTITY, host_tools=sorted(CHAT_HOST_TOOLS),
     )
 
 

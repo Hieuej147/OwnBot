@@ -337,6 +337,7 @@ const withoutObserved = (target: AuditTarget): AuditTarget =>
   Object.fromEntries(Object.entries(target).filter(([key]) => !OBSERVED_TARGET_KEYS.has(key))) as AuditTarget;
 /** Fixed: what a remote's schema says about the arguments is never repeated here. */
 const CATALOG_INVALID_ARGUMENTS = `invalid arguments: call ${TOOL_DESCRIBE} to see the schema`;
+const CATALOG_INVALID_CALL = 'invalid arguments: pass exactly {"id":"<tool ID>","arguments":{...}}, with id and arguments side by side';
 
 /** `text` cut to at most `maxBytes` of UTF-8, at a code point boundary. */
 export function truncateUtf8(text: string, maxBytes: number): string {
@@ -577,7 +578,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
           logFailure(offeredEntry.name, toolCallId, error);
           throw failed(offeredEntry.name);
         }
-        const offeredCall = parseArguments(offeredEntry, storedText);
+        const offeredCall = parseArguments(offeredEntry, storedText, offeredEntry.resolveCall ? CATALOG_INVALID_CALL : undefined);
         // A provider may hand over other input than the arguments it streamed (one replaces
         // unparsable arguments with {}): the stored arguments are what the user sees and what an
         // approval is about, so any difference refuses the call.

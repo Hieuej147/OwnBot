@@ -25,7 +25,10 @@ const catalogId = z.string().min(1).max(MAX_ID_LENGTH + "ownbot_browser.".length
   return length >= 1 && length <= MAX_ID_LENGTH;
 }, "Expected a tool ID of 1 to 128 characters, excluding its matching namespace");
 const describeInput = z.object({ id: catalogId }).strict();
-const callInput = z.object({ id: catalogId, arguments: z.record(z.unknown()) }).strict();
+const callInput = z.object({
+  id: catalogId.describe("The target tool ID"),
+  arguments: z.record(z.unknown()).describe("The target tool arguments, matching its inputSchema"),
+}).strict();
 
 interface SourceListing {
   group: string;
@@ -249,7 +252,8 @@ export function createCatalogTools(tools: ToolRegistry): { browse: ToolRegistry;
 
   const call = defineTool({
     name: TOOL_CALL,
-    description: "Run a tool by its full ID and supply the target's arguments as an object.",
+    description: "Run a tool by its full ID and supply the target's arguments as an object. "
+      + 'Pass id and arguments side by side, for example {"id":"remember","arguments":{"text":"..."}}.',
     inputSchema: callInput,
     intent: "read",
     describe: () => ({}),
