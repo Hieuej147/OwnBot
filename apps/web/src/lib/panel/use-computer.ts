@@ -3,15 +3,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ComputerLifecycleAction, PendingTakeovers, ScreenAction, ScreenSession } from "@ownbot/contracts";
 import { ApiError } from "../../api/client";
-import { postComputerAction, postScreenAction, refreshScreen } from "../../api/sandbox-screen";
-import { computerStatusKey, pendingTakeoversKey, useComputerStatus, usePendingTakeovers } from "./computer-queries";
+import { postComputerAction, postScreenAction, refreshScreen, viewScreenIfAttached } from "../../api/sandbox-screen";
+import { computerScreenStatusKey, computerStatusKey, pendingTakeoversKey, useComputerScreenStatus, usePendingTakeovers } from "./computer-queries";
 
 const REFRESH_MARGIN_MS = 15_000;
 const HEARTBEAT_MS = 60_000;
 type LifecycleAction = Exclude<ComputerLifecycleAction, "heartbeat">;
 
 export function useComputer(botId: string) {
-  const status = useComputerStatus(botId);
+  const status = useComputerScreenStatus(botId);
   const pending = usePendingTakeovers();
   const client = useQueryClient();
   const [connection, setConnection] = useState<{ scope: string; session: ScreenSession } | null>(null);
@@ -26,7 +26,10 @@ export function useComputer(botId: string) {
   const session = connection?.scope === scope ? connection.session : null;
   const activeScope = useRef(scope);
   activeScope.current = scope;
+  const activeSession = useRef(session);
+  activeSession.current = session;
   const generation = status.data?.generation;
+  const desktopAttached = status.data?.desktopAttached;
   const lifecycleState = lifecycle?.botId === botId ? lifecycle : null;
 
   async function manage(action: LifecycleAction) {
@@ -39,6 +42,10 @@ export function useComputer(botId: string) {
       const result = await postComputerAction(botId, action);
       await client.cancelQueries({ queryKey });
       client.setQueryData(queryKey, result);
+      client.setQueryData(computerScreenStatusKey(botId), (previous: typeof status.data) => ({ ...result,
+        ...(previous && result.state === "running" && previous.generation === result.generation
+          ? { desktopAttached: previous.desktopAttached } : {}),
+      }));
       if (active.current && lifecycleRequest.current === request) setLifecycle(null);
     } catch (error) {
       const code = error instanceof ApiError && error.status === 409 ? (error.body as { error?: string } | null)?.error : undefined;
@@ -86,19 +93,23 @@ export function useComputer(botId: string) {
     };
   }, []);
 
-  const request = useCallback(async (action: ScreenAction | "refresh", current?: ScreenSession, takeoverId?: string) => {
-    if (!scope || inFlight.current) return;
+  const request = useCallback(async (action: ScreenAction | "refresh" | "preview", current?: ScreenSession, takeoverId?: string) => {
+    if (!scope || activeScope.current !== scope || inFlight.current || (action === "preview" && activeSession.current)) return;
     const id = Symbol(action);
     inFlight.current = id;
     setBusy(true);
     setError(null);
     const canCommit = () => active.current && inFlight.current === id && activeScope.current === scope;
-    const saveSession = (session: ScreenSession | null) => setConnection(session && { scope, session });
+    const saveSession = (session: ScreenSession | null) => {
+      setConnection(session && { scope, session });
+      if (!session) client.setQueryData(computerScreenStatusKey(botId), (previous: typeof status.data) =>
+        previous && previous.generation === generation ? { ...previous, desktopAttached: false } : previous);
+    };
     if (import.meta.env.DEV) performance.mark("ownbot.screen.session-request");
     try {
-      const next = action === "refresh" && current
-        ? await refreshScreen(botId, current)
-        : await postScreenAction(botId, action === "refresh" ? "view" : action, takeoverId);
+      const next = action === "refresh" && current ? await refreshScreen(botId, current)
+        : action === "refresh" || action === "preview" ? await viewScreenIfAttached(botId)
+        : await postScreenAction(botId, action, takeoverId);
       if (canCommit()) {
         if (import.meta.env.DEV) performance.mark("ownbot.screen.session-response");
         saveSession(next);
@@ -108,23 +119,25 @@ export function useComputer(botId: string) {
           items: data.items.filter((item) => item.botId !== botId || item.takeoverId !== takeoverId),
         });
       }
-      return canCommit() ? next : undefined;
+      return canCommit() ? next ?? undefined : undefined;
     } catch {
       if (!canCommit()) return;
       if (action === "refresh" && current?.mode === "control") {
-        saveSession(null);
         try {
-          const view = await postScreenAction(botId, "view");
+          const view = await viewScreenIfAttached(botId);
           if (canCommit()) {
             saveSession(view);
-            setError("Control ended. Take control to resume using the screen.");
+            if (view) setError("Control ended. Take control to resume using the screen.");
           }
         } catch {
-          if (canCommit()) setError("Could not reconnect to the computer screen.");
+          if (canCommit()) {
+            setConnection(null);
+            setError("Could not reconnect to the computer screen.");
+          }
         }
       } else {
-        if (action === "refresh") saveSession(null);
-        setError(action === "view" || action === "refresh"
+        if (action === "refresh") setConnection(null);
+        setError(action === "view" || action === "refresh" || action === "preview"
           ? "Could not connect to the computer screen."
           : "Could not complete that action. Try again.");
       }
@@ -137,26 +150,25 @@ export function useComputer(botId: string) {
         void client.invalidateQueries({ queryKey: pendingTakeoversKey });
       }
     }
-  }, [botId, client, scope]);
+  }, [botId, client, generation, scope]);
 
   useEffect(() => {
+    setBusy(false);
+    setConnection(null);
+    setError(null);
+    return () => { inFlight.current = null; };
+  }, [scope]);
+
+  useEffect(() => {
+    if (!scope || !desktopAttached) return;
     let cancelled = false;
-    if (scope) {
-      queueMicrotask(() => {
-        if (cancelled) return;
-        if (import.meta.env.DEV) performance.mark("ownbot.screen.status-running");
-        void request("view");
-      });
-    } else {
-      setBusy(false);
-      setConnection(null);
-      setError(null);
-    }
-    return () => {
-      cancelled = true;
-      inFlight.current = null;
-    };
-  }, [scope, request]);
+    queueMicrotask(() => {
+      if (cancelled || activeSession.current) return;
+      if (import.meta.env.DEV) performance.mark("ownbot.screen.status-running");
+      void request("preview");
+    });
+    return () => { cancelled = true; };
+  }, [scope, desktopAttached, status.dataUpdatedAt, request]);
 
   useEffect(() => {
     if (!session || !running || busy) return;
@@ -168,11 +180,12 @@ export function useComputer(botId: string) {
   return {
     status: lifecycleState?.action === "start" || lifecycleState?.action === "wake"
       ? "starting" as const : status.isError ? "load_error" as const : status.data?.state,
-    session, error, busy, generation,
+    session, error, busy, generation, desktopOff: running && desktopAttached === false,
     lifecycle: lifecycleState,
     manage,
     takeoverId: pending.data?.items.find((item) => item.botId === botId)?.takeoverId,
     answer: (action: ScreenAction, takeoverId?: string) => void request(action, undefined, takeoverId),
+    openScreen: () => { void request("view"); },
     takeControl: () => request("control"),
     releaseControl: () => request("release"),
     retry: () => {

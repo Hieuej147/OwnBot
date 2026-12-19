@@ -48,12 +48,11 @@ export function createSandboxScreenService(
   const request = ports.fetch ?? fetch;
   const now = ports.now ?? Date.now;
   const canUseComputer = ports.canUseComputer ?? ports.ownsBot;
-  async function supervisor(config: SandboxScreenSettings, path: string, claims: ScreenClaims): Promise<unknown> {
+  async function supervisor(config: SandboxScreenSettings, path: string, claims: ScreenClaims, timeoutMs = DESKTOP_START_TIMEOUT_MS + 5_000): Promise<unknown> {
     try {
       const response = await request(new URL(path, config.supervisorUrl), {
-        // Opening a screen may start the desktop first.
         method: "POST", headers: { authorization: `Bearer ${signScreenToken(config.key, claims)}` },
-        redirect: "error", signal: AbortSignal.timeout(DESKTOP_START_TIMEOUT_MS + 5_000),
+        redirect: "error", signal: AbortSignal.timeout(timeoutMs),
       });
       if (response.ok) return await response.json();
       await response.body?.cancel();
@@ -115,7 +114,7 @@ export function createSandboxScreenService(
     const url = new URL(`/computers/${scope.botId}/files/${operation}`, config.supervisorUrl);
     url.searchParams.set("path", body.data.path);
     const claims = claimsFor(scope, config, generation);
-    const { instance } = await screenMode(config, { ...claims, purpose: "session", action: "view" });
+    const { instance } = await screenMode(config, { ...claims, purpose: "instance" });
     const token = signScreenToken(config.key, { ...claims, instance, purpose: "owner-file", operation, pathHash: ownerFilePathHash(body.data.path) });
     const response = await request(url, {
       headers: { authorization: `Bearer ${token}` }, redirect: "error",
@@ -129,10 +128,15 @@ export function createSandboxScreenService(
     }
     return { response, generation };
   }
-  async function screenMode(config: SandboxScreenSettings, claims: ScreenTargetClaims) {
+  async function screenMode(config: SandboxScreenSettings, claims: Extract<ScreenClaims, { purpose: "instance" | "session" | "renew" }>) {
     const result = ScreenModeResultSchema.safeParse(await supervisor(config, `/computers/${claims.botId}/screen-mode`, claims));
     if (!result.success) throw new SandboxScreenError("screen_unavailable");
     return result.data;
+  }
+  async function attachedView(config: SandboxScreenSettings, claims: ReturnType<typeof claimsFor>, timeoutMs: number) {
+    const result = ScreenModeResultSchema.safeParse(await supervisor(config, `/computers/${claims.botId}/screen-mode`,
+      { ...claims, purpose: "view-if-attached" }, timeoutMs));
+    return result.success ? result.data : null;
   }
   function sessionUrl(config: SandboxScreenSettings, claim: Extract<ScreenClaims, { purpose: "relay" }>, takeoverId?: string) {
     const token = signScreenToken(config.key, claim);
@@ -141,6 +145,10 @@ export function createSandboxScreenService(
     return ScreenSessionSchema.parse({ mode: claim.mode, expiresAt: new Date(claim.expiresAt).toISOString(), url: url.href,
       ...(takeoverId ? { takeoverId } : {}),
     });
+  }
+  async function status(scope: Scope): Promise<ComputerPanelStatus> {
+    if (!await canUseComputer(scope)) throw new SandboxScreenError("not_found");
+    return settings ? ports.panelStatus(scope) : { state: "unavailable" };
   }
   return {
     async screenshot(scope: Scope, capability: string, signal: AbortSignal) {
@@ -275,7 +283,7 @@ export function createSandboxScreenService(
     async terminal(scope: Scope) {
       const { config, generation } = await requireRunning(scope, ports.canUseTerminal ?? ports.ownsBot);
       const claims = claimsFor(scope, config, generation);
-      const { instance } = await screenMode(config, { ...claims, purpose: "session", action: "view" });
+      const { instance } = await screenMode(config, { ...claims, purpose: "instance" });
       const token = signScreenToken(config.key, { ...claims, instance, purpose: "terminal" });
       const url = new URL(`/screen/${token}/terminal`, config.origin);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -310,9 +318,12 @@ export function createSandboxScreenService(
         throw error;
       }
     },
-    async status(scope: Scope) {
-      if (!await canUseComputer(scope)) throw new SandboxScreenError("not_found");
-      return settings ? await ports.panelStatus(scope) : { state: "unavailable" as const };
+    status,
+    async screenStatus(scope: Scope) {
+      const panel = await status(scope);
+      const result = settings && panel.state === "running" && panel.generation !== undefined
+        ? await attachedView(settings, claimsFor(scope, settings, panel.generation), 400) : null;
+      return { ...panel, desktopAttached: result !== null };
     },
     async workspaceRevisions(scope: Scope, signal: AbortSignal) {
       if (!await ports.ownsBot(scope)) throw new SandboxScreenError("not_found");
@@ -358,13 +369,21 @@ export function createSandboxScreenService(
     async session(scope: Scope, action: ScreenAction, takeoverId?: string) {
       const { config, generation } = await requireRunning(scope);
       const claims = claimsFor(scope, config, generation);
-      const current = await screenMode(config, { ...claims, purpose: "session", action: "view" });
-      const result = action === "view" ? current : await screenMode(config, {
-        ...claims, instance: current.instance, purpose: "session", action, ...(takeoverId ? { takeoverId } : {}),
+      const { instance } = action === "view" ? {} : await screenMode(config, { ...claims, purpose: "instance" });
+      const result = await screenMode(config, {
+        ...claims, ...(instance ? { instance } : {}), purpose: "session", action, ...(takeoverId ? { takeoverId } : {}),
       });
       if (action !== "view") await ports.audit(scope, generation, action);
       const mode = action === "control" ? "control" : "view";
       return sessionUrl(config, { ...claims, purpose: "relay", mode, instance: result.instance }, result.takeoverId);
+    },
+    async viewIfAttached(scope: Scope) {
+      if (!await canUseComputer(scope)) throw new SandboxScreenError("not_found");
+      const generation = settings ? await ports.generation(scope) : null;
+      if (!settings || generation === null) return null;
+      const claims = claimsFor(scope, settings, generation);
+      const result = await attachedView(settings, claims, 2_000);
+      return result ? sessionUrl(settings, { ...claims, purpose: "relay", mode: "view", instance: result.instance }, result.takeoverId) : null;
     },
     async renew(scope: Scope, capability: string) {
       const { config, generation } = await requireRunning(scope);

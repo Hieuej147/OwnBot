@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { foregroundRequest } from "../api/host";
 import { useSession } from "../session/session";
 import { useSessionServices } from "../session/session-root";
-import { changeComputer, lifecycleFailure, listWorkspace, openScreen, readActivity, readComputer, readTakeovers, renewScreen } from "./api";
+import { changeComputer, lifecycleFailure, listWorkspace, openScreen, readActivity, readComputer, readTakeovers, renewScreen, viewScreenIfAttached } from "./api";
 import { createScreenSession, type ScreenState } from "./screen-session";
 
 /** Only while the computer screen is open. */
@@ -30,16 +30,20 @@ export function useComputer(botId: string) {
     if (!running || !foreground || foreground.aborted) return undefined;
     const scoped = foregroundRequest(request, foreground);
     return createScreenSession({
-      open: (action, takeoverId) => openScreen(scoped, botId, action, takeoverId), renew: (session) => renewScreen(scoped, botId, session), now: () => Date.now(),
+      open: (action, takeoverId) => openScreen(scoped, botId, action, takeoverId),
+      viewIfAttached: () => viewScreenIfAttached(scoped, botId),
+      renew: (session) => renewScreen(scoped, botId, session), now: () => Date.now(),
       later(callback, ms) { const timer = setTimeout(callback, ms); return () => clearTimeout(timer); },
     });
-    // A new generation is a new computer, so its screen opens again.
+    // A new generation has its own screen session and refresh timer.
   }, [botId, foreground, generation, request, running]);
+  const desktopAttached = query.data?.desktopAttached;
   useEffect(() => {
-    if (!screen) return;
-    void screen.act("view");
-    return () => screen.close();
+    return () => screen?.close();
   }, [screen]);
+  useEffect(() => {
+    void screen?.preview(desktopAttached);
+  }, [screen, desktopAttached, query.dataUpdatedAt]);
   useEffect(() => {
     if (!running || !foreground || changing === "stop") return;
     const scoped = foregroundRequest(request, foreground);
@@ -53,6 +57,7 @@ export function useComputer(botId: string) {
 
   return {
     state: changing === "stop" ? "suspending" as const : changing ? "starting" as const : query.isError ? "load_error" as const : query.data?.state,
+    desktopOff: running && !view.session && (desktopAttached === false || view.desktopOff === true),
     view, takeoverId, failure, changing: !!changing, screen, refetch: () => { void query.refetch(); },
     async change(action: "start" | "wake" | "stop") {
       if (changing) return;

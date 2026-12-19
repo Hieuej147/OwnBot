@@ -22,15 +22,12 @@ test("previews a reply attachment and opens the same dialog from Computer Files 
 
   const source = '<svg onload="window.previewRan = true"></svg>';
   await page.route("**/sandbox/screen/*", async (route) => {
-    const action = new URL(route.request().url()).pathname.split("/").at(-1);
-    await route.fulfill({ json: action === "view" ? {
-      mode: "view", expiresAt: new Date(Date.now() + 120_000).toISOString(),
-      url: new URL("/screen/preview-test/embed.html", page.url()).href,
-    } : { state: "running", generation: 2 } });
+    const url = new URL(route.request().url());
+    expect(url.pathname.split("/").at(-1)).not.toBe("view");
+    await route.fulfill({ json: { state: "running", generation: 2,
+      ...(url.searchParams.has("desktop") ? { desktopAttached: false } : {}),
+    } });
   });
-  await page.route("**/screen/preview-test/embed.html", (route) => route.fulfill({
-    contentType: "text/html", body: "<p>Test computer</p>",
-  }));
   await page.route("**/sandbox/files?path=*", (route) => route.fulfill({
     json: { entries: [{ path: "source.svg", type: "file", size: Buffer.byteLength(source) }], truncated: false },
   }));

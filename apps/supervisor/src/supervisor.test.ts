@@ -696,6 +696,85 @@ test("a desktop operation is refused when the desktop cannot attach", async () =
   }
 });
 
+test("conditional viewing and relay leave a command-only desktop off", async () => {
+  const { engine, containers, calls } = memoryEngine();
+  const computers = service(engine);
+  const computer = await computers.ensure(BOT, ensureOf(1, 1));
+  const instance = containers.get(computer.providerRef)!.instance;
+  const key = "screen-key".repeat(4);
+  let now = 1_800_000_000_000;
+  let attached = false;
+  const probe = vi.fn(async () => attached);
+  const screens = createSupervisorScreens(config, engine, key, () => now, undefined, { probe });
+  const scope = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, sessionId: BOT, generation: 1, expiresAt: now + 20_000 };
+  const auth = (claim: ScreenClaims) => `Bearer ${signScreenToken(key, claim)}`;
+  const view = { ...scope, purpose: "view-if-attached" } as const;
+  expect(await screens.mode(BOT, auth({ ...scope, purpose: "instance" }))).toEqual({ instance });
+  expect(probe).not.toHaveBeenCalled();
+  expect(await screens.mode(BOT, auth(view))).toEqual({ desktopAttached: false });
+  expect(probe).toHaveBeenCalledExactlyOnceWith(expect.any(String), 250);
+  probe.mockRejectedValueOnce(new Error("probe unreachable"));
+  expect(await screens.mode(BOT, auth(view))).toEqual({ desktopAttached: false });
+  attached = true;
+  expect(await screens.mode(BOT, auth(view))).toEqual({ instance });
+  attached = false;
+  expect(await screens.mode(BOT, auth(view))).toEqual({ desktopAttached: false });
+  const result = await screens.asset(BOT, auth({ ...scope, instance, purpose: "relay", mode: "view" }), "embed.html", new AbortController().signal);
+  expect(result).toBeNull();
+  expect(await screens.mode(BOT, auth({ ...scope, instance, purpose: "renew" }))).toBeNull();
+  expect(calls.filter((call) => call.startsWith("startDesktop "))).toEqual([]);
+  now = scope.expiresAt;
+  expect(await screens.mode(BOT, auth(view))).toBeNull();
+});
+
+test("concurrent explicit opens share one start and a legacy view starts an off desktop", async () => {
+  const { engine, calls } = memoryEngine();
+  const computers = service(engine);
+  await computers.ensure(BOT, ensureOf(1, 1));
+  const key = "screen-key".repeat(4);
+  const now = 1_800_000_000_000;
+  function barrier() {
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => { release = resolve; });
+    return { reached, release };
+  }
+  const started = barrier();
+  const finish = barrier();
+  const secondTargetChecked = barrier();
+  let secondChecks = 0;
+  let openingSecond = false;
+  let attached = false;
+  const attach = vi.fn(async () => {
+    started.release();
+    await finish.reached;
+    attached = true;
+    return true;
+  });
+  const screens = createSupervisorScreens(config, engine, key, () => now, () => {
+    if (openingSecond && ++secondChecks === 2) secondTargetChecked.release();
+    return false;
+  }, { probe: async () => attached, attach });
+  const scope = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, generation: 1, expiresAt: now + 20_000 };
+  const open = (sessionId: string) => screens.mode(BOT, `Bearer ${signScreenToken(key, { ...scope, sessionId, purpose: "session", action: "view" })}`);
+  const first = open(BOT);
+  await started.reached;
+  openingSecond = true;
+  const second = open(OTHER_BOT);
+  await secondTargetChecked.reached;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const startsWhileWaiting = attach.mock.calls.length;
+  finish.release();
+  expect(startsWhileWaiting).toBe(1);
+  const result = await first;
+  expect(result).toEqual({ instance: expect.any(String) });
+  expect(await second).toEqual(result);
+  expect(attach).toHaveBeenCalledOnce();
+  attached = false;
+  expect(await open(BOT)).toEqual(result);
+  expect(attach).toHaveBeenCalledTimes(2);
+  expect(calls.filter((call) => call.startsWith("startDesktop "))).toHaveLength(2);
+});
+
 test("screen mode and relay enforce purpose, owner, bot, generation, boot and active control", async () => {
   const { engine, containers } = memoryEngine();
   const computers = service(engine);
@@ -1337,19 +1416,17 @@ describe("Team Computer", () => {
     const ownerClaim = { ...ownerScope, instance: containers.get(owner.providerRef)!.instance, purpose: "session", action: "control" } as const;
     const memberClaim = { ...memberScope, instance: containers.get(member.providerRef)!.instance, purpose: "session", action: "control" } as const;
     const mode = (claim: ScreenClaims) => screens.mode(BOT, `Bearer ${signScreenToken(key, claim)}`);
-    const ownerMode = await mode(ownerClaim);
-    const memberMode = await mode(memberClaim);
-    expect(ownerMode?.instance).toBe(containers.get(owner.providerRef)?.instance);
-    expect(memberMode?.instance).toBe(containers.get(member.providerRef)?.instance);
-    expect(memberMode?.instance).not.toBe(ownerMode?.instance);
+    expect(await mode(ownerClaim)).toEqual({ instance: ownerClaim.instance });
+    expect(await mode(memberClaim)).toEqual({ instance: memberClaim.instance });
+    expect(memberClaim.instance).not.toBe(ownerClaim.instance);
     expect(await mode({ ...memberClaim, ownerKey: OWNER })).toBeNull();
-    expect(await mode({ ...memberScope, purpose: "renew", instance: ownerMode!.instance })).toBeNull();
+    expect(await mode({ ...memberScope, purpose: "renew", instance: ownerClaim.instance })).toBeNull();
     containers.get(member.providerRef)!.running = false;
     const next = await computers.ensure(BOT, { ...memberRequest, fence: 2 });
     expect(next.token).not.toBe(member.token);
     expect(await mode(memberClaim)).toBeNull();
-    expect(await mode({ ...memberScope, purpose: "renew", instance: memberMode!.instance })).toBeNull();
-    expect(await mode({ ...ownerScope, purpose: "renew", instance: ownerMode!.instance })).toBeTruthy();
+    expect(await mode({ ...memberScope, purpose: "renew", instance: memberClaim.instance })).toBeNull();
+    expect(await mode({ ...ownerScope, purpose: "renew", instance: ownerClaim.instance })).toBeTruthy();
   });
 
   test("partners share a machine and shared volume with distinct workspaces, desktop profiles and egress", async () => {

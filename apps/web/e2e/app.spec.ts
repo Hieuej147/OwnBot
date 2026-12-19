@@ -93,7 +93,8 @@ test("wakes a sleeping computer explicitly and stops it from the overlay", async
   let state = "suspended";
   const actions: string[] = [];
   await page.route("**/sandbox/screen/*", async (route) => {
-    const action = new URL(route.request().url()).pathname.split("/").at(-1)!;
+    const url = new URL(route.request().url());
+    const action = url.pathname.split("/").at(-1)!;
     if (route.request().method() === "POST" && ["wake", "start", "stop"].includes(action)) {
       actions.push(action);
       state = action === "stop" ? "off" : "running";
@@ -105,7 +106,10 @@ test("wakes a sleeping computer explicitly and stops it from the overlay", async
       } });
       return;
     }
-    await route.fulfill({ json: state === "running" ? { state, generation: 2 } : { state } });
+    await route.fulfill({ json: {
+      state, ...(state === "running" ? { generation: 2 } : {}),
+      ...(url.searchParams.has("desktop") ? { desktopAttached: false } : {}),
+    } });
   });
   await page.route("**/screen/test-capability/embed.html", (route) => route.fulfill({ contentType: "text/html", body: "<p>Fixture</p>" }));
   await createBot(page);
