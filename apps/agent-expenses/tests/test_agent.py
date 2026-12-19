@@ -246,3 +246,16 @@ async def test_control_checkpoints_and_business_data_are_ephemeral(fail):
     assert events[-1]["type"] == ("RUN_ERROR" if fail else "RUN_FINISHED")
     assert [item async for item in saver.alist(None)] == []
     assert not await store.asearch(())
+
+
+async def test_a_tool_the_agent_was_not_given_is_answered_and_the_turn_continues():
+    for name in ("get_weather", "remember"):  # unknown everywhere, and allowed but not offered this turn
+        agent, _ = client([
+            AIMessage(content="", tool_calls=[call(name, "lost", {})]), AIMessage(content="I cannot do that here."),
+        ])
+        async with agent:
+            events = await post(agent, messages=[USER], tools=[ASK_USER])
+        [result] = [event for event in events if event["type"] == "TOOL_CALL_RESULT"]
+        assert result["toolCallId"] == "lost" and "not a valid tool" in result["content"]
+        assert events[-1]["type"] == "RUN_FINISHED"
+        assert any(event.get("delta") == "I cannot do that here." for event in events)

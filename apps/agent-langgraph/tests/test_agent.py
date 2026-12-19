@@ -253,3 +253,15 @@ async def test_model_exception_and_private_message_are_absent_from_error_and_log
     assert events[-1]["type"] == "RUN_ERROR"
     assert private_text not in json.dumps(events) + caplog.text
     assert "Agent run failed: RuntimeError" in caplog.text
+
+
+async def test_a_tool_the_agent_was_not_given_is_answered_beside_a_host_call():
+    alone = [tool_call("remember", "lost", {"text": "x"})]
+    for calls, answered in ((alone, True), ([*alone, tool_call("ui_show", "host", {})], False)):
+        async with client([AIMessage(content="", tool_calls=calls), AIMessage(content="Not possible.")]) as agent:
+            events = await post(agent, messages=[USER], tools=[HOST_TOOL])
+        [result] = [event for event in events if event["type"] == "TOOL_CALL_RESULT"]
+        assert result["toolCallId"] == "lost" and "not a valid tool" in result["content"]
+        assert events[-1]["type"] == "RUN_FINISHED"
+        # A host call ends the request, so OwnBot can answer it.
+        assert any(event.get("delta") == "Not possible." for event in events) is answered

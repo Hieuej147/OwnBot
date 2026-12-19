@@ -5,7 +5,7 @@ from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain_core.messages import AIMessage
 from langgraph.types import Command
 
-from .inputs import host_call_ids, model_inputs
+from .inputs import answer_unknown_tool, host_call_ids, model_inputs
 
 
 class _State(AgentState):
@@ -33,19 +33,15 @@ class OwnBotMiddleware(AgentMiddleware):
         return None
 
     async def awrap_model_call(self, request, handler):
-        prompt, schemas, native_names = model_inputs(
+        prompt, schemas = model_inputs(
             request.state, request.system_message, request.tools, self.allowed_host_tools,
         )
-        response = await handler(request.override(system_message=prompt, tools=[*request.tools, *schemas]))
-        for message in response.result:
-            if isinstance(message, AIMessage):
-                host_call_ids(message, schemas, native_names)
-        return response
+        return await handler(request.override(system_message=prompt, tools=[*request.tools, *schemas]))
 
     @hook_config(can_jump_to=["end"])
     async def aafter_model(self, state, runtime):
         response = next(message for message in reversed(state["messages"]) if isinstance(message, AIMessage))
-        pending = [call["id"] for call in response.tool_calls if call["name"] in self.allowed_host_tools]
+        pending = host_call_ids(response, state, self.allowed_host_tools)
         if pending and len(pending) == len(response.tool_calls):
             return {"host_pending": pending, "jump_to": "end"}
         return {"host_pending": pending}
@@ -54,4 +50,4 @@ class OwnBotMiddleware(AgentMiddleware):
         if request.tool_call["id"] in request.state.get("host_pending", ()):
             # In a mixed round only the native siblings run here. OwnBot supplies the host results.
             return Command()
-        return await handler(request)
+        return await answer_unknown_tool(request, handler)
