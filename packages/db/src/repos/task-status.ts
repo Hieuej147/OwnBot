@@ -40,7 +40,21 @@ const taskStartPending = sql<boolean>`exists (select 1 from ${jobOutbox}
   where ${jobOutbox.userId} = ${tasks.userId} and ${jobOutbox.operation} = 'enqueue'
   and ${jobOutbox.key} = ${tasks.userId}::text || ':task.start:' || ${tasks.id}::text)`;
 
-export const taskWorkPending = sql<boolean>`${taskStartPending} or exists (select 1 from ${chatQueue}
+/** A request to a teammate is open until its answer starts a turn here, or no answer can come any more. */
+const taskTeammatePending = sql<boolean>`exists (select 1 from bot_deliveries delivery
+  where delivery.user_id = ${tasks.userId} and (
+    (delivery.recipient_thread_id = ${tasks.executionThreadId} and delivery.status = 'queued')
+    or (delivery.source_thread_id = ${tasks.executionThreadId} and delivery.expects_reply and delivery.interrupted_at is null
+      and not exists (select 1 from bot_deliveries answer
+        where answer.user_id = delivery.user_id and answer.reply_to_message_id = delivery.id)
+      and (delivery.status = 'queued'
+        or (delivery.status = 'admitted' and (
+          exists (select 1 from runs run where run.thread_id = delivery.recipient_thread_id and run.id = delivery.recipient_run_id
+            and run.status not in ('completed', 'failed', 'cancelled'))
+          or exists (select 1 from job_outbox job where job.user_id = delivery.user_id and job.operation = 'enqueue'
+            and job.job->>'name' = 'bot.reply' and job.job->'payload'->>'deliveryId' = delivery.id::text)))))))`;
+
+export const taskWorkPending = sql<boolean>`${taskStartPending} or ${taskTeammatePending} or exists (select 1 from ${chatQueue}
   where ${chatQueue.userId} = ${tasks.userId} and ${chatQueue.threadId} = ${tasks.executionThreadId}
     and ${chatQueue.status} in ('queued', 'steering'))`;
 

@@ -6,7 +6,7 @@ import {
   backgroundJobKey, type BackgroundJob, type Task, type TaskActionInput,
 } from "@ownbot/contracts";
 import {
-  CHANGE_CHANNEL, appendMessages, archiveThread, artifacts, auditEvents, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
+  CHANGE_CHANNEL, appendMessages, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
   enqueueChatMessage, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
   recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads,
 } from "@ownbot/db";
@@ -662,6 +662,43 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(history.taskReports).toMatchObject([{ taskId: task.id, runId: run.id, status: "needs_input", preview: "Which packet should I use?" }]);
     expect(history.messages.flatMap((message) => message.interrupts ?? [])).toEqual([]);
     expect(await hasNoticeJob(at, origin.id)).toBe(false);
+  });
+
+  test("a task that asked a teammate keeps working until the answer is read", async () => {
+    const steps = [taskCall, answer("I started it.")];
+    const at = await setup(steps);
+    const teammate = await createBot(at.db, { userId: at.userId, name: "Reviewer" });
+    const { origin, task } = await originate(at);
+    steps.push({ response: { kind: "tool-calls", calls: [{
+      id: "call_ask", name: "send_message", arguments: JSON.stringify({ recipientAgentIds: [teammate.id], text: "Please review the draft.", expectsReply: true }),
+    }] } }, answer("I asked the reviewer."), answer("The draft reads well."), answer("The packet is ready."));
+    const status = async () => (await at.detail(task.id)).task.status;
+    const reports = () => listTaskReports(at.db, { userId: at.userId, threadId: origin.id }, 6);
+    const deliver = async (deliveryId: string) => {
+      const payload = { userId: at.userId, deliveryId };
+      await at.handlers["bot.delivery"](payload, await at.receipt({ name: "bot.delivery", payload }));
+      const [delivery] = await at.db.select().from(botDeliveries).where(eq(botDeliveries.id, deliveryId));
+      return { threadId: delivery!.recipientThreadId, runId: delivery!.recipientRunId! };
+    };
+    const first = await at.start(task);
+    await at.continueRun(task.threadId, first.id);
+    expect([await status(), await reports()]).toEqual(["working", []]);
+
+    const [request] = await at.db.select().from(botDeliveries).where(eq(botDeliveries.sourceThreadId, task.threadId));
+    const review = await deliver(request!.id);
+    expect(await status()).toBe("working");
+    await at.continueRun(review.threadId, review.runId);
+    expect(await status()).toBe("working");
+    const relay = { userId: at.userId, deliveryId: request!.id, runId: review.runId };
+    await at.handlers["bot.reply"](relay, await at.receipt({ name: "bot.reply", payload: relay }));
+    expect([await status(), await reports()]).toEqual(["working", []]);
+
+    const [reply] = await at.db.select().from(botDeliveries).where(eq(botDeliveries.replyToMessageId, request!.id));
+    const resumed = await deliver(reply!.id);
+    expect(resumed.threadId).toBe(task.threadId);
+    await at.continueRun(resumed.threadId, resumed.runId);
+    expect(await status()).toBe("ready_for_review");
+    expect(await reports()).toMatchObject([{ taskId: task.id, runId: resumed.runId, preview: "The packet is ready." }]);
   });
 
   test("a failed task reports the same public reason as its task card", async () => {
