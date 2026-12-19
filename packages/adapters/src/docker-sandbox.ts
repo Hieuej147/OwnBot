@@ -20,6 +20,7 @@ import {
   ARTIFACT_TRANSFER_TIMEOUT_MS,
   AGENT_STDIO_MAX_CHUNK,
   AGENT_STDIO_PROTOCOL,
+  AGENT_STDIO_RENEWAL_HEADER,
   AGENT_STDIO_OUTPUT_MAX_LINE,
   DESKTOP_BODY_LIMIT, DESKTOP_RESPONSE_LIMIT, DESKTOP_START_TIMEOUT_MS, DESKTOP_TIMEOUT_MS, TAKEOVER_TIMEOUT_MS, DesktopResultSchema, desktopRoute, type DesktopDispatch, type DesktopOperation,
   desktopKey, sealDesktopFill, signDesktopOperation,
@@ -57,6 +58,7 @@ const FILE_TIMEOUT_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 5_000;
 /** How long a closed agent session may take to send its exit frame: the computer's 2s TERM grace, its session sweep (~1s) and the stray check. */
 const AGENT_STDIO_STOP_GRACE_MS = 10_000;
+const AGENT_STDIO_RENEWAL_ACK_MS = 5_000;
 /** Longest NDJSON line of /exec: an 8 KiB frame JSON-escaped, with its envelope. */
 const EXEC_LINE_MAX_BYTES = 64 * 1024;
 /** Most bytes one /exec response may carry: the output bound, escaped, plus envelopes. */
@@ -348,7 +350,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       for (const window of windows) usage.set(window.kind, window);
       if (Date.now() >= nextReportAt) reportUsage();
     });
-    const socket = await new Promise<Duplex>((resolve, reject) => {
+    const { socket, supportsRenewal } = await new Promise<{ socket: Duplex; supportsRenewal: boolean }>((resolve, reject) => {
       const req = httpRequest({
         hostname: endpoint.host, port: endpoint.port, path: "/agent/stdio", agent: false,
         headers: { authorization: `Bearer ${token}`, connection: "Upgrade", upgrade: AGENT_STDIO_PROTOCOL },
@@ -371,11 +373,12 @@ export class DockerSandboxProvider implements SandboxProvider {
           reject(new AgentStdioError("invalid_output"));
           return;
         }
-        resolve(upgraded);
+        resolve({ socket: upgraded, supportsRenewal: response.headers[AGENT_STDIO_RENEWAL_HEADER] === "1" });
       });
       req.end();
     });
     let endTimer: ReturnType<typeof setTimeout> | undefined;
+    let renewal: { operationId: string; answer(accepted: boolean): void; fail(): void } | undefined;
     const stop = () => { socket.destroy(); };
     // Ending only our side lets the computer stop the CLI, clean its session and send the exit
     // frame (clean or not); cutting the socket lost that frame and every closed CLI looked dirty.
@@ -385,7 +388,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       endTimer = setTimeout(() => socket.destroy(new AgentStdioError("shutdown_timeout")), AGENT_STDIO_STOP_GRACE_MS).unref();
     };
     signal.addEventListener("abort", stop, { once: true });
-    socket.once("close", () => { clearTimeout(endTimer); signal.removeEventListener("abort", stop); });
+    socket.once("close", () => { clearTimeout(endTimer); signal.removeEventListener("abort", stop); renewal?.fail(); });
     if (signal.aborted) stop();
     const send = (frame: unknown) => new Promise<void>((resolve, reject) => {
       socket.write(`${JSON.stringify(frame)}\n`, (error) => error ? reject(new AgentStdioError("connection_lost")) : resolve());
@@ -397,14 +400,20 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw error;
     }
 
+    // Both counts restart when the computer accepts a renewed authority, as they do there.
     let sent = 0;
+    let received = 0;
     let stdinClosed = false;
     const events = async function* () {
-      let received = 0;
       try {
         for await (const raw of readAgentStdioLines(socket, AGENT_STDIO_OUTPUT_MAX_LINE)) {
           const frame = AgentStdioOutputSchema.parse(raw);
           if (frame.type === "error") throw new SandboxRequestError(frame.code);
+          if (frame.type === "authority_renewal") {
+            if (frame.accepted) sent = received = 0;
+            if (renewal?.operationId === frame.operationId) renewal.answer(frame.accepted);
+            continue;
+          }
           if (frame.type === "relay" || frame.type === "mcp_request" || frame.type === "auth_status") {
             yield frame;
             continue;
@@ -439,6 +448,21 @@ export class DockerSandboxProvider implements SandboxProvider {
         await send({ type: "stdin", data: Buffer.from(data).toString("base64") });
       },
       answerRelay: (response) => send(response),
+      ...(supportsRenewal ? {
+        renewAuthority: (authority: SandboxAuthority) => new Promise<boolean>((resolve, reject) => {
+          if (renewal || socket.destroyed || socket.writableEnded || signal.aborted) {
+            reject(new AgentStdioError("connection_lost"));
+            return;
+          }
+          const clear = () => { clearTimeout(timer); renewal = undefined; };
+          const fail = () => { clear(); reject(new AgentStdioError("connection_lost")); };
+          const timer = setTimeout(fail, AGENT_STDIO_RENEWAL_ACK_MS);
+          renewal = { operationId: authority.operationId, fail, answer: (accepted) => { clear(); resolve(accepted); } };
+          void send({ type: "renew_authority", authority, signature: signAuthority(token, authority) }).catch(() => {
+            if (renewal?.operationId === authority.operationId) fail();
+          });
+        }),
+      } : {}),
       async closeStdin() {
         if (stdinClosed) return;
         stdinClosed = true;

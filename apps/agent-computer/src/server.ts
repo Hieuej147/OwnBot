@@ -6,6 +6,7 @@ import {
   type ComputerError,
   type ComputerHealth,
   AGENT_STDIO_PROTOCOL,
+  AGENT_STDIO_RENEWAL_HEADER,
   CommandJobControlSchema,
   CommandJobStartSchema,
   ExecRequestSchema,
@@ -421,7 +422,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       return;
     }
     agentActive = true;
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n\r\n`);
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${AGENT_STDIO_RENEWAL_HEADER}: 1\r\n\r\n`);
     void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace, strays,
       onAuthorized: (authority) => { agentAuthority = authority; },
     }).finally(() => { agentAuthority = undefined; agentActive = false; });

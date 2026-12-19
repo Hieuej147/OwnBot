@@ -5,8 +5,9 @@ import { AGENT_RELAY_HEADERS, AGENT_RELAY_REQUEST_MAX_BYTES } from "../../../pac
 import { OWNBOT_TOOL_NAMESPACES } from "../../../packages/contracts/src/tool-catalog.ts";
 import { sameSecret } from "./authority.ts";
 
-/** A relayed call may wait on a person's approval (10 minutes) before its tool answers. */
-const RELAY_TIMEOUT_MS = 11 * 60_000;
+const RELAY_REQUEST_TIMEOUT_MS = 11 * 60_000;
+/** A relayed call can wait ten minutes for approval before executing the tool. */
+const RELAY_RESPONSE_TIMEOUT_MS = 15 * 60_000;
 const RELAY_MAX_PENDING = 16;
 
 type RelayHeaders = Partial<Record<(typeof AGENT_RELAY_HEADERS)[number], string>>;
@@ -33,7 +34,7 @@ export async function openMcpRelay(send: (request: RelayRequest) => Promise<void
   let next = 0;
   let bufferedBytes = 0;
   const reply = (response: ServerResponse, status: number) => { if (!response.headersSent) response.writeHead(status).end(); };
-  const server = createServer({ requestTimeout: RELAY_TIMEOUT_MS }, (request: IncomingMessage, response: ServerResponse) => {
+  const server = createServer({ requestTimeout: RELAY_REQUEST_TIMEOUT_MS }, (request: IncomingMessage, response: ServerResponse) => {
     const header = request.headers.authorization ?? "";
     if (!header.startsWith("Bearer ") || !sameSecret(header.slice(7), token)) { request.resume(); reply(response, 401); return; }
     const namespace = OWNBOT_TOOL_NAMESPACES.find((name) => request.url === `/mcp/${name}`);
@@ -63,7 +64,7 @@ export async function openMcpRelay(send: (request: RelayRequest) => Promise<void
       if (response.headersSent) { release(); return; }
       const id = ++next;
       pending.set(id, response);
-      const timer = setTimeout(() => { pending.delete(id); reply(response, 504); }, RELAY_TIMEOUT_MS);
+      const timer = setTimeout(() => { pending.delete(id); reply(response, 504); }, RELAY_RESPONSE_TIMEOUT_MS);
       response.once("close", () => { clearTimeout(timer); pending.delete(id); });
       const body = Buffer.concat(chunks);
       chunks.length = 0;

@@ -138,7 +138,7 @@ export async function serveAgentStdio(socket: Duplex, options: AgentStdioOptions
       if (profile === "cursor" && relay && executable.env?.HOME === PROVIDER_HOME) {
         await enableCursorOwnBotMcp(join(PROVIDER_HOME, ".cursor")).catch(() => {});
       }
-      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority.expiresAt, relay, options);
+      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority, relay, options);
     } finally {
       closeSync(fd);
     }
@@ -156,9 +156,9 @@ function killGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals
   }
 }
 
-async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, expiresAt: number, relayed: boolean, options: AgentStdioOptions): Promise<void> {
+async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, initialAuthority: SandboxAuthority, relayed: boolean, options: AgentStdioOptions): Promise<void> {
   if (socket.destroyed) return;
-  if (expiresAt <= Date.now()) { finish(socket, { type: "exit", code: null, clean: true, failure: "authority_expired" }); return; }
+  if (initialAuthority.expiresAt <= Date.now()) { finish(socket, { type: "exit", code: null, clean: true, failure: "authority_expired" }); return; }
   if (executable.signedInFile) {
     const status = await stat(executable.signedInFile).catch(() => undefined);
     await write(socket, frame({ type: "auth_status", hasSignInFile: Boolean(status?.isFile() && status.size > 0) }));
@@ -190,7 +190,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     }, KILL_GRACE_MS);
   };
   const fail = (reason: AgentStdioFailure) => { failure ??= reason; stop(); };
-  const deadline = setTimeout(() => fail("authority_expired"), Math.max(1, expiresAt - Date.now()));
+  const deadline = agentAuthorityDeadline(initialAuthority, options, () => fail("authority_expired"));
   socket.once("close", stop);
   child.stdin.on("error", () => { if (!killTimer) fail("stdin_failed"); });
   const exit = new Promise<{ code: number | null; signal?: number }>((resolve) => {
@@ -201,13 +201,21 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     });
   });
 
+  // The byte limits bound one authority, so a long session gets a new allowance with each renewal.
+  let inputBytes = 0;
+  let outputBytes = 0;
   const readInput = async () => {
-    let bytes = 0;
     let ended = false;
     for (;;) {
       const next = await lines.next();
       if (next.done) { stop(); return; }
       const parsed = AgentStdioInputSchema.parse(next.value);
+      if (parsed.type === "renew_authority") {
+        const accepted = !killTimer && deadline.renew(parsed.authority, parsed.signature);
+        if (accepted) inputBytes = outputBytes = 0;
+        await write(socket, frame({ type: "authority_renewal", operationId: parsed.authority.operationId, accepted }));
+        continue;
+      }
       if (parsed.type === "mcp_response") {
         relay?.answer(parsed);
         continue;
@@ -219,12 +227,11 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
         continue;
       }
       const data = Buffer.from(parsed.data, "base64");
-      bytes += data.length;
-      if (data.length > AGENT_STDIO_MAX_CHUNK || bytes > AGENT_STDIO_MAX_BYTES) throw new Error("stdin limit exceeded");
+      inputBytes += data.length;
+      if (data.length > AGENT_STDIO_MAX_CHUNK || inputBytes > AGENT_STDIO_MAX_BYTES) throw new Error("stdin limit exceeded");
       try { await write(child.stdin, data); } catch { if (!killTimer) fail("stdin_failed"); return; }
     }
   };
-  let outputBytes = 0;
   const pump = async (type: "stdout" | "stderr") => {
     for await (const value of child[type]) {
       const chunk = value as Buffer;
@@ -244,7 +251,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   void readInput().catch(() => { if (!killTimer) fail("invalid_input"); });
   const outputFailed = () => fail("output_failed");
   const [termination] = await Promise.all([exit, pump("stdout").catch(outputFailed), pump("stderr").catch(outputFailed)]);
-  clearTimeout(deadline);
+  deadline.close();
   clearTimeout(killTimer);
   socket.removeListener("close", stop);
   relay?.close();
@@ -253,4 +260,30 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   const clean = options.strays().length === 0;
   finish(socket, { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) });
   if (!clean) options.retire();
+}
+
+/** A renewal has the same scope as the original session and must extend its live deadline. */
+export function agentAuthorityDeadline(
+  initial: SandboxAuthority,
+  { checkAuthority, onAuthorized }: Pick<AgentStdioOptions, "checkAuthority" | "onAuthorized">,
+  expire: () => void,
+) {
+  let expiresAt = initial.expiresAt;
+  let closed = false;
+  const arm = () => setTimeout(() => { closed = true; expire(); }, Math.max(1, expiresAt - Date.now()));
+  let timer = arm();
+  return {
+    renew(authority: SandboxAuthority, signature: string): boolean {
+      if (closed || Date.now() >= expiresAt || authority.expiresAt <= expiresAt ||
+          authority.userId !== initial.userId || authority.botId !== initial.botId || authority.runId !== initial.runId ||
+          authority.generation !== initial.generation || authority.fence !== initial.fence ||
+          !checkAuthority(authority, signature) || Date.now() >= expiresAt) return false;
+      clearTimeout(timer);
+      expiresAt = authority.expiresAt;
+      timer = arm();
+      onAuthorized?.(authority);
+      return true;
+    },
+    close() { closed = true; clearTimeout(timer); },
+  };
 }

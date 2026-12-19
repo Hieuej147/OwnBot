@@ -55,6 +55,8 @@ export interface ToolCallContext extends ToolContext {
   effect?: ToolEffect;
   /** Stops with the run. */
   signal: AbortSignal;
+  /** Suspends run idle tracking during a host-owned interaction. Call the returned function when it ends. */
+  waitForPerson?: () => () => void;
   /**
    * Shows the output of a command this call runs while it runs (ACTIVITY_*, contracts activity.ts);
    * absent when the run has nowhere to show it. The call still returns its whole result.

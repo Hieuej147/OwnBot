@@ -1,11 +1,11 @@
 import { once } from "node:events";
 import { constants, openSync } from "node:fs";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test, vi } from "vitest";
 import type { ActionPermit, SandboxContext } from "@ownbot/adapter-kit";
 import { DockerSandboxProvider } from "@ownbot/adapters";
-import { AGENT_STDIO_PROTOCOL } from "@ownbot/contracts";
+import { AGENT_STDIO_PROTOCOL, readAgentStdioLines } from "@ownbot/contracts";
 import { createAuthorityCheck } from "../../../apps/agent-computer/src/authority.ts";
 import { agentCatalog } from "../../../apps/agent-computer/src/agent-stdio.ts";
 import { createComputerServer } from "../../../apps/agent-computer/src/server.ts";
@@ -13,7 +13,49 @@ import { createComputerServer } from "../../../apps/agent-computer/src/server.ts
 const token = "c".repeat(64);
 const permit = {} as ActionPermit;
 
-test("agent stdio survives 120 seconds, refuses another bot and kills the process on Stop", async () => {
+test("an older computer upgrade offers no renewal and receives only the original input frames", async () => {
+  const input: unknown[] = [];
+  const server = createServer();
+  server.on("upgrade", (_request, socket) => {
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n\r\n`);
+    void (async () => {
+      for await (const frame of readAgentStdioLines(socket)) {
+        input.push(frame);
+        if (input.length === 2) {
+          socket.end(`${JSON.stringify({ type: "exit", code: 0, clean: true })}\n`);
+          break;
+        }
+      }
+    })().catch(() => socket.destroy());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const endpoint = { host: "127.0.0.1", port: (server.address() as AddressInfo).port };
+  const provider = new DockerSandboxProvider({
+    supervisorUrl: "http://127.0.0.1:4300", supervisorToken: "s".repeat(40),
+    fetch: async () => Response.json({ providerRef: "computer", generation: 1, endpoint, token, specHash: "a".repeat(64), fresh: true }),
+  });
+  const userId = crypto.randomUUID();
+  const botId = crypto.randomUUID();
+  const context: SandboxContext = { userId, botId, signal: new AbortController().signal, authority: {
+    userId, botId, generation: 1, fence: 1, operationId: crypto.randomUUID(), runId: crypto.randomUUID(),
+    issuedAt: Date.now(), expiresAt: Date.now() + 1_000,
+  } };
+  let session: Awaited<ReturnType<typeof provider.openAgentStdio>> | undefined;
+  try {
+    const ref = await provider.provision({ botId, ownerKey: "e".repeat(64), generation: 1, fence: 1, egress: { revision: 0, hosts: [] } }, permit, context);
+    session = await provider.openAgentStdio(ref, { profile: "fake" }, permit, context);
+    expect(session.renewAuthority).toBeUndefined();
+    await session.closeStdin();
+    expect(await session.events[Symbol.asyncIterator]().next()).toMatchObject({ value: { type: "exit", code: 0 } });
+    expect(input).toEqual([expect.objectContaining({ profile: "fake", authority: context.authority }), { type: "eof" }]);
+  } finally {
+    session?.stop();
+    server.close();
+  }
+});
+
+test("agent stdio survives its initial authority with a renewal, refuses another bot and kills the process on Stop", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const botId = crypto.randomUUID();
   const userId = crypto.randomUUID();
@@ -22,7 +64,7 @@ test("agent stdio survives 120 seconds, refuses another bot and kills the proces
     botId: bot, userId, signal,
     authority: {
       botId: bot, userId, generation: 1, fence: 1, operationId: crypto.randomUUID(),
-      runId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 5 * 60_000,
+      runId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 1_000,
     },
   });
   let cleaned!: () => void;
@@ -82,9 +124,16 @@ test("agent stdio survives 120 seconds, refuses another bot and kills the proces
     expect(first.value?.type).toBe("stderr");
     const pid = Number(Buffer.from(first.value.data, "base64").toString());
     expect(pid).toBeGreaterThan(0);
-    await vi.advanceTimersByTimeAsync(121_000);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(session.renewAuthority).toBeTypeOf("function");
+    // Keep consuming frames while the adapter waits for the computer's acknowledgement.
+    const echo = events.next();
+    expect(await session.renewAuthority!({
+      ...current.authority, issuedAt: Date.now(), expiresAt: Date.now() + 1_000, operationId: crypto.randomUUID(),
+    })).toBe(true);
+    await vi.advanceTimersByTimeAsync(501);
     await session.writeStdin(Buffer.from("Xin chào"));
-    expect(await events.next()).toMatchObject({ value: { type: "stdout", data: Buffer.from("Xin chào").toString("base64") } });
+    expect(await echo).toMatchObject({ value: { type: "stdout", data: Buffer.from("Xin chào").toString("base64") } });
     stop.abort();
     await stopped;
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
@@ -93,6 +142,60 @@ test("agent stdio survives 120 seconds, refuses another bot and kills the proces
     session?.stop();
     server.close();
     vi.useRealTimers();
+  }
+});
+
+test("a renewed session gets a new output allowance", async () => {
+  const botId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const partBytes = 20 * 1024 * 1024;
+  const script = `const part = Buffer.alloc(${partBytes}, 65); process.stdout.write(part); process.stdin.once("data", () => process.stdout.write(part, () => process.exit(0)))`;
+  const unexpected = () => { throw new Error("unexpected workspace call"); };
+  const server = createComputerServer({
+    token,
+    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+    workspace: {
+      openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
+      read: unexpected, write: unexpected, writeRaw: unexpected, list: unexpected, download: unexpected,
+    },
+    agent: { catalog: new Map([["fake", { command: process.execPath, args: ["-e", script] }]]), retire: unexpected },
+    strays: () => [],
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const endpoint = { host: "127.0.0.1", port: (server.address() as AddressInfo).port };
+  const provider = new DockerSandboxProvider({
+    supervisorUrl: "http://127.0.0.1:4300", supervisorToken: "s".repeat(40),
+    fetch: async () => Response.json({ providerRef: "computer", generation: 1, endpoint, token, specHash: "a".repeat(64), fresh: true }),
+  });
+  const context: SandboxContext = { userId, botId, signal: new AbortController().signal, authority: {
+    userId, botId, generation: 1, fence: 1, operationId: crypto.randomUUID(), runId: crypto.randomUUID(),
+    issuedAt: Date.now(), expiresAt: Date.now() + 60_000,
+  } };
+  let session: Awaited<ReturnType<typeof provider.openAgentStdio>> | undefined;
+  try {
+    const ref = await provider.provision({ botId, ownerKey: "e".repeat(64), generation: 1, fence: 1, egress: { revision: 0, hosts: [] }, profile: "agent" }, permit, context);
+    const live = session = await provider.openAgentStdio(ref, { profile: "fake" }, permit, context);
+    let received = 0;
+    let renewed: Promise<boolean> | undefined;
+    const exits: unknown[] = [];
+    for await (const event of live.events) {
+      if (event.type === "exit") exits.push(event);
+      if (event.type !== "stdout") continue;
+      received += Buffer.from(event.data, "base64").length;
+      // The loop keeps reading, so the acknowledgement arrives while the renewal is pending.
+      if (received === partBytes) {
+        renewed = live.renewAuthority!({ ...context.authority, expiresAt: context.authority.expiresAt + 1_000, operationId: crypto.randomUUID() })
+          .then(async (accepted) => { await live.writeStdin(Buffer.from("x")); return accepted; });
+      }
+    }
+    expect(await renewed).toBe(true);
+    expect(received).toBe(2 * partBytes);
+    expect(exits).toMatchObject([{ type: "exit", code: 0, clean: true }]);
+  } finally {
+    session?.stop();
+    server.close();
   }
 });
 

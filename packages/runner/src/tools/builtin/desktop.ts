@@ -46,7 +46,13 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
         if (operation.command !== "act") {
           if (operation.command === "navigate" || operation.command === "actions" || operation.command === "takeover" ||
               (operation.command === "observe" && operation.save)) await markWorkspacePending();
-          return provider.desktop(computer, operation, permit, sandbox);
+          if (operation.command !== "takeover") return provider.desktop(computer, operation, permit, sandbox);
+          const resumeIdle = context.waitForPerson?.();
+          try {
+            return await provider.desktop(computer, operation, permit, sandbox);
+          } finally {
+            resumeIdle?.();
+          }
         }
         const actions: Extract<DesktopDispatch, { command: "act" }>["actions"] = [];
         try {

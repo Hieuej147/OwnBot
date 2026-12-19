@@ -39,6 +39,7 @@ import {
   shortThreadTitle,
   CONTEXT_COMPACTED_EVENT,
   CONTEXT_USAGE_EVENT,
+  IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   MESSAGE_ATTACHMENTS_EVENT,
   SHARED_CLI_TOOLS,
   supportsSharedProvider,
@@ -496,6 +497,7 @@ function playRun(
       else void enqueue(() => failInternally(halt.error));
     },
   });
+  const waitForPerson = () => pipeline.waitForPerson();
 
   // Parent of the next message this run inserts: the thread head when the run starts, then the
   // run's last inserted message. Each insert also moves the thread head, whatever the run outcome.
@@ -810,12 +812,16 @@ function playRun(
     }
     let frame = incoming;
     let interruption: PendingApproval[] = [];
-    // Stopped by the time limit or the shutdown rather than by its owner: the run fails.
+    // A runtime may report success or a transport failure while handling a deadline abort.
     const reason = signal.reason as StopReason | undefined;
-    if (frame.type === EventType.RUN_ERROR && fieldOf(frame, "code") === "cancelled" && signal.aborted && reason !== "stop") {
-      const code = reason === "timeout" ? "timeout" : "interrupted";
-      frame = runErrorFrame(code, code);
-      cause = code;
+    if ((reason === "timeout" || reason === "idle_timeout") &&
+        (frame.type === EventType.RUN_FINISHED || frame.type === EventType.RUN_ERROR)) {
+      frame = runErrorFrame("timeout", "timeout");
+      if (reason === "idle_timeout") frame = { ...frame, message: IDLE_TIMEOUT_RUN_ERROR_MESSAGE } as BaseEvent;
+      cause = reason;
+    } else if (reason === "shutdown" && frame.type === EventType.RUN_ERROR && fieldOf(frame, "code") === "cancelled") {
+      frame = runErrorFrame("interrupted", "interrupted");
+      cause = "interrupted";
     }
     // The runtime completed, but a call waits for approval: the run ends interrupted.
     if (frame.type === EventType.RUN_FINISHED && outcomeOf(frame) === "success" && approvals.size > 0 && !settled) {
@@ -1011,7 +1017,7 @@ function playRun(
     }
   };
 
-  const approveRemoteUi = createRunApproval({ db, scope: actionScope, lease: deps.lease, signal: toolSignal,
+  const approveRemoteUi = createRunApproval({ db, scope: actionScope, lease: deps.lease, signal: toolSignal, waitForPerson,
     push: (frame) => handleNormalized(frame),
   });
 
@@ -1065,7 +1071,7 @@ function playRun(
     if (!settled && !stopped && !pipeline.halted) return outcome;
   };
 
-  const askRemote = createRunQuestion({ db, scope: actionScope, lease: deps.lease, signal: toolSignal,
+  const askRemote = createRunQuestion({ db, scope: actionScope, lease: deps.lease, signal: toolSignal, waitForPerson,
     push: (frame) => handleNormalized(frame),
   });
   const answerRemoteQuestion = (pending: QuestionPending, anchorMessageId: string | undefined) => {
@@ -1160,9 +1166,12 @@ function playRun(
   };
 
   const routineReply = initiator === "routine" ? createRoutineReplyFilter() : undefined;
-  const push: FrameSink = (frame) => enqueue(async () => {
-    for (const visible of routineReply?.(frame) ?? [frame]) await handle(visible);
-  });
+  const push: FrameSink = (frame) => {
+    if (!settled && !stopped) pipeline.noteActivity();
+    return enqueue(async () => {
+      for (const visible of routineReply?.(frame) ?? [frame]) await handle(visible);
+    });
+  };
   /** Ends the run with a failure the executor found; `message` only reaches run.internal_error. */
   const fail = (code: "provider" | "internal", message: string): Promise<void> =>
     enqueue(() => handle(runErrorFrame(code, message), message));
@@ -1322,6 +1331,7 @@ function playRun(
         canRequestSecret: (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
         skills,
         signal: toolSignal,
+        waitForPerson,
         offered,
         storedArguments,
         richUi: richUiListed,
@@ -1451,7 +1461,7 @@ function playRun(
         if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || hostShared)) {
           runInput.cli = {
             ...cliPermissions({
-              db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider,
+              db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
               ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider } } : {}),
             }),
             ...(hostShared ? { hostShared: true } : {}),

@@ -95,6 +95,8 @@ export class RunEventPipeline {
   /** How many frames at the front of `pending` were restored from failed writes. */
   private restoredFrames = 0;
   private readonly listeners = new Set<FrameListener>();
+  private activity?: (waitingForPerson: boolean, progressed: boolean) => void;
+  private humanWaits = 0;
   private readonly previews = new Map<string, RichUiPreview>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** The run's writes, in order; never rejects. */
@@ -103,6 +105,26 @@ export class RunEventPipeline {
   private closed = false;
 
   constructor(private readonly options: RunEventPipelineOptions) {}
+
+  watchActivity(listener: (waitingForPerson: boolean, progressed: boolean) => void): () => void {
+    this.activity = listener;
+    this.noteActivity();
+    return () => { this.activity = undefined; };
+  }
+
+  noteActivity(): void {
+    this.activity?.(this.humanWaits > 0, true);
+  }
+
+  /** Marks a host-owned interaction. Concurrent interactions keep idle suspended until all settle. */
+  waitForPerson(): () => void {
+    this.humanWaits += 1;
+    this.activity?.(true, false);
+    return () => {
+      this.humanWaits -= 1;
+      this.activity?.(this.humanWaits > 0, false);
+    };
+  }
 
   get halted(): PipelineHalt | null {
     return this.haltedBy;
@@ -235,6 +257,7 @@ export class RunEventPipeline {
   }
 
   private send(frame: BaseEvent): void {
+    this.noteActivity();
     for (const listener of this.listeners) listener(frame);
   }
 

@@ -113,17 +113,20 @@ describe("parseEventPipelineConfig", () => {
 });
 
 describe("parseRunLimits", () => {
-  test("defaults: 10 minutes per run, 10 s of grace", () => {
-    expect(parseRunLimits({})).toEqual({ maxDurationMs: 600_000, shutdownGraceMs: 10_000 });
+  test("defaults to four hours total, thirty minutes idle and ten seconds of grace", () => {
+    expect(parseRunLimits({})).toEqual({ maxDurationMs: 14_400_000, idleTimeoutMs: 1_800_000, shutdownGraceMs: 10_000 });
   });
 
-  test("reads both; a grace of 0 does not wait", () => {
-    expect(parseRunLimits({ RUN_MAX_DURATION_MS: "1000", SHUTDOWN_GRACE_MS: "0" })).toEqual({ maxDurationMs: 1000, shutdownGraceMs: 0 });
+  test("reads explicit limits and allows zero shutdown grace", () => {
+    expect(parseRunLimits({ RUN_MAX_DURATION_MS: "600000", RUN_IDLE_TIMEOUT_MS: "1000", SHUTDOWN_GRACE_MS: "0" }))
+      .toEqual({ maxDurationMs: 600_000, idleTimeoutMs: 1000, shutdownGraceMs: 0 });
   });
 
   test.each([
     ["RUN_MAX_DURATION_MS", "999", ">= 1000"],
     ["RUN_MAX_DURATION_MS", "10m", ">= 1000"],
+    ["RUN_IDLE_TIMEOUT_MS", "999", ">= 1000"],
+    ["RUN_IDLE_TIMEOUT_MS", "30m", ">= 1000"],
     ["SHUTDOWN_GRACE_MS", "-1", ">= 0"],
   ])("rejects %s=%s", (name, value, bound) => {
     expect(() => parseRunLimits({ [name]: value })).toThrow(`${name} must be an integer ${bound}, got "${value}"`);

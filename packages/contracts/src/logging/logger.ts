@@ -56,6 +56,7 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "sandbox.computer_started": "info",
   "sandbox.computer_reaped": "info",
   "sandbox.stdio_failed": "warn",
+  "sandbox.stdio_renewal_unsupported": "info",
   "sandbox.stop_failed": "error",
   "sandbox.workspace_checkpoint_failed": "warn",
   "sandbox.claim_lost": "warn",

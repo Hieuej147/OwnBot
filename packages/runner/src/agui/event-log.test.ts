@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import {
+  IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   INTERNAL_RUN_ERROR_MESSAGE,
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
@@ -85,6 +86,11 @@ describe("toWireEvent", () => {
       message: TIMEOUT_RUN_ERROR_MESSAGE,
       code: "timeout",
     });
+  });
+
+  test("a stored idle timeout keeps its distinct fixed message on replay", () => {
+    const row = { type: EventType.RUN_ERROR, message: IDLE_TIMEOUT_RUN_ERROR_MESSAGE, code: "timeout" };
+    expect(toWireEvent({ type: row.type, payload: row })).toEqual(row);
   });
 
   test.each([

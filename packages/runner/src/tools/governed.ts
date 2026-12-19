@@ -314,6 +314,7 @@ export interface GovernedToolsOptions {
   closeUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["closeUi"]>>;
   renderHtml?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["renderHtml"]>>;
   reportCommand?(toolCallId: string, options: { secrets: readonly string[] }): Promise<CommandActivity>;
+  waitForPerson?: ToolCallContext["waitForPerson"];
 }
 
 const invalidArguments = (): ToolCallError => new ToolCallError("invalid_arguments", "invalid arguments");
@@ -501,6 +502,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     ...(options.closeUi ? { closeUi: (input: unknown) => options.closeUi!(toolCallId, input) } : {}),
     ...(options.renderHtml ? { renderHtml: (input: unknown) => options.renderHtml!(toolCallId, input) } : {}),
     ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[] }) => reportCommand(toolCallId, report) } : {}),
+    waitForPerson: options.waitForPerson,
   });
   const failed =(tool: string): ToolCallError => new ToolCallError("failed", `tool ${tool} failed`);
 

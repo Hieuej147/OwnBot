@@ -131,6 +131,7 @@ describe("run registry", () => {
     let listener: ((frame: BaseEvent) => void) | undefined;
     return {
       pipeline: {
+        watchActivity: () => () => {},
         attach(next: (frame: BaseEvent) => void) {
           listener = next;
           return { lastSeq, tail: [], detach() {} };

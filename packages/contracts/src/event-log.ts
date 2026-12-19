@@ -40,6 +40,8 @@ export const INTERRUPTED_RUN_ERROR_MESSAGE = "The run was interrupted because th
 /** The RUN_ERROR.message for code "timeout": the run reached RUN_MAX_DURATION_MS and was stopped. Fixed. */
 export const TIMEOUT_RUN_ERROR_MESSAGE = "The run was stopped because it took longer than the time limit.";
 
+export const IDLE_TIMEOUT_RUN_ERROR_MESSAGE = "The run was stopped because there was no activity within the idle time limit.";
+
 /**
  * The RUN_ERROR.message for code "remote". Fixed: what the remote agent said (its own RUN_ERROR,
  * an HTTP error body) never reaches a client; the reason stays in the server log.
