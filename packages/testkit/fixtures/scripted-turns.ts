@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { providerMcpToolSchema } from "@ownbot/adapters";
-import type { InternalEvent, StoredToolCall, ToolCallErrorCode } from "@ownbot/contracts";
+import { PROVIDER_RUN_ERROR_MESSAGES, type InternalEvent, type StoredToolCall, type ToolCallErrorCode } from "@ownbot/contracts";
 import type { CompleteInput, LlmCallUsage, RunInput } from "@ownbot/runner/executor/agent-runtime.ts";
 import type { InternalRuntime } from "@ownbot/runner/executor/internal-runtime.ts";
 import { isApprovalPending, toolOutcome } from "@ownbot/runner/tools/governed.ts";
@@ -184,7 +184,7 @@ export function scriptedRuntimeFrom(
           }
           if (response.kind === "error" || response.kind === "truncate" || response.kind === "midstream-error" || response.kind === "hang") {
             const message = response.kind === "error" && response.status === 401
-              ? "provider error: 401 unauthorized" : "The provider could not complete this run.";
+              ? PROVIDER_RUN_ERROR_MESSAGES.signIn : PROVIDER_RUN_ERROR_MESSAGES.other;
             terminal = { type: "run.failed", payload: { ...scope, code: "provider", message } };
           }
           if (response.kind === "tool-calls") {
@@ -231,7 +231,7 @@ export function scriptedRuntimeFrom(
           if (!signal.aborted) throw error;
           terminal = input.signal?.aborted
             ? { type: "run.cancelled", payload: scope }
-            : { type: "run.failed", payload: { ...scope, code: "provider", message: "The scripted turn timed out." } };
+            : { type: "run.failed", payload: { ...scope, code: "provider", message: PROVIDER_RUN_ERROR_MESSAGES.other } };
         } finally {
           await record(model, usage, input.recordLlmCall);
           turn.close(signal.aborted);

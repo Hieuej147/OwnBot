@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventType, type ActivitySnapshotEvent, type BaseEvent } from "@ag-ui/core";
-import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, PLAN_ACTIVITY, PlanActivitySchema, HTML_RENDER_TOOL, TOOL_CALL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, UiShowResultSchema, isRichUiTool, isA2uiTombstone, readA2uiActivity, readA2uiSurfaceInput, type InternalMessageRole, type UiShowInput, type UiShowResult, PROVIDER_STATE_MAX_BYTES, TOOL_RESULT_MAX_BYTES } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, PLAN_ACTIVITY, PlanActivitySchema, PROVIDER_RETRY_EVENT, ProviderRetrySchema, providerRunErrorMessage, remoteRunErrorMessage, HTML_RENDER_TOOL, TOOL_CALL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, UiShowResultSchema, isRichUiTool, isA2uiTombstone, readA2uiActivity, readA2uiSurfaceInput, type InternalMessageRole, type UiShowInput, type UiShowResult, PROVIDER_STATE_MAX_BYTES, TOOL_RESULT_MAX_BYTES } from "@ownbot/contracts";
 import { canonicalJson, readProviderState } from "@ownbot/core";
 import type { PendingRemoteApproval, RemoteResumed, ResumedCall } from "@ownbot/db";
 import { approvalInterrupt } from "../agui/interrupts.ts";
@@ -182,6 +182,16 @@ export function createFrameGate(options: {
   const admit = (frame: BaseEvent, ownUiResult = false): BaseEvent | null => {
     const fields = frame as unknown as Record<string, unknown>;
     switch (frame.type) {
+      case EventType.CUSTOM: {
+        if (fields.name !== PROVIDER_RETRY_EVENT) return frame;
+        if (remote) return null;
+        const retry = ProviderRetrySchema.safeParse(fields.value);
+        return retry.success ? { type: EventType.CUSTOM, name: PROVIDER_RETRY_EVENT, value: retry.data } as BaseEvent : null;
+      }
+      case EventType.RUN_ERROR:
+        if (fields.code === "provider") return { ...frame, message: providerRunErrorMessage(fields.message) } as BaseEvent;
+        if (fields.code === "remote") return { ...frame, message: remoteRunErrorMessage(fields.message) } as BaseEvent;
+        return frame;
       case EventType.REASONING_START:
         admitNewMessage(fieldOf(frame, "messageId"));
         reasoningSpanIds.add(fieldOf(frame, "messageId"));

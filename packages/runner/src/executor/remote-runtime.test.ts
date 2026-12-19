@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
-import { guardedRequest } from "@ownbot/adapters";
+import { GuardedHttpError, guardedRequest } from "@ownbot/adapters";
 import type { BaseEvent } from "@ag-ui/core";
 import { A2UI_SCHEMA_CONTEXT_DESCRIPTION } from "@ag-ui/a2ui-middleware";
-import { A2UI_CATALOG, a2uiCompositionCatalog, defaultPolicy } from "@ownbot/contracts";
+import { A2UI_CATALOG, a2uiCompositionCatalog, defaultPolicy, REFUSED_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import type { UsageRecordInput } from "@ownbot/db";
 import { parseRemoteAgentSettings } from "../env.ts";
 import { type AgentRuntime, type RunInput } from "./agent-runtime.ts";
@@ -340,4 +340,45 @@ describe("parseRemoteAgentSettings", () => {
       /REMOTE_AGENT_MAX_RUN_BYTES/,
     );
   });
+});
+
+test.each([
+  { failure: "dns_failed", message: REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE },
+  { failure: "connect_failed", message: REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE },
+  { failure: "connect_timeout", message: REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE },
+  { failure: "address_not_allowed", message: REFUSED_RUN_ERROR_MESSAGE },
+  { failure: "unexpected_response", message: REMOTE_RUN_ERROR_MESSAGE },
+  { failure: "disconnected", message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE },
+  { failure: "idle_timeout", message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE },
+  { failure: "eof", message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE },
+  { failure: "invalid_event", message: REMOTE_RUN_ERROR_MESSAGE },
+  { failure: "agent_error", message: REMOTE_RUN_ERROR_MESSAGE },
+] as const)("classifies remote failure $failure without another request", async ({ failure, message }) => {
+  const transport = vi.mocked(guardedRequest).mockReset();
+  if (failure === "dns_failed" || failure === "connect_failed" || failure === "connect_timeout" ||
+    failure === "unexpected_response" || failure === "address_not_allowed") {
+    transport.mockRejectedValueOnce(new GuardedHttpError(failure, failure === "unexpected_response" ? 503 : undefined));
+  } else {
+    transport.mockResolvedValueOnce({
+      address: "203.0.113.1", status: 200, headers: new Headers(),
+      body: (async function* () {
+        yield Buffer.from('data: {"type":"RUN_STARTED","threadId":"wire","runId":"wire"}\n\n');
+        if (failure === "disconnected" || failure === "idle_timeout") throw new GuardedHttpError(failure);
+        if (failure === "invalid_event") yield Buffer.from("data: {invalid}\n\n");
+        if (failure === "agent_error") yield Buffer.from('data: {"type":"RUN_ERROR","message":"Remote detail"}\n\n');
+      })(),
+    });
+  }
+
+  const runtime = createRemoteAgUiRuntime({
+    bot: { id: "bot", runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example" },
+    settings: parseRemoteAgentSettings({}),
+  });
+  const frames: BaseEvent[] = [];
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [], recordRunUsage: async () => {},
+    dial: { govern: async (_host, execute) => execute({} as never), redeem: () => {} },
+  }, async (frame) => { frames.push(frame); });
+  expect(frames).toEqual([{ type: "RUN_ERROR", code: failure === "address_not_allowed" ? "refused" : "remote", message }]);
+  expect(transport).toHaveBeenCalledTimes(1);
 });

@@ -43,6 +43,7 @@ import {
   CONTEXT_COMPACTED_EVENT,
   CONTEXT_USAGE_EVENT,
   IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
+  PROVIDER_RUN_ERROR_MESSAGES,
   MESSAGE_ATTACHMENTS_EVENT,
   SHARED_CLI_TOOLS,
   supportsSharedProvider,
@@ -369,7 +370,7 @@ function playRun(
   const runtimes: RuntimeRegistry = {
     agui_remote: deps.remoteRuntime,
     cli: fixtureRuntime ? () => fixtureRuntime : deps.cliRuntime ?? (() => ({
-      run: async (_input, push) => push(runErrorFrame("provider", "This provider is not available yet.")),
+      run: async (_input, push) => push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.unsupported)),
     })),
   };
   const limits = deps.frameGate ?? env.frameGate;
@@ -1274,14 +1275,14 @@ function playRun(
       // there are none (an older model may refuse a request with tools). Each call is still decided
       // by the gateway when it comes, including tools advertised to remote agents.
       if (!remote && !fixtureRuntime && !input.bot.provider) {
-        await push(runErrorFrame("provider", "Choose a provider in this bot's settings before running it."));
+        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.missing));
         await idle();
         pipeline.close();
         return;
       }
       const currentBot = await getAccessibleBot(db, actionScope);
       if (!currentBot || currentBot.archivedAt || (taskNotice && thread.archivedAt)) {
-        await push(runErrorFrame("provider", "This bot is no longer available to you."));
+        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botUnavailable));
         await idle();
         pipeline.close();
         return;
@@ -1296,7 +1297,7 @@ function playRun(
           await wasBotRestrictionLifted(db, currentBot.id));
       const { ownerCli, hostShared, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, initiator === "person" && !input.continuesRoutine);
       if (!remote && !fixtureRuntime && !ownerCli && (!hostShared || currentBot.provider !== input.bot.provider)) {
-        await push(runErrorFrame("provider", "This provider is unavailable for this bot."));
+        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
         await idle();
         pipeline.close();
         return;

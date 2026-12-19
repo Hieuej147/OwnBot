@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFin
 import {
   BOT_TASK_OPEN_LIMIT, ChangeNotificationSchema, PLAN_ACTIVITY, RoutineRunNowResponseSchema, ScheduleResponseSchema, TASK_REPORT_EVENT, TaskDetailSchema, TaskListSchema, ThreadHistoryResponseSchema,
   backgroundJobKey, type BackgroundJob, type Task, type TaskActionInput,
+  PROVIDER_RUN_ERROR_MESSAGES,
 } from "@ownbot/contracts";
 import {
   CHANGE_CHANNEL, appendMessages, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
@@ -401,7 +402,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(history.taskReports).toMatchObject([{ taskId: task.id, runId: taskRun.id, status: status === "completed" ? "ready_for_review" : "failed" }]);
     const trace = JSON.stringify(at.emulator.requests.at(-1)?.body);
     expect(trace).toContain("review.txt");
-    expect(trace).toContain(status === "completed" ? "Check slide seven." : "something went wrong during the run");
+    expect(trace).toContain(status === "completed" ? "Check slide seven." : PROVIDER_RUN_ERROR_MESSAGES.other);
     expect(trace).not.toContain("Private provider diagnostics.");
     expect(trace).not.toContain("unrelated.txt");
     const alerts = await at.db.select().from(mobilePushEvents).where(eq(mobilePushEvents.userId, at.userId));

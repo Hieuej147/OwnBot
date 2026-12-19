@@ -1,4 +1,4 @@
-import { PROVIDER_RUN_ERROR_MESSAGES, SANDBOX_EGRESS_FIREWALL_MESSAGE } from "@ownbot/contracts";
+import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import type { AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest } from "@ownbot/contracts";
 import type { ActionPermit } from "./interfaces.ts";
 import type { DesktopDispatch, DesktopResult } from "@ownbot/contracts";
@@ -94,12 +94,12 @@ export class AgentStdioError extends Error {
 /** No computer can be reached (provider none, Docker or the supervisor down): nothing ran. Fixed message. */
 export class SandboxUnavailableError extends Error {
   constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed") {
-    super(reason === "egress_firewall_required" ? SANDBOX_EGRESS_FIREWALL_MESSAGE
-      : reason === "skills_snapshot_invalid" ? "The read-only skill snapshot could not be verified or mounted."
-      : reason === "provider_config_invalid" ? "The read-only provider configuration could not be verified or mounted."
+    super(reason === "egress_firewall_required" ? PROVIDER_RUN_ERROR_MESSAGES.egressFirewallRequired
+      : reason === "skills_snapshot_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.skillsSnapshotInvalid
+      : reason === "provider_config_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.providerConfigInvalid
       : reason === "provider_not_installed" ? PROVIDER_RUN_ERROR_MESSAGES.notInstalled
-      : reason === "provider_private_only" ? "This provider or sign-in method requires Private Computer mode."
-      : "the sandbox is unavailable");
+      : reason === "provider_private_only" ? PROVIDER_RUN_ERROR_MESSAGES.providerPrivateOnly
+      : PROVIDER_RUN_ERROR_MESSAGES.sandboxUnavailable);
     this.name = "SandboxUnavailableError";
   }
 }

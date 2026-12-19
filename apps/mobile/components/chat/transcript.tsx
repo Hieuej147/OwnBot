@@ -1,6 +1,6 @@
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
-import { taskReportsByMessage } from "@ownbot/client-core";
+import { providerRetryLabel, subscribeProviderRetry, taskReportsByMessage } from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, FlatList, Text, View, type ListRenderItem, type ListViewToken } from "react-native";
 import { createFramedStore } from "../../lib/chat/framed-store";
@@ -38,8 +38,9 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   const store = useMemo(() => createFramedStore(() => thread.getState().messages, thread.subscribe, scheduleFrame), [thread]);
   const messages = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const running = useSyncExternalStore(thread.subscribe, () => thread.getState().isRunning);
+  const retry = useSyncExternalStore(subscribeProviderRetry, () => providerRetryLabel(threadId));
   const newest = messages.at(-1);
-  const thinking = running && (newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text ||
+  const thinking = running && (retry || newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text ||
     part.type === "tool-call" || part.type === "data"));
   const previous = useRef<ReadonlyMap<string, TranscriptRow>>(new Map());
   const data = useMemo(() => {
@@ -108,9 +109,9 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     ListHeaderComponent={delivery ? <View className="gap-1 rounded-2xl border border-border bg-card p-4">
       <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
       <Text className="text-foreground">{delivery.text}</Text>
-    </View> : thinking ? Thinking : undefined} />;
+    </View> : thinking ? <Thinking label={retry} /> : undefined} />;
 });
 
-function Thinking() {
-  return <Text testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">Thinking…</Text>;
+function Thinking({ label }: { label: string | undefined }) {
+  return <Text testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">{label ?? "Thinking…"}</Text>;
 }

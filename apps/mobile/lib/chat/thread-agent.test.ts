@@ -1,7 +1,8 @@
 /// <reference lib="es2024.promise" />
 
 import type { AppendMessage, ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react-native";
-import { historyRepository, parseThreadHistoryResponse, requestStopRun } from "@ownbot/client-core";
+import { PROVIDER_RETRY_EVENT } from "@ownbot/contracts";
+import { providerRetryLabel, subscribeProviderRetry, historyRepository, parseThreadHistoryResponse, requestStopRun } from "@ownbot/client-core";
 import { describe, expect, test, vi } from "vitest";
 import { createHostRequest, foregroundRequest, type HostRequest } from "../api/host";
 import type { ScheduleFrame } from "./run-stream";
@@ -189,4 +190,38 @@ describe("the mobile chat runtime", () => {
     await dropped;
     expect(agent.completed).toBe(false);
   });
+});
+
+test("mobile replay restores retry status and clears it on the next output", async () => {
+  const stream = runStream();
+  const gate = frameGate();
+  const request = vi.fn<HostRequest>(async () => stream.response);
+  const agent = new ThreadAgent(thread, request, () => runId, vi.fn(), gate.schedule);
+  agent.replay = { runId, startSeq: 17 };
+  const controller = controllerFor(agent, history(user));
+  await controller.__internal_load();
+  const resumed = controller.resume({ parentId: user.id });
+  const retry = Promise.withResolvers<void>();
+  const progress = Promise.withResolvers<void>();
+  const unsubscribe = subscribeProviderRetry(() => {
+    if (providerRetryLabel(thread.id)) retry.resolve();
+    else progress.resolve();
+  });
+  try {
+    stream.write({ type: "RUN_STARTED", threadId: thread.id, runId },
+      { type: "CUSTOM", name: PROVIDER_RETRY_EVENT, value: { attempt: 2 } });
+    await retry.promise;
+    expect(providerRetryLabel(thread.id)).toBe("Reconnecting to the provider… (attempt 2)");
+    stream.write({ type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Back" });
+    await progress.promise;
+    (await gate.frame)();
+    expect(providerRetryLabel(thread.id)).toBeUndefined();
+    stream.write({ type: "TEXT_MESSAGE_END", messageId: replyId }, { type: "RUN_FINISHED", threadId: thread.id, runId });
+    stream.close();
+    await resumed;
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    unsubscribe();
+  }
 });

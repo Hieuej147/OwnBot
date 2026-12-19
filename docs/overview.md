@@ -221,6 +221,11 @@ Every OwnBot tool execution goes through `govern()`. An adapter can execute a ho
 | Execute | For allowed calls, issue a permit. Use the effect ledger where applicable before performing the action. |
 | Resume or finish | Persist results, pending approval, handoff, or failure. Check the current policy on replay. |
 
+When a provider reports a retry, chat shows a reconnecting status until the next text, reasoning, tool, or terminal event.
+Retry notices reset the idle limit. The total run limit still applies. Terminal failures use fixed `RUN_ERROR` messages,
+including separate messages for a busy computer, a lost computer connection, and an unreachable or interrupted external agent.
+A retry notice never makes OwnBot send the turn again. OwnBot repeats a turn only when nothing of it was shown or run.
+
 ### Apply policy
 
 `TOOL_POLICY_MODE=always_allow` is the default and allows calls reaching the final fallback. `rules` denies those calls. The modes share the earlier layers. Explicit rules, a computer-command cap, or an enforced boundary can still decide a call. Eligible remote host tool effects ask before executing at their fallback.

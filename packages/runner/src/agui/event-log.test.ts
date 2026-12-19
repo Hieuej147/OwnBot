@@ -6,6 +6,9 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
+  REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
+  PROVIDER_RUN_ERROR_MESSAGES,
   SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
@@ -96,17 +99,20 @@ describe("toWireEvent", () => {
 
   test.each([
     ["remote", REMOTE_RUN_ERROR_MESSAGE],
+    ["provider", PROVIDER_RUN_ERROR_MESSAGES.other],
     ["refused", REFUSED_RUN_ERROR_MESSAGE],
     ["sandbox_busy", SANDBOX_BUSY_RUN_ERROR_MESSAGE],
   ])("a stored %s RUN_ERROR is sent with its fixed message, whatever the row holds", (code, message) => {
     const row = { type: EventType.RUN_ERROR, message: "SENTINEL-remote-said", code };
     expect(toWireEvent({ type: row.type, payload: row })).toEqual({ type: EventType.RUN_ERROR, message, code });
-    expect(runErrorFrame(code as "remote" | "refused" | "sandbox_busy", "SENTINEL-cause")).toEqual({ type: EventType.RUN_ERROR, message, code });
+    expect(runErrorFrame(code as "remote" | "provider" | "refused" | "sandbox_busy", "SENTINEL-cause")).toEqual({ type: EventType.RUN_ERROR, message, code });
   });
 
-  test("provider and cancelled RUN_ERROR keep their message", () => {
+  test("known provider and remote failures and cancellation keep their message", () => {
     for (const frame of [
-      { type: EventType.RUN_ERROR, message: "provider error: 500 server error", code: "provider" },
+      { type: EventType.RUN_ERROR, message: PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, code: "provider" },
+      { type: EventType.RUN_ERROR, message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, code: "remote" },
+      { type: EventType.RUN_ERROR, message: REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, code: "remote" },
       { type: EventType.RUN_ERROR, message: "cancelled by user", code: "cancelled" },
     ]) {
       expect(toWireEvent({ type: frame.type, payload: frame })).toEqual(frame);

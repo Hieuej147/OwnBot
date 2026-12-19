@@ -1,8 +1,8 @@
 import { MessageRepository } from "@assistant-ui/core/internal";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { queryKeys } from "@ownbot/client-core";
-import { A2UI_ACTIVITY, PROVIDER_RUN_ERROR_MESSAGES, type HtmlPageSurface } from "@ownbot/contracts";
+import { clearProviderRetry, providerRetryLabel, queryKeys, subscribeProviderRetry } from "@ownbot/client-core";
+import { A2UI_ACTIVITY, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, type HtmlPageSurface } from "@ownbot/contracts";
 import { applyThreadContextReset, threadMessagesQuery } from "../lib/threads/history.js";
 import { clearActiveRun, getActiveRun } from "../lib/chat/active-run.js";
 import { createHistoryAdapter } from "./history-adapter.js";
@@ -15,6 +15,7 @@ function messagesResponse(): Response {
 
 afterEach(() => {
   clearActiveRun(THREAD_ID, "run-1");
+  clearProviderRetry(THREAD_ID, "run-1");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -212,6 +213,8 @@ describe("history adapter message cache", () => {
     const encoder = new TextEncoder();
     const frame = (event: object) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
     let pulls = 0;
+    let continueAfterRetry!: () => void;
+    const afterRetry = new Promise<void>((resolve) => { continueAfterRetry = resolve; });
     let markWaiting!: () => void;
     const waiting = new Promise<void>((resolve) => { markWaiting = resolve; });
     let finish!: () => void;
@@ -220,6 +223,11 @@ describe("history adapter message cache", () => {
       async pull(controller) {
         pulls += 1;
         if (pulls === 1) {
+          controller.enqueue(frame({ type: "CUSTOM", name: PROVIDER_RETRY_EVENT, value: {} }));
+          return;
+        }
+        if (pulls === 2) {
+          await afterRetry;
           controller.enqueue(frame({ type: "TEXT_MESSAGE_START", messageId: "assistant-1", role: "assistant" }));
           controller.enqueue(frame({ type: "TEXT_MESSAGE_CONTENT", messageId: "assistant-1", delta: "Hel" }));
           controller.enqueue(encoder.encode(": keepalive\n\n"));
@@ -242,12 +250,21 @@ describe("history adapter message cache", () => {
     await adapter.load();
     const options = { messages: [], runConfig: {}, abortSignal: new AbortController().signal, context: {}, unstable_getMessage: () => undefined } as unknown as Parameters<NonNullable<typeof adapter.resume>>[0];
     const results: { content: readonly unknown[]; status?: unknown }[] = [];
+    const retry = new Promise<void>((resolve) => {
+      const unsubscribe = subscribeProviderRetry(() => {
+        if (providerRetryLabel(THREAD_ID)) { unsubscribe(); resolve(); }
+      });
+    });
     const consumed = (async () => { for await (const result of adapter.resume!(options)) results.push(result as never); })();
 
+    await retry;
+    expect(providerRetryLabel(THREAD_ID)).toBe("Reconnecting to the provider…");
+    continueAfterRetry();
     await waiting;
     // Drain pending microtasks (no timer): every chunk already read has been handled.
     await new Promise((resolve) => setImmediate(resolve));
     expect(results.at(-1)).toMatchObject({ content: [{ type: "text", text: "Hel" }], status: { type: "running" } });
+    expect(providerRetryLabel(THREAD_ID)).toBeUndefined();
 
     finish();
     await consumed;

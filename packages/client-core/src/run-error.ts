@@ -4,6 +4,8 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
+  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
   SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
@@ -98,6 +100,9 @@ const PROVIDER: ReadonlyMap<string, RunErrorDescription> = new Map([
     kind: "unavailable", title: "Provider not installed",
     hint: "The bot's provider CLI is not installed, or its version was replaced by an app update. Install it in Settings → Providers.",
   }],
+  [PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, {
+    kind: "network", title: "Bot computer disconnected", hint: "Try again.",
+  }],
   [PROVIDER_RUN_ERROR_MESSAGES.other, {
     kind: "unavailable", title: "Provider failed",
     hint: "The bot's CLI provider could not finish. Try again; details are in the server log.",
@@ -118,6 +123,12 @@ export function describeRunError(message: string | undefined): RunErrorDescripti
     kind: "timeout", title: "Run stopped after no activity", hint: "The bot was idle for too long. Try again.",
   };
   if (message === REMOTE_RUN_ERROR_MESSAGE) return REMOTE;
+  if (message === REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE) return {
+    kind: "network", title: "External agent unreachable", hint: "Check that the agent is running and that the host can reach it over the network.",
+  };
+  if (message === REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE) return {
+    kind: "network", title: "External agent disconnected", hint: "Try again.",
+  };
   if (message === REFUSED_RUN_ERROR_MESSAGE) return REFUSED;
   if (message === SANDBOX_BUSY_RUN_ERROR_MESSAGE) return {
     kind: "unavailable", title: "This bot is busy with other work.", hint: "Try again in a moment.",

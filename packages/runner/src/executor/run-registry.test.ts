@@ -1,4 +1,5 @@
 import { EventType, type BaseEvent } from "@ag-ui/core";
+import { PROVIDER_RETRY_EVENT } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunEventPipeline } from "./event-pipeline.ts";
@@ -26,16 +27,28 @@ function startRun() {
   return { pipeline, signal, done, runs };
 }
 
-test("progress keeps a run alive past the idle interval, then silence stops it", async () => {
+test("a provider retry keeps a run alive past the idle interval, then silence stops it", async () => {
   const { pipeline, signal, done } = startRun();
   await vi.advanceTimersByTimeAsync(750);
-  await pipeline.emit({ type: EventType.CUSTOM, name: "progress", value: {} } as BaseEvent);
+  await pipeline.emit({ type: EventType.CUSTOM, name: PROVIDER_RETRY_EVENT, value: { attempt: 1 } } as BaseEvent);
   await vi.advanceTimersByTimeAsync(750);
   expect(signal.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(250);
   expect(signal.reason).toBe("idle_timeout");
   await done;
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("provider retries cannot extend the total run limit", async () => {
+  const { pipeline, signal, done } = startRun();
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    await vi.advanceTimersByTimeAsync(750);
+    await pipeline.emit({ type: EventType.CUSTOM, name: PROVIDER_RETRY_EVENT, value: { attempt } } as BaseEvent);
+  }
+  expect(signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(signal.reason).toBe("timeout");
+  await done;
 });
 
 test("waiting for approval suspends idle until the person responds", async () => {

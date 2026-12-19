@@ -91,7 +91,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
                 ))}
                 <LiveSteered />
                 <BotMailbox />
-                <ThreadActivity bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
+                <ThreadActivity threadId={threadId} bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
               </TurnStepsProvider>
               {!taskThread && <RunErrorNotice />}
               {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}

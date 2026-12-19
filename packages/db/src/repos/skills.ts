@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { BOT_SKILLS_LIMIT, SKILL_LIBRARY_LIMIT, redactCliOutput, type SkillFiles, type SkillGithubSource, type SkillSource } from "@ownbot/contracts";
+import { BOT_SKILLS_LIMIT, PROVIDER_RUN_ERROR_MESSAGES, SKILL_LIBRARY_LIMIT, redactCliOutput, type SkillFiles, type SkillGithubSource, type SkillSource } from "@ownbot/contracts";
 import { skillContentDigest, validateSkillFiles, verifySkillPackage } from "../../../contracts/src/skills.node.ts";
 import type { Db, DbTransaction } from "../client.ts";
 import { botBuiltinSkills, botSkills, bots, skillRevisions, skills, users } from "../schema.ts";
@@ -204,7 +204,7 @@ export async function writeBotSkill(db: Db | DbTransaction, scope: BotScope & Sk
 
 export class InvalidSkillSnapshotError extends Error {
   constructor() {
-    super("The bot's pinned skill snapshot could not be verified.");
+    super(PROVIDER_RUN_ERROR_MESSAGES.pinnedSkillsInvalid);
     this.name = "InvalidSkillSnapshotError";
   }
 }

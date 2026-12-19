@@ -359,11 +359,19 @@ export function acpSession(args: readonly string[], options: {
         }
       },
     };
-    const input = new WritableStream<Uint8Array>({ write: (chunk) => process.write(chunk), close: () => process.end() });
+    let transportFailure: unknown;
+    const saveTransportFailure = (error: unknown): never => {
+      transportFailure ??= error;
+      throw error;
+    };
+    const input = new WritableStream<Uint8Array>({
+      write: (chunk) => process.write(chunk).catch(saveTransportFailure),
+      close: () => process.end(),
+    });
     const stdout = process.stdout[Symbol.asyncIterator]();
     const output = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        const next = await stdout.next();
+        const next = await stdout.next().catch(saveTransportFailure);
         if (next.done) controller.close();
         else controller.enqueue(next.value);
       },
@@ -401,7 +409,7 @@ export function acpSession(args: readonly string[], options: {
         try {
           setup = await signedIn(() => connection.request<Setup>("session/load", { sessionId: resumed, cwd: WORKSPACE, mcpServers }));
         } catch (error) {
-          if (sandboxFailure(error) || start.signal.aborted) throw error;
+          if (transportFailure !== undefined || sandboxFailure(error) || start.signal.aborted) throw error;
           if (options.reportsMcpLoadFailure && mcpLoadFailure(error)) throw error;
           throw new CliSessionMissingError();
         }
@@ -425,6 +433,7 @@ export function acpSession(args: readonly string[], options: {
         }, options.askingMode);
       }
     } catch (error) {
+      error = transportFailure ?? error;
       if (!restarted && !start.signal.aborted && authRequired(error) && await process.hasSignInFile) {
         await closeForRestart(process);
       } else {
@@ -481,9 +490,10 @@ export function acpSession(args: readonly string[], options: {
           events.push({ type: "done" });
           events.close();
         }).catch((error: unknown) => events.fail(
-          options.reportsMcpLoadFailure && (mcpFailed || mcpLoadFailure(error)) ? new Error(PROVIDER_RUN_ERROR_MESSAGES.mcpLoad)
+          transportFailure ?? (options.reportsMcpLoadFailure && (mcpFailed || mcpLoadFailure(error))
+            ? new Error(PROVIDER_RUN_ERROR_MESSAGES.mcpLoad)
             // Antigravity loads a session whose history is gone and fails only its first prompt.
-            : firstOfLoaded && historyLost(error) ? new CliSessionMissingError() : error,
+            : firstOfLoaded && historyLost(error) ? new CliSessionMissingError() : error),
         ));
         try {
           yield* events.drain();

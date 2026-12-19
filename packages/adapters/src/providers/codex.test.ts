@@ -1,0 +1,77 @@
+import { AgentStdioError, type ProviderEvent } from "@ownbot/adapter-kit";
+import { expect, test, vi } from "vitest";
+import { codexSession } from "./codex.ts";
+import { eventQueue } from "./queue.ts";
+
+async function openCodex(turnFrames: (send: (frame: object) => void) => void) {
+  const stdout = eventQueue<Uint8Array>();
+  const send = (frame: object) => stdout.push(Buffer.from(`${JSON.stringify(frame)}\n`));
+  const signal = new AbortController().signal;
+  const session = await codexSession({
+    signal,
+    tools: { list: [], call: vi.fn(), mcp: { token: "unused", request: vi.fn() } },
+    launch: async () => ({
+      stdout: stdout.drain(),
+      stderr: (async function* () {})(),
+      exited: Promise.resolve(null),
+      end: async () => { stdout.close(); },
+      kill: () => stdout.close(),
+      async write(data) {
+        const { id, method } = JSON.parse(data.toString());
+        if (id === undefined) return;
+        if (method === "thread/start") send({ id, result: { thread: { id: "thread" } } });
+        else if (method === "turn/start") {
+          send({ id, result: { turn: { id: "turn" } } });
+          send({ method: "turn/started", params: { threadId: "thread", turn: { id: "turn" } } });
+          turnFrames(send);
+        } else send({ id, result: {} });
+      },
+    }),
+  });
+  const events: ProviderEvent[] = [];
+  const run = async () => {
+    try {
+      for await (const event of session.turn({ text: "Hello", signal })) events.push(event);
+    } finally {
+      await session.close();
+    }
+  };
+  return { run, events, stdout };
+}
+
+test("Codex retries only the running turn and tolerates missing or malformed fields", async () => {
+  const { run, events } = await openCodex((send) => {
+    const notify = (params: object) => send({ method: "error", params });
+    notify({ threadId: "another", turnId: "turn", willRetry: true });
+    notify({ threadId: "thread", turnId: "another", willRetry: true });
+    notify({ threadId: "thread", willRetry: true });
+    notify({ threadId: "thread", turnId: "turn", willRetry: "true" });
+    notify({ threadId: "thread", turnId: "turn", willRetry: true, error: { codexErrorInfo: 7 } });
+    send({ method: "item/agentMessage/delta", params: { threadId: "thread", turnId: "turn", delta: "Hello back" } });
+    send({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+  });
+  await run();
+  expect(events.slice(1)).toEqual([{ type: "retrying" }, { type: "text", delta: "Hello back" }, { type: "done" }]);
+});
+
+test.each([
+  ["usageLimitExceeded", "limit", false],
+  ["rateLimitExceeded", "rateLimit", true],
+  ["unauthorized", "signIn", false],
+  ["modelNotFound", "model", true],
+  [{ responseStreamDisconnected: { httpStatusCode: 503 } }, "unavailable", false],
+] as const)("Codex keeps a typed %j failure from completion or the final notice", async (codexErrorInfo, cause, fromNotice) => {
+  const error = { codexErrorInfo, message: "Provider error detail" };
+  const { run, events } = await openCodex((send) => {
+    if (fromNotice) send({ method: "error", params: { threadId: "thread", turnId: "turn", willRetry: false, error } });
+    send({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "failed", error: fromNotice ? null : error } } });
+  });
+  await expect(run()).rejects.toMatchObject({ cause, message: error.message });
+  expect(events.map(({ type }) => type)).toEqual(["session"]);
+});
+
+test("Codex preserves a disconnected stdio stream during its turn", async () => {
+  const failure = new AgentStdioError("connection_lost");
+  const { run, stdout } = await openCodex(() => stdout.fail(failure));
+  await expect(run()).rejects.toBe(failure);
+});

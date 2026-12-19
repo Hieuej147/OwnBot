@@ -1,3 +1,5 @@
+import { PROVIDER_RETRY_EVENT } from "@ownbot/contracts";
+
 /** An AG-UI frame as the event pipeline handles it: its type and its fields. */
 export interface Frame {
   type: string;
@@ -136,7 +138,7 @@ export function coalesceDeltas(frames: readonly Frame[]): Frame[] {
   const open = new Map<string, { index: number; scopes: string[] }>();
 
   const touch = (frame: Frame): void => {
-    if (!SCOPED_TYPES.has(frame.type)) {
+    if (!SCOPED_TYPES.has(frame.type) || (frame.type === "CUSTOM" && frame.name === PROVIDER_RETRY_EVENT)) {
       open.clear();
       return;
     }

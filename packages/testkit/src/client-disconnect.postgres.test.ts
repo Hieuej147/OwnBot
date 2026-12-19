@@ -1,3 +1,4 @@
+import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import fc from "fast-check";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { and, desc, eq } from "drizzle-orm";
@@ -348,7 +349,7 @@ describe.skipIf(!enabled)("client disconnects mid-stream (real HTTP + real SDK)"
     const run = await waitForRunTerminal(threadId);
     expect(run?.status).toBe("failed");
     const error = await storedRunError(threadId);
-    expect(error).toMatchObject({ message: "provider error: 401 unauthorized", code: "provider" });
+    expect(error).toMatchObject({ message: PROVIDER_RUN_ERROR_MESSAGES.signIn, code: "provider" });
     expect(JSON.stringify(error)).not.toContain("sk-test-secret");
   });
 });

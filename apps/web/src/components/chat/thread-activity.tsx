@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+import { providerRetryLabel, subscribeProviderRetry } from "@ownbot/client-core";
 import { useAuiState } from "@assistant-ui/react";
 import { useQuery } from "@tanstack/react-query";
 import { workerStatus } from "../../api/notifications";
@@ -16,23 +18,25 @@ const TOOL_LABELS: Record<string, string> = {
 const VERBS: Record<string, string> = { list: "Listing", get: "Fetching", search: "Searching", create: "Creating", update: "Updating", delete: "Deleting", send: "Sending", read: "Reading", fetch: "Fetching", check: "Checking" };
 
 /** Live activity below the current run until its steps row takes over. */
-export default function ThreadActivity({ bot, motion, waitingApproval }: {
+export default function ThreadActivity({ bot, motion, waitingApproval, threadId }: {
   bot: Pick<BotRecord, "id" | "avatar" | "color">;
+  threadId?: string | undefined;
   motion?: AvatarMotionId | undefined;
   waitingApproval?: boolean | undefined;
 }) {
   const running = useAuiState((state) => state.thread.isRunning);
   const messages = useAuiState((state) => state.thread.messages);
   const hasActiveSteps = useHasActiveTurnSteps();
-  if (hasActiveSteps) return null;
+  const retry = useSyncExternalStore(subscribeProviderRetry, () => running ? providerRetryLabel(threadId) : undefined, () => undefined);
+  if (hasActiveSteps && !retry) return null;
   const activity = threadActivityParts(messages, running, waitingApproval);
   const { hasParts, active, writing, waiting } = activity;
   const last = messages.at(-1);
-  if (!waiting && (!running || (last?.role === "assistant" && last.status.type === "requires-action"))) return null;
+  if (!waiting && (!running || (!retry && last?.role === "assistant" && last.status.type === "requires-action"))) return null;
   const avatarMotion = waiting ? "waiting" : motion ?? activity.motion;
-  if (!hasParts && !waiting) return <Waiting bot={bot} motion={avatarMotion} />;
-  let label = waiting ? "Waiting for you…" : writing ? "Writing…" : "Thinking…";
-  if (!waiting && active) {
+  if (!hasParts && !waiting && !retry) return <Waiting bot={bot} motion={avatarMotion} />;
+  let label = retry ?? (waiting ? "Waiting for you…" : writing ? "Writing…" : "Thinking…");
+  if (!retry && !waiting && active) {
     const target = storedCallTarget({ name: active.toolName, arguments: active.argsText });
     const mcp = mcpToolLabel(target.name);
     const composio = composioToolLabel(target.name, { result: active.result });
@@ -42,7 +46,7 @@ export default function ThreadActivity({ bot, motion, waitingApproval }: {
       : TOOL_LABELS[target.name] ?? (composio ? `${composio.toolkit} · ${composio.tool}` : mcp ? `${mcp.server} · ${mcp.tool}` : fallback);
   }
   return <div role="status" aria-live="polite" aria-atomic="true" className="my-3 flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-    <Avatar bot={bot} size="sm" className="size-6" motion={avatarMotion} />
+    {!hasActiveSteps && <Avatar bot={bot} size="sm" className="size-6" motion={avatarMotion} />}
     <span className="min-w-0 break-words font-medium">{label}</span>
   </div>;
 }

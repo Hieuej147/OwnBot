@@ -4,10 +4,12 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
+  REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
+  PROVIDER_RUN_ERROR_MESSAGES,
   SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
 } from "@ownbot/contracts";
-import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import { describeRunError } from "./run-error.ts";
 
 describe("describeRunError", () => {
@@ -67,6 +69,14 @@ describe("describeRunError", () => {
     const description = describeRunError(message);
     expect(description).toMatchObject({ title, kind });
     expect(description.hint).not.toBe(message);
+  });
+
+  it.each([
+    [PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, "Bot computer disconnected", "Try again."],
+    [REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, "External agent disconnected", "Try again."],
+    [REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, "External agent unreachable", "Check that the agent is running and that the host can reach it over the network."],
+  ])("gives a specific title and hint for %j", (message, title, hint) => {
+    expect(describeRunError(message)).toEqual({ kind: "network", title, hint });
   });
 
   it("describes each fixed provider failure of a CLI bot", () => {

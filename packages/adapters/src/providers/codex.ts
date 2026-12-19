@@ -1,4 +1,4 @@
-import { CODEX_CONFIG_FLAGS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
+import { CODEX_CONFIG_FLAGS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
 import { createHash } from "node:crypto";
 import { isOwnBotMcpTool } from "../provider-mcp.ts";
 import { RpcError, rpcPeer } from "./json-rpc.ts";
@@ -21,6 +21,33 @@ type Item = {
   result?: unknown;
   error?: unknown;
 };
+
+function turnError(value: unknown): { cause?: ProviderTurnError["cause"]; message?: string } {
+  if (!value || typeof value !== "object") return {};
+  const fields = value as Record<string, unknown>;
+  const message = typeof fields.message === "string" && fields.message ? fields.message.slice(0, 500) : undefined;
+  const info = fields.codexErrorInfo;
+  switch (info) {
+    case "usageLimitExceeded": return { cause: "limit", message };
+    case "rateLimitExceeded": return { cause: "rateLimit", message };
+    case "unauthorized": return { cause: "signIn", message };
+    case "modelNotFound": return { cause: "model", message };
+    case "serverOverloaded":
+    case "internalServerError": return { cause: "unavailable", message };
+  }
+  if (info && typeof info === "object") {
+    const [entry, extra] = Object.entries(info);
+    if (entry && !extra && ["httpConnectionFailed", "responseStreamConnectionFailed",
+      "responseStreamDisconnected", "responseTooManyFailedAttempts"].includes(entry[0])) {
+      const detail: unknown = entry[1];
+      const status = detail && typeof detail === "object" && "httpStatusCode" in detail ? detail.httpStatusCode : undefined;
+      if (status === 429) return { cause: "rateLimit", message };
+      if (status === 401) return { cause: "signIn", message };
+      if (status == null || (typeof status === "number" && status >= 500 && status < 600)) return { cause: "unavailable", message };
+    }
+  }
+  return { message };
+}
 
 function stepOf(item: Item) {
   switch (item.type) {
@@ -73,6 +100,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   let sequence = 0;
   let operation: "manual" | "auto" | undefined;
   let runningTurn: string | undefined;
+  let lastTurnError: ReturnType<typeof turnError> | undefined;
   let interrupt: (() => void) | undefined;
   const compactionItems = new Set<string>();
   let legacyCompaction = false;
@@ -120,7 +148,13 @@ export const codexSession: ProviderSessionFactory = async (start) => {
       throw new RpcError(-32601, "not supported");
     },
     onNotification(method, params) {
-      if (!ours(params) || !operation) return;
+      if (!threadId || !ours(params) || !operation) return;
+      if (method === "error") {
+        if (!runningTurn || params.turnId !== runningTurn) return;
+        if (params.willRetry === true && operation === "auto") events.push({ type: "retrying" });
+        if (params.willRetry === false) lastTurnError = turnError(params.error);
+        return;
+      }
       if (method === "turn/started") {
         const id = (params.turn as { id?: string } | undefined)?.id;
         if (id && !runningTurn) {
@@ -199,8 +233,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           else events.push(sample);
         }
       } else if (method === "turn/completed") {
-        const turn = params.turn as { id?: string; status?: string } | undefined;
-        if (turn?.id !== runningTurn) return;
+        const turn = params.turn as { id?: string; status?: string; error?: unknown } | undefined;
+        if (!runningTurn || turn?.id !== runningTurn) return;
         const status = turn?.status;
         if (usage) events.push({ type: "usage", usage });
         if (legacyCompaction && compactionItems.size === 0) {
@@ -211,12 +245,15 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           events.push({ type: "done" });
           events.close();
         } else {
-          events.fail(new Error(`Codex turn ${status ?? "ended"}`));
+          const completed = turnError(turn.error);
+          const cause = completed.cause ?? lastTurnError?.cause;
+          const message = completed.message ?? lastTurnError?.message ?? `Codex turn ${status ?? "ended"}`;
+          events.fail(cause ? new ProviderTurnError(cause, message) : new Error(message));
         }
       }
     },
   });
-  void peer.closed.then(() => events.fail(new Error("Codex exited")));
+  void peer.closed.then((error) => events.fail(error));
 
   try {
     await peer.request("initialize", {
@@ -276,6 +313,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
     legacyCompaction = false;
     legacyUsage = undefined;
     usage = undefined;
+    lastTurnError = undefined;
     items.clear();
     nativeRequests.clear();
     permissionItems.clear();

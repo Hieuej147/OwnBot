@@ -31,13 +31,22 @@ function stepOf(item: Item) {
 }
 
 /** The CLI's stdio as the SDK's transport: its stdout as text, frames written to its stdin. */
-function transport(process: ProviderProcess): DuplexTransport {
+function transport(process: ProviderProcess, closed: (error: unknown) => void): DuplexTransport {
   return {
     incoming: (async function* () {
       const decoder = new TextDecoder();
-      for await (const chunk of process.stdout) yield decoder.decode(chunk, { stream: true });
+      try {
+        for await (const chunk of process.stdout) yield decoder.decode(chunk, { stream: true });
+      } catch (error) {
+        closed(error);
+        throw error;
+      }
+      closed(new Error("Muse exited"));
     })(),
-    write: (chunk) => process.write(chunk),
+    write: (chunk) => process.write(chunk).catch((error: unknown) => {
+      closed(error);
+      throw error;
+    }),
     close: async () => { await process.end().catch(() => {}); },
   };
 }
@@ -71,8 +80,12 @@ function nativeOf(subject: ApprovalSubject | undefined, item?: Item) {
 export const museSession: ProviderSessionFactory = async (start) => {
   const answers = permissionAnswers(false);
   const process = await start.launch(["serve", "--trust-workspace", "--disable-sandbox"], start.signal, { relay: !start.noTools });
-  const connection = new Connection(transport(process));
+  let transportFailure: unknown;
   let events = eventQueue<ProviderEvent>();
+  const connection = new Connection(transport(process, (error) => {
+    transportFailure ??= error;
+    events.fail(transportFailure);
+  }));
   let turnId: string | undefined;
   let manual = false;
   let compactTurnId: string | undefined;
@@ -157,7 +170,6 @@ export const museSession: ProviderSessionFactory = async (start) => {
       }
     }
   });
-  void process.exited.then(() => events.fail(new Error("Muse exited")));
 
   async function approve(approval: Approval): Promise<void> {
     const requirement = approval.currentRequirementId;
@@ -196,7 +208,7 @@ export const museSession: ProviderSessionFactory = async (start) => {
       try {
         await connection.command("session/resume", { sessionId, config, excludeItems: true }, { maxAttempts: 1 });
       } catch {
-        throw new CliSessionMissingError();
+        throw transportFailure ?? new CliSessionMissingError();
       }
       const { status, effectiveMode } = await connection.command("session/setApprovalMode", {
         sessionId, mode: ASKING_APPROVAL_MODE,
@@ -216,13 +228,14 @@ export const museSession: ProviderSessionFactory = async (start) => {
     }
   } catch (error) {
     process.kill();
-    throw error;
+    throw transportFailure ?? error;
   }
   let first = true;
 
   return {
     async *compact(signal) {
       signal.throwIfAborted();
+      if (transportFailure !== undefined) throw transportFailure;
       manual = true;
       manualTerminal = false;
       manualUsage = undefined;
@@ -254,6 +267,8 @@ export const museSession: ProviderSessionFactory = async (start) => {
         const ack = await connection.command("session/compact", { sessionId }, { commandId: turnId, maxAttempts: 1 });
         if (ack.status !== "accepted") throw new Error("Muse found no context to compact");
         yield* compaction.drain();
+      } catch (error) {
+        throw transportFailure ?? error;
       } finally {
         signal.removeEventListener("abort", interrupt);
         finishManual = undefined;
@@ -262,6 +277,7 @@ export const museSession: ProviderSessionFactory = async (start) => {
       }
     },
     async *turn({ text, signal }) {
+      if (transportFailure !== undefined) throw transportFailure;
       events = eventQueue<ProviderEvent>();
       usage = undefined;
       items.clear();
@@ -290,7 +306,7 @@ export const museSession: ProviderSessionFactory = async (start) => {
         ...(start.thinkingLevel ? { reasoningEffort: start.thinkingLevel } : {}),
       }, { commandId: id, maxAttempts: 1 }).then((ack) => {
         if (ack.turnId !== id) throw new Error("Muse started another turn");
-      }).catch((error: unknown) => events.fail(error));
+      }).catch((error: unknown) => events.fail(transportFailure ?? error));
       try {
         yield* events.drain();
       } finally {

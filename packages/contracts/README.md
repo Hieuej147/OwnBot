@@ -27,6 +27,10 @@ The server resolves the key's user and their current role and resource grants on
 
 ## Client endpoints and contracts
 
+Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a value matching
+`ProviderRetrySchema`. The optional attempt counts describe the provider's retry. Subsequent
+text, reasoning, tool, or terminal frames clear the status for that run.
+
 | Method and path | Contract |
 | --- | --- |
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |

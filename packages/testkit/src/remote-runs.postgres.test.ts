@@ -4,7 +4,7 @@ import { FakeArtifactStore } from "@ownbot/adapters";
 import { and, eq } from "drizzle-orm";
 import { from, lastValueFrom, toArray } from "rxjs";
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
-import { A2UI_CATALOG, UI_SHOWN_NOTE, REFUSED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, backgroundJobKey, readA2uiActivity } from "@ownbot/contracts";
+import { A2UI_CATALOG, UI_SHOWN_NOTE, REFUSED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, backgroundJobKey, readA2uiActivity } from "@ownbot/contracts";
 import {
   type Db,
   deleteUsersByIds,
@@ -409,7 +409,7 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
       expect(await (await local.app.request(`/api/threads/${threadId}/events`, { headers: { ...asUser(userId) } })).text()).toBe(logged);
 
       const again = await run({ userId, botId, threadId }, local);
-      expect(again.frames.at(-1)).toMatchObject({ type: "RUN_ERROR", code: "remote", message: REMOTE_RUN_ERROR_MESSAGE });
+      expect(again.frames.at(-1)).toMatchObject({ type: "RUN_ERROR", code: "remote", message: REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE });
       const after = await messagesOf(userId, threadId, local);
       expect(after.slice(0, history.length)).toEqual(history);
       expect(after.slice(history.length).map((entry) => entry.role)).toEqual(["user"]);
@@ -540,7 +540,7 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
         const { threadId, frames } = await run({ userId, botId }, own);
         await verified(frames);
         expect(frames.slice(1).map((frame) => frame.type)).toEqual(["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_ERROR"]);
-        expect(frames.at(-1)).toMatchObject({ code: "remote" });
+        expect(frames.at(-1)).toMatchObject({ code: "remote", message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE });
         expect((await messagesOf(userId, threadId, own)).find((entry) => entry.id === "cut-1")?.content).toBe("Half an ans");
       } finally {
         await own.close();

@@ -6,7 +6,8 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   MESSAGE_LINKED_EVENT,
   REFUSED_RUN_ERROR_MESSAGE,
-  REMOTE_RUN_ERROR_MESSAGE,
+  remoteRunErrorMessage,
+  providerRunErrorMessage,
   SANDBOX_BUSY_RUN_ERROR_MESSAGE,
   TIMEOUT_RUN_ERROR_MESSAGE,
   OWNBOT_EVENT_PREFIX,
@@ -58,9 +59,8 @@ const LEGACY_EVENT_TYPES: ReadonlySet<string> = new Set(INTERNAL_EVENT_TYPES);
  * The frame a client receives for a stored event, or null when it is not sent: OwnBot's own
  * events, rows from before the log stored AG-UI, and REASONING_ENCRYPTED_VALUE (provider state,
  * private: only ever sent back to the provider or agent that gave it). RUN_STARTED goes out without its stored
- * `input`. A RUN_ERROR of code "interrupted", "timeout", "remote", "refused" or "sandbox_busy" goes out with its fixed message, and one
- * whose code is none of those nor "provider" nor "cancelled" with the fixed internal message,
- * whatever the row holds (rows from before that rule kept the raw error).
+ * `input`. Known error codes use their fixed public messages, including when reading rows
+ * that predate error normalization.
  * Used for live emission, so what a client saw is what the log replays.
  */
 export function toWireEvent(stored: { type: string; payload: unknown }): BaseEvent | null {
@@ -85,10 +85,12 @@ export function toWireEvent(stored: { type: string; payload: unknown }): BaseEve
         ? IDLE_TIMEOUT_RUN_ERROR_MESSAGE : TIMEOUT_RUN_ERROR_MESSAGE;
       return { ...frame, message } as BaseEvent;
     }
-    if (code === "remote") return { ...frame, message: REMOTE_RUN_ERROR_MESSAGE } as BaseEvent;
+    const message = "message" in frame ? frame.message : undefined;
+    if (code === "remote") return { ...frame, message: remoteRunErrorMessage(message) } as BaseEvent;
+    if (code === "provider") return { ...frame, message: providerRunErrorMessage(message) } as BaseEvent;
     if (code === "refused") return { ...frame, message: REFUSED_RUN_ERROR_MESSAGE } as BaseEvent;
     if (code === "sandbox_busy") return { ...frame, message: SANDBOX_BUSY_RUN_ERROR_MESSAGE } as BaseEvent;
-    if (code !== "provider" && code !== "cancelled") {
+    if (code !== "cancelled") {
       return { ...frame, message: INTERNAL_RUN_ERROR_MESSAGE } as BaseEvent;
     }
   }

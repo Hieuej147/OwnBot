@@ -156,7 +156,8 @@ export async function guardedRequest(input: GuardedRequestInput): Promise<Guarde
     });
     request.once("error", (error) => {
       clearTimeout(timer);
-      reject(failureOf(error, input.signal, "connect_failed"));
+      const code = (error as NodeJS.ErrnoException).code;
+      reject(failureOf(error, input.signal, code?.startsWith("HPE_") ? "unexpected_response" : "connect_failed"));
     });
     if (input.onRequestSent) request.once("finish", input.onRequestSent);
     request.end(input.binaryBody ?? input.body);
