@@ -43,7 +43,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
 | `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Resolved and archived each return at most 50 tasks. |
-| `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in chat. |
+| `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in response to a person in a private chat. |
 | `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
 | `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
@@ -68,7 +68,7 @@ Both chat lists include `unread` on each thread. Current chat history supplies `
 
 Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
 
-A scheduled task continuation uses the existing `working` display status while idle. `TaskSchema` includes optional nullable `continueAt` and `continueNote` fields for the scheduled time and next-step note. Send the `continue` task action to move a pending wake-up to now or `stop` to cancel it when no run is live. The governed `task_continue` tool uses `TaskContinueInputSchema` and a `task.continue` background job admits the next turn.
+A scheduled task continuation shows `working` while idle unless a pending request gives it `needs_input` status. `TaskSchema` includes optional nullable `continueAt` and `continueNote` fields for the scheduled time and next-step note. Send the `continue` task action to make a pending wake-up due immediately or `stop` to cancel it when no run is live. The governed `task_continue` tool uses `TaskContinueInputSchema` and a `task.continue` background job admits the next turn.
 
 ## Chat files
 

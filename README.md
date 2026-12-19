@@ -87,6 +87,10 @@ Use the group’s **Work** panel to see pending tasks and actions waiting for yo
 
 See [Groups](docs/groups.md) and [Members](docs/members.md).
 
+## Run work in a task
+
+Use **New task** in **Tasks** or ask a bot in chat to take on work you want to come back to. See [Tasks](docs/tasks.md) for saving work for later, checking progress, and reviewing results.
+
 ## Put work on a schedule
 
 Create a routine from a bot’s **Routines** settings. Enter a task and choose a preset or cron expression. Pick a timezone, test it with **Run now**, and review its history. You can also schedule work in a group or use signed webhook, GitHub, or messaging triggers where configured.

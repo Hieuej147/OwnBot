@@ -55,7 +55,9 @@ The supervisor checks the firewall with a short-lived probe container before it 
 
 ## Work in the browser, shell, and desktop
 
-A computer starts with its workspace, shell, and provider CLI. The desktop and Chromium start on first use by a browser or desktop tool, **Open screen**, **Take control**, or Teach. The first such action waits a few seconds longer. The desktop then runs until the computer stops. Terminal and Files can use a running computer while the desktop is off.
+A computer starts with its workspace and shell, and includes the provider CLI for agent sessions. The desktop and Chromium start when a browser or desktop tool, a screen action, or Teach needs them. The first such action waits a few seconds longer. The desktop then runs until the computer stops. **Terminal** and **Files** can use a running computer while the desktop is off.
+
+One conversation at a time uses a bot's browser and desktop. Other chats and tasks can keep working with shell and file operations, subject to the [computer's session and tool profile limits](configuration.md#enable-bot-computers).
 
 | Task | Tool or panel |
 | --- | --- |
@@ -73,7 +75,7 @@ The **Activity** tab shows recent shell commands recorded for this bot, includin
 
 ## View or take over a screen
 
-Open **Computer** and select **Screen**. The preview connects when the desktop is running. While the bot is working without a screen, select **Open screen** to start it. Expand the screen for a larger viewer. A control session adds input, and terminal access is available when your grant permits it.
+Open **Computer** and select **Screen**. The preview connects when the desktop is running. While the bot is working without a screen, select **Open screen** or **Take control** to start it. Expand the screen for a larger viewer. A control session adds input, and terminal access is available when your grant permits it.
 
 If a bot requests a takeover, open the request, take control, and perform the step. Use the completion or skip action to return control. After a replacement, the panel follows the new computer's desktop status. Keep screen URLs private.
 
