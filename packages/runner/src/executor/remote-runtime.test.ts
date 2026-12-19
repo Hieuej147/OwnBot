@@ -106,6 +106,14 @@ describe("remote host tool continuation", () => {
     expect(exchange.outbound.at(-1)?.type).toBe("RUN_FINISHED");
   });
 
+  test("sends an approved result once when the resumed run calls another tool", async () => {
+    const approved = { role: "tool" as const, id: "result-first", toolCallId: "first", text: "Result" };
+    const exchange = scenario([started, ...calls.filter(({ toolCallId }) => toolCallId === "second"), finished], "ui_show", undefined, { messages: [approved] });
+    await exchange.run();
+    const next = JSON.parse(exchange.receive.mock.calls[1]![0].body!);
+    expect(next.messages.map(({ id }: { id: string }) => id)).toEqual(["result-first", "result-second"]);
+  });
+
   test("enforces the configured host tool round limit before executing excess calls", async () => {
     const secondRound = calls.map((call) => ({ ...call, toolCallId: `next-${call.toolCallId}` }));
     const exchange = scenario([started, ...calls, finished], "ui_show", undefined, undefined, {

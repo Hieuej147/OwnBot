@@ -345,7 +345,9 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
             if (waiting) return frames(terminal);
             const steered = await input.takeRemoteSteers?.();
             if (requested.length === 0 && !steered) return frames(terminal);
-            messages = [...input.messages, ...await remoteTools.messages()];
+            // A resumed run opens with the approved result, which is also one of this run's own messages.
+            const opening = new Set(input.messages.map(({ id }) => id));
+            messages = [...input.messages, ...(await remoteTools.messages()).filter(({ id }) => !opening.has(id))];
             modern = ingress.modern;
           } catch (error) {
             return fail(error);
