@@ -314,7 +314,7 @@ function ServersGroup({
   const [adding, setAdding] = useState(false);
   return (
     <Group title="MCP servers">
-      <p className="text-xs text-muted-foreground">Yours, across all bots. Each tool asks before it runs until you choose Always allow.</p>
+      <p className="text-xs text-muted-foreground">Yours, across all bots. An external agent asks before a tool changes something. A CLI bot runs it unless a permission rule stops it.</p>
       {!servers && <ListStatus failed={failed} what="your MCP servers" />}
       {servers && servers.length > 0 && (
         <ul className="grid gap-2">
