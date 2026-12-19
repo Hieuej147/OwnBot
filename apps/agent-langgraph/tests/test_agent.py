@@ -110,3 +110,145 @@ async def test_native_approval_resumes_with_denied_result():
         }])
         assert any(event.get("content") == "Simulated deletion denied." for event in denied)
         assert denied[-1]["type"] == "RUN_FINISHED"
+
+
+def host_result(call_id, content="shown"):
+    return {"id": f"result-{call_id}", "role": "tool", "toolCallId": call_id, "content": content}
+
+
+def next_user(content="Continue with this new request"):
+    return {"id": "next-question", "role": "user", "content": content}
+
+
+async def test_host_result_before_a_user_message_is_reconciled():
+    call = tool_call("ui_show", "call", {})
+    async with client([AIMessage(content="", tool_calls=[call]), AIMessage(content="Handled both.")]) as agent:
+        assert (await post(agent, messages=[USER], tools=[HOST_TOOL]))[-1]["type"] == "RUN_FINISHED"
+        events = await post(agent, run="steered", tools=[HOST_TOOL], messages=[
+            USER, assistant_with_call("ui_show", "call", {}), host_result("call"), next_user(),
+        ])
+    assert any(event.get("delta") == "Handled both." for event in events)
+    assert events[-1]["type"] == "RUN_FINISHED"
+
+
+async def test_abandoned_host_call_absent_from_transcript_is_settled():
+    call = tool_call("ui_show", "call", {})
+    async with client([AIMessage(content="", tool_calls=[call]), AIMessage(content="New turn.")]) as agent:
+        await post(agent, messages=[USER], tools=[HOST_TOOL])
+        events = await post(agent, run="new-turn", messages=[USER, next_user()])
+    assert any(event.get("delta") == "New turn." for event in events)
+    assert events[-1]["type"] == "RUN_FINISHED"
+
+
+async def test_parallel_host_calls_keep_real_results_and_close_only_missing_calls():
+    calls = [tool_call("ui_show", id, {}) for id in ("answered", "missing")]
+    replay = assistant_with_call("ui_show", "answered", {})
+    replay["toolCalls"] += assistant_with_call("ui_show", "missing", {})["toolCalls"]
+    seen = []
+
+    class RecordingModel(FakeModel):
+        async def _astream(self, messages, *args, **kwargs):
+            seen.append([(message.type, getattr(message, "tool_call_id", None), message.content)
+                         for message in messages])
+            async for chunk in super()._astream(messages, *args, **kwargs):
+                yield chunk
+
+    app = build_app(settings=AgentSettings(token=TOKEN), checkpointer=InMemorySaver(),
+                    model=RecordingModel(responses=[AIMessage(content="", tool_calls=calls), AIMessage(content="Done.")]))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as agent:
+        await post(agent, tools=[HOST_TOOL], messages=[USER])
+        events = await post(agent, run="partial", tools=[HOST_TOOL], messages=[
+            USER, replay, host_result("answered"), next_user(),
+        ])
+    assert events[-1]["type"] == "RUN_FINISHED"
+    first, second, user = seen[-1][-3:]
+    assert first == ("tool", "answered", "shown")
+    assert second[:2] == ("tool", "missing")
+    assert "effect is unknown" in second[2]
+    assert user[0] == "human"
+
+
+async def test_new_turn_closes_native_approval_without_running_the_action():
+    call = tool_call("delete_note", "delete", {"title": "Test"})
+    async with client([AIMessage(content="", tool_calls=[call]), AIMessage(content="New turn.")],
+                      require_approval=True) as agent:
+        first = await post(agent, messages=[USER])
+        [approval] = first[-1]["outcome"]["interrupts"]
+        replay = assistant_with_call("delete_note", "delete", {"title": "Test"})
+        events = await post(agent, run="abandon", messages=[USER, replay, next_user()])
+        late = await post(agent, run="late", messages=[USER, replay], resume=[
+            {"interruptId": approval["id"], "status": "resolved", "payload": {"approved": True}},
+        ])
+    assert events[-1]["type"] == "RUN_FINISHED"
+    assert any(event.get("delta") == "New turn." for event in events)
+    assert all(event.get("content") != "Simulated deletion of Test." for event in events + late)
+    assert late[-1]["type"] == "RUN_ERROR"
+
+
+async def test_restart_with_approval_returns_actionable_error_and_allows_a_new_turn():
+    call = tool_call("delete_note", "delete", {"title": "Test"})
+    async with client([AIMessage(content="", tool_calls=[call])], require_approval=True) as agent:
+        interrupted = await post(agent, messages=[USER])
+        [approval] = interrupted[-1]["outcome"]["interrupts"]
+    async with client([AIMessage(content="New turn.")], require_approval=True) as agent:
+        stale = await post(agent, run="stale", messages=[USER], resume=[
+            {"interruptId": approval["id"], "status": "resolved", "payload": {"approved": True}},
+        ])
+        fresh = await post(agent, run="fresh", messages=[USER, next_user()])
+    assert stale[-1]["code"] == "approval_unavailable"
+    assert "new message" in stale[-1]["message"].lower()
+    assert fresh[-1]["type"] == "RUN_FINISHED"
+
+
+async def test_resume_rejects_wrong_partial_and_non_boolean_approval():
+    calls = [tool_call("delete_note", id, {"title": id}) for id in ("one", "two")]
+    async with client([AIMessage(content="", tool_calls=calls), AIMessage(content="No changes.")],
+                      require_approval=True) as agent:
+        interrupted = await post(agent, messages=[USER])
+        first, second = interrupted[-1]["outcome"]["interrupts"]
+        answers = [{"interruptId": approval["id"], "status": "resolved", "payload": {"approved": False}}
+                   for approval in (first, second)]
+        for run, attempted in [
+            ("partial", answers[:1]),
+            ("wrong", [answers[0], {**answers[1], "interruptId": "unknown"}]),
+            ("non-bool", [answers[0], {**answers[1], "payload": {"approved": 1}}]),
+        ]:
+            result = await post(agent, run=run, messages=[USER, next_user()], resume=attempted)
+            assert result[-1]["type"] == "RUN_ERROR"
+        denied = await post(agent, run="deny", messages=[USER], resume=answers)
+    assert denied[-1]["type"] == "RUN_FINISHED"
+    assert {e["toolCallId"] for e in denied if e.get("content") == "Simulated deletion denied."} == {"one", "two"}
+
+
+async def test_middleware_runs_native_siblings_and_leaves_host_call_pending():
+    calls = [tool_call("count_words", "native", {"text": "two words"}), tool_call("ui_show", "host", {})]
+    async with client([AIMessage(content="", tool_calls=calls), AIMessage(content="Continued.")]) as agent:
+        first = await post(agent, messages=[USER], tools=[HOST_TOOL])
+        assert first[-1]["type"] == "RUN_FINISHED"
+        native_results = [event for event in first if event["type"] == "TOOL_CALL_RESULT"]
+        assert [(event["toolCallId"], event["content"]) for event in native_results] == [("native", "2")]
+        history = assistant_with_call("count_words", "native", {"text": "two words"})
+        history["toolCalls"] += assistant_with_call("ui_show", "host", {})["toolCalls"]
+        second = await post(agent, run="continue", tools=[HOST_TOOL], messages=[
+            USER, history, host_result("native", "2"), host_result("host"),
+        ])
+    assert second[-1]["type"] == "RUN_FINISHED"
+    assert any(event.get("delta") == "Continued." for event in second)
+
+
+async def test_model_exception_and_private_message_are_absent_from_error_and_logs(caplog):
+    private_text = "Sample private text in model exception"
+
+    class FailingModel(FakeModel):
+        async def _astream(self, messages, *args, **kwargs):
+            raise RuntimeError(private_text)
+            yield
+
+    app = build_app(settings=AgentSettings(token=TOKEN),
+                    model=FailingModel(responses=[]), checkpointer=InMemorySaver())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as agent:
+        events = await post(agent, messages=[{**USER, "content": private_text}])
+    assert events[-1]["type"] == "RUN_ERROR"
+    assert private_text not in json.dumps(events) + caplog.text
