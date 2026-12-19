@@ -1,4 +1,4 @@
-import { ComputerActivitySchema, ComputerLifecycleActionSchema, ComputerMaintenanceSchema, ComputerPanelStatusSchema, PendingTakeoversSchema, SCREEN_CAPABILITY_HEADER, ScreenActionSchema, ScreenRenewBodySchema, ScreenTakeoverAnswerSchema } from "@ownbot/contracts";
+import { ComputerActivitySchema, ComputerLifecycleActionSchema, ComputerMaintenanceSchema, ComputerPanelStatusSchema, ComputerScreenStatusSchema, PendingTakeoversSchema, SCREEN_CAPABILITY_HEADER, ScreenActionSchema, ScreenRenewBodySchema, ScreenTakeoverAnswerSchema } from "@ownbot/contracts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Context } from "hono";
@@ -15,7 +15,13 @@ function scope(c: Context) {
 
 export function sandboxScreenRoutes(service: SandboxScreenService): Hono {
   const app = new Hono();
-  app.get("/status", async (c) => c.json(ComputerPanelStatusSchema.parse(await service.status(scope(c))), 200, privateHeaders));
+  app.get("/status", async (c) => {
+    const owner = scope(c);
+    if (c.req.query("desktop") === "1") {
+      return c.json(ComputerScreenStatusSchema.parse(await service.screenStatus(owner)), 200, privateHeaders);
+    }
+    return c.json(ComputerPanelStatusSchema.parse(await service.status(owner)), 200, privateHeaders);
+  });
   for (const action of ComputerLifecycleActionSchema.options) {
     app.post(`/${action}`, async (c) =>
       c.json(ComputerPanelStatusSchema.parse(await service.lifecycle(scope(c), action)), 200, privateHeaders));
@@ -30,6 +36,11 @@ export function sandboxScreenRoutes(service: SandboxScreenService): Hono {
   for (const action of ScreenActionSchema.options) {
     app.post(`/${action}`, async (c) => {
       const owner = scope(c);
+      const ifAttached = c.req.query("ifAttached");
+      if (ifAttached !== undefined) {
+        if (action !== "view" || ifAttached !== "1") throw new SandboxScreenError("not_found");
+        return c.json(await service.viewIfAttached(owner), 200, privateHeaders);
+      }
       let takeoverId: string | undefined;
       if (action === "done" || action === "skip") {
         const parsed = ScreenTakeoverAnswerSchema.safeParse(await c.req.json().catch(() => null));

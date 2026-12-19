@@ -218,14 +218,9 @@ export function ComputerOverlay({
           <div className={expanded && tab !== "Screen" ? "hidden" : "flex size-full min-h-0 flex-col"}>
             {expanded && <TeachTaskPanel key={botId} botId={botId} screen={session}
               onDraft={onClose}
-              canStart={running && !busy && !takeoverId && !lifecyclePending && session !== null}
+              canStart={running && !busy && !takeoverId && !lifecyclePending}
               takeControl={takeControl} releaseControl={releaseControl} />}
             {screen}
-            {expanded && (!running || !session) && (
-              <div className="grid min-h-48 flex-1 place-content-center gap-3 rounded-md bg-muted/50 p-4 text-center text-sm text-muted-foreground">
-                <p role="status">{statusMessage}</p>
-              </div>
-            )}
           </div>
           {expanded && terminalOpened && running && (
             <div className={tab === "Terminal" ? "flex min-h-0 flex-1 flex-col gap-3" : "hidden"}>

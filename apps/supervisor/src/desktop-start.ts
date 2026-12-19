@@ -8,7 +8,7 @@ import type { SupervisorConfig } from "./spec.ts";
 /** Asks a computer to attach to the desktop just started in it; tests replace it. */
 export type DesktopAttach = (origin: string, token: string) => Promise<boolean>;
 /** Whether a computer reports an attached desktop; tests replace it. */
-export type DesktopProbe = (origin: string) => Promise<boolean>;
+export type DesktopProbe = (origin: string, timeoutMs?: number) => Promise<boolean>;
 
 export interface DesktopTarget {
   container: string;
@@ -25,9 +25,9 @@ export function desktopCloseKey(config: SupervisorConfig, botId: string, ownerKe
   return createHmac("sha256", config.masterKey).update(`ownbot.desktop.close.v1|${config.deployment}|${botId}|${ownerKey}|${generation}`).digest("hex");
 }
 
-export const desktopAttached: DesktopProbe = async (origin) => {
+export const desktopAttached: DesktopProbe = async (origin, timeoutMs = 2_000) => {
   try {
-    const response = await fetch(new URL("/health", origin), { redirect: "error", signal: AbortSignal.timeout(2_000) });
+    const response = await fetch(new URL("/health", origin), { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
     const health = ComputerHealthSchema.safeParse(await response.json());
     return response.ok && health.success && health.data.desktop === true;
   } catch {

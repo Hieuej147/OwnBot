@@ -55,7 +55,7 @@ The supervisor checks the firewall with a short-lived probe container before it 
 
 ## Work in the browser, shell, and desktop
 
-A computer starts with its workspace, shell, and provider CLI. The desktop and Chromium start on first use: a browser or screen tool call, opening the live screen, a screenshot, or Teach. The first such action waits a few seconds longer. The desktop then runs until the computer stops. Chat and shell work never start it.
+A computer starts with its workspace, shell, and provider CLI. The desktop and Chromium start on first use by a browser or desktop tool, **Open screen**, **Take control**, or Teach. The first such action waits a few seconds longer. The desktop then runs until the computer stops. Terminal and Files can use a running computer while the desktop is off.
 
 | Task | Tool or panel |
 | --- | --- |
@@ -73,9 +73,9 @@ The **Activity** tab shows recent shell commands recorded for this bot, includin
 
 ## View or take over a screen
 
-Open **Computer** and select **Screen**. Expand it for the larger viewer. A view session can display the screen. A control session adds input and terminal access when your grant permits it.
+Open **Computer** and select **Screen**. The preview connects when the desktop is running. While the bot is working without a screen, select **Open screen** to start it. Expand the screen for a larger viewer. A control session adds input, and terminal access is available when your grant permits it.
 
-If a bot requests a takeover, open the request, take control, and perform the step. Use the completion or skip action to return control. If a session fails after a restart, reopen it so OwnBot can issue a capability for the new generation. Keep screen URLs private.
+If a bot requests a takeover, open the request, take control, and perform the step. Use the completion or skip action to return control. After a replacement, the panel follows the new computer's desktop status. Keep screen URLs private.
 
 ## Teach a task
 

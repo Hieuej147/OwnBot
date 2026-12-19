@@ -43,13 +43,41 @@ export function ComputerPanel({
     if (import.meta.env.DEV) performance.mark("ownbot.screen.panel-open");
   }, [botId]);
   const computer = useComputer(botId);
-  const { session, status, error, busy, takeoverId, answer, retry, generation, lifecycle, manage } = computer;
+  const { session, status, error, busy, takeoverId, answer, retry, generation, lifecycle, manage, desktopOff, openScreen } = computer;
   const settings = botPath(botId, "sandbox");
   const running = status === "running";
   const hasControl = running && session?.mode === "control";
   const statusMessage = lifecycle?.action === "stop" ? computerStatusText.suspending
     : status ? computerStatusText[status] : "Checking computer status…";
   const canStart = status === "off" || status === "suspended" || status === "error";
+  const opening = useRef(false);
+  const showOpenScreen = running && desktopOff && !session && lifecycle?.action !== "stop";
+  useLayoutEffect(() => {
+    if (showOpenScreen || !opening.current) return;
+    opening.current = false;
+    if (document.activeElement !== document.body) return;
+    if (expanded) document.getElementById(`computer-overlay-tab-${botId}-Screen`)?.focus();
+    else openButton.current?.focus();
+  }, [showOpenScreen, expanded, botId]);
+
+  const emptyScreen = <div className="grid size-full min-h-0 place-content-center gap-3 px-4 text-center text-sm text-muted-foreground">
+    {(!error || !running || showOpenScreen) && <p role="status">{showOpenScreen && !busy ? "The bot is working without a screen." : statusMessage}</p>}
+    {showOpenScreen && <Button type="button" size="sm" variant="outline" className="justify-self-center"
+      aria-disabled={busy} onFocus={() => { opening.current = true; }} onBlur={() => { opening.current = false; }}
+      onClick={() => { if (!busy) openScreen(); }}>
+      Open screen
+    </Button>}
+    {!expanded && status === "firewall_required" && (
+      <Link className="underline" to={settings} onClick={(event) => {
+        if (!onOpenSandbox) return;
+        event.preventDefault();
+        onOpenSandbox();
+      }}>Sandbox settings</Link>
+    )}
+    {!expanded && (status === "load_error" || status === "unavailable") && (
+      <Button size="sm" variant="outline" onClick={retry}>Check again</Button>
+    )}
+  </div>;
 
   return (
     <div className="flex flex-col gap-3">
@@ -91,27 +119,7 @@ export function ComputerPanel({
         data-testid="computer-preview"
         className="group relative aspect-[16/10] w-full overflow-hidden rounded-xl border border-border bg-muted/50"
       >
-        {(!running || !session) && !expanded && (
-          <div className="grid h-full place-content-center gap-3 px-4 text-center text-sm text-muted-foreground">
-            {(!error || !running) && <p role="status">{statusMessage}</p>}
-            {status === "firewall_required" && (
-              <Link
-                className="underline"
-                to={settings}
-                onClick={(event) => {
-                  if (!onOpenSandbox) return;
-                  event.preventDefault();
-                  onOpenSandbox();
-                }}
-              >
-                Sandbox settings
-              </Link>
-            )}
-            {(status === "load_error" || status === "unavailable") && (
-              <Button size="sm" variant="outline" onClick={retry}>Check again</Button>
-            )}
-          </div>
-        )}
+        {!expanded && (!running || !session) && emptyScreen}
         <ComputerOverlay
           expanded={expanded}
           screen={running && session ? <ComputerView key={JSON.stringify([botId, generation, session.mode, session.url])} session={session} onRetry={retry} busy={busy} preview={!expanded}
@@ -121,7 +129,7 @@ export function ComputerPanel({
               if (expanded || reconnected.current === generation) return;
               reconnected.current = generation;
               retry();
-            }} /> : null}
+            }} /> : expanded ? emptyScreen : null}
           botId={botId}
           botName={botName}
           status={status}

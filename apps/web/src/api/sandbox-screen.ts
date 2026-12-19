@@ -1,4 +1,4 @@
-import { ComputerPanelStatusSchema, PendingTakeoversSchema, SCREEN_CAPABILITY_HEADER, ScreenSessionSchema, type ComputerLifecycleAction, type ScreenAction, type ScreenSession } from "@ownbot/contracts";
+import { ComputerPanelStatusSchema, ComputerScreenStatusSchema, ConditionalScreenSessionSchema, PendingTakeoversSchema, SCREEN_CAPABILITY_HEADER, ScreenSessionSchema, type ComputerLifecycleAction, type ScreenAction, type ScreenSession } from "@ownbot/contracts";
 import { apiFetch, apiJson, getApiClientConfig } from "./client";
 
 const screenPath = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/sandbox/screen`;
@@ -17,6 +17,10 @@ export function screenCapability(session: ScreenSession): string {
 
 export async function getComputerStatus(botId: string, signal?: AbortSignal) {
   return ComputerPanelStatusSchema.parse(await apiJson<unknown>(`${screenPath(botId)}/status`, { signal }));
+}
+
+export async function getComputerScreenStatus(botId: string, signal?: AbortSignal) {
+  return ComputerScreenStatusSchema.parse(await apiJson<unknown>(`${screenPath(botId)}/status?desktop=1`, { signal }));
 }
 
 export async function postComputerAction(botId: string, action: ComputerLifecycleAction, signal?: AbortSignal) {
@@ -41,8 +45,14 @@ export function postScreenAction(botId: string, action: ScreenAction, takeoverId
   return post(botId, action, takeoverId ? { takeoverId } : undefined);
 }
 
+export async function viewScreenIfAttached(botId: string) {
+  const session = ConditionalScreenSessionSchema.parse(await apiJson<unknown>(`${screenPath(botId)}/view?ifAttached=1`, { method: "POST" }));
+  if (session) screenCapability(session);
+  return session;
+}
+
 export async function refreshScreen(botId: string, session: ScreenSession) {
-  if (session.mode === "view") return post(botId, "view");
+  if (session.mode === "view") return viewScreenIfAttached(botId);
   return post(botId, "renew", { capability: screenCapability(session) });
 }
 
