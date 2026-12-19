@@ -245,6 +245,8 @@ Exclusive lifecycle holds cover boot, replacement, stop, maintenance, and idle r
 
 Each CLI renews its signed session authority against the run lease and current bot access. A session failure ends that session. A dirty computer stops accepting new sessions and is removed after the last session leaves. The last session also checkpoints pending workspace metadata. Sessions share `/workspace`, so a bot should avoid overwriting files it did not create for its current request. Web access changes and actor revocation can stop the affected generation while sessions are live.
 
+Browser and desktop tools hold the same exclusive resource for a run across calls. A different run can take it when the holder ends, its worker lease expires, or the desktop has been idle for two minutes. An operation in progress keeps its own lease. Chat tools wait up to five seconds for the resource and background tools wait up to a minute. If it stays held, the tool returns `in_use` and the run can continue. Shell and file tools use their regular operation sessions. Website logins stay shared on each computer, and a person's screen controls remain available through the screen relay.
+
 ### Limit network reach
 
 | Boundary | Enforcement |

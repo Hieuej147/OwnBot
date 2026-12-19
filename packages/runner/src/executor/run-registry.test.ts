@@ -3,7 +3,7 @@ import type { Db } from "@ownbot/db";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { RunEventPipeline } from "./event-pipeline.ts";
 import { RunRegistry } from "./run-registry.ts";
-import { acquireComputerSession } from "../sandbox/session-admission.ts";
+import { acquireComputerSession, waitForComputerResource } from "../sandbox/session-admission.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -77,16 +77,18 @@ test("ending an interaction without an event preserves the previous idle budget"
   await done;
 });
 
-test("a background computer wait suspends idle and Stop still interrupts admission", async () => {
+test.each(["session", "resource"] as const)("a background %s wait suspends idle and Stop still interrupts it", async (kind) => {
   const { pipeline, signal, done, runs } = startRun();
   let resumeIdle: (() => void) | undefined;
-  const result = acquireComputerSession({
-    userId: "user", botId: "bot", id: "session", signal, lane: "background",
-    cliLimit: 3, providerKind: "fake", leaseMs: 30_000,
-  }, async () => "busy", () => new Date(), undefined, (waiting) => {
-    if (waiting) resumeIdle = pipeline.suspendIdle();
-    else resumeIdle?.();
-  });
+  const result = kind === "resource"
+    ? waitForComputerResource(async () => ({ kind: "in_use", title: null }), signal, performance.now() + 60_000, () => pipeline.suspendIdle())
+    : acquireComputerSession({
+      userId: "user", botId: "bot", id: "session", signal, lane: "background",
+      cliLimit: 3, providerKind: "fake", leaseMs: 30_000,
+    }, async () => "busy", () => new Date(), undefined, (waiting) => {
+      if (waiting) resumeIdle = pipeline.suspendIdle();
+      else resumeIdle?.();
+    });
   const stopped = expect(result).rejects.toBe("stop");
   await vi.advanceTimersByTimeAsync(2_000);
   expect(signal.aborted).toBe(false);

@@ -7,6 +7,7 @@ import type { Db, DbTransaction } from "../client.ts";
 import { type BotComputerRow, botComputers, botComputerSessions, bots, threads, users } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { hasRunLease } from "./run-fence.ts";
+import { checkComputerResource, holdComputerResource, type ComputerResourceClaim, type ComputerResourceInUse, type ComputerResourceRequest } from "./bot-computer-resources.ts";
 
 /** What one lifecycle claim holds: the row as claimed, and the lease that writes to it need. */
 export interface ComputerClaim {
@@ -72,6 +73,8 @@ type SessionAdmission = ComputerAccess & {
   providerKind: ComputerProviderKind; leaseMs: number; now: Date;
   jobGeneration?: number; replace?: boolean;
 };
+type SessionAdmissionResult =
+  ({ kind: "session"; session: ComputerSessionClaim } | { kind: "boot"; claim: ComputerClaim }) & { resource?: ComputerResourceClaim };
 
 async function insertSession(tx: DbTransaction, row: BotComputerRow, input: SessionAdmission): Promise<ComputerSessionClaim> {
   await tx.insert(botComputerSessions).values({
@@ -86,9 +89,11 @@ function whereSessionEpoch(row: BotComputerRow) {
 }
 
 /** Admission and lifecycle mutations serialize on the same computer row. */
-export async function admitBotComputerSession(db: Db, input: SessionAdmission): Promise<
-  { kind: "session"; session: ComputerSessionClaim } | { kind: "boot"; claim: ComputerClaim } | "busy" | "not_found"
-> {
+export function admitBotComputerSession(db: Db, input: SessionAdmission): Promise<SessionAdmissionResult | "busy" | "not_found">;
+export function admitBotComputerSession(db: Db, input: SessionAdmission, resource: ComputerResourceRequest | undefined):
+  Promise<SessionAdmissionResult | ComputerResourceInUse | "busy" | "not_found">;
+export async function admitBotComputerSession(db: Db, input: SessionAdmission, resource?: ComputerResourceRequest):
+  Promise<SessionAdmissionResult | ComputerResourceInUse | "busy" | "not_found"> {
   return db.transaction(async (tx) => {
     if (!await lockComputerBotAccess(tx, input, true)) return "not_found";
     if (input.jobGeneration === undefined) await tx.insert(botComputers).values({
@@ -96,21 +101,45 @@ export async function admitBotComputerSession(db: Db, input: SessionAdmission): 
     }).onConflictDoNothing();
     const [row] = await tx.select().from(botComputers).where(where(input)).for("update");
     if (!row) return "not_found";
-    const sessions = await liveSessions(tx, row, input.now);
-    if (row.revocationPending || row.leaseUntil && row.leaseUntil > input.now) return "busy";
     const boot = needsBoot(row, input.providerKind);
+    const bootBlocked = row.revocationPending || !!row.leaseUntil && row.leaseUntil > input.now;
+    const sessions = await liveSessions(tx, row, input.now);
+    const target = boot && !bootBlocked && !sessions.length ? { ...row, generation: row.generation + 1 } : row;
+    const checked = resource ? await checkComputerResource(tx, target, resource) : undefined;
+    if (checked === "busy" || checked === "not_found" || checked && "kind" in checked) return checked;
+    const hold = (computer: BotComputerRow) => resource ? holdComputerResource(tx, computer, resource, checked?.previous) : undefined;
+    if (bootBlocked) return "busy";
     if (input.jobGeneration !== undefined && (row.generation !== input.jobGeneration || boot)) return "not_found";
     if (boot) {
       if (sessions.length) return "busy";
-      return { kind: "boot", claim: await takeLifecycleHold(tx, row, { ...input, owner: input.id }, bootValues(row, input.providerKind)) };
+      const claim = await takeLifecycleHold(tx, row, { ...input, owner: input.id }, bootValues(row, input.providerKind));
+      return { kind: "boot", claim, resource: await hold(claim.row) };
     }
     if (input.replace) {
       if (sessions.length) return "busy";
-      return { kind: "boot", claim: await takeLifecycleHold(tx, row, { ...input, owner: input.id }) };
+      const claim = await takeLifecycleHold(tx, row, { ...input, owner: input.id });
+      return { kind: "boot", claim, resource: await hold(claim.row) };
     }
     const limit = Math.min(input.cliLimit, row.sessionCapacity ?? 1);
     if (!canAdmitComputerSession(input.lane, sessions, input.now, limit, row.sessionCapacity !== null)) return "busy";
-    return { kind: "session", session: await insertSession(tx, row, input) };
+    return { kind: "session", session: await insertSession(tx, row, input), resource: await hold(row) };
+  });
+}
+
+/** Older images reuse a run's existing CLI session for tools. */
+export async function holdResourceInComputerSession(db: Db, input: ComputerAccess, session: ComputerSessionClaim, request: ComputerResourceRequest):
+  Promise<ComputerResourceClaim | ComputerResourceInUse | "busy" | "not_found"> {
+  if (session.row.userId !== input.userId || session.row.botId !== input.botId) return "not_found";
+  return db.transaction(async (tx) => {
+    if (!await lockComputerBotAccess(tx, input, true)) return "not_found";
+    const [row] = await tx.select().from(botComputers).where(sessionEpoch(session)).for("update");
+    if (!row) return "not_found";
+    const [live] = await tx.select({ id: botComputerSessions.id }).from(botComputerSessions)
+      .where(and(currentSession(session, request.now()), eq(botComputerSessions.runId, request.runId)));
+    if (!live) return "not_found";
+    const checked = await checkComputerResource(tx, row, request);
+    if (checked === "busy" || checked === "not_found" || "kind" in checked) return checked;
+    return holdComputerResource(tx, row, request, checked.previous);
   });
 }
 

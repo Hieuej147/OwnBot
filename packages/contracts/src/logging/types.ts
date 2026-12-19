@@ -96,6 +96,7 @@ export type ServerLogEvent =
   | ({ event: "sandbox.stdio_failed"; provider: string; botId: string; generation: number; reason: string; exitCode?: number; signal?: number } & RunRef)
   | { event: "sandbox.stdio_renewal_unsupported"; botId: string; runId: string; generation: number }
   | { event: "sandbox.stop_failed"; botId: string; generation: number; errorName: string }
+  | { event: "sandbox.resource_finish_failed"; botId: string; generation: number; errorName: string }
   | { event: "sandbox.workspace_checkpoint_failed"; botId: string; generation: number }
   | { event: "sandbox.claim_lost"; botId: string; generation: number }
   | { event: "sandbox.inventory_unavailable" }

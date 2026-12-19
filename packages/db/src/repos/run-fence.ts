@@ -1,5 +1,5 @@
 import { lockActorAccess } from "./actor-access.ts";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { RunLeaseSchema, type RunLease, type RunScope } from "@ownbot/contracts";
 import type { DbTransaction } from "../client.ts";
 import { runs, threads } from "../schema.ts";
@@ -7,6 +7,11 @@ import { runs, threads } from "../schema.ts";
 export const ownedRun = (scope: RunScope) => and(
   eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId),
   sql`exists(select 1 from ${threads} where ${threads.id} = ${runs.threadId} and ${threads.userId} = ${scope.userId})`,
+);
+
+export const liveRun = () => and(
+  eq(runs.status, "running"), isNull(runs.stopRequestedAt),
+  or(isNull(runs.leaseOwner), gt(runs.leaseUntil, sql`clock_timestamp()`)),
 );
 
 /** The caller already holds the thread lock before checking/locking the run. */

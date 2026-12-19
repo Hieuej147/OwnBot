@@ -1,4 +1,4 @@
-import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
+import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
@@ -2357,6 +2357,25 @@ export const botComputerSessions = pgTable("bot_computer_sessions", {
 }, (table) => [
   foreignKey({ columns: [table.userId, table.botId], foreignColumns: [botComputers.userId, botComputers.botId] }).onDelete("cascade"),
   index("bot_computer_sessions_scope_idx").on(table.userId, table.botId, table.leaseUntil),
+]);
+
+/** A run's hold between operations and the current operation's bounded lease. */
+export const botComputerResources = pgTable("bot_computer_resources", {
+  userId: uuid("user_id").notNull(),
+  botId: uuid("bot_id").notNull(),
+  resource: text("resource").$type<ComputerResource>().notNull(),
+  generation: integer("generation").notNull(),
+  threadId: uuid("thread_id").notNull(),
+  runId: uuid("run_id").notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull(),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  operationId: uuid("operation_id"),
+  // Null before the first handoff. After a handoff tools record which views are fresh.
+  confirmedViews: text("confirmed_views").array(),
+}, (table) => [
+  primaryKey({ columns: [table.userId, table.botId, table.resource] }),
+  foreignKey({ columns: [table.userId, table.botId], foreignColumns: [botComputers.userId, botComputers.botId] }).onDelete("cascade"),
+  check("bot_computer_resources_lease_check", sql`(${table.operationId} is null) = (${table.leaseUntil} is null)`),
 ]);
 
 /**

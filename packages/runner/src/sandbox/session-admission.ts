@@ -1,5 +1,5 @@
 import { COMPUTER_SESSION_POLICY, type SandboxAuthority } from "@ownbot/contracts";
-import type { admitBotComputerSession, BotComputerRow } from "@ownbot/db";
+import type { admitBotComputerSession, BotComputerRow, ComputerResourceInUse } from "@ownbot/db";
 
 export class SandboxBusyError extends Error {
   constructor() {
@@ -37,9 +37,9 @@ export async function waitForComputerAdmission(signal: AbortSignal, deadline: nu
   }
 }
 
-export async function acquireComputerSession(
+export async function acquireComputerSession<T>(
   input: Omit<Admission, "now"> & { signal: AbortSignal },
-  admit: (input: Admission) => ReturnType<typeof admitBotComputerSession>,
+  admit: (input: Admission) => Promise<T>,
   now: () => Date,
   waitMs = computerWaitMs(input.lane),
   onWait?: (waiting: boolean) => void,
@@ -61,6 +61,32 @@ export async function acquireComputerSession(
     }
   } finally {
     if (waiting) onWait?.(false);
+  }
+}
+
+export async function waitForComputerResource<T>(
+  attempt: () => Promise<T | ComputerResourceInUse>,
+  signal: AbortSignal, deadline: number, pauseIdle?: () => () => void,
+): Promise<T | ComputerResourceInUse> {
+  let resumeIdle: (() => void) | undefined;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const result = await attempt();
+      if (!result || typeof result !== "object" || !("kind" in result) || result.kind !== "in_use") return result;
+      signal.throwIfAborted();
+      if (performance.now() >= deadline) return result;
+      resumeIdle ??= pauseIdle?.();
+      try {
+        await waitForComputerAdmission(signal, deadline);
+      } catch (error) {
+        if (error instanceof SandboxBusyError && !signal.aborted) return result;
+        throw error;
+      }
+      if (performance.now() >= deadline) return result;
+    }
+  } finally {
+    resumeIdle?.();
   }
 }
 

@@ -1334,6 +1334,7 @@ function playRun(
         canRequestSecret: (cli || remote) && !channelTask && !messagingTurn && !input.botMessage,
         skills,
         signal: toolSignal,
+        resourceLane: computerTurnLane({ ...input, initiator, backgroundWork: input.backgroundWork || Boolean(personalTask) || channelTask }),
         waitForPerson,
         offered,
         storedArguments,

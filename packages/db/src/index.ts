@@ -59,6 +59,7 @@ export { ACTOR_REVOKED_CHANNEL, ActorAccessRevokedError, getActorAccessEpoch, ha
 export * from "./repos/host-access.ts";
 export * from "./repos/host-membership.ts";
 export * from "./repos/bot-computers.ts";
+export { finishComputerResource, type ComputerResourceClaim, type ComputerResourceInUse } from "./repos/bot-computer-resources.ts";
 export * from "./repos/sandbox-egress.ts";
 export { resetDevelopmentDatabase, validateDevDatabaseUrl } from "./reset-dev-db.ts";
 export * from "./repos/channel-sends.ts";

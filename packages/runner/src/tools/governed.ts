@@ -315,6 +315,7 @@ export interface GovernedToolsOptions {
   renderHtml?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["renderHtml"]>>;
   reportCommand?(toolCallId: string, options: { secrets: readonly string[] }): Promise<CommandActivity>;
   waitForPerson?: ToolCallContext["waitForPerson"];
+  resourceLane?: ToolCallContext["resourceLane"];
 }
 
 const invalidArguments = (): ToolCallError => new ToolCallError("invalid_arguments", "invalid arguments");
@@ -383,17 +384,20 @@ export function cliToolResult(tool: string, result: unknown): ToolOutcome {
     if (Buffer.byteLength(text) <= TOOL_RESULT_MAX_BYTES) return { content: text };
     return { content: "The skill result exceeds the chat display limit.", providerText: text };
   }
-  if (tool === "computer_observe") {
-    const screen = DesktopResultSchema.safeParse(result);
+  if (tool === "computer_observe" && result && typeof result === "object") {
+    const { resourceNote, ...payload } = result as { resourceNote?: unknown };
+    const screen = DesktopResultSchema.safeParse(payload);
     if (screen.success && "image" in screen.data) {
       const { image: data, mimeType, width, height } = screen.data;
-      return { content: `Desktop screenshot (${width} × ${height} pixels).`, image: { data, mimeType } };
+      const note = typeof resourceNote === "string" ? `\n${redactCliOutput(resourceNote).slice(0, 1024)}` : "";
+      return { content: `Desktop screenshot (${width} × ${height} pixels).${note}`, image: { data, mimeType } };
     }
   }
   if (isRichUiTool(tool) && result && typeof result === "object" && "retriesLeft" in result) {
     return cliJsonOutcome(result, "invalid_arguments");
   }
-  const domainError = result && typeof result === "object" && "error" in result && typeof result.error === "string";
+  const domainError = result && typeof result === "object" && "error" in result && typeof result.error === "string" &&
+    result.error !== "in_use";
   return cliJsonOutcome(result, domainError ? "failed" : undefined);
 }
 
@@ -495,6 +499,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     toolCallId,
     canRequestSecret: options.canRequestSecret ?? false,
     initiator: scope.initiator,
+    resourceLane: options.resourceLane,
     signal,
     ...(effect ? { effect } : {}),
     ...(options.showUi ? { showUi: (input: unknown) => options.showUi!(toolCallId, input) } : {}),

@@ -1352,6 +1352,13 @@
       "when": 1797606295330,
       "tag": "0192_computer_revocation_pending",
       "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1797610501236,
+      "tag": "0193_computer_resources",
+      "breakpoints": true
     }
   ]
 }

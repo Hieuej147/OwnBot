@@ -276,6 +276,8 @@ test("a run that can use the browser learns that other conversations share it", 
   for (const cli of [false, true]) {
     const { instructions, offered } = runTools({ base, connectors: [], policy: defaultPolicy(), initiator: "person", hasLease: true, cli });
     expect([...offered]).toContain("browser_navigate");
-    expect(instructions.split("share one browser")).toHaveLength(2);
+    expect(instructions.split("Only one conversation uses it at a time.")).toHaveLength(2);
+    expect(instructions).toContain("If a tool returns in_use");
+    expect(instructions).toContain("Do not sign out unless asked");
   }
 });

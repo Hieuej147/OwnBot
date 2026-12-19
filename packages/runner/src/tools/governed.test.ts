@@ -199,7 +199,10 @@ test("managed shell launch and cancellation go through approvals and job status 
 test.each([
   { name: "schedule_create", viaCatalog: true, ask: true, result: { routineId: "routine" } },
   { name: "computer_observe", viaCatalog: false, ask: true, result: { image: "YWJj", mimeType: "image/jpeg", width: 1280, height: 800 } },
-  { name: "computer_observe", viaCatalog: true, ask: false, result: { image: "YWJj", mimeType: "image/jpeg", width: 1280, height: 800 } },
+  { name: "computer_observe", viaCatalog: true, ask: false, result: {
+    image: "YWJj", mimeType: "image/jpeg", width: 1280, height: 800, resourceNote: "Another conversation may have changed the page.",
+  } },
+  { name: "computer_observe", viaCatalog: false, ask: false, result: { error: "in_use", message: "The desktop is in use." } },
 ])("CLI delivers $name through governance (catalog=$viaCatalog, approval=$ask)", async ({ name, viaCatalog, ask, result }) => {
   const execute = vi.fn(async () => result);
   const policy = defaultPolicy({ personalRules: [
@@ -245,12 +248,13 @@ test.each([
   expect(approve).toHaveBeenCalledTimes(ask ? 1 : 0);
   expect(execute, JSON.stringify({ outcome, rows })).toHaveBeenCalledExactlyOnceWith(args, expect.anything(), expect.anything());
   expect(rows.map(({ action, decision }) => [action, decision])).toEqual(ask ? [[name, "ask"], [name, "allow"]] : [[name, "allow"]]);
-  if (name === "computer_observe") {
+  if ("image" in result) {
+    const note = result.resourceNote ? `\n${result.resourceNote}` : "";
     expect(outcome).toMatchObject({ error: false, image: { data: "YWJj", mimeType: "image/jpeg" } });
-    expect(persisted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: "Desktop screenshot (1280 × 800 pixels)." }));
+    expect(persisted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: `Desktop screenshot (1280 × 800 pixels).${note}` }));
   } else {
     expect(outcome).toEqual({ error: false, text: JSON.stringify(result) });
-    expect(effects.get("effect")?.status).toBe("completed");
+    if (name === "schedule_create") expect(effects.get("effect")?.status).toBe("completed");
   }
 });
 

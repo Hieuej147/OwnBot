@@ -18,7 +18,7 @@ export type ComputerSessionCapacity = typeof COMPUTER_SESSION_POLICY[ComputerSes
 
 export function computerTurnLane(source: {
   initiator?: "person" | "routine" | "bot"; backgroundWork?: boolean; continuesRoutine?: boolean;
-}): ComputerSessionLane {
+}): Exclude<ComputerSessionLane, "operation"> {
   return source.backgroundWork || source.continuesRoutine || source.initiator === "routine" || source.initiator === "bot"
     ? "background" : "interactive";
 }
