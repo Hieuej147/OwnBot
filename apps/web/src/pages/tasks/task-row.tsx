@@ -2,7 +2,7 @@ import { IconCheck, IconDots } from "@tabler/icons-react";
 import { motion } from "motion/react";
 import { useId } from "react";
 import { Link } from "react-router-dom";
-import { taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
+import { taskContinuation, taskHasNewActivity } from "@ownbot/client-core";
 import type { Task, TaskActionInput } from "@ownbot/contracts";
 import type { BotRecord } from "../../lib/bots/types";
 import { taskPath } from "../../app/routes";
@@ -25,7 +25,8 @@ export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck
   const mayCheck = task.state === "open" && !task.archivedAt;
   const saved = task.state === "saved" && !task.archivedAt;
   const unread = taskHasNewActivity(task);
-  const waiting = !checking && mayCheck ? taskWaitingLabel(task) : undefined;
+  const continuation = taskContinuation(task);
+  const waiting = !checking && mayCheck ? continuation.waiting : undefined;
   const statusId = useId();
   const context = [task.routineName, task.state === "saved" && task.source !== "person"
     ? "Suggested by " + (suggestedBy?.name ?? "a bot") : null].filter(Boolean).join(" · ");
@@ -46,7 +47,7 @@ export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck
         {waiting && task.status !== "needs_input" && waiting}
       </span>
       {waiting && task.status === "needs_input" && <span className="truncate text-sm text-muted-foreground">{waiting}</span>}
-      {waiting && <span className="truncate text-sm text-muted-foreground">{task.continueNote ?? task.next}</span>}
+      {waiting && <span className="truncate text-sm text-muted-foreground">{continuation.note}</span>}
       {context && <span className="truncate text-xs text-muted-foreground">{context}</span>}
     </Link>
     {bot && <span title={bot.name} aria-label={bot.name}><Avatar bot={bot} size="sm" className="size-8" /></span>}

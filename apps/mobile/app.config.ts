@@ -17,13 +17,13 @@ const splash = {
 const config: ExpoConfig = {
   name: "OwnBot",
   slug: "ownbot",
-  version: "0.1.0",
+  version: "0.2.0",
   scheme: "ownbot",
   userInterfaceStyle: "automatic",
   updates: { enabled: false, checkAutomatically: "NEVER" },
   android: {
     package: "run.ownbot.mobile",
-    versionCode: 1,
+    versionCode: 2,
     ...(googleServicesFile ? { googleServicesFile } : {}),
     softwareKeyboardLayoutMode: "resize",
     allowBackup: false,

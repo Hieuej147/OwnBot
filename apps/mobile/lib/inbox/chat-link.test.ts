@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { parseChatLink, pendingChatLink, redirectChatLink } from "./chat-link";
+import { chatMessageLink, parseChatLink, pendingChatLink, redirectChatLink } from "./chat-link";
 
 const id = "abcdef12-0000-4000-8000-000000000001";
 
@@ -23,4 +23,12 @@ test("holds a cold chat link for sign-in and ignores malformed warm links", () =
     expect(pendingChatLink.take()).toBe(id);
     expect(pendingChatLink.take()).toBeUndefined();
   } finally { unsubscribe(); }
+});
+
+test("message search links reuse the chat route with a separate validated message parameter", () => {
+  expect(chatMessageLink(id.toUpperCase(), "answer-1")).toEqual({
+    pathname: "/chat/[threadId]", params: { threadId: id, messageId: "answer-1" },
+  });
+  expect(chatMessageLink("invalid", "answer-1")).toBeUndefined();
+  expect(chatMessageLink(id, "")).toBeUndefined();
 });

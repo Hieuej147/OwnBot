@@ -1,3 +1,4 @@
+import { clearContextDescription } from "@ownbot/client-core";
 import { useState } from "react";
 import { IconEraser } from "@tabler/icons-react";
 import { useClearThreadContext } from "../../lib/threads/mutations";
@@ -15,7 +16,7 @@ export default function ClearContextButton({ threadId, disabled }: { threadId: s
       {mutation.isSuccess ? <span className="sr-only" role="status">Chat context cleared.</span> : null}
       {open ? <ConfirmDialog
         title="Clear context?"
-        description="The bot will start fresh on its next turn. Earlier messages will be hidden here. You can reveal them with Show earlier messages."
+        description={clearContextDescription}
         confirmLabel="Clear context"
         busy={mutation.isPending}
         error={error}

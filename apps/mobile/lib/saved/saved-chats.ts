@@ -1,4 +1,5 @@
 import { ThreadHistoryResponseSchema, type ThreadHistoryMessage, type ThreadHistoryResponse, type ThreadRecord } from "@ownbot/contracts";
+import { contextMarkersByMessage } from "@ownbot/client-core";
 import { z } from "zod";
 import { inboxSchema, inboxThreadSchema, type Inbox } from "../inbox/inbox";
 
@@ -6,7 +7,7 @@ const MAX_CHATS = 40;
 const MAX_MESSAGES = 100;
 const MAX_BYTES = 20 * 1024 * 1024;
 
-const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, headId: true, taskReports: true }).extend({
+const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, headId: true, taskReports: true, reset: true, contextCompaction: true }).extend({
   messages: ThreadHistoryResponseSchema.shape.messages.max(MAX_MESSAGES),
 }).superRefine(({ messages, headId }, ctx) => {
   const seen = new Set<string>();
@@ -37,7 +38,13 @@ export function savedHistory(history: ThreadHistoryResponse) {
     branch.push(saved);
   }
   branch.reverse();
+  const context = history.contextCompaction;
+  const markers = context && Array.from(contextMarkersByMessage(context.markers.slice(-MAX_MESSAGES), branch, history.messages))
+    .flatMap(([afterMessageId, list]) => list.map((marker) => ({ ...marker, afterMessageId })))
+    .sort((left, right) => left.seq - right.seq);
   return {
+    ...(history.reset ? { reset: history.reset } : {}),
+    ...(context && markers?.length ? { contextCompaction: { ...context, markers } } : {}),
     messages: branch.map((row, index) => ({ ...row, parentId: branch[index - 1]?.id ?? null })),
     headId: branch.at(-1)?.id ?? null,
     ...(history.taskReports?.length ? { taskReports: history.taskReports.slice(-MAX_MESSAGES) } : {}),

@@ -2,7 +2,7 @@ import { useAuiState } from "@assistant-ui/react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
-import { latestTaskPlan, taskHasNewActivity } from "@ownbot/client-core";
+import { latestTaskPlan, taskContinuation, taskHasNewActivity } from "@ownbot/client-core";
 import { TASK_TITLE_LIMIT, ThreadIdSchema, type Task, type TaskActionInput, type TaskDetail } from "@ownbot/contracts";
 import { foregroundRequest } from "../../lib/api/host";
 import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
@@ -46,24 +46,26 @@ export function TaskScreen() {
     action.mutate({ id: task!.id, input }, { onSuccess });
   }
 
-  const controls = <TaskControls task={task} busy={busy} reduced={reduced} apply={apply} onDelete={back}
+  const { waiting, note } = taskContinuation(task);
+  const controls = (openChatOptions?: () => void) => <TaskControls openChatOptions={openChatOptions} task={task} busy={busy} reduced={reduced} apply={apply} onDelete={back}
     details={task.state === "saved" ? <TaskDetails data={detail.data} /> : <LiveTaskDetails data={detail.data} />} />;
   const error = action.isError && <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Could not update the task.</Text>;
   if (task.state === "saved") return <SafeArea className="flex-1 bg-background">
-    <ScreenHeader title={task.title} back={back} subtitle={<TaskStatus status={task.status} reduced={reduced} />}>{controls}</ScreenHeader>
+    <ScreenHeader title={task.title} back={back} subtitle={<TaskStatus status={task.status} reduced={reduced} />}>{controls()}</ScreenHeader>
     <ScrollView contentContainerClassName="gap-4 px-4 py-3">
       {error}
       <Text className="text-base text-foreground">{task.brief}</Text>
     </ScrollView>
   </SafeArea>;
   return <OpenChat key={task.threadId} id={task.threadId} task={task}
-    taskPanel={controls} taskSubtitle={<TaskStatus status={task.status} reduced={reduced} />}
+    taskPanel={controls} taskSubtitle={<TaskStatus status={task.status} waiting={waiting} next={waiting ? note : null} reduced={reduced} />}
     beforeComposer={<>{error}{task.status === "failed" && !task.archivedAt && task.latestRunId && <TaskFailedNotice reason={task.next}
       busy={busy} retry={() => apply({ action: "retry", runId: task.latestRunId! })} />}</>} />;
 }
 
-function TaskControls({ task, busy, reduced, apply, onDelete, details }: {
+function TaskControls({ task, busy, reduced, apply, onDelete, details, openChatOptions }: {
   task: Task;
+  openChatOptions: (() => void) | undefined;
   busy: boolean;
   reduced: boolean;
   apply: (input: TaskActionInput, onSuccess?: () => void) => void;
@@ -77,6 +79,7 @@ function TaskControls({ task, busy, reduced, apply, onDelete, details }: {
   }
 
   const open = !task.archivedAt;
+  const { waiting } = taskContinuation(task);
   return <>
     {open && task.state === "open" && <Button label="Done" accessibilityLabel="Mark as done" disabled={busy} onPress={() => apply({ action: "done" })} />}
     {open && task.state === "saved" && <Button label="Start" disabled={busy} onPress={() => apply({ action: "start" })} />}
@@ -86,7 +89,9 @@ function TaskControls({ task, busy, reduced, apply, onDelete, details }: {
       {open && <>
         <SheetItem label="Rename" disabled={busy} onPress={() => { setTitle(task.title); setSheet("rename"); }} />
         <SheetItem label="Archive" disabled={busy} onPress={() => run({ action: "archive" })} />
-        {task.activeRunId && <SheetItem label="Stop" disabled={busy} onPress={() => run({ action: "stop" })} />}
+        {waiting && <SheetItem label="Continue now" testID="task-continue" disabled={busy} onPress={() => run({ action: "continue" })} />}
+        {(task.activeRunId || waiting) && <SheetItem label="Stop" disabled={busy} onPress={() => run({ action: "stop" })} />}
+        {openChatOptions && <SheetItem label="Chat options" testID="task-chat-options" onPress={() => { setSheet(undefined); openChatOptions(); }} />}
         {task.state === "done" && <SheetItem label="Reopen" disabled={busy} onPress={() => run({ action: "reopen" })} />}
       </>}
       {task.archivedAt && <SheetItem label="Unarchive" disabled={busy} onPress={() => run({ action: "unarchive" })} />}

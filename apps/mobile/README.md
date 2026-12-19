@@ -71,3 +71,7 @@ Bot replies support Markdown, tool steps expand on tap, and attachments show the
 The **Needs you** list opens chats with pending requests. Answer approvals, questions, confirmations, and API key requests above the composer. Visuals support forms, charts, and sortable tables. Custom visuals and HTML pages open inside the app.
 
 The Maestro flows `.maestro/visual-form.yaml`, `.maestro/approval.yaml`, and `.maestro/question.yaml` start from an open, signed-in chat on a host running the fake provider fixtures.
+
+Use **Search messages** on the home screen to find replies and prompts across your bots. Tap a result to open its message when the host history includes it. Scheduled tasks show when they will continue, with **Continue now** and **Stop** available while they wait.
+
+**Chat options** includes context compaction for supported chats and context clearing for the bot's main chat. The transcript keeps context markers in saved copies. **Show earlier messages** loads history from the host. When the transcript includes multiple message versions, use **Previous** and **Next** to browse them.

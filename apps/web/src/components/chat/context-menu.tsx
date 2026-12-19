@@ -1,4 +1,5 @@
 import { IconDots, IconLayersSubtract } from "@tabler/icons-react";
+import { contextCompactionOptions } from "@ownbot/client-core";
 import type { ThreadHistoryResponse } from "@ownbot/contracts";
 import { useCompactThreadContext } from "../../lib/threads/mutations";
 import { Button } from "../ui/button";
@@ -6,14 +7,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 type Context = NonNullable<ThreadHistoryResponse["contextCompaction"]>;
-const MIN_MANUAL_COMPACTION_SHARE = 0.2;
 
 export default function ContextMenu({ threadId, context, busy }: { threadId: string; context: Context; busy: boolean }) {
   const compact = useCompactThreadContext();
-  const { usage, supported, awaitingApproval } = context;
-  const share = usage ? usage.usedTokens / usage.contextWindow : null;
+  const { usage, supported } = context;
+  const { share, lowUsage, canCompact } = contextCompactionOptions(context, busy);
   const percent = share === null ? null : Math.round(share * 100);
-  const lowUsage = share !== null && share < MIN_MANUAL_COMPACTION_SHARE;
   const detail = usage ? `${usage.usedTokens.toLocaleString()} / ${usage.contextWindow.toLocaleString()} tokens` : "Context usage unavailable";
   return (
     <>
@@ -33,7 +32,7 @@ export default function ContextMenu({ threadId, context, busy }: { threadId: str
           <IconDots />
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top">
-          <DropdownMenuItem disabled={!supported || busy || awaitingApproval || compact.isPending || lowUsage} onClick={() => compact.mutate(threadId)}>
+          <DropdownMenuItem disabled={!canCompact || compact.isPending} onClick={() => compact.mutate(threadId)}>
             <IconLayersSubtract /> Compact context
           </DropdownMenuItem>
           {supported && lowUsage && <p className="px-2 py-1 text-xs text-muted-foreground">Nothing to compact yet.</p>}
