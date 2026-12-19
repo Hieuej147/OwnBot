@@ -1,5 +1,4 @@
 from collections.abc import Sequence, Set
-import json
 from typing import Any, NotRequired
 
 from langchain_core.language_models import BaseChatModel
@@ -8,6 +7,8 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
+
+from .inputs import host_call_ids, model_inputs
 
 
 class ChatState(MessagesState):
@@ -25,38 +26,19 @@ def attach_host_tools(
     native_names = {tool.name for tool in native_tools}
     if len(native_names) != len(native_tools) or native_names & allowed:
         raise ValueError("Native and host tools must have distinct names")
+    system_prompt = SystemMessage(content=prompt)
 
     async def model_node(state: ChatState):
-        context = state.get("ag-ui", {})
-        host_tools = [tool for tool in context.get("tools", ()) if tool["name"] in allowed]
-        schemas = [
-            {"type": "function", "function": {
-                "name": tool["name"], "description": tool["description"],
-                "parameters": tool.get("parameters") or {"type": "object", "properties": {}},
-            }}
-            for tool in host_tools
-        ]
+        instruction, schemas, names = model_inputs(state, system_prompt, native_tools, allowed)
         tools = [*native_tools, *schemas]
         runnable = model.bind_tools(tools) if tools else model
-        instructions = [SystemMessage(content=prompt)]
-        if context.get("context"):
-            instructions.append(SystemMessage(content=json.dumps(context["context"], default=str)))
-        response = await runnable.ainvoke([*instructions, *state["messages"]])
+        response = await runnable.ainvoke([instruction, *state["messages"]])
         if not isinstance(response, AIMessage):
             raise ValueError("Chat model did not return an assistant message")
-        host_names = {tool["name"] for tool in host_tools}
-        if any(call["name"] not in host_names | native_names for call in response.tool_calls):
-            raise ValueError("Model requested a tool that was not advertised")
-        return {
-            "messages": [response],
-            "host_pending": [call["id"] for call in response.tool_calls if call["name"] in host_names],
-        }
+        return {"messages": [response], "host_pending": host_call_ids(response, schemas, names)}
 
     async def destination(state: ChatState):
-        message = state["messages"][-1]
-        if not message.tool_calls:
-            return END
-        return "tools" if any(call["name"] in native_names for call in message.tool_calls) else END
+        return "tools" if any(call["name"] in native_names for call in state["messages"][-1].tool_calls) else END
 
     builder.add_node("model", model_node)
     builder.add_edge(START, "model")

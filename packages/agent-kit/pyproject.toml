@@ -11,7 +11,8 @@ dependencies = [
 
 [project.optional-dependencies]
 a2ui = ["ag-ui-a2ui-toolkit==0.0.6"]
-langgraph = ["ag-ui-langgraph==0.0.47", "langgraph==1.2.14", "langchain-core==1.6.9"]
+postgres = ["langgraph-checkpoint-postgres==3.1.2", "psycopg[binary]==3.3.6", "psycopg-pool==3.3.3"]
+langgraph = ["ag-ui-langgraph==0.0.47", "langgraph==1.2.14", "langchain==1.4.4", "langchain-core==1.6.9"]
 serve = ["fastapi==0.143.0", "uvicorn==0.54.0"]
 test = ["pytest==9.1.1", "pytest-asyncio==1.4.0", "httpx==0.28.1"]
 
