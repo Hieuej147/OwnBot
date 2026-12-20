@@ -838,3 +838,15 @@ describe("runTools channel tools", () => {
     expect(offeredNames(true, false).filter((name) => /channel/.test(name))).toEqual([]);
   });
 });
+
+test("a catalog call names the field that is wrong", async () => {
+  const policy = defaultPolicy({ personalRules: [rule("a", "allow")] });
+  const execute = vi.fn(async () => "ran");
+  const entry: RegisteredTool = { name: "probe", description: "probe", inputSchema: z.object({ name: z.string(), when: z.object({ hour: z.number() }) }),
+    intent: "read", recordsEffect: false, exposure: "deferred", describe: () => ({}), execute };
+  const { registry, offered } = runTools({ base: [entry], connectors: [], policy, initiator: "person" });
+  const { tool } = setup(policy, { registry: [...registry], spy: () => execute }, offered);
+  await expect(tool("tool_call").execute({ id: "probe", arguments: { when: {} } }, { toolCallId: "missing" }))
+    .rejects.toMatchObject({ code: "invalid_arguments", message: "invalid arguments: name: Required; when.hour: Required" });
+  expect(execute).not.toHaveBeenCalled();
+});

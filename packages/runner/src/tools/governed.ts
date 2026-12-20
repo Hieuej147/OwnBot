@@ -547,7 +547,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
       const legacy = approved ? entry.legacyApprovedInputSchema?.safeParse(stored) : undefined;
       if (legacy?.success) return { stored, args: legacy.data };
       // Only the host's schemas supply corrective messages. Connector validators may echo secrets.
-      const detail = explainBuiltin && !entry.connector ? parsed.error.issues.map((issue) => issue.message).join("; ") : "";
+      const detail = explainBuiltin && !entry.connector ? parsed.error.issues.map(({ path, message }) => path.length ? `${path.join(".")}: ${message}` : message).join("; ") : "";
       throw new ToolCallError("invalid_arguments", detail ? `invalid arguments: ${detail.slice(0, 1000)}` : refusal);
     }
     return { stored, args: parsed.data };
