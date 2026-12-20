@@ -1,3 +1,4 @@
+import { WORKSPACE_PREVIEW_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { closeSync, constants, openSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
@@ -14,7 +15,7 @@ try {
     const workspace = createWorkspace(guard, root);
     if (operation === "list") process.stdout.write(JSON.stringify(workspace.list(path, false)));
     else {
-      const { stream } = workspace.download(path);
+      const { stream } = workspace.download(path, WORKSPACE_PREVIEW_MAX_BYTES);
       if (stream) await pipeline(stream, process.stdout);
     }
   } finally {

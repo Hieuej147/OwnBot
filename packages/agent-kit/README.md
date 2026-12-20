@@ -67,7 +67,11 @@ Commands, file access, browsing, and long-running work are tools your agent runs
 
 Both graph paths put the agent's system prompt first and give it precedence. The model then receives host guidance, turn instructions, and separately quoted bot name, memories, skills, additional context entries, and summary data in that order. The model can use additional entries such as an A2UI catalog as reference data for tool arguments. A quiet SSE connection sends a keepalive comment every 15 seconds. The endpoint also serves `GET /health`.
 
+When a LangGraph run ends on a model request error, `RUN_ERROR` keeps the message `Agent run failed` and supplies a fixed reason code. The codes are `model_rate_limited` for HTTP 429, `model_access` for 401, 402, or 403, `model_rejected` for other 4xx responses, and `model_unavailable` for 5xx responses, timeouts, or connection failures. Other execution failures use `agent_failed`. The run log records the exception class, HTTP status when available, and reason code.
+
 ## Supply your own graph
+
+A run stops after 500 graph steps, and each subagent has the same limit. Pass `max_steps` to `LangGraphAdapter` to change it. A tool round takes several steps.
 
 Use the same model, settings, storage, and adapter. Create a `StateGraph(ChatState)` and add the kit's model and tool loop with `attach_host_tools`.
 
@@ -115,6 +119,7 @@ The default pool opens with one connection and grows to 16 per process. Each run
 | `AGENT_MAX_REQUEST_BYTES` | Defaults to 16 MiB. |
 | `AGENT_LLM_BASE_URL`, `AGENT_LLM_MODEL`, `AGENT_LLM_API_KEY` | Set these when using `model_from_environment`. The app supplies `langchain-openai`. |
 | `AGENT_LLM_TIMEOUT_SECONDS` | Model request timeout. Defaults to 60. |
+| `AGENT_LLM_MAX_RETRIES` | Extra attempts when the endpoint is rate limited or unavailable, from 0 to 10. Defaults to 0. An attempt that has started to stream is not repeated. |
 
 Use Python 3.11–3.14. See the [LangGraph example](../../apps/agent-langgraph/README.md) and the [Expense Manager](../../apps/agent-expenses/README.md) for setup and test commands. See [pyproject.toml](pyproject.toml) for the optional extras and their pins.
 

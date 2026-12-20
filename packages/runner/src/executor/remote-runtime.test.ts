@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { GuardedHttpError, guardedRequest } from "@ownbot/adapters";
 import type { BaseEvent } from "@ag-ui/core";
 import { A2UI_SCHEMA_CONTEXT_DESCRIPTION } from "@ag-ui/a2ui-middleware";
-import { A2UI_CATALOG, a2uiCompositionCatalog, defaultPolicy, REFUSED_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
+import { A2UI_CATALOG, a2uiCompositionCatalog, defaultPolicy, REFUSED_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_MODEL_ERROR_MESSAGES, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import type { Db, UsageRecordInput } from "@ownbot/db";
 import { parseRemoteAgentSettings } from "../env.ts";
 import { type AgentRuntime, type RunInput } from "./agent-runtime.ts";
@@ -391,8 +391,13 @@ test.each([
   { failure: "idle_timeout", message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE },
   { failure: "eof", message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE },
   { failure: "invalid_event", message: REMOTE_RUN_ERROR_MESSAGE },
-  { failure: "agent_error", message: REMOTE_RUN_ERROR_MESSAGE },
-] as const)("classifies remote failure $failure without another request", async ({ failure, message }) => {
+  { failure: "agent_error", message: REMOTE_RUN_ERROR_MESSAGE, remoteCode: undefined },
+  { failure: "agent_error", message: REMOTE_RUN_ERROR_MESSAGE, remoteCode: "unknown_model_error" },
+  { failure: "agent_error", message: REMOTE_RUN_ERROR_MESSAGE, remoteCode: "model_rate_limited " },
+  { failure: "agent_error", message: REMOTE_RUN_ERROR_MESSAGE, remoteCode: "__proto__" },
+  ...Object.entries(REMOTE_MODEL_ERROR_MESSAGES).map(([remoteCode, message]) => ({ failure: "agent_error" as const, remoteCode, message })),
+] as const)("classifies remote failure $failure without another request", async (entry) => {
+  const { failure, message } = entry;
   const transport = vi.mocked(guardedRequest).mockReset();
   if (failure === "dns_failed" || failure === "connect_failed" || failure === "connect_timeout" ||
     failure === "unexpected_response" || failure === "address_not_allowed") {
@@ -404,7 +409,10 @@ test.each([
         yield Buffer.from('data: {"type":"RUN_STARTED","threadId":"wire","runId":"wire"}\n\n');
         if (failure === "disconnected" || failure === "idle_timeout") throw new GuardedHttpError(failure);
         if (failure === "invalid_event") yield Buffer.from("data: {invalid}\n\n");
-        if (failure === "agent_error") yield Buffer.from('data: {"type":"RUN_ERROR","message":"Remote detail"}\n\n');
+        if (failure === "agent_error") yield Buffer.from(`data: ${JSON.stringify({
+          type: "RUN_ERROR", code: entry.remoteCode,
+          message: REMOTE_MODEL_ERROR_MESSAGES.model_rate_limited,
+        })}\n\n`);
       })(),
     });
   }

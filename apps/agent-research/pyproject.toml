@@ -1,0 +1,31 @@
+[project]
+name = "ownbot-agent-research"
+version = "0.1.0"
+description = "Research Lead: a remote AG-UI agent for OwnBot that plans and delegates research to subagents."
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+dependencies = [
+  "ownbot-agent-kit[a2ui,langgraph,serve,test]",
+  "deepagents==0.7.20",
+  "httpx==0.28.1",
+  "langchain-openai==1.7.0",
+  "pypdf==7.2.0",
+  "trafilatura==2.4.0",
+]
+
+[project.optional-dependencies]
+postgres = ["ownbot-agent-kit[postgres]"]
+
+[tool.uv.sources]
+ownbot-agent-kit = { path = "../../packages/agent-kit", editable = true }
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = [".", "../../packages/agent-kit/src"]
+
+[tool.uv]
+# Every package in uv.lock was published at least 14 days before it was locked (last: 2026-12-20).
+exclude-newer = "2026-12-05T00:00:00Z"
+package = false
+# Wheels only: no package's build script ever runs (the uv side of `pnpm install --ignore-scripts`).
+no-build = true

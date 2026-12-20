@@ -9,6 +9,7 @@ builtin-catalog.ts
 composio.ts
 computer-session-policy.ts
 confirm-card.ts
+desktop-apps.json
 events.ts
 interrupts.ts
 mcp.ts

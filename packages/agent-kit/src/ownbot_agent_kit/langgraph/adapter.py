@@ -2,11 +2,18 @@ from collections.abc import AsyncGenerator, Set
 from contextlib import aclosing
 from contextvars import ContextVar
 import logging
+import re
 
 from ag_ui.core.events import BaseEvent, EventType, RunFinishedSuccessOutcome
 from ag_ui.core.types import RunAgentInput
 from ag_ui_langgraph import LangGraphAgent
 from ag_ui_langgraph.interrupts import DEFAULT_RESUME_SENTINEL_CANCELLED
+from httpx import HTTPStatusError, NetworkError, TimeoutException
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.exceptions import (
+    ModelAPIError, ModelAuthenticationError, ModelConnectionError, ModelInvalidRequestError,
+    ModelNotFoundError, ModelPermissionDeniedError, ModelRateLimitError, ModelTimeoutError,
+)
 from langchain_core.messages import BaseMessage, HumanMessage, RemoveMessage
 from langgraph.graph import END
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
@@ -22,21 +29,66 @@ from .history import reconcile_history
 from .inputs import CONVERSATION_KEY, request_input
 
 _AGENT_RUNNING: ContextVar[bool] = ContextVar("ownbot_agent_running", default=False)
+logger = logging.getLogger(__name__)
+
+
+def _http_status(error: Exception | None) -> int | None:
+    status = error.response.status_code if isinstance(error, HTTPStatusError) else getattr(error, "status_code", None)
+    if type(status) is int:
+        return status
+    # A provider that has started to stream can only report a failure in the stream, as the error's code.
+    code = str(getattr(error, "code", None))
+    return int(code) if re.fullmatch(r"[45][0-9]{2}", code, re.ASCII) else None
+
+
+def _model_error_code(error: Exception, status: int | None) -> str:
+    if status == 429 or isinstance(error, ModelRateLimitError):
+        return "model_rate_limited"
+    if status in (401, 402, 403) or isinstance(error, (ModelAuthenticationError, ModelPermissionDeniedError)):
+        return "model_access"
+    if (status is not None and 400 <= status < 500) or isinstance(error, (ModelInvalidRequestError, ModelNotFoundError)):
+        return "model_rejected"
+    if ((status is not None and 500 <= status < 600)
+            or isinstance(error, (ModelAPIError, ModelTimeoutError, ModelConnectionError,
+                                  TimeoutError, ConnectionError, TimeoutException, NetworkError))):
+        return "model_unavailable"
+    return "agent_failed"
+
+
+class _ModelFailures(AsyncCallbackHandler):
+    def __init__(self):
+        self.active = set()
+        self.errors = []
+        self.terminal: Exception | None = None
+
+    async def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kwargs):
+        metadata = metadata or {}
+        namespace = metadata.get("langgraph_checkpoint_ns", "")
+        # Nested graph namespaces identify subagents. The tools node can also invoke models.
+        if isinstance(namespace, str) and "|" not in namespace and metadata.get("langgraph_node") != "tools":
+            self.active.add(run_id)
+
+    async def on_llm_end(self, response, *, run_id, **kwargs):
+        self.active.discard(run_id)
+
+    async def on_llm_error(self, error, *, run_id, **kwargs):
+        if run_id in self.active:
+            self.active.remove(run_id)
+            self.errors.append(error)
+
+    def report(self):
+        error = self.terminal
+        status = _http_status(error)
+        # Only the exception that escaped the graph can determine the code.
+        code = _model_error_code(error, status) if error is not None and any(error is seen for seen in self.errors) else "agent_failed"
+        logger.warning("Agent run failed: %s%s (%s)", type(error).__name__ if error else "RunError",
+                       f" (HTTP {status})" if status is not None else "", code)
+        return code
 
 
 class _PrivateRunLogs(logging.Filter):
     def filter(self, record):
-        if not _AGENT_RUNNING.get():
-            return True
-        error = record.exc_info[1] if record.exc_info else None
-        if error is None:
-            return False
-        # Keep what an operator needs to act on. The text can hold messages and arguments.
-        status = getattr(error, "status_code", None)
-        record.msg = "Agent run failed: %s%s"
-        record.args = (type(error).__name__, f" (HTTP {status})" if isinstance(status, int) else "")
-        record.exc_info = record.exc_text = None
-        return True
+        return not _AGENT_RUNNING.get()
 
 
 # Upstream logs can include model exceptions, messages and arguments.
@@ -48,6 +100,15 @@ class _RequestAgent(LangGraphAgent):
     pending: frozenset[str] = frozenset()
     denied: frozenset[str] = frozenset()
     fresh_user = False
+
+    async def _handle_stream_events(self, input):
+        try:
+            async with aclosing(super()._handle_stream_events(input)) as events:
+                async for event in events:
+                    yield event
+        except Exception as error:
+            self.model_failures.terminal = error
+            raise
 
     def _build_command_from_agui_resume(self, entries, *, open_interrupts=None):
         # LangGraph routes this map directly to the tasks that issued the interrupts.
@@ -82,8 +143,10 @@ class _RequestAgent(LangGraphAgent):
 class LangGraphAdapter:
     def __init__(
         self, *, name: str, graph: CompiledStateGraph, allowed_host_tools: Set[str] = frozenset(),
-        storage: ConversationStorage | None = None,
+        storage: ConversationStorage | None = None, max_steps: int = 500,
     ):
+        if max_steps < 1:
+            raise ValueError("The step limit must be positive")
         if not graph.checkpointer:
             raise ValueError("The graph must be compiled with a checkpointer")
         if storage is not None and (graph.checkpointer is not storage.checkpointer or graph.store is not storage.store):
@@ -92,6 +155,7 @@ class LangGraphAdapter:
             checkpointer=graph.checkpointer, store=graph.store,
         )
         self.graph = graph
+        self.max_steps = max_steps
         self.allowed_host_tools = frozenset(allowed_host_tools)
         self.agent = _RequestAgent(
             name=name, graph=graph, emit_raw_events=False, emit_interrupt_outcome=True,
@@ -103,7 +167,13 @@ class LangGraphAdapter:
         config = {"configurable": {"thread_id": context.checkpoint_id}}
         saved = await self.graph.aget_state(config)
         agent = self.agent.clone()
-        agent.config = {"configurable": {CONVERSATION_KEY: context.conversation_key or context.checkpoint_id}}
+        agent.model_failures = _ModelFailures()
+        agent.config = {
+            "configurable": {CONVERSATION_KEY: context.conversation_key or context.checkpoint_id},
+            "callbacks": [agent.model_failures],
+            # ag_ui_langgraph fills in 25, which overrides the graph's own limit. A tool round takes several steps.
+            "recursion_limit": self.max_steps,
+        }
         stored_users = {
             message.id for message in saved.values.get("messages", []) if isinstance(message, HumanMessage)
         }
@@ -162,6 +232,9 @@ class LangGraphAdapter:
                                 item.metadata = None
                     if event.type == EventType.SUBAGENT_ERROR:
                         event.message = "Subagent run failed"
+                    if event.type == EventType.RUN_ERROR:
+                        event.message = "Agent run failed"
+                        event.code = agent.model_failures.report()
                     yield event
         finally:
             request_input.reset(input_token)

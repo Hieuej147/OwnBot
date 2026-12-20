@@ -1,3 +1,4 @@
+import { DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, fileByteSetting } from "../../../packages/contracts/src/artifacts.ts";
 import { DEFAULT_EGRESS_PROBE_TIMEOUTS, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { DEFAULT_LIMITS, LIMIT_CEILINGS, type SupervisorConfig } from "./spec.ts";
 import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
@@ -55,6 +56,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     deployment,
     image,
     proxyImage,
+    fileFreeSpaceReserveBytes: fileByteSetting(env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES"),
     sessionCapacity: parseComputerSessionLimit(env.SANDBOX_MAX_SESSIONS),
     egressDns,
     egressProbeTimeouts: { startMs, resultMs },

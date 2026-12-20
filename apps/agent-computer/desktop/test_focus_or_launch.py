@@ -954,12 +954,12 @@ class ImageStartupTest(unittest.TestCase):
     def test_the_default_command_still_starts_the_computer_api(self):
         dockerfile = Path(__file__).parents[1] / "Dockerfile"
         command = json.loads(next(line[4:] for line in dockerfile.read_text().splitlines() if line.startswith("CMD ")))
-        self.assertEqual(command[0], "node")
+        self.assertEqual(command[0], "/usr/local/bin/node")
         self.assertEqual(command[-1], "/opt/ownbot/apps/agent-computer/src/main.ts")
 
     def test_desktop_helpers_use_isolated_system_python(self):
         for name in ("control.py", "desktop-ready.py", "open-live-browser.py",
-                     "ownbot-focus-or-launch", "ownbot-page-browser"):
+                     "ownbot-focus-or-launch", "ownbot-page-browser", "open-app.py"):
             with self.subTest(name=name):
                 shebang = Path(__file__).with_name(name).read_text().splitlines()[0]
                 self.assertEqual(shebang, "#!/usr/bin/python3 -I")
@@ -975,6 +975,14 @@ class ImageStartupTest(unittest.TestCase):
         self.assertEqual(child["PATH"], control.CHILD_PATH)
         self.assertEqual(child["DISPLAY"], ":1")
         self.assertNotIn("OWNBOT_COMPUTER_CONTROL_TOKEN", child)
+
+    def test_control_uses_the_contract_catalog_and_rejects_file_and_command_arguments(self):
+        catalog = Path(__file__).resolve().parents[3] / "packages/contracts/src/desktop-apps.json"
+        with patch.object(control, "APP_CATALOG", catalog):
+            for app in ("browser", "editor", "writer", "calc", "impress"):
+                self.assertTrue(control.allowed_control_argv(["env", "DISPLAY=:1", "ownbot-open-app", app], ":1"))
+            for args in (["terminal"], ["files"], ["writer", "/workspace/file.docx"], ["calc --headless"], ["/bin/sh"]):
+                self.assertFalse(control.allowed_control_argv(["env", "DISPLAY=:1", "ownbot-open-app", *args], ":1"))
 
     def test_control_program_exits_without_a_token(self):
         result = subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("control.py"))],

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { FileEntrySchema, ListResponseSchema, SANDBOX_LIST_MAX_ENTRIES, SandboxPathSchema } from "./sandbox.ts";
 
-export const OWNER_FILE_MAX_BYTES = 25_000_000;
+export const WORKSPACE_PREVIEW_MAX_BYTES = 25_000_000;
+export const MOBILE_WORKSPACE_DOWNLOAD_MAX_BYTES = 25_000_000;
 export const OwnerFilePathSchema = z.object({ path: SandboxPathSchema }).strict();
 export const OwnerUploadPathSchema = SandboxPathSchema.refine((path) => {
   const name = path.split("/").at(-1);
@@ -12,7 +13,8 @@ export const OWNER_UPLOAD_SIZE_HEADER = "x-ownbot-upload-size";
 export const SCREENSHOT_MAX_BYTES = 44 * 1024;
 
 export function ownerUploadSize(header: string | string[] | undefined | null): number | null {
-  return typeof header === "string" && /^\d+$/.test(header) ? Number(header) : null;
+  const bytes = typeof header === "string" && /^\d+$/.test(header) ? Number(header) : NaN;
+  return Number.isSafeInteger(bytes) ? bytes : null;
 }
 export const OwnerFileListSchema = ListResponseSchema.extend({
   entries: FileEntrySchema.extend({

@@ -1,6 +1,8 @@
+import { listReplyAttachments } from "./artifacts.ts";
+import { hasRunLease } from "./run-fence.ts";
 import { completionAfter, storedCallTarget } from "@ownbot/contracts";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, not, or, sql } from "drizzle-orm";
-import { ASK_UI_TOOL, ASK_USER_TOOL, CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_REPLY_LIMIT, CHANNEL_TASK_OPEN_STATUSES, ChannelTaskResourcesSchema, mentionTag, plainMentionText, type ConfirmBlock, type InterruptQuestions, type SkillApprovalPreview } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, ATTACHMENTS_MAX_COUNT, type Attachment, type RunLease, CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_REPLY_LIMIT, CHANNEL_TASK_OPEN_STATUSES, ChannelTaskResourcesSchema, mentionTag, plainMentionText, type ConfirmBlock, type InterruptQuestions, type SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { channelMessages, channels, channelTasks, externalEffects, messages, runInterrupts, runs, threads, users } from "../schema.ts";
 import { type Channel, type ChannelMessageRow, lockChannel, publishChannelChange, writeChannelMessage } from "./channels.ts";
@@ -47,6 +49,8 @@ export type AssignSubtaskResult =
  * The member identity comes from the running task, never from the model. A retried tool call (same
  * operation id) returns the same subtask.
  */
+type ChannelFiles = { attachments?: Attachment[]; lease?: RunLease };
+
 export async function assignChannelSubtask(db: Db, input: {
   userId: string; fromTaskId: string; fromRunId: string; recipientBotId: string; text: string; operationId: string;
   /** What the member expects back; it closes the request message. */
@@ -55,7 +59,7 @@ export async function assignChannelSubtask(db: Db, input: {
   /** Tasks of this root that must end first; their answers come with the request. */
   dependsOn?: readonly string[];
   resources?: readonly string[];
-}): Promise<AssignSubtaskResult> {
+} & ChannelFiles): Promise<AssignSubtaskResult> {
   return db.transaction(async (tx) => {
     const [located] = await tx.select({ channelId: channelTasks.channelId }).from(channelTasks).where(and(eq(channelTasks.userId, input.userId), eq(channelTasks.id, input.fromTaskId)));
     const channel = located && await lockChannel(tx, input.userId, located.channelId);
@@ -71,6 +75,7 @@ export async function assignChannelSubtask(db: Db, input: {
       return { status: "replayed", task: { ...prior, request: request! } };
     }
     if (from.kind === "reply") return { status: "reply_turn" };
+    if (input.lease && !(await hasRunLease(tx, input.lease, { allowStop: false }))) return { status: "not_running" };
     if (channel.archivedAt) return { status: "channel_archived" };
     if (input.recipientBotId === from.recipientBotId) return { status: "self" };
     const eligible = await eligibleMembers(tx, channel);
@@ -87,11 +92,11 @@ export async function assignChannelSubtask(db: Db, input: {
     if (input.sourceMessageIds.length === 0 || input.sourceMessageIds.length > 20) return { status: "bad_source" };
     const sources = [...new Set(input.sourceMessageIds.map((id) => id.toLowerCase()))];
     const visible = await tx.select({ id: channelMessages.id }).from(channelMessages).where(and(
-      eq(channelMessages.userId, input.userId), eq(channelMessages.channelId, channel.id), eq(channelMessages.kind, "message"), inArray(channelMessages.id, sources),
+      eq(channelMessages.userId, input.userId), eq(channelMessages.channelId, channel.id), eq(channelMessages.kind, "message"), gt(channelMessages.seq, channel.resetSeq), inArray(channelMessages.id, sources),
     ));
     if (visible.length !== sources.length) return { status: "bad_source" };
     const message = await writeChannelMessage(tx, channel, { kind: "bot", userId: input.userId, botId: from.recipientBotId },
-      `${mentionTag(recipient.name, recipient.botId)} ${input.text}\n\nExpected result: ${input.expectedResult}`, { replyToMessageId: sources[0]! });
+      `${mentionTag(recipient.name, recipient.botId)} ${input.text}\n\nExpected result: ${input.expectedResult}`, { replyToMessageId: sources[0]!, sourceMessageIds: sources, attachments: input.attachments });
     if (!message) return { status: "not_member" };
     const [task] = await createChannelTasks(tx, channel, message, [recipient.botId], {
       operationId: input.operationId, rootInitiator: from.rootInitiator, kind: "subtask", parentTaskId, requestedByBotId: from.recipientBotId,
@@ -163,6 +168,7 @@ async function unsettledChildren(tx: DbTransaction, channel: Channel, task: Chan
 }
 
 export type PostChannelResultOutcome =
+  | { status: "too_many_files" }
   | { status: "posted" | "replayed"; messageId: string }
   | { status: "not_running" | "reply_turn" | "channel_archived" | "not_member" }
   | { status: "waiting"; kind: string; recipientBotId: string };
@@ -172,7 +178,7 @@ export type PostChannelResultOutcome =
  * it as its result, so the end of the run posts nothing more and the task completes. Refused while a
  * part or reply it gave has not settled: the member continues with that answer in a later turn.
  */
-export async function postChannelResult(db: Db, input: { userId: string; taskId: string; runId: string; text: string }): Promise<PostChannelResultOutcome> {
+export async function postChannelResult(db: Db, input: { userId: string; taskId: string; runId: string; text: string } & ChannelFiles): Promise<PostChannelResultOutcome> {
   return db.transaction(async (tx) => {
     const [located] = await tx.select({ channelId: channelTasks.channelId }).from(channelTasks).where(and(eq(channelTasks.userId, input.userId), eq(channelTasks.id, input.taskId)));
     const channel = located && await lockChannel(tx, input.userId, located.channelId);
@@ -183,10 +189,16 @@ export async function postChannelResult(db: Db, input: { userId: string; taskId:
       return { status: "replayed", messageId: task.resultMessageId };
     }
     if (task.kind === "reply") return { status: "reply_turn" };
+    if (input.lease && !(await hasRunLease(tx, input.lease, { allowStop: false }))) return { status: "not_running" };
     if (channel.archivedAt) return { status: "channel_archived" };
     const [unsettled] = await unsettledChildren(tx, channel, task);
     if (unsettled) return { status: "waiting", kind: unsettled.kind, recipientBotId: unsettled.recipientBotId };
-    const message = await writeChannelMessage(tx, channel, { kind: "bot", userId: input.userId, botId: task.recipientBotId }, input.text, { replyToMessageId: task.requestMessageId });
+    const replyFiles = task.executionThreadId ? await listReplyAttachments(tx, {
+      userId: input.userId, threadId: task.executionThreadId, runId: input.runId,
+    }) : [];
+    const attachments = [...new Map([...replyFiles, ...(input.attachments ?? [])].map((file) => [file.artifactId, file])).values()];
+    if (attachments.length > ATTACHMENTS_MAX_COUNT) return { status: "too_many_files" };
+    const message = await writeChannelMessage(tx, channel, { kind: "bot", userId: input.userId, botId: task.recipientBotId }, input.text, { replyToMessageId: task.requestMessageId, attachments });
     if (!message) return { status: "not_member" };
     await tx.update(channelTasks).set({ resultMessageId: message.id, updatedAt: sql`clock_timestamp()` }).where(and(eq(channelTasks.userId, input.userId), eq(channelTasks.id, task.id)));
     await publishChannelChange(tx, channel);
@@ -226,7 +238,7 @@ export type ChannelReplyOutcome =
  * member gets one turn to answer it (a reply task). The member that replied continues its task with
  * the answer, as after a part it gave. A request allows CHANNEL_REPLY_LIMIT member replies.
  */
-export async function replyInChannel(db: Db, input: { userId: string; taskId: string; runId: string; messageId: string; text: string; operationId: string }): Promise<ChannelReplyOutcome> {
+export async function replyInChannel(db: Db, input: { userId: string; taskId: string; runId: string; messageId: string; text: string; operationId: string } & ChannelFiles): Promise<ChannelReplyOutcome> {
   return db.transaction(async (tx) => {
     const [located] = await tx.select({ channelId: channelTasks.channelId }).from(channelTasks).where(and(eq(channelTasks.userId, input.userId), eq(channelTasks.id, input.taskId)));
     const channel = located && await lockChannel(tx, input.userId, located.channelId);
@@ -241,16 +253,17 @@ export async function replyInChannel(db: Db, input: { userId: string; taskId: st
     }
     if (from.kind === "reply") return { status: "reply_turn" };
     if (from.resultMessageId) return { status: "result_posted" };
+    if (input.lease && !(await hasRunLease(tx, input.lease, { allowStop: false }))) return { status: "not_running" };
     if (channel.archivedAt) return { status: "channel_archived" };
     const [target] = await tx.select().from(channelMessages).where(and(
-      eq(channelMessages.userId, input.userId), eq(channelMessages.channelId, channel.id), eq(channelMessages.id, input.messageId.toLowerCase()), eq(channelMessages.kind, "message"),
+      eq(channelMessages.userId, input.userId), eq(channelMessages.channelId, channel.id), eq(channelMessages.id, input.messageId.toLowerCase()), eq(channelMessages.kind, "message"), gt(channelMessages.seq, channel.resetSeq),
     ));
     if (!target || target.authorKind !== "bot" || !target.authorBotId) return { status: "bad_target" };
     if (target.authorBotId === from.recipientBotId) return { status: "own_message" };
     if (!members.some((member) => member.botId === target.authorBotId) || !members.some((member) => member.botId === from.recipientBotId)) return { status: "not_member" };
     const root = await rootTask(tx, channel, from.id);
     if (await repliesForRequest(tx, channel, root.requestMessageId) >= CHANNEL_REPLY_LIMIT) return { status: "limit" };
-    const message = await writeChannelMessage(tx, channel, { kind: "bot", userId: input.userId, botId: from.recipientBotId }, input.text, { replyToMessageId: target.id });
+    const message = await writeChannelMessage(tx, channel, { kind: "bot", userId: input.userId, botId: from.recipientBotId }, input.text, { replyToMessageId: target.id, attachments: input.attachments });
     if (!message) return { status: "not_member" };
     const [task] = await createChannelTasks(tx, channel, message, [target.authorBotId], {
       operationId: input.operationId, rootInitiator: from.rootInitiator, kind: "reply", parentTaskId: logicalTask(from), requestedByBotId: from.recipientBotId,
@@ -294,7 +307,7 @@ export type TransferChannelTaskOutcome =
 export async function transferChannelTask(db: Db, input: {
   userId: string; taskId: string; runId: string; recipientBotId: string; text: string; expectedResult: string; operationId: string;
   sourceMessageIds: readonly string[]; dependsOn?: readonly string[]; resources?: readonly string[];
-}): Promise<TransferChannelTaskOutcome> {
+} & ChannelFiles): Promise<TransferChannelTaskOutcome> {
   return db.transaction(async (tx) => {
     const [located] = await tx.select({ channelId: channelTasks.channelId }).from(channelTasks).where(and(eq(channelTasks.userId, input.userId), eq(channelTasks.id, input.taskId)));
     const channel = located && await lockChannel(tx, input.userId, located.channelId);
@@ -308,6 +321,7 @@ export async function transferChannelTask(db: Db, input: {
     if (from.kind === "continuation") return { status: "continuation" };
     if (from.resultMessageId) return { status: "result_posted" };
     if (from.pendingTransfer) return { status: "already_transferred" };
+    if (input.lease && !(await hasRunLease(tx, input.lease, { allowStop: false }))) return { status: "not_running" };
     if (channel.archivedAt) return { status: "channel_archived" };
     if (input.recipientBotId === from.recipientBotId) return { status: "self" };
     if (!recipient || !eligible.some((member) => member.botId === from.recipientBotId)) return { status: "not_member" };
@@ -325,11 +339,11 @@ export async function transferChannelTask(db: Db, input: {
     if (input.sourceMessageIds.length === 0 || input.sourceMessageIds.length > 20) return { status: "bad_source" };
     const sources = [...new Set(input.sourceMessageIds.map((id) => id.toLowerCase()))];
     const visible = await tx.select({ id: channelMessages.id }).from(channelMessages).where(and(
-      eq(channelMessages.userId, input.userId), eq(channelMessages.channelId, channel.id), eq(channelMessages.kind, "message"), inArray(channelMessages.id, sources),
+      eq(channelMessages.userId, input.userId), eq(channelMessages.channelId, channel.id), eq(channelMessages.kind, "message"), gt(channelMessages.seq, channel.resetSeq), inArray(channelMessages.id, sources),
     ));
     if (visible.length !== sources.length) return { status: "bad_source" };
     const message = await writeChannelMessage(tx, channel, { kind: "bot", userId: input.userId, botId: from.recipientBotId },
-      `${mentionTag(recipient.name, recipient.botId)} ${input.text}\n\nExpected result: ${input.expectedResult}`, { replyToMessageId: sources[0]! });
+      `${mentionTag(recipient.name, recipient.botId)} ${input.text}\n\nExpected result: ${input.expectedResult}`, { replyToMessageId: sources[0]!, sourceMessageIds: sources, attachments: input.attachments });
     if (!message) return { status: "not_member" };
     await tx.update(channelTasks).set({
       pendingTransfer: { botId: recipient.botId, messageId: message.id, dependsOn: [...new Set([...from.dependsOn, ...added])], resources: resources.data, operationId: input.operationId },

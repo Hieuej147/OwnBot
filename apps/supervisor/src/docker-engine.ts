@@ -1,3 +1,4 @@
+import { DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, fileTransferIdle } from "../../../packages/contracts/src/artifacts.ts";
 import Docker from "dockerode";
 import { finished } from "node:stream/promises";
 import { once } from "node:events";
@@ -7,7 +8,7 @@ import { verifyWebAccessFirewall, type EgressProbeTimeouts } from "./egress-prob
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
 import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch } from "./spec.ts";
 import { CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks } from "./read-only-volumes.ts";
-import { OWNER_FILE_MAX_BYTES, OwnerFileListSchema } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { WORKSPACE_PREVIEW_MAX_BYTES, OwnerFileListSchema } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { WorkspaceBackupError } from "./workspace-backups.ts";
 
 // Runs in an isolated helper using the pinned computer image. Its only writable mounts are new
@@ -148,7 +149,7 @@ async function* dockerOutput(stream: Duplex) {
 type WorkspaceTransfer = Parameters<NonNullable<DockerEngine["workspaceArchive"]>>[3];
 
 async function workspaceHelper(docker: Docker, image: string, volume: string, signal: AbortSignal,
-  entrypoint: string[], args: string[], transfer: WorkspaceTransfer, reading = false) {
+  entrypoint: string[], args: string[], transfer: WorkspaceTransfer, reading = false, reserveBytes = DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES) {
   const exporting = "export" in transfer;
   const base = volume.replace(/-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, "");
   const name = `ownbot-archive-${createHash("sha256").update(base).digest("hex").slice(0, 32)}`;
@@ -161,7 +162,7 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
   }
   const container = await docker.createContainer({
     name, Labels: labels, Image: image, User: COMPUTER_UID, Entrypoint: entrypoint,
-    Cmd: args, OpenStdin: !exporting, StdinOnce: !exporting,
+    Cmd: args, Env: [`FILE_FREE_SPACE_RESERVE_BYTES=${reserveBytes}`], OpenStdin: !exporting, StdinOnce: !exporting,
     AttachStdout: exporting, AttachStdin: !exporting, NetworkDisabled: true, abortSignal: signal,
     HostConfig: {
       NetworkMode: "none", ReadonlyRootfs: true, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges:true"],
@@ -169,6 +170,8 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
       Memory: 256 * 1024 ** 2, MemorySwap: 256 * 1024 ** 2, PidsLimit: 16, LogConfig: { Type: "none", Config: {} },
     },
   });
+  const idle = fileTransferIdle(signal);
+  signal = idle.signal;
   try {
     const stream = await container.attach({ stream: true, stdout: exporting, stdin: !exporting, hijack: true, abortSignal: signal }) as Duplex;
     const abort = () => stream.destroy(new Error("Workspace transfer expired"));
@@ -181,17 +184,19 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
         const { StatusCode: code } = await container.wait({ abortSignal: signal });
         if (reading && code === 2) throw new WorkspaceBackupError("not_found");
         if (reading && code === 3) throw new WorkspaceBackupError("too_large");
+        if (!exporting && code === 4) throw new WorkspaceBackupError("insufficient_space");
         if (code !== 0) throw new WorkspaceBackupError("backup_failed");
       };
       if (exporting) {
         await transfer.export((async function* () {
-          yield* dockerOutput(stream);
+          for await (const chunk of dockerOutput(stream)) { idle.progress(); yield chunk; }
           await wait();
         })());
       } else {
         stream.resume();
         for await (const bytes of transfer.restore) {
           signal.throwIfAborted();
+          idle.progress();
           if (!stream.write(bytes)) await once(stream, "drain", { signal });
         }
         stream.end();
@@ -202,6 +207,7 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
       stream.destroy();
     }
   } finally {
+    idle.close();
     await orNull(() => container.remove({ force: true, abortSignal: AbortSignal.timeout(5_000) }));
   }
 }
@@ -210,7 +216,7 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
  * The DockerEngine over the local Docker socket. Only the supervisor holds the socket.
  * Images are never pulled or built here, and removing a container keeps its volumes.
  */
-export function createDockerEngine(docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>): DockerEngine {
+export function createDockerEngine(docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>, reserveBytes?: number): DockerEngine {
   return {
     ping: () => engineCall(async () => void (await docker.ping())),
     imageExists: async (reference) => (await orNull(() => docker.getImage(reference).inspect())) !== null,
@@ -226,11 +232,11 @@ export function createDockerEngine(docker: Docker = new Docker(), egressProbeTim
     workspaceArchive(image, volume, signal, transfer) {
       return workspaceHelper(docker, image, volume, signal,
         ["/usr/bin/python3", "-I", "/opt/ownbot/apps/agent-computer/src/workspace-archive.py"],
-        ["export" in transfer ? "export" : "restore"], transfer);
+        ["export" in transfer ? "export" : "restore"], transfer, false, reserveBytes);
     },
     async readWorkspace(image, volume, operation, signal) {
       const parts: Uint8Array[] = [];
-      const limit = operation.action === "list" ? 64 * 1024 : OWNER_FILE_MAX_BYTES;
+      const limit = operation.action === "list" ? 64 * 1024 : WORKSPACE_PREVIEW_MAX_BYTES;
       await workspaceHelper(docker, image, volume, signal,
         ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/workspace-read.ts"],
         [operation.action, operation.path], {

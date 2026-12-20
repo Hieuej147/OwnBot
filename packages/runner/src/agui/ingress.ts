@@ -1,4 +1,4 @@
-import { createReasoningGate, PLAN_ACTIVITY, ReasoningSequenceError, RunSubmissionSchema } from "@ownbot/contracts";
+import { createReasoningGate, PLAN_ACTIVITY, redactCliOutput, ReasoningSequenceError, remoteModelErrorCode, RunSubmissionSchema, type RemoteModelErrorCode } from "@ownbot/contracts";
 import { type BaseEvent, contentHasMedia, contentToText, EventType, type ContentPart, type TokenUsage } from "@ag-ui/core";
 import { EventSchema } from "@ag-ui/core/schemas";
 import { transformChunks, verifyEvents } from "@ag-ui/client";
@@ -71,8 +71,8 @@ function unknownField(value: unknown, field: string, known: readonly string[]) {
 export type IngressOutcome =
   | { kind: "open" }
   | { kind: "finished" }
-  /** The remote sent RUN_ERROR: its code and message, cut short, for the server log only. */
-  | { kind: "remote_error"; code: string | undefined; message: string };
+  /** The remote sent RUN_ERROR. Only exact model error codes may cross this boundary. */
+  | { kind: "remote_error"; code: RemoteModelErrorCode | undefined };
 
 export interface Ingress {
   /**
@@ -322,8 +322,7 @@ export function createIngress(ids: { threadId: string; runId: string }, wireIds?
       case EventType.RUN_ERROR:
         outcome = {
           kind: "remote_error",
-          code: typeof event.code === "string" ? cut(event.code, REMOTE_NAME_MAX_LENGTH) : undefined,
-          message: cut(event.message as string, 200),
+          code: remoteModelErrorCode(event.code),
         };
         usage = readUsage(event);
         return null;
@@ -361,7 +360,10 @@ export function createIngress(ids: { threadId: string; runId: string }, wireIds?
           ...(typeof event.description === "string" ? { description: cut(event.description, REMOTE_TEXT_MAX_LENGTH) } : {}),
         });
       case EventType.SUBAGENT_FINISHED:
-        return frame(pick(event, ["subagentRunId", "outcome"]));
+        return frame({
+          ...pick(event, ["subagentRunId", "outcome"]),
+          ...(typeof event.result === "string" ? { result: cut(redactCliOutput(event.result), REMOTE_TEXT_MAX_LENGTH) } : {}),
+        });
       case EventType.SUBAGENT_ERROR:
         return frame({
           subagentRunId: event.subagentRunId,

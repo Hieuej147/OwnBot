@@ -1,0 +1,130 @@
+x-service: &service
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+# COMPOSE_PROFILES in .env picks how the agent is reached: caddy or cloudflare.
+services:
+  caddy:
+    <<: *service
+    profiles: [caddy]
+    image: caddy:2@sha256:df7f1c2fb114453b951de51a98efc010db1655a92c2e86be6706714e2417a78d
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 96m
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AGENT_DOMAIN: ${AGENT_DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    tmpfs:
+      - /config:rw,noexec,nosuid,nodev,mode=0700,size=8m
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=8m
+    networks: [edge]
+    depends_on:
+      agent:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:2018/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # An outbound-only tunnel, for a host where another service already owns ports 80 and 443.
+  cloudflared:
+    <<: *service
+    profiles: [cloudflare]
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: [tunnel, --no-autoupdate, --metrics, "127.0.0.1:2000", run]
+    mem_limit: 128m
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks: [edge]
+    depends_on:
+      agent:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, cloudflared, tunnel, --metrics, "127.0.0.1:2000", ready]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  agent:
+    <<: *service
+    build:
+      context: ../../..
+      dockerfile: apps/agent-research/Dockerfile
+    mem_limit: 704m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+    environment:
+      AGENT_TOKEN: ${AGENT_TOKEN:?Set AGENT_TOKEN}
+      AGENT_STORAGE_KEY: ${AGENT_STORAGE_KEY:?Set AGENT_STORAGE_KEY}
+      AGENT_LLM_BASE_URL: ${AGENT_LLM_BASE_URL:?Set AGENT_LLM_BASE_URL}
+      AGENT_LLM_MODEL: ${AGENT_LLM_MODEL:?Set AGENT_LLM_MODEL}
+      AGENT_LLM_API_KEY: ${AGENT_LLM_API_KEY:?Set AGENT_LLM_API_KEY}
+      AGENT_SUBAGENT_LLM_MODEL: ${AGENT_SUBAGENT_LLM_MODEL:-}
+      AGENT_LLM_TIMEOUT_SECONDS: ${AGENT_LLM_TIMEOUT_SECONDS:-60}
+      AGENT_LLM_MAX_RETRIES: ${AGENT_LLM_MAX_RETRIES:-0}
+      AGENT_RESEARCH_SEARCHES: ${AGENT_RESEARCH_SEARCHES:-}
+      AGENT_RESEARCH_READS: ${AGENT_RESEARCH_READS:-}
+      AGENT_RESEARCH_TASKS: ${AGENT_RESEARCH_TASKS:-}
+      AGENT_RESEARCH_PARALLEL_TASKS: ${AGENT_RESEARCH_PARALLEL_TASKS:-}
+      AGENT_DATABASE_URL: postgresql://research:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/research
+      AGENT_DATABASE_POOL_SIZE: "4"
+      AGENT_MAX_REQUEST_BYTES: "16777216"
+      SEARXNG_URL: http://searxng:8080
+    networks: [edge, database, search]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      searxng:
+        condition: service_healthy
+
+  postgres:
+    <<: *service
+    image: pgvector/pgvector:0.8.2-pg16-bookworm@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+    user: postgres
+    mem_limit: 320m
+    command: [postgres, -c, shared_buffers=64MB, -c, max_connections=32]
+    environment:
+      POSTGRES_USER: research
+      POSTGRES_DB: research
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=32m
+      - /var/run/postgresql:uid=999,gid=999,mode=3775,noexec,nosuid,nodev,size=1m
+    networks: [database]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, research, -d, research]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  searxng:
+    extends:
+      file: ../searxng/service.yml
+      service: searxng
+    networks: [search]
+
+networks:
+  edge:
+  database:
+    internal: true
+  search:
+
+volumes:
+  postgres:
+  caddy_data:

@@ -11,6 +11,7 @@ import {
   CommandJobControlSchema,
   CommandJobStartSchema,
   ExecRequestSchema,
+  FileTransferRenewalSchema,
   ListRequestSchema,
   ReadRequestSchema,
   ReadRawRequestSchema,
@@ -19,7 +20,7 @@ import {
   WriteRequestSchema,
   WriteRawRequestSchema,
 } from "../../../packages/contracts/src/sandbox.ts";
-import { ARTIFACT_MAX_BYTES, ARTIFACT_TRANSFER_TIMEOUT_MS } from "../../../packages/contracts/src/artifacts.ts";
+import { fileTransferIdle } from "../../../packages/contracts/src/artifacts.ts";
 import type { z } from "zod";
 import { sameSecret } from "./authority.ts";
 import { createSessionRegistry } from "./session-registry.ts";
@@ -27,7 +28,7 @@ import { type AgentProfile, serveAgentStdio } from "./agent-stdio.ts";
 import { createShellJobs, runCommand, strayProcesses } from "./shell.ts";
 import { computerScreenAsset, computerScreenSocket } from "./screen.ts";
 import { SCREEN_TTL_MS, type ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
-import { OWNER_FILE_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { DESKTOP_BODY_LIMIT, DESKTOP_ROUTES, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { desktopRequest, protectedTeachingRequest, requestDesktopScreenshot, teachingRequest } from "./desktop.ts";
 import { desktopKey, verifyDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -52,6 +53,7 @@ const STATUS: Readonly<Record<ComputerError, number>> = {
   not_a_directory: 409,
   binary_unsupported: 415,
   too_large: 413,
+  insufficient_space: 507,
   unavailable: 503,
   unknown_profile: 404,
   failed: 500,
@@ -93,6 +95,28 @@ function send(response: ServerResponse, status: number, body: unknown): void {
   if (response.headersSent) return;
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   response.end(JSON.stringify(body));
+}
+
+async function* transferChunks(request: IncomingMessage, progress: () => void) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    progress();
+    yield chunk;
+  }
+}
+
+async function sendFileStream(stream: ReturnType<Workspace["download"]>["stream"], response: ServerResponse, parent = new AbortController().signal) {
+  if (!stream) { response.end(); return; }
+  const idle = fileTransferIdle(parent);
+  try {
+    await pipeline(stream, async function* (source) {
+      for await (const chunk of source) {
+        idle.progress();
+        yield chunk;
+      }
+    }, response, { signal: idle.signal });
+  } finally {
+    idle.close();
+  }
 }
 
 const refuse = (response: ServerResponse, code: ComputerError) => send(response, STATUS[code], { error: code });
@@ -140,6 +164,26 @@ export function readBody(request: IncomingMessage, max: number = SANDBOX_BODY_MA
  * deadline or authority expires or when the caller disconnects. Errors are fixed codes.
  */
 export function createComputerServer(options: ComputerApiOptions): Server {
+  const ownerUploads = new Map<string, { expiresAt: number; renew(expiresAt: number): void }>();
+  const transfers = new Map<string, { authority: SandboxAuthority; renew(expiresAt: number): void }>();
+  const beginTransfer = (authority: SandboxAuthority, response: ServerResponse) => {
+    const controller = new AbortController();
+    let deadline: ReturnType<typeof setTimeout>;
+    const renew = (expiresAt: number) => {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => controller.abort(), Math.max(1, expiresAt - Date.now()));
+    };
+    const dispose = () => {
+      clearTimeout(deadline);
+      transfers.delete(authority.operationId);
+      response.removeListener("close", abort);
+    };
+    const abort = () => controller.abort();
+    response.once("close", abort);
+    renew(authority.expiresAt);
+    transfers.set(authority.operationId, { authority, renew });
+    return { signal: controller.signal, dispose };
+  };
   const capacity = options.sessionCapacity ?? 3;
   const sessions = createSessionRegistry(capacity);
   let terminalActive = false;
@@ -169,6 +213,22 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     const path = request.url ?? "";
     if (request.method === "GET" && path === "/health") return send(response, 200, await options.health());
     if (!hasToken(request)) return refuse(response, "unauthorized");
+    if (request.method === "POST" && path === "/files/renew") {
+      try {
+        const { authority, transferId } = authorized(FileTransferRenewalSchema, await readBody(request, 8192));
+        const active = transfers.get(transferId);
+        const prior = active?.authority;
+        if (!prior || prior.botId !== authority.botId || prior.generation !== authority.generation ||
+            prior.fence !== authority.fence || prior.userId !== authority.userId ||
+            prior.runId !== authority.runId || prior.sessionId !== authority.sessionId ||
+            prior.expiresAt <= Date.now() || authority.expiresAt <= prior.expiresAt) return refuse(response, "authority_refused");
+        active.authority = authority;
+        active.renew(authority.expiresAt);
+        return send(response, 200, { renewed: true });
+      } catch (error) {
+        return refuse(response, error instanceof RequestError ? error.code : "failed");
+      }
+    }
     if (request.method === "GET" && path === "/jobs/activity") {
       response.setHeader(COMPUTER_SESSIONS_HEADER, String(capacity));
       return send(response, 200, { active: jobs.active || sessions.active || (sessions.retiring && terminalActive) });
@@ -207,28 +267,59 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       }
       return;
     }
+    if (request.method === "POST" && path === "/v1/owner-files/renew") {
+      try {
+        const body = await readBody(request, 1024) as { id?: string; expiresAt?: number };
+        const active = typeof body?.id === "string" ? ownerUploads.get(body.id) : undefined;
+        const expiresAt = body?.expiresAt;
+        const now = Date.now();
+        if (!active || active.expiresAt <= now || typeof expiresAt !== "number" ||
+            !Number.isSafeInteger(expiresAt) || expiresAt <= active.expiresAt || expiresAt > now + SCREEN_TTL_MS) {
+          return refuse(response, "authority_refused");
+        }
+        active.renew(expiresAt);
+        return send(response, 200, { renewed: true });
+      } catch (error) {
+        return refuse(response, error instanceof RequestError ? error.code : "failed");
+      }
+    }
     if (request.method === "POST" && path === "/v1/owner-files/upload") {
       const size = ownerUploadSize(request.headers[OWNER_UPLOAD_SIZE_HEADER]);
       const expiresAt = Number(request.headers["x-ownbot-expires-at"]);
       const remaining = expiresAt - Date.now();
       try {
         if (size === null) return refuse(response, "invalid_request");
-        if (size > OWNER_FILE_MAX_BYTES) return refuse(response, "too_large");
         if (!Number.isSafeInteger(expiresAt) || remaining <= 0 || remaining > SCREEN_TTL_MS) return refuse(response, "authority_refused");
         const encodedPath = Buffer.from(String(request.headers["x-ownbot-path"] ?? ""), "base64url");
         const parsed = OwnerUploadPathSchema.safeParse(encodedPath.toString("utf8"));
         if (!parsed.success) return refuse(response, "path_refused");
+        const uploadId = request.headers["x-ownbot-upload-id"];
+        if (uploadId !== undefined && (typeof uploadId !== "string" || !/^[0-9a-f-]{36}$/.test(uploadId) || ownerUploads.has(uploadId))) {
+          return refuse(response, "invalid_request");
+        }
         const disconnected = new AbortController();
         response.once("close", () => disconnected.abort());
-        const signal = AbortSignal.any([disconnected.signal, AbortSignal.timeout(remaining)]);
+        const control = { expiresAt, renew: (expiry: number) => {
+          control.expiresAt = expiry;
+          clearTimeout(deadline);
+          deadline = setTimeout(() => disconnected.abort(), Math.max(1, expiry - Date.now()));
+        } };
+        let deadline: ReturnType<typeof setTimeout>;
+        control.renew(expiresAt);
+        if (uploadId) ownerUploads.set(uploadId, control);
+        const idle = fileTransferIdle(disconnected.signal);
+        const { signal } = idle;
         const abort = () => request.destroy();
         signal.addEventListener("abort", abort, { once: true });
         try {
-          const result = await options.workspace.writeRaw(parsed.data, request.iterator({ destroyOnReturn: false }), size, signal, {
-            createAttachmentFolders: false, expiresAt,
+          const result = await options.workspace.writeRaw(parsed.data, transferChunks(request, idle.progress), size, signal, {
+            createAttachmentFolders: false, expiresAt: () => control.expiresAt,
           });
           send(response, 200, result);
         } finally {
+          clearTimeout(deadline!);
+          if (uploadId) ownerUploads.delete(uploadId);
+          idle.close();
           signal.removeEventListener("abort", abort);
         }
       } catch (error) {
@@ -246,8 +337,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         const { size, stream } = options.workspace.download(body.data.path);
         response.writeHead(200, { "content-type": "application/octet-stream", "content-length": size, "cache-control": "no-store" });
         response.strictContentLength = true;
-        if (stream) await pipeline(stream, response);
-        else response.end();
+        await sendFileStream(stream, response);
       } catch (error) {
         if (response.headersSent) response.destroy();
         else refuse(response, error instanceof WorkspaceError || error instanceof RequestError ? error.code : "failed");
@@ -307,7 +397,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         const header = request.headers["content-length"];
         if (typeof header !== "string" || !/^\d+$/.test(header)) return refuse(response, "invalid_request");
         const sizeBytes = Number(header);
-        if (sizeBytes > ARTIFACT_MAX_BYTES) return refuse(response, "too_large");
+        if (!Number.isSafeInteger(sizeBytes)) return refuse(response, "too_large");
         let authority: unknown;
         let target: string;
         try {
@@ -318,12 +408,16 @@ export function createComputerServer(options: ComputerApiOptions): Server {
           return refuse(response, "invalid_request");
         }
         const write = authorized(WriteRawRequestSchema, { authority, signature: request.headers["x-ownbot-signature"], path: target });
-        const signal = AbortSignal.timeout(Math.max(1, Math.min(ARTIFACT_TRANSFER_TIMEOUT_MS, write.authority.expiresAt - Date.now())));
+        const transfer = beginTransfer(write.authority, response);
+        const idle = fileTransferIdle(transfer.signal);
+        const { signal } = idle;
         const abort = () => request.destroy();
         signal.addEventListener("abort", abort, { once: true });
         try {
-          return send(response, 200, await options.workspace.writeRaw(write.path, request.iterator({ destroyOnReturn: false }), sizeBytes, signal));
+          return send(response, 200, await options.workspace.writeRaw(write.path, transferChunks(request, idle.progress), sizeBytes, signal));
         } finally {
+          transfer.dispose();
+          idle.close();
           signal.removeEventListener("abort", abort);
         }
       }
@@ -336,8 +430,12 @@ export function createComputerServer(options: ComputerApiOptions): Server {
         const { size, stream } = options.workspace.download(read.path, read.maxBytes);
         response.writeHead(200, { "content-type": "application/octet-stream", "content-length": size, "cache-control": "no-store" });
         response.strictContentLength = true;
-        if (stream) await pipeline(stream, response, { signal: AbortSignal.timeout(Math.max(1, Math.min(ARTIFACT_TRANSFER_TIMEOUT_MS, read.authority.expiresAt - Date.now()))) });
-        else response.end();
+        const transfer = beginTransfer(read.authority, response);
+        try {
+          await sendFileStream(stream, response, transfer.signal);
+        } finally {
+          transfer.dispose();
+        }
         return;
       }
       if (path === "/exec") return await exec(authorized(ExecRequestSchema, body), response);
@@ -405,7 +503,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     }
   };
 
-  const server = createServer({ maxHeaderSize: HEADERS_MAX_BYTES, requestTimeout: ARTIFACT_TRANSFER_TIMEOUT_MS, headersTimeout: BODY_TIMEOUT_MS },
+  const server = createServer({ maxHeaderSize: HEADERS_MAX_BYTES, requestTimeout: 0, headersTimeout: BODY_TIMEOUT_MS },
     (request, response) => handle(request, response).catch(() => refuse(response, "failed")));
   server.on("upgrade", (request, socket, head) => {
     if (request.url === "/v1/terminal") {

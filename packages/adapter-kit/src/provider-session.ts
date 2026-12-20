@@ -1,6 +1,17 @@
 import { ContextCompactedSchema, ContextUsageSchema, planFromEntries, type PlanActivity, type ProviderRetry, type CliQuestionResult, type InterruptQuestions, type ContextCompacted, type ContextUsage, type ThinkingLevel } from "@ownbot/contracts";
 import { setTimeout as delay } from "node:timers/promises";
 
+export const PROVIDER_PERMISSION_MAX_BYTES = 1024 * 1024;
+export const PROVIDER_PERMISSION_REFUSALS = {
+  too_long: "This permission request exceeds 1 MiB. Split the command or file write into smaller steps.",
+  denied_by_person: "The person denied permission for this action.",
+  blocked_by_rule: "A host policy rule refused this action.",
+  unknown_tool: "This tool or permission request is unavailable.",
+  approval_expired: "The approval request expired. Ask again if the action is still needed.",
+} as const;
+
+export type ProviderPermissionRefusal = keyof typeof PROVIDER_PERMISSION_REFUSALS;
+
 export const CLI_HAND_OFF_DONE = "The person did this themselves. Do not repeat this action.";
 export const CLI_APPROVAL_WAIT_SECONDS = 10 * 60;
 

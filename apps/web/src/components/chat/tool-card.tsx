@@ -1,10 +1,11 @@
-import { A2UI_PART_NAME, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import {
   MessagePartPrimitive,
   MessagePrimitive,
+  TextMessagePartProvider,
   useAui,
   useAuiState,
   type TextMessagePartComponent,
@@ -23,7 +24,7 @@ import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PR
 import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, readTaskCreateResult, reasoningFlags } from "@ownbot/client-core";
 import { ChatTaskCard } from "../tasks/chat-task-card";
 import { PlanPart } from "./plan-card";
-import { ApprovalDetails } from "../approvals/approval-details";
+import { ApprovalDetails, FullApprovalArguments } from "../approvals/approval-details";
 import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
 import { useNow } from "../../hooks/use-now";
 import { liveToolError } from "../../lib/chat/live-tool-errors";
@@ -103,10 +104,9 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
 }
 
 type TurnStep = { messageId: string; messageIndex: number; partIndex: number };
-type TurnSteps = {
+type StepGroup = {
   id: string;
-  running: boolean;
-  waiting: boolean;
+  anchorPart?: number;
   startedAt: number;
   endedAt: number;
   steps: TurnStep[];
@@ -115,67 +115,90 @@ type TurnSteps = {
   anonymousReasoningCount: number;
   interrupted: boolean;
   title?: string | undefined;
-  anchor?: string;
+};
+type TurnSteps = {
+  running: boolean;
+  waiting: boolean;
+  group: StepGroup;
   finalTextMessageId?: string | undefined;
 };
-type MessageSteps = { turn: TurnSteps; inline: number[] };
+type MessageSteps = { turn: TurnSteps; inline: number[]; groups: StepGroup[]; subagents: number[] };
 const TurnStepsContext = createContext<{
   byMessage: ReadonlyMap<string, MessageSteps>;
   hasActiveSteps: boolean;
+  externalSubagents: boolean;
   activityAvatar: ReactNode;
 } | null>(null);
 
-function newTurn(message: ThreadMessage): TurnSteps {
-  const at = message.createdAt.getTime();
+function newGroup(id: string, at: number): StepGroup {
   return {
-    id: message.id, running: false, waiting: false, startedAt: at, endedAt: at, steps: [],
+    id, startedAt: at, endedAt: at, steps: [],
     toolCallIds: new Set(), reasoningIds: new Set(), anonymousReasoningCount: 0, interrupted: false,
   };
 }
 
+function newTurn(message: ThreadMessage): TurnSteps {
+  return { running: false, waiting: false, group: newGroup(message.id, message.createdAt.getTime()) };
+}
+
 function collectMessageSteps(
   turn: TurnSteps, message: ThreadMessage & { role: "assistant" }, messageIndex: number, threadId: string | undefined,
+  externalSubagents: boolean, omitPart?: number,
 ): MessageSteps {
   const inline: number[] = [];
+  const groups: StepGroup[] = [];
+  const subagents: number[] = [];
   for (const [partIndex, part] of message.content.entries()) {
+    if (partIndex === omitPart) continue;
     if (part.type === "tool-call") {
       turn.finalTextMessageId = undefined;
       if (supersededStep(part, liveToolError(threadId, part.toolCallId))) continue;
-      // A call still counts when its approval or visual is rendered inline.
-      turn.toolCallIds.add(part.toolCallId);
+      if (externalSubagents && part.messages?.length) {
+        inline.push(partIndex);
+        subagents.push(partIndex);
+        const nextGroupId = turn.group.steps.length ? `${message.id}:${part.toolCallId}` : turn.group.id;
+        turn.group = newGroup(nextGroupId, message.createdAt.getTime());
+        continue;
+      }
+      // Inline approvals and visuals still count as steps.
+      turn.group.toolCallIds.add(part.toolCallId);
     }
     if (part.type === "text" && part.text.trim()) turn.finalTextMessageId = message.id;
     const inlinePart = isInlinePart(part);
     if (!inlinePart && part.type !== "reasoning" && part.type !== "tool-call") continue;
-    turn.anchor ??= message.id;
-    // Only steps extend the turn: a card posted later (a Teach draft) must not stretch "Thought for".
-    if (!inlinePart) turn.endedAt = Math.max(turn.endedAt, message.createdAt.getTime());
+    const group = turn.group;
+    if (group.anchorPart === undefined) {
+      group.anchorPart = partIndex;
+      groups.push(group);
+    }
+    // Only steps extend the turn: a card posted later must not stretch "Thought for".
+    if (!inlinePart) group.endedAt = Math.max(group.endedAt, message.createdAt.getTime());
     if (part.type === "reasoning" || part.type === "tool-call") {
       const timing = part.timing;
       if (timing) {
-        turn.startedAt = Math.min(turn.startedAt, timing.startedAt);
-        turn.endedAt = Math.max(turn.endedAt, timing.completedAt ?? timing.startedAt);
+        group.startedAt = Math.min(group.startedAt, timing.startedAt);
+        group.endedAt = Math.max(group.endedAt, timing.completedAt ?? timing.startedAt);
       }
     }
     if (inlinePart) {
       inline.push(partIndex);
       continue;
     }
-    turn.steps.push({ messageId: message.id, messageIndex, partIndex });
+    group.steps.push({ messageId: message.id, messageIndex, partIndex });
     if (part.type === "reasoning") {
       const id = part.providerMetadata?.agui?.reasoningId;
-      if (typeof id === "string") turn.reasoningIds.add(id);
-      else turn.anonymousReasoningCount++;
-      turn.title = reasoningTitle(part.text) ?? turn.title;
-      turn.interrupted ||= reasoningFlags(part, threadId).interrupted;
+      if (typeof id === "string") group.reasoningIds.add(id);
+      else group.anonymousReasoningCount++;
+      group.title = reasoningTitle(part.text) ?? group.title;
+      group.interrupted ||= reasoningFlags(part, threadId).interrupted;
     }
   }
-  return { turn, inline };
+  return { turn, inline, groups, subagents };
 }
 
-/** One disclosure holds the ordered steps across the assistant messages of each user turn. */
+/** Group ordered steps across messages, starting a new group at each subagent call. */
 export function TurnStepsProvider({ bot, motion, waitingApproval, children }: {
-  bot?: Pick<BotRecord, "id" | "avatar" | "color">;
+  bot?: Pick<BotRecord, "id" | "avatar" | "color"> & Partial<Pick<BotRecord, "runtime">>;
   motion?: AvatarMotionId | undefined;
   waitingApproval?: boolean | undefined;
   children: ReactNode;
@@ -184,23 +207,24 @@ export function TurnStepsProvider({ bot, motion, waitingApproval, children }: {
   const running = useAuiState((state) => state.thread.isRunning);
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
   const byMessage = new Map<string, MessageSteps>();
+  const externalSubagents = bot?.runtime?.kind !== "cli";
   let turn: TurnSteps | undefined;
   for (const [index, message] of messages.entries()) {
     if (message.role === "system") continue;
     if (!turn || message.role === "user") turn = newTurn(message);
-    if (message.role === "assistant") byMessage.set(message.id, collectMessageSteps(turn, message, index, threadId));
+    if (message.role === "assistant") byMessage.set(message.id, collectMessageSteps(turn, message, index, threadId, externalSubagents));
   }
   const activity = threadActivityParts(messages, running, waitingApproval);
   if (turn) {
     turn.waiting = activity.waiting;
     turn.running = running && !activity.waiting && messages.at(-1)?.status?.type !== "requires-action";
   }
-  const hasActiveSteps = !!turn && (turn.running || turn.waiting) && turn.steps.length > 0;
+  const hasActiveSteps = !!turn && (turn.running || turn.waiting) && turn.group.steps.length > 0;
   const avatarMotion = activity.waiting ? "waiting" : motion ?? activity.motion;
   const activityAvatar = bot && hasActiveSteps
     ? <Avatar bot={bot} size="sm" className="size-6" motion={avatarMotion} aria-hidden="true" />
     : null;
-  return <TurnStepsContext.Provider value={{ byMessage, hasActiveSteps, activityAvatar }}>{children}</TurnStepsContext.Provider>;
+  return <TurnStepsContext.Provider value={{ byMessage, hasActiveSteps, activityAvatar, externalSubagents }}>{children}</TurnStepsContext.Provider>;
 }
 
 export function useHasActiveTurnSteps(): boolean {
@@ -220,7 +244,7 @@ export function useStepOnlyMessage(): boolean {
   const disclosure = useContext(TurnStepsContext);
   const id = useAuiState((state) => state.message.id);
   const message = disclosure?.byMessage.get(id);
-  return !!message && message.inline.length === 0 && message.turn.anchor !== id;
+  return !!message && message.inline.length === 0 && message.groups.every((group) => group.steps.length === 0);
 }
 
 /** The run's open interrupts and whether it runs, as the real thread sees them. */
@@ -303,6 +327,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
   return (
     <div className="mt-2 flex flex-col gap-2">
       <ApprovalDetails details={details} />
+      {part.argsText && <FullApprovalArguments text={part.argsText} />}
       {/* An approval row: the question on the left, the answers on the right. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {part.approval?.prompt && <p className="min-w-0 grow basis-40 break-words">{part.approval.prompt}</p>}
@@ -366,7 +391,7 @@ const SubagentText: TextMessagePartComponent = ({ text }) =>
  * adapter on reload): its name and how it is doing, and what it did — open while it works, folded
  * away once it ended; the person can open or close it either way.
  */
-function SubagentRun({ message }: { message: ThreadMessage }) {
+function LegacySubagentRun({ message }: { message: ThreadMessage }) {
   const name = (message.metadata.custom[AG_UI_NAMESPACE] as { name?: unknown } | undefined)?.name;
   const { state, label } = SUBAGENT_STATE[message.status?.type ?? "complete"] ?? SUBAGENT_STATE.complete!;
   const ended = state === "done" || state === "failed";
@@ -404,16 +429,88 @@ function SubagentRun({ message }: { message: ThreadMessage }) {
 }
 
 /** The subagents a call started, nested under it, with the real thread handed down (ParentThread). */
-function SubagentRuns() {
+function SubagentRuns({ children }: { children: (props: { message: ThreadMessage }) => ReactNode }) {
   const parent = useContext(ParentThreadContext);
   const submit = useAgUiSubmitInterruptResponses();
   const { interrupts, running } = useRunState();
   return (
     <ParentThreadContext.Provider value={parent ?? { interrupts, running, submit }}>
-      <MessagePartPrimitive.Messages>{({ message }) => <SubagentRun message={message} />}</MessagePartPrimitive.Messages>
+      <MessagePartPrimitive.Messages>{children}</MessagePartPrimitive.Messages>
     </ParentThreadContext.Provider>
   );
 }
+
+function subagentNeedsInput(message: ThreadMessage, interrupts: readonly AgUiInterrupt[]): boolean {
+  if (message.status?.type === "requires-action") return true;
+  if (interrupts.some((interrupt) => interrupt.metadata?.ownbot &&
+    (interrupt.metadata.ownbot as { subagentRunId?: string }).subagentRunId === message.id)) return true;
+  return message.role === "assistant" && message.content.some((part) => {
+    if (part.type !== "tool-call") return false;
+    if (part.interrupt || (part.approval && part.approval.approved === undefined && !part.approval.resolution)) return true;
+    if (part.result === undefined && message.status.type === "running") {
+      const { name } = storedCallTarget({ name: part.toolName, arguments: part.argsText });
+      if (name === ASK_USER_TOOL || name === ASK_UI_TOOL) return true;
+    }
+    return part.messages?.some((child) => subagentNeedsInput(child, interrupts)) ?? false;
+  });
+}
+
+function SubagentRun({ message, assignment, result }: { message: ThreadMessage; assignment?: string | undefined; result?: string | undefined }) {
+  const { interrupts, running } = useRunState();
+  const needsInput = subagentNeedsInput(message, interrupts);
+  const [open, setOpen] = useState(false);
+  const meta = message.metadata.custom[AG_UI_NAMESPACE] as { name?: unknown; description?: unknown; result?: unknown } | undefined;
+  const role = typeof meta?.name === "string" ? meta.name.replace(/[_-]+/g, " ").trim() : "";
+  const title = role ? role[0]!.toUpperCase() + role.slice(1) : "Subagent";
+  const description = typeof meta?.description === "string" ? meta.description : undefined;
+  const task = assignment && (!description || assignment.startsWith(description)) ? assignment : description;
+  const status = message.status;
+  const state = status?.type === "complete" ? "done"
+    : status?.type === "incomplete" && status.reason === "error" ? "failed"
+    : status?.type === "running" && running ? "running" : "stopped";
+  let resultIndex = -1;
+  if (state === "done" && message.role === "assistant") {
+    for (const [index, part] of message.content.entries()) {
+      if (part.type === "text" && part.text.trim()) resultIndex = index;
+    }
+  }
+  const finalPart = resultIndex >= 0 && message.role === "assistant" ? message.content[resultIndex] : undefined;
+  const finalText = finalPart?.type === "text" ? finalPart.text : undefined;
+  const childResult = typeof meta?.result === "string" ? meta.result : undefined;
+  const matchingText = childResult && [finalText, result].find((text) => text?.startsWith(childResult));
+  const markdown = matchingText || childResult || result || finalText;
+  const duplicate = finalText !== undefined && markdown !== undefined && finalText.trim() === markdown.trim();
+
+  return (
+    <TraceCollapsible open={needsInput || open} onOpenChange={setOpen}
+      data-subagent={title} data-state={state} className="max-w-full rounded-md border border-border">
+      <TraceCollapsibleTrigger className="w-full px-2 py-1.5 text-xs motion-reduce:[&_*]:transition-none">
+        <TraceLine status={needsInput ? "pending" : traceStatus(state)} className="flex-1">
+          <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
+          <span className="min-w-0 flex-1">
+            <TraceTitle className="block">{title}</TraceTitle>
+            {task && <TraceDescription className="block truncate">{task.split(/\r?\n/, 1)[0]}</TraceDescription>}
+          </span>
+          <TraceDescription className="shrink-0">{state === "stopped" ? "Stopped" : TOOL_CARD_STATE_LABELS[state]}</TraceDescription>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent keepMounted className="space-y-2 px-3 pb-2 text-sm wrap-anywhere">
+        {task && <p className="whitespace-pre-wrap text-muted-foreground">{task}</p>}
+        <ToolParts Text={SubagentText} omitPart={duplicate ? resultIndex : undefined} />
+        {markdown && <TextMessagePartProvider text={markdown}><MarkdownText smooth={false} images="link" /></TextMessagePartProvider>}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+const SubagentCards: ToolCallMessagePartComponent = (part) => {
+  const assignment = textArg(part.args, "description") ?? textArg(part.args, "task");
+  // A shared tool result cannot be attributed to a particular child of a parallel call.
+  const result = part.messages?.length === 1 && part.result !== undefined ? toolResultText(part.result) : undefined;
+  return <div className="min-w-0 space-y-2"><SubagentRuns>
+    {({ message }) => <SubagentRun message={message} assignment={assignment} result={result} />}
+  </SubagentRuns></div>;
+};
 
 /** The error code the agent noted for this call's result while the run was on screen. */
 function useLiveToolError(part: ToolCallMessagePartProps): string | undefined {
@@ -548,7 +645,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       <TraceCollapsibleContent keepMounted className="ml-6 min-w-0 max-w-[42rem] pb-2">
       {skillPreview && <SkillPackageDetails {...skillPreview} />}
       {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}
-      {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns />}
+      {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns>{({ message }) => <LegacySubagentRun message={message} />}</SubagentRuns>}
       {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
       {!skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
       {activity && <CommandOutput activity={activity} />}
@@ -684,39 +781,48 @@ function ThreadPlan({ data }: { data: unknown }) {
 
 const visualParts = { by_name: { [A2UI_PART_NAME]: ThreadVisual, [PLAN_PART_NAME]: ThreadPlan } };
 
-export function ToolParts({ Text }: { Text: TextMessagePartComponent }) {
+export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; omitPart?: number | undefined }) {
   const layouts = useContext(TurnStepsContext);
   const message = useAuiState((state) => state.message);
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
   if (message.role !== "assistant") return null;
 
-  // Subagents render in their own message scope, inside the parent tool card.
   const shared = layouts?.byMessage.get(message.id);
-  const { turn, inline } = shared ?? collectMessageSteps(newTurn(message), message, -1, threadId);
+  const { turn, inline, groups, subagents } = shared
+    ?? collectMessageSteps(newTurn(message), message, -1, threadId, layouts?.externalSubagents ?? true, omitPart);
   if (!shared) turn.running = message.status.type === "running";
   const components = { Text, Reasoning, tools: toolCards, data: visualParts };
-  const toolCount = turn.toolCallIds.size;
-  return <>
-    {turn.anchor === message.id && turn.steps.length > 0 && <TurnStepsDisclosure
-      key={turn.id}
-      id={turn.id}
-      running={turn.running}
-      waiting={turn.waiting}
-      activityAvatar={shared && (turn.running || turn.waiting) ? layouts?.activityAvatar : undefined}
-      startedAt={turn.startedAt}
-      endedAt={turn.endedAt}
-      title={turn.title}
-      interrupted={turn.interrupted}
-      stepCount={toolCount > 0 ? toolCount + turn.reasoningIds.size + turn.anonymousReasoningCount : undefined}
-    >
-      {turn.steps.map(({ messageId, messageIndex, partIndex }) =>
-        messageId === message.id
-          ? <MessagePrimitive.PartByIndex key={partIndex} index={partIndex} components={components} />
-          : <MessageByIndexProvider key={`${messageId}:${partIndex}`} index={messageIndex}>
-              <MessagePrimitive.PartByIndex index={partIndex} components={components} />
-            </MessageByIndexProvider>,
-      )}
-    </TurnStepsDisclosure>}
-    {inline.map((index) => <MessagePrimitive.PartByIndex key={index} index={index} components={components} />)}
-  </>;
+  const groupAt = new Map(groups.filter((group) => group.steps.length > 0).map((group) => [group.anchorPart!, group]));
+  const indices = [...new Set([...groupAt.keys(), ...inline])].sort((a, b) => a - b);
+  return <>{indices.flatMap((index) => {
+    const group = groupAt.get(index);
+    const current = group === turn.group;
+    const running = current && turn.running;
+    const waiting = current && turn.waiting;
+    return [
+      group && <TurnStepsDisclosure
+        key={`group:${group.id}`}
+        id={group.id}
+        running={running}
+        waiting={waiting}
+        activityAvatar={shared && (running || waiting) ? layouts?.activityAvatar : undefined}
+        startedAt={group.startedAt}
+        endedAt={group.endedAt}
+        title={group.title}
+        interrupted={group.interrupted}
+        preserveOpenOnFinish={!current}
+        stepCount={group.toolCallIds.size > 0 ? group.toolCallIds.size + group.reasoningIds.size + group.anonymousReasoningCount : undefined}
+      >
+        {group.steps.map(({ messageId, messageIndex, partIndex }) =>
+          messageId === message.id
+            ? <MessagePrimitive.PartByIndex key={partIndex} index={partIndex} components={components} />
+            : <MessageByIndexProvider key={`${messageId}:${partIndex}`} index={messageIndex}>
+                <MessagePrimitive.PartByIndex index={partIndex} components={components} />
+              </MessageByIndexProvider>,
+        )}
+      </TurnStepsDisclosure>,
+      inline.includes(index) && <MessagePrimitive.PartByIndex key={`part:${index}`} index={index}
+        components={subagents.includes(index) ? { tools: { Fallback: SubagentCards } } : components} />,
+    ];
+  })}</>;
 }

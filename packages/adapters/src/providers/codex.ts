@@ -8,7 +8,7 @@ type Params = Record<string, unknown> & { threadId?: string };
 type Item = {
   type?: string;
   id?: string;
-  changes?: Array<{ path?: unknown }>;
+  changes?: Array<{ path?: unknown; diff?: unknown; kind?: unknown }>;
   status?: unknown;
   aggregatedOutput?: unknown;
   exitCode?: unknown;
@@ -126,13 +126,18 @@ export const codexSession: ProviderSessionFactory = async (start) => {
       if (method === "item/commandExecution/requestApproval") {
         permissionItems.add(String(params.itemId));
         const command = typeof params.command === "string" ? params.command : "";
-        return { decision: command && await ask(String(params.itemId), "Bash", { command }) ? "accept" : "decline" };
+        const input = { command, cwd: params.cwd, proposedExecpolicyAmendment: params.proposedExecpolicyAmendment,
+          networkApprovalContext: params.networkApprovalContext, proposedNetworkPolicyAmendments: params.proposedNetworkPolicyAmendments };
+        return { decision: command && await ask(String(params.itemId), "Bash", input) ? "accept" : "decline" };
       }
       if (method === "item/fileChange/requestApproval") {
         permissionItems.add(String(params.itemId));
-        const paths = (items.get(String(params.itemId))?.changes ?? []).map(({ path }) => path).filter((path): path is string => typeof path === "string");
-        let allowed = paths.length > 0;
-        for (const path of paths) if (allowed) allowed = await ask(String(params.itemId), "Edit", { file_path: path });
+        const changes = items.get(String(params.itemId))?.changes ?? [];
+        let allowed = changes.length > 0;
+        for (const { path, diff, kind } of changes) {
+          if (typeof path !== "string" || !allowed) { allowed = false; break; }
+          allowed = await ask(String(params.itemId), "Edit", { file_path: path, diff, kind });
+        }
         return { decision: allowed ? "accept" : "decline" };
       }
       if (method === "item/tool/call") {

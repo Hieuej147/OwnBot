@@ -21,8 +21,10 @@ const FAKES = { claude: "claude", codex: "codex", opencode: "acp", pi: "pi", mus
 const MODELS = { claude: "fake-model", codex: "fake-model", opencode: "large", pi: "fake-model", muse: "fake-model" } as const;
 
 test.skipIf(!enabled).each([
-  ["claude", true], ["codex", true], ["codex", false], ["opencode", true], ["pi", true], ["muse", true],
-] as const)("a %s bot runs in its agent computer and logs the Bash approval decision (approved: %s)", async (providerId, approved) => {
+  ["claude", true, false], ["codex", true, false], ["codex", false, false],
+  ["opencode", true, false], ["pi", true, false], ["muse", true, false],
+  ["claude", true, true], ["codex", true, true],
+] as const)("a %s bot runs in its agent computer and audits the Bash decision (approved: %s, bot grant: %s)", async (providerId, approved, botGrant) => {
   const handle = createDb();
   const db = handle.db;
   const userId = await seedActor(db);
@@ -37,17 +39,27 @@ test.skipIf(!enabled).each([
   const app = createApp({ db, auth, durable: false, sandbox });
   const bot = await createBot(db, { userId, name: "Claude", runtimeKind: "cli", provider: providerId, modelId: MODELS[providerId] });
   const otherBot = await createBot(db, { userId: other, name: "Not mine", runtimeKind: "cli", provider: providerId });
-  await insertPolicyRule(db, { userId, effect: "ask", match: { tools: ["run_command"] }, label: "Ask for Bash" });
+
   const message = (text: string) => ({ id: crypto.randomUUID(), role: "user" as const, content: text });
 
   try {
+    if (botGrant) {
+      const grant = await app.request(`/api/bots/${bot.id}/policy-rules`, {
+        method: "POST", body: JSON.stringify({ tool: "run_command" }), headers: { ...asUser(userId), "content-type": "application/json" },
+      });
+      expect(grant.status).toBe(201);
+    } else {
+      await insertPolicyRule(db, { userId, effect: "ask", match: { tools: ["run_command"] }, label: "Ask for Bash" });
+    }
     const threadId = crypto.randomUUID();
     const response = await postRun(app, { userId, botId: bot.id, body: runBody({ threadId, messages: [message("hello")] }) });
     const frames: Array<Record<string, unknown>> = [];
     for await (const frame of sseEvents(response)) {
       frames.push(frame as unknown as Record<string, unknown>);
-      const event = frame as unknown as { name?: string; value?: { interruptId?: string } };
+      const event = frame as unknown as { name?: string; value?: { interruptId?: string; tool?: string } };
       if (event.name !== "ownbot.cli.approval" || !event.value?.interruptId) continue;
+      // The grant covers shell commands only. Codex also asks before it edits a file.
+      if (botGrant) expect(event.value.tool).not.toBe("run_command");
       const answered = await app.request(`/api/approvals/inbox/${event.value.interruptId}/answer`, {
         method: "POST", body: JSON.stringify({ approved }), headers: { ...asUser(userId), "content-type": "application/json" },
       });
@@ -86,8 +98,8 @@ test.skipIf(!enabled).each([
       .from(auditEvents).where(and(eq(auditEvents.userId, userId), eq(auditEvents.threadId, threadId)));
     expect(audit).toEqual(expect.arrayContaining([
       { action: "provider_session", eventType: "action.decided", decision: "allow" },
-      { action: "run_command", eventType: "action.decided", decision: "ask" },
-      { action: "run_command", eventType: approved ? "action.approved" : "action.rejected", decision: approved ? "allow" : "deny" },
+      { action: "run_command", eventType: "action.decided", decision: botGrant ? "allow" : "ask" },
+      ...(botGrant ? [] : [{ action: "run_command", eventType: approved ? "action.approved" : "action.rejected", decision: approved ? "allow" : "deny" }]),
       { action: "get_current_time", eventType: "action.decided", decision: "allow" },
     ]));
 

@@ -261,9 +261,9 @@ test.each([
   expect(scope).toMatchObject({ profile: "agent", agentProvider: provider, egress: { revision: 1, hosts: release.hosts } });
   expect(boot?.desktop ?? true).toBe(desktop);
   expect(exec).toHaveBeenCalledWith(expect.objectContaining({
-    Cmd: ["node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/list-models.ts",
+    Cmd: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/list-models.ts",
       "acp", `/opt/ownbot/provider-runtime/${entry}`, ...release.catalog.args],
-    AttachStdin: false, AttachStderr: false,
+    WorkingDir: "/opt/ownbot", AttachStdin: false, AttachStderr: false,
     ...(settleMs === undefined ? {} : { Env: expect.arrayContaining([`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`]) }),
   }));
   exec.mockRejectedValueOnce(new Error("private diagnostic"));

@@ -1,7 +1,7 @@
 import { artifactMediaTypeForName, type Attachment } from "@ownbot/contracts";
 
 export class ArtifactError extends Error {
-  constructor(readonly code: "not_found" | "too_large" | "too_many_files" | "unsupported_type" | "invalid_name" | "storage_unavailable") {
+  constructor(readonly code: "not_found" | "too_large" | "too_many_files" | "unsupported_type" | "invalid_name" | "storage_unavailable" | "insufficient_space") {
     super(code);
     this.name = "ArtifactError";
   }

@@ -31,6 +31,10 @@ export XDG_RUNTIME_DIR="$session/runtime" XDG_CONFIG_HOME="$session/config" XDG_
 export XAUTHORITY="$session/Xauthority"
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 cd "$HOME"
+# Documents forwarded by the broker live on the private desktop volume.
+document_views=/var/lib/ownbot-desktop/document-views
+rm -rf -- "$document_views"
+mkdir -m 0700 -- "$document_views"
 
 children=()
 shutdown() {
@@ -87,13 +91,13 @@ children+=("$vnc_pid")
 x11vnc -display "$DISPLAY" -forever -shared -nopw -rfbport 0 -no6 -unixsock "$session/control.rfb" -xkb -ncache 0 9>&- &
 control_pid=$!
 children+=("$control_pid")
-env -u PYTHONPATH -u PYTHONHOME PYTHONNOUSERSITE=1 /usr/bin/websockify --heartbeat=30 --web=/usr/share/novnc \
+/usr/bin/python3 -I /usr/bin/websockify --heartbeat=30 --web=/usr/share/novnc \
   --token-plugin=TokenFile --token-source="$session/screen-targets" 127.0.0.1:6080 9>&- &
 websockify_pid=$!
 children+=("$websockify_pid")
 
 # Explicit duplication preserves the Docker exec stdin for the bootstrap key in this async job.
-node --disable-warning=ExperimentalWarning /opt/ownbot/apps/agent-computer/src/desktop-broker.ts 9>&- <&0 &
+/usr/local/bin/node --no-global-search-paths --disable-warning=ExperimentalWarning /opt/ownbot/apps/agent-computer/src/desktop-broker.ts 9>&- <&0 &
 broker_pid=$!
 children+=("$broker_pid")
 

@@ -47,8 +47,11 @@ RUN export DEBIAN_FRONTEND=noninteractive \
       novnc websockify dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils xclip xsel imagemagick \
       libxdamage1 libxfixes3 libxtst6 libpng16-16 libgcc-s1 libstdc++6 \
       curl git jq openssh-client unzip ripgrep fd-find file sqlite3 poppler-utils pandoc \
-      python3 python3-openpyxl procps bash ca-certificates libnss-wrapper locales tzdata \
+      python3 python3-pip python3-venv python3-dev python3-openpyxl build-essential pkg-config procps bash ca-certificates libnss-wrapper locales tzdata \
       fonts-liberation fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji \
+      fonts-crosextra-carlito fonts-crosextra-caladea \
+      libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 \
+      tesseract-ocr tesseract-ocr-vie mousepad ffmpeg \
     && bash /tmp/install-browser.sh "$BROWSER" \
     && sh /tmp/install-agent-browser.sh /usr/local/bin \
     && rm -f /tmp/install-agent-browser.sh /tmp/install-browser.sh \
@@ -93,11 +96,18 @@ RUN set -eux; \
   tar -xzf "$archive" -C /usr/local/bin --strip-components=2 "gh_${GH_VERSION}_linux_${gh_arch}/bin/gh"; \
   rm -f "$archive"; \
   gh --version
-ENV UV_TOOL_DIR=/workspace/.local/share/uv/tools \
-    UV_TOOL_BIN_DIR=/workspace/.local/bin \
-    UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python
+COPY apps/agent-computer/python-packages.txt /tmp/python-packages.txt
+RUN /usr/bin/python3 -I -m pip install --disable-pip-version-check --no-cache-dir \
+      --require-hashes --only-binary=:all: --target=/usr/local/lib/python3.11/dist-packages \
+      -r /tmp/python-packages.txt && rm /tmp/python-packages.txt
 
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules/npm/ /usr/local/lib/node_modules/npm/
+COPY --from=node-runtime /usr/local/lib/node_modules/corepack/ /usr/local/lib/node_modules/corepack/
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack
+COPY apps/agent-computer/desktop/libreoffice-policy.xcd /etc/libreoffice/registry/ownbot-policy.xcd
 COPY --from=capture-builder /build/libownbot-xcapture.so /usr/local/lib/libownbot-xcapture.so
 COPY --from=capture-builder /build/ownbot-teach-desktop /usr/local/bin/ownbot-teach-desktop
 COPY apps/agent-computer/desktop/ownbot-browser apps/agent-computer/desktop/ownbot-focus-or-launch apps/agent-computer/desktop/ownbot-page-browser /usr/local/bin/
@@ -113,7 +123,10 @@ COPY apps/agent-computer/desktop/browser-policy.json /etc/brave/policies/managed
 COPY apps/agent-computer/desktop/browser-policy.json /etc/opt/chrome/policies/managed/ownbot-browser.json
 COPY apps/agent-computer/desktop/fluxbox.init /etc/ownbot/fluxbox/init
 COPY apps/agent-computer/desktop/fluxbox.apps /etc/ownbot/fluxbox/apps
-COPY apps/agent-computer/desktop/fluxbox.menu /etc/ownbot/fluxbox/menu
+COPY packages/contracts/src/desktop-apps.json /opt/ownbot/packages/contracts/src/desktop-apps.json
+COPY apps/agent-computer/desktop/open-app.py /usr/local/bin/ownbot-open-app
+RUN chmod 0755 /usr/local/bin/ownbot-open-app \
+ && /usr/local/bin/ownbot-open-app --menu > /etc/ownbot/fluxbox/menu
 COPY apps/agent-computer/desktop/fluxbox.keys /etc/ownbot/fluxbox/keys
 COPY apps/agent-computer/desktop/embed.html apps/agent-computer/desktop/clipboard-bridge.js apps/agent-computer/desktop/mobile-keyboard.js /usr/share/novnc/
 COPY apps/supervisor/NOTICE apps/supervisor/scripts/LICENSE.rakazo /usr/share/doc/ownbot/
@@ -142,8 +155,11 @@ RUN chmod 0755 /usr/local/bin/ownbot-* /usr/local/lib/ownbot/open-live-browser.p
  && rm -f /usr/bin/apt /usr/bin/apt-get
 USER 1000:1000
 WORKDIR /workspace
-ENV NODE_ENV=production SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt LANG=C.UTF-8
+# Image helpers use system executables and skip Python and Node user module search paths.
+# Bot commands get their own explicit environment from the API.
+ENV NODE_ENV=production SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt LANG=C.UTF-8 \
+    PATH=/usr/local/bin:/usr/bin:/bin PYTHONNOUSERSITE=1 NODE_OPTIONS=--no-global-search-paths
 # Check that model discovery can load from the image without running a provider CLI.
 RUN --network=none node --disable-warning=ExperimentalWarning --input-type=module -e 'await import("/opt/ownbot/apps/agent-computer/src/list-models.ts")'
 EXPOSE 4100
-CMD ["node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/main.ts"]
+CMD ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/main.ts"]

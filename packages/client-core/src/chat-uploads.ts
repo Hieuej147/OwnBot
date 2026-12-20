@@ -1,8 +1,8 @@
 import {
-  ARTIFACT_MAX_BYTES, ArtifactNameSchema, artifactMediaTypeForName, CHAT_UPLOAD_NAME_HEADER, type Attachment,
+  ArtifactNameSchema, artifactMediaTypeForName, CHAT_UPLOAD_NAME_HEADER, type Attachment,
 } from "@ownbot/contracts";
 
-export const chatUploadConfigPath = "/api/artifacts/uploads/config";
+export const chatUploadConfigPath = "/api/artifacts/uploads/config?limits=2";
 
 export function chatUploadPath(botId: string, uploadId: string): string {
   return `/api/artifacts/uploads/${encodeURIComponent(botId)}/${encodeURIComponent(uploadId)}`;
@@ -23,7 +23,7 @@ export function omitChatAttachmentMetadata<T extends { metadata?: Record<string,
 }
 
 export function checkChatUpload(name: string, sizeBytes: number, maxBytes: number) {
-  if (sizeBytes > Math.min(maxBytes, ARTIFACT_MAX_BYTES)) return { error: chatUploadError("too_large", maxBytes) } as const;
+  if (sizeBytes > maxBytes) return { error: chatUploadError("too_large", maxBytes) } as const;
   if (!ArtifactNameSchema.safeParse(name).success) return { error: chatUploadError("invalid_name", maxBytes) } as const;
   const mediaType = artifactMediaTypeForName(name.normalize("NFC").trim());
   return mediaType ? { file: { name, sizeBytes, mediaType } } as const : { error: chatUploadError("unsupported_type", maxBytes) } as const;
@@ -31,7 +31,9 @@ export function checkChatUpload(name: string, sizeBytes: number, maxBytes: numbe
 
 export function chatUploadError(code: unknown, maxBytes: number): string {
   switch (code) {
+    case "insufficient_space": return "There is insufficient storage space for this file.";
     case "too_large": {
+      if (maxBytes === Number.MAX_SAFE_INTEGER) return "The server refused the file size.";
       const limit = maxBytes >= 1024 ** 2 ? `${Number((maxBytes / 1024 ** 2).toFixed(1))} MB`
         : maxBytes >= 1024 ? `${Number((maxBytes / 1024).toFixed(1))} KB` : `${maxBytes} B`;
       return `This file is too large. The limit is ${limit} per file.`;

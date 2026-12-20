@@ -30,7 +30,7 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
   const transientParts = new Set<ThreadAssistantMessagePart>();
   const activityParts = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number; content: SandboxCommandActivity }>();
   const planParts = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number }>();
-  const subagents = new Map<string, { parentToolCallId: string; name: string; parentSubagentRunId?: string; status: ThreadAssistantMessage["status"] }>();
+  const subagents = new Map<string, { parentToolCallId: string; name: string; description?: string; result?: string; parentSubagentRunId?: string; status: ThreadAssistantMessage["status"] }>();
   let status: ChatModelRunResult["status"];
   for (const event of events) {
     const data = event as unknown as Record<string, unknown>;
@@ -154,6 +154,7 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
       case EventType.SUBAGENT_STARTED:
         if (scope && typeof data.parentToolCallId === "string") subagents.set(scope, {
           parentToolCallId: data.parentToolCallId, name: typeof data.name === "string" ? data.name : "",
+          ...(typeof data.description === "string" ? { description: data.description } : {}),
           ...(typeof data.parentSubagentRunId === "string" ? { parentSubagentRunId: data.parentSubagentRunId } : {}),
           status: { type: "running" },
         });
@@ -161,6 +162,7 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
       case EventType.SUBAGENT_FINISHED:
       case EventType.SUBAGENT_ERROR: {
         const child = subagents.get(scope);
+        if (child && event.type === EventType.SUBAGENT_FINISHED && typeof data.result === "string") child.result = data.result;
         if (child) child.status = event.type === EventType.SUBAGENT_ERROR ? { type: "incomplete", reason: "error" }
           : objectValue(data.outcome)?.type === "suspended" ? { type: "requires-action", reason: "interrupt" } : { type: "complete", reason: "unknown" };
         break;
@@ -185,7 +187,12 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
       if (child.parentToolCallId !== call.toolCallId || seen.has(id)) continue;
       messages.push({ id, role: "assistant", createdAt: new Date(0), status: child.status,
         content: materialize(id, new Set([...seen, id])),
-        metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: { agui: { name: child.name, ...(child.parentSubagentRunId ? { parentSubagentRunId: child.parentSubagentRunId } : {}) } } },
+        metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: { agui: {
+          name: child.name,
+          ...(child.description !== undefined ? { description: child.description } : {}),
+          ...(child.result !== undefined ? { result: child.result } : {}),
+          ...(child.parentSubagentRunId !== undefined ? { parentSubagentRunId: child.parentSubagentRunId } : {}),
+        } } },
       });
     }
     return messages.length ? { ...call, messages } : call;

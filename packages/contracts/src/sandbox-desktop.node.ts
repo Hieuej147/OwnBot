@@ -9,8 +9,8 @@ export function desktopKey(computerToken: string): string {
   return createHmac("sha256", computerToken).update("ownbot.desktop.v1").digest("hex");
 }
 
-export function signDesktopOperation(key: string, authority: SandboxAuthority, operation: DesktopOperation): string {
-  const ordered = JSON.stringify(["ownbot.desktop.operation.v1", authorityPayload(authority), operation], (_key, value) => {
+export function signDesktopOperation(key: string, authority: SandboxAuthority, operation: DesktopOperation, fileMaxBytes?: number): string {
+  const ordered = JSON.stringify(["ownbot.desktop.operation.v1", authorityPayload(authority), operation, ...(fileMaxBytes === undefined ? [] : [fileMaxBytes])], (_key, value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]));
   });
@@ -18,10 +18,10 @@ export function signDesktopOperation(key: string, authority: SandboxAuthority, o
 }
 
 export function verifyDesktopOperation(key: string, envelope: DesktopEnvelope, now = Date.now()): boolean {
-  const { authority, operation, signature } = envelope;
+  const { authority, operation, signature, fileMaxBytes } = envelope;
   return authority.issuedAt <= now + 5_000 && authority.expiresAt > now &&
     authority.expiresAt - authority.issuedAt <= SANDBOX_AUTHORITY_MAX_TTL_MS &&
-    timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(signDesktopOperation(key, authority, operation), "hex"));
+    timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(signDesktopOperation(key, authority, operation, fileMaxBytes), "hex"));
 }
 
 const fillKey = (key: string) => createHmac("sha256", key).update("ownbot.desktop.fill.v1").digest();

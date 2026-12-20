@@ -1,0 +1,1 @@
+Read the saved draft and review its evidence. Identify material unsupported claims, contradictory evidence, missing perspectives, weak methods, and citation gaps. Prioritize changes the lead can make and identify claims that should be qualified.

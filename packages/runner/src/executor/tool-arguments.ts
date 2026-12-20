@@ -1,4 +1,5 @@
-import { BOT_MESSAGE_MAX_ARGUMENT_BYTES, SEND_BOT_MESSAGE_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, TOOL_ARGUMENTS_MAX_BYTES, TOOL_CALL } from "@ownbot/contracts";
+import { PROVIDER_PERMISSION_MAX_BYTES } from "@ownbot/adapter-kit";
+import { SANDBOX_BODY_MAX_BYTES, BOT_MESSAGE_MAX_ARGUMENT_BYTES, SEND_BOT_MESSAGE_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, TOOL_ARGUMENTS_MAX_BYTES, TOOL_CALL } from "@ownbot/contracts";
 import { ToolCallError } from "../tools/governed.ts";
 
 export function createToolArguments() {
@@ -31,11 +32,13 @@ export function createToolArguments() {
     argsWaiters.delete(toolCallId);
   };
   /** False for a delta past the call's arguments limit: dropped, and the call marked too large. */
-  const argsFit = (toolCallId: string, delta: string, toolName?: string): boolean => {
+  const argsFit = (toolCallId: string, delta: string, toolName?: string, localCli = false): boolean => {
     if (oversizedArgs.has(toolCallId)) return false;
     const bytes = (toolArgBytes.get(toolCallId) ?? 0) + Buffer.byteLength(delta, "utf8");
-    const maxBytes = toolName && SKILL_WRITE_TOOLS.includes(toolName) ? SKILL_TOOL_ARGUMENT_MAX_BYTES
+    const defaultMax = toolName && SKILL_WRITE_TOOLS.includes(toolName) ? SKILL_TOOL_ARGUMENT_MAX_BYTES
       : toolName === SEND_BOT_MESSAGE_TOOL || toolName === TOOL_CALL ? BOT_MESSAGE_MAX_ARGUMENT_BYTES : TOOL_ARGUMENTS_MAX_BYTES;
+    const maxBytes = localCli && (toolName === "run_command" || toolName === "write_file") ? SANDBOX_BODY_MAX_BYTES
+      : localCli ? Math.max(defaultMax, PROVIDER_PERMISSION_MAX_BYTES) : defaultMax;
     if (bytes > maxBytes) {
       oversizedArgs.add(toolCallId);
       return false;

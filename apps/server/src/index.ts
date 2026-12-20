@@ -1,3 +1,4 @@
+import type { Server } from "node:http";
 import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
 import { createSecretStore, openArtifactStore } from "@ownbot/adapters";
@@ -8,6 +9,7 @@ import { parseAuthSettings } from "./auth/settings.ts";
 import { env } from "@ownbot/runner/env.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
+import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
 import { shutdownServer } from "./shutdown.ts";
 import { createScreenProxy, readScreenListener } from "./http/screen-proxy.ts";
 import { createSandboxScreenService, sandboxScreenForDb } from "./services/sandbox-screen.ts";
@@ -37,7 +39,7 @@ export async function startServer(hostname?: string, overrides: Pick<AppDeps, "r
     await prepareLocalOwnerSignIn(handle.db, authSettings.initialAdminEmails[0]!);
   }
   const listener = readScreenListener(process.env, env.sandbox);
-  const screenDb = sandboxScreenForDb(handle.db, env.sandbox.computerMode);
+  const screenDb = sandboxScreenForDb(handle.db, env.sandbox.computerMode, env.artifacts.memberFileMaxBytes);
   const sandbox = sandboxLifecycle(handle.db, env.sandbox, createHostOwnerCheck(handle.db, hostOwnerSettings()));
   const screen = listener && createScreenProxy(listener.settings, async (scope) =>
     await (scope.purpose === "terminal" ? screenDb.canUseTerminal ?? screenDb.ownsBot : screenDb.canUseComputer ?? screenDb.ownsBot)(scope) &&
@@ -71,6 +73,7 @@ export async function startServer(hostname?: string, overrides: Pick<AppDeps, "r
   const server = serve({ fetch: app.fetch, port: env.port, hostname: bindAddress }, (info) => {
     logEvent({ event: "server.listening", port: info.port });
   });
+  limitIdleRequestBodies(server as Server);
 
   let stopping = false;
   const shutdown = (): void => {

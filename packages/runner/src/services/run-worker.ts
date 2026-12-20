@@ -1,3 +1,4 @@
+import { ATTACHMENTS_MAX_COUNT, type Attachment } from "@ownbot/contracts";
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
 import { dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
@@ -171,11 +172,20 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     // The person asked this bot in the channel: the run is theirs, and its answer goes back to the channel.
     "channel.task": (scope, receipt) => dispatchChannelTask(deps.db, scope, receipt, async (tx, { bot, thread, context }) => {
       const runId = crypto.randomUUID();
+      const files = new Map<string, Attachment>();
+      for (const message of [context.request, ...context.dependencies.map(({ message }) => message), ...(context.attachmentSources ?? [])]) {
+        for (const file of message?.attachments ?? []) files.set(file.artifactId, file);
+      }
+      const allFiles = [...files.values()];
+      const attachments = allFiles.slice(0, ATTACHMENTS_MAX_COUNT);
+      const omitted = allFiles.slice(ATTACHMENTS_MAX_COUNT);
+      const text = channelTaskMessage(context, bot.runtimeKind !== "agui_remote") + (omitted.length
+        ? "\nAttachments left out of this turn’s delivery limit: " + JSON.stringify(omitted)
+        : "");
       try {
         await admitRun(tx, {
           actorId: scope.userId, bot, thread, runId, initiator: context.task.rootInitiator, backgroundWork: true,
-          userMessages: [{ id: crypto.randomUUID(), text: channelTaskMessage(context, bot.runtimeKind !== "agui_remote"),
-            attachments: context.request.attachments ?? undefined }],
+          userMessages: [{ id: crypto.randomUUID(), text, attachments: attachments.length ? attachments : undefined }],
         });
       } catch (error) {
         if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return undefined;

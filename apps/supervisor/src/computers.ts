@@ -28,7 +28,7 @@ import {
 
 /** Fixed error codes the supervisor returns without exposing Docker errors. */
 export class SupervisorError extends Error {
-  constructor(readonly code: "conflict" | "busy" | "not_found" | "unavailable" | "too_large" | "backup_failed" | "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only") {
+  constructor(readonly code: "conflict" | "busy" | "not_found" | "unavailable" | "too_large" | "insufficient_space" | "backup_failed" | "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only") {
     super(code);
     this.name = "SupervisorError";
   }

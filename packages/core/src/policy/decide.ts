@@ -2,6 +2,7 @@ import {
   ATTACH_FILES_TOOL,
   isRichUiTool,
   AttachFilesArgsSchema,
+  DesktopActSchema,
   DesktopBrowserActSchema,
   DesktopFillOnlySchema,
   FETCH_URL_TOOL,
@@ -17,6 +18,7 @@ import {
   TEACH_PROTECTED_INPUT_TOOL,
   TASK_TOOLS,
   WEB_SEARCH_TOOL,
+  desktopDocumentPath,
   effectiveSandboxCommands,
   workspaceUploadPath,
   policyEffectRank,
@@ -103,9 +105,15 @@ export async function decideAction(input: DecideInput): Promise<PolicyDecision> 
 
   const attachment = context.tool === ATTACH_FILES_TOOL ? AttachFilesArgsSchema.safeParse(input.args) : undefined;
   const browser = context.tool === "browser_act" ? DesktopBrowserActSchema.safeParse(input.args) : undefined;
+  const desktop = context.tool === "computer_act" ? DesktopActSchema.safeParse(input.args) : undefined;
   const uploads = browser?.success ? browser.data.actions.flatMap((action) => action.kind === "upload"
-    ? action.paths.map((path) => workspaceUploadPath(path).split("/").filter((segment) => segment && segment !== ".").join("/")) : []) : [];
-  const paths = attachment?.success ? attachment.data.paths : uploads;
+    ? action.paths.map(workspaceUploadPath) : []) : [];
+  const documents = desktop?.success ? desktop.data.actions.flatMap((action) => {
+    const path = action.kind === "open_app" ? desktopDocumentPath(action) : undefined;
+    return path === undefined ? [] : [path];
+  }) : [];
+  const paths = attachment?.success ? attachment.data.paths : [...uploads, ...documents].map((path) =>
+    path.split("/").filter((segment) => segment && segment !== ".").join("/"));
   for (const path of paths.length ? paths : [context.path]) {
     const target = path === undefined ? context : { ...context, path };
     const boundary = boundaryHit(policy.boundaries.rules, boundaryContext(target));

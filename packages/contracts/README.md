@@ -27,6 +27,9 @@ The server resolves the key's user and their current role and resource grants on
 
 ## Client endpoints and contracts
 
+Use `GET /api/artifacts/uploads/config?limits=2` for the authenticated actor’s upload limit. A return value of `Number.MAX_SAFE_INTEGER` indicates that no configured byte cap applies, and `0` indicates that uploads are unavailable. The original config URL returns a limit compatible with older clients. Attachment sizes remain JSON numbers in the safe integer range. Downloads return a stream, and storage reserve failures for uploads return HTTP 507.
+
+
 Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a value matching
 `ProviderRetrySchema`. The optional attempt counts describe the provider's retry. Subsequent
 text, reasoning, tool, or terminal frames clear the status for that run.
@@ -68,6 +71,8 @@ When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the den
 Both chat lists include `unread` on each thread. Current chat history supplies `readPosition`. Send `{"action":"read","seq":<displayed sequence>}` once that position is visible. The server advances the read position monotonically and returns 400 for a sequence beyond the latest available position. To leave a reminder, send `{"action":"unread"}`. A later open can acknowledge that marker. Either action preserves the chat's list order.
 
 Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
+
+An assistant history entry can list `subagents` anchored to its tool calls by `parentToolCallId`. The optional `description` and textual `result` carry the subagent's assignment and result when available. For external model failures, live and replayed `RUN_ERROR` events still use the host code `remote` and carry a fixed host message.
 
 A scheduled task continuation shows `working` while idle unless a pending request gives it `needs_input` status. `TaskSchema` includes optional nullable `continueAt` and `continueNote` fields for the scheduled time and next-step note. Send the `continue` task action to make a pending wake-up due immediately or `stop` to cancel it when no run is live. The governed `task_continue` tool uses `TaskContinueInputSchema` and a `task.continue` background job admits the next turn.
 
@@ -125,3 +130,8 @@ A run submission can set `forwardedProps.runConfig.voice` to `true`. The flag ap
 ## Worker status
 
 `GET /api/worker-status` can include `draining: "backup" | "update"` while the host is waiting for active runs to finish or performing maintenance. Clients can use it to explain why a submitted message is waiting. The response omits `draining` when the host drain is absent or expired.
+
+
+## Desktop app actions
+
+The `computer_act` action `{ "kind": "open_app", "app": "writer", "path": "/workspace/report.docx" }` opens a viewing copy in Writer. The [catalog](src/desktop-apps.json) also provides `browser`, `files`, `editor`, `calc`, and `impress`. Only document apps accept the optional workspace path. The broker transfers that file within the signed action's size, storage, and time limits.

@@ -7,6 +7,7 @@ import pty
 import select
 import signal
 import struct
+import sys
 import termios
 
 
@@ -77,7 +78,7 @@ def main():
     if pid == 0:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-        os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], os.environ)
+        os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {**os.environ, "PATH": sys.argv[1]})
     try:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
         bridge(pid, master)

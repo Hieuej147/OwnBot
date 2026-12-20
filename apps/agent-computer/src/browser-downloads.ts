@@ -1,13 +1,14 @@
+import { fileTransferIdle } from "../../../packages/contracts/src/artifacts.ts";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DESKTOP_MAX_DOWNLOADS, type DesktopDownload, type DesktopResult } from "../../../packages/contracts/src/sandbox-desktop.ts";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { workspaceFreeBytes, workspaceReserveBytes } from "./workspace.ts";
 import type { BrowserWorkspace } from "./browser-workspace.ts";
 import type { createCdp } from "./desktop-operations.ts";
 
 const guidFormat = /^[0-9a-f-]{36}$/i;
-type Download = { name: string; state: "pending" | "completed" | "interrupted" | "too_large" };
+type Download = { name: string; state: "pending" | "completed" | "interrupted" | "too_large" | "insufficient_space" };
 export type BrowserResult = Extract<DesktopResult, { url: string } | { error: string }>;
 
 export async function trackBrowserDownloads(
@@ -16,10 +17,12 @@ export async function trackBrowserDownloads(
   execute: (signal: AbortSignal, expectDownload: () => void) => Promise<BrowserResult>,
 ): Promise<BrowserResult> {
   const directory = await mkdtemp(join(staging, "downloads-"));
+  const reserve = workspaceReserveBytes();
   const downloads = new Map<string, Download>();
   const outstanding = new Map<string, Promise<unknown>>();
   const connection = AbortSignal.any([parent, cdp.signal]);
-  const signal = AbortSignal.any([connection, AbortSignal.timeout(17_000)]);
+  const idle = fileTransferIdle(connection, 17_000);
+  const { signal } = idle;
   let expected = false;
   let began!: () => void;
   const first = new Promise<void>((resolve) => { began = resolve; });
@@ -39,15 +42,22 @@ export async function trackBrowserDownloads(
     if (method === "Browser.downloadWillBegin") {
       if (!frames.has(frameId) || downloads.size >= DESKTOP_MAX_DOWNLOADS || signal.aborted) cancel(guid);
       else {
-        downloads.set(guid, { name: suggestedFilename, state: "pending" });
+        const available = workspaceFreeBytes(directory) >= reserve;
+        downloads.set(guid, { name: suggestedFilename, state: available ? "pending" : "insufficient_space" });
+        if (!available) cancel(guid);
+        idle.progress();
         began();
       }
       return;
     }
     const download = downloads.get(guid);
     if (download?.state !== "pending") return;
-    if (Math.max(receivedBytes ?? 0, totalBytes ?? 0) > OWNER_FILE_MAX_BYTES) {
+    idle.progress();
+    if (Math.max(receivedBytes ?? 0, totalBytes ?? 0) > (workspace.maxBytes ?? Number.MAX_SAFE_INTEGER)) {
       download.state = "too_large";
+      cancel(guid);
+    } else if (workspaceFreeBytes(directory) < reserve + Math.max(0, (totalBytes ?? 0) - (receivedBytes ?? 0))) {
+      download.state = "insufficient_space";
       cancel(guid);
     } else if (state === "completed") download.state = "completed";
     else if (state === "canceled") download.state = "interrupted";
@@ -64,14 +74,13 @@ export async function trackBrowserDownloads(
     const saved: DesktopDownload[] = [];
     for (const [guid, { name, state }] of downloads) {
       if (state !== "completed" || connection.aborted) {
-        saved.push({ error: state === "too_large" ? state : "interrupted" });
+        saved.push({ error: state === "too_large" || state === "insufficient_space" ? state : "interrupted" });
         continue;
       }
       try {
         const source = join(directory, guid);
         const file = await lstat(source);
         if (!file.isFile() || file.nlink !== 1) throw new Error("Invalid browser download");
-        if (file.size > OWNER_FILE_MAX_BYTES) { saved.push({ error: "too_large" }); continue; }
         const sanitized = typeof name === "string" && redact(name) === name
           ? name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 120) : "";
         const deadline = AbortSignal.any([connection, AbortSignal.timeout(2_000)]);
@@ -87,6 +96,7 @@ export async function trackBrowserDownloads(
     for (const [guid, download] of downloads) if (download.state === "pending") cancel(guid);
     await cdp.call("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: false }, undefined, AbortSignal.timeout(1_000))
       .catch(cdp.disconnect);
+    idle.close();
     unsubscribe();
     await Promise.allSettled(outstanding.values());
     await rm(directory, { recursive: true, force: true });

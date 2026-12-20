@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { OWNER_FILE_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFileListSchema, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, SCREEN_TTL_MS, ScreenModeResultSchema, ScreenSessionSchema, SupervisorTakeoversSchema, TerminalSessionSchema, WorkspaceRevisionsSchema, ownerUploadSize, type ComputerLifecycleAction, type ComputerMaintenance, type ComputerPanelStatus, type ScreenAction } from "@ownbot/contracts";
+import { WORKSPACE_PREVIEW_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFileListSchema, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, SCREEN_TTL_MS, ScreenModeResultSchema, ScreenSessionSchema, SupervisorTakeoversSchema, TerminalSessionSchema, WorkspaceRevisionsSchema, ownerUploadSize, type ComputerLifecycleAction, type ComputerMaintenance, type ComputerPanelStatus, type ScreenAction } from "@ownbot/contracts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { getBotComputer, getBotForUser, getHostOwnerId, hasActiveBotAccess, insertAuditEvent, listComputerCommandEvents, markTerminalWorkspacePending, type Db } from "@ownbot/db";
 import { SandboxBusyError, computerOwnerKey, type SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
@@ -10,7 +10,7 @@ import { sealTeachInput } from "../../../../packages/contracts/src/sandbox-deskt
 import { foldComputerActivity, type ComputerCommandEvent } from "./computer-activity.ts";
 
 export class SandboxScreenError extends Error {
-  constructor(readonly code: "not_found" | "screen_unavailable" | "too_large" | "busy" | "provider_private_only" | "backup_failed") {
+  constructor(readonly code: "not_found" | "screen_unavailable" | "too_large" | "insufficient_space" | "busy" | "provider_private_only" | "backup_failed") {
     super(code);
     this.name = "SandboxScreenError";
   }
@@ -31,6 +31,7 @@ export function createSandboxScreenService(
     ownsBot(scope: Scope): Promise<boolean>;
     canUseComputer?(scope: Scope): Promise<boolean>;
     canUseTerminal?(scope: Scope): Promise<boolean>;
+    uploadLimit?(scope: Scope): Promise<number>;
     generation(scope: Scope): Promise<number | null>;
     panelStatus(scope: Scope): Promise<ComputerPanelStatus>;
     audit(scope: Scope, generation: number, action: Exclude<ScreenAction, "view">): Promise<void>;
@@ -84,6 +85,7 @@ export function createSandboxScreenService(
       .catch(() => { throw new SandboxScreenError(claim.expiresAt <= now() ? "not_found" : "screen_unavailable"); });
     if (response.ok) return response;
     await response.body?.cancel().catch(() => {});
+    if (response.status === 507) throw new SandboxScreenError("insufficient_space");
     if (response.status === 413) throw new SandboxScreenError("too_large");
     if ([403, 404, 409].includes(response.status)) throw new SandboxScreenError("not_found");
     throw new SandboxScreenError("screen_unavailable");
@@ -96,7 +98,7 @@ export function createSandboxScreenService(
   }
   function workspaceError(error: unknown): never {
     if (error instanceof SandboxBusyError || error instanceof SandboxInUseError) throw new SandboxScreenError("busy");
-    if (error instanceof SandboxRequestError && (error.code === "not_found" || error.code === "too_large")) throw new SandboxScreenError(error.code);
+    if (error instanceof SandboxRequestError && (error.code === "not_found" || error.code === "too_large" || error.code === "insufficient_space")) throw new SandboxScreenError(error.code);
     if (error instanceof SandboxUnavailableError && error.reason === "backup_failed") throw new SandboxScreenError("backup_failed");
     throw new SandboxScreenError("screen_unavailable");
   }
@@ -118,7 +120,7 @@ export function createSandboxScreenService(
     const token = signScreenToken(config.key, { ...claims, instance, purpose: "owner-file", operation, pathHash: ownerFilePathHash(body.data.path) });
     const response = await request(url, {
       headers: { authorization: `Bearer ${token}` }, redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(operation === "list" ? 5_000 : 120_000)]),
+      signal: operation === "list" ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : signal,
     }).catch(() => { throw new SandboxScreenError("screen_unavailable"); });
     if (!response.ok) {
       await response.body?.cancel();
@@ -194,8 +196,8 @@ export function createSandboxScreenService(
       const sizeBytes = ownerUploadSize(input.headers.get(OWNER_UPLOAD_SIZE_HEADER) ?? contentLength);
       if (!parsed.success || sizeBytes === null || (!input.body && sizeBytes !== 0)) throw new SandboxScreenError("not_found");
       const wireSize = ownerUploadSize(contentLength);
-      if (sizeBytes > OWNER_FILE_MAX_BYTES || (wireSize !== null && wireSize > OWNER_FILE_MAX_BYTES)) throw new SandboxScreenError("too_large");
       if (contentLength !== null && wireSize !== sizeBytes) throw new SandboxScreenError("not_found");
+      if (ports.uploadLimit && sizeBytes > await ports.uploadLimit(scope)) throw new SandboxScreenError("too_large");
       // Preserve the write in the next checkpoint even if the client disconnects after it commits.
       await ports.markUploadPending(scope, claim.generation);
       let received = 0;
@@ -215,7 +217,7 @@ export function createSandboxScreenService(
       const init = {
         // Keep HTTP framing independent of the signed size so the writer must see EOF before committing.
         method: "POST", headers: { "content-type": "application/octet-stream", [OWNER_UPLOAD_SIZE_HEADER]: String(sizeBytes) },
-        body, duplex: "half" as const, signal: AbortSignal.any([input.signal, AbortSignal.timeout(Math.max(1, claim.expiresAt - now()))]),
+        body, duplex: "half" as const, signal: input.signal,
       };
       const response = await scopedTransfer(config, `/computers/${scope.botId}/files/upload?${query}`, {
         ...target, purpose: "owner-upload", pathHash: ownerFilePathHash(parsed.data), sizeBytes,
@@ -301,7 +303,7 @@ export function createSandboxScreenService(
         const length = response.headers.get("content-length");
         if (length === null || !/^\d+$/.test(length) || !response.body) throw new SandboxScreenError("screen_unavailable");
         const sizeBytes = Number(length);
-        if (sizeBytes > OWNER_FILE_MAX_BYTES) throw new SandboxScreenError("too_large");
+        if (!Number.isSafeInteger(sizeBytes) || (preview && sizeBytes > WORKSPACE_PREVIEW_MAX_BYTES)) throw new SandboxScreenError("too_large");
         await ports.auditDownload(scope, generation, path);
         const filename = path.split("/").filter(Boolean).at(-1) ?? "download";
         const encoded = encodeURIComponent(filename).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -403,7 +405,7 @@ export function createSandboxScreenService(
 
 export type SandboxScreenService = ReturnType<typeof createSandboxScreenService>;
 
-export function sandboxScreenForDb(db: Db, mode?: "private" | "team") {
+export function sandboxScreenForDb(db: Db, mode?: "private" | "team", memberMaxBytes?: number) {
   const running = (row: Awaited<ReturnType<typeof getBotComputer>>) =>
     row?.state === "running" && row.providerKind === "docker" && row.providerRef && !row.dirty ? row.generation : null;
   async function ownsBot(scope: Scope) {
@@ -412,6 +414,11 @@ export function sandboxScreenForDb(db: Db, mode?: "private" | "team") {
   }
   return {
     ownsBot,
+    ...(memberMaxBytes === undefined ? {} : {
+      async uploadLimit(scope: Scope) {
+        return (await getHostOwnerId(db)) === scope.userId ? Number.MAX_SAFE_INTEGER : memberMaxBytes;
+      },
+    }),
     ...(mode === "team" ? {
       canUseComputer: (scope: Scope) => hasActiveBotAccess(db, scope),
       async canUseTerminal(scope: Scope) {

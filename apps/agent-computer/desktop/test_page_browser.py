@@ -2315,6 +2315,16 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(canary.read_bytes(), b"safe")
         self.assertFalse(Path(self.folder, "file.pdf").exists())
 
+    def test_detached_download_finisher_uses_isolated_python_and_system_path(self):
+        downloads = self.downloads()
+        self.begin("g1", "report.pdf")
+        with patch.dict(os.environ, {"PATH": "/workspace/.local/bin"}):
+            downloads.finish()
+        args, kwargs = self.popen.call_args
+        self.assertEqual(args[0][:2], [sys.executable, "-I"])
+        self.assertEqual(args[0][3], "finish")
+        self.assertEqual(kwargs["env"]["PATH"], "/usr/local/bin:/usr/bin:/bin")
+
     def test_finish_command_reports_placement_failure(self):
         with patch.object(helper, "finish_later", side_effect=RuntimeError(helper.DOWNLOAD_FAILED)), \
                 patch("builtins.print") as output:

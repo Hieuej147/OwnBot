@@ -43,8 +43,6 @@ The computer image and original computer panel adaptations use revision
     from infra/sandboxes/computer/fluxbox.init
   apps/agent-computer/desktop/fluxbox.apps
     from infra/sandboxes/computer/fluxbox.apps
-  apps/agent-computer/desktop/fluxbox.menu
-    from infra/sandboxes/computer/fluxbox.menu
   apps/agent-computer/desktop/ownbot-browser
     from infra/sandboxes/computer/rakazo-browser
   apps/agent-computer/desktop/open-live-browser.py
@@ -327,3 +325,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+Agent computer package and office tools
+--------------------------------------
+See apps/supervisor/NOTICE for the computer image's Debian packages, Node
+package managers, and locked Python wheels. The Debian package copyright files
+and the Node and Python distributions carry their upstream notices.

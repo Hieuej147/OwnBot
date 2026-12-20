@@ -1,6 +1,6 @@
 import type { ArtifactStore } from "@ownbot/adapter-kit";
-import { ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactSummarySchema, AttachmentSchema, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, isInlineArtifactMedia } from "@ownbot/contracts";
-import { ArtifactError, type Db, artifactNameAndType, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, isArtifactText, removePendingChatUpload } from "@ownbot/db";
+import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactSummarySchema, AttachmentSchema, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, isInlineArtifactMedia } from "@ownbot/contracts";
+import { ArtifactError, type Db, artifactNameAndType, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, getHostOwnerId, isArtifactText, removePendingChatUpload } from "@ownbot/db";
 import { createArtifactVersion } from "@ownbot/runner/services/artifacts.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { fileContentSafetyHeaders, filePreviewResponse } from "./file-preview.ts";
@@ -37,7 +37,9 @@ export class ChatUploadError extends Error {
   constructor(readonly code: "bot_archived" | "invalid_body" | "rate_limit") { super(code); }
 }
 
-export function createArtifactService(db: Db, store?: ArtifactStore, maxBytes = 0) {
+export function createArtifactService(db: Db, store?: ArtifactStore, operatorMaxBytes = 0, memberMaxBytes = operatorMaxBytes) {
+  const actorLimit = async (userId: string) => (await getHostOwnerId(db)) === userId
+    ? operatorMaxBytes : Math.min(operatorMaxBytes, memberMaxBytes);
   const uploads = new Map<string, number>();
   const operations = new Map<string, Promise<void>>();
 
@@ -62,13 +64,15 @@ export function createArtifactService(db: Db, store?: ArtifactStore, maxBytes = 
   }
 
   return {
-    uploadConfig() {
-      return ChatUploadConfigSchema.parse({ maxBytes: store ? maxBytes : 0 });
+    async uploadConfig(userId: string, legacy = false) {
+      const maxBytes = store ? await actorLimit(userId) : 0;
+      return ChatUploadConfigSchema.parse({ maxBytes: legacy ? Math.min(maxBytes, DEFAULT_MEMBER_FILE_MAX_BYTES) : maxBytes });
     },
     async upload(userId: string, botId: string, uploadId: string, request: {
       encodedName?: string; contentType?: string; contentLength?: string; body: ReadableStream<Uint8Array> | null; signal: AbortSignal;
     }) {
       await uploadBot(userId, botId);
+      const maxBytes = await actorLimit(userId);
       if (!store || maxBytes <= 0) throw new ArtifactError("storage_unavailable");
       let decoded: string;
       try { decoded = decodeURIComponent(request.encodedName ?? ""); } catch { throw new ArtifactError("invalid_name"); }
@@ -76,15 +80,18 @@ export function createArtifactService(db: Db, store?: ArtifactStore, maxBytes = 
       if (!name.success) throw new ArtifactError("invalid_name");
       const mediaType = ArtifactMediaTypeSchema.safeParse(request.contentType);
       if (!mediaType.success || artifactNameAndType(name.data).mediaType !== mediaType.data) throw new ArtifactError("unsupported_type");
+      let expectedBytes: number | undefined;
       if (request.contentLength !== undefined) {
         if (!/^\d+$/.test(request.contentLength)) throw new ChatUploadError("invalid_body");
-        if (Number(request.contentLength) > maxBytes) throw new ArtifactError("too_large");
+        expectedBytes = Number(request.contentLength);
+        if (expectedBytes > maxBytes) throw new ArtifactError("too_large");
       }
       const count = uploads.get(userId) ?? 0;
       if (count >= MAX_UPLOADS_IN_FLIGHT) throw new ChatUploadError("rate_limit");
       uploads.set(userId, count + 1);
       const id = crypto.randomUUID();
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]);
+      const idle = fileTransferIdle(request.signal);
+      const { signal } = idle;
       const operationKey = chatUploadOperationKey(botId, uploadId);
       const key = `${userId}:${operationKey}`;
       const previous = operations.get(key);
@@ -96,7 +103,12 @@ export function createArtifactService(db: Db, store?: ArtifactStore, maxBytes = 
         signal.throwIfAborted();
         const row = await createArtifactVersion(db, store, {
           id, userId, botId, channelId: null, name: name.data, operationKey,
-          bytes: uploadBytes(request.body, signal), signal,
+          bytes: (async function* () {
+            for await (const chunk of uploadBytes(request.body, signal)) {
+              idle.progress();
+              yield chunk;
+            }
+          })(), signal, expectedBytes,
         }, maxBytes);
         if (signal.aborted && row.id === id) {
           await removePendingChatUpload(db, { userId, id }, (blob) => store.remove(blob));
@@ -109,6 +121,7 @@ export function createArtifactService(db: Db, store?: ArtifactStore, maxBytes = 
         logEvent({ event: "artifact.upload_failed" });
         throw new ArtifactError("storage_unavailable");
       } finally {
+        idle.close();
         release();
         if (operations.get(key) === done) operations.delete(key);
         const remaining = (uploads.get(userId) ?? 1) - 1;
@@ -145,7 +158,7 @@ export function createArtifactService(db: Db, store?: ArtifactStore, maxBytes = 
           ...fileContentSafetyHeaders,
           "content-type": row.mediaType + (isArtifactText(row.mediaType) ? "; charset=utf-8" : ""),
           "content-length": String(row.sizeBytes),
-          "content-disposition": disposition(row.name, mode === "inline" && isInlineArtifactMedia(row.mediaType)),
+          "content-disposition": disposition(row.name, mode === "inline" && row.sizeBytes <= ARTIFACT_INLINE_MAX_BYTES && isInlineArtifactMedia(row.mediaType)),
           "cache-control": "private, no-store",
         },
       });

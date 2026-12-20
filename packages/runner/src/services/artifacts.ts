@@ -1,4 +1,4 @@
-import { type ArtifactStore, ArtifactTooLargeError, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
+import { type ArtifactStore, ArtifactTooLargeError, ArtifactSpaceError, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { ARTIFACT_MAX_BYTES } from "@ownbot/contracts";
 import { ArtifactError, type Db, artifactNameAndType, getArtifactByOperation, insertArtifactVersions, isArtifactText, validateArtifactSignature, validateArtifactText } from "@ownbot/db";
 
@@ -8,12 +8,13 @@ export type StagedArtifact = { row: ArtifactRow } | { input: VersionInput };
 
 type ArtifactInput = Omit<VersionInput, "mediaType" | "sizeBytes" | "sha256" | "storageKey"> & {
   sniffImage?: boolean;
+  expectedBytes?: number;
   bytes: AsyncIterable<Uint8Array> | (() => Promise<AsyncIterable<Uint8Array>>);
 };
 
 /** Read and validate the file while holding the sender's computer lease. */
 export async function stageArtifactVersion(store: ArtifactStore, input: ArtifactInput, maxBytes = ARTIFACT_MAX_BYTES): Promise<{ input: VersionInput }> {
-  const { userId, bytes, sniffImage, ...version } = input;
+  const { userId, bytes, sniffImage, expectedBytes, ...version } = input;
   const declared = sniffImage ? undefined : artifactNameAndType(input.name);
   let sniffed: ReturnType<typeof artifactNameAndType> | undefined;
   let stored: Awaited<ReturnType<ArtifactStore["put"]>>;
@@ -25,9 +26,10 @@ export async function stageArtifactVersion(store: ArtifactStore, input: Artifact
           sniffed = artifactNameAndType(input.name, head);
           return sniffed.mediaType;
         });
-    stored = await store.put({ userId, bytes: checked, maxBytes: Math.min(maxBytes, ARTIFACT_MAX_BYTES) });
+    stored = await store.put({ userId, bytes: checked, maxBytes, expectedBytes, signal: input.signal });
   } catch (error) {
     input.signal?.throwIfAborted();
+    if (error instanceof ArtifactSpaceError) throw new ArtifactError("insufficient_space");
     if (error instanceof ArtifactTooLargeError) throw new ArtifactError("too_large");
     if (error instanceof ArtifactError || error instanceof SandboxRequestError || error instanceof SandboxUnavailableError) throw error;
     throw new ArtifactError("storage_unavailable");

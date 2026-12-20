@@ -1715,7 +1715,8 @@ class Downloads:
             # call that leaves a download running starts one; it ends with them or after FINISH_LATER_SECONDS.
             env = {key: value for key, value in os.environ.items()
                    if key not in ("OWNBOT_BROWSER_ARGS_STDIN", "OWNBOT_BROWSER_WATCH_STDIN")}
-            subprocess.Popen([sys.executable, os.path.abspath(__file__), "finish", json.dumps({"downloads": later})],
+            env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+            subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "finish", json.dumps({"downloads": later})],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True, close_fds=True, env=env)
         if len(found) > MAX_DOWNLOADS:

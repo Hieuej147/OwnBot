@@ -1,9 +1,11 @@
+import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
 import Docker from "dockerode";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
+import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
 import { createComputerService } from "./computers.ts";
 import { readSupervisorSettings } from "./config.ts";
 import { createDockerEngine } from "./docker-engine.ts";
@@ -23,7 +25,7 @@ import { createWorkspaceBackups } from "./workspace-backups.ts";
 function main(): void {
   const settings = readSupervisorSettings(process.env);
   const docker = new Docker();
-  const engine = createDockerEngine(docker, settings.egressProbeTimeouts);
+  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes);
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
   const store = createUpdateState(join(state, "provider-updates.json"));
   const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));
@@ -32,7 +34,7 @@ function main(): void {
   });
   const computers = createComputerService({
     config: settings, engine, fetch,
-    backups: createWorkspaceBackups(join(state, "workspace-backups")),
+    backups: createWorkspaceBackups(join(state, "workspace-backups"), { reserveBytes: settings.fileFreeSpaceReserveBytes }),
     resolveProviderRuntime: runtime.resolveInstalled,
     prepareTeamLogin: (release): Promise<boolean> => storage.prepareTeamLogin(release),
     revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
@@ -53,6 +55,7 @@ function main(): void {
   const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: settings.port }, () => {
     logEvent({ event: "supervisor.ready", port: settings.port, deployment: settings.deployment });
   });
+  limitIdleRequestBodies(server as Server);
   if (settings.screenKey) server.on("upgrade", screens.upgrade);
   const maintain = () => {
     void checks.schedule();

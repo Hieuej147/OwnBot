@@ -93,7 +93,7 @@ describe.skipIf(!enabled)("remote subagents: reload and transcript (Postgres, em
     expect(withCursor.some((frame) => frame.type === "SUBAGENT_STARTED")).toBe(true);
     expect(messages.get("lgs-ai-1")).toMatchObject({
       toolCalls: [{ id: "lgs-task-1" }],
-      subagents: [{ subagentRunId: "tools:lgs-sub-1", name: "researcher", parentToolCallId: "lgs-task-1", status: "completed" }],
+      subagents: [{ subagentRunId: "tools:lgs-sub-1", name: "researcher", parentToolCallId: "lgs-task-1", status: "completed", result: "Rẻ nhất 1.200.000đ" }],
     });
     expect(messages.get("lgs-ai-1")?.subagentRunId).toBeUndefined();
     expect(messages.get("lgs-sub-ai-1")).toMatchObject({ role: "assistant", toolCalls: [{ id: "lgs-sub-call-1" }], subagentRunId: "tools:lgs-sub-1" });

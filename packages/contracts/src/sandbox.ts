@@ -14,13 +14,13 @@ export { SANDBOX_TOOLS, type SandboxToolName } from "./tool-catalog.ts";
  */
 
 /** Largest command, in UTF-8 bytes. */
-export const SANDBOX_COMMAND_MAX_BYTES = 24 * 1024;
+export const SANDBOX_COMMAND_MAX_BYTES = 1024 * 1024;
 export const SANDBOX_TIMEOUT_MIN_MS = 1_000;
 export const SANDBOX_TIMEOUT_MAX_MS = 120_000;
 export const SANDBOX_TIMEOUT_DEFAULT_MS = 120_000;
 export const SANDBOX_JOB_TIMEOUT_MAX_MS = 5 * 60_000;
-/** Largest content write_file writes, in UTF-8 bytes (it must fit the 32 KiB tool arguments). */
-export const SANDBOX_WRITE_MAX_BYTES = 24 * 1024;
+/** Largest content write_file writes, in UTF-8 bytes. */
+export const SANDBOX_WRITE_MAX_BYTES = 1024 * 1024;
 /** Largest text read_file returns, in UTF-8 bytes. */
 export const SANDBOX_READ_MAX_BYTES = 64 * 1024;
 export const SANDBOX_LIST_MAX_ENTRIES = 500;
@@ -31,9 +31,9 @@ export const SANDBOX_OUTPUT_MAX_BYTES = 64 * 1024;
 /** Largest data of one NDJSON frame of /exec, in UTF-8 bytes. */
 export const SANDBOX_FRAME_MAX_BYTES = 8 * 1024;
 /** Largest request body the computer accepts. */
-export const SANDBOX_BODY_MAX_BYTES = 32 * 1024;
+export const SANDBOX_BODY_MAX_BYTES = Math.max(SANDBOX_COMMAND_MAX_BYTES, SANDBOX_WRITE_MAX_BYTES) * 6 + 16 * 1024;
 /** Largest request body the supervisor accepts: an ensure carries up to 128 hosts of 253 bytes. */
-export const SUPERVISOR_BODY_MAX_BYTES = 48 * 1024;
+export const SUPERVISOR_BODY_MAX_BYTES = SANDBOX_BODY_MAX_BYTES + 16 * 1024;
 export const SUPERVISOR_ENSURE_MAX_BYTES = SUPERVISOR_BODY_MAX_BYTES + BOT_SKILLS_LIMIT * (
   Math.ceil(SKILL_PACKAGE_MAX_BYTES / 3) * 4 + SKILL_MAX_BYTES * 6 + SKILL_PACKAGE_MAX_FILES * 6200
 );
@@ -114,7 +114,7 @@ export const ReadFileArgsSchema = z
 export const WriteFileArgsSchema = z
   .object({
     path: SandboxPathSchema.describe("File path relative to the workspace. The parent directory must exist."),
-    content: boundedText(SANDBOX_WRITE_MAX_BYTES).describe("UTF-8 text to write, up to 24 KiB."),
+    content: boundedText(SANDBOX_WRITE_MAX_BYTES).describe("UTF-8 text to write, up to 1 MiB."),
     append: z.boolean().optional().describe("Use true to append. Omit or use false to replace the file."),
   })
   .strict();
@@ -160,7 +160,7 @@ export const AGENT_STDIO_MAX_CHUNK = 64 * 1024;
 export const AGENT_STDIO_MAX_LINE = 2 * AGENT_STDIO_MAX_CHUNK;
 export const AGENT_STDIO_MAX_BYTES = 32 * 1024 * 1024;
 export const AGENT_CLI_ARG_MAX_CHARS = 32 * 1024;
-export const AGENT_RELAY_REQUEST_MAX_BYTES = Math.max(BOT_MESSAGE_MAX_ARGUMENT_BYTES, SKILL_TOOL_ARGUMENT_MAX_BYTES, HTML_RENDER_ARGUMENT_MAX_BYTES, UI_SHOW_ARGUMENT_MAX_BYTES) + 8 * 1024;
+export const AGENT_RELAY_REQUEST_MAX_BYTES = Math.max(SANDBOX_BODY_MAX_BYTES, BOT_MESSAGE_MAX_ARGUMENT_BYTES, SKILL_TOOL_ARGUMENT_MAX_BYTES, HTML_RENDER_ARGUMENT_MAX_BYTES, UI_SHOW_ARGUMENT_MAX_BYTES) + 8 * 1024;
 export const AGENT_RELAY_RESPONSE_MAX_BYTES = SKILL_PROVIDER_RESPONSE_MAX_BYTES;
 const AGENT_RELAY_RESPONSE_BASE64_LENGTH = Math.ceil(AGENT_RELAY_RESPONSE_MAX_BYTES / 3) * 4;
 export const AGENT_STDIO_INPUT_MAX_LINE = AGENT_RELAY_RESPONSE_BASE64_LENGTH + 8 * 1024;
@@ -256,6 +256,7 @@ export const CommandJobControlSchema = CommandJobArgsSchema.extend(Signed).stric
 export const ListRequestSchema = z.object({ ...Signed, path: SandboxPathSchema }).strict();
 export const ReadRequestSchema = z.object({ ...Signed, path: SandboxPathSchema, maxBytes: z.number().int().min(1).max(SANDBOX_READ_MAX_BYTES) }).strict();
 export const ReadRawRequestSchema = z.object({ ...Signed, path: z.string(), maxBytes: z.number().int().min(1).max(ARTIFACT_MAX_BYTES) }).strict();
+export const FileTransferRenewalSchema = z.object({ ...Signed, transferId: SandboxAuthoritySchema.shape.operationId }).strict();
 export const WriteRawRequestSchema = z.object({ ...Signed, path: z.string() }).strict();
 export const WriteRequestSchema = z
   .object({ ...Signed, path: SandboxPathSchema, content: boundedText(SANDBOX_WRITE_MAX_BYTES), append: z.boolean() })
@@ -293,6 +294,7 @@ export const COMPUTER_ERRORS = [
   "not_a_directory",
   "binary_unsupported",
   "too_large",
+  "insufficient_space",
   "unavailable",
   "failed",
   "unknown_profile",
@@ -458,7 +460,7 @@ export const InventoryEntrySchema = z
   .strict();
 export type InventoryEntry = z.infer<typeof InventoryEntrySchema>;
 
-export const SUPERVISOR_ERRORS = ["unauthorized", "invalid_request", "conflict", "busy", "not_found", "too_large", "backup_failed", "unavailable", "egress_firewall_required", "skills_snapshot_invalid", "provider_config_invalid", "provider_not_installed", "provider_private_only", "failed"] as const;
+export const SUPERVISOR_ERRORS = ["unauthorized", "invalid_request", "conflict", "busy", "not_found", "too_large", "insufficient_space", "backup_failed", "unavailable", "egress_firewall_required", "skills_snapshot_invalid", "provider_config_invalid", "provider_not_installed", "provider_private_only", "failed"] as const;
 export const SANDBOX_EGRESS_FIREWALL_MESSAGE = "Web access requires host firewall rules. On the Docker host, run: sudo bash apps/supervisor/scripts/restrict-computer-egress.sh";
 export const SupervisorErrorSchema = z.object({ error: z.enum(SUPERVISOR_ERRORS) }).strict();
 

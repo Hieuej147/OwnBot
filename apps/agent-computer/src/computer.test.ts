@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, truncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { Duplex, Readable, Writable } from "node:stream";
 import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
-import { AGENT_NAMED_KEY, type ProcessFrame, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, type SandboxAuthority, authorityPayload } from "../../../packages/contracts/src/sandbox.ts";
+import { WORKSPACE_PREVIEW_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { AGENT_NAMED_KEY, type ProcessFrame, SANDBOX_BODY_MAX_BYTES, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, type SandboxAuthority, authorityPayload } from "../../../packages/contracts/src/sandbox.ts";
 import { readTeamKey } from "./agent-stdio.ts";
 import { createAuthorityCheck } from "./authority.ts";
 import { type Guard, hardenProcess, loadGuard } from "./guard.ts";
@@ -182,7 +182,6 @@ describe("owner workspace files", () => {
       expect(readFileSync(join(root, "empty"))).toHaveLength(0);
       expect(await upload("short", bytes.length + 1, bytes)).toBe(500);
       expect(await upload("overrun", bytes.length - 1, bytes)).toBe(413);
-      expect(await upload("oversized", OWNER_FILE_MAX_BYTES + 1, bytes)).toBe(413);
       expect(await upload("expired", bytes.length, bytes, Date.now() - 1)).toBe(403);
       expect(readdirSync(root).sort()).toEqual(["bytes + %.bin", "empty"]);
     } finally {
@@ -210,19 +209,23 @@ describe("owner workspace files", () => {
     }
   });
 
-  test("refuses absolute paths, traversal, escaping symlinks, directories and oversized files", () => {
+  test("refuses absolute paths, traversal, escaping symlinks, directories and bounds explicit preview reads", () => {
     const rootFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY);
     try {
       const workspace = createWorkspace(unsafeGuard(root), rootFd);
       symlinkSync(outside, join(root, "escape"));
-      writeFileSync(join(root, "large"), Buffer.alloc(OWNER_FILE_MAX_BYTES + 1));
+      writeFileSync(join(root, "large"), "");
+      truncateSync(join(root, "large"), WORKSPACE_PREVIEW_MAX_BYTES + 1);
       writeFileSync(join(root, "empty"), "");
       for (const path of ["/etc/passwd", "../secret.txt", "escape/secret.txt"]) {
         expect(() => workspace.download(path), path).toThrow(expect.objectContaining({ code: "path_refused" }));
       }
       expect(() => workspace.list("escape", false)).toThrow(expect.objectContaining({ code: "path_refused" }));
       expect(() => workspace.download(".")).toThrow(expect.objectContaining({ code: "not_a_file" }));
-      expect(() => workspace.download("large")).toThrow(expect.objectContaining({ code: "too_large" }));
+      expect(() => workspace.download("large", WORKSPACE_PREVIEW_MAX_BYTES)).toThrow(expect.objectContaining({ code: "too_large" }));
+      const large = workspace.download("large");
+      expect(large.size).toBe(WORKSPACE_PREVIEW_MAX_BYTES + 1);
+      large.stream?.destroy();
       expect(workspace.download("empty")).toEqual({ size: 0, stream: null });
     } finally {
       closeSync(rootFd);
@@ -541,7 +544,7 @@ describe("computer HTTP", () => {
       const post = (path: string, body: unknown) => fetch(`${api.url}${path}`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) });
       expect(await (await post("/files/list", { ...signed, path: "." })).json()).toEqual({ error: "authority_refused" });
       expect((await post("/files/list", { ...signed, path: "../x" })).status).toBe(400);
-      expect((await post("/files/write", { ...signed, path: "a", content: "x".repeat(40_000), append: false })).status).toBe(413);
+      expect((await post("/files/write", { ...signed, path: "a", content: "x".repeat(SANDBOX_BODY_MAX_BYTES), append: false })).status).toBe(413);
       expect((await post("/shell", {})).status).toBe(404);
     } finally {
       api.close();
@@ -561,4 +564,14 @@ describe("computer HTTP", () => {
       api.close();
     }
   });
+});
+
+test.each([false, true])("Bash accepts a 200 KiB script (managed %s)", async (managed) => {
+  const frames: ProcessFrame[] = [];
+  await runCommand({
+    command: "#".padEnd(200 * 1024, "a") + "\nprintf '%s' done", ...(managed ? { managed: true as const } : {}), cwd: root,
+    timeoutMs: 5_000, signal: new AbortController().signal, strays: () => [],
+    onFrame: (frame) => frames.push(frame),
+  });
+  expect(frames).toMatchObject([{ type: "stdout", data: "done" }, { type: "exit", code: 0 }]);
 });

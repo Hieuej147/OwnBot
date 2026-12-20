@@ -33,6 +33,7 @@ export const AUDIT_DECISION_SOURCES = [
   ...POLICY_DECISION_SOURCES,
   ...LEGACY_DECISION_SOURCES,
   "unknown_tool",
+  "provider_arguments_too_large",
   "approval",
   "user_request",
   "lifecycle",

@@ -4,6 +4,10 @@ import { RunLeaseSchema, type RunLease, type RunScope } from "@ownbot/contracts"
 import type { DbTransaction } from "../client.ts";
 import { runs, threads } from "../schema.ts";
 
+export class RunLeaseLostError extends Error {
+  constructor() { super("Run lease is no longer current"); this.name = "RunLeaseLostError"; }
+}
+
 export const ownedRun = (scope: RunScope) => and(
   eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId),
   sql`exists(select 1 from ${threads} where ${threads.id} = ${runs.threadId} and ${threads.userId} = ${scope.userId})`,

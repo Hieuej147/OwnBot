@@ -31,6 +31,8 @@ export type SubagentStatus = (typeof SUBAGENT_STATUSES)[number];
 export interface StoredSubagent {
   subagentRunId: string;
   name: string;
+  description?: string;
+  result?: string;
   parentToolCallId: string;
   parentSubagentRunId?: string;
   status: SubagentStatus;

@@ -6,7 +6,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { ArtifactStore } from "@ownbot/adapter-kit";
 import { FakeSandboxProvider, LocalArtifactStore } from "@ownbot/adapters";
-import { ARTIFACT_MAX_BYTES, AttachmentSchema, CHAT_UPLOAD_NAME_HEADER, ThreadHistoryResponseSchema } from "@ownbot/contracts";
+import { DEFAULT_MEMBER_FILE_MAX_BYTES, AttachmentSchema, CHAT_UPLOAD_NAME_HEADER, ThreadHistoryResponseSchema } from "@ownbot/contracts";
 import {
   artifacts, auditEvents, bots, createBot, createDb, createRun, createThread, deleteUsersByIds, dispatchChatQueue, getChatReadPosition,
   getThreadForUser, hostBotGrants, listExpiredChatUploads, loadExecutionIntent, loadMessages, loadThreadEvents,
@@ -17,6 +17,7 @@ import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import type { RunMessage } from "@ownbot/runner/executor/agent-runtime.ts";
 import { createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { createApp } from "@ownbot/server";
+import { createArtifactService } from "../../../apps/server/src/services/artifacts.ts";
 import { asUser, createAgentHarness, postRun, runBody, seedActor, signInAs } from "./harness.ts";
 
 function gate() {
@@ -48,7 +49,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
     actors = [userId];
     botId = (await createBot(handle.db, { userId, name: "Writer", provider: "claude", busyMessageMode: "steer" })).id;
     root = await mkdtemp(join(tmpdir(), "ownbot-chat-uploads-"));
-    store = await LocalArtifactStore.open(root);
+    store = await LocalArtifactStore.open(root, 0);
     app = createApp({ db: handle.db, artifactStore: store, durable: true });
   });
 
@@ -97,6 +98,22 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
     expect(await ownRows()).toHaveLength(1);
   });
 
+  test("the member upload cap uses the actor, even on an owner's granted bot", async () => {
+    const member = await seedActor(handle.db);
+    actors.push(member);
+    await signInAs(handle.db, userId, "owner");
+    await handle.db.insert(hostBotGrants).values({ userId: member, botId });
+    const service = createArtifactService(handle.db, store, 32, 4);
+    const request = () => ({
+      encodedName: "sample.txt", contentType: "text/plain", contentLength: "6",
+      signal: new AbortController().signal, body: new Response("sample").body,
+    });
+    await expect(service.upload(member, botId, crypto.randomUUID(), request())).rejects.toMatchObject({ code: "too_large" });
+    await expect(service.upload(userId, botId, crypto.randomUUID(), request())).resolves.toMatchObject({ sizeBytes: 6 });
+    await expect(service.uploadConfig(member)).resolves.toEqual({ maxBytes: 4 });
+    await expect(service.uploadConfig(userId)).resolves.toEqual({ maxBytes: 32 });
+  });
+
   test("replays an upload and keeps same-name uploads independently removable", async () => {
     const id = crypto.randomUUID();
     const replies = await Promise.all([upload(id), upload(id)]);
@@ -119,7 +136,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
       let chunks = 0;
       const body = new ReadableStream<Uint8Array>({
         pull(controller) {
-          if (chunks++ <= ARTIFACT_MAX_BYTES / chunk.length) controller.enqueue(chunk);
+          if (chunks++ <= DEFAULT_MEMBER_FILE_MAX_BYTES / chunk.length) controller.enqueue(chunk);
           else controller.close();
         },
       });

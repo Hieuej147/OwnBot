@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { describe, expect, test, vi } from "vitest";
-import { OWNER_FILE_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, SCREEN_CAPABILITY_HEADER, ScreenSessionSchema, SCREEN_TTL_MS, TerminalSessionSchema } from "@ownbot/contracts";
+import { WORKSPACE_PREVIEW_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, SCREEN_CAPABILITY_HEADER, ScreenSessionSchema, SCREEN_TTL_MS, TerminalSessionSchema } from "@ownbot/contracts";
 import { ownerFilePathHash, verifyScreenToken } from "../../../../packages/contracts/src/screen-token.node.ts";
 import { SandboxBusyError, computerOwnerKey } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { mapHttpError } from "../http/errors.ts";
@@ -58,7 +58,7 @@ function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[
       const bytes = path && uploaded.get(path);
       if (bytes) return new Response(bytes, { headers: { "content-length": String(bytes.byteLength) } });
       return new Response(Uint8Array.of(0, 255), {
-        headers: { "content-length": String(path === "bad-upstream" ? OWNER_FILE_MAX_BYTES + 1 : 2) },
+        headers: { "content-length": String(path === "bad-upstream" ? WORKSPACE_PREVIEW_MAX_BYTES + 1 : 2) },
       });
     }
     return Response.json({ instance });
@@ -185,7 +185,6 @@ test("parity upload binds a bounded binary upload to the current actor and contr
     expect(result.status).toBe(404);
     expect(await result.json()).toEqual({ error: "not_found" });
   }
-  expect((await upload(userId, "binary", control, OWNER_FILE_MAX_BYTES + 1)).status).toBe(413);
   expect(markUploadPending).not.toHaveBeenCalled();
   expect((await upload(userId, "binary")).status).toBe(204);
   expect(claims.at(-1)).toMatchObject({ purpose: "owner-upload", userId, botId, generation: 8, instance, pathHash: ownerFilePathHash("binary") });
@@ -198,7 +197,7 @@ test("parity upload binds a bounded binary upload to the current actor and contr
   expect(auditUpload).toHaveBeenCalledTimes(1);
 });
 
-test.each(["fixed-length", "chunked"])("workspace upload applies its 25 MB cap to %s bodies", async (framing) => {
+test.each(["fixed-length", "chunked"])("workspace upload streams %s bodies beyond the old size limit", async (framing) => {
   const { post, owner, auditUpload } = harness();
   const session = ScreenSessionSchema.parse(await (await post(userId, botId, "control")).json());
   const capability = new URL(session.url).pathname.split("/")[2]!;
@@ -208,7 +207,7 @@ test.each(["fixed-length", "chunked"])("workspace upload applies its 25 MB cap t
       method: "POST", duplex: "half",
       headers: {
         [SCREEN_CAPABILITY_HEADER]: capability,
-        [OWNER_UPLOAD_SIZE_HEADER]: String(Math.min(length, OWNER_FILE_MAX_BYTES)),
+        [OWNER_UPLOAD_SIZE_HEADER]: String(length),
         ...(framing === "fixed-length" ? { "content-length": String(length) } : {}),
       },
       body: new ReadableStream<Uint8Array>({
@@ -228,10 +227,8 @@ test.each(["fixed-length", "chunked"])("workspace upload applies its 25 MB cap t
   const download = await owner(userId, botId, "files/download?path=valid");
   expect((await download.arrayBuffer()).byteLength).toBe(validLength);
 
-  const refused = await upload("oversized", OWNER_FILE_MAX_BYTES + 1);
-  expect(refused.status).toBe(413);
-  expect(await refused.json()).toEqual({ error: "too_large" });
-  expect(auditUpload).toHaveBeenCalledExactlyOnceWith({ userId, botId }, 8, "valid");
+  expect((await upload("large", WORKSPACE_PREVIEW_MAX_BYTES + 1)).status).toBe(204);
+  expect(auditUpload).toHaveBeenLastCalledWith({ userId, botId }, 8, "large");
 });
 
 test("parity activity folds command events in sequence and hides other actors", async () => {
@@ -522,7 +519,7 @@ describe("owner computer routes", () => {
     expect(auditDownload).toHaveBeenCalledExactlyOnceWith({ botId, userId }, 8, path);
   });
 
-  test("masks invalid and escaped file paths and rejects oversized downloads", async () => {
+  test("masks invalid and escaped file paths and caps previews", async () => {
     const { owner, claims, auditDownload } = harness();
     for (const path of ["../secret", "/etc/passwd", "folder/../secret"]) {
       expect((await owner(userId, botId, `files/download?${new URLSearchParams({ path })}`)).status).toBe(404);
@@ -530,7 +527,7 @@ describe("owner computer routes", () => {
     expect(claims).toEqual([]);
     expect((await owner(userId, botId, "files/download?path=link")).status).toBe(404);
     for (const path of ["oversized", "bad-upstream"]) {
-      const response = await owner(userId, botId, `files/download?path=${path}`);
+      const response = await owner(userId, botId, `files/download?path=${path}&preview=1`);
       expect(response.status).toBe(413);
       expect(await response.json()).toEqual({ error: "too_large" });
     }

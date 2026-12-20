@@ -1,4 +1,5 @@
 import { z } from "zod";
+import desktopApps from "./desktop-apps.json" with { type: "json" };
 import { SANDBOX_WORKSPACE, SandboxAuthoritySchema, SandboxPathSchema } from "./sandbox.ts";
 
 export const DESKTOP_ROUTES = ["browser", "observe", "actions"] as const;
@@ -53,27 +54,39 @@ const protectedFill = z.object({
 }).strict();
 export const WebsiteLoginFillSchema = z.object({ origin: WebsiteLoginOriginSchema, hidden: z.boolean(), value: WebsiteLoginValueSchema }).strict();
 
+type DesktopApp = keyof typeof desktopApps;
+const desktopApp = z.enum(Object.keys(desktopApps) as [DesktopApp, ...DesktopApp[]]);
+const openApp = z.object({ kind: z.literal("open_app"), app: desktopApp, path: uploadPath.optional() }).strict();
+
+export function desktopDocumentPath(action: z.infer<typeof openApp>) {
+  return action.path === undefined ? undefined : workspaceUploadPath(action.path);
+}
+
 const point = {
   x: z.number().int().min(0).max(1279).describe("Horizontal pixel position from the left of the screenshot."),
   y: z.number().int().min(0).max(799).describe("Vertical pixel position from the top of the screenshot."),
 };
-export const DesktopActSchema = z.object({ actions: z.array(z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("open_app"), app: z.literal("browser") }).strict(),
+const desktopActions = z.object({ actions: z.array(z.discriminatedUnion("kind", [
+  openApp,
   z.object({ kind: z.literal("pointer"), ...point, button: z.enum(["left", "right"]).optional(), type: z.enum(["move", "down", "up", "click"]) }).strict(),
   z.object({ kind: z.literal("key"), key: z.string().regex(/^(?:[a-zA-Z0-9]|F(?:[1-9]|1[0-2])|Return|Tab|Escape|space|BackSpace|Delete|Home|End|Page_Up|Page_Down|Left|Right|Up|Down)$/), modifiers: z.array(z.enum(["Control", "Shift", "Alt", "Super"])).max(4).optional() }).strict(),
   z.object({ kind: z.literal("type"), text }).strict(),
   z.object({ kind: z.literal("scroll"), ...point, direction: z.enum(["up", "down", "left", "right"]), amount: z.number().int().min(1).max(10).optional() }).strict(),
 ])).min(1).max(8).describe("Desktop actions to perform in order. Use the current screenshot to choose coordinates.") }).strict();
+const pathsForDocumentApps = ({ actions }: z.infer<typeof desktopActions>) =>
+  actions.every((action) => action.kind !== "open_app" || action.path === undefined || desktopApps[action.app].acceptsDocument);
+const documentAppPathError = { path: ["actions"], message: "Only document apps accept a workspace path." };
+export const DesktopActSchema = desktopActions.refine(pathsForDocumentApps, documentAppPathError);
 export const DesktopEmptySchema = z.object({}).strict();
 
 export const DesktopOperationSchema = z.discriminatedUnion("command", [
   DesktopNavigateSchema.extend({ command: z.literal("navigate") }),
   DesktopSnapshotSchema.extend({ command: z.literal("snapshot") }),
   z.object({ command: z.literal("act"), actions: z.array(z.discriminatedUnion("kind", [...browserActions, protectedFill])).min(1).max(8) }).strict(),
-  DesktopActSchema.extend({ command: z.literal("actions") }),
+  desktopActions.extend({ command: z.literal("actions") }),
   DesktopEmptySchema.extend({ command: z.literal("observe"), save: z.literal(true).optional() }),
   DesktopEmptySchema.extend({ command: z.literal("takeover") }),
-]);
+]).refine((operation) => operation.command !== "actions" || pathsForDocumentApps(operation), documentAppPathError);
 export type DesktopOperation = z.infer<typeof DesktopOperationSchema>;
 export type WebsiteLoginFill = z.infer<typeof WebsiteLoginFillSchema>;
 type BrowserOperation = Extract<DesktopOperation, { command: "act" }>;
@@ -93,6 +106,7 @@ export const desktopRoute = (operation: DesktopOperation): (typeof DESKTOP_ROUTE
 export const DesktopEnvelopeSchema = z.object({
   authority: SandboxAuthoritySchema,
   operation: DesktopOperationSchema,
+  fileMaxBytes: z.number().int().positive().safe().optional(),
   signature: z.string().regex(/^[0-9a-f]{64}$/),
 }).strict();
 export type DesktopEnvelope = z.infer<typeof DesktopEnvelopeSchema>;
@@ -114,7 +128,7 @@ const message = z.string().max(1024);
 
 export const DesktopDownloadSchema = z.union([
   z.object({ path: z.string().max(200), size: z.number().int().nonnegative() }).strict(),
-  z.object({ error: z.enum(["interrupted", "too_large", "failed"]) }).strict(),
+  z.object({ error: z.enum(["interrupted", "too_large", "insufficient_space", "failed"]) }).strict(),
 ]);
 const downloads = z.array(DesktopDownloadSchema).max(DESKTOP_MAX_DOWNLOADS).optional();
 export type DesktopDownload = z.infer<typeof DesktopDownloadSchema>;

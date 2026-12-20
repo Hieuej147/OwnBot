@@ -1,8 +1,8 @@
-import type { AttachmentStorage } from "../../services/attachment-delivery.ts";
+import { copyAttachmentToComputer, type AttachmentStorage } from "../../services/attachment-delivery.ts";
 import { collectAttachments } from "./message-attachments.ts";
 import { z } from "zod";
-import { CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_HISTORY_TOOL, CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_LIMIT, CHANNEL_REPLY_TOOL, CHANNEL_RESULT_TOOL, CHANNEL_CANCEL_TOOL, CHANNEL_TRANSFER_TOOL, ChannelAssignInputSchema, ChannelCancelInputSchema, ChannelReplyInputSchema, ChannelResultInputSchema, ChannelToolHistoryInputSchema, LIST_CHANNELS_TOOL, ListChannelsInputSchema, SEND_TO_CHANNEL_TOOL, SendToChannelInputSchema } from "@ownbot/contracts";
-import { checkChannelHandoff, assignChannelSubtask, cancelOwnedChannelWork, channelTaskByOperation, currentChannelTask, getChannelForUser, postChannelResult, replyInChannel, requestRunStop, transferChannelTask, handoffToChannel, listChannelsForBot, readChannelHandoffReceipt } from "@ownbot/db";
+import { CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_FETCH_FILE_TOOL, ChannelFetchFileInputSchema, CHANNEL_HISTORY_TOOL, CHANNEL_ASSIGN_TOOL, CHANNEL_REPLY_LIMIT, CHANNEL_REPLY_TOOL, CHANNEL_RESULT_TOOL, CHANNEL_CANCEL_TOOL, CHANNEL_TRANSFER_TOOL, ChannelAssignInputSchema, ChannelCancelInputSchema, ChannelReplyInputSchema, ChannelResultInputSchema, ChannelToolHistoryInputSchema, LIST_CHANNELS_TOOL, ListChannelsInputSchema, SEND_TO_CHANNEL_TOOL, SendToChannelInputSchema } from "@ownbot/contracts";
+import { checkChannelHandoff, getAccessibleBot, getArtifact, listChannelMessages, assignChannelSubtask, cancelOwnedChannelWork, channelTaskByOperation, currentChannelTask, getChannelForUser, postChannelResult, replyInChannel, requestRunStop, transferChannelTask, handoffToChannel, listChannelsForBot, readChannelHandoffReceipt } from "@ownbot/db";
 import { readChannelToolHistory } from "../../services/channel-history.ts";
 import { defineTool } from "../define-tool.ts";
 import { ToolRefusedError } from "../types.ts";
@@ -12,6 +12,8 @@ import type { ToolContext } from "../types.ts";
 async function runningTask(context: ToolContext) {
   const task = await currentChannelTask(context.db, { userId: context.userId, threadId: context.threadId, runId: context.runId });
   if (!task || task.recipientBotId !== context.botId) throw new ToolRefusedError("Use this tool during your active group assignment.");
+  const channel = await getChannelForUser(context.db, { userId: context.userId, channelId: task.channelId });
+  if (!channel?.members.some(({ botId }) => botId === context.botId)) throw new ToolRefusedError("Your group membership is no longer active.");
   return task;
 }
 
@@ -45,12 +47,42 @@ export const channelHistory = defineTool({
   },
 });
 
-export const channelAssign = defineTool({
+export const createChannelFetchFile = (storage: AttachmentStorage) => defineTool({
+  surfaces: ["group"],
+  name: CHANNEL_FETCH_FILE_TOOL,
+  description: "Copy a file from a readable group message to your computer. Use the message and artifact IDs from channel_history.",
+  inputSchema: ChannelFetchFileInputSchema,
+  intent: "write",
+  describe: (_args, context) => ({ threadId: context.threadId }),
+  async execute({ messageId, artifactId }, permit, context) {
+    const unavailable = () => new ToolRefusedError("The requested group file is unavailable.");
+    const task = await currentChannelTask(context.db, context);
+    if (!task || task.recipientBotId !== context.botId) throw unavailable();
+    const page = await listChannelMessages(context.db, {
+      actor: { kind: "bot", userId: context.userId, botId: context.botId },
+      channelId: task.channelId, messageId: messageId.toLowerCase(), limit: 1, visibleOnly: true,
+    });
+    const attachment = page?.messages[0]?.attachments?.find((file) => file.artifactId === artifactId.toLowerCase());
+    if (!attachment) throw unavailable();
+    const artifact = await getArtifact(context.db, context.userId, attachment.artifactId);
+    if (!artifact || artifact.name !== attachment.name || artifact.sizeBytes !== attachment.sizeBytes) throw unavailable();
+    const bot = await getAccessibleBot(context.db, context);
+    if (!bot || bot.runtimeKind === "agui_remote" || !storage.sandbox || !storage.store) {
+      throw new ToolRefusedError("This bot has no computer available for group files.");
+    }
+    context.signal.throwIfAborted();
+    context.redeem(permit);
+    return { path: await copyAttachmentToComputer(storage, context, artifact, permit, context.signal, undefined, context.effect?.lease) };
+  },
+});
+
+export const createChannelAssign = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
   name: CHANNEL_ASSIGN_TOOL,
   description: "Give another group member a specific part of your current work while keeping responsibility for the whole request. Include the deliverable and shared source message IDs, with the reply target first. Supply same-tree dependencies if needed. End the turn while the part runs and integrate its result when you resume.",
+  guidance: ["Share workspace files with paths. Each member has a separate computer."],
   inputSchema: ChannelAssignInputSchema,
-  legacyApprovedInputSchema: ChannelAssignInputSchema.omit({ recipientAgentId: true, task: true, sourceMessageIds: true }).extend({
+  legacyApprovedInputSchema: ChannelAssignInputSchema.omit({ recipientAgentId: true, task: true, sourceMessageIds: true, paths: true }).extend({
     recipientBotId: ChannelAssignInputSchema.shape.recipientAgentId,
     text: ChannelAssignInputSchema.shape.task,
   }).transform(({ recipientBotId, text, ...args }) => ({ ...args, recipientAgentId: recipientBotId, task: text, sourceMessageIds: [] })),
@@ -60,17 +92,19 @@ export const channelAssign = defineTool({
     const task = await channelTaskByOperation(context.db, { userId: context.userId, operationId: `subtask:${effect.id}` });
     return task ? { taskId: task.id, recipientBotId: task.recipientBotId, status: task.status } : undefined;
   },
-  async execute({ recipientAgentId, task: text, expectedResult, sourceMessageIds, dependencies, resources }, permit, context) {
+  async execute({ recipientAgentId, task: text, expectedResult, sourceMessageIds, dependencies, resources, paths }, permit, context) {
     const { effect } = context;
     if (!effect) throw new ToolRefusedError("This call has no recorded effect.");
     const task = await runningTask(context);
     context.signal.throwIfAborted();
     context.redeem(permit);
+    const attachments = await collectAttachments(paths, task.channelId, permit, context, storage);
     const result = await assignChannelSubtask(context.db, {
       userId: context.userId, fromTaskId: task.id, fromRunId: context.runId, recipientBotId: recipientAgentId.toLowerCase(), text, operationId: `subtask:${effect.id}`,
       expectedResult, sourceMessageIds: sourceMessageIds.length ? sourceMessageIds : [task.requestMessageId],
       ...(dependencies ? { dependsOn: dependencies } : {}),
       ...(resources ? { resources } : {}),
+      attachments, lease: effect.lease,
     });
     switch (result.status) {
       case "created": case "replayed": return { taskId: result.task.id, recipientBotId: result.task.recipientBotId, status: result.task.status };
@@ -87,10 +121,13 @@ export const channelAssign = defineTool({
   },
 });
 
-export const channelResult = defineTool({
+export const channelAssign = createChannelAssign();
+
+export const createChannelResult = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
   name: CHANNEL_RESULT_TOOL,
   description: "Publish your current assignment's final result in the group once. Wait for outstanding parts and replies before posting. Once accepted, close the turn without a second copy.",
+  guidance: ["Share workspace files with paths. Each member has a separate computer."],
   inputSchema: ChannelResultInputSchema,
   intent: "write",
   describe: (_args, context) => ({ threadId: context.threadId }),
@@ -98,14 +135,16 @@ export const channelResult = defineTool({
     const task = await currentChannelTask(context.db, { userId: context.userId, threadId: context.threadId, runId: context.runId });
     return task?.resultMessageId ? { accepted: true, messageId: task.resultMessageId, instruction: RESULT_POSTED } : undefined;
   },
-  async execute({ text }, permit, context) {
+  async execute({ text, paths }, permit, context) {
     const task = await runningTask(context);
     context.signal.throwIfAborted();
     context.redeem(permit);
-    const result = await postChannelResult(context.db, { userId: context.userId, taskId: task.id, runId: context.runId, text });
+    const attachments = await collectAttachments(paths, task.channelId, permit, context, storage);
+    const result = await postChannelResult(context.db, { userId: context.userId, taskId: task.id, runId: context.runId, text, attachments, lease: context.effect?.lease });
     switch (result.status) {
       case "posted": case "replayed": return { accepted: true, messageId: result.messageId, instruction: RESULT_POSTED };
       case "reply_turn": throw new ToolRefusedError(REPLY_TURN);
+      case "too_many_files": throw new ToolRefusedError("A group result accepts up to ten files, including files already attached with attach_files.");
       case "waiting": throw new ToolRefusedError("An assigned part or requested answer is still open. End this turn and finish the result after the continuation arrives.");
       case "channel_archived": throw new ToolRefusedError("The group is archived.");
       case "not_member": throw new ToolRefusedError("You can no longer post in this group.");
@@ -114,10 +153,13 @@ export const channelResult = defineTool({
   },
 });
 
-export const channelReply = defineTool({
+export const channelResult = createChannelResult();
+
+export const createChannelReply = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
   name: CHANNEL_REPLY_TOOL,
   description: `Ask another member a question tied to their shared message when its answer is needed to finish your task. Use a message ID from channel_history. They get one brief reply turn and you resume with the answer. Each request allows ${CHANNEL_REPLY_LIMIT} such replies.`,
+  guidance: ["Share workspace files with paths. Each member has a separate computer."],
   inputSchema: ChannelReplyInputSchema,
   intent: "write",
   describe: (_args, context) => ({ threadId: context.threadId }),
@@ -125,14 +167,16 @@ export const channelReply = defineTool({
     const reply = await channelTaskByOperation(context.db, { userId: context.userId, operationId: `reply:${effect.id}` });
     return reply ? { accepted: true, messageId: reply.requestMessageId, taskId: reply.id } : undefined;
   },
-  async execute({ messageId, text }, permit, context) {
+  async execute({ messageId, text, paths }, permit, context) {
     const { effect } = context;
     if (!effect) throw new ToolRefusedError("A recorded tool effect is required for this reply.");
     const task = await runningTask(context);
     context.signal.throwIfAborted();
     context.redeem(permit);
+    const attachments = await collectAttachments(paths, task.channelId, permit, context, storage);
     const result = await replyInChannel(context.db, {
       userId: context.userId, taskId: task.id, runId: context.runId, messageId, text, operationId: `reply:${effect.id}`,
+      attachments, lease: effect.lease,
     });
     switch (result.status) {
       case "created": case "replayed": return {
@@ -151,10 +195,13 @@ export const channelReply = defineTool({
   },
 });
 
-export const channelTransfer = defineTool({
+export const channelReply = createChannelReply();
+
+export const createChannelTransfer = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
   name: CHANNEL_TRANSFER_TOOL,
   description: "Hand off your entire current assignment to another member. Its task ID and obligations carry over. Supply the full brief, expected result and shared message IDs, with the reply target first. End your turn so the recipient can start.",
+  guidance: ["Share workspace files with paths. Each member has a separate computer."],
   inputSchema: ChannelAssignInputSchema,
   intent: "write",
   describe: (args, context) => ({ threadId: context.threadId, recipientBotId: args.recipientAgentId.toLowerCase() }),
@@ -163,17 +210,19 @@ export const channelTransfer = defineTool({
     const transfer = task?.pendingTransfer;
     return transfer?.operationId === `transfer:${effect.id}` ? { accepted: true, messageId: transfer.messageId, instruction: TRANSFERRED } : undefined;
   },
-  async execute({ recipientAgentId, task: text, expectedResult, sourceMessageIds, dependencies, resources }, permit, context) {
+  async execute({ recipientAgentId, task: text, expectedResult, sourceMessageIds, dependencies, resources, paths }, permit, context) {
     const { effect } = context;
     if (!effect) throw new ToolRefusedError("This call has no recorded effect.");
     const task = await runningTask(context);
     context.signal.throwIfAborted();
     context.redeem(permit);
+    const attachments = await collectAttachments(paths, task.channelId, permit, context, storage);
     const result = await transferChannelTask(context.db, {
       userId: context.userId, taskId: task.id, runId: context.runId, recipientBotId: recipientAgentId.toLowerCase(), text, expectedResult,
       operationId: `transfer:${effect.id}`, sourceMessageIds: sourceMessageIds.length ? sourceMessageIds : [task.requestMessageId],
       ...(dependencies ? { dependsOn: dependencies } : {}),
       ...(resources ? { resources } : {}),
+      attachments, lease: effect.lease,
     });
     switch (result.status) {
       case "transferred": case "replayed": return { accepted: true, messageId: result.messageId, instruction: TRANSFERRED };
@@ -194,6 +243,8 @@ export const channelTransfer = defineTool({
     }
   },
 });
+
+export const channelTransfer = createChannelTransfer();
 export const channelCancel = defineTool({
   surfaces: ["group"],
   name: CHANNEL_CANCEL_TOOL,
@@ -205,8 +256,6 @@ export const channelCancel = defineTool({
     const task = await runningTask(context);
     if (task.kind === "reply") throw new ToolRefusedError(REPLY_TURN);
     if (task.rootInitiator !== "person") throw new ToolRefusedError("Cancellation is available in group work that a person started.");
-    const channel = await getChannelForUser(context.db, { userId: context.userId, channelId: task.channelId });
-    if (!channel?.members.some(({ botId }) => botId === task.recipientBotId)) throw new ToolRefusedError("Your group membership is no longer active.");
     context.signal.throwIfAborted();
     context.redeem(permit);
     const result = await cancelOwnedChannelWork(context.db, { userId: context.userId, taskId: task.id, runId: context.runId, targetTaskId: taskId });

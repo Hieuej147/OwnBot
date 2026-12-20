@@ -139,6 +139,7 @@ export async function cliApprovalDecision(db: Db, scope: Scope, interruptId: str
     .where(and(eq(runInterrupts.id, interruptId), eq(runInterrupts.runId, scope.runId), eq(runInterrupts.threadId, scope.threadId),
       eq(runInterrupts.userId, scope.userId), eq(runInterrupts.botId, scope.botId))).limit(1);
   if (row?.status === "pending") return undefined;
+  if (row?.status === "expired") return "expired" as const;
   if (row?.decision === "done_by_person") return "done_by_person" as const;
   return row?.decision === "approved" && row.approvedAuditId && row.target ? { auditId: row.approvedAuditId, target: row.target } : null;
 }

@@ -1,4 +1,4 @@
-import { OWNER_FILE_MAX_BYTES, type ComputerMaintenance, type ComputerPanelStatus } from "@ownbot/contracts";
+import { WORKSPACE_PREVIEW_MAX_BYTES, type ComputerMaintenance, type ComputerPanelStatus } from "@ownbot/contracts";
 import { useState } from "react";
 import { useComputerMaintenance, useWorkspaceFiles, useWorkspaceRevisions, workspacePreviewPath } from "../../lib/panel/computer-owner";
 import { FilePreview } from "../files/file-preview";
@@ -69,7 +69,7 @@ function OfflineWorkspace({ botId }: { botId: string }) {
     <ul className="divide-y divide-border">
       {files.data?.entries.map(({ path, type, size }) => <li key={path} className="break-all py-1.5">
         {type === "directory" ? <button type="button" className="hover:underline" onClick={() => setFolder([...folder, path])}>{path}/</button>
-          : type === "file" && (size ?? 0) <= OWNER_FILE_MAX_BYTES ? <FilePreview className="break-all text-left hover:underline" file={{
+          : type === "file" && (size ?? 0) <= WORKSPACE_PREVIEW_MAX_BYTES ? <FilePreview className="break-all text-left hover:underline" file={{
             name: path, sizeBytes: size, previewPath: workspacePreviewPath(botId, [...folder, path].join("/")), downloadHref: undefined,
           }}>{path}</FilePreview> : path}
       </li>)}

@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { ARTIFACT_MAX_BYTES, ATTACHMENTS_MAX_COUNT, ArtifactSummarySchema, AttachmentSchema, AttachmentsSchema } from "./artifacts.ts";
+import { vi, expect, test } from "vitest";
+import { fileTransferIdle, ARTIFACT_MAX_BYTES, ATTACHMENTS_MAX_COUNT, ArtifactSummarySchema, AttachmentSchema, AttachmentsSchema } from "./artifacts.ts";
 import { QueueBotMessageSchema } from "./bot-messaging.ts";
 import { SendToChannelInputSchema } from "./channels.ts";
 import { AttachFilesArgsSchema } from "./sandbox.ts";
@@ -43,5 +43,21 @@ test("reply attachments accept only distinct workspace files within the count li
   for (const path of ["/etc/passwd", "/workspace-other/file.txt", "/workspace/../file.txt", "sub/../../file.txt",
     "./C:/file.txt", "sub\\file.txt", "/workspace//file.txt", "/workspace/.", "folder/", "a\0b.txt", "x".repeat(1025)]) {
     expect(AttachFilesArgsSchema.safeParse({ paths: [path] }).success, path).toBe(false);
+  }
+});
+
+test("file transfer timeout follows the last progress event", async () => {
+  vi.useFakeTimers();
+  const transfer = fileTransferIdle(new AbortController().signal, 100);
+  try {
+    await vi.advanceTimersByTimeAsync(75);
+    transfer.progress();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(transfer.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.signal.reason).toMatchObject({ name: "TimeoutError" });
+  } finally {
+    transfer.close();
+    vi.useRealTimers();
   }
 });

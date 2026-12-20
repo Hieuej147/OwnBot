@@ -1,3 +1,4 @@
+import { getHostOwnerId } from "@ownbot/db";
 import { SandboxUnavailableError, type ActionPermit } from "@ownbot/adapter-kit";
 import { checkWebUrl, SecretStoreError, webHost } from "@ownbot/adapters";
 import {
@@ -42,10 +43,16 @@ async function withSiteMemories(result: DesktopToolResult, context: ToolCallCont
   };
 }
 
-export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<WebsiteLoginStore, "fill">): RegisteredTool[] {
+export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<WebsiteLoginStore, "fill">, memberMaxBytes?: number): RegisteredTool[] {
   const dispatch = async (operation: ToolOperation, permit: ActionPermit, context: ToolCallContext,
-    { computer, provider, context: sandbox, markWorkspacePending }: ComputerSession): Promise<DesktopResult> => {
+    { computer, provider, context: computerContext, markWorkspacePending }: ComputerSession): Promise<DesktopResult> => {
     if (!provider.desktop) throw new SandboxUnavailableError();
+    const transfersFiles = operation.command === "navigate" || operation.command === "act" ||
+      (operation.command === "actions" && operation.actions.some((action) => action.kind === "open_app" && action.path !== undefined));
+    const fileMaxBytes = transfersFiles &&
+      memberMaxBytes !== undefined && memberMaxBytes < Number.MAX_SAFE_INTEGER &&
+      (await getHostOwnerId(context.db)) !== context.userId ? memberMaxBytes : undefined;
+    const sandbox = fileMaxBytes === undefined ? computerContext : { ...computerContext, fileMaxBytes };
     if (operation.command !== "act") {
       if (operation.command === "navigate" || operation.command === "actions" || operation.command === "takeover" ||
           (operation.command === "observe" && operation.save)) await markWorkspacePending();
@@ -142,7 +149,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
     }),
     defineTool({
       surfaces: ["chat", "task", "routine", "group"],
-      name: "computer_act", description: "Interact with the desktop using pixel coordinates, clicks, scrolling, typing and key combinations. Use open_app with app browser to focus or open the managed browser.",
+      name: "computer_act", description: "Interact with the desktop using pixel coordinates, clicks, scrolling, typing and key combinations. Use open_app with browser, editor, writer, calc or impress. Pass a workspace path to editor, writer, calc or impress to open a private viewing copy.",
       guidance: [SHARED_BROWSER],
       inputSchema: DesktopActSchema, intent: "write", describe: () => ({}),
       execute: (args, permit, context) => execute({ command: "actions", ...args }, permit, context),

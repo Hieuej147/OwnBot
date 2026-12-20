@@ -449,10 +449,12 @@ function applyMessageEvents(events: readonly StoredEvent[], state: ReturnType<ty
         const owner = parentToolCallId === undefined ? undefined : toolCallOwners.get(parentToolCallId);
         if (subagentRunId === undefined || parentToolCallId === undefined || !owner || subagentOf(payload)) break;
         const parentSubagentRunId = stringField(payload, "parentSubagentRunId");
+        const description = stringField(payload, "description");
         owner.subagents ??= [];
         owner.subagents.push({
           subagentRunId,
           name: stringField(payload, "name") ?? "",
+          ...(description !== undefined ? { description } : {}),
           parentToolCallId,
           ...(parentSubagentRunId !== undefined ? { parentSubagentRunId } : {}),
           status: "running",
@@ -461,7 +463,11 @@ function applyMessageEvents(events: readonly StoredEvent[], state: ReturnType<ty
       }
       case "SUBAGENT_FINISHED": {
         const subagent = subagentOf(payload);
-        if (subagent) subagent.status = stringField(field(payload, "outcome"), "type") === "suspended" ? "suspended" : "completed";
+        if (subagent) {
+          subagent.status = stringField(field(payload, "outcome"), "type") === "suspended" ? "suspended" : "completed";
+          const result = stringField(payload, "result");
+          if (result !== undefined) subagent.result = result;
+        }
         break;
       }
       case "SUBAGENT_ERROR": {

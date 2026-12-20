@@ -16,8 +16,7 @@ import {
 } from "@ownbot/adapter-kit";
 import {
   AGENT_STDIO_MAX_BYTES,
-  ARTIFACT_MAX_BYTES,
-  ARTIFACT_TRANSFER_TIMEOUT_MS,
+  fileTransferIdle,
   AGENT_STDIO_MAX_CHUNK,
   AGENT_STDIO_PROTOCOL,
   AGENT_STDIO_RENEWAL_HEADER,
@@ -131,7 +130,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     return `${providerRef}:${generation}`;
   }
 
-  private async supervisor(path: string, body: unknown, timeoutMs: number, signal: AbortSignal, signed = false): Promise<Response> {
+  private async supervisor(path: string, body: unknown, timeoutMs: number | undefined, signal: AbortSignal, signed = false): Promise<Response> {
     try {
       const json = JSON.stringify(body);
       return await this.fetch(new URL(path, this.options.supervisorUrl), {
@@ -140,7 +139,7 @@ export class DockerSandboxProvider implements SandboxProvider {
           ...(signed ? { "x-ownbot-signature": signSupervisorRequest(this.options.supervisorToken, path, json) } : {}),
         },
         body: json,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+        signal: timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         redirect: "error",
       });
     } catch {
@@ -203,7 +202,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     return ensured;
   }
 
-  private async computerRequest(computer: ComputerRef, path: string, body: Record<string, unknown> | null, context: SandboxContext, timeoutMs: number): Promise<Response> {
+  private async computerRequest(computer: ComputerRef, path: string, body: Record<string, unknown> | null, context: SandboxContext, timeoutMs?: number): Promise<Response> {
     const ensured = this.known(computer);
     const url = `http://${ensured.endpoint.host}:${ensured.endpoint.port}${path}`;
     const signed = body === null ? undefined : JSON.stringify({ ...body, authority: context.authority, signature: signAuthority(ensured.token, context.authority) });
@@ -212,7 +211,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         method: body === null ? "GET" : "POST",
         headers: { authorization: `Bearer ${ensured.token}`, ...(signed ? { "content-type": "application/json" } : {}) },
         ...(signed ? { body: signed } : {}),
-        signal: AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]),
+        signal: timeoutMs === undefined ? context.signal : AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]),
         redirect: "error",
       });
     } catch {
@@ -246,12 +245,14 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async workspaceOperation(botId: string, request: WorkspaceRequest, signal: AbortSignal): Promise<Response> {
-    const response = await this.supervisor(`/computers/${botId}/workspace`, request, WORKSPACE_OPERATION_TIMEOUT_MS, signal, true);
+    const { action } = request.operation;
+    const timeout = action === "list" || action === "preview" || action === "revisions" ? WORKSPACE_OPERATION_TIMEOUT_MS : undefined;
+    const response = await this.supervisor(`/computers/${botId}/workspace`, request, timeout, signal, true);
     if (response.ok) return response;
     const result = SupervisorErrorSchema.safeParse(this.json(await readBounded(response, 4096)));
     const code = result.success && result.data.error;
     if (code === "busy" || code === "conflict") throw new SandboxInUseError();
-    if (code === "not_found" || code === "too_large") throw new SandboxRequestError(code);
+    if (code === "not_found" || code === "too_large" || code === "insufficient_space") throw new SandboxRequestError(code);
     throw new SandboxUnavailableError(code === "backup_failed" ? code : undefined);
   }
 
@@ -272,12 +273,12 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async desktop(computer: ComputerRef, dispatch: DesktopDispatch, _permit: unknown, context: SandboxContext) {
-    const { authority } = context;
+    const { authority, fileMaxBytes } = context;
     const key = desktopKey(this.known(computer).token);
     const operation: DesktopOperation = dispatch.command === "act" ? { command: "act", actions: dispatch.actions.map((action) =>
       action.kind === "fill_secret" ? { kind: action.kind, ref: action.ref, sealed: sealDesktopFill(key, action.fill) } : action,
     ) } : dispatch;
-    const envelope = { operation, authority, signature: signDesktopOperation(key, authority, operation) };
+    const envelope = { operation, authority, fileMaxBytes, signature: signDesktopOperation(key, authority, operation, fileMaxBytes) };
     if (Buffer.byteLength(JSON.stringify(envelope)) > DESKTOP_BODY_LIMIT) return { error: "action_refused" } as const;
     // The first desktop operation also waits for the supervisor to start the desktop.
     const timeout = DESKTOP_START_TIMEOUT_MS + DESKTOP_TIMEOUT_MS + 7_000 + (operation.command === "takeover" ? TAKEOVER_TIMEOUT_MS : 0);
@@ -485,22 +486,68 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async readFileBytes(computer: ComputerRef, path: string, { maxBytes }: { maxBytes: number }, _permit: unknown, context: SandboxContext) {
-    const response = await this.computerRequest(computer, "/files/read-raw", { path, maxBytes }, context, ARTIFACT_TRANSFER_TIMEOUT_MS);
-    if (!response.ok) return this.refusal(response);
-    const length = response.headers.get("content-length");
-    const sizeBytes = Number(length);
-    if (!length || !/^\d+$/.test(length) || sizeBytes > maxBytes || !response.body) {
-      await response.body?.cancel();
-      throw new SandboxUnavailableError();
+    const idle = fileTransferIdle(context.signal);
+    try {
+      this.keepFileTransferAlive(computer, context);
+      const response = await this.computerRequest(computer, "/files/read-raw", { path, maxBytes }, { ...context, signal: idle.signal });
+      if (!response.ok) return this.refusal(response);
+      const length = response.headers.get("content-length");
+      const sizeBytes = Number(length);
+      if (!length || !/^\d+$/.test(length) || !Number.isSafeInteger(sizeBytes) || sizeBytes > maxBytes || !response.body) {
+        await response.body?.cancel();
+        throw new SandboxUnavailableError();
+      }
+      const reader = response.body.getReader();
+      const abort = () => { void reader.cancel(idle.signal.reason).catch(() => {}); };
+      idle.signal.addEventListener("abort", abort, { once: true });
+      const cleanup = () => {
+        idle.signal.removeEventListener("abort", abort);
+        idle.close();
+        reader.releaseLock();
+      };
+      return { sizeBytes, stream: new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const { value, done } = await reader.read();
+            idle.signal.throwIfAborted();
+            if (done) { cleanup(); controller.close(); }
+            else { idle.progress(); controller.enqueue(value); }
+          } catch (error) {
+            cleanup();
+            controller.error(error);
+          }
+        },
+        async cancel(reason) {
+          try { await reader.cancel(reason); } finally { cleanup(); }
+        },
+      }) };
+    } catch (error) {
+      idle.close();
+      throw error;
     }
-    return { sizeBytes, stream: response.body };
+  }
+
+  private keepFileTransferAlive(computer: ComputerRef, context: SandboxContext) {
+    const transferId = context.authority.operationId;
+    context.keepFileTransferAlive?.(async (authority) => {
+      const response = await this.computerRequest(computer, "/files/renew", { transferId }, { ...context, authority }, 5000);
+      await response.body?.cancel();
+      return response.ok;
+    }, () => {});
   }
 
   async writeFileBytes(computer: ComputerRef, file: { path: string; bytes: AsyncIterable<Uint8Array>; sizeBytes: number }, _permit: unknown, context: SandboxContext) {
     if (!Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 0) throw new SandboxRequestError("invalid_request");
-    if (file.sizeBytes > ARTIFACT_MAX_BYTES) throw new SandboxRequestError("too_large");
     const ensured = this.known(computer);
     const url = `http://${ensured.endpoint.host}:${ensured.endpoint.port}/files/write-raw`;
+    const idle = fileTransferIdle(context.signal);
+    const source = async function* () {
+      for await (const bytes of file.bytes) {
+        idle.progress();
+        yield bytes;
+      }
+    };
+    this.keepFileTransferAlive(computer, context);
     let response: Response;
     try {
       const request: RequestInit & { duplex?: "half" } = {
@@ -513,14 +560,16 @@ export class DockerSandboxProvider implements SandboxProvider {
           "x-ownbot-signature": signAuthority(ensured.token, context.authority),
           "x-ownbot-path": encodeURIComponent(file.path),
         },
-        ...(file.sizeBytes ? { body: Readable.toWeb(Readable.from(file.bytes, { objectMode: false })) as ReadableStream<Uint8Array<ArrayBuffer>>, duplex: "half" as const } : {}),
-        signal: AbortSignal.any([context.signal, AbortSignal.timeout(ARTIFACT_TRANSFER_TIMEOUT_MS)]),
+        ...(file.sizeBytes ? { body: Readable.toWeb(Readable.from(source(), { objectMode: false })) as ReadableStream<Uint8Array<ArrayBuffer>>, duplex: "half" as const } : {}),
+        signal: idle.signal,
         redirect: "error",
       };
       response = await this.fetch(url, request);
     } catch {
       context.signal.throwIfAborted();
       throw new SandboxUnavailableError();
+    } finally {
+      idle.close();
     }
     if (!response.ok) return this.refusal(response);
     const parsed = WriteResponseSchema.safeParse(this.json(await readBounded(response, 4096)));

@@ -104,6 +104,9 @@ export function fakeCodexAppServer(send, log) {
     } else if (message.method === "turn/start") {
       log({ turnSettings: { model: message.params.model, effort: message.params.effort } });
       void turn(message.id, message.params);
+    } else if (message.method === "turn/steer") {
+      log({ steer: message.params.input[0].text });
+      send({ id: message.id, result: { turnId: message.params.expectedTurnId } });
     } else if (message.method === "thread/compact/start") {
       const turnId = `compact-${message.id}`;
       const scope = { threadId, turnId };

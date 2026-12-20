@@ -137,7 +137,7 @@ Read each test’s prerequisites before enabling it. Use local images built for 
 After building the computer image, run the image verification with its local ID.
 
 ```bash
-SANDBOX_TEST_IMAGE="$(docker image inspect ownbot-agent-computer:6.1 --format '{{.Id}}')" \
+SANDBOX_TEST_IMAGE="$(docker image inspect ownbot-agent-computer:6.2 --format '{{.Id}}')" \
   VERIFY_COMPUTER_IMAGE=1 pnpm exec vitest run packages/testkit/src/computer-image.docker.test.ts
 ```
 

@@ -1,0 +1,7 @@
+services:
+  searxng:
+    extends:
+      file: service.yml
+      service: searxng
+    ports:
+      - "127.0.0.1:${SEARXNG_PORT:-8890}:8080"

@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import type { AuditRecord } from "@ownbot/adapter-kit";
+import { PROVIDER_PERMISSION_MAX_BYTES, type AuditRecord } from "@ownbot/adapter-kit";
 import { defaultPolicy } from "@ownbot/contracts";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { cliPermissions } from "./cli-permissions.ts";
@@ -54,7 +54,7 @@ test.each(["http://127.0.0.1", "http://169.254.169.254", "file:///workspace/note
   const gateway = createActionGateway({ policies: { load }, audit: { append }, mode: "always_allow" });
   const push = vi.fn();
   const access = cliPermissions({ provider: "claude", db: undefined!, scope, lease: undefined, gateway, push, signal: new AbortController().signal });
-  expect(await access.permission({ requestId: "one", tool: "WebFetch", input: { url } })).toEqual({ allowed: false });
+  expect(await access.permission({ requestId: "one", tool: "WebFetch", input: { url } })).toEqual({ allowed: false, reason: "unknown_tool" });
   expect(load).not.toHaveBeenCalled();
   expect(push).not.toHaveBeenCalled();
   expect(append).toHaveBeenCalledWith(expect.objectContaining({ action: "fetch_url", decision: "deny" }));
@@ -109,4 +109,22 @@ test("a mapped provider request with no native name cannot inherit a rule for it
   expect(append).toHaveBeenCalledWith(expect.objectContaining({
     action: "run_agent_tool", decision: "ask", target: { host: "example.com", provider: "opencode" },
   }));
+});
+
+test("an oversized provider permission records a denial without storing arguments", async () => {
+  const returning = vi.fn().mockResolvedValue([{ id: "audit" }]);
+  const values = vi.fn().mockReturnValue({ returning });
+  const db = { transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({ insert: () => ({ values }) }) };
+  const push = vi.fn();
+  const access = cliPermissions({ provider: "codex", db: db as never, scope, lease: undefined,
+    gateway: undefined!, push, signal: new AbortController().signal });
+  const command = "x".repeat(PROVIDER_PERMISSION_MAX_BYTES);
+  await expect(access.permission({ requestId: "large", tool: "Bash", input: { command } }))
+    .resolves.toEqual({ allowed: false, reason: "too_long" });
+  expect(values).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: "run_command", eventType: "action.decided", decision: "deny",
+    decisionSource: "provider_arguments_too_large", carriedOut: false, target: { provider: "codex" },
+  }));
+  expect(JSON.stringify(values.mock.calls)).not.toContain(command);
+  expect(push).not.toHaveBeenCalled();
 });

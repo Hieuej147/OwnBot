@@ -18,7 +18,7 @@ import { messagingForgetMemory, messagingRemember } from "./builtin/messaging-me
 import { createSkillWriteTools, listSkills, readSkill, readSkillFile } from "./builtin/skills.ts";
 import { channelAddMember, channelForgetMemory, channelRemember, channelRemoveMember, channelSetInstructions, createChannelTool, updateChannelTool } from "./builtin/channel-settings.ts";
 import { channelCreateRoutine, channelDeleteRoutine, channelListRoutines, channelUpdateRoutine } from "./builtin/channel-routines.ts";
-import { channelAssign, channelCancel, channelHistory, channelReply, channelResult, channelTransfer, listChannels, createSendToChannel } from "./builtin/channel.ts";
+import { createChannelAssign, channelCancel, createChannelFetchFile, channelHistory, createChannelReply, createChannelResult, createChannelTransfer, listChannels, createSendToChannel } from "./builtin/channel.ts";
 import { createAttachFiles } from "./builtin/message-attachments.ts";
 import { createSandboxTools } from "./builtin/sandbox.ts";
 import { createDesktopTools } from "./builtin/desktop.ts";
@@ -82,10 +82,11 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
     createSendBotMessage(attachments),
     interruptAgent,
     channelHistory,
-    channelAssign,
-    channelResult,
-    channelReply,
-    channelTransfer,
+    ...(attachments ? [createChannelFetchFile(attachments)] : []),
+    createChannelAssign(attachments),
+    createChannelResult(attachments),
+    createChannelReply(attachments),
+    createChannelTransfer(attachments),
     channelCancel,
     channelRemember,
     channelForgetMemory,
@@ -103,7 +104,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
     ...(attachments?.store && attachments.sandbox ? [createAttachFiles(attachments)] : []),
     ...(schedules ? [...createScheduleTools(schedules), awaitEvent, listWaits, closeWait] : []),
     ...(sandbox ? createSandboxTools(sandbox) : []),
-    ...(sandbox?.providerKind === "docker" ? createDesktopTools(sandbox, websiteLogins) : []),
+    ...(sandbox?.providerKind === "docker" ? createDesktopTools(sandbox, websiteLogins, attachments?.memberMaxBytes) : []),
   ]);
 }
 

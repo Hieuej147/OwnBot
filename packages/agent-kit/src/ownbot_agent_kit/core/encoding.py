@@ -1,6 +1,7 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
 import logging
+from threading import Lock
 
 from ag_ui.core.events import BaseEvent, Event, RunErrorEvent
 from ag_ui.encoder import EventEncoder
@@ -14,6 +15,8 @@ logger = logging.getLogger(__name__)
 EVENT = TypeAdapter(Event)
 MAX_EVENT_BYTES = 1024 * 1024
 MAX_RUN_BYTES = 16 * 1024 * 1024
+MODEL_ERROR_CODES = frozenset({"model_rate_limited", "model_access", "model_rejected", "model_unavailable"})
+_cache_write_notice = Lock()
 
 
 def ownbot_event(event: BaseEvent) -> BaseEvent | None:
@@ -32,7 +35,8 @@ def ownbot_event(event: BaseEvent) -> BaseEvent | None:
         event.content = "".join(part.text for part in event.content if part.type == "text")
     for usage in getattr(event, "usage", None) or ():
         if usage.cache_write_input_tokens is not None:
-            logger.warning("OwnBot wire profile dropped cache-write usage detail")
+            if _cache_write_notice.acquire(blocking=False):
+                logger.warning("OwnBot wire profile dropped cache-write usage detail")
             usage.cache_write_input_tokens = None
     return event
 
@@ -67,7 +71,8 @@ async def encode_run(
                     event.input = None
                     event.protocol_version = "1.0" if context.profile == WireProfile.AG_UI_1_0 else None
                 if event.type.value == "RUN_ERROR":
-                    terminal = RunErrorEvent(message="Agent run failed", code="agent_failed", usage=event.usage)
+                    code = event.code if event.code in MODEL_ERROR_CODES else "agent_failed"
+                    terminal = RunErrorEvent(message="Agent run failed", code=code, usage=event.usage)
                     break
                 if terminal is not None:
                     raise ValueError("Unexpected event after terminal")

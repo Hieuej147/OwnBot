@@ -5,8 +5,7 @@ import { and, asc, desc, eq, getTableColumns, inArray, like, notLike, sql } from
 import type { Db, DbTransaction } from "../client.ts";
 import { artifacts, bots, channels, runs, threads } from "../schema.ts";
 import { ArtifactError } from "./artifact-media.ts";
-import { hasRunLease } from "./run-fence.ts";
-import { RunLeaseLostError } from "./run-leases.ts";
+import { hasRunLease, RunLeaseLostError } from "./run-fence.ts";
 
 export * from "./artifact-media.ts";
 

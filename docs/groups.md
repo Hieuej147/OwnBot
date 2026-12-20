@@ -41,3 +41,9 @@ Use **Reset context** to start fresh execution context. Earlier messages remain 
 ## Schedule work in a group
 
 Open **Routines** in group settings. Select the bot that should answer, enter a prompt, and choose a schedule. Its work and answer appear in the group. See [Routines](routines.md) for timing, the worker requirement, and run history.
+
+## Share files
+
+Each member has a separate computer. Ask a member to include workspace files with `paths` when it assigns, transfers, replies to, or publishes group work. Files attached with `attach_files` appear on the member’s answer. Group history shows the files on each message and lets people download them.
+
+Local members receive copies of the files for their assignment and the results they waited for. A member can use `channel_fetch_file` with a message and file ID from `channel_history` to copy a file it can read. A remote member can receive files within its configured sharing permissions and request budget. The turn names any files it could not deliver.

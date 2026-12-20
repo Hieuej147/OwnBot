@@ -1,6 +1,6 @@
 import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
 import { isSetupMessage, readMessageContent, toAgUiMessage, withoutSetupMessages } from "@ownbot/core";
-import { A2uiSurfaceSchema, ARTIFACT_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader, storedCallTarget } from "@ownbot/contracts";
+import { A2uiSurfaceSchema, ARTIFACT_INLINE_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader, storedCallTarget } from "@ownbot/contracts";
 import type { ThreadReadStateBody } from "@ownbot/contracts";
 import {
   type Db,
@@ -312,7 +312,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
       let bytes = 0;
       const mediaArtifactIds = ids.filter((id) => {
         const size = media.get(id);
-        if (size === undefined || bytes + size > ARTIFACT_MAX_BYTES) return false;
+        if (size === undefined || bytes + size > ARTIFACT_INLINE_MAX_BYTES) return false;
         bytes += size;
         return true;
       });

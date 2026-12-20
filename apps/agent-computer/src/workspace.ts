@@ -1,4 +1,4 @@
-import { closeSync, constants, createReadStream, fstatSync, ftruncateSync, lstatSync, mkdirSync, readSync, readdirSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, ftruncateSync, lstatSync, mkdirSync, readSync, readdirSync, unlinkSync, writeSync, statfsSync } from "node:fs";
 import {
   type ComputerError,
   type FileEntry,
@@ -6,7 +6,16 @@ import {
   SANDBOX_LIST_MAX_ENTRIES,
   relativePathProblem,
 } from "../../../packages/contracts/src/sandbox.ts";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, fileByteSetting } from "../../../packages/contracts/src/artifacts.ts";
+
+export function workspaceFreeBytes(path: string) {
+  const { bavail, bsize } = statfsSync(path);
+  return bavail * bsize;
+}
+
+export function workspaceReserveBytes() {
+  return fileByteSetting(process.env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES");
+}
 import type { Guard } from "./guard.ts";
 
 /** A refused or failed file request: one of the API's fixed errors, never the system's text. */
@@ -35,7 +44,7 @@ const ERRNO_CODES: Readonly<Record<string, ComputerError>> = {
   ENXIO: "path_refused",
   ENAMETOOLONG: "path_refused",
   EINVAL: "path_refused",
-  ENOSPC: "too_large",
+  ENOSPC: "insufficient_space",
   EEXIST: "already_exists",
 };
 
@@ -85,7 +94,7 @@ export interface Workspace {
   write(path: string, content: string, append: boolean): { bytes: number };
   writeRaw(path: string, bytes: AsyncIterable<Uint8Array>, sizeBytes: number, signal: AbortSignal, options?: {
     createAttachmentFolders?: boolean;
-    expiresAt?: number;
+    expiresAt?: number | (() => number);
   }): Promise<{ bytes: number }>;
   /** Opens a directory of the workspace for a command's cwd; the caller closes it. */
   openDirectory(path: string): number;
@@ -98,7 +107,15 @@ export interface Workspace {
  * pathname is opened twice. Listing never follows a symlink and is bounded in depth, entries and
  * size.
  */
-export function createWorkspace(guard: Guard, rootFd: number): Workspace {
+export function createWorkspace(guard: Guard, rootFd: number, space: {
+  reserveBytes?: number; freeBytes?: () => number;
+} = {}): Workspace {
+  const reserve = space.reserveBytes ?? workspaceReserveBytes();
+  const free = space.freeBytes ?? (() => workspaceFreeBytes(`/proc/self/fd/${rootFd}`));
+  let reserved = 0;
+  const assertSpace = (bytes: number) => {
+    if (free() < reserve + reserved + bytes) throw new WorkspaceError("insufficient_space");
+  };
   const open = (dirfd: number, path: string, flags: number, mode = 0): number => {
     try {
       return guard.openBeneath(dirfd, path, flags, mode);
@@ -169,7 +186,7 @@ export function createWorkspace(guard: Guard, rootFd: number): Workspace {
       return { entries, truncated };
     },
 
-    download(path, maxBytes = OWNER_FILE_MAX_BYTES) {
+    download(path, maxBytes = Number.MAX_SAFE_INTEGER) {
       const fd = open(rootFd, confinedPath(path), constants.O_RDONLY);
       try {
         const info = fstatSync(fd);
@@ -202,12 +219,13 @@ export function createWorkspace(guard: Guard, rootFd: number): Workspace {
     write(path, content, append) {
       const target = confinedPath(path);
       if (target === ".") throw new WorkspaceError("not_a_file");
+      const bytes = Buffer.from(content, "utf8");
+      assertSpace(bytes.length);
       const flags = constants.O_WRONLY | constants.O_CREAT | (append ? constants.O_APPEND : 0);
       return withFd(open(rootFd, target, flags, 0o644), (fd) => {
         // Checked on the opened fd before anything changes: a FIFO, device or directory is refused.
         if (!fstatSync(fd).isFile()) throw new WorkspaceError("not_a_file");
         if (!append) ftruncateSync(fd, 0);
-        const bytes = Buffer.from(content, "utf8");
         let written = 0;
         while (written < bytes.length) written += writeSync(fd, bytes, written, bytes.length - written);
         return { bytes: written };
@@ -218,7 +236,8 @@ export function createWorkspace(guard: Guard, rootFd: number): Workspace {
       const target = confinedPath(path);
       if (target === ".") throw new WorkspaceError("not_a_file");
       const assertActive = () => {
-        if (signal.aborted || (expiresAt !== undefined && expiresAt <= Date.now())) throw new WorkspaceError("authority_refused");
+        const expiry = typeof expiresAt === "function" ? expiresAt() : expiresAt;
+        if (signal.aborted || (expiry !== undefined && expiry <= Date.now())) throw new WorkspaceError("authority_refused");
       };
       assertActive();
       // Only the server's attachment layout gets automatic parent directories.
@@ -237,7 +256,12 @@ export function createWorkspace(guard: Guard, rootFd: number): Workspace {
       const name = target.slice(split + 1);
       // Keep symlinks in the parent path as intermediate components so the guard reports ELOOP.
       const parent = split < 0 ? rootFd : open(rootFd, `${target.slice(0, split)}/.`, constants.O_RDONLY | constants.O_DIRECTORY);
+      let remaining = 0;
       try {
+        if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0) throw new WorkspaceError("invalid_request");
+        assertSpace(sizeBytes);
+        remaining = sizeBytes;
+        reserved += remaining;
         let fd: number;
         try {
           fd = open(parent, name, flags, 0o600);
@@ -258,7 +282,10 @@ export function createWorkspace(guard: Guard, rootFd: number): Workspace {
             if (written + chunk.length > sizeBytes) throw new WorkspaceError("too_large");
             let offset = 0;
             while (offset < chunk.length) {
-              const count = writeSync(fd, chunk, offset, chunk.length - offset);
+              assertSpace(0);
+              const count = writeSync(fd, chunk, offset, Math.min(64 * 1024, chunk.length - offset));
+              remaining -= count;
+              reserved -= count;
               if (!count) throw new WorkspaceError("failed");
               offset += count;
             }
@@ -280,6 +307,7 @@ export function createWorkspace(guard: Guard, rootFd: number): Workspace {
       } catch (error) {
         fail(error);
       } finally {
+        reserved -= remaining;
         if (parent !== rootFd) closeSync(parent);
       }
     },

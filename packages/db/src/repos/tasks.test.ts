@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { plainTaskPreview, taskDisplayStatus } from "./task-status.ts";
+import { REMOTE_MODEL_ERROR_MESSAGES } from "@ownbot/contracts";
+import { plainTaskPreview, taskDisplayStatus, taskFailureReason } from "./task-status.ts";
+
+test("remote task failures use the fixed external model messages", () => {
+  for (const message of Object.values(REMOTE_MODEL_ERROR_MESSAGES)) expect(taskFailureReason("remote", message)).toBe(message);
+  expect(taskFailureReason("remote", "untrusted details")).toBe("The bot’s external agent could not finish.");
+});
 
 test("keeps underscores in task preview identifiers and removes Markdown emphasis", () => {
   expect(plainTaskPreview("Use `schedule_create` and channel__result.")).toBe("Use schedule_create and channel__result.");

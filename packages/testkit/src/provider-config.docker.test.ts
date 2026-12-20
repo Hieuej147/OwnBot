@@ -9,7 +9,7 @@ import { computerSpec, DEFAULT_LIMITS, ownerLabels, resourceNames } from "../../
 
 // An optional real-runtime probe uses only the installed runtime volume, read-only.
 const runtimeDeployment = process.env.PROVIDER_CONFIG_PROBE_DEPLOYMENT;
-const image = process.env.SANDBOX_TEST_IMAGE || "ownbot-agent-computer:6.1";
+const image = process.env.SANDBOX_TEST_IMAGE || "ownbot-agent-computer:6.2";
 const providers = ["codex", "opencode", "antigravity", "cursor"] as const;
 const hostile = {
   codex: {

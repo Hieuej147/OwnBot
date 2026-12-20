@@ -33,6 +33,14 @@ KNOWN_LAUNCH = frozenset(
 )
 # Focus-or-launch wraps KNOWN_LAUNCH launchers: ownbot-focus-or-launch <launcher> [uri].
 FOCUS_OR_LAUNCH = "ownbot-focus-or-launch"
+OPEN_APP = "ownbot-open-app"
+APP_CATALOG = "/opt/ownbot/packages/contracts/src/desktop-apps.json"
+
+
+def known_desktop_app(app):
+    with open(APP_CATALOG, encoding="utf-8") as source:
+        return app in json.load(source)
+
 CONTROL_TIMEOUT_SEC = 10
 LAUNCH_SPAWN_POLL_SEC = 0.2
 # A live browser opens a URL in this process, then exits. ownbot-browser caps the
@@ -221,6 +229,8 @@ def allowed_control_argv(argv, display):
             return False
         if command not in ("xdg-open", "ownbot-browser", FOCUS_OR_LAUNCH):
             return False
+    if command == OPEN_APP:
+        return index == 2 and len(argv) == index + 2 and known_desktop_app(argv[index + 1])
     if command == "xdotool":
         return allowed_xdotool_argv(argv)
     if command == "xdg-open":

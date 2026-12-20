@@ -1,3 +1,4 @@
+import { COMPUTER_COMMAND_GUIDANCE } from "../../sandbox/command-guidance.ts";
 import { SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import {
   CommandJobArgsSchema,
@@ -54,6 +55,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
       name: "run_command",
       description:
         "Run a Bash command in this bot's /workspace or a relative directory. Foreground output streams live. Set background to true to get a job ID immediately and check it later. Files persist between calls.",
+      guidance: [COMPUTER_COMMAND_GUIDANCE],
       inputSchema: RunCommandArgsSchema,
       intent: "write",
       // The command itself is in the arguments the approval is about (their fingerprint).

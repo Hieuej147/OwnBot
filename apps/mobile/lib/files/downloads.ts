@@ -1,4 +1,4 @@
-import { type Attachment, ARTIFACT_MAX_BYTES } from "@ownbot/contracts";
+import { type Attachment, ARTIFACT_INLINE_MAX_BYTES } from "@ownbot/contracts";
 import { Directory, File } from "expo-file-system";
 import type { HostRequest } from "../api/host";
 import { HostResponseError } from "../api/json";
@@ -34,7 +34,7 @@ function store(request: HostRequest, path: string, target: File, session: AbortS
     const response = await request(path, { signal: session });
     if (!response.ok) throw new HostResponseError(response.status);
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > ARTIFACT_MAX_BYTES) throw new Error("The file is larger than OwnBot allows.");
+    if (bytes.byteLength > ARTIFACT_INLINE_MAX_BYTES) throw new Error("The file is larger than OwnBot allows.");
     session.throwIfAborted();
     folder().create({ idempotent: true, intermediates: true });
     makeRoom(bytes.byteLength);

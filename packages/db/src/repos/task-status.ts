@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { PROVIDER_RUN_ERROR_MESSAGES, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, TASK_CONTINUATION_LIMIT, TASK_NO_PROGRESS_LIMIT, type RunStatus, type Task } from "@ownbot/contracts";
+import { PROVIDER_RUN_ERROR_MESSAGES, REMOTE_RUN_ERROR_MESSAGE, remoteRunErrorMessage, TASK_CONTINUATION_LIMIT, TASK_NO_PROGRESS_LIMIT, type RunStatus, type Task } from "@ownbot/contracts";
 import { botWaits, chatQueue, events, externalEffects, jobOutbox, runInterrupts, runs, tasks } from "../schema.ts";
 
 export const LIVE_TASK_RUNS = ["queued", "leased", "running"] as const;
@@ -81,9 +81,10 @@ export function taskFailureReason(code: string | null, message: string | null) {
       return Object.values(PROVIDER_RUN_ERROR_MESSAGES).find((known) => known === message) ?? "something went wrong during the run";
     case "interrupted": return "The host stopped during the run.";
     case "timeout": return "The run took longer than the time limit.";
-    case "remote":
-      if (message === REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE || message === REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE) return message;
-      return "The bot’s external agent could not finish.";
+    case "remote": {
+      const safe = remoteRunErrorMessage(message);
+      return safe === REMOTE_RUN_ERROR_MESSAGE ? "The bot’s external agent could not finish." : safe;
+    }
     case "refused": return "Host settings blocked the bot’s external agent.";
     case "sandbox_busy": return "The bot was busy with other work.";
     default: return "something went wrong during the run";

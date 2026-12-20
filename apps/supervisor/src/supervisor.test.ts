@@ -18,7 +18,6 @@ import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
 import { createSupervisorApp } from "./server.ts";
 import { createSupervisorScreens } from "./screens.ts";
 import { ownerFilePathHash, signScreenToken, type ScreenClaims } from "../../../packages/contracts/src/screen-token.node.ts";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { TEACH_DURATION_MS } from "../../../packages/contracts/src/teach-task.ts";
 import { type ComputerSpec, type ContainerSpec, DEFAULT_LIMITS, LABEL, PROXY_UID, type SupervisorConfig, computerSpec, computerToken, egressPolicyHash, proxySpec, resourceNames } from "./spec.ts";
 
@@ -426,6 +425,25 @@ test("a failed close removes the runtime and proxy, and direct revocation bypass
   await expect(revoke).rejects.toMatchObject({ code: "not_found" });
   expect(engine.closeBrowser).toHaveBeenCalledTimes(1);
   expect(await engine.inspectContainer(names.proxy)).toBeNull();
+});
+
+test("an updated computer image replaces the managed container while retaining both persistent volumes", async () => {
+  const updated = { ...config, image: `sha256:${"d".repeat(64)}` };
+  const { engine, volumes, containers, calls } = memoryEngine({ images: [config.image, updated.image, config.proxyImage] });
+  const names = resourceNames(config, BOT);
+  const original = await service(engine).ensure(BOT, ensureOf(1, 1));
+  const previous = containers.get(names.container)!;
+  const workspace = volumes.get(names.volume);
+  const desktop = volumes.get(names.browserProfile);
+  const afterUpdate = createComputerService({ ...DESKTOP_UP, config: updated, engine, ready: async () => true, proxyReady: async () => true });
+  const replacement = await afterUpdate.ensure(BOT, ensureOf(1, 2));
+  expect(replacement).toMatchObject({ fresh: true, generation: original.generation });
+  expect(replacement.specHash).not.toBe(original.specHash);
+  expect(containers.get(names.container)?.instance).not.toBe(previous.instance);
+  expect(containers.get(names.container)?.spec.body.Image).toBe(updated.image);
+  expect(volumes.get(names.volume)).toBe(workspace);
+  expect(volumes.get(names.browserProfile)).toBe(desktop);
+  expect(calls.filter((call) => call === `createVolume ${names.volume}` || call === `createVolume ${names.browserProfile}`)).toHaveLength(2);
 });
 
 describe("computer isolation and resource settings", () => {
@@ -1049,7 +1067,7 @@ test("parity upload passes raw bytes only for the matching live lease and aborts
     for (const wrong of [{ sessionId: OTHER_BOT }, { pathHash: ownerFilePathHash("wrong") }, { sizeBytes: 0 }]) {
       expect((await post(route, { ...upload, ...wrong }, bytes)).status).toBe(404);
     }
-    expect((await post(route, upload, bytes, OWNER_FILE_MAX_BYTES + 1)).status).toBe(413);
+    expect((await post(route, upload, bytes, 25_000_001)).status).toBe(404);
     expect(upstream).not.toHaveBeenCalled();
     const pending = post(route, upload, bytes);
     await relaying;

@@ -4,7 +4,7 @@ import { isIPv4 } from "node:net";
 import type { Duplex } from "node:stream";
 import { isScreenAsset } from "../../../packages/contracts/src/sandbox-screen.ts";
 import { SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
-import { OWNER_FILE_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, TERMINAL_SESSION_MS, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, TERMINAL_SESSION_MS, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { desktopKey, openTeachInput, sealTeachInput, verifyDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { DESKTOP_TIMEOUT_MS, TAKEOVER_TIMEOUT_MS, desktopRoute, type DesktopEnvelope } from "../../../packages/contracts/src/sandbox-desktop.ts";
@@ -362,7 +362,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       return fetch(new URL(`/v1/owner-files/${operation}`, endpoint.origin), {
         method: "POST", headers: { authorization: endpoint.authorization, "content-type": "application/json" },
         body: JSON.stringify(body.data), redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(operation === "list" ? 5_000 : 120_000)]),
+        signal: operation === "list" ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : signal,
       });
     },
     async upload(botId: string, path: string, input: Request) {
@@ -370,24 +370,44 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       const size = ownerUploadSize(input.headers.get(OWNER_UPLOAD_SIZE_HEADER));
       if (claim?.purpose !== "owner-upload" || !OwnerUploadPathSchema.safeParse(path).success ||
           claim.pathHash !== ownerFilePathHash(path) || size === null || (!input.body && size !== 0)) return null;
-      if (size > OWNER_FILE_MAX_BYTES) return new Response(null, { status: 413 });
       if (size !== claim.sizeBytes) return null;
       const endpoint = await target(claim);
       const active = controls.get(claim.ownerKey);
       if (!endpoint || !active || active.expiresAt <= now() || active.abort.signal.aborted ||
           active.sessionId !== claim.sessionId || active.generation !== claim.generation || active.instance !== endpoint.instance) return null;
       const expiresAt = Math.min(active.expiresAt, claim.expiresAt);
-      const signal = AbortSignal.any([input.signal, active.abort.signal, AbortSignal.timeout(Math.max(1, expiresAt - now()))]);
+      const id = crypto.randomUUID();
+      const relay = new AbortController();
+      const signal = AbortSignal.any([input.signal, active.abort.signal]);
+      let forwardedExpiry = expiresAt;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const renew = async () => {
+        if (signal.aborted || relay.signal.aborted) return;
+        const next = active.expiresAt;
+        if (next > forwardedExpiry) {
+          const response = await fetch(new URL("/v1/owner-files/renew", endpoint.origin), {
+            method: "POST", redirect: "error", signal: AbortSignal.any([signal, relay.signal, AbortSignal.timeout(5_000)]),
+            headers: { authorization: endpoint.authorization, "content-type": "application/json" },
+            body: JSON.stringify({ id, expiresAt: next }),
+          }).catch(() => undefined);
+          await response?.body?.cancel().catch(() => {});
+          if (response?.ok) forwardedExpiry = next;
+        }
+        if (!signal.aborted && !relay.signal.aborted) timer = setTimeout(() => { void renew(); }, 2_000);
+      };
+      timer = setTimeout(() => { void renew(); }, 2_000);
       const init = {
         method: "POST",
         headers: {
           authorization: endpoint.authorization, "content-type": "application/octet-stream", [OWNER_UPLOAD_SIZE_HEADER]: String(size),
           "x-ownbot-path": Buffer.from(path).toString("base64url"), "x-ownbot-expires-at": String(expiresAt),
+          "x-ownbot-upload-id": id,
         },
         body: input.body, duplex: "half" as const, redirect: "error" as const, signal,
       };
       return fetch(new URL("/v1/owner-files/upload", endpoint.origin), init)
-        .catch(() => active.abort.signal.aborted || expiresAt <= now() ? null : new Response(null, { status: 502 }));
+        .catch(() => active.abort.signal.aborted || forwardedExpiry <= now() ? null : new Response(null, { status: 502 }))
+        .finally(() => { clearTimeout(timer); relay.abort(); });
     },
     upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
       socket.on("error", () => socket.destroy());

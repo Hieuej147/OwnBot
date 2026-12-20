@@ -45,7 +45,10 @@ test.each([true, false])("a Codex turn asks for the command and the file change 
   expect(events[0]).toEqual({ type: "session", sessionId: expect.stringMatching(/^fake-codex-thread:[a-f0-9]{16}$/) });
   expect(events).toContainEqual({ type: "reasoning", delta: "planning" });
   const permissions = events.flatMap((event) => event.type === "permission" ? [[event.request.tool, event.request.input]] : []);
-  expect(permissions).toEqual([["Bash", { command: "printf ok" }], ["Edit", { file_path: "/workspace/notes.md" }]]);
+  expect(permissions).toEqual([
+    ["Bash", { command: "printf ok", cwd: "/workspace" }],
+    ["Edit", { file_path: "/workspace/notes.md", kind: { type: "add" }, diff: "" }],
+  ]);
   const text = events.flatMap((event) => event.type === "text" ? [event.delta] : []).join("");
   expect(text).toBe(`You said inspect dynamic tool namespaces. ${allowed ? "Ran it." : "Skipped it."}`);
   expect(events.slice(-2)).toEqual([{ type: "usage", usage: { model: "gpt-fake", inputTokens: 5, outputTokens: 3, costUsd: null } }, { type: "done" }]);

@@ -1,10 +1,11 @@
+import { COMPUTER_COMMAND_GUIDANCE } from "../sandbox/command-guidance.ts";
 import { withInboundPayload } from "./inbound-payload.ts";
 import { SandboxBusyError } from "../sandbox/session-admission.ts";
 import { SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { AgentStdioError, CLI_HAND_OFF_DONE, ProviderTurnError, SandboxRequestError, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
+import { AgentStdioError, CLI_HAND_OFF_DONE, PROVIDER_PERMISSION_REFUSALS, type ProviderPermissionRefusal, ProviderTurnError, SandboxRequestError, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import type { RelayHandler } from "./provider-process.ts";
-import { ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
+import { SANDBOX_BODY_MAX_BYTES, ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
 import { createAgUiMapper, runErrorFrame, toolResultFrame } from "../agui/mapper.ts";
 import { cliToolFailure, cliToolResult, cliQuestionToolResult, isApprovalPending, isQuestionPending, QuestionPending, safeCliJson, ToolCallError, truncateUtf8, type ApprovalPending, type ToolOutcome } from "../tools/governed.ts";
@@ -39,11 +40,11 @@ function isComputerBusy(error: unknown): boolean {
 /** What the executor gives a CLI run: governed permissions, live approvals and its sandboxed CLI. */
 export interface CliRunAccess {
   hostShared?: boolean;
-  permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true }>;
+  permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
   observe(step: { tool: string; toolCallId: string; provider: ProviderId }): Promise<void>;
   approve(pending: ApprovalPending, anchorMessageId: string, signal?: AbortSignal): Promise<{
     effectId: string; approvedAuditId: string; approvedTarget: AuditTarget;
-  } | "done_by_person" | null>;
+  } | "done_by_person" | "expired" | null>;
   ask(pending: QuestionPending, anchorMessageId: string, signal?: AbortSignal): Promise<CliInputResult>;
   /** Starts the bot's provider CLI in its computer; with `relay`, its MCP exchanges are answered there. */
   drain?(): Promise<void>;
@@ -268,7 +269,8 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
           }
           const data = JSON.stringify(args ?? {});
           const target = storedCallTarget({ name, arguments: data });
-          const maxBytes = SKILL_WRITE_TOOLS.includes(target.name) ? SKILL_TOOL_ARGUMENT_MAX_BYTES
+          const maxBytes = ["run_command", "write_file"].includes(target.name) ? SANDBOX_BODY_MAX_BYTES
+            : SKILL_WRITE_TOOLS.includes(target.name) ? SKILL_TOOL_ARGUMENT_MAX_BYTES
             : target.name === SEND_BOT_MESSAGE_TOOL ? BOT_MESSAGE_MAX_ARGUMENT_BYTES
             : isA2uiTool(target.name) ? UI_SHOW_ARGUMENT_MAX_BYTES
             : target.name === HTML_RENDER_TOOL ? HTML_RENDER_ARGUMENT_MAX_BYTES
@@ -309,9 +311,9 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
                     ? cliToolResult(target.name, { message: CLI_HAND_OFF_DONE })
                     : cliToolFailure(new ToolCallError("refused", "The person chose not to do this."));
                 } else {
-                  outcome = answer && answer !== "done_by_person" ? await input.tools!.runApproved({
+                  outcome = answer && typeof answer !== "string" ? await input.tools!.runApproved({
                     ...answer, tool: result.tool, toolCallId, offeredTool: name, argsFingerprint: result.argsFingerprint, answerQuestion,
-                  }) : cliToolFailure(new ToolCallError("refused", "The person did not approve this tool."));
+                  }) : cliToolFailure(new ToolCallError("refused", answer === "expired" ? PROVIDER_PERMISSION_REFUSALS.approval_expired : PROVIDER_PERMISSION_REFUSALS.denied_by_person));
                 }
               } else {
                 outcome = cliToolResult(target.name, result);
@@ -367,6 +369,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
           instructions: [
             input.instructions,
             toolInstructions,
+            input.noTools ? "" : COMPUTER_COMMAND_GUIDANCE,
             "Other sessions may be working in the same /workspace. Avoid overwriting files you did not create for the current request.",
             input.untrustedPayload ? WEBHOOK_INSTRUCTIONS : "",
           ].filter(Boolean).join("\n\n") || undefined,
@@ -581,28 +584,27 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
                 content: "", error: "provider_permission_requested",
               }));
             }
-            const { allowed, toolCallId, doneByPerson } = await access.permission(event.request);
+            const { allowed, toolCallId, doneByPerson, reason } = await access.permission(event.request);
             turnSignal.throwIfAborted();
             const permitted = allowed && !doneByPerson;
+            const refusal = doneByPerson ? CLI_HAND_OFF_DONE : permitted ? undefined
+              : PROVIDER_PERMISSION_REFUSALS[reason ?? "blocked_by_rule"];
             if (toolCallId) {
               if (permitted && event.request.reportsResult) {
                 nativeCalls.set(id, toolCallId);
               } else {
                 await push(toolResultFrame({
                   messageId: crypto.randomUUID(), toolCallId,
-                  content: doneByPerson ? CLI_HAND_OFF_DONE : permitted
-                    ? "The provider was allowed to run this tool." : "Permission to run this tool was refused.",
+                  content: refusal ?? "The provider was allowed to run this tool.",
                   ...(!permitted && !doneByPerson ? { error: "refused" } : {}),
                 }));
               }
             }
-            if (doneByPerson && options.provider === "claude") {
-              await session.answerPermission(event.request.requestId, false, CLI_HAND_OFF_DONE);
-            } else {
-              if (doneByPerson) {
-                handOffNotes.push(`Regarding a native tool permission request you just made: ${CLI_HAND_OFF_DONE}`);
-              }
-              await session.answerPermission(event.request.requestId, permitted);
+            await session.answerPermission(event.request.requestId, permitted, refusal);
+            if (refusal && options.provider !== "claude") {
+              const note = `Regarding your last tool permission request: ${refusal}`;
+              await steering;
+              if (!(await session.steer?.(note).catch(() => false))) handOffNotes.push(note);
             }
           } else if (event.type === "tool-result") {
             const toolCallId = nativeCalls.get(event.requestId);

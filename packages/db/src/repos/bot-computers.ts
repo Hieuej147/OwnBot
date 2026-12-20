@@ -347,6 +347,15 @@ const workspaceClaim = (input: WorkspaceClaim) => and(
   where(input), held(input), eq(botComputers.generation, input.generation), actorAccessCondition(input.userId), gt(botComputers.leaseUntil, input.now),
 );
 
+/** Keep a current maintenance hold while the archive is still streaming. */
+export async function renewBotComputerMaintenance(db: Db, input: WorkspaceClaim & { leaseMs: number }): Promise<boolean> {
+  const rows = await db.update(botComputers)
+    .set({ leaseUntil: new Date(input.now.getTime() + input.leaseMs) })
+    .where(and(workspaceClaim(input), eq(botComputers.state, "suspending"), eq(botComputers.revocationPending, false)))
+    .returning({ id: botComputers.id });
+  return rows.length > 0;
+}
+
 const workspaceCheckpoint = (now: Date) => ({
   workspacePending: false,
   workspaceRevision: sql`${botComputers.workspaceRevision} + 1`,

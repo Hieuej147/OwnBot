@@ -1,3 +1,4 @@
+import { listReplyAttachments } from "./artifacts.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, max, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -29,6 +30,7 @@ export type AssignChannelTaskResult =
 
 /** What the recipient reads: the channel messages since its previous task here, then the request. */
 export interface ChannelTaskContext {
+  attachmentSources?: ChannelMessageRow[];
   channel: { id: string; name: string; instructions: string; leadBotId: string | null };
   recipient: { botId: string; name: string };
   /** The other members, so the recipient can name them or give them work. */
@@ -40,7 +42,7 @@ export interface ChannelTaskContext {
   /** Other members asked by the same request: each answers on its own. */
   peers: string[];
   /** The parts this one waited for, with their answers (posted after this request, so not in the history). */
-  dependencies: { member: string; status: ChannelTaskRow["status"]; answer: string | null }[];
+  dependencies: { member: string; status: ChannelTaskRow["status"]; answer: string | null; message?: ChannelMessageRow }[];
   /** The facts the channel keeps for every member (channel_remember), oldest first. */
   memories: string[];
   /** What the members learn here stays in this group. */
@@ -172,16 +174,41 @@ async function taskContext(tx: DbTransaction, channel: Channel, recipient: strin
       eq(channelTasks.userId, task.userId), eq(channelTasks.requestMessageId, task.requestMessageId), eq(channelTasks.kind, "request"),
     ))).map((row) => row.botId).filter((botId) => botId !== task.recipientBotId).map(nameOf)
     : [];
-  const dependencies = task.dependsOn.length === 0 ? [] : await Promise.all((await tx.select().from(channelTasks).where(and(
-    eq(channelTasks.userId, task.userId), eq(channelTasks.channelId, channel.id), inArray(channelTasks.id, task.dependsOn),
-  )).orderBy(asc(channelTasks.createdAt))).map(async (row) => {
-    const [answer] = row.resultMessageId ? await tx.select({ text: channelMessages.text }).from(channelMessages).where(and(
-      eq(channelMessages.id, row.resultMessageId), eq(channelMessages.userId, task.userId), eq(channelMessages.channelId, channel.id),
+  const parts = await tx.select().from(channelTasks).where(and(
+    eq(channelTasks.userId, task.userId), eq(channelTasks.channelId, channel.id),
+    or(task.dependsOn.length ? inArray(channelTasks.id, task.dependsOn) : undefined,
+      task.kind === "continuation" && task.parentTaskId ? and(
+        eq(channelTasks.parentTaskId, task.parentTaskId), inArray(channelTasks.kind, ["subtask", "reply"]),
+        lt(channelTasks.createdAt, task.createdAt),
+      ) : undefined,
+      sql`false`),
+  )).orderBy(asc(channelTasks.createdAt));
+  const visibleMessages = and(eq(channelMessages.userId, task.userId), eq(channelMessages.channelId, channel.id),
+    eq(channelMessages.kind, "message"), gt(channelMessages.seq, channel.resetSeq));
+  const answers = await Promise.all(parts.map(async (row) => {
+    const [answer] = row.resultMessageId ? await tx.select().from(channelMessages).where(and(
+      visibleMessages, eq(channelMessages.id, row.resultMessageId),
     )) : [];
-    return { member: nameOf(row.recipientBotId), status: row.status, answer: answer?.text ?? null };
+    return { member: nameOf(row.recipientBotId), status: row.status, answer: answer?.text ?? null, message: answer };
   }));
+  let answerBudget = CHANNEL_TASK_CONTEXT_CHARACTERS;
+  const dependencies = answers.map(({ answer, ...part }) => {
+    if (!answer) return { ...part, answer };
+    const text = answer.length <= answerBudget ? answer : answer.slice(0, answerBudget) + " [Read the rest in channel_history.]";
+    answerBudget = Math.max(0, answerBudget - answer.length);
+    return { ...part, answer: text };
+  });
+  const [parent] = task.kind === "continuation" && task.parentTaskId ? await tx.select({ requestId: channelTasks.requestMessageId })
+    .from(channelTasks).where(and(eq(channelTasks.userId, task.userId), eq(channelTasks.channelId, channel.id),
+      eq(channelTasks.id, task.parentTaskId))) : [];
+  const [original] = parent ? await tx.select().from(channelMessages).where(and(visibleMessages, eq(channelMessages.id, parent.requestId))) : [];
+  const sourceIds = [...new Set([...(
+    request.sourceMessageIds ?? (request.replyToMessageId ? [request.replyToMessageId] : [])
+  ), ...(original?.sourceMessageIds ?? [])])];
+  const sourceRows = sourceIds.length ? await tx.select().from(channelMessages).where(and(visibleMessages, inArray(channelMessages.id, sourceIds))) : [];
+  const attachmentSources = [...(original ? [original] : []), ...sourceRows];
   const [replyTo] = request.replyToMessageId && !history.some((row) => row.id === request.replyToMessageId)
-    ? await tx.select().from(channelMessages).where(and(eq(channelMessages.id, request.replyToMessageId), eq(channelMessages.userId, task.userId), gt(channelMessages.seq, channel.resetSeq)))
+    ? await tx.select().from(channelMessages).where(and(visibleMessages, eq(channelMessages.id, request.replyToMessageId)))
     : [];
   return {
     channel: { id: channel.id, name: channel.name, instructions: channel.instructions, leadBotId: channel.leadBotId },
@@ -190,7 +217,7 @@ async function taskContext(tx: DbTransaction, channel: Channel, recipient: strin
     task: { id: task.id, kind: task.kind, rootInitiator: task.rootInitiator, resources: task.resources, requestedBy: task.requestedByBotId
       ? { botId: task.requestedByBotId, name: task.requestedByBotId === request.authorBotId ? request.authorName ?? nameOf(task.requestedByBotId) : nameOf(task.requestedByBotId) }
       : null },
-    peers, dependencies, memories: (await listChannelMemories(tx, { userId: task.userId, channelId: channel.id })).map((memory) => memory.text),
+    peers, dependencies, attachmentSources, memories: (await listChannelMemories(tx, { userId: task.userId, channelId: channel.id })).map((memory) => memory.text),
     isolated: channel.isolated, summary, history, earlierOmitted: history.length < inRange, replyTo: replyTo ?? null, request,
   };
 }
@@ -393,7 +420,9 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
         const posted = task.resultMessageId !== null;
         const text = stopped || posted ? null : await readRunResultText(tx, { ...runScope, status: run.status }, CHANNEL_MESSAGE_MAX_CHARACTERS);
         const result = text === null ? undefined
-          : await writeChannelMessage(tx, channel, { kind: "bot", userId: scope.userId, botId: task.recipientBotId }, text, { replyToMessageId: task.requestMessageId });
+          : await writeChannelMessage(tx, channel, { kind: "bot", userId: scope.userId, botId: task.recipientBotId }, text, {
+            replyToMessageId: task.requestMessageId, attachments: await listReplyAttachments(tx, runScope),
+          });
         // Stopped because its root reached the assignment limit: it waits paused for the person.
         const paused = stopped && !posted && task.settledAt === null && await pausedAtLimit(tx, channel, task.id);
         const status = paused ? "paused" : posted ? "completed" : run.status as Extract<ChannelTaskStatus, "completed" | "failed" | "cancelled">;

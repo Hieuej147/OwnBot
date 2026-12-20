@@ -56,9 +56,23 @@ export const REMOTE_RUN_ERROR_MESSAGE = "The bot's external agent failed or sent
 export const REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE = "The bot's external agent could not be reached.";
 export const REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE = "The connection to the bot's external agent was interrupted.";
 
+export const REMOTE_MODEL_ERROR_MESSAGES = {
+  model_rate_limited: "The external agent's model reached its request limit.",
+  model_access: "The external agent could not access its model.",
+  model_rejected: "The external agent's model rejected the request.",
+  model_unavailable: "The external agent's model is temporarily unavailable.",
+} as const;
+
+export type RemoteModelErrorCode = keyof typeof REMOTE_MODEL_ERROR_MESSAGES;
+
+export function remoteModelErrorCode(code: unknown): RemoteModelErrorCode | undefined {
+  return typeof code === "string" && Object.hasOwn(REMOTE_MODEL_ERROR_MESSAGES, code)
+    ? code as RemoteModelErrorCode : undefined;
+}
+
 export function remoteRunErrorMessage(message: unknown): string {
   if (message === REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE || message === REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE) return message;
-  return REMOTE_RUN_ERROR_MESSAGE;
+  return Object.values(REMOTE_MODEL_ERROR_MESSAGES).find((known) => known === message) ?? REMOTE_RUN_ERROR_MESSAGE;
 }
 
 /** The RUN_ERROR.message for code "refused": dialling the bot's external agent is not allowed. Fixed. */

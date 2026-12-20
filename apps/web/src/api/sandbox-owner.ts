@@ -1,5 +1,6 @@
+import { fileUploadTransport } from "./file-upload";
 import { ComputerActivitySchema, ComputerPanelStatusSchema, OWNER_UPLOAD_SIZE_HEADER, SCREEN_CAPABILITY_HEADER, OwnerFileListSchema, TerminalSessionSchema, WorkspaceRevisionsSchema, type ComputerMaintenance, type ScreenSession } from "@ownbot/contracts";
-import { apiJson, apiNoContent, getApiClientConfig, resolveUrl } from "./client";
+import { ApiError, apiFetch, apiJson, getApiClientConfig, resolveUrl } from "./client";
 import { isScreenRelayOrigin, screenCapability } from "./sandbox-screen";
 
 const ownerPath = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/sandbox`;
@@ -25,13 +26,14 @@ export function workspaceDownloadHref(botId: string, path: string) {
 
 export const workspacePreviewPath = (botId: string, path: string) => filePath(botId, { path, preview: "1" });
 
-export function uploadWorkspaceFile(botId: string, path: string, session: ScreenSession, file: File, signal: AbortSignal) {
+export async function uploadWorkspaceFile(botId: string, path: string, session: ScreenSession, file: File, signal: AbortSignal, progress: (percent: number) => void) {
   const query = new URLSearchParams({ path });
-  return apiNoContent(`${ownerPath(botId)}/files/upload?${query}`, {
+  const response = await apiFetch(`${ownerPath(botId)}/files/upload?${query}`, {
     method: "POST", body: file, signal,
     headers: { [SCREEN_CAPABILITY_HEADER]: screenCapability(session), [OWNER_UPLOAD_SIZE_HEADER]: String(file.size),
       "content-type": "application/octet-stream" },
-  });
+  }, fileUploadTransport(file, signal, progress));
+  if (!response.ok) throw new ApiError("Could not upload the file.", response.status, await response.json().catch(() => undefined));
 }
 
 export async function getComputerActivity(botId: string, signal: AbortSignal) {

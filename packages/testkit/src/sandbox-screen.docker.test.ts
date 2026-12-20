@@ -131,15 +131,11 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       browserCloseResults.push(closed);
       return closed;
     },
-    createContainer: (spec: Parameters<typeof dockerEngine.createContainer>[0]) => dockerEngine.createContainer(spec.name === names.container ? {
-      ...spec, body: { ...spec.body, HostConfig: {
-        ...spec.body.HostConfig as object, Binds: [`${fixtureDirectory}/browser:/usr/local/bin/ownbot-browser:ro`],
-      } },
-    } : spec),
   };
   const names = resourceNames(config, botId);
   const fixture = `${deployment}-fixture`;
   const network = `${deployment}-fixture-network`;
+  const fixtureComputer = `${deployment}-fixture-computer`;
   let supervisor: ReturnType<typeof serve> | undefined;
   let proxy: ReturnType<typeof createScreenProxy> | undefined;
   let service: ReturnType<typeof createSandboxScreenService>;
@@ -163,6 +159,11 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     expect(wrapper).toContain('FLAGS="--test-type ');
     await writeFile(`${fixtureDirectory}/browser`, wrapper.replace('FLAGS="--test-type ', `FLAGS="--test-type --ignore-certificate-errors-spki-list=${pin} `));
     await chmod(`${fixtureDirectory}/browser`, 0o755);
+    // The engine refuses bind mounts, so the pinned browser wrapper goes into a throwaway image.
+    await docker("create", "--name", fixtureComputer, image);
+    await docker("cp", `${fixtureDirectory}/browser`, `${fixtureComputer}:/usr/local/bin/ownbot-browser`);
+    config.image = (await docker("commit", fixtureComputer)).trim();
+    await docker("rm", fixtureComputer);
     const fixtureImage = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7";
     await docker("network", "create", "--internal", "--subnet", "192.88.99.32/28", network);
     await docker("run", "-d", "--pull=never", "--name", fixture, "--network", network, "--ip", fixtureAddress,
@@ -206,11 +207,12 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     await proxy?.close();
     supervisor?.close();
     const args = [
-      ["rm", "-f", names.container, names.proxy, fixture],
+      ["rm", "-f", names.container, names.proxy, fixture, fixtureComputer],
       ["network", "rm", names.network, names.outbound, network],
       ["volume", "rm", names.volume, names.browserProfile],
     ];
     for (const cleanup of args) spawnSync("docker", cleanup, { stdio: "ignore", timeout: 5_000 });
+    if (config.image !== image) spawnSync("docker", ["rmi", config.image], { stdio: "ignore", timeout: 30_000 });
     if (fixtureDirectory) await rm(fixtureDirectory, { recursive: true, force: true });
   });
 
@@ -417,7 +419,7 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     }
   });
 
-  test("lists and streams owner files through the openat2 guard and caps downloads", async () => {
+  test("lists and streams owner files through the openat2 guard and caps previews only", async () => {
     await docker("exec", "--user", "1000:1000", names.container, "sh", "-ec",
       "mkdir -p /workspace/s5-fixture && cd /workspace/s5-fixture && printf '\\000\\377' > 'raw + %.bin' && touch empty && truncate -s 25000001 large && ln -s /etc/passwd escape");
     const signal = AbortSignal.timeout(10_000);
@@ -429,8 +431,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     expect(new Uint8Array(await download.arrayBuffer())).toEqual(Uint8Array.of(0, 255));
     expect((await (await service.downloadFile(scope, "s5-fixture/empty", signal)).arrayBuffer()).byteLength).toBe(0);
     await expect(service.downloadFile(scope, "s5-fixture/escape", signal)).rejects.toMatchObject({ code: "not_found" });
-    await expect(service.downloadFile(scope, "s5-fixture/large", signal)).rejects.toMatchObject({ code: "too_large" });
-    expect(downloads).toEqual(["s5-fixture/raw + %.bin", "s5-fixture/empty"]);
+    expect((await (await service.downloadFile(scope, "s5-fixture/large", signal)).arrayBuffer()).byteLength).toBe(25_000_001);
+    await expect(service.downloadFile(scope, "s5-fixture/large", signal, true)).rejects.toMatchObject({ code: "too_large" });
+    expect(downloads).toEqual(["s5-fixture/raw + %.bin", "s5-fixture/empty", "s5-fixture/large"]);
   });
 
   test("dispatches typed browser and pixel actions without opening a terminal", async () => {

@@ -3,6 +3,7 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   PROVIDER_RUN_ERROR_MESSAGES,
   REFUSED_RUN_ERROR_MESSAGE,
+  REMOTE_MODEL_ERROR_MESSAGES,
   REMOTE_RUN_ERROR_MESSAGE,
   REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
   REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
@@ -75,6 +76,29 @@ const REMOTE: RunErrorDescription = {
   hint: "The bot's external agent failed or sent a response that could not be used. Try again, or check the agent.",
 };
 
+const REMOTE_MODEL: ReadonlyMap<string, RunErrorDescription> = new Map([
+  [REMOTE_MODEL_ERROR_MESSAGES.model_rate_limited, {
+    kind: "rate-limit",
+    title: "External model request limit reached",
+    hint: "The external agent's model has reached its request limit. Try later or ask whoever runs the agent.",
+  }],
+  [REMOTE_MODEL_ERROR_MESSAGES.model_access, {
+    kind: "unauthorized",
+    title: "External agent could not access its model",
+    hint: "Ask whoever runs the external agent to check its model access.",
+  }],
+  [REMOTE_MODEL_ERROR_MESSAGES.model_rejected, {
+    kind: "unknown",
+    title: "External model rejected the request",
+    hint: "Ask whoever runs the external agent to check its model settings.",
+  }],
+  [REMOTE_MODEL_ERROR_MESSAGES.model_unavailable, {
+    kind: "unavailable",
+    title: "External model unavailable",
+    hint: "Try again later or ask whoever runs the external agent.",
+  }],
+] satisfies [string, RunErrorDescription][]);
+
 /** RUN_ERROR {code: "refused"}: calling the bot's external agent is not allowed. */
 const REFUSED: RunErrorDescription = {
   kind: "forbidden",
@@ -123,6 +147,8 @@ export function describeRunError(message: string | undefined): RunErrorDescripti
     kind: "timeout", title: "Run stopped after no activity", hint: "The bot was idle for too long. Try again.",
   };
   if (message === REMOTE_RUN_ERROR_MESSAGE) return REMOTE;
+  const remoteModel = REMOTE_MODEL.get(message);
+  if (remoteModel) return remoteModel;
   if (message === REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE) return {
     kind: "network", title: "External agent unreachable", hint: "Check that the agent is running and that the host can reach it over the network.",
   };

@@ -11,7 +11,7 @@ import {
   sseData,
 } from "@ownbot/adapters";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES,
-  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
+  REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, REMOTE_MODEL_ERROR_MESSAGES, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
   isA2uiTool, isRichUiTool, redactCliOutput, REMOTE_AGENT_TOOL, type ProviderStateSource, type StoredProviderState } from "@ownbot/contracts";
 import { createIngress, IngressError } from "../agui/ingress.ts";
 import { remoteA2uiCatalog } from "../agui/a2ui-middleware.ts";
@@ -345,7 +345,10 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
         }
         const { outcome } = ingress;
         log(outcome.kind === "remote_error" ? { failure: "remote_error", remoteCode: outcome.code } : { failure: "no_terminal" });
-        return frames(runErrorFrame("remote", outcome.kind === "remote_error" ? REMOTE_RUN_ERROR_MESSAGE : REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE));
+        const message = outcome.kind === "remote_error"
+          ? outcome.code ? REMOTE_MODEL_ERROR_MESSAGES[outcome.code] : REMOTE_RUN_ERROR_MESSAGE
+          : REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE;
+        return frames(runErrorFrame("remote", message));
       }
       log({ failure: "body_too_large" });
       return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));

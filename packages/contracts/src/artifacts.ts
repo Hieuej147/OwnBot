@@ -3,8 +3,34 @@ import { z } from "zod";
 export const ATTACH_FILES_TOOL = "attach_files";
 export const ATTACHMENTS_MAX_COUNT = 10;
 export const MESSAGE_ATTACHMENTS_EVENT = "ownbot.message.attachments";
-export const ARTIFACT_MAX_BYTES = 25 * 1024 * 1024;
+export const DEFAULT_MEMBER_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const ARTIFACT_INLINE_MAX_BYTES = 25 * 1024 * 1024;
+export const ARTIFACT_MAX_BYTES = Number.MAX_SAFE_INTEGER;
+export const DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES = 5 * 1024 ** 3;
+
+/** Operator settings expressed in bytes. Zero disables an optional limit. */
+export function fileByteSetting(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined || value.trim() === "") return fallback;
+  const bytes = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(bytes)) throw new Error(`${name} must be a nonnegative safe integer`);
+  return bytes;
+}
 export const ARTIFACT_TRANSFER_TIMEOUT_MS = 120_000;
+
+/** A file transfer times out after a period without progress. */
+export function fileTransferIdle(parent: AbortSignal, timeoutMs = ARTIFACT_TRANSFER_TIMEOUT_MS) {
+  const idle = new AbortController();
+  const signal = AbortSignal.any([parent, idle.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const close = () => { clearTimeout(timer); signal.removeEventListener("abort", close); };
+  const progress = () => {
+    clearTimeout(timer);
+    if (!signal.aborted) timer = setTimeout(() => idle.abort(new DOMException("File transfer stalled.", "TimeoutError")), timeoutMs);
+  };
+  signal.addEventListener("abort", close, { once: true });
+  progress();
+  return { signal, progress, close };
+}
 export const ARTIFACT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 const INLINE_ARTIFACT_MEDIA_TYPES = [
   ...ARTIFACT_IMAGE_TYPES, "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "video/mp4",

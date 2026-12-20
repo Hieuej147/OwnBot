@@ -111,3 +111,24 @@ fixture.skipIf(!guardPath)("publishes complete PDF bytes and cleans an interrupt
   await finishing;
   expect(await readdir(root)).toEqual([path]);
 });
+
+fixture.skipIf(!guardPath)("a viewer operation only reads authorized regular files within the member limit", async ({ root, other, workspace }) => {
+  const source = join(root, "report.docx");
+  await writeFile(source, "original");
+  await writeFile(join(root, "large.xlsx"), "too many bytes");
+  await writeFile(join(other, "outside.docx"), "outside");
+  await symlink(join(other, "outside.docx"), join(root, "linked.docx"));
+  const scope = { ...envelope({ command: "actions", actions: [
+    { kind: "open_app", app: "writer", path: "/workspace/report.docx" },
+    { kind: "open_app", app: "writer", path: "linked.docx" },
+    { kind: "open_app", app: "calc", path: "large.xlsx" },
+  ] }), fileMaxBytes: 8 };
+  const request = transport(workspace, scope, AbortSignal.timeout(5_000));
+  expect(await request("GET /0/0 HTTP/1.1")).toMatchObject({ status: 200, bytes: Buffer.from("original") });
+  expect(await request("GET /0/0 HTTP/1.1")).toMatchObject({ status: 404 });
+  expect(await request("GET /1/0 HTTP/1.1")).toMatchObject({ status: 409 });
+  expect(await request("GET /2/0 HTTP/1.1")).toMatchObject({ status: 409 });
+  await writeFile(source, "newer");
+  expect(await request("PUT /report.docx HTTP/1.1\r\nContent-Length: 5", Buffer.from("older"))).toMatchObject({ status: 404 });
+  expect(await readFile(source, "utf8")).toBe("newer");
+});

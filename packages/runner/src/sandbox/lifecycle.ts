@@ -4,7 +4,7 @@ import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPAC
 import {
   type Db, type ComputerClaim, admitBotComputerSession, bootMaintainedBotComputer, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
   claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getHostOwnerId, hasSharedCliAccess, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
-  recordBotComputer, releaseBotComputer, renewBotComputerSession, startBootedBotComputerSession, touchRunningBotComputer,
+  recordBotComputer, releaseBotComputer, renewBotComputerMaintenance, renewBotComputerSession, startBootedBotComputerSession, touchRunningBotComputer,
   type ComputerResourceClaim, type ComputerSessionClaim,
 } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
@@ -32,7 +32,7 @@ interface ComputerScope { userId: string; botId: string }
 type ProvisionScope = ComputerScope & { signal: AbortSignal; ttlMs: number };
 type RunScope<T = never> = ComputerScope & {
   threadId: string; runId: string; signal: AbortSignal; ttlMs: number;
-  profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean;
+  profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean; renewFileTransfer?: boolean;
   runLease?: RunLease;
   skills?: readonly EnabledSkill[];
   /** Optional deadline override for a caller with a shorter or longer operation budget. */
@@ -230,6 +230,9 @@ export function createSandboxLifecycle(options: {
       }) : Promise.resolve(undefined),
       onUnsupported: () => logEvent({ event: "sandbox.stdio_renewal_unsupported", botId: scope.botId, runId: runLease.runId, generation: row.generation }),
     });
+    if (run?.renewFileTransfer && renewal) context.keepFileTransferAlive = (renewAuthority, stop) => {
+      renewal.keepAlive({ renewAuthority, stop });
+    };
     let computer: ComputerRef | undefined;
     let dirty = false;
     let failed = true;
@@ -392,7 +395,8 @@ export function createSandboxLifecycle(options: {
     async maintain(scope, operation) {
       if (!provider.workspaceOperation) throw new SandboxUnavailableError();
       const owner = crypto.randomUUID();
-      const claim = await claimBotComputerForMaintenance(db, { ...scope, owner, leaseMs: WORKSPACE_OPERATION_TIMEOUT_MS + 30_000, now: now() });
+      const leaseMs = WORKSPACE_OPERATION_TIMEOUT_MS + 30_000;
+      const claim = await claimBotComputerForMaintenance(db, { ...scope, owner, leaseMs, now: now() });
       if (claim === "busy") throw new SandboxBusyError();
       if (claim === "not_found") throw new SandboxRequestError("not_found");
       const { generation } = claim.row;
@@ -405,15 +409,28 @@ export function createSandboxLifecycle(options: {
           intent: "write", decision: "allow", decisionSource: "user_request", carriedOut: true,
           target: { computerGeneration: String(generation), ...("revision" in operation && operation.revision ? { revisionId: operation.revision } : {}) },
         });
-        const response = await provider.workspaceOperation(scope.botId, {
-          operation, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation, fence: claim.fence,
-        }, AbortSignal.timeout(WORKSPACE_OPERATION_TIMEOUT_MS));
-        if (!WorkspaceMaintenanceResultSchema.safeParse(await response.json().catch(() => null)).success) throw new SandboxUnavailableError();
+        const maintenance = new AbortController();
+        let extending: Promise<void> | undefined;
+        const heartbeat = setInterval(() => {
+          if (extending) return;
+          extending = renewBotComputerMaintenance(db, { ...held, generation, now: now(), leaseMs })
+            .then((renewed) => { if (!renewed) maintenance.abort(); }, () => maintenance.abort())
+            .finally(() => { extending = undefined; });
+        }, 30_000);
+        try {
+          const response = await provider.workspaceOperation(scope.botId, {
+            operation, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation, fence: claim.fence,
+          }, maintenance.signal);
+          if (!WorkspaceMaintenanceResultSchema.safeParse(await response.json().catch(() => null)).success) throw new SandboxUnavailableError();
+        } finally {
+          clearInterval(heartbeat);
+          await extending;
+        }
         reserved = await bootMaintainedBotComputer(db, { ...held, generation, now: now(), leaseMs: ttlMs + 30_000 });
         if (!reserved) throw new SandboxBusyError();
       } catch (error) {
         const unmodified = error instanceof SandboxInUseError ||
-          error instanceof SandboxRequestError && (error.code === "not_found" || error.code === "too_large") ||
+          error instanceof SandboxRequestError && (error.code === "not_found" || error.code === "too_large" || error.code === "insufficient_space") ||
           error instanceof SandboxUnavailableError && error.reason === "backup_failed";
         await recordBotComputer(db, { ...held, state: unmodified ? claim.row.state : "error", firewallRequired: unmodified && claim.row.firewallRequired, now: now() });
         await releaseBotComputer(db, { ...held, preserveActivity: true, now: now() });

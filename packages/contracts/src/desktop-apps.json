@@ -1,0 +1,7 @@
+{
+  "browser": { "label": "Browser", "argv": ["/usr/local/bin/ownbot-focus-or-launch", "/usr/local/bin/ownbot-browser"], "acceptsDocument": false },
+  "editor": { "label": "Text Editor", "argv": ["/usr/bin/mousepad"], "acceptsDocument": true },
+  "writer": { "label": "Writer", "argv": ["/usr/lib/libreoffice/program/oosplash", "--writer"], "acceptsDocument": true },
+  "calc": { "label": "Calc", "argv": ["/usr/lib/libreoffice/program/oosplash", "--calc"], "acceptsDocument": true },
+  "impress": { "label": "Impress", "argv": ["/usr/lib/libreoffice/program/oosplash", "--impress"], "acceptsDocument": true }
+}
