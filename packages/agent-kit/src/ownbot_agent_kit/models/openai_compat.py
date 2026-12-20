@@ -4,17 +4,19 @@ Gemini 3+ rejects (400) a request whose current turn holds a function call witho
 signature. langchain-openai drops the signature Gemini returns (``extra_content.google``), and OwnBot
 rebuilds the transcript each run, so the real one cannot travel with the history. Google documents a
 dummy value for history built elsewhere (docs/thought-signatures, FAQ); it is added only for Gemini's
-endpoint. Gemini also refuses, at random, requests whose tool schemas carry many limits
-(without_schema_limits). Tool calls a provider streams in one chunk are split the way OpenAI streams them
+endpoint. Gemini also refuses some requests at random: simpler tool schemas make that rarer
+(without_schema_limits) and the rest are sent again (_refused_at_random). Tool calls a provider streams in one chunk are split the way OpenAI streams them
 (split_tool_call_chunks). Needs the application's ``langchain-openai``.
 """
 from collections.abc import AsyncIterator
+import json
 from typing import Any
 from urllib.parse import urlsplit
 
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_openai import ChatOpenAI
+from openai import BadRequestError
 
 GEMINI_HOST = "generativelanguage.googleapis.com"
 SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
@@ -63,10 +65,8 @@ def _without_limits(schema: Any) -> Any:
 def without_schema_limits(payload: dict) -> dict:
     """Drops the limits from the tool schemas a model sees; returns the payload.
 
-    With a tool call in the history and many limits across the schemas, such as the ones in ui_show,
-    Gemini answers "Request contains an invalid argument" to some of the identical requests (8 of 12
-    measured with gemini-3.5-flash-lite, none without the limits). Whoever runs the tool still checks
-    the arguments.
+    Gemini refuses requests that carry a large tool schema, such as the one of ui_show, more often when
+    the schemas hold many limits. Whoever runs the tool still checks the arguments.
     """
     if payload.get("tools"):
         payload["tools"] = [
@@ -75,6 +75,16 @@ def without_schema_limits(payload: dict) -> dict:
             for tool in payload["tools"]
         ]
     return payload
+
+
+MAX_ATTEMPTS = 3
+LARGE_TOOL_CHARS = 4_000
+
+
+def _refused_at_random(error: BadRequestError) -> bool:
+    """Whether Gemini gave its unspecific refusal, which it also gives to requests it accepts when they are
+    sent again. A real problem with the request is named in the message."""
+    return error.status_code == 400 and "Request contains an invalid argument." in str(error)
 
 
 class _CallIndexes:
@@ -137,8 +147,25 @@ class OpenAICompatibleChat(ChatOpenAI):
                        **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
         # The parent reports each chunk to run_manager before yielding it; report the split ones instead.
         indexes = _CallIndexes()
-        async for chunk in super()._astream(messages, stop=stop, run_manager=None, **kwargs):
+        async for chunk in self._stream_accepted(messages, stop, kwargs):
             for part in split_tool_call_chunks(chunk, indexes):
                 if run_manager:
                     await run_manager.on_llm_new_token(part.text, chunk=part)
                 yield part
+
+    async def _stream_accepted(self, messages: Any, stop: list[str] | None, kwargs: dict) -> AsyncIterator[ChatGenerationChunk]:
+        """The stream of the first attempt Gemini accepts. Nothing is repeated once output has arrived."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            started = False
+            try:
+                async for chunk in super()._astream(messages, stop=stop, run_manager=None, **kwargs):
+                    started = True
+                    yield chunk
+                return
+            except BadRequestError as error:
+                if started or attempt == MAX_ATTEMPTS or not is_gemini_endpoint(self.openai_api_base) or not _refused_at_random(error):
+                    raise
+                # Gemini often refuses the same request again, but not one without large tool schemas. The
+                # model does without those tools for this step, so it can still answer.
+                if tools := kwargs.get("tools"):
+                    kwargs = {**kwargs, "tools": [tool for tool in tools if len(json.dumps(tool)) <= LARGE_TOOL_CHARS]}

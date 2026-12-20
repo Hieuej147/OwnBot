@@ -4,8 +4,11 @@ import pytest
 
 pytest.importorskip("langchain_openai")
 
+import httpx  # noqa: E402
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage  # noqa: E402
 from langchain_core.outputs import ChatGenerationChunk  # noqa: E402
+from langchain_openai import ChatOpenAI  # noqa: E402
+from openai import BadRequestError  # noqa: E402
 from pydantic import SecretStr  # noqa: E402
 
 from ownbot_agent_kit.langgraph.openai_compat import (  # noqa: E402
@@ -101,3 +104,57 @@ def test_whole_calls_in_one_chunk_become_a_name_then_its_arguments_with_distinct
     for part in first[1:] + second:
         merged += part
     assert [(call["name"], call["args"]) for call in merged.message.tool_calls] == [("ask_user", {"q": 1}), ("ui_show", {"s": 2})]
+
+
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/"
+TOOLS = [{"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object"}}} for name in ("a", "b")]
+LARGE = {"type": "function", "function": {"name": "large", "description": "large", "parameters": {
+    "type": "object", "properties": {f"field_{index}": {"type": "string"} for index in range(200)}}}}
+
+
+def refusal(text: str = "Request contains an invalid argument.") -> BadRequestError:
+    body = [{"error": {"code": 400, "message": text, "status": "INVALID_ARGUMENT"}}]
+    return BadRequestError(f"Error code: 400 - {body}", response=httpx.Response(400, request=httpx.Request("POST", GEMINI)), body=body)
+
+
+async def replies(monkeypatch, outcomes: list, base_url: str = GEMINI) -> tuple[list[str], list[list[str]]]:
+    """Streams once; each outcome is the chunks of one attempt, ended by an error if it holds one."""
+    attempts = []
+
+    async def stream(self, messages, stop=None, run_manager=None, **kwargs):
+        attempts.append([tool["function"]["name"] for tool in kwargs["tools"]])
+        for part in outcomes[len(attempts) - 1]:
+            if isinstance(part, Exception):
+                raise part
+            yield ChatGenerationChunk(message=AIMessageChunk(content=part))
+
+    monkeypatch.setattr(ChatOpenAI, "_astream", stream)
+    model = OpenAICompatibleChat(model="any", base_url=base_url, api_key=SecretStr("not-a-real-key"))
+    texts = []
+    try:
+        async for part in model._astream(HISTORY, tools=[LARGE, *TOOLS]):
+            texts.append(part.text)
+    except BadRequestError:
+        texts.append("failed")
+    return texts, attempts
+
+
+async def test_a_request_gemini_refuses_at_random_is_sent_again_without_the_tools_that_have_a_large_schema(monkeypatch):
+    texts, attempts = await replies(monkeypatch, [[refusal()], [refusal()], ["hello"]])
+    assert texts == ["hello"]
+    assert attempts == [["large", "a", "b"], ["a", "b"], ["a", "b"]]
+
+
+async def test_a_refused_request_is_sent_at_most_three_times(monkeypatch):
+    texts, attempts = await replies(monkeypatch, [[refusal()]] * 4)
+    assert (texts, len(attempts)) == (["failed"], 3)
+
+
+@pytest.mark.parametrize(("outcome", "base_url", "expected"), [
+    (["partial", refusal()], GEMINI, ["partial", "failed"]),
+    ([refusal("reference to undefined schema at properties.value")], GEMINI, ["failed"]),
+    ([refusal()], "https://api.openai.com/v1", ["failed"]),
+], ids=["after output", "a named problem", "another endpoint"])
+async def test_other_failures_are_not_sent_again(monkeypatch, outcome, base_url, expected):
+    texts, attempts = await replies(monkeypatch, [outcome, ["again"]], base_url)
+    assert (texts, len(attempts)) == (expected, 1)
