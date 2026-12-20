@@ -45,6 +45,7 @@
 | --- | --- |
 | [Agent computer](../apps/agent-computer/README.md) | Build and test the isolated runtime image. |
 | [Expense Manager](../apps/agent-expenses/README.md) | Run a remote expense bot with rich UI. |
+| [Research Lead](../apps/agent-research/README.md) | Run a remote research lead with named specialists and cited reports. |
 | [LangGraph example](../apps/agent-langgraph/README.md) | Run a model API bot with native and host tools. |
 | [Egress proxy](../apps/egress-proxy/README.md) | Build and verify restricted network access. |
 | [Sample MCP server](../apps/mcp/README.md) | Run local MCP over Streamable HTTP or SSE. |

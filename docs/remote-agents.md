@@ -122,6 +122,7 @@ OwnBot queues this request when a person deletes a chat or a saved task. OwnBot 
 | --- | --- |
 | [LangGraph](../apps/agent-langgraph/README.md) | Connect a model API, add native tools, and forward host tool requests. |
 | [Expense Manager](../apps/agent-expenses/README.md) | Keep per-thread state, ask follow-up questions, and render interactive A2UI. |
+| [Research Lead](../apps/agent-research/README.md) | Delegate parallel research, check claims, and save a cited report. |
 | [Agent Kit](../packages/agent-kit/README.md) | Serve a custom async agent and choose a wire profile. |
 
 Run the example’s tests with its fake model before entering real credentials. Persist your own checkpoints if the service needs to recover them after a restart. OwnBot retains the transcript independently.

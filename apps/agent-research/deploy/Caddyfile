@@ -1,0 +1,30 @@
+{
+	admin off
+	persist_config off
+	log {
+		exclude http.log.error
+	}
+}
+
+{$AGENT_DOMAIN} {
+	@agent path / /health /info /threads/*
+	handle @agent {
+		request_body {
+			max_size 16777216
+		}
+
+		# Caddy flushes text/event-stream immediately with the default settings.
+		reverse_proxy agent:8125
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+http://127.0.0.1:2018 {
+	bind 127.0.0.1
+	handle /health {
+		respond 200
+	}
+}

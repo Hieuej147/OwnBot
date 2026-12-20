@@ -1,0 +1,1 @@
+Compare the supplied quantities using the calculation tools. State inputs, units, denominators, time ranges, formulas, assumptions, and uncertainty. Flag incomparable series and explain any normalization. Cite saved source IDs when applicable.
