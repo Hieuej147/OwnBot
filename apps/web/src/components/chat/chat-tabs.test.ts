@@ -23,10 +23,13 @@ let mounted: Mounted | undefined;
 let client: QueryClient;
 let where = "";
 const values = new Map<string, string>();
+const brought: string[] = [];
 beforeEach(() => {
-  requested.length = 0; values.clear(); where = "";
+  requested.length = 0; brought.length = 0; values.clear(); where = "";
   chats = [thread("inbox", null), thread("t1", "Plan"), thread("t2", "Notes")];
   vi.stubGlobal("fetch", fetchMock);
+  // jsdom has no layout, so it does not implement this.
+  Element.prototype.scrollIntoView = function (this: Element) { brought.push(this.textContent ?? ""); };
   vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } });
 });
 afterEach(() => { mounted?.unmount(); mounted = undefined; client?.clear(); vi.unstubAllGlobals(); });
@@ -78,4 +81,19 @@ test("a chat that left the list loses its tab, and a new chat shows as a draft t
   expect(root.textContent).toContain("New chat");
   await click(root.querySelector<HTMLElement>('button[aria-label="Close New chat"]')!);
   expect(where).toBe("/c/t1");
+});
+
+test("many tabs scroll on their own: new chat and all chats stay in place, and the open tab is brought into view", async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `many${i}`);
+  chats = [thread("inbox", null), ...ids.map((id) => thread(id, `Chat ${id}`))];
+  values.set("ownbot:thread-tabs:v1", JSON.stringify({ b1: ids }));
+  const root = await show("/c/many11");
+  const scroller = root.querySelector("nav .overflow-x-auto")!;
+  expect(scroller.querySelectorAll("a")).toHaveLength(13);
+  for (const label of ["New chat", "All chats with Research"]) {
+    const control = root.querySelector(`[aria-label="${label}"]`)!;
+    expect(control).not.toBeNull();
+    expect(scroller.contains(control), label).toBe(false);
+  }
+  expect(brought.at(-1)).toBe("Chat many11");
 });

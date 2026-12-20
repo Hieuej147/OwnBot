@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { IconChevronDown, IconPlus, IconX } from "@tabler/icons-react";
 import type { Bot } from "../../lib/bots/types";
@@ -12,8 +12,9 @@ import { Button } from "../ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 
 const tabClass = (current: boolean) => cn(
-  "flex h-8 max-w-48 min-w-0 shrink-0 items-center gap-1 rounded-t-lg border border-b-0 px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-  current ? "border-border bg-background font-medium" : "border-transparent text-muted-foreground hover:bg-foreground/5",
+  "flex h-8 max-w-48 items-center gap-1 rounded-t-lg border border-b-0 px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+  // Tabs get narrower as more open, then the row scrolls. The open one keeps its width.
+  current ? "shrink-0 border-border bg-background font-medium" : "min-w-24 border-transparent text-muted-foreground hover:bg-foreground/5",
 );
 
 /**
@@ -39,11 +40,14 @@ export default function ChatTabs({ bot, activeThreadId, activeTitle, now }: {
   // An opened chat gets its tab, once the main chat is known (the main chat gets none).
   useEffect(() => { if (known && activeThreadId && activeThreadId !== mainId) open(activeThreadId); }, [known, activeThreadId, mainId, open]);
 
+  const currentTab = useRef<HTMLSpanElement>(null);
   const byId = new Map((chats.data ?? []).map((thread) => [thread.id, thread]));
   const shown = visibleTabs({ tabs, chatIds: chats.data ? new Set(byId.keys()) : undefined, mainId, activeId: known ? activeThreadId : undefined });
   const onMain = activeThreadId !== undefined && activeThreadId === mainId;
   const drafting = activeThreadId === undefined;
   const others = (chats.data ?? []).filter((thread) => thread.id !== mainId);
+
+  useEffect(() => { currentTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [activeThreadId, shown.length, chats.isSuccess]);
 
   function closeTab(id: string) {
     const { next } = withoutTab(shown, id);
@@ -52,37 +56,39 @@ export default function ChatTabs({ bot, activeThreadId, activeTitle, now }: {
   }
 
   return (
-    <nav aria-label={`Chats with ${bot.name}`} className="flex h-9 shrink-0 items-end gap-0.5 overflow-x-auto border-b border-border px-2 [scrollbar-width:none]">
-      <Link to={botChatPath(bot.id)} aria-current={onMain ? "page" : undefined} className={tabClass(onMain)}>
-        {mainId && byId.get(mainId)?.unread && <UnreadDot />}
-        <span className={cn("truncate", mainId && byId.get(mainId)?.unread && "font-bold")}>Main</span>
-      </Link>
-      {shown.map((id) => {
-        const title = byId.get(id)?.title ?? (id === activeThreadId ? activeTitle : undefined) ?? "New chat";
-        const current = id === activeThreadId;
-        const unread = byId.get(id)?.unread;
-        return (
-          <span key={id} className={cn(tabClass(current), "pr-1")}>
-            <Link to={chatPath(id)} aria-current={current ? "page" : undefined} className="flex min-w-0 items-center gap-1 outline-none">
-              {unread && <UnreadDot />}
-              <span className={cn("truncate", unread && "font-bold")}>{title}</span>
-            </Link>
-            <button type="button" aria-label={`Close ${title}`} onClick={() => closeTab(id)}
+    <nav aria-label={`Chats with ${bot.name}`} className="flex h-9 shrink-0 items-end gap-0.5 border-b border-border px-2">
+      <div className="flex min-w-0 items-end gap-0.5 overflow-x-auto [scrollbar-width:none]">
+        <Link to={botChatPath(bot.id)} aria-current={onMain ? "page" : undefined} className={cn(tabClass(onMain), "min-w-0 shrink-0")}>
+          {mainId && byId.get(mainId)?.unread && <UnreadDot />}
+          <span className={cn("truncate", mainId && byId.get(mainId)?.unread && "font-bold")}>Main</span>
+        </Link>
+        {shown.map((id) => {
+          const title = byId.get(id)?.title ?? (id === activeThreadId ? activeTitle : undefined) ?? "New chat";
+          const current = id === activeThreadId;
+          const unread = byId.get(id)?.unread;
+          return (
+            <span key={id} ref={current ? currentTab : undefined} className={cn(tabClass(current), "pr-1")}>
+              <Link to={chatPath(id)} aria-current={current ? "page" : undefined} className="flex min-w-0 items-center gap-1 outline-none">
+                {unread && <UnreadDot />}
+                <span className={cn("truncate", unread && "font-bold")}>{title}</span>
+              </Link>
+              <button type="button" aria-label={`Close ${title}`} onClick={() => closeTab(id)}
+                className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
+                <IconX className="size-3.5" />
+              </button>
+            </span>
+          );
+        })}
+        {drafting ? (
+          <span ref={currentTab} className={cn(tabClass(true), "pr-1")}>
+            <span aria-current="page" className="truncate">New chat</span>
+            <button type="button" aria-label="Close New chat" onClick={() => void navigate(shown.length > 0 ? chatPath(shown[shown.length - 1]!) : botChatPath(bot.id))}
               className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
               <IconX className="size-3.5" />
             </button>
           </span>
-        );
-      })}
-      {drafting ? (
-        <span className={cn(tabClass(true), "pr-1")}>
-          <span aria-current="page" className="truncate">New chat</span>
-          <button type="button" aria-label="Close New chat" onClick={() => void navigate(shown.length > 0 ? chatPath(shown[shown.length - 1]!) : botChatPath(bot.id))}
-            className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
-            <IconX className="size-3.5" />
-          </button>
-        </span>
-      ) : null}
+        ) : null}
+      </div>
       <Button variant="ghost" size="icon-sm" aria-label="New chat" className="mb-0.5 shrink-0" render={<Link to={newChatPath(bot.id)} />}>
         <IconPlus />
       </Button>
