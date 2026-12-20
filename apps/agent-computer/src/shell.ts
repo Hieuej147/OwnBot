@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -9,16 +9,31 @@ import { type CommandJobStatus, type ProcessFrame, SANDBOX_EGRESS_PROXY_URL, SAN
 /** Python bridge process ids of open owner terminals; their PTY sessions are not strays. */
 export const terminalBridges = new Set<number>();
 
+export const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin";
+export const COMMAND_PATH = `${SYSTEM_PATH}:${SANDBOX_WORKSPACE}/.local/bin`;
+
 /**
  * Commands receive an explicit environment so host credentials and runtime hooks cannot leak.
  * The proxy variables point to the bot's own egress proxy without credentials. NO_PROXY is empty.
  */
 export const COMMAND_ENV: Readonly<Record<string, string>> = Object.freeze({
-  PATH: "/usr/local/bin:/usr/bin:/bin",
+  PATH: COMMAND_PATH,
   HOME: SANDBOX_WORKSPACE,
   LANG: "C.UTF-8",
   TERM: "dumb",
-  TMPDIR: "/tmp",
+  TMPDIR: `${SANDBOX_WORKSPACE}/.cache/tmp`,
+  XDG_CACHE_HOME: `${SANDBOX_WORKSPACE}/.cache`,
+  PYTHONUSERBASE: `${SANDBOX_WORKSPACE}/.local`,
+  // Debian marks the system interpreter as externally managed. The read-only
+  // image still prevents writes to it, and pip defaults to a user install.
+  PIP_BREAK_SYSTEM_PACKAGES: "1",
+  npm_config_prefix: `${SANDBOX_WORKSPACE}/.local`,
+  npm_config_cache: `${SANDBOX_WORKSPACE}/.cache/npm`,
+  COREPACK_HOME: `${SANDBOX_WORKSPACE}/.cache/corepack`,
+  UV_CACHE_DIR: `${SANDBOX_WORKSPACE}/.cache/uv`,
+  UV_TOOL_DIR: `${SANDBOX_WORKSPACE}/.local/share/uv/tools`,
+  UV_TOOL_BIN_DIR: `${SANDBOX_WORKSPACE}/.local/bin`,
+  UV_PYTHON_INSTALL_DIR: `${SANDBOX_WORKSPACE}/.local/share/uv/python`,
   HTTP_PROXY: SANDBOX_EGRESS_PROXY_URL,
   HTTPS_PROXY: SANDBOX_EGRESS_PROXY_URL,
   http_proxy: SANDBOX_EGRESS_PROXY_URL,
@@ -208,6 +223,11 @@ export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): 
   return filterStrayProcesses(readProcesses(), exclude);
 }
 
+/** Programs expect TMPDIR to exist, and a command may have cleared the cache. */
+export function ensureCommandTemp(): void {
+  try { mkdirSync(COMMAND_ENV.TMPDIR!, { recursive: true, mode: 0o700 }); } catch { /* The command reports its own error. */ }
+}
+
 /**
  * Runs Bash in its own process group with COMMAND_ENV.
  * stdout and stderr go out as frames of at most SANDBOX_FRAME_MAX_BYTES, at most
@@ -217,6 +237,7 @@ export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): 
  */
 export function runCommand(options: RunCommandOptions): Promise<void> {
   const managed = options.managed === true;
+  ensureCommandTemp();
   // Linux limits one argv string to 128 KiB. Keep long scripts on an unlinked fd
   // so Bash has the same stdin as for a short command and the script is cleaned on exit.
   let scriptFd: number | undefined;
@@ -234,10 +255,10 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
   const child = (() => {
     try {
       return spawn(managed ? "/usr/bin/python3" : "/bin/bash", managed
-        ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), ...command]
+        ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), COMMAND_PATH, ...command]
         : ["--noprofile", "--norc", ...command], {
         cwd: options.cwd,
-        env: { ...COMMAND_ENV },
+        env: managed ? { ...COMMAND_ENV, PATH: SYSTEM_PATH } : { ...COMMAND_ENV },
         detached: true,
         stdio: ["ignore", "pipe", "pipe", ...(scriptFd === undefined ? [] : [scriptFd])],
       });

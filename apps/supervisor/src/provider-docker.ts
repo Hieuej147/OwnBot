@@ -411,9 +411,9 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
       const login = release.login
         ? [cli(release), ...release.login]
         : release.acpSignIn
-          ? ["node", "--disable-warning=ExperimentalWarning", ACP_SIGN_IN, release.acpSignIn.methodId, cli(release), ...release.acpSignIn.args]
+          ? ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", ACP_SIGN_IN, release.acpSignIn.methodId, cli(release), ...release.acpSignIn.args]
           : release.mspSignIn
-            ? ["node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, cli(release)]
+            ? ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, cli(release)]
             : undefined;
       if (!login) throw new ProviderRefusal("unavailable");
       const account = accountComputer(release);
@@ -422,7 +422,8 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
       try {
         const container = await account.ensure();
         const command = await container.exec({
-          Cmd: login,
+          // Account helpers and their children start outside the writable workspace.
+          Cmd: login, WorkingDir: "/opt/ownbot",
           Env: [...env(release), ...(release.loginEnv ?? []), ...PROXY_ENV],
           AttachStdout: true, AttachStderr: true, AttachStdin: true, Tty: true,
         });
@@ -452,7 +453,8 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         const { protocol, args, headless, settleMs } = release.catalog;
         const container = await account.ensure(!headless);
         const command = await container.exec({
-          Cmd: ["node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
+          Cmd: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
+          WorkingDir: "/opt/ownbot",
           Env: [...env(release), ...PROXY_ENV, ...(settleMs === undefined ? [] : [`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`])],
           AttachStdout: true, AttachStderr: false, AttachStdin: false, Tty: true,
         });

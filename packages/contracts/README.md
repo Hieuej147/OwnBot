@@ -130,3 +130,8 @@ A run submission can set `forwardedProps.runConfig.voice` to `true`. The flag ap
 ## Worker status
 
 `GET /api/worker-status` can include `draining: "backup" | "update"` while the host is waiting for active runs to finish or performing maintenance. Clients can use it to explain why a submitted message is waiting. The response omits `draining` when the host drain is absent or expired.
+
+
+## Desktop app actions
+
+The `computer_act` action `{ "kind": "open_app", "app": "writer", "path": "/workspace/report.docx" }` opens a viewing copy in Writer. The [catalog](src/desktop-apps.json) also provides `browser`, `files`, `editor`, `calc`, and `impress`. Only document apps accept the optional workspace path. The broker transfers that file within the signed action's size, storage, and time limits.

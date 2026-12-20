@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { TERMINAL_MAX_INPUT_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
 import { screenSocketHandshake } from "../../../packages/contracts/src/screen-relay.node.ts";
-import { COMMAND_ENV, terminalBridges } from "./shell.ts";
+import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, SYSTEM_PATH, terminalBridges } from "./shell.ts";
 
 // Match the websockify heartbeat in desktop/start.sh.
 const HEARTBEAT_MS = 30_000;
@@ -53,8 +53,9 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
     socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     return;
   }
-  const child = spawn("/usr/bin/python3", ["-I", fileURLToPath(new URL("./terminal-pty.py", import.meta.url))], {
-    cwd, env: { ...COMMAND_ENV, TERM: "xterm-256color" }, stdio: ["pipe", "pipe", "ignore"],
+  ensureCommandTemp();
+  const child = spawn("/usr/bin/python3", ["-I", fileURLToPath(new URL("./terminal-pty.py", import.meta.url)), COMMAND_PATH], {
+    cwd, env: { ...COMMAND_ENV, PATH: SYSTEM_PATH, TERM: "xterm-256color" }, stdio: ["pipe", "pipe", "ignore"],
   });
   if (child.pid !== undefined) terminalBridges.add(child.pid);
   const cleanupBridge = () => {

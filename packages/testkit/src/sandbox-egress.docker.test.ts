@@ -155,6 +155,15 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
     expect((after.tcp[PUBLIC] ?? 0) - (before.tcp[PUBLIC] ?? 0)).toBe(1);
   });
 
+  test("Web access off blocks package registries outside the configured allowlist", async () => {
+    const { stdout } = await sh(a, viaProxy([
+      ["pypi", connectRequest("pypi.org:443")],
+      ["python-files", connectRequest("files.pythonhosted.org:443")],
+      ["npm", connectRequest("registry.npmjs.org:443")],
+    ]));
+    expect(statuses(stdout)).toEqual({ pypi: "407", "python-files": "407", npm: "407" });
+  });
+
   test("direct IPs, private/metadata/loopback names, mixed answers, mapped/NAT64 literals and wrong ports are refused with 0 requests", async () => {
     const before = await counts();
     const { stdout } = await sh(a, viaProxy([

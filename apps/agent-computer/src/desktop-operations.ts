@@ -1,7 +1,8 @@
 // Adapted from Rakazo (packages/adapters/src/browser/page-browser-session.ts), Apache-2.0. Modified by OwnBot contributors.
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -972,12 +973,19 @@ async function typeInBrowser(page: Page, owner: Page, objectId: string, text: st
   }
 }
 
-async function desktopAct(operation: Extract<DesktopOperation, { command: "actions" }>, signal: AbortSignal, openBrowser: () => Promise<void>) {
+type DesktopActions = Extract<DesktopOperation, { command: "actions" }>;
+type OpenApp = Extract<DesktopActions["actions"][number], { kind: "open_app" }>;
+
+async function launchDesktopApp(app: OpenApp["app"], document: string | undefined, signal: AbortSignal) {
+  await run("/usr/local/bin/ownbot-open-app", document === undefined ? [app] : [app, document], { signal, timeout: 4_000 });
+}
+
+async function desktopAct(operation: DesktopActions, signal: AbortSignal, openApp: (action: OpenApp, index: number) => Promise<void>) {
   const held = new Set<string>();
   const x = (...args: string[]) => run("/usr/bin/xdotool", args, { signal, timeout: 4_000 });
   try {
-    for (const action of operation.actions) {
-      if (action.kind === "open_app") await openBrowser();
+    for (const [index, action] of operation.actions.entries()) {
+      if (action.kind === "open_app") await openApp(action, index);
       if (action.kind === "key") await x("key", "--clearmodifiers", [...(action.modifiers ?? []), action.key].join("+"));
       if (action.kind === "type") await x("type", "--clearmodifiers", "--delay", "0", "--", action.text);
       if (action.kind === "pointer" || action.kind === "scroll") {
@@ -997,7 +1005,9 @@ async function desktopAct(operation: Extract<DesktopOperation, { command: "actio
   }
 }
 
-export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | Promise<Cdp>, key: string, marker = LOGIN_USED, staging = "/opt/ownbot/desktop-run/session") {
+export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | Promise<Cdp>, key: string, marker = LOGIN_USED, staging = "/opt/ownbot/desktop-run/session",
+  documentViews = "/var/lib/ownbot-desktop/document-views", launchApp = launchDesktopApp,
+) {
   let protectedProfile = existsSync(marker);
   let suppressNames = protectedProfile;
   const secrets = new Set<string>();
@@ -1036,10 +1046,24 @@ export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | P
   const operate = async (operation: DesktopOperation, signal: AbortSignal, workspace?: BrowserWorkspace): Promise<DesktopResult> => {
     if (operation.command === "takeover") return { ok: true };
     if (protectedProfile && (operation.command === "observe" ||
-        (operation.command === "actions" && operation.actions.some(({ kind }) => kind !== "open_app")))) return { error: "action_refused" };
+        (operation.command === "actions" && operation.actions.some((action) => action.kind !== "open_app" || action.app !== "browser")))) return { error: "action_refused" };
     if (operation.command === "actions") {
-      if (operation.actions.some((action) => action.kind === "open_app" && action.app !== "browser")) return { error: "action_refused" };
-      await desktopAct(operation, signal, async () => (await getBrowser(signal)).openBrowser(signal));
+      await desktopAct(operation, signal, async ({ app, path }, index) => {
+        if (app === "browser") return (await getBrowser(signal)).openBrowser(signal);
+        if (path === undefined) return launchApp(app, undefined, signal);
+        if (!workspace) throw new Error("Workspace transfer is unavailable");
+        const directory = await mkdtemp(join(documentViews, "view-"));
+        const extension = extname(path).toLowerCase();
+        const document = join(directory, `document${/^\.[a-z0-9]{1,12}$/.test(extension) ? extension : ""}`);
+        try {
+          await workspace.upload(index, 0, document, signal);
+          await chmod(document, 0o400);
+          await launchApp(app, document, signal);
+        } catch (error) {
+          await rm(directory, { recursive: true, force: true });
+          throw error;
+        }
+      });
       return { ok: true };
     }
     if (operation.command === "observe") {

@@ -26,3 +26,12 @@ test("the image manifest covers direct and transitive contract imports", () => {
   }
   expect(manifest).toEqual([...required].sort());
 });
+
+test("the staged image includes the Python lock and generates the menu from the contract catalog", () => {
+  const script = readFileSync(new URL("../build-image.sh", import.meta.url), "utf8");
+  const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  expect(script).toContain("cp apps/agent-computer/{package.json,python-packages.txt}");
+  expect(dockerfile).toContain("--require-hashes --only-binary=:all:");
+  expect(dockerfile).toContain("COPY packages/contracts/src/desktop-apps.json /opt/ownbot/packages/contracts/src/desktop-apps.json");
+  expect(dockerfile).toContain("ownbot-open-app --menu > /etc/ownbot/fluxbox/menu");
+});

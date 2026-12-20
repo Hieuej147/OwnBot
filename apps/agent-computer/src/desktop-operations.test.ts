@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -317,7 +317,7 @@ test.for([false, true])("stages a workspace upload and cleans up incomplete copi
   expect(await readdir(directory)).toEqual(["fixture.txt"]);
 });
 
-test("opens or focuses only the managed browser without accepting a launcher or arguments", async () => {
+test("opens or focuses the managed browser without accepting a launcher or arguments", async () => {
   let opened = false;
   const { operate, calls } = script(({ method }) => {
     if (method === "Target.getTargets") return { targetInfos: opened ? [{ targetId: "browser-tab", type: "page" }] : [] };
@@ -345,6 +345,44 @@ test("opens or focuses only the managed browser without accepting a launcher or 
     { params: { targetId: "browser-tab" } }, { params: { targetId: "browser-tab" } },
   ]);
   expect(calls).toContainEqual(expect.objectContaining({ method: "Browser.setWindowBounds", params: { windowId: 1, bounds: { windowState: "normal" } } }));
+});
+
+test("opens catalog apps and stages a private document before launching its viewer", async ({ onTestFinished }) => {
+  const directory = await mkdtemp(join(tmpdir(), "ownbot-open-app-"));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const launches: [string, string | undefined][] = [];
+  const operate = createDesktopOperations(() => { throw new Error("Unexpected browser launch"); }, "test-key",
+    join(directory, "marker"), directory, directory, async (app, document) => {
+      launches.push([app, document]);
+      if (document) {
+        expect(readFileSync(document, "utf8")).toBe("sample document");
+        expect((await stat(document)).mode & 0o777).toBe(0o400);
+      }
+    });
+  const signal = AbortSignal.timeout(4_000);
+  const body = DesktopOperationSchema.parse({ command: "actions", actions: [
+    { kind: "open_app", app: "editor" },
+    { kind: "open_app", app: "writer", path: "/workspace/Report with spaces.DOCX" },
+    { kind: "open_app", app: "editor" },
+    { kind: "open_app", app: "calc" },
+    { kind: "open_app", app: "impress" },
+  ] });
+  const workspace = {
+    async upload(index: number, file: number, destination: string) {
+      expect([index, file]).toEqual([1, 0]);
+      await writeFile(destination, "sample document");
+    },
+    async download() { throw new Error("Unexpected workspace write"); },
+  };
+  expect(await operate(body, signal, workspace)).toEqual({ ok: true });
+  expect(launches).toEqual([
+    ["editor", undefined], ["writer", expect.stringMatching(/view-[^/]+\/document\.docx$/)],
+    ["editor", undefined], ["calc", undefined], ["impress", undefined],
+  ]);
+  for (const [app, path] of [["files", "/workspace/file.docx"], ["browser", "document.docx"],
+    ["writer", "/etc/passwd"], ["calc", "../outside.xlsx"]]) {
+    expect(DesktopOperationSchema.safeParse({ command: "actions", actions: [{ kind: "open_app", app, path }] }).success).toBe(false);
+  }
 });
 
 function browser() {

@@ -9,7 +9,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createComputerServer } from "./server.ts";
-import { COMMAND_ENV, filterStrayProcesses, type ProcessInfo } from "./shell.ts";
+import { COMMAND_ENV, COMMAND_PATH, SYSTEM_PATH, filterStrayProcesses, type ProcessInfo } from "./shell.ts";
 import { isTerminalUser } from "./terminal.ts";
 
 test("only uid and gid 1000 can open a terminal", () => {
@@ -53,14 +53,19 @@ test("stray filter protects attributed terminal descendants and catches unattrib
 
 test.skipIf(process.platform !== "linux" || !isTerminalUser())("the Python PTY runs an interactive shell and applies resize messages", async () => {
   const script = fileURLToPath(new URL("./terminal-pty.py", import.meta.url));
-  const child = spawn("/usr/bin/python3", ["-I", script], {
+  const child = spawn("/usr/bin/python3", ["-I", script, COMMAND_PATH], {
     cwd: import.meta.dirname,
-    env: { ...COMMAND_ENV, TERM: "xterm-256color" },
+    env: { ...COMMAND_ENV, PATH: SYSTEM_PATH, TERM: "xterm-256color" },
   });
   const complete = once(child, "close", { signal: AbortSignal.timeout(5_000) });
   let output = "";
   child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-  const command = Buffer.from("test -t 0 && test -z \"$DISPLAY\" && printf 'UID=%s SIZE=%s\\n' \"$(id -u)\" \"$(stty size)\"\nexit\n");
+  const command = Buffer.from([
+    "test -t 0 && test -z \"$DISPLAY\" && printf 'UID=%s SIZE=%s\\n' \"$(id -u)\" \"$(stty size)\"",
+    "printf 'BIN=%s USERBASE=%s TMP=%s\\n' \"$PATH\" \"$PYTHONUSERBASE\" \"$TMPDIR\"",
+    "exit",
+    "",
+  ].join("\n"));
   const packet = Buffer.alloc(command.length + 10);
   packet.writeUInt16BE(5, 0);
   packet[2] = 1;
@@ -72,6 +77,7 @@ test.skipIf(process.platform !== "linux" || !isTerminalUser())("the Python PTY r
   try {
     expect(await complete).toEqual([0, null]);
     expect(output).toContain("\rUID=1000 SIZE=34 93\r\n");
+    expect(output).toContain("BIN=/usr/local/bin:/usr/bin:/bin:/workspace/.local/bin USERBASE=/workspace/.local TMP=/workspace/.cache/tmp\r\n");
   } finally {
     child.stdin.destroy();
     child.kill("SIGTERM");

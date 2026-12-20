@@ -1,3 +1,4 @@
+import { COMPUTER_COMMAND_GUIDANCE } from "../sandbox/command-guidance.ts";
 import { withInboundPayload } from "./inbound-payload.ts";
 import { SandboxBusyError } from "../sandbox/session-admission.ts";
 import { SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
@@ -368,6 +369,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
           instructions: [
             input.instructions,
             toolInstructions,
+            input.noTools ? "" : COMPUTER_COMMAND_GUIDANCE,
             "Other sessions may be working in the same /workspace. Avoid overwriting files you did not create for the current request.",
             input.untrustedPayload ? WEBHOOK_INSTRUCTIONS : "",
           ].filter(Boolean).join("\n\n") || undefined,

@@ -257,6 +257,21 @@ describe("decideAction — layers", () => {
     expect(reviewer).not.toHaveBeenCalled();
   });
 
+  test("enforces workspace boundaries on each document opened by the desktop", async () => {
+    const boundary = { id: "private-documents", label: "Private documents", expression: 'file.path == "private/plan.docx"' };
+    const p = policy({ boundaries: { mode: "enforce", rules: [boundary] }, preferences: {
+      ...DEFAULT_APPROVAL_PREFERENCES, sandboxCommands: "allow",
+    } });
+    const decision = await decideAction({
+      policy: p, context: action({ tool: "computer_act", intent: "write" }), mode: "always_allow",
+      args: { actions: [
+        { kind: "open_app", app: "editor", path: "public.txt" },
+        { kind: "open_app", app: "writer", path: "/workspace/./private/plan.docx" },
+      ] },
+    });
+    expect(decision).toMatchObject({ decision: "deny", source: "boundary", rule: { id: boundary.id } });
+  });
+
   test("commands on the bot's computer follow preferences, team caps and stricter rules", async () => {
     const command = action({ tool: "run_command", intent: "write", command: "ls" });
     const prefs = (sandboxCommands: "allow" | "ask" | "never") => ({ ...DEFAULT_APPROVAL_PREFERENCES, sandboxCommands });

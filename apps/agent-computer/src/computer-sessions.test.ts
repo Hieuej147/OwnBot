@@ -22,7 +22,11 @@ const fixture = `
   const orphan = process.argv[1] === "escape" ? Number(spawnSync(process.execPath, ["-e", fork]).stdout) : null;
   const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   helper.unref();
-  console.log(JSON.stringify({ pid: process.pid, helper: helper.pid, orphan }));
+  console.log(JSON.stringify({
+    pid: process.pid, helper: helper.pid, orphan,
+    home: process.env.HOME, path: process.env.PATH, pythonUserBase: process.env.PYTHONUSERBASE,
+    npmPrefix: process.env.npm_config_prefix, uvBin: process.env.UV_TOOL_BIN_DIR, tmp: process.env.TMPDIR,
+  }));
   process.stdin.pipe(process.stdout);
 `;
 
@@ -46,7 +50,9 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
       read: () => ({ content: "", truncated: false }), write: () => ({ bytes: 0 }),
       writeRaw: async () => ({ bytes: 0 }),
     },
-    agent: { retire, catalog: new Map([["fixture", { command: process.execPath, args: ["-e", fixture] }]]) },
+    agent: { retire, catalog: new Map([["fixture", {
+      command: process.execPath, args: ["-e", fixture], env: { HOME: "/opt/ownbot/provider-home" },
+    }]]) },
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   onTestFinished(() => {
@@ -101,6 +107,10 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
     return { authority, output, send, renew, ...processIds };
   };
   const [first, second] = await Promise.all([open(true), open(false)]);
+  expect(first).toMatchObject({
+    home: "/opt/ownbot/provider-home", path: "/usr/local/bin:/usr/bin:/bin:/workspace/.local/bin",
+    pythonUserBase: "/workspace/.local", npmPrefix: "/workspace/.local", uvBin: "/workspace/.local/bin", tmp: "/workspace/.cache/tmp",
+  });
   await expect(first.renew({ sessionId: second.authority.sessionId })).resolves.toMatchObject({ accepted: false });
   await expect(first.renew()).resolves.toMatchObject({ accepted: true });
   await expect(second.renew()).resolves.toMatchObject({ accepted: true });

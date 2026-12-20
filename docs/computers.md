@@ -73,6 +73,31 @@ The browser saves completed downloads to the workspace. The **Files** tab lets y
 
 The **Activity** tab shows recent shell commands recorded for this bot, including commands from its provider CLI. It shows their status and the end of any recorded output.
 
+## Install packages
+
+Use `python -m venv .venv` or `uv` for each Python project. `pip install` outside a venv installs to the bot's user site. Use `npm install` for a project's dependencies and `npm install -g` for CLI tools. User tools live under `/workspace/.local` and caches under `/workspace/.cache`. They survive a computer replacement with the workspace. The shell and provider CLI can find user tools after the system directories on PATH. The image includes a compiler and Python headers. The computer runs without root or apt.
+
+When downloads are blocked, ask the person who manages the bot to enable **Web access** in **Sandbox** settings. With Web access off, package registries are subject to the same explicit allowlist as other public destinations.
+
+In **Bot settings → Permissions**, enable **Always allow shell commands** to save a rule for that bot. This covers `run_command` and native Codex and Claude shell requests. Installed packages run their own code in this bot's computer. The person's command setting, team limits, boundaries, stricter rules, and safety hand-offs apply, and shell decisions are audited.
+
+## Open and check documents
+
+The desktop menu offers the browser, Mousepad (Text Editor), and LibreOffice Writer, Calc, and Impress. From chat, use `computer_act` with an `open_app` action and one of `browser`, `editor`, `writer`, `calc`, or `impress`. Pass `path` to a document app to open a private viewing copy of a workspace file. Use a relative path or an absolute path under `/workspace`. The copy uses the same member size limit and free-space reserve as browser transfers. The desktop stores viewing copies until it restarts. Edits to a desktop copy stay in that desktop session. Generate the deliverable in the workspace and attach that file from chat.
+
+For a layout check, run these commands from the workspace. Use a unique LibreOffice profile and output directory for each conversion.
+
+```bash
+check_dir=$(mktemp -d /workspace/document-check.XXXXXX)
+soffice "-env:UserInstallation=file://$check_dir/profile" --headless \
+  --convert-to pdf --outdir "$check_dir" /workspace/report.docx
+pdftoppm -r 144 -png "$check_dir/report.pdf" "$check_dir/page"
+```
+
+Inspect every page image, fix the document, and render it again before delivering it. Tesseract includes English and Vietnamese OCR. FFmpeg and common Python document, presentation, spreadsheet, and plotting libraries are also available.
+
+For a browser and a typical office document open together, start with the defaults of 2 GiB RAM, 2 CPUs, 256 MiB shared memory, and 2,048 PIDs. Measure with a representative document and tab. If memory regularly exceeds 1.5 GiB, consider `SUPERVISOR_MEMORY_MB=3072` or `4096`. Keep shared memory below about 192 MiB in the same workload. If shared memory is tight, reduce simultaneous browser tabs and heavy documents.
+
 ## View or take over a screen
 
 Open **Computer** and select **Screen**. The preview connects when the desktop is running. While the bot is working without a screen, select **Open screen** or **Take control** to start it. Expand the screen for a larger viewer. A control session adds input, and terminal access is available when your grant permits it.

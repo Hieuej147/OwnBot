@@ -14,7 +14,7 @@ at revision 12df02ee5, all under Apache-2.0:
   Dockerfile -> ../agent-computer/Dockerfile and desktop/{browser-keyring.sh,install-browser.sh,mimeapps.list}
   apt-security.sh, install-agent-browser.sh, browser-policy.json -> ../agent-computer/desktop/
   start.sh -> ../agent-computer/desktop/start.sh
-  fluxbox.init, fluxbox.apps, fluxbox.menu -> ../agent-computer/desktop/
+  fluxbox.init, fluxbox.apps -> ../agent-computer/desktop/
   rakazo-browser -> ../agent-computer/desktop/{ownbot-browser,open-live-browser.py}
   rakazo-browser.desktop -> ../agent-computer/desktop/ownbot-browser.desktop
   rakazo-focus-or-launch -> ../agent-computer/desktop/ownbot-focus-or-launch
@@ -38,3 +38,39 @@ handling in ../server/src/http/screen-proxy.ts and
 apps/{api,web}/src/screen-proxy.ts and packages/core/src/node/screen-proxy-response.ts.
 OwnBot uses a single display per container, its existing bot bridge and owner
 labels, and generation-scoped HMAC capabilities with a separate screen listener.
+
+Agent computer package and office tools
+--------------------------------------
+Debian Bookworm packages use the Debian security repositories configured in
+the image. Their exact installed revisions and copyright files are available
+from dpkg and /usr/share/doc in the image.
+
+  python3-dev and python3-venv: Python Software Foundation License and notices.
+  python3-pip: MIT.
+  build-essential: Debian build tool metapackage. GCC and GNU make use the GPL,
+    with applicable runtime exceptions. See package copyright files for the toolchain.
+  pkg-config: GPL-2.0-or-later.
+  LibreOffice Writer, Calc, Impress and GTK3: MPL-2.0 and other licenses listed
+    in /usr/lib/libreoffice/LICENSE.html and each Debian package copyright file.
+  Tesseract and Vietnamese language data: Apache-2.0.
+  Mousepad: GPL-2.0-or-later.
+  FFmpeg: LGPL/GPL according to the Debian build and linked components.
+  Carlito and Caladea: SIL Open Font License 1.1.
+
+npm and npx (Artistic-2.0) and Corepack (MIT) come from the same pinned Node
+24.18.1 image as Node. Their package directories include version and license files.
+
+The Python wheel versions and hashes are listed in
+apps/agent-computer/python-packages.txt. Use the wheel metadata and bundled
+license files for third-party components and redistributions.
+
+  contourpy, cycler, kiwisolver, NumPy, pandas: BSD-3-Clause.
+  fonttools, pyparsing, python-docx, python-pptx: MIT.
+  lxml: BSD-3-Clause with libxml2/libxslt notices in the wheels.
+  Matplotlib: Matplotlib License, based on the PSF license.
+  packaging: Apache-2.0 or BSD-2-Clause.
+  Pillow: HPND and bundled library notices.
+  python-dateutil: Apache-2.0 or BSD-3-Clause.
+  typing-extensions: PSF-2.0.
+  tzdata: Apache-2.0 with public-domain IANA time zone data.
+  XlsxWriter: BSD-2-Clause.

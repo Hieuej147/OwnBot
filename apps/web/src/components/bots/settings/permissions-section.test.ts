@@ -137,3 +137,32 @@ test("empty inherited state and failed refresh preserve visible rows until a rel
   expect(container.textContent).not.toContain("Could not refresh");
   expect(button(container, "Revoke fetch_url · Hosts: a.example").disabled).toBe(false);
 });
+
+test("the shell switch saves and revokes the existing bot-scoped run_command grant", async () => {
+  const saved = { id: "command-rule", label: "", createdAt: date, match: { tools: ["run_command"] } };
+  let rules: unknown[] = [];
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      rules = [saved];
+      return response({ rule: saved, created: true }, 201);
+    }
+    if (init?.method === "DELETE") {
+      rules = [];
+      return response(null, 204);
+    }
+    return response({ rules, globalRules: [] });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const container = await render();
+  const toggle = container.querySelector<HTMLInputElement>('[role="switch"]')!;
+  expect(toggle.checked).toBe(false);
+  expect(container.textContent).toContain("Installed packages run their own code");
+  await settled(() => toggle.click());
+  expect(fetchMock).toHaveBeenCalledWith(`/api/bots/${botId}/policy-rules`, expect.objectContaining({
+    method: "POST", body: JSON.stringify({ tool: "run_command" }),
+  }));
+  expect(toggle.checked).toBe(true);
+  await settled(() => toggle.click());
+  expect(fetchMock).toHaveBeenCalledWith(`/api/bots/${botId}/policy-rules/command-rule`, expect.objectContaining({ method: "DELETE" }));
+  expect(toggle.checked).toBe(false);
+});

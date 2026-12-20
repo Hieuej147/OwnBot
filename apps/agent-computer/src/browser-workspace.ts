@@ -4,14 +4,25 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { createServer, request, type ClientRequest, type IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
 import {
-  DESKTOP_MAX_DOWNLOADS, DESKTOP_MAX_UPLOAD_FILES, workspaceUploadPath, type DesktopEnvelope,
+  DESKTOP_MAX_DOWNLOADS, DESKTOP_MAX_UPLOAD_FILES, desktopDocumentPath, workspaceUploadPath, type DesktopEnvelope, type DesktopOperation,
 } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { workspaceFreeBytes, workspaceReserveBytes } from "./workspace.ts";
 import { sameSecret } from "./authority.ts";
 import type { Workspace } from "./workspace.ts";
 
-export function browserTransferEnabled(operation: DesktopEnvelope["operation"]) {
+function documentTransfers(operation: DesktopOperation) {
+  return operation.command === "actions" ? operation.actions.flatMap((action, index) => {
+    const path = action.kind === "open_app" ? desktopDocumentPath(action) : undefined;
+    return path === undefined ? [] : [[`/${index}/0`, path] as const];
+  }) : [];
+}
+
+function browserTransferEnabled(operation: DesktopOperation) {
   return operation.command === "navigate" || (operation.command === "act" && operation.actions.some(({ kind }) => kind !== "fill_secret"));
+}
+
+function workspaceTransferEnabled(operation: DesktopOperation) {
+  return browserTransferEnabled(operation) || documentTransfers(operation).length > 0;
 }
 
 // The abstract socket disappears on close. A separate, operation-bound credential authenticates
@@ -28,7 +39,8 @@ export function createBrowserWorkspaceServer(workspace: Workspace, key: string, 
   const { operation, authority } = envelope;
   const maxBytes = envelope.fileMaxBytes ?? Number.MAX_SAFE_INTEGER;
   const permitted = new Map<string, string>(operation.command === "act" ? operation.actions.flatMap((action, index) => action.kind === "upload"
-    ? action.paths.map((path, file) => [`/${index}/${file}`, workspaceUploadPath(path)] as const) : []) : []);
+    ? action.paths.map((path, file) => [`/${index}/${file}`, workspaceUploadPath(path)] as const) : []) : documentTransfers(operation));
+  const allowDownloads = browserTransferEnabled(operation);
   let downloadCount = 0;
   const credential = authorization(key, envelope);
   return createServer({ maxHeaderSize: 2048, headersTimeout: 2_000 }, async (req, res) => {
@@ -50,7 +62,7 @@ export function createBrowserWorkspaceServer(workspace: Workspace, key: string, 
       const name = req.url?.slice(1) ?? "";
       const length = req.headers["content-length"];
       const size = length === undefined ? NaN : Number(length);
-      if (req.method === "PUT" && downloadName.test(name) && downloadCount < DESKTOP_MAX_DOWNLOADS &&
+      if (allowDownloads && req.method === "PUT" && downloadName.test(name) && downloadCount < DESKTOP_MAX_DOWNLOADS &&
           Number.isSafeInteger(size) && size >= 0 && size <= maxBytes) {
         downloadCount += 1;
         const output = `browser-${randomUUID()}-${name}`;
@@ -71,7 +83,7 @@ export function createBrowserWorkspaceServer(workspace: Workspace, key: string, 
 export async function withBrowserWorkspace<T>(
   workspace: Workspace, key: string, envelope: DesktopEnvelope, signal: AbortSignal, execute: () => Promise<T>,
 ): Promise<T> {
-  if (!browserTransferEnabled(envelope.operation)) return execute();
+  if (!workspaceTransferEnabled(envelope.operation)) return execute();
   signal.throwIfAborted();
   const local = new AbortController();
   const lifetime = AbortSignal.any([signal, local.signal]);
@@ -91,7 +103,7 @@ export async function withBrowserWorkspace<T>(
 }
 
 export function browserWorkspace(key: string, envelope: DesktopEnvelope) {
-  if (!browserTransferEnabled(envelope.operation)) return undefined;
+  if (!workspaceTransferEnabled(envelope.operation)) return undefined;
   const socketPath = address(key, envelope);
   const credential = authorization(key, envelope);
   const exchange = (method: string, path: string, signal: AbortSignal, send: (req: ClientRequest) => void, size?: number) =>
@@ -115,12 +127,12 @@ export function browserWorkspace(key: string, envelope: DesktopEnvelope) {
       const directory = dirname(destination);
       if (!Number.isSafeInteger(size) || size < 0 || workspaceFreeBytes(directory) < reserve + size) {
         res.destroy();
-        throw new Error("Insufficient storage space for the browser upload.");
+        throw new Error("Insufficient storage space for the desktop transfer.");
       }
-      // The browser stages its own copy on the computer volume before attaching the file.
+      // The desktop stages its own copy before opening or attaching the file.
       await pipeline(res, async function* (chunks) {
         for await (const chunk of chunks) {
-          if (workspaceFreeBytes(directory) < reserve + chunk.length) throw new Error("Insufficient storage space for the browser upload.");
+          if (workspaceFreeBytes(directory) < reserve + chunk.length) throw new Error("Insufficient storage space for the desktop transfer.");
           yield chunk;
         }
       }, createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });

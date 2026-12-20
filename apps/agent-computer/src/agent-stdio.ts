@@ -19,7 +19,7 @@ import {
 } from "../../../packages/contracts/src/sandbox.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
-import { COMMAND_ENV, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
+import { COMMAND_ENV, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** Where the provider's sign-in lives (the home volume) and the file its pasted API key is in. */
@@ -96,6 +96,7 @@ export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-ap
 }
 
 function profileEnv(profile: AgentProfile): Record<string, string> {
+  ensureCommandTemp();
   const env: Record<string, string> = { ...COMMAND_ENV, ...profile.env };
   if (profile.keyEnv && profile.teamKey) Object.assign(env, readTeamKey(profile.keyEnv));
   else if (profile.keyEnv && existsSync(PROVIDER_KEY_FILE)) Object.assign(env, agentKeyEnvironment(profile.keyEnv, readFileSync(PROVIDER_KEY_FILE, "utf8")));
