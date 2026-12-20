@@ -17,14 +17,14 @@ const splash = {
 const config: ExpoConfig = {
   name: "OwnBot",
   slug: "ownbot",
-  version: "0.2.2",
+  version: "0.2.3",
   scheme: "ownbot",
   icon: "./assets/icon.png",
   userInterfaceStyle: "automatic",
   updates: { enabled: false, checkAutomatically: "NEVER" },
   android: {
     package: "run.ownbot.mobile",
-    versionCode: 4,
+    versionCode: 5,
     adaptiveIcon: { foregroundImage: "./assets/icon-foreground.png", monochromeImage: "./assets/icon-monochrome.png", backgroundColor: splash.backgroundColor },
     ...(googleServicesFile ? { googleServicesFile } : {}),
     softwareKeyboardLayoutMode: "resize",
