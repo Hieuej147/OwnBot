@@ -100,6 +100,7 @@ To rotate the bearer token, generate a fresh `AGENT_TOKEN`, update the deploymen
 | `AGENT_TOKEN` | Required bearer token of at least 32 characters. |
 | `AGENT_LLM_BASE_URL`, `AGENT_LLM_MODEL`, `AGENT_LLM_API_KEY` | Required OpenAI-compatible endpoint, model, and key. |
 | `AGENT_LLM_TIMEOUT_SECONDS` | 60 seconds per model request. |
+| `AGENT_LLM_MAX_RETRIES` | 0. Set 3 to 5 for an endpoint with a low request limit, and lower `AGENT_RESEARCH_PARALLEL_TASKS`. |
 | `AGENT_SUBAGENT_LLM_MODEL` | Uses the lead's model by default. Set a model name to use the same endpoint and key with a separate model for specialists. |
 | `SEARXNG_URL` | Optional operator-set base URL. Use HTTPS for remote hosts. HTTP is accepted for loopback, private IP addresses, and single-label container names. Without a URL, the agent starts and reports that search is unconfigured. |
 | `SEARXNG_TOKEN` | Optional bearer token of at least 32 characters for a SearXNG reverse proxy. Sent only to the configured origin. |

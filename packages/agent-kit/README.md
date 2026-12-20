@@ -115,6 +115,7 @@ The default pool opens with one connection and grows to 16 per process. Each run
 | `AGENT_MAX_REQUEST_BYTES` | Defaults to 16 MiB. |
 | `AGENT_LLM_BASE_URL`, `AGENT_LLM_MODEL`, `AGENT_LLM_API_KEY` | Set these when using `model_from_environment`. The app supplies `langchain-openai`. |
 | `AGENT_LLM_TIMEOUT_SECONDS` | Model request timeout. Defaults to 60. |
+| `AGENT_LLM_MAX_RETRIES` | Extra attempts when the endpoint is rate limited or unavailable, from 0 to 10. Defaults to 0. An attempt that has started to stream is not repeated. |
 
 Use Python 3.11–3.14. See the [LangGraph example](../../apps/agent-langgraph/README.md) and the [Expense Manager](../../apps/agent-expenses/README.md) for setup and test commands. See [pyproject.toml](pyproject.toml) for the optional extras and their pins.
 
