@@ -119,14 +119,14 @@ describe.skipIf(!enabled)("log lines of remote runs (Postgres, emulator)", () =>
     expect(logs.output()).not.toContain("SENTINEL");
   });
 
-  test("remote_error: the remote's code is logged, its message never (approved: remoteMessage dropped)", async () => {
+  test.each([["model_rate_limited", "model_rate_limited"], ["E_REMOTE", undefined]])("remote_error %s: only a known code is logged, the remote's message never", async (code, remoteCode) => {
     const at = await remoteBot();
     emulator.respondWith({
       kind: "replay",
-      frames: [{ type: "RUN_STARTED", threadId: "t", runId: "r" }, { type: "RUN_ERROR", message: SENTINEL, code: "E_REMOTE" }],
+      frames: [{ type: "RUN_STARTED", threadId: "t", runId: "r" }, { type: "RUN_ERROR", message: SENTINEL, code }],
     });
     const { threadId, runId } = await run(at);
-    expect(remoteEvents()).toEqual([{ event: "remote.run_failed", threadId, runId, failure: "remote_error", remoteCode: "E_REMOTE" }]);
+    expect(remoteEvents()).toEqual([{ event: "remote.run_failed", threadId, runId, failure: "remote_error", ...(remoteCode ? { remoteCode } : {}) }]);
     expect(logs.output()).not.toContain("SENTINEL");
   });
 

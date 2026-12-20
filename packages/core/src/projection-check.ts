@@ -107,7 +107,7 @@ function differingFields(message: ProjectedMessage, row: StoredMessageRow, legac
   if (message.toolError !== content.toolError) fields.push("toolError");
   if (JSON.stringify(message.activity ?? null) !== JSON.stringify(content.activity ?? null)) fields.push("activity");
   if (message.subagentRunId !== content.subagentRunId) fields.push("subagentRunId");
-  if (JSON.stringify(message.subagents ?? null) !== JSON.stringify(content.subagents ?? null)) fields.push("subagents");
+  if (canonicalJson(message.subagents ?? null) !== canonicalJson(content.subagents ?? null)) fields.push("subagents");
   if (JSON.stringify(message.providerState ?? null) !== JSON.stringify(content.providerState ?? null)) fields.push("providerState");
   if (message.runId !== row.runId) fields.push("runId");
   if (!legacy && message.parentId !== row.parentId) fields.push("parentId");

@@ -540,14 +540,14 @@ describe.skipIf(!enabled)("tool calls through the event pipeline", () => {
     expect(without).not.toHaveProperty("tools");
   });
 
-  test("arguments over 32 KiB: stored and sent only up to the limit, the call never runs (invalid_arguments)", async () => {
-    const big = JSON.stringify({ title: "ệ".repeat(12_000) });
-    expect(Buffer.byteLength(big, "utf8")).toBeGreaterThan(32 * 1024);
+  test("CLI bot arguments over 1 MiB: stored and sent only up to the limit, the call never runs (invalid_arguments)", async () => {
+    const big = JSON.stringify({ title: "ệ".repeat(400_000) });
+    expect(Buffer.byteLength(big, "utf8")).toBeGreaterThan(1024 * 1024);
     const emulator = await emulate([
       {
         response: {
           kind: "tool-calls",
-          calls: [{ id: "call_big", name: "probe_tool", arguments: big, splitArgsAt: Array.from({ length: 11 }, (_, index) => (index + 1) * 1000) }],
+          calls: [{ id: "call_big", name: "probe_tool", arguments: big, splitArgsAt: Array.from({ length: 11 }, (_, index) => (index + 1) * 35_000) }],
         },
       },
       answer("ok"),
@@ -573,7 +573,8 @@ describe.skipIf(!enabled)("tool calls through the event pipeline", () => {
       .filter((frame) => frame.type === "TOOL_CALL_ARGS")
       .map((frame) => (frame as BaseEvent & { delta: string }).delta)
       .join("");
-    expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(32 * 1024);
+    expect(Buffer.byteLength(sent, "utf8")).toBeGreaterThan(32 * 1024);
+    expect(Buffer.byteLength(sent, "utf8")).toBeLessThanOrEqual(1024 * 1024);
     expect(big.startsWith(sent)).toBe(true);
     expect(frames.find((frame) => frame.type === "TOOL_CALL_RESULT")).toMatchObject({
       toolCallId: "call_big",

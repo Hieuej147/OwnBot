@@ -257,7 +257,8 @@ test.skipIf(!enabled).each(["approve", "stop", "confirm", "skip", "stop hand-off
     if (operation === "confirm") expect(received).toEqual([["group-permission", false, expect.stringContaining("The person did this themselves")]]);
     // After a lost lease the in-process worker may still decline before it notices; nothing is ever allowed.
     else if (operation === "restart") expect(received.every(([, allowed]) => !allowed)).toBe(true);
-    else expect(received).toEqual(completed ? [["group-permission", operation === "approve", undefined]] : []);
+    else expect(received).toEqual(completed ? [["group-permission", operation === "approve",
+      operation === "approve" ? undefined : "The person denied permission for this action."]] : []);
     if (handOff) {
       const [interrupt] = await listThreadInterrupts(db, { userId, threadId });
       expect(interrupt).toMatchObject({

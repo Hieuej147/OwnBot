@@ -128,6 +128,7 @@ export async function logRunEvents(
     if (typeof subagentRunId !== "string") continue;
     const outcome = payload.outcome as { type?: unknown } | undefined;
     const status = event.type === "SUBAGENT_ERROR" ? "failed" : outcome?.type === "suspended" ? "suspended" : "completed";
+    const result = event.type === "SUBAGENT_FINISHED" && typeof payload.result === "string" ? { result: payload.result } : {};
     const holders = await tx
       .select({ id: messages.id, content: messages.content })
       .from(messages)
@@ -142,7 +143,7 @@ export async function logRunEvents(
       if (!Array.isArray(content.subagents)) continue;
       const subagents = content.subagents.map((entry: unknown) =>
         typeof entry === "object" && entry !== null && (entry as Record<string, unknown>).subagentRunId === subagentRunId
-          ? { ...entry, status }
+          ? { ...entry, status, ...result }
           : entry,
       );
       await tx.update(messages).set({ content: { ...content, subagents } }).where(and(
