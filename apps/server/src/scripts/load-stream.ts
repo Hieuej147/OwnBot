@@ -51,17 +51,19 @@ function option(name: string, fallback: number): number {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Applies every migration in journal order, statement by statement (the drizzle file format). */
+/** Applies every migration in journal order in one transaction, as the drizzle migrator does. */
 async function applyMigrations(handle: DatabaseHandle): Promise<void> {
   const journal = JSON.parse(readFileSync(new URL("meta/_journal.json", migrationsFolder), "utf8")) as {
     entries: Array<{ tag: string }>;
   };
-  for (const { tag } of journal.entries) {
-    const text = readFileSync(new URL(`${tag}.sql`, migrationsFolder), "utf8");
-    for (const statement of text.split("--> statement-breakpoint")) {
-      if (statement.trim()) await handle.db.execute(statement);
+  await handle.db.transaction(async (tx) => {
+    for (const { tag } of journal.entries) {
+      const text = readFileSync(new URL(`${tag}.sql`, migrationsFolder), "utf8");
+      for (const statement of text.split("--> statement-breakpoint")) {
+        if (statement.trim()) await tx.execute(statement);
+      }
     }
-  }
+  });
 }
 
 async function xactCommit(handle: DatabaseHandle): Promise<number> {
