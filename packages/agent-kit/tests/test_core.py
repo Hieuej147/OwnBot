@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from threading import Lock
+from types import SimpleNamespace
 
 from ag_ui.core.events import (
     RunErrorEvent,
@@ -19,10 +21,21 @@ import httpx
 import pytest
 
 from ownbot_agent_kit import AgentSettings, WireProfile, create_app
+from ownbot_agent_kit.core import encoding
 
 TOKEN = "transport-test-token" * 2
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 REQUEST = {"threadId": "thread", "runId": "run", "messages": []}
+
+
+def test_ownbot_drops_cache_write_details_and_logs_once(monkeypatch, caplog):
+    monkeypatch.setattr(encoding, "_cache_write_notice", Lock())
+    for _ in range(3):
+        usage = SimpleNamespace(cache_write_input_tokens=10)
+        event = SimpleNamespace(type=SimpleNamespace(value="RUN_FINISHED"), outcome=None, usage=[usage])
+        assert encoding.ownbot_event(event) is event
+        assert usage.cache_write_input_tokens is None
+    assert caplog.messages == ["OwnBot wire profile dropped cache-write usage detail"]
 
 
 def frames(response):

@@ -1,13 +1,13 @@
 from collections.abc import Callable
 from functools import wraps
 import json
-from typing import Annotated
+from typing import Annotated, get_args, get_origin
 
 from langchain_core.tools import tool
 from langgraph.errors import GraphBubbleUp
 from langgraph.prebuilt import ToolRuntime
 from ownbot_agent_kit.langgraph.approval import request_approval
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from . import calculator
 from .budget import RunBudget
@@ -20,6 +20,54 @@ from .sources import SourceRegistry
 
 def result(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def validated_arguments(tool, args: dict) -> dict:
+    schema = tool.tool_call_schema
+    fields = schema.model_fields
+    try:
+        schema.model_validate(args)
+    except ValidationError as error:
+        issues = error.errors(include_input=False, include_context=False, include_url=False)
+    else:
+        return args
+
+    repaired = dict(args)
+    for issue in issues:
+        parameter = issue["loc"][0] if issue["loc"] else None
+        if (issue["type"] != "list_type" or len(issue["loc"]) != 1 or parameter not in fields
+                or get_origin(fields[parameter].annotation) is not list or not isinstance(args.get(parameter), str)):
+            break
+        try:
+            repaired[parameter] = json.loads(args[parameter])
+        except (ValueError, RecursionError):
+            break
+        if not isinstance(repaired[parameter], list):
+            break
+    else:
+        try:
+            schema.model_validate(repaired)
+        except ValidationError:
+            pass
+        else:
+            return repaired
+
+    expected = {}
+    for issue in issues:
+        parameter = issue["loc"][0] if issue["loc"] else None
+        if parameter in fields:
+            annotation = fields[parameter].annotation
+            if get_origin(annotation) is list:
+                item_type, = get_args(annotation)
+                expected[parameter] = f"a list of {'numbers' if item_type is float else 'strings'}"
+            else:
+                if annotation is str or str in get_args(annotation):
+                    expected[parameter] = "a string"
+                elif annotation is int:
+                    expected[parameter] = "an integer"
+    if expected:
+        raise ResearchError("Check tool arguments: " + ", ".join(f"{name} must be {kind}" for name, kind in expected.items()) + ".")
+    raise ResearchError("The tool rejected its arguments.")
 
 
 def research_tool(function=None, *, name=None, description=None):
@@ -96,7 +144,9 @@ class ResearchToolkit:
         @research_tool
         async def save_report(title: str, markdown: str, cited_ids: list[str], runtime: ToolRuntime) -> str:
             """Save the current draft or final report. Cite using [s1] markers and include the cited IDs in cited_ids."""
-            return result(await self.sources.save_report(runtime, title, markdown, cited_ids))
+            return result(await self.sources.save_report(
+                runtime, title, markdown, cited_ids, fact_checked=await self.budget.fact_checked(runtime),
+            ))
 
         @research_tool
         async def read_report(runtime: ToolRuntime) -> str:

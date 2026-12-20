@@ -49,6 +49,19 @@ class RunBudget:
             ledger["used"][name] += 1
             await runtime.store.aput(namespace, "current", ledger)
 
+    async def mark_fact_checked(self, runtime) -> None:
+        namespace = conversation_namespace(runtime, "research_budget")
+        async with self._lock:
+            ledger = await self._load(runtime, namespace)
+            ledger["fact_checked"] = True
+            await runtime.store.aput(namespace, "current", ledger)
+
+    async def fact_checked(self, runtime) -> bool:
+        namespace = conversation_namespace(runtime, "research_budget")
+        async with self._lock:
+            ledger = await self._load(runtime, namespace)
+            return ledger.get("fact_checked") is True
+
     async def previous_grant(self, runtime) -> dict | None:
         namespace = conversation_namespace(runtime, "research_budget")
         async with self._lock:

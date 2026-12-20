@@ -3,12 +3,13 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from langgraph.store.memory import InMemoryStore
-from ownbot_agent_kit.langgraph.inputs import CONVERSATION_KEY, request_input
+from ownbot_agent_kit.langgraph.inputs import CONVERSATION_KEY, conversation_namespace, request_input
 import pytest
 
 from research_agent.budget import RunBudget
 from research_agent.calculator import calculate, summarize_numbers
 from research_agent.config import ResearchError, ResearchSettings
+from research_agent.graph import LeadToolPolicy
 from research_agent.sources import SourceRegistry
 
 
@@ -116,6 +117,33 @@ async def test_save_report_validates_citations():
     result = await registry.save_report(tool_runtime, "Report", "A claim [s1] and a check [s2].", ["s1", "s2", "s1"])
     assert result["cited_ids"] == ["s1", "s2"]
     assert (await registry.read_report(tool_runtime))["markdown"] == "A claim [s1] and a check [s2]."
+
+
+async def test_legacy_report_defaults_to_unchecked():
+    tool_runtime = runtime()
+    namespace = conversation_namespace(tool_runtime, "research_report")
+    await tool_runtime.store.aput(namespace, "latest", {"title": "Old", "markdown": "An old report.", "cited_ids": []})
+    assert (await SourceRegistry().read_report(tool_runtime))["fact_checked"] is False
+
+
+async def test_cancelled_fact_check_does_not_mark_the_turn_checked():
+    tool_runtime = runtime()
+    budget = RunBudget(ResearchSettings())
+    request = SimpleNamespace(runtime=tool_runtime, tool_call={
+        "name": "task", "args": {"subagent_type": "fact_checker", "description": "Verify the date"},
+    })
+    entered = asyncio.Event()
+
+    async def handler(_request):
+        entered.set()
+        await asyncio.Future()
+
+    pending = asyncio.create_task(LeadToolPolicy(budget, frozenset({"fact_checker"})).awrap_tool_call(request, handler))
+    await entered.wait()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert not await budget.fact_checked(tool_runtime)
 
 
 def test_calculation_and_population_statistics():

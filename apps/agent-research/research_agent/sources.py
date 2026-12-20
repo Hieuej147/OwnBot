@@ -6,6 +6,8 @@ from ownbot_agent_kit.langgraph.inputs import conversation_namespace
 from .config import ResearchError
 from .fetch import public_url
 
+UNCHECKED_REPORT = "Tell the person that the claims were not independently checked."
+
 
 class SourceRegistry:
     def __init__(self):
@@ -39,7 +41,8 @@ class SourceRegistry:
         end = after + 20
         return {"sources": sources[after:end], "next_after": end if end < len(sources) else None}
 
-    async def save_report(self, runtime, title: str, markdown: str, cited_ids: list[str]) -> dict:
+    async def save_report(self, runtime, title: str, markdown: str, cited_ids: list[str],
+                          *, fact_checked: bool = False) -> dict:
         title, markdown = title.strip(), markdown.strip()
         if not title or len(title) > 300 or not markdown or len(markdown) > 40_000 or len(cited_ids) > 200:
             raise ResearchError("Use a title of up to 300 characters, Markdown of up to 40,000 characters, and at most 200 cited IDs.")
@@ -54,14 +57,18 @@ class SourceRegistry:
             raise ResearchError("The report cites a source ID that does not exist.")
         if not used <= set(cited_ids):
             raise ResearchError("Every source citation in the Markdown must be listed in cited_ids.")
-        report = {"title": title, "markdown": markdown, "cited_ids": list(dict.fromkeys(cited_ids))}
+        report = {"title": title, "markdown": markdown, "cited_ids": list(dict.fromkeys(cited_ids)),
+                  "fact_checked": fact_checked}
         namespace = conversation_namespace(runtime, "research_report")
         await runtime.store.aput(namespace, "latest", report)
-        return {"saved": True, "title": title, "cited_ids": report["cited_ids"]}
+        saved = {"saved": True, "title": title, "cited_ids": report["cited_ids"], "fact_checked": fact_checked}
+        if not fact_checked:
+            saved["instruction"] = UNCHECKED_REPORT
+        return saved
 
     async def read_report(self, runtime) -> dict:
         namespace = conversation_namespace(runtime, "research_report")
         item = await runtime.store.aget(namespace, "latest")
         if item is None:
             raise ResearchError("No report has been saved for this conversation.")
-        return item.value
+        return {**item.value, "fact_checked": item.value.get("fact_checked") is True}

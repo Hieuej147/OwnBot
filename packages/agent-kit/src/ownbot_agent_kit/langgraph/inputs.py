@@ -64,14 +64,14 @@ def model_inputs(
     return prompt, schemas
 
 
-async def answer_unknown_tool(request: ToolCallRequest, handler):
+async def answer_unknown_tool(request: ToolCallRequest, handler, *, message: str | None = None):
     """Run a call to a tool nobody offered as one that fails, so its error is streamed as a result too."""
     if request.tool is not None:
         return await handler(request)
     name = request.tool_call["name"]
 
     async def unavailable(**_):
-        raise ToolException(f"{name} is not a valid tool here. Use only the tools you were given.")
+        raise ToolException(message or f"{name} is not a valid tool here. Use only the tools you were given.")
 
     tool = StructuredTool.from_function(
         coroutine=unavailable, name=name, description="Unavailable", infer_schema=False,

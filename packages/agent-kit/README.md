@@ -67,7 +67,11 @@ Commands, file access, browsing, and long-running work are tools your agent runs
 
 Both graph paths put the agent's system prompt first and give it precedence. The model then receives host guidance, turn instructions, and separately quoted bot name, memories, skills, additional context entries, and summary data in that order. The model can use additional entries such as an A2UI catalog as reference data for tool arguments. A quiet SSE connection sends a keepalive comment every 15 seconds. The endpoint also serves `GET /health`.
 
+When a LangGraph run ends on a model request error, `RUN_ERROR` keeps the message `Agent run failed` and supplies a fixed reason code. The codes are `model_rate_limited` for HTTP 429, `model_access` for 401, 402, or 403, `model_rejected` for other 4xx responses, and `model_unavailable` for 5xx responses, timeouts, or connection failures. Other execution failures use `agent_failed`. The run log records the exception class, HTTP status when available, and reason code.
+
 ## Supply your own graph
+
+A run stops after 500 graph steps, and each subagent has the same limit. Pass `max_steps` to `LangGraphAdapter` to change it. A tool round takes several steps.
 
 Use the same model, settings, storage, and adapter. Create a `StateGraph(ChatState)` and add the kit's model and tool loop with `attach_host_tools`.
 

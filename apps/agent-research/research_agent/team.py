@@ -6,6 +6,8 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 
+from .config import ResearchError
+
 
 @dataclass(frozen=True, slots=True)
 class SubagentRole:
@@ -14,6 +16,16 @@ class SubagentRole:
     prompt_file: str
     tools: tuple[str, ...]
     model: BaseChatModel | None = None
+
+
+class FactCheckRefusal(AgentMiddleware):
+    async def aafter_model(self, state, runtime):
+        response = state["messages"][-1]
+        if (response.text.strip() == "CHECK_NOT_COMPLETED"
+                or response.additional_kwargs.get("refusal")
+                or any(block.get("type") == "refusal" for block in response.content_blocks)
+                or response.response_metadata.get("finish_reason") == "content_filter"):
+            raise ResearchError("The specialist did not complete its check.")
 
 
 class TeamBuilder:
@@ -32,7 +44,8 @@ class TeamBuilder:
                 name=role.name, description=role.description, mode="isolated",
                 system_prompt=shared + "\n\n" + (self._prompts / role.prompt_file).read_text(encoding="utf-8"),
                 model=role.model if role.model is not None else self._model,
-                tools=[self._tools[name] for name in role.tools], middleware=[self._errors],
+                tools=[self._tools[name] for name in role.tools],
+                middleware=[self._errors, FactCheckRefusal()] if role.name == "fact_checker" else [self._errors],
             )
             for role in roles
         ]

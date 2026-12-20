@@ -2,6 +2,8 @@
 
 Research Lead answers simple questions directly. For larger questions it plans, delegates independent work to named specialists, checks claims, and saves a cited report. It responds in the person's language. Search uses self-hosted SearXNG. Specialists can read public HTML, plain text, and PDFs, perform bounded arithmetic, and review a draft.
 
+Delegation uses `task` with a `subagent_type` and a `description`. A saved report records whether a fact checker completed a check during the current user turn. When no check completed, the agent is instructed to say that the claims were not independently checked. Reports saved before the field was introduced are treated as unchecked.
+
 ## Run
 
 Use Python 3.11–3.14 and uv. From this directory, install the locked wheels and copy the settings template.

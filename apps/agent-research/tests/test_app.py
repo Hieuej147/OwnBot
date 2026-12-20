@@ -10,6 +10,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langsmith import tracing_context
 from langsmith.run_trees import RunTree
 from langsmith.utils import tracing_is_enabled
+from openai import APIError
 import pytest
 
 from ownbot_agent_kit import AgentSettings
@@ -411,3 +412,222 @@ async def test_rotated_bearer_token_preserves_conversation_namespace():
         )
         assert deleted.status_code == 204
     assert await storage.store.aget((key, "deployment_test"), "record") is None
+
+
+async def test_specialist_called_as_tool_gets_repair_without_spending_budget():
+    async def specialist(messages, tools):
+        assert tools == ROLES["fact_checker"]
+        return AIMessage(content="One claim checked against the original study.")
+
+    async def leader(messages, tools):
+        last = messages[-1]
+        if not isinstance(last, ToolMessage):
+            return calls(call("fact_checker", "wrong", claims=["Claim"], task="Check it"))
+        if last.tool_call_id == "wrong":
+            assert last.status == "error"
+            assert 'Call task with subagent_type set to "fact_checker" and provide a description.' in last.content
+            assert "claims were not independently checked" in last.content
+            return calls(task("fact_checker"))
+        assert last.content == "One claim checked against the original study."
+        return AIMessage(content="Finished.")
+
+    async with client(leader, specialist=specialist, research=replace(ResearchSettings(), tasks=1)) as agent:
+        events = await post(agent)
+    assert_finished(events)
+    assert [event["name"] for event in events if event["type"] == "SUBAGENT_STARTED"] == ["fact_checker"]
+
+
+async def test_unknown_tool_keeps_the_usual_repair_message():
+    async def leader(messages, tools):
+        last = messages[-1]
+        if not isinstance(last, ToolMessage):
+            return calls(call("example_unknown", "unknown"))
+        assert last.status == "error"
+        assert json.loads(last.content)["error"] == "The tool rejected its arguments or is unavailable."
+        return AIMessage(content="Finished.")
+
+    async with client(leader) as agent:
+        assert_finished(await post(agent))
+
+
+@pytest.mark.parametrize("outcome", ["success", "failed", "refused"])
+async def test_report_records_only_a_successful_fact_check_from_this_turn(outcome):
+    check = task("fact_checker")
+    save = call("save_report", "save", title="Sample", markdown='{"keep":"this text"}', cited_ids="[]")
+    read = call("read_report", "read")
+    expected = outcome == "success"
+
+    async def specialist(messages, tools):
+        if outcome == "failed":
+            raise http_status(429)
+        if outcome == "refused":
+            return AIMessage(content="CHECK_NOT_COMPLETED")
+        return AIMessage(content="The study independently corroborates the claim.")
+
+    async def leader(messages, tools):
+        last = messages[-1]
+        if not isinstance(last, ToolMessage):
+            return calls(save) if last.id == NEXT_USER["id"] else calls(check)
+        if last.tool_call_id == "fact_checker":
+            assert (last.status == "success") == expected
+            if not expected:
+                assert "claims were not independently checked" in last.content
+            return calls(save)
+        if last.tool_call_id == "save":
+            saved = json.loads(last.content)
+            assert saved["saved"] and saved["cited_ids"] == []
+            assert ("instruction" in saved) == (not saved["fact_checked"])
+            return calls(read)
+        assert json.loads(last.content)["markdown"] == '{"keep":"this text"}'
+        return AIMessage(content="Finished.")
+
+    async with client(leader, specialist=specialist) as agent:
+        first = await post(agent)
+        assert_finished(first)
+        assert json.loads(outputs(first)["save"])["fact_checked"] is expected
+        assert json.loads(outputs(first)["read"])["fact_checked"] is expected
+        # The old fact-check result may still be in chat history.
+        second = await post(agent, messages=[USER, NEXT_USER], run="new-turn", thread="thread")
+    assert_finished(second)
+    assert json.loads(outputs(second)["save"])["fact_checked"] is False
+    assert json.loads(outputs(second)["read"])["fact_checked"] is False
+
+
+async def test_native_list_repair_revalidates_the_whole_argument_object():
+    async def specialist(messages, tools):
+        last = messages[-1]
+        if not isinstance(last, ToolMessage):
+            return calls(call("summarize_numbers", "bad", numbers='["private test value"]'))
+        if last.tool_call_id == "bad":
+            assert json.loads(last.content)["error"] == "Check tool arguments: numbers must be a list of numbers."
+            return calls(call("summarize_numbers", "good", numbers="[2,4]"))
+        assert json.loads(last.content)["mean"] == 3
+        return AIMessage(content="The mean is three.")
+
+    async def leader(messages, tools):
+        return AIMessage(content="Finished.") if isinstance(messages[-1], ToolMessage) else calls(task("data_analyst"))
+
+    async with client(leader, specialist=specialist) as agent:
+        assert_finished(await post(agent))
+
+
+def http_status(status):
+    request = httpx.Request("POST", "https://model.example")
+    return httpx.HTTPStatusError("private model text", request=request,
+                                 response=httpx.Response(status, request=request))
+
+
+@pytest.mark.parametrize(("status", "code"), [
+    (401, "model_access"), (402, "model_access"), (403, "model_access"),
+    (400, "model_rejected"), (503, "model_unavailable"),
+])
+async def test_concurrent_model_failures_keep_their_own_codes(status, code, caplog):
+    entered = {429: asyncio.Event(), status: asyncio.Event()}
+
+    async def leader(messages, tools):
+        current = int(messages[-1].content)
+        entered[current].set()
+        for gate in entered.values():
+            await gate.wait()
+        raise http_status(current)
+
+    async with client(leader) as agent:
+        rate, other = await asyncio.wait_for(asyncio.gather(
+            post(agent, messages=[{**USER, "content": "429"}], thread="rate"),
+            post(agent, messages=[{**USER, "content": str(status)}], thread="other"),
+        ), timeout=5)
+
+    assert rate[-1] == {"type": "RUN_ERROR", "message": "Agent run failed", "code": "model_rate_limited"}
+    assert other[-1] == {"type": "RUN_ERROR", "message": "Agent run failed", "code": code}
+    assert "private model text" not in json.dumps([rate, other]) + caplog.text
+    assert sum("Agent run failed: HTTPStatusError" in record.message for record in caplog.records) == 2
+    assert f"HTTP {status}) ({code})" in caplog.text
+
+
+async def test_a_recovered_model_error_and_a_tool_status_do_not_classify_the_run(caplog):
+    from langchain.agents import create_agent
+    from langchain.agents.middleware import AgentMiddleware
+    from langchain_core.tools import tool
+
+    from ownbot_agent_kit import create_app
+    from ownbot_agent_kit.langgraph import LangGraphAdapter
+
+    attempts = 0
+
+    class RetryModel(AgentMiddleware):
+        async def awrap_model_call(self, request, handler):
+            try:
+                return await handler(request)
+            except httpx.HTTPStatusError:
+                return await handler(request)
+
+    class ToolFailure(Exception):
+        status_code = 429
+
+    @tool
+    async def fail_tool():
+        """Fail with a sample tool exception."""
+        raise ToolFailure("private tool text")
+
+    async def leader(messages, tools):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise http_status(429)
+        return calls(call("fail_tool", "tool"))
+
+    storage = InMemoryStorage()
+    graph = create_agent(model=ScriptedModel(script=leader), middleware=[RetryModel()], tools=[fail_tool],
+                         checkpointer=storage.checkpointer, store=storage.store)
+    app = create_app(LangGraphAdapter(name="failure-test", graph=graph, storage=storage),
+                     settings=AgentSettings(token=TOKEN))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as agent:
+        events = await post(agent)
+
+    assert attempts == 2
+    assert events[-1] == {"type": "RUN_ERROR", "message": "Agent run failed", "code": "agent_failed"}
+    assert "ToolFailure (HTTP 429) (agent_failed)" in caplog.text
+    assert "private tool text" not in caplog.text + json.dumps(events)
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    ("429", "model_rate_limited"), (503, "model_unavailable"), ("context_length_exceeded", "agent_failed"), (None, "agent_failed"),
+])
+async def test_model_failure_reported_inside_the_stream(code, expected):
+    async def leader(messages, tools):
+        raise APIError("private model text", httpx.Request("POST", "https://model.example"), body={"code": code})
+
+    async with client(leader) as agent:
+        events = await post(agent)
+    assert events[-1] == {"type": "RUN_ERROR", "message": "Agent run failed", "code": expected}
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadTimeout, httpx.ConnectError])
+async def test_model_transport_failure_is_unavailable(failure):
+    async def leader(messages, tools):
+        raise failure("private transport detail")
+
+    async with client(leader) as agent:
+        events = await post(agent)
+    assert events[-1] == {"type": "RUN_ERROR", "message": "Agent run failed", "code": "model_unavailable"}
+
+
+async def test_a_long_run_outlasts_the_default_step_limit_of_the_protocol_library():
+    def rounds(messages):
+        return sum(isinstance(message, ToolMessage) for message in messages)
+
+    async def specialist(messages, tools):
+        done = rounds(messages)
+        return calls(call("list_sources", f"child-{done}")) if done < 15 else AIMessage(content="Checked.")
+
+    async def leader(messages, tools):
+        done = rounds(messages)
+        if done == 0:
+            return calls(task("fact_checker"))
+        return calls(call("list_sources", f"lead-{done}")) if done < 15 else AIMessage(content="Finished.")
+
+    async with client(leader, specialist=specialist) as agent:
+        events = await post(agent)
+    assert_finished(events)
+    assert outputs(events)["fact_checker"] == "Checked."
