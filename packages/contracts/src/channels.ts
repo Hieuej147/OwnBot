@@ -9,6 +9,8 @@ import { SkillApprovalPreviewSchema } from "./skills.ts";
 export const CHANNEL_NAME_MAX_LENGTH = 100;
 /** A channel can contain this many bot members. */
 export const CHANNEL_MEMBER_MAX = 10;
+export const CHANNEL_FETCH_FILE_TOOL = "channel_fetch_file";
+export const ChannelFetchFileInputSchema = z.object({ messageId: z.string().uuid(), artifactId: z.string().uuid() }).strict();
 export const CHANNEL_HISTORY_TOOL = "channel_history";
 export const CHANNEL_ASSIGN_TOOL = "channel_assign";
 export const CHANNEL_RESULT_TOOL = "channel_result";
@@ -58,6 +60,9 @@ const channelText = (max: number) => z.string().min(1).max(max).refine(
   "Enter text with visible content and no NUL character.",
 );
 
+const channelPaths = z.array(z.string().min(1).max(1_024).refine((path) => !path.includes("\0"))).max(ATTACHMENTS_MAX_COUNT).optional()
+    .describe("Workspace-relative files to attach to the post.");
+
 export const ChannelAssignInputSchema = z.object({
   recipientAgentId: z.string().uuid().describe("ID of the channel member who will take this work."),
   // Leave space for the recipient tag and the heading in the stored message.
@@ -68,15 +73,18 @@ export const ChannelAssignInputSchema = z.object({
   resources: ChannelTaskResourcesSchema.optional(),
   dependencies: z.array(z.string().uuid()).max(20).optional()
     .describe("IDs of tasks in this request that must settle before the assignment can start."),
+  paths: channelPaths,
 }).strict();
 
 export const ChannelResultInputSchema = z.object({
   text: z.string().min(1).max(CHANNEL_MESSAGE_MAX_CHARACTERS).refine((text) => text.trim().length > 0 && !text.includes("\0")).describe("Final result to report for the current task."),
+  paths: channelPaths,
 }).strict();
 
 export const ChannelReplyInputSchema = z.object({
   messageId: z.string().uuid().describe("ID of the channel message you are answering, from channel_history."),
   text: z.string().min(1).max(CHANNEL_REPLY_MAX_CHARACTERS).refine((text) => text.trim().length > 0 && !text.includes("\0")).describe("Text of your reply to the selected channel message."),
+  paths: channelPaths,
 }).strict();
 
 export const ChannelCancelInputSchema = z.object({ taskId: z.string().uuid().describe("Task ID returned by channel_assign or channel_transfer.") }).strict();
@@ -135,8 +143,7 @@ export const SendToChannelInputSchema = z.object({
   channelId: ChannelIdSchema.describe("ID of the destination channel from list_channels."),
   text: messageText.describe("Message to post for the channel members."),
   recipientAgentIds: agentIds.optional().describe("IDs of members to ask. Omit this field to let the channel route the message."),
-  paths: z.array(z.string().min(1).max(1_024).refine((path) => !path.includes("\0"))).max(ATTACHMENTS_MAX_COUNT).optional()
-    .describe("Workspace-relative files to attach to the post."),
+  paths: channelPaths,
 }).strict();
 
 export const CreateChannelBodySchema = z.object({ name: channelName, isolated: z.boolean().optional() }).strict();
@@ -373,9 +380,6 @@ export type UpdateChannelBody = z.infer<typeof UpdateChannelBodySchema>;
 export const ExecutionThreadChannelSchema = z.object({ channelId: ChannelIdSchema, channelName: z.string(), botId: z.string().uuid() }).strict().nullable();
 export type ExecutionThreadChannel = z.infer<typeof ExecutionThreadChannelSchema>;
 
-/** Most characters of a waiting call's arguments the group shows. */
-export const CHANNEL_WAITING_ARGUMENTS_MAX = 2_000;
-
 /**
  * A channel task can wait for a question, approval, or hand-off. The person can answer through
  * Approvals (POST /api/approvals/inbox/:interruptId/answer). When answerTogether is set, the
@@ -391,7 +395,7 @@ export const ChannelWaitingItemSchema = z.object({
   botId: z.string().uuid(),
   threadId: z.string().uuid(),
   toolName: z.string(),
-  /** The call's arguments as the model sent them (JSON text), cut to CHANNEL_WAITING_ARGUMENTS_MAX; null when not stored. */
+  /** The call's stored arguments as JSON text, or null when unavailable. */
   arguments: z.string().nullable(),
   message: z.string(),
   answerTogether: z.boolean(),

@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { type ActionPermit, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { ARTIFACT_TRANSFER_TIMEOUT_MS, ATTACH_FILES_TOOL, ATTACHMENTS_MAX_COUNT, AttachFilesArgsSchema, type Attachment, redactCliOutput, relativePathProblem } from "@ownbot/contracts";
-import { ArtifactError, getArtifactByOperation, listReplyAttachments, replyAttachmentOperationKey, RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
+import { ArtifactError, currentChannelTask, getAccessibleBot, getArtifactByOperation, getHostOwnerId, listReplyAttachments, replyAttachmentOperationKey, RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
 import { commitArtifactVersions, discardStagedArtifacts, stageArtifactVersion, type StagedArtifact } from "../../services/artifacts.ts";
 import { type AttachmentStorage } from "../../services/attachment-delivery.ts";
 import { SandboxBusyError } from "../../sandbox/lifecycle.ts";
@@ -27,8 +27,11 @@ export async function collectAttachments(
   const lease = effect?.lease;
   let path = paths[0]!;
   if (!store) throw refuses(path, "artifact storage is unavailable");
-  if (!sandbox) throw refuses(path, "this bot has no computer");
+  const bot = await getAccessibleBot(db, { userId, botId });
+  if (!bot || bot.runtimeKind === "agui_remote" || !sandbox) throw refuses(path, "this bot has no computer");
   if (!effect || !lease) throw refuses(path, "this send has no active run lease");
+  const maxBytes = storage.memberMaxBytes === undefined || (await getHostOwnerId(db)) === userId
+    ? storage.maxBytes : Math.min(storage.maxBytes, storage.memberMaxBytes);
   const staged: StagedArtifact[] = [];
   try {
     if (reply && (await listReplyAttachments(db, lease)).length + paths.length > ATTACHMENTS_MAX_COUNT) {
@@ -42,16 +45,19 @@ export async function collectAttachments(
         staged.push({ row: prior });
         continue;
       }
-      await sandbox.run({ userId, botId, threadId, runId, signal, ttlMs: ARTIFACT_TRANSFER_TIMEOUT_MS, reuseAgent: true }, permit, async (session) => {
-        const artifact = await stageArtifactVersion(store, {
-          userId, botId, channelId, operationKey, name: basename(path),
-          source: { threadId, runId, toolCallId }, lease, ...(reply ? { sniffImage: true } : {}), signal: session.context.signal,
-          bytes: async () => {
-            const { stream } = await session.provider.readFileBytes(session.computer, path, { maxBytes: storage.maxBytes }, permit, session.context);
-            return stream;
-          },
-        }, storage.maxBytes);
-        staged.push(artifact);
+      await sandbox.run({ userId, botId, threadId, runId, signal, ttlMs: ARTIFACT_TRANSFER_TIMEOUT_MS, reuseAgent: true, renewFileTransfer: true, runLease: lease }, permit, async (session) => {
+        const { stream, sizeBytes } = await session.provider.readFileBytes(session.computer, path, { maxBytes }, permit, session.context);
+        try {
+          const { input } = await stageArtifactVersion(store, {
+            userId, botId, channelId, operationKey, name: basename(path),
+            source: { threadId, runId, toolCallId }, lease, ...(reply ? { sniffImage: true } : {}), signal: session.context.signal,
+            bytes: stream, expectedBytes: sizeBytes,
+          }, maxBytes);
+          // The session signal ends with this callback. The commit below belongs to the run.
+          staged.push({ input: { ...input, signal } });
+        } finally {
+          if (!stream.locked) await stream.cancel().catch(() => {});
+        }
       });
     }
   } catch (error) {
@@ -89,6 +95,9 @@ export function createAttachFiles(storage: AttachmentStorage) {
       if (files.length) return { attached: files.map(({ name }) => name) };
     },
     async execute({ paths }, permit, context) {
+      if ((await currentChannelTask(context.db, context))?.resultMessageId) {
+        throw new ToolRefusedError("The group result was already published. Add attachments before calling channel_result.");
+      }
       context.redeem(permit);
       const files = await collectAttachments(paths, null, permit, context, storage, true);
       return { attached: files!.map(({ name }) => name) };

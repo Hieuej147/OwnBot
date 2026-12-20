@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { createHmac, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createServer, request, type ClientRequest, type IncomingMessage } from "node:http";
@@ -5,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import {
   DESKTOP_MAX_DOWNLOADS, DESKTOP_MAX_UPLOAD_FILES, workspaceUploadPath, type DesktopEnvelope,
 } from "../../../packages/contracts/src/sandbox-desktop.ts";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
+import { workspaceFreeBytes, workspaceReserveBytes } from "./workspace.ts";
 import { sameSecret } from "./authority.ts";
 import type { Workspace } from "./workspace.ts";
 
@@ -25,9 +26,9 @@ const downloadName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 
 export function createBrowserWorkspaceServer(workspace: Workspace, key: string, envelope: DesktopEnvelope, lifetime: AbortSignal) {
   const { operation, authority } = envelope;
+  const maxBytes = envelope.fileMaxBytes ?? Number.MAX_SAFE_INTEGER;
   const permitted = new Map<string, string>(operation.command === "act" ? operation.actions.flatMap((action, index) => action.kind === "upload"
     ? action.paths.map((path, file) => [`/${index}/${file}`, workspaceUploadPath(path)] as const) : []) : []);
-  let uploadBytes = 0;
   let downloadCount = 0;
   const credential = authorization(key, envelope);
   return createServer({ maxHeaderSize: 2048, headersTimeout: 2_000 }, async (req, res) => {
@@ -40,8 +41,7 @@ export function createBrowserWorkspaceServer(workspace: Workspace, key: string, 
       const path = permitted.get(req.url ?? "");
       if (req.method === "GET" && path !== undefined) {
         permitted.delete(req.url!);
-        const { size, stream } = workspace.download(path, OWNER_FILE_MAX_BYTES - uploadBytes);
-        uploadBytes += size;
+        const { size, stream } = workspace.download(path, maxBytes);
         res.writeHead(200, { "content-length": size });
         if (stream) await pipeline(stream, res, { signal: transfer });
         else res.end();
@@ -51,7 +51,7 @@ export function createBrowserWorkspaceServer(workspace: Workspace, key: string, 
       const length = req.headers["content-length"];
       const size = length === undefined ? NaN : Number(length);
       if (req.method === "PUT" && downloadName.test(name) && downloadCount < DESKTOP_MAX_DOWNLOADS &&
-          Number.isSafeInteger(size) && size >= 0 && size <= OWNER_FILE_MAX_BYTES) {
+          Number.isSafeInteger(size) && size >= 0 && size <= maxBytes) {
         downloadCount += 1;
         const output = `browser-${randomUUID()}-${name}`;
         await workspace.writeRaw(output, req.iterator({ destroyOnReturn: false }), size, transfer, {
@@ -106,10 +106,24 @@ export function browserWorkspace(key: string, envelope: DesktopEnvelope) {
       send(req);
     });
   return {
+    ...(envelope.fileMaxBytes === undefined ? {} : { maxBytes: envelope.fileMaxBytes }),
     async upload(index: number, file: number, destination: string, signal: AbortSignal) {
       if (file >= DESKTOP_MAX_UPLOAD_FILES) throw new Error("Workspace transfer refused");
       const res = await exchange("GET", `/${index}/${file}`, signal, (req) => req.end());
-      await pipeline(res, createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
+      const reserve = workspaceReserveBytes();
+      const size = Number(res.headers["content-length"]);
+      const directory = dirname(destination);
+      if (!Number.isSafeInteger(size) || size < 0 || workspaceFreeBytes(directory) < reserve + size) {
+        res.destroy();
+        throw new Error("Insufficient storage space for the browser upload.");
+      }
+      // The browser stages its own copy on the computer volume before attaching the file.
+      await pipeline(res, async function* (chunks) {
+        for await (const chunk of chunks) {
+          if (workspaceFreeBytes(directory) < reserve + chunk.length) throw new Error("Insufficient storage space for the browser upload.");
+          yield chunk;
+        }
+      }, createWriteStream(destination, { flags: "wx", mode: 0o600 }), { signal });
     },
     async download(source: string, name: string, size: number, signal: AbortSignal) {
       const res = await exchange("PUT", `/${name}`, signal, (req) => {

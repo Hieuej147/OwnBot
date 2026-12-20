@@ -1,5 +1,5 @@
 import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
-import { ARTIFACT_MAX_BYTES, ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
+import { ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
 import { DEV_USER_ID } from "./dev-identity.ts";
 import { SKILL_MAX_BYTES, type SkillApprovalPreview, type SkillFiles, type SkillGithubSource, type SkillSource } from "@ownbot/contracts";
@@ -1476,7 +1476,7 @@ export const artifacts = pgTable("artifacts", {
   channelId: uuid("channel_id"),
   name: text("name").notNull(),
   mediaType: text("media_type").$type<Attachment["mediaType"]>().notNull(),
-  sizeBytes: integer("size_bytes").notNull(),
+  sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
   sha256: text("sha256").notNull(),
   storageKey: text("storage_key").notNull(),
   sourceThreadId: uuid("source_thread_id"),
@@ -1500,7 +1500,7 @@ export const artifacts = pgTable("artifacts", {
   index("artifacts_pending_chat_upload_idx").on(table.createdAt, table.id).where(sql`${table.pendingChatUpload}`),
   check("artifacts_version_check", sql`${table.version} >= 1`),
   check("artifacts_root_check", sql`(${table.version} = 1) = (${table.familyId} = ${table.id})`),
-  check("artifacts_size_check", sql`${table.sizeBytes} between 0 and ${sql.raw(String(ARTIFACT_MAX_BYTES))}`),
+  check("artifacts_size_check", sql`${table.sizeBytes} >= 0`),
   check("artifacts_sha256_check", sql`${table.sha256} ~ '^[0-9a-f]{64}$'`),
   check("artifacts_name_check", sql`char_length(${table.name}) between 1 and 255`),
   check("artifacts_media_type_check", oneOf(table.mediaType, ARTIFACT_MEDIA_TYPES)),
@@ -1730,6 +1730,7 @@ export const channelMessages = pgTable("channel_messages", {
   authorName: text("author_name"),
   text: text("text").notNull(),
   attachments: jsonb("attachments").$type<Attachment[]>(),
+  sourceMessageIds: jsonb("source_message_ids").$type<string[]>(),
   kind: text("kind").$type<ChannelMessageKind>().notNull().default("message"),
   // The message this one replies to or answers, in the same channel.
   replyToMessageId: uuid("reply_to_message_id"),

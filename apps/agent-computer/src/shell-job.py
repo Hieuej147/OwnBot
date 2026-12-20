@@ -20,7 +20,8 @@ libc = ctypes.CDLL(None, use_errno=True)
 if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
     sys.exit(125)
 signal.signal(signal.SIGTERM, stop)
-child = subprocess.Popen(["/bin/bash", "--noprofile", "--norc", "-c", sys.argv[1]])
+child = subprocess.Popen(["/bin/bash", "--noprofile", "--norc", *sys.argv[1:]],
+                         pass_fds=(3,) if sys.argv[1] == "/proc/self/fd/3" else ())
 while not cancelled and child.poll() is None:
     time.sleep(0.02)
 

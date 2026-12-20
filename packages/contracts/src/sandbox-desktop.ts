@@ -93,6 +93,7 @@ export const desktopRoute = (operation: DesktopOperation): (typeof DESKTOP_ROUTE
 export const DesktopEnvelopeSchema = z.object({
   authority: SandboxAuthoritySchema,
   operation: DesktopOperationSchema,
+  fileMaxBytes: z.number().int().positive().safe().optional(),
   signature: z.string().regex(/^[0-9a-f]{64}$/),
 }).strict();
 export type DesktopEnvelope = z.infer<typeof DesktopEnvelopeSchema>;
@@ -114,7 +115,7 @@ const message = z.string().max(1024);
 
 export const DesktopDownloadSchema = z.union([
   z.object({ path: z.string().max(200), size: z.number().int().nonnegative() }).strict(),
-  z.object({ error: z.enum(["interrupted", "too_large", "failed"]) }).strict(),
+  z.object({ error: z.enum(["interrupted", "too_large", "insufficient_space", "failed"]) }).strict(),
 ]);
 const downloads = z.array(DesktopDownloadSchema).max(DESKTOP_MAX_DOWNLOADS).optional();
 export type DesktopDownload = z.infer<typeof DesktopDownloadSchema>;

@@ -70,7 +70,7 @@ const REQUEST_ERROR_STATUS = {
 } as const;
 
 export type RequestErrorCode = keyof typeof REQUEST_ERROR_STATUS;
-type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 411 | 413 | 429 | 502 | 503;
+type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 411 | 413 | 429 | 502 | 503 | 507;
 
 const MCP_SERVER_ERROR_STATUS: Readonly<Record<McpServerErrorCode, ErrorStatus>> = {
   not_found: 404,
@@ -177,7 +177,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
     return json(error.code === "voice_endpoint_not_allowed" ? 400 : 502, { error: error.code });
   }
   if (error instanceof ArtifactError) {
-    const status = { not_found: 404, storage_unavailable: 503, too_large: 413, too_many_files: 400, invalid_name: 400, unsupported_type: 400 } as const;
+    const status = { not_found: 404, storage_unavailable: 503, insufficient_space: 507, too_large: 413, too_many_files: 400, invalid_name: 400, unsupported_type: 400 } as const;
     return json(status[error.code], { error: error.code });
   }
   if (error instanceof ProviderSettingsError) {
@@ -228,7 +228,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
     return json(status[error.code], { error: error.code });
   }
   if (error instanceof SandboxScreenError) {
-    const status = { not_found: 404, screen_unavailable: 503, too_large: 413, busy: 409, provider_private_only: 409, backup_failed: 503 } as const;
+    const status = { not_found: 404, screen_unavailable: 503, too_large: 413, insufficient_space: 507, busy: 409, provider_private_only: 409, backup_failed: 503 } as const;
     return json(status[error.code], { error: error.code });
   }
   if (error instanceof TeachTaskError) {

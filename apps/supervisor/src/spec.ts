@@ -12,6 +12,7 @@ import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./re
 
 export interface SupervisorConfig {
   sessionCapacity?: number;
+  fileFreeSpaceReserveBytes?: number;
   /** Namespace of this deployment's resources: [a-z0-9-]{1,24}. */
   deployment: string;
   /** Pinned image reference (name@sha256:...): never pulled, never built here. */
@@ -250,11 +251,12 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     ...(desktop ? ["OWNBOT_MANAGED_DESKTOP=1"] : []),
     `HTTPS_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, `HTTP_PROXY=${SANDBOX_EGRESS_PROXY_URL}`, "NO_PROXY=",
   ];
+  const storageEnv = config.fileFreeSpaceReserveBytes === undefined ? [] : [`FILE_FREE_SPACE_RESERVE_BYTES=${config.fileFreeSpaceReserveBytes}`];
   const webEnv = webAccess ? ["OWNBOT_WEB_ACCESS=true"] : [];
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity })).digest("hex");
+  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity, ...(storageEnv.length ? { storageEnv } : {}) })).digest("hex");
   return {
     name: names.container,
     specHash,
@@ -264,7 +266,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       ...base,
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
-        ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
+        ...storageEnv, ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
         ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
         `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),
         // How the computer starts the provider CLI: no secret, the sign-in stays in the home volume.

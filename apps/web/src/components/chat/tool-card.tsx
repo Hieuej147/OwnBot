@@ -24,7 +24,7 @@ import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PR
 import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, readTaskCreateResult, reasoningFlags } from "@ownbot/client-core";
 import { ChatTaskCard } from "../tasks/chat-task-card";
 import { PlanPart } from "./plan-card";
-import { ApprovalDetails } from "../approvals/approval-details";
+import { ApprovalDetails, FullApprovalArguments } from "../approvals/approval-details";
 import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
 import { useNow } from "../../hooks/use-now";
 import { liveToolError } from "../../lib/chat/live-tool-errors";
@@ -327,6 +327,7 @@ function ApprovalActions({ part, onAnswered }: { part: ToolCallMessagePartProps;
   return (
     <div className="mt-2 flex flex-col gap-2">
       <ApprovalDetails details={details} />
+      {part.argsText && <FullApprovalArguments text={part.argsText} />}
       {/* An approval row: the question on the left, the answers on the right. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {part.approval?.prompt && <p className="min-w-0 grow basis-40 break-words">{part.approval.prompt}</p>}

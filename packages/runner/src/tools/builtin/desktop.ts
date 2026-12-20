@@ -1,3 +1,4 @@
+import { getHostOwnerId } from "@ownbot/db";
 import { SandboxUnavailableError, type ActionPermit } from "@ownbot/adapter-kit";
 import { checkWebUrl, SecretStoreError, webHost } from "@ownbot/adapters";
 import {
@@ -42,10 +43,14 @@ async function withSiteMemories(result: DesktopToolResult, context: ToolCallCont
   };
 }
 
-export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<WebsiteLoginStore, "fill">): RegisteredTool[] {
+export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<WebsiteLoginStore, "fill">, memberMaxBytes?: number): RegisteredTool[] {
   const dispatch = async (operation: ToolOperation, permit: ActionPermit, context: ToolCallContext,
-    { computer, provider, context: sandbox, markWorkspacePending }: ComputerSession): Promise<DesktopResult> => {
+    { computer, provider, context: computerContext, markWorkspacePending }: ComputerSession): Promise<DesktopResult> => {
     if (!provider.desktop) throw new SandboxUnavailableError();
+    const fileMaxBytes = (operation.command === "navigate" || operation.command === "act") &&
+      memberMaxBytes !== undefined && memberMaxBytes < Number.MAX_SAFE_INTEGER &&
+      (await getHostOwnerId(context.db)) !== context.userId ? memberMaxBytes : undefined;
+    const sandbox = fileMaxBytes === undefined ? computerContext : { ...computerContext, fileMaxBytes };
     if (operation.command !== "act") {
       if (operation.command === "navigate" || operation.command === "actions" || operation.command === "takeover" ||
           (operation.command === "observe" && operation.save)) await markWorkspacePending();

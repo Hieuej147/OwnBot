@@ -24,7 +24,7 @@ export function createAgentRenewal({ context, ttlMs, now, renewLease, stop, onUn
   const ended = () => context.signal.aborted || remaining() <= 0;
 
   return {
-    keepAlive(stdio: AgentStdioSession): void {
+    keepAlive(stdio: Pick<AgentStdioSession, "renewAuthority" | "stop">): void {
       if (started || context.signal.aborted) return;
       started = true;
       const renewAuthority = stdio.renewAuthority?.bind(stdio);

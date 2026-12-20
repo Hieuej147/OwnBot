@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ATTACHMENTS_MAX_COUNT, isArtifactImage, type Attachment } from "@ownbot/contracts";
+import { ATTACHMENTS_MAX_COUNT, ARTIFACT_INLINE_MAX_BYTES, isArtifactImage, type Attachment } from "@ownbot/contracts";
 import { chatUploadError, chatUploadSendStatus, checkChatUpload } from "@ownbot/client-core";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getChatUploadConfig, discardChatUpload, uploadChatFile } from "../../api/chat-uploads";
@@ -126,7 +126,7 @@ export function useAttachmentDraft(botId: string | undefined, threadId: string |
         const result = checkChatUpload(file.name, file.size, maxBytes);
         if ("error" in result) { errors.push(`${file.name}: ${result.error}`); continue; }
         next.push({ ...result.file, id: crypto.randomUUID(), file, state: "pending",
-          preview: isArtifactImage(result.file.mediaType) ? drafts.preview(file) : undefined });
+          preview: file.size <= ARTIFACT_INLINE_MAX_BYTES && isArtifactImage(result.file.mediaType) ? drafts.preview(file) : undefined });
       }
       drafts.write(key, { files: [...current.files, ...next], error: errors.join(" ") || undefined });
       for (const entry of next) drafts.start(key, botId, entry, maxBytes);

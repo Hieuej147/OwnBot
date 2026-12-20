@@ -27,6 +27,9 @@ The server resolves the key's user and their current role and resource grants on
 
 ## Client endpoints and contracts
 
+Use `GET /api/artifacts/uploads/config?limits=2` for the authenticated actor’s upload limit. A return value of `Number.MAX_SAFE_INTEGER` indicates that no configured byte cap applies, and `0` indicates that uploads are unavailable. The original config URL returns a limit compatible with older clients. Attachment sizes remain JSON numbers in the safe integer range. Downloads return a stream, and storage reserve failures for uploads return HTTP 507.
+
+
 Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a value matching
 `ProviderRetrySchema`. The optional attempt counts describe the provider's retry. Subsequent
 text, reasoning, tool, or terminal frames clear the status for that run.

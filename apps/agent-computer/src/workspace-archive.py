@@ -99,11 +99,22 @@ def finish_directory(fd, mode):
         os.close(fd)
 
 
+class InsufficientSpace(Exception):
+    pass
+
+
 def restore_workspace(root):
     root = os.open(root, DIRECTORY_FLAGS)
     stack = []
     legacy_directories = []
     writer = None
+    reserve = int(os.environ.get("FILE_FREE_SPACE_RESERVE_BYTES", 5 * 1024 ** 3))
+
+    def ensure_space(size):
+        space = os.fstatvfs(root)
+        if space.f_bavail * space.f_frsize < reserve + size:
+            raise InsufficientSpace()
+
     remaining = 0
     version = 1
     ended = False
@@ -119,6 +130,7 @@ def restore_workspace(root):
                 chunk = base64.b64decode(record["data"], validate=True)
                 if writer is None or not 0 < len(chunk) <= remaining:
                     raise ValueError()
+                ensure_space(len(chunk))
                 writer.write(chunk)
                 remaining -= len(chunk)
                 if remaining == 0:
@@ -159,6 +171,7 @@ def restore_workspace(root):
                     remaining = record["size"]
                     if type(remaining) is not int or remaining < 0:
                         raise ValueError()
+                    ensure_space(remaining)
                     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
                     writer = os.fdopen(os.open(name, flags, 0o600, dir_fd=parent), "wb")
                     os.fchmod(writer.fileno(), mode)
@@ -196,5 +209,7 @@ if __name__ == "__main__":
             restore_workspace("/workspace")
         else:
             sys.exit(1)
+    except InsufficientSpace:
+        sys.exit(4)
     except Exception:
         sys.exit(1)

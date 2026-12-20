@@ -2,7 +2,6 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { SCREEN_TTL_MS, ScreenActionSchema, ScreenInstanceSchema, ScreenModeSchema, ScreenTakeoverAnswerSchema } from "./sandbox-screen.ts";
 import { CaptureCommandSchema, TeachIdSchema } from "./teach-task.ts";
-import { OWNER_FILE_MAX_BYTES } from "./sandbox-owner.ts";
 
 const scope = z.object({
   userId: z.string().uuid(),
@@ -24,7 +23,7 @@ const claims = z.discriminatedUnion("purpose", [
   scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("terminal-relay") }).strict(),
   scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("owner-file"), operation: z.enum(["list", "download"]), pathHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("screenshot") }).strict(),
-  scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("owner-upload"), pathHash: z.string().regex(/^[a-f0-9]{64}$/), sizeBytes: z.number().int().min(0).max(OWNER_FILE_MAX_BYTES) }).strict(),
+  scope.merge(ScreenInstanceSchema).extend({ purpose: z.literal("owner-upload"), pathHash: z.string().regex(/^[a-f0-9]{64}$/), sizeBytes: z.number().int().min(0).safe() }).strict(),
   scope.pick({ userId: true, expiresAt: true }).extend({ purpose: z.literal("takeover-list") }).strict(),
 ]);
 export type ScreenClaims = z.infer<typeof claims>;

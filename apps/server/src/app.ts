@@ -161,7 +161,7 @@ export function createApp(deps: AppDeps): Hono {
   // The same sandbox tools as the workers offer (Always allow names them). The API never runs or reaps
   // computers; it only removes an idle one when its owner changes its network policy.
   const sandbox = deps.sandbox ?? sandboxLifecycle(deps.db, env.sandbox);
-  const attachmentStorage = { sandbox, store: deps.artifactStore, maxBytes: env.artifacts.artifactMaxBytes };
+  const attachmentStorage = { sandbox, store: deps.artifactStore, maxBytes: env.artifacts.artifactMaxBytes, memberMaxBytes: env.artifacts.memberFileMaxBytes };
   const composio = deps.composio ?? env.composio;
   const composioClient = composio ? createComposioClient(composio) : undefined;
   const memoryEmbedder = deps.memoryEmbedder ?? (env.memoryEmbeddings ? createMemoryEmbedder(env.memoryEmbeddings) : undefined);
@@ -240,7 +240,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
   app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
   app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
-  const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes);
+  const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes, env.artifacts.memberFileMaxBytes);
   app.route("/api/artifacts", artifactRoutes(artifacts));
   app.route("/api/bots/:botId/policy-rules", policyRuleRoutes(createPolicyRuleService({ db: deps.db, registry: toolSources.toolRegistry, connectorTools: toolSources.connectorTools })));
   app.route("/api/bots/:botId/memories", botMemoryRoutes(createBotMemoryService({ db: deps.db, semanticMemoryEnabled })));
@@ -253,7 +253,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/bots/:botId/mcp-servers", botMcpServerRoutes(mcpServers));
   const sandboxEgress = deps.sandboxEgress ?? { ceiling: env.sandbox.egressCeiling, available: env.sandbox.provider !== "none" };
   app.route("/api/bots/:botId/sandbox/egress", sandboxEgressRoutes(createSandboxEgressService({ db: deps.db, ...sandboxEgress, ...(sandbox ? { sandbox } : {}) })));
-  const sandboxScreen = deps.sandboxScreen ?? createSandboxScreenService(sandboxScreenForDb(deps.db));
+  const sandboxScreen = deps.sandboxScreen ?? createSandboxScreenService(sandboxScreenForDb(deps.db, undefined, env.artifacts.memberFileMaxBytes));
   app.route("/api/bots/:botId/sandbox/screen", sandboxScreenRoutes(sandboxScreen));
   app.route("/api/bots/:botId/sandbox", sandboxOwnerRoutes(sandboxScreen));
   app.route("/api/sandbox/takeovers", sandboxTakeoverRoutes(sandboxScreen));

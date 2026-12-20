@@ -6,7 +6,7 @@ import { boundChannelHistoryPage, channelHistoryMessagePart } from "./channel-hi
 function message(seq: number, text: string): ChannelMessageRow {
   return {
     id: `message-${seq}`, seq, text, userId: "owner", channelId: "group", authorKind: "bot", authorBotId: "bot",
-    attachments: null, authorUserId: null, authorName: "Member", kind: "message", replyToMessageId: null, createdAt: new Date(0),
+    sourceMessageIds: null, attachments: null, authorUserId: null, authorName: "Member", kind: "message", replyToMessageId: null, createdAt: new Date(0),
   };
 }
 
@@ -47,4 +47,11 @@ test("multibyte and escaped text stays within the tool result's byte cap", () =>
   expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
   const rest = channelHistoryMessagePart(control, first.nextOffset!);
   expect(first.message.text + rest.message.text).toBe(control.text);
+});
+
+test("history and single-message reads carry public attachment metadata", () => {
+  const file = { artifactId: crypto.randomUUID(), name: "report.md", mediaType: "text/markdown" as const, sizeBytes: 2_147_483_648 };
+  const row = { ...message(1, "Report"), attachments: [file] };
+  expect(channelHistoryMessagePart(row, 0).message.attachments).toEqual([file]);
+  expect(boundChannelHistoryPage([row], null, new Map()).messages[0]?.attachments).toEqual([file]);
 });

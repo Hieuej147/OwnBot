@@ -28,7 +28,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("artifact versions and cont
     actors = [userId];
     botId = (await createBot(handle.db, { userId, name: "Writer" })).id;
     directory = await mkdtemp(join(tmpdir(), "ownbot-artifacts-pg-"));
-    store = await LocalArtifactStore.open(directory);
+    store = await LocalArtifactStore.open(directory, 0);
     app = createApp({ db: handle.db, artifactStore: store });
   });
   afterEach(async () => {
@@ -55,6 +55,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("artifact versions and cont
     expect(await create("report.md", "channel", report, { channelId })).toMatchObject({ version: 1, channelId });
     expect(await rows()).toHaveLength(3);
     expect(await blobs()).toHaveLength(3);
+  });
+
+  test("stores and reads an artifact size above the signed 32-bit boundary", async () => {
+    const created = await create("large.txt", "bigint");
+    const sizeBytes = 2_147_483_648;
+    await handle.db.update(artifacts).set({ sizeBytes }).where(eq(artifacts.id, created.id));
+    expect((await rows())[0]).toMatchObject({ sizeBytes });
   });
 
   test("concurrent replays leave only the winning blob", async () => {

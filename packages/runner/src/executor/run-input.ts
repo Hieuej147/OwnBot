@@ -175,7 +175,7 @@ export function createRunInput(options: {
       const delivery = remote ? undefined : {
         db, storage: deps.attachmentStorage, scope: { ...actionScope, threadId: thread.id, runId }, signal,
         gateway: createActionGateway({ mode: "always_allow", policies: createDbPolicySource(db), audit: createDbAuditStore(db, deps.lease), verify: verifyLease }),
-        provider: input.bot.provider ?? undefined,
+        provider: input.bot.provider ?? undefined, runLease: deps.lease,
       };
       const store = deps.attachmentStorage?.store;
       const parts = shareFiles && store ? await remoteAttachmentParts(incoming.filter(({ id }) => byId.has(id)), {

@@ -230,7 +230,7 @@ export async function appendChannelMessage(
  */
 export async function writeChannelMessage(
   tx: DbTransaction, channel: Channel, actor: ChannelActor, text: string,
-  options: { kind?: ChannelMessageRow["kind"]; replyToMessageId?: string | null; handoff?: boolean; authorName?: string; attachments?: ChannelMessageRow["attachments"] } = {},
+  options: { kind?: ChannelMessageRow["kind"]; replyToMessageId?: string | null; handoff?: boolean; authorName?: string; attachments?: ChannelMessageRow["attachments"]; sourceMessageIds?: string[] } = {},
 ): Promise<ChannelMessageRow | undefined> {
   if (channel.userId !== actor.userId) return undefined;
   const [authorBot] = actor.kind !== "bot" ? [] : options.handoff
@@ -241,7 +241,7 @@ export async function writeChannelMessage(
     ? { authorKind: "person" as const, authorUserId: actor.userId, authorBotId: null, authorName: options.authorName ?? (await tx.select({ name: users.name }).from(users).where(eq(users.id, actor.userId)))[0]?.name ?? null }
     : { authorKind: "bot" as const, authorUserId: null, authorBotId: actor.botId, authorName: authorBot!.name };
   const seq = channel.nextMessageSeq + 1;
-  const [row] = await tx.insert(channelMessages).values({ channelId: channel.id, userId: actor.userId, seq, ...author, text, kind: options.kind ?? "message", replyToMessageId: options.replyToMessageId ?? null, attachments: options.attachments }).returning();
+  const [row] = await tx.insert(channelMessages).values({ channelId: channel.id, userId: actor.userId, seq, ...author, text, kind: options.kind ?? "message", replyToMessageId: options.replyToMessageId ?? null, attachments: options.attachments, sourceMessageIds: options.sourceMessageIds }).returning();
   await tx.update(channels).set({ nextMessageSeq: seq, updatedAt: new Date() }).where(and(eq(channels.id, channel.id), eq(channels.userId, actor.userId)));
   await publishChannelChange(tx, channel);
   channel.nextMessageSeq = seq;

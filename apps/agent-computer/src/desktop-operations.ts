@@ -1,6 +1,6 @@
 // Adapted from Rakazo (packages/adapters/src/browser/page-browser-session.ts), Apache-2.0. Modified by OwnBot contributors.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
@@ -8,7 +8,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { DESKTOP_PAGE_MAX_CONTROLS, DESKTOP_RESPONSE_LIMIT, workspaceUploadPath } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import type { DesktopOperation, DesktopResult, WebsiteLoginFill } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { openDesktopFill } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { trackBrowserDownloads, type BrowserResult } from "./browser-downloads.ts";
 import type { BrowserWorkspace } from "./browser-workspace.ts";
 
@@ -425,7 +424,7 @@ function browserOps(cdp: Cdp, key: string, protect: (value: string) => void, red
     targetId, sessionId, parentSession, requests: new Map(), activity: new Map(),
     call: (method, params = {}, signal) => cdp.call(method, params, sessionId, signal),
   });
-  const uploads = new Map<string, { timer: ReturnType<typeof setTimeout>; size: number }>();
+  const uploads = new Map<string, { timer: ReturnType<typeof setTimeout> }>();
   const removeUpload = (path: string) => {
     clearTimeout(uploads.get(path)?.timer);
     uploads.delete(path);
@@ -686,8 +685,6 @@ function browserOps(cdp: Cdp, key: string, protect: (value: string) => void, red
     const directory = mkdtempSync(join(staging, "uploads-"));
     try {
       const paths: string[] = [];
-      let size = 0;
-      const previous = [...uploads.values()].reduce((sum, entry) => sum + entry.size, 0);
       for (const [file, path] of action.paths.entries()) {
         const folder = join(directory, String(file));
         mkdirSync(folder, { mode: 0o700 });
@@ -695,8 +692,6 @@ function browserOps(cdp: Cdp, key: string, protect: (value: string) => void, red
         if (!name || name === "." || name === "..") return "refused";
         const destination = join(folder, name);
         await workspace.upload(index, file, destination, signal);
-        size += statSync(destination).size;
-        if (size + previous > OWNER_FILE_MAX_BYTES) return "refused";
         paths.push(destination);
       }
       const ready = await applyElement(target, objectId, input, signal);
@@ -704,7 +699,7 @@ function browserOps(cdp: Cdp, key: string, protect: (value: string) => void, red
       // Chromium retains the path for later submission. Hold the private copy for a bounded time.
       const timer = setTimeout(() => removeUpload(directory), 5 * 60_000);
       timer.unref();
-      uploads.set(directory, { timer, size });
+      uploads.set(directory, { timer });
       await target.call("DOM.setFileInputFiles", { objectId, files: paths }, signal);
       return "done";
     } catch (error) {

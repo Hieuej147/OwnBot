@@ -414,11 +414,10 @@ test("the Files tab opens previews inside the overlay and offers eligible downlo
     expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/bots/bot/sandbox/files/download?path=nested+folder%2Fbytes+%2B+%25.bin&preview=1", expect.anything());
     expect(preview.textContent).toContain("This file type cannot be previewed.");
     await click(button(preview, "Close"));
-    expect(dialog.textContent).toContain("Over 25 MB");
     await click(button(dialog, "Preview large"));
     const largePreview = dialog.querySelector<HTMLElement>('[role="dialog"]:not([data-ending-style])')!;
-    expect(largePreview.textContent).toContain("This file exceeds the 25 MB download limit.");
-    expect(dialog.querySelector("a[download]")).toBeNull();
+    expect(largePreview.textContent).toContain("Preview unavailable. Use Download to save the file.");
+    expect(largePreview.querySelector("a[download]")?.getAttribute("aria-label")).toBe("Download large");
     expect(fetch).toHaveBeenCalledOnce();
     await click(button(largePreview, "Close"));
     await click(button(dialog, "Up"));

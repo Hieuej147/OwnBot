@@ -28,6 +28,7 @@ function textPrefix(text: string, characters: number, bytes: number): string {
 function messageEntry(row: ChannelMessageRow, text: string) {
   return {
     id: row.id, seq: row.seq, author: textPrefix(row.authorName ?? "Person", 1_000, 3_002), authorKind: row.authorKind, text,
+    ...(row.attachments?.length ? { attachments: row.attachments } : {}),
     ...(row.replyToMessageId ? { replyToMessageId: row.replyToMessageId } : {}),
   };
 }

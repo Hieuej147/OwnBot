@@ -12,7 +12,7 @@ import { Button } from "../ui/button";
 import { SettingsGroup } from "../ui/settings-rows";
 import { QuestionCard } from "./question-card";
 import { ConfirmCard } from "./confirm-card";
-import { ApprovalDetails } from "./approval-details";
+import { ApprovalDetails, FullApprovalArguments } from "./approval-details";
 import { SkillPackageDetails } from "../skills/skill-package-details";
 
 type AllowTool = ReturnType<typeof useApprovalInbox>["allowTool"];
@@ -81,6 +81,7 @@ function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool 
         {item.skillPreview && <div className="mt-2"><SkillPackageDetails {...item.skillPreview} /></div>}
         {details.length > 0 ? <ApprovalDetails details={details} />
           : (item.live || item.toolName === "run_command" || item.toolName === SECRET_REQUEST_TOOL) && item.arguments && <ApprovalArguments toolName={item.toolName} raw={item.arguments} />}
+        {item.arguments && <FullApprovalArguments text={item.arguments} />}
         {failure && <p role="alert" className="mt-2 text-xs">{failure === "not_saved"
           ? "Always allow could not be saved. Try again."
           : "Always allow was saved. Try sending your answer again."}</p>}

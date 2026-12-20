@@ -14,7 +14,8 @@ import type { ThreadEventInput } from "./events.ts";
 import { cancelBackgroundJob, deferBackgroundJob, deferBusyBackgroundJob, lockCurrentBackgroundJob, stageBackgroundJob, wakeRoutineCapacityWaiters, wakeStoppedRoutineWaiter } from "./job-outbox.ts";
 import { checkBotHookRunSource } from "./inbound-authorization.ts";
 import { checkMessagingRunSource } from "./messaging-authorization.ts";
-import { hasRunLease, ownedRun } from "./run-fence.ts";
+import { hasRunLease, ownedRun, RunLeaseLostError } from "./run-fence.ts";
+export { RunLeaseLostError } from "./run-fence.ts";
 import { stageRunOutcome } from "./run-outcome.ts";
 import { settleTaskContinuation } from "./task-continuations.ts";
 import { releaseChatSteers } from "./chat-queue.ts";
@@ -94,10 +95,6 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     if (claimed) await publishThreadBotChange(tx, scope);
     return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : deferForThread();
   });
-}
-
-export class RunLeaseLostError extends Error {
-  constructor() { super("Run lease is no longer current"); this.name = "RunLeaseLostError"; }
 }
 
 export class RunStopRequestedError extends Error {

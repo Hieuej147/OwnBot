@@ -29,6 +29,6 @@ export function loadHostEnv(): void {
 }
 
 export function loadSupervisorEnv(): void {
-  if (exists(rootEnv)) loadSelectedEnv(rootEnv, (name) => supervisorOnly(name) || name === "SANDBOX_SCREEN_KEY" || name === "SANDBOX_MAX_SESSIONS");
+  if (exists(rootEnv)) loadSelectedEnv(rootEnv, (name) => supervisorOnly(name) || name === "SANDBOX_SCREEN_KEY" || name === "SANDBOX_MAX_SESSIONS" || name === "FILE_FREE_SPACE_RESERVE_BYTES");
   if (exists(legacySupervisorEnv)) loadEnvFile(legacySupervisorEnv);
 }

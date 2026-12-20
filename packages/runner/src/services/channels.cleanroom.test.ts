@@ -11,7 +11,7 @@ test("a continuation receives attributed history, its reply target and dependenc
   const earlier = {
     id: crypto.randomUUID(), seq: 5, createdAt: new Date("2030-02-01T04:00:00Z"),
     channelId: channel.id, userId, authorKind: "person" as const, authorUserId: userId,
-    authorBotId: null, authorName: null, attachments: null, text: "Start an inventory.", kind: "message" as const, replyToMessageId: null,
+    authorBotId: null, authorName: null, sourceMessageIds: null, attachments: null, text: "Start an inventory.", kind: "message" as const, replyToMessageId: null,
   };
   const request = { ...earlier, seq: 8, id: crypto.randomUUID(), text: `${mentionTag(recipient.name, recipient.botId)} Check the count.`, replyToMessageId: earlier.id };
   const context: ChannelTaskContext = {

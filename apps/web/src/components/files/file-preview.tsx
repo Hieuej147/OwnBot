@@ -84,7 +84,7 @@ function PreviewContent({ file }: { file: PreviewFile }) {
       </a>}
     </header>
     <div className="min-h-0 overflow-auto p-4">
-      {path ? <PreviewBody name={file.name} preview={preview} /> : <p>This file exceeds the 25 MB download limit.</p>}
+      {path ? <PreviewBody name={file.name} preview={preview} /> : <p>Preview unavailable. Use Download to save the file.</p>}
     </div>
   </>;
 }

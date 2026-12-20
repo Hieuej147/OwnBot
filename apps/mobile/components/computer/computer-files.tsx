@@ -1,4 +1,4 @@
-import { OWNER_FILE_MAX_BYTES, type BotOverview } from "@ownbot/contracts";
+import { MOBILE_WORKSPACE_DOWNLOAD_MAX_BYTES, type BotOverview } from "@ownbot/contracts";
 import { shareAsync } from "expo-sharing";
 import { useState } from "react";
 import { RefreshControl, ScrollView, Text } from "react-native";
@@ -41,7 +41,7 @@ export function ComputerFiles({ bot }: { bot: BotOverview }) {
     {isError && <><Text accessibilityRole="alert" className="text-destructive">Could not list this folder.</Text><Button label="Retry" secondary onPress={() => { void refetch(); }} /></>}
     {data?.entries.length === 0 && <Text className="text-muted-foreground">This folder is empty.</Text>}
     {!!data?.entries.length && <RowGroup>{data.entries.map(({ path: name, type, size }) => {
-      const tooLarge = (size ?? 0) > OWNER_FILE_MAX_BYTES;
+      const tooLarge = (size ?? 0) > MOBILE_WORKSPACE_DOWNLOAD_MAX_BYTES;
       const busy = opening === [...folder, name].join("/");
       return <Row key={name} icon={type === "directory" ? "folder" : "file"} label={name} disabled={type === "other" || tooLarge || busy}
         detail={busy ? "Downloading…" : tooLarge ? "Too large to open here" : size === undefined ? undefined : formatSize(size)}

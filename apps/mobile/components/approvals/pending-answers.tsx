@@ -137,6 +137,9 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
               <Text className="text-xs text-muted-foreground">{label}</Text>
               <Text selectable className="text-foreground">{value}</Text>
             </View>) : args && <CodeBlock code={formatArguments(args)} language="Arguments" wrap />}
+            {args && details.length > 0 && <Disclosure label={`Full tool arguments (${new TextEncoder().encode(args).length.toLocaleString()} bytes)`}>
+              <Text selectable className="text-foreground">{args}</Text>
+            </Disclosure>}
             {skill && <Disclosure label={`Skill details · ${skill.name}`}>
               <View className="gap-1.5">
                 <Text selectable className="text-foreground">{skill.description}</Text>

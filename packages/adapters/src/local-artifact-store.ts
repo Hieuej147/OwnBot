@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { access, lstat, mkdir, open, rename, rm, statfs } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { type ArtifactStore, ArtifactTooLargeError } from "@ownbot/adapter-kit";
-import { ARTIFACT_MAX_BYTES } from "@ownbot/adapter-kit";
+import {
+  ARTIFACT_MAX_BYTES, type ArtifactStore, ArtifactSpaceError, ArtifactTooLargeError, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileByteSetting,
+} from "@ownbot/adapter-kit";
 
 function uuid(value: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
@@ -23,51 +24,78 @@ async function requireDirectory(path: string): Promise<void> {
 }
 
 export class LocalArtifactStore implements ArtifactStore {
-  private constructor(private readonly root: string) {}
+  private reserved = 0;
+  private constructor(
+    private readonly root: string,
+    private readonly reserveBytes: number,
+    private readonly freeBytes: () => Promise<number>,
+  ) {}
 
-  static async open(root: string): Promise<LocalArtifactStore> {
+  static async open(root: string, reserveBytes = DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, freeBytes?: () => Promise<number>): Promise<LocalArtifactStore> {
     const absolute = resolve(root);
     await mkdir(absolute, { recursive: true, mode: 0o700 });
     await requireDirectory(absolute);
     await access(absolute, constants.R_OK | constants.W_OK | constants.X_OK);
-    return new LocalArtifactStore(absolute);
+    return new LocalArtifactStore(absolute, reserveBytes, freeBytes ?? (async () => {
+      const { bavail, bsize } = await statfs(absolute);
+      return bavail * bsize;
+    }));
   }
 
-  async put({ userId, bytes, maxBytes }: Parameters<ArtifactStore["put"]>[0]) {
+  async put({ userId, bytes, maxBytes, expectedBytes, signal }: Parameters<ArtifactStore["put"]>[0]) {
     const dir = join(this.root, uuid(userId));
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await requireDirectory(dir);
     const storageKey = randomUUID();
     const tmp = join(dir, `.tmp-${storageKey}`);
-    const fd = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    const hash = createHash("sha256");
-    const head = new Uint8Array(512);
-    let sizeBytes = 0;
+    let reservation = expectedBytes ?? 0;
+    if (reservation > maxBytes) throw new ArtifactTooLargeError();
+    if (await this.freeBytes() < this.reserveBytes + this.reserved + reservation) throw new ArtifactSpaceError();
+    this.reserved += reservation;
     try {
+      const fd = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      const hash = createHash("sha256");
+      const head = new Uint8Array(512);
+      let sizeBytes = 0;
       try {
-        for await (const chunk of bytes) {
-          const next = sizeBytes + chunk.length;
-          if (next > Math.min(maxBytes, ARTIFACT_MAX_BYTES)) throw new ArtifactTooLargeError();
-          if (sizeBytes < head.length) head.set(chunk.subarray(0, head.length - sizeBytes), sizeBytes);
-          hash.update(chunk);
-          let offset = 0;
-          while (offset < chunk.length) {
-            const written = await fd.write(chunk, offset, chunk.length - offset);
-            if (written.bytesWritten === 0) throw new Error("Artifact write made no progress");
-            offset += written.bytesWritten;
+        try {
+          for await (const chunk of bytes) {
+            signal?.throwIfAborted();
+            const next = sizeBytes + chunk.length;
+            if (next > (expectedBytes ?? maxBytes) || next > maxBytes) throw new ArtifactTooLargeError();
+            if (sizeBytes < head.length) head.set(chunk.subarray(0, head.length - sizeBytes), sizeBytes);
+            hash.update(chunk);
+            let offset = 0;
+            while (offset < chunk.length) {
+              const length = Math.min(64 * 1024, chunk.length - offset);
+              const extra = Math.max(0, length - reservation);
+              if (await this.freeBytes() < this.reserveBytes + this.reserved + extra) throw new ArtifactSpaceError();
+              this.reserved += extra;
+              reservation += extra;
+              const written = await fd.write(chunk, offset, length);
+              if (written.bytesWritten === 0) throw new Error("Artifact write made no progress");
+              this.reserved -= written.bytesWritten;
+              reservation -= written.bytesWritten;
+              offset += written.bytesWritten;
+            }
+            sizeBytes = next;
           }
-          sizeBytes = next;
+          signal?.throwIfAborted();
+          if (expectedBytes !== undefined && sizeBytes !== expectedBytes) throw new Error("Incomplete artifact upload");
+          await fd.sync();
+        } finally {
+          await fd.close();
         }
-        await fd.sync();
-      } finally {
-        await fd.close();
+        signal?.throwIfAborted();
+        await rename(tmp, join(dir, storageKey));
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw error;
       }
-      await rename(tmp, join(dir, storageKey));
-    } catch (error) {
-      await rm(tmp, { force: true }).catch(() => {});
-      throw error;
+      return { storageKey, sizeBytes, sha256: hash.digest("hex"), head: head.subarray(0, sizeBytes) };
+    } finally {
+      this.reserved -= reservation;
     }
-    return { storageKey, sizeBytes, sha256: hash.digest("hex"), head: head.subarray(0, sizeBytes) };
   }
 
   async get({ userId, storageKey }: Parameters<ArtifactStore["get"]>[0]) {
@@ -106,17 +134,17 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 }
 
-export async function openArtifactStore(settings: { artifactsDir: string }): Promise<LocalArtifactStore | undefined> {
-  return LocalArtifactStore.open(settings.artifactsDir).catch(() => undefined);
+export async function openArtifactStore(settings: { artifactsDir: string; fileFreeSpaceReserveBytes?: number }): Promise<LocalArtifactStore | undefined> {
+  return LocalArtifactStore.open(settings.artifactsDir, settings.fileFreeSpaceReserveBytes).catch(() => undefined);
 }
 
 export function readArtifactSettings(source: NodeJS.ProcessEnv) {
-  const max = Number(source.ARTIFACT_MAX_BYTES ?? ARTIFACT_MAX_BYTES);
-  if (!Number.isSafeInteger(max) || max < 1 || max > ARTIFACT_MAX_BYTES) {
-    throw new Error(`ARTIFACT_MAX_BYTES must be between 1 and ${ARTIFACT_MAX_BYTES}`);
-  }
+  const max = fileByteSetting(source.ARTIFACT_MAX_BYTES, ARTIFACT_MAX_BYTES, "ARTIFACT_MAX_BYTES");
+  if (!max) throw new Error("ARTIFACT_MAX_BYTES must be positive when set");
   return {
     artifactsDir: resolve(fileURLToPath(new URL("../../../", import.meta.url)), source.ARTIFACTS_DIR?.trim() || "data/artifacts"),
     artifactMaxBytes: max,
+    memberFileMaxBytes: fileByteSetting(source.MEMBER_FILE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, "MEMBER_FILE_MAX_BYTES") || ARTIFACT_MAX_BYTES,
+    fileFreeSpaceReserveBytes: fileByteSetting(source.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES"),
   };
 }

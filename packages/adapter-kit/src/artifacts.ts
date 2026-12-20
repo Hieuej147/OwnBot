@@ -1,5 +1,5 @@
 export interface ArtifactStore {
-  put(input: { userId: string; bytes: AsyncIterable<Uint8Array>; maxBytes: number }): Promise<{
+  put(input: { userId: string; bytes: AsyncIterable<Uint8Array>; maxBytes: number; expectedBytes?: number; signal?: AbortSignal }): Promise<{
     storageKey: string; sizeBytes: number; sha256: string; head: Uint8Array;
   }>;
   get(input: { userId: string; storageKey: string }): Promise<{ sizeBytes: number; stream: ReadableStream<Uint8Array> } | null>;
@@ -14,4 +14,13 @@ export class ArtifactTooLargeError extends Error {
   }
 }
 
-export { ARTIFACT_MAX_BYTES, ARTIFACT_TRANSFER_TIMEOUT_MS } from "@ownbot/contracts";
+export {
+  ARTIFACT_MAX_BYTES, ARTIFACT_TRANSFER_TIMEOUT_MS, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileByteSetting, fileTransferIdle,
+} from "@ownbot/contracts";
+
+export class ArtifactSpaceError extends Error {
+  constructor() {
+    super("The transfer would exceed the storage free-space reserve.");
+    this.name = "ArtifactSpaceError";
+  }
+}

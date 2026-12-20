@@ -3,9 +3,9 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   backgroundJobKey, CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_MEMORY_LIMIT, CHANNEL_PARALLEL_LIMIT, CHANNEL_REPLY_LIMIT, ChannelHistorySchema, ChannelMemoryListSchema, ChannelMemorySchema, ChannelRecordSchema, ChannelTaskSchema, mentionTag, SendChannelMessageResultSchema,
-  type BackgroundJob, type ChannelTask,
+  type BackgroundJob, type ChannelTask, type Attachment,
 } from "@ownbot/contracts";
-import { offerDueSchedule, scheduleFires, schedules, channels, listChannelMessages, saveChannelSummary, addChannelMember, archiveBot, assignChannelSubtask, assignChannelTask, channelSends, channelTasks, createBot, createChannel, handoffToChannel, listChannelsForBot, listChannelMemories, forgetChannelMemory, saveChannelMemory, postChannelResult, replyInChannel, transferChannelTask, cancelOwnedChannelWork, createDb, deleteUsersByIds, getRunForThreadUser, jobOutbox, lockChannel, users, writeChannelMessage, type DatabaseHandle } from "@ownbot/db";
+import { artifacts, loadExecutionIntent, removeChannelMember, replyAttachmentOperationKey, offerDueSchedule, scheduleFires, schedules, channels, listChannelMessages, saveChannelSummary, addChannelMember, archiveBot, assignChannelSubtask, assignChannelTask, channelSends, channelTasks, createBot, createChannel, handoffToChannel, listChannelsForBot, listChannelMemories, forgetChannelMemory, saveChannelMemory, postChannelResult, replyInChannel, transferChannelTask, cancelOwnedChannelWork, createDb, deleteUsersByIds, getRunForThreadUser, jobOutbox, lockChannel, users, writeChannelMessage, type DatabaseHandle } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
@@ -14,7 +14,7 @@ import { readChannelToolHistory } from "@ownbot/runner/services/channel-history.
 import { createChannelTool, updateChannelTool } from "@ownbot/runner/tools/builtin/channel-settings.ts";
 import { createScheduleService } from "@ownbot/runner/services/schedules.ts";
 import { nextRoutineRun } from "@ownbot/runner/services/schedule-timing.ts";
-import { sendToChannel } from "@ownbot/runner/tools/builtin/channel.ts";
+import { channelResult, createChannelFetchFile, sendToChannel } from "@ownbot/runner/tools/builtin/channel.ts";
 /** The group data of a member's turn input: the JSON line after its marker. */
 const packetData = (turn: string) => JSON.parse(turn.slice(turn.indexOf(CHANNEL_DATA_MARKER) + CHANNEL_DATA_MARKER.length + 1).split("\n")[0]!);
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
@@ -402,6 +402,62 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("TeamBot: one composer, rou
     expect(await postChannelResult(handle.db, { userId, taskId: part.id, runId: reviewed.runId!, text: "Again" })).toEqual({ status: "not_running" });
   });
 
+  test("a continuation receives earlier part files and a replay preserves the published attachments", async () => {
+    const { channel, bots: [lead, first, second] } = await channelWith("Lead", "First", "Second");
+    const { handlers } = await emulated([answer("Delegated."), answer("First done."), answer("Second done.")]);
+    const sent = await send(channel.id, `${mentionTag("Lead", lead!.id)} combine the parts`);
+    const parent = await dispatch(handlers, sent.tasks[0]!);
+    const earlier = await givePart(parent, first!.id);
+    const later = await givePart(parent, second!.id);
+    await finish(handlers, parent);
+    const admitted = await dispatch(handlers, earlier);
+    const scope = { userId, threadId: admitted.executionThreadId!, runId: admitted.runId! };
+    const makeFile = async (name: string, operationKey: string): Promise<Attachment> => {
+      const id = crypto.randomUUID();
+      await handle.db.insert(artifacts).values({
+        id, familyId: id, version: 1, userId, botId: first!.id, name, sizeBytes: 3, mediaType: "text/plain",
+        sha256: "a".repeat(64), storageKey: id, operationKey, sourceThreadId: scope.threadId, sourceRunId: scope.runId,
+      });
+      return { artifactId: id, name, sizeBytes: 3, mediaType: "text/plain" };
+    };
+    const attached = await makeFile("attached.txt", replyAttachmentOperationKey(crypto.randomUUID(), 0));
+    const requested = await makeFile("part.txt", "result-path");
+    const input = { userId, taskId: admitted.id, runId: scope.runId, text: "Result with files", attachments: [requested] };
+    const posted = await postChannelResult(handle.db, input);
+    expect(posted).toMatchObject({ status: "posted" });
+    if (posted.status !== "posted") throw new Error("Expected a posted result");
+    // The message committed, but the worker has yet to record the tool effect.
+    expect(await channelResult.recoverCommitted!({ ...scope, db: handle.db } as never, {} as never))
+      .toMatchObject({ messageId: posted.messageId });
+    expect(await postChannelResult(handle.db, input)).toEqual({ status: "replayed", messageId: posted.messageId });
+    const member = { kind: "bot" as const, userId, botId: lead!.id };
+    expect(await readChannelToolHistory(handle.db, member, channel.id, { messageId: posted.messageId }))
+      .toMatchObject({ message: { attachments: [attached, requested] } });
+    const fetchFile = createChannelFetchFile({ maxBytes: 10 });
+    const context = { ...scope, db: handle.db, botId: first!.id };
+    await expect(fetchFile.execute({ messageId: posted.messageId, artifactId: crypto.randomUUID() }, {} as never, context as never))
+      .rejects.toThrow("The requested group file is unavailable.");
+    const stranger = await seedActor(handle.db);
+    strangers.push(stranger);
+    const privateGroup = await createChannel(handle.db, { userId: stranger, name: "Private" });
+    const foreign = await createChannelService(handle.db).postNote({ kind: "person", userId: stranger }, privateGroup.id, "Private message");
+    for (const messageId of [crypto.randomUUID(), foreign.id]) {
+      await expect(fetchFile.execute({ messageId, artifactId: attached.artifactId }, {} as never, context as never))
+        .rejects.toThrow("The requested group file is unavailable.");
+    }
+    await finish(handlers, admitted);
+    await complete(handlers, later);
+    const continuation = (await tasksOf()).find((task) => task.kind === "continuation")!;
+    const resume = await dispatch(handlers, await taskById(channel.id, continuation.id));
+    const intent = await loadExecutionIntent(handle.db, { userId, threadId: resume.executionThreadId!, runId: resume.runId! });
+    expect(intent?.userMessages[0]?.attachments).toEqual([attached, requested]);
+    expect((await history(channel.id)).filter((message) => message.id === posted.messageId)).toMatchObject([{ attachments: [attached, requested] }]);
+
+    await removeChannelMember(handle.db, { userId, channelId: channel.id, botId: first!.id });
+    expect(await readChannelToolHistory(handle.db, { ...member, botId: first!.id }, channel.id, { messageId: posted.messageId }))
+      .toBeUndefined();
+  });
+
   test("channel_reply asks another member in one turn; the member answers the reply and the asker continues; two replies per request", async () => {
     vi.stubEnv("TOOL_POLICY_MODE", "always_allow");
     onTestFinished(() => { vi.unstubAllEnvs(); });
@@ -537,7 +593,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("TeamBot: one composer, rou
     const reviewed = await complete(handlers, await taskById(channel.id, reviewTask.id));
     expect(reviewed.status).toBe("completed");
     const turn = (emulator.requests[1]!.body as { messages: SentMessage[] }).messages.filter((message) => message.role === "user").at(-1)!.content as string;
-    expect(packetData(turn).partsThisWaitedFor).toEqual([{ member: "Writer", status: "completed", answer: "Cinderella draft." }]);
+    expect(packetData(turn).partsThisWaitedFor).toEqual([{ member: "Writer", status: "completed", answer: "Cinderella draft.", messageId: expect.any(String), attachments: [] }]);
     // The turn speaks to the member, keeps the work in the group, and carries who asked and the expected result.
     expect(turn).toMatch(/^Take this group turn as the member identified by recipient/);
     expect(turn).toContain("Keep member collaboration in this group.");

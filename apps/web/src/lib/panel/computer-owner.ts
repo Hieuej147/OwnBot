@@ -20,8 +20,9 @@ export function useWorkspaceFiles(botId: string, path: string, enabled = true) {
 }
 
 export function workspaceUploadError(error: unknown) {
-  return error instanceof ApiError && error.status === 413
-    ? "Files must be 25 MB or smaller."
+  return error instanceof ApiError && error.status === 507
+    ? "There is insufficient workspace storage for this file."
+    : error instanceof ApiError && error.status === 413 ? "The file exceeds the upload limit for this account."
     : "Could not upload the file. Check that you still have control and the name is available.";
 }
 

@@ -1,0 +1,2 @@
+ALTER TABLE "audit_events" DROP CONSTRAINT "audit_events_decision_source_check";--> statement-breakpoint
+ALTER TABLE "audit_events" ADD CONSTRAINT "audit_events_decision_source_check" CHECK ("audit_events"."decision_source" in ('boundary', 'safety', 'sandbox_commands', 'team_rule', 'rule', 'auto_review', 'ask_before_changes', 'default', 'deny', 'ask', 'allow', 'no_policy', 'unknown_tool', 'provider_arguments_too_large', 'approval', 'user_request', 'lifecycle', 'configuration', 'provider_observation'));

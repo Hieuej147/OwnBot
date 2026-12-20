@@ -1,4 +1,4 @@
-import { ARTIFACT_MAX_BYTES, isArtifactImage, type A2uiImage, type a2uiCatalog } from "@ownbot/contracts";
+import { ARTIFACT_INLINE_MAX_BYTES, isArtifactImage, type A2uiImage, type a2uiCatalog } from "@ownbot/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Image, Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
@@ -22,12 +22,12 @@ export function ArtifactImage({ id, alt }: { id: string; alt: string }) {
       if (!foreground) throw new Error("The app is in the background.");
       const response = await foregroundRequest(request, foreground)(`/api/artifacts/${encodeURIComponent(id)}/content?inline=1`, { signal });
       const mime = response.headers.get("content-type") ?? "";
-      if (!response.ok || !isArtifactImage(mime) || Number(response.headers.get("content-length")) > ARTIFACT_MAX_BYTES) {
+      if (!response.ok || !isArtifactImage(mime) || Number(response.headers.get("content-length")) > ARTIFACT_INLINE_MAX_BYTES) {
         await response.body?.cancel();
         throw new Error("Image unavailable.");
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length > ARTIFACT_MAX_BYTES) throw new Error("Image unavailable.");
+      if (bytes.length > ARTIFACT_INLINE_MAX_BYTES) throw new Error("Image unavailable.");
       return `data:${mime};base64,${base64(bytes)}`;
     },
   });

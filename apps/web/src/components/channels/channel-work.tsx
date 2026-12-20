@@ -1,3 +1,4 @@
+import { FullApprovalArguments } from "../approvals/approval-details";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { IconChevronDown, IconPlayerStop } from "@tabler/icons-react";
@@ -241,7 +242,8 @@ export function ChannelApprovals({ items, name, onAnswer, onQuestionAnswer, busy
             className="flex flex-col gap-2 rounded-xl border border-primary/40 px-3 py-2 text-sm">
             <p><span className="font-medium">{bot}</span> {handOff ? item.message : <>wants to run <code className="rounded bg-muted px-1">{item.toolName}</code></>}</p>
             {item.skillPreview && <SkillPackageDetails {...item.skillPreview} />}
-            {item.arguments ? <pre className="max-h-32 overflow-auto rounded-md bg-muted px-2 py-1 text-xs whitespace-pre-wrap break-all">{item.arguments}</pre> : null}
+            {item.arguments && (item.arguments.length > 2_000 ? <FullApprovalArguments text={item.arguments} />
+              : <pre className="max-h-32 overflow-auto rounded-md bg-muted px-2 py-1 text-xs whitespace-pre-wrap break-all">{item.arguments}</pre>)}
             {item.answerTogether ? (
               <p className="text-xs text-muted-foreground">
                 {bot} waits for several answers at once. <Link className="font-medium underline" to={workHref(item.threadId)}>Answer them in {bot}'s work</Link>.

@@ -35,6 +35,8 @@ export interface SandboxContext {
   signal: AbortSignal;
   /** What this operation may do (the computer checks it); a lifecycle step has one of its own. */
   authority: SandboxAuthority;
+  fileMaxBytes?: number;
+  keepFileTransferAlive?(renewAuthority: (authority: SandboxAuthority) => Promise<boolean>, stop: () => void): void;
 }
 
 /** One event of a running command: output, then exactly one exit. */

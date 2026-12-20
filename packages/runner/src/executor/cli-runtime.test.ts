@@ -143,7 +143,7 @@ test.each(["claude", "codex", "antigravity", "pi", "muse"] as const)(
       expect(answerPermission).toHaveBeenCalledExactlyOnceWith("native", false, content);
       expect(prompts).toHaveLength(1);
     } else {
-      expect(answerPermission).toHaveBeenCalledExactlyOnceWith("native", false);
+      expect(answerPermission).toHaveBeenCalledExactlyOnceWith("native", false, content);
       expect(prompts).toEqual([expect.any(String), content]);
     }
     expect(frames).toContainEqual(expect.objectContaining({ type: EventType.TOOL_CALL_RESULT, toolCallId: "call", content }));
@@ -201,7 +201,7 @@ test("native activity closes output, emits redacted bounded results and records 
   expect(results[0]!.content).toMatch(/\[Output truncated\]$/u);
   expect(observe).toHaveBeenCalledExactlyOnceWith({ tool: "Read", toolCallId: call.toolCallId, provider: "claude" });
   expect(permission).toHaveBeenCalledTimes(1);
-  expect(answerPermission).toHaveBeenCalledExactlyOnceWith("allow", true);
+  expect(answerPermission).toHaveBeenCalledExactlyOnceWith("allow", true, undefined);
   expect(frames.at(-1)?.type).toBe(EventType.RUN_FINISHED);
 });
 

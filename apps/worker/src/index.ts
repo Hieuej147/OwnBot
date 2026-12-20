@@ -45,7 +45,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   const sandbox = makeSandbox(handle.db, env.sandbox);
   const store = await openArtifactStore(env.artifacts);
   if (!store) logEvent({ event: "artifact.storage_unavailable" });
-  const attachmentStorage = { store, sandbox, maxBytes: env.artifacts.artifactMaxBytes };
+  const attachmentStorage = { store, sandbox, maxBytes: env.artifacts.artifactMaxBytes, memberMaxBytes: env.artifacts.memberFileMaxBytes };
   let failed = false;
   const workerId = crypto.randomUUID();
   const host = new GraphileJobWorkerHost(pool, {

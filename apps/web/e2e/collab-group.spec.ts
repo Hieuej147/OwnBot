@@ -111,11 +111,15 @@ test("a bot hands a workspace file to a group and the person can download it", a
     data: { tool: "write_file" },
   });
   expect(policy.ok()).toBe(true);
-  await writer!.sidebarLink.click();
-  await sendMessage(page, `hand off to group ${channelId} for ${reviewer!.id} ${FILE_PROMPT}`);
-  await expect(chat(page).getByText("Handed it to the group.", { exact: false })).toBeVisible({ timeout: 30_000 });
-  await page.goto(groupUrl);
-  await page.getByRole("button", { name: "Preview report.md", exact: true }).click();
+  // The group tab stays open while a sender in a second tab posts the file.
+  const sender = await page.context().newPage();
+  await sender.goto(`/b/${writer!.id}`);
+  await sendMessage(sender, `hand off to group ${channelId} for ${reviewer!.id} ${FILE_PROMPT}`);
+  await expect(chat(sender).getByText("Handed it to the group.", { exact: false })).toBeVisible({ timeout: 30_000 });
+  const preview = page.getByRole("button", { name: "Preview report.md", exact: true });
+  await expect(preview).toBeVisible();
+  await page.reload();
+  await preview.click();
   const download = page.getByRole("dialog", { name: "report.md" }).getByRole("link", { name: "Download report.md" });
   const response = await page.request.get((await download.getAttribute("href"))!);
   expect(response.status()).toBe(200);

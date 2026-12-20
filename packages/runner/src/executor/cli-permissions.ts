@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
+import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, PROVIDER_PERMISSION_MAX_BYTES, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { checkWebUrl, webHost } from "@ownbot/adapters";
 import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
 import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApproval, createCliQuestion, insertAuditEvent, settleInterruptInTransaction, transitionEffect, withRunLease, type Db, type DbTransaction } from "@ownbot/db";
@@ -13,7 +13,7 @@ import { ComputerLaunchBusy } from "../sandbox/session-admission.ts";
 import type { ComputerSessionLane } from "@ownbot/contracts";
 import { DialRefusedError, type FrameSink } from "./agent-runtime.ts";
 import { openProviderProcess } from "./provider-process.ts";
-import { cliToolArgs, type CliRunAccess } from "./cli-runtime.ts";
+import { type CliRunAccess } from "./cli-runtime.ts";
 import type { EnabledSkill } from "@ownbot/db";
 
 const native: ReadonlyMap<string, { name: string; intent: ActionIntent }> = new Map([
@@ -154,11 +154,11 @@ export function createRunApproval({ db, scope, lease, push, signal, waitForPerso
       for (;;) {
         waitSignal.throwIfAborted();
         const approved = await cliApprovalDecision(db, scope, interrupt.id, pending.auditId);
-        if (approved === "done_by_person") return approved;
+        if (approved === "done_by_person" || approved === "expired") return approved;
         if (approved !== undefined) return approved ? {
           effectId, approvedAuditId: approved.auditId, approvedTarget: approved.target,
         } : null;
-        if (Date.now() >= expiresAt.getTime()) return null;
+        if (Date.now() >= expiresAt.getTime()) return "expired";
         await delay(150, undefined, { signal: waitSignal });
       }
     } finally {
@@ -210,17 +210,27 @@ export function cliPermissions(options: RunPermissionContext & {
       const nativeStep = nativeAction(options.provider, request.tool, request.input, toolCallId, options.skills);
       if (!nativeStep) {
         await gateway.refuseUnknownTool(scope, { tool: providerWebTool(request.tool) ?? native.get(request.tool)?.name ?? "cli_unknown_tool", toolCallId });
-        return { allowed: false };
+        return { allowed: false, reason: "unknown_tool" };
       }
       const { tool, intent, args } = nativeStep;
       const toolName = request.providerTool === undefined ? request.tool : request.providerTool;
       const qualifier = tool === RUN_AGENT_TOOL && toolName && redactCliOutput(toolName) === toolName
         ? ProviderToolQualifierSchema.safeParse({ provider: options.provider, providerTool: toolName }).data : undefined;
       const identity = tool === RUN_AGENT_TOOL ? { provider: options.provider, ...qualifier } : {};
-      const data = tool === RUN_AGENT_TOOL ? cliToolArgs({ ...args, ...identity, providerTool: qualifier?.providerTool }) : safeCliJson(args);
-      if (Buffer.byteLength(data) > 24 * 1024) return { allowed: false };
-      const fingerprint = argumentsFingerprint(data);
-      if (!fingerprint) return { allowed: false };
+      const fullArguments = JSON.stringify({ tool: request.tool, input: request.input });
+      const fullBytes = Buffer.byteLength(fullArguments);
+      const data = fullBytes > PROVIDER_PERMISSION_MAX_BYTES ? ""
+        : safeCliJson(tool === RUN_AGENT_TOOL ? { ...args, ...identity } : request.input);
+      if (fullBytes > PROVIDER_PERMISSION_MAX_BYTES || Buffer.byteLength(data) > PROVIDER_PERMISSION_MAX_BYTES) {
+        await change((tx) => insertAuditEvent(tx, {
+          userId: scope.userId, botId: scope.botId, threadId: scope.threadId, runId: scope.runId, toolCallId,
+          initiatorKind: scope.initiator, eventType: "action.decided", action: tool, intent,
+          target: { provider: options.provider }, decision: "deny", decisionSource: "provider_arguments_too_large", carriedOut: false,
+        }));
+        return { allowed: false, reason: "too_long" };
+      }
+      const fingerprint = argumentsFingerprint(fullArguments);
+      if (!fingerprint) return { allowed: false, reason: "unknown_tool" };
       let anchor = nativeStep.nativeProviderTool === "internal" ? undefined : await showCall(tool, toolCallId, data);
       const action: GovernedAction<object, boolean> = {
         ...nativeStep,
@@ -235,13 +245,14 @@ export function cliPermissions(options: RunPermissionContext & {
       try {
         const first = await gateway.govern(scope, action);
         if (first.status === "completed") return { allowed: first.result, ...(anchor ? { toolCallId } : {}) };
-        if (!first.auditId) return { allowed: false, ...(anchor ? { toolCallId } : {}) };
+        if (!first.auditId) return { allowed: false, reason: "blocked_by_rule", ...(anchor ? { toolCallId } : {}) };
         anchor ??= await showCall(tool, toolCallId, data);
         const handOffReason = first.status === "hand_off_required" ? first.reason : undefined;
         const accepted = await approve(new ApprovalPending(toolCallId, tool, intent, first.auditId, fingerprint, undefined, handOffReason), anchor, requestSignal);
         if (accepted === "done_by_person") return { allowed: false, toolCallId, doneByPerson: true };
-        if (first.status === "hand_off_required") return { allowed: false, toolCallId };
-        if (!accepted) return { allowed: false, toolCallId };
+        if (accepted === "expired") return { allowed: false, toolCallId, reason: "approval_expired" };
+        if (!accepted) return { allowed: false, toolCallId, reason: "denied_by_person" };
+        if (first.status === "hand_off_required") return { allowed: false, toolCallId, reason: "blocked_by_rule" };
         const result = await gateway.govern(scope, {
           ...action, approval: { auditId: accepted.approvedAuditId },
           execute: async (args, permit) => {
@@ -252,9 +263,10 @@ export function cliPermissions(options: RunPermissionContext & {
             return allowed && moved.ok;
           },
         });
-        return { allowed: result.status === "completed" && result.result, toolCallId };
+        return result.status === "completed" && result.result
+          ? { allowed: true, toolCallId } : { allowed: false, toolCallId, reason: "blocked_by_rule" };
       } catch (error) {
-        if (error instanceof ActionRefusedError) return { allowed: false, ...(anchor ? { toolCallId } : {}) };
+        if (error instanceof ActionRefusedError) return { allowed: false, reason: "blocked_by_rule", ...(anchor ? { toolCallId } : {}) };
         throw error;
       }
     },

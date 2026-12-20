@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ARTIFACT_IMAGE_TYPES, ARTIFACT_MAX_BYTES } from "./artifacts.ts";
+import { ARTIFACT_IMAGE_TYPES, ARTIFACT_INLINE_MAX_BYTES } from "./artifacts.ts";
 
 export const FILE_PREVIEW_TEXT_BYTES = 512 * 1024;
 export const FILE_PREVIEW_MEDIA_BYTES = 16 * 1024 * 1024;
@@ -16,7 +16,7 @@ export function isFilePreviewTextType(type: string): type is FilePreviewTextType
   return textTypes.some((entry) => entry === type);
 }
 
-const byteCount = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(ARTIFACT_MAX_BYTES));
+const byteCount = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(ARTIFACT_INLINE_MAX_BYTES));
 
 // Metadata sent in the headers of a response with a bounded byte stream.
 export const FilePreviewHeadersSchema = z.object({

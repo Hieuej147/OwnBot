@@ -1,5 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { type CommandJobStatus, type ProcessFrame, SANDBOX_EGRESS_PROXY_URL, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
@@ -207,7 +209,7 @@ export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): 
 }
 
 /**
- * Runs `/bin/bash --noprofile --norc -c <command>` in its own process group with COMMAND_ENV.
+ * Runs Bash in its own process group with COMMAND_ENV.
  * stdout and stderr go out as frames of at most SANDBOX_FRAME_MAX_BYTES, at most
  * SANDBOX_OUTPUT_MAX_BYTES in all (the rest is read and dropped: truncated). On timeout or abort
  * the group gets SIGTERM, then SIGKILL after KILL_GRACE_MS; once the command exits its group is
@@ -215,14 +217,34 @@ export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): 
  */
 export function runCommand(options: RunCommandOptions): Promise<void> {
   const managed = options.managed === true;
-  const child = spawn(managed ? "/usr/bin/python3" : "/bin/bash", managed
-    ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), options.command]
-    : ["--noprofile", "--norc", "-c", options.command], {
-    cwd: options.cwd,
-    env: { ...COMMAND_ENV },
-    detached: true,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  // Linux limits one argv string to 128 KiB. Keep long scripts on an unlinked fd
+  // so Bash has the same stdin as for a short command and the script is cleaned on exit.
+  let scriptFd: number | undefined;
+  if (Buffer.byteLength(options.command) >= 128 * 1024) {
+    const directory = mkdtempSync(join(tmpdir(), "ownbot-command-"));
+    const script = join(directory, "script");
+    try {
+      writeFileSync(script, options.command, { mode: 0o600, flag: "wx" });
+      scriptFd = openSync(script, "r");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+  const command = scriptFd === undefined ? ["-c", options.command] : ["/proc/self/fd/3"];
+  const child = (() => {
+    try {
+      return spawn(managed ? "/usr/bin/python3" : "/bin/bash", managed
+        ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), ...command]
+        : ["--noprofile", "--norc", ...command], {
+        cwd: options.cwd,
+        env: { ...COMMAND_ENV },
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe", ...(scriptFd === undefined ? [] : [scriptFd])],
+      });
+    } finally {
+      if (scriptFd !== undefined) closeSync(scriptFd);
+    }
+  })();
   let sent = 0;
   let truncated = false;
   let timedOut = false;

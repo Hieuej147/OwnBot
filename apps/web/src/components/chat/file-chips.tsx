@@ -1,4 +1,4 @@
-import { type Attachment, isArtifactImage } from "@ownbot/contracts";
+import { ARTIFACT_INLINE_MAX_BYTES, type Attachment, isArtifactImage } from "@ownbot/contracts";
 import { IconFile } from "@tabler/icons-react";
 import { artifactContentUrl, artifactPreviewPath } from "../../lib/chat/artifacts";
 import { fileSize } from "../../lib/files/preview";
@@ -9,9 +9,10 @@ export default function FileChips({ attachments, inlineImages = false }: { attac
   return (
     <ul aria-label="Files" className="my-1 flex min-w-0 flex-wrap gap-2">
       {attachments.map(({ artifactId, name, mediaType, sizeBytes }) => {
-        const image = isArtifactImage(mediaType);
+        const preview = sizeBytes <= ARTIFACT_INLINE_MAX_BYTES;
+        const image = preview && isArtifactImage(mediaType);
         const enlarged = image && inlineImages;
-        const file = { name, sizeBytes, previewPath: artifactPreviewPath(artifactId), downloadHref: artifactContentUrl(artifactId) };
+        const file = { name, sizeBytes, previewPath: preview ? artifactPreviewPath(artifactId) : undefined, downloadHref: artifactContentUrl(artifactId) };
         return (
           <li key={artifactId} className="min-w-0 max-w-full">
             <FilePreview file={file} {...(enlarged ? { label: `Enlarge ${name}` } : {})}

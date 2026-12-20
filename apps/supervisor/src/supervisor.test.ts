@@ -18,7 +18,6 @@ import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
 import { createSupervisorApp } from "./server.ts";
 import { createSupervisorScreens } from "./screens.ts";
 import { ownerFilePathHash, signScreenToken, type ScreenClaims } from "../../../packages/contracts/src/screen-token.node.ts";
-import { OWNER_FILE_MAX_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { TEACH_DURATION_MS } from "../../../packages/contracts/src/teach-task.ts";
 import { type ComputerSpec, type ContainerSpec, DEFAULT_LIMITS, LABEL, PROXY_UID, type SupervisorConfig, computerSpec, computerToken, egressPolicyHash, proxySpec, resourceNames } from "./spec.ts";
 
@@ -1049,7 +1048,7 @@ test("parity upload passes raw bytes only for the matching live lease and aborts
     for (const wrong of [{ sessionId: OTHER_BOT }, { pathHash: ownerFilePathHash("wrong") }, { sizeBytes: 0 }]) {
       expect((await post(route, { ...upload, ...wrong }, bytes)).status).toBe(404);
     }
-    expect((await post(route, upload, bytes, OWNER_FILE_MAX_BYTES + 1)).status).toBe(413);
+    expect((await post(route, upload, bytes, 25_000_001)).status).toBe(404);
     expect(upstream).not.toHaveBeenCalled();
     const pending = post(route, upload, bytes);
     await relaying;

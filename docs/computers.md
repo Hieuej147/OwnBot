@@ -16,7 +16,7 @@ Give a local bot a Docker workspace, shell, browser, and desktop. Use the live s
 | Egress proxy | Runs separately when Web access is off. Checks which destinations the computer can reach. |
 | Screen relay | Gives the browser access through short-lived capabilities. Verifies the computer generation and whether the session permits viewing or control. |
 
-Only the supervisor needs the Docker socket. Computers have constrained resources, a read-only root filesystem, and writable volumes. Stopping or replacing a container can preserve the volumes. Use the host’s backup workflow to preserve files and provider login state.
+Only the supervisor needs the Docker socket. Computers have constrained resources, a read-only root filesystem, and writable volumes. Stopping or replacing a container can preserve the volumes. Use the host’s backup workflow to preserve files and provider login state. Workspace archives stream between the computer volume and backup storage.
 
 ## Choose who uses the computer
 
@@ -69,7 +69,7 @@ One conversation at a time uses a bot's browser and desktop. Other chats and tas
 | Share a computer file in chat | Ask the bot to use `attach_files`. Approval can be required for sharing. |
 | Save a desktop screenshot for chat | `computer_save_screenshot` saves it in the workspace. The bot can then attach the file. |
 
-The browser saves completed downloads to the workspace. The **Files** tab lets you browse and download workspace files. Take control to upload a local file there. The owner upload limit is 25 MB (25,000,000 bytes).
+The browser saves completed downloads to the workspace. The **Files** tab lets you browse and download workspace files. Take control to upload a local file there. The Files tab streams uploads and downloads and shows upload progress with a cancel action. Workspace file transfers use the configured free-space reserve. Keep control active while uploading a file through the Files tab. Invited members use the configured member limit when uploading here or transferring files through their bot’s browser. Previews still have a separate limit.
 
 The **Activity** tab shows recent shell commands recorded for this bot, including commands from its provider CLI. It shows their status and the end of any recorded output.
 

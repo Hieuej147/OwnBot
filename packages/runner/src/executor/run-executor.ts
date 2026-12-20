@@ -869,7 +869,7 @@ function playRun(
       const toolCallId = fieldOf(frame, "toolCallId");
       const tool = toolCalls.get(toolCallId)?.name;
       if (remote && !ownUiFrame && isRichUiTool(tool ?? "")) return;
-      if (!argsFit(toolCallId, fieldOf(frame, "delta"), tool)) return;
+      if (!argsFit(toolCallId, fieldOf(frame, "delta"), tool, !remote)) return;
     }
     if (frame.type === EventType.CUSTOM && fieldOf(frame, "name") === STEERED_MESSAGE_EVENT) return await recordSteered(frame);
     // Only the executor can write context checkpoints and reply attachments.
@@ -1049,6 +1049,7 @@ function playRun(
           const call = toolCalls.get(toolCallId)!;
           const approved = await approveRemoteUi(result, call.parentMessageId);
           outcome = approved === "done_by_person" ? { content: "The user handled this action." }
+            : approved === "expired" ? { content: "The approval request expired.", error: "refused" }
             : approved ? await tools.runApproved({ ...approved, tool: result.tool, toolCallId, offeredTool: name,
               argsFingerprint: result.argsFingerprint, answerQuestion: async () => ({ status: "skipped" }) })
               : { content: '{"error":"The user did not approve this rich UI action."}', error: "refused" };
