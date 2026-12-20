@@ -9,7 +9,7 @@ import {
   type A2uiImage, type A2uiSurface, type RichUiSurface, type UiShowFailure, type UiShowInput, type UiShowTemplateInput,
 } from "@ownbot/contracts";
 import { ArtifactError, getArtifact, getArtifacts, getArtifactByOperation, getThreadSurface, type ArtifactVersionInput, type Db } from "@ownbot/db";
-import type { ZodError, ZodType } from "zod";
+import type { ZodError, ZodIssue, ZodType } from "zod";
 import { discardStagedArtifacts, stageArtifactVersion } from "../services/artifacts.ts";
 import { uiShowHelp } from "./ui-show-help.ts";
 import { a2uiPayload, makeA2uiOperations } from "./rich-ui-preview.ts";
@@ -75,6 +75,46 @@ const compositionCatalog = { components: Object.fromEntries(Object.keys(a2uiComp
 ])) };
 const nativeUpdateInput = UiCloseInputSchema.extend({ input: UiShowInputSchema });
 
+function parseUiArguments<Output>(schema: ZodType<Output>, input: unknown) {
+  const original = schema.safeParse(input);
+  if (original.success || !input || typeof input !== "object" || Array.isArray(input)) return original;
+  const repaired = { ...input } as Record<string, unknown>;
+  for (const issue of original.error.issues) {
+    const [key] = issue.path;
+    if (issue.code !== "invalid_type" || issue.received !== "string" ||
+      (issue.expected !== "object" && issue.expected !== "array") ||
+      issue.path.length !== 1 || typeof key !== "string" || typeof repaired[key] !== "string") return original;
+    try {
+      repaired[key] = JSON.parse(repaired[key]);
+    } catch {
+      return original;
+    }
+  }
+  const parsed = schema.safeParse(repaired);
+  return parsed.success ? parsed : original;
+}
+
+function enumOptions(issue: ZodIssue): unknown[] {
+  if (issue.code === "invalid_enum_value" || issue.code === "invalid_union_discriminator") return issue.options;
+  if (issue.code === "invalid_literal") return [issue.expected];
+  return [];
+}
+
+function uiArgumentIssues(issues: ZodIssue[]) {
+  return issues.flatMap((issue): { issue: ZodIssue; options: unknown[] }[] => {
+    if (issue.code !== "invalid_union") return [{ issue, options: enumOptions(issue) }];
+    const byPath = new Map<string, { issue: ZodIssue; options: unknown[] }>();
+    for (const error of issue.unionErrors) for (const nested of uiArgumentIssues(error.issues)) {
+      if (!nested.options.length) continue;
+      const key = JSON.stringify(nested.issue.path);
+      const previous = byPath.get(key);
+      if (previous) previous.options.push(...nested.options);
+      else byPath.set(key, nested);
+    }
+    return byPath.size ? [...byPath.values()] : [{ issue, options: [] }];
+  });
+}
+
 export function createUiShowRun({ db, userId, threadId, botName, pages }: {
   db: Db; userId: string; threadId: string; botName: string;
   pages?: { store: ArtifactStore; botId: string; threadId: string; runId: string; signal: AbortSignal; maxBytes: number };
@@ -93,13 +133,15 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     active.set(toolCallId, surfaceId);
   }
 
-  function invalid(error: ZodError): UiShowFailure {
+  function invalid(error: ZodError, describeEnums = false): UiShowFailure {
     return {
       code: "invalid_arguments", retriesLeft: retriesLeft(),
-      issues: error.issues.slice(0, 8).map((issue) => ({
+      issues: (describeEnums ? uiArgumentIssues(error.issues) : error.issues.map((issue) => ({ issue, options: [] })))
+        .slice(0, 8).map(({ issue, options }) => ({
         path: issue.path.slice(0, 16).map((part) => typeof part === "string" ? redactCliOutput(part).slice(0, 80) : part),
         code: issue.code,
-        message: issue.code === "unrecognized_keys" ? "Remove unknown fields."
+        message: options.length ? `Use one of: ${[...new Set(options)].map((value) => JSON.stringify(value)).join(", ")}.`
+          : issue.code === "unrecognized_keys" ? "Remove unknown fields."
           : issue.code === "invalid_union" ? "Use one of the documented shapes."
           : issue.code === "invalid_enum_value" || issue.code === "invalid_literal" || issue.code === "invalid_union_discriminator" ? "Use one of the documented values."
           : issue.message.slice(0, 200),
@@ -122,13 +164,16 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
   }
 
   async function show(toolCallId: string, anchorMessageId: string, input: unknown) {
-    if (active.has(toolCallId) && UiShowHelpSchema.safeParse(input).success) return uiShowHelp;
+    if (active.has(toolCallId) && input !== null && typeof input === "object" && Object.hasOwn(input, "help")) {
+      const help = UiShowHelpSchema.safeParse(input);
+      return help.success ? uiShowHelp : invalid(help.error, true);
+    }
     const refused = unavailable(toolCallId);
     if (refused) return refused;
 
     const composing = input !== null && typeof input === "object" && Object.hasOwn(input, "components");
-    const parsed = (composing ? UiShowCompositionInputSchema : UiShowTemplateInputSchema).safeParse(input);
-    if (!parsed.success) return invalid(parsed.error);
+    const parsed = parseUiArguments<UiShowInput>(composing ? UiShowCompositionInputSchema : UiShowTemplateInputSchema, input);
+    if (!parsed.success) return invalid(parsed.error, true);
     const surfaceId = active.get(toolCallId) ?? crypto.randomUUID();
     return validateAndStage(toolCallId, parsed.data, { surfaceId, anchorMessageId, toolCallId, revision: 1, botName,
       catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1" });
@@ -197,8 +242,8 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
 
   async function update(toolCallId: string, raw: unknown, native = false) {
     if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
-    const request = (native ? nativeUpdateInput : UiUpdateInputSchema).safeParse(raw);
-    if (!request.success) return invalid(request.error);
+    const request = native ? parseUiArguments(nativeUpdateInput, raw) : parseUiArguments(UiUpdateInputSchema, raw);
+    if (!request.success) return invalid(request.error, true);
     const surface = await target(request.data, A2uiSurfaceSchema);
     if ("code" in surface) return surface;
     const previous = readA2uiSurfaceInput(surface);
@@ -226,7 +271,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     if (!model) return failure("invalid_arguments", retriesLeft(), "Use existing containers and array indices, append to an array, and remove only existing entries.");
     const parsed = components ? UiShowCompositionInputSchema.safeParse({ components, data: model, summary, width: previous.width })
       : UiShowTemplateInputSchema.safeParse({ ...previous, data: (model as Record<string, unknown>).data, summary });
-    if (!parsed.success) return invalid(parsed.error);
+    if (!parsed.success) return invalid(parsed.error, true);
     // Stored A2UI operations support writes. Materialize revisions that append or delete.
     const writes = changes?.flatMap((change) => change.op === undefined || change.op === "set" ? [change] : []);
     return validateAndStage(toolCallId, parsed.data, fields, writes && writes.length === changes?.length ? { base, changes: writes } : undefined);

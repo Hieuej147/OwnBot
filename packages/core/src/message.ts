@@ -67,6 +67,8 @@ function copySubagent(subagent: StoredSubagent): StoredSubagent {
   return {
     subagentRunId: subagent.subagentRunId,
     name: subagent.name,
+    ...(typeof subagent.description === "string" ? { description: subagent.description } : {}),
+    ...(typeof subagent.result === "string" ? { result: subagent.result } : {}),
     parentToolCallId: subagent.parentToolCallId,
     ...(subagent.parentSubagentRunId !== undefined ? { parentSubagentRunId: subagent.parentSubagentRunId } : {}),
     status: subagent.status,

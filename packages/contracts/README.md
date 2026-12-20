@@ -69,6 +69,8 @@ Both chat lists include `unread` on each thread. Current chat history supplies `
 
 Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
 
+An assistant history entry can list `subagents` anchored to its tool calls by `parentToolCallId`. The optional `description` and textual `result` carry the subagent's assignment and result when available. For external model failures, live and replayed `RUN_ERROR` events still use the host code `remote` and carry a fixed host message.
+
 A scheduled task continuation shows `working` while idle unless a pending request gives it `needs_input` status. `TaskSchema` includes optional nullable `continueAt` and `continueNote` fields for the scheduled time and next-step note. Send the `continue` task action to make a pending wake-up due immediately or `stop` to cancel it when no run is live. The governed `task_continue` tool uses `TaskContinueInputSchema` and a `task.continue` background job admits the next turn.
 
 ## Chat files

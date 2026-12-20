@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, getTableColumns, isNull, ne, sql } from "drizzle-orm";
-import { A2UI_ACTION_MESSAGE_PREFIX, PROVIDER_RUN_ERROR_MESSAGES, type AvatarConfig, type BotRunActivity, type MemoryReviewInterval, type ProviderId, type RuntimeKind, type ThinkingLevel } from "@ownbot/contracts";
+import { A2UI_ACTION_MESSAGE_PREFIX, PROVIDER_RUN_ERROR_MESSAGES, REMOTE_MODEL_ERROR_MESSAGES, type AvatarConfig, type BotRunActivity, type MemoryReviewInterval, type ProviderId, type RuntimeKind, type ThinkingLevel } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { auditEvents, botDeliveries, bots, events, hostBotGrants, messageSearchText, messages, notSetupMessage, runs, schedules, tasks, threads, type Bot } from "../schema.ts";
 import { botAccessCondition, hasActiveBotAccess, hostManagerCondition, publishBotChanges, visibleBotLevel } from "./host-access.ts";
@@ -180,7 +180,7 @@ export async function listBotRunActivity(db: Db, { userId }: { userId: string })
     lastFailure: sql<BotRunActivity["lastFailure"]>`case
       when ${selectedRun.status} = 'failed' and ${selectedRun.finishedAt} > ${recent}
         and coalesce(${error.seq} > ${selectedRun.resetSeq}, ${selectedRun.resetSeq} = 0)
-      then case when ${error.message} in (${PROVIDER_RUN_ERROR_MESSAGES.rateLimit}, ${PROVIDER_RUN_ERROR_MESSAGES.limit})
+      then case when ${error.message} in (${PROVIDER_RUN_ERROR_MESSAGES.rateLimit}, ${PROVIDER_RUN_ERROR_MESSAGES.limit}, ${REMOTE_MODEL_ERROR_MESSAGES.model_rate_limited})
         then 'rate-limit' else 'failed' end end`,
   }).from(selectedRun)
     .leftJoinLateral(error, eq(selectedRun.status, "failed"));

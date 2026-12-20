@@ -4,6 +4,7 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  REMOTE_MODEL_ERROR_MESSAGES,
   REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
   REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
   PROVIDER_RUN_ERROR_MESSAGES,
@@ -13,6 +14,14 @@ import {
 import { describeRunError } from "./run-error.ts";
 
 describe("describeRunError", () => {
+  it.each(Object.values(REMOTE_MODEL_ERROR_MESSAGES))("describes the external model failure %s", (message) => {
+    const description = describeRunError(message);
+    expect(description.title).toMatch(/^External/);
+    expect(description.hint).toContain("whoever runs");
+    if (message === REMOTE_MODEL_ERROR_MESSAGES.model_rate_limited) {
+      expect(description).toMatchObject({ kind: "rate-limit", hint: expect.stringContaining("request limit") });
+    }
+  });
   it("shows the fixed busy message in both clients", () => {
     const { title, hint } = describeRunError(SANDBOX_BUSY_RUN_ERROR_MESSAGE);
     expect(`${title} ${hint}`).toBe(SANDBOX_BUSY_RUN_ERROR_MESSAGE);

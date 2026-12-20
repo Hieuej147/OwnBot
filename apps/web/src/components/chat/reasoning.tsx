@@ -41,7 +41,7 @@ function formatElapsed(milliseconds: number) {
   return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
-export function TurnStepsDisclosure({ id, running, waiting, activityAvatar, startedAt, endedAt, title, interrupted, stepCount, children }: {
+export function TurnStepsDisclosure({ id, running, waiting, activityAvatar, startedAt, endedAt, title, interrupted, stepCount, preserveOpenOnFinish, children }: {
   id: string;
   running: boolean;
   waiting: boolean;
@@ -51,6 +51,7 @@ export function TurnStepsDisclosure({ id, running, waiting, activityAvatar, star
   title: string | undefined;
   interrupted: boolean;
   stepCount: number | undefined;
+  preserveOpenOnFinish?: boolean;
   children: ReactNode;
 }) {
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
@@ -73,12 +74,12 @@ export function TurnStepsDisclosure({ id, running, waiting, activityAvatar, star
   const active = running || waiting;
   const wasActive = useRef(active);
   useEffect(() => {
-    if (wasActive.current && !active) {
+    if (wasActive.current && !active && !preserveOpenOnFinish) {
       rememberOpen(key, false);
       setOpen(false);
     }
     wasActive.current = active;
-  }, [active, key]);
+  }, [active, key, preserveOpenOnFinish]);
 
   // The panel scrolls inside a bounded height. While the turn runs it follows the newest step,
   // unless the reader has scrolled up to read an earlier one.

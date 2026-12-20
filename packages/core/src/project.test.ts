@@ -707,7 +707,7 @@ describe("subagent messages and their parent tool calls", () => {
     frame("SUBAGENT_STARTED", { subagentRunId: "s2", name: "writer", parentToolCallId: "task-2" }),
     // Nested in s1, under s1's own task call.
     frame("TOOL_CALL_START", { toolCallId: "task-3", toolCallName: "task", parentMessageId: "s1-ai", subagentRunId: "s1" }),
-    frame("SUBAGENT_STARTED", { subagentRunId: "s3", name: "helper", parentToolCallId: "task-3", parentSubagentRunId: "s1" }),
+    frame("SUBAGENT_STARTED", { subagentRunId: "s3", name: "helper", description: "Review the sources", parentToolCallId: "task-3", parentSubagentRunId: "s1" }),
     // No parent call: not listed anywhere.
     frame("SUBAGENT_STARTED", { subagentRunId: "s4", name: "loose" }),
     frame("TEXT_MESSAGE_START", { messageId: "s1-text", role: "assistant", subagentRunId: "s1" }),
@@ -716,7 +716,7 @@ describe("subagent messages and their parent tool calls", () => {
     frame("TEXT_MESSAGE_CONTENT", { messageId: "s2-text", delta: "two ", subagentRunId: "s2" }),
     frame("TEXT_MESSAGE_CONTENT", { messageId: "s1-text", delta: "one", subagentRunId: "s1" }),
     frame("TOOL_CALL_RESULT", { messageId: "s3-result", toolCallId: "task-3", content: "x", subagentRunId: "s1" }),
-    frame("SUBAGENT_FINISHED", { subagentRunId: "s3" }),
+    frame("SUBAGENT_FINISHED", { subagentRunId: "s3", result: "**Reviewed.**" }),
     frame("SUBAGENT_FINISHED", { subagentRunId: "s1", outcome: { type: "suspended" } }),
     frame("SUBAGENT_ERROR", { subagentRunId: "s2", message: "boom" }),
     frame("SUBAGENT_STARTED", { subagentRunId: "s1", name: "again", parentToolCallId: "task-2" }),
@@ -730,7 +730,7 @@ describe("subagent messages and their parent tool calls", () => {
     ]);
     expect(byId.get("s1-ai")).toMatchObject({
       subagentRunId: "s1",
-      subagents: [{ subagentRunId: "s3", name: "helper", parentToolCallId: "task-3", parentSubagentRunId: "s1", status: "completed" }],
+      subagents: [{ subagentRunId: "s3", name: "helper", description: "Review the sources", result: "**Reviewed.**", parentToolCallId: "task-3", parentSubagentRunId: "s1", status: "completed" }],
     });
   });
 

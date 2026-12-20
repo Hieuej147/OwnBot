@@ -21,6 +21,54 @@ const run = (store?: FakeArtifactStore) => createUiShowRun({
   } } : {}),
 });
 
+test("repairs only top-level rich UI containers and leaves JSON-looking text intact", async () => {
+  const ui = run();
+  const anchor = crypto.randomUUID();
+  const composed = {
+    components: JSON.stringify([{ id: "root", component: "Text", text: '{"keep":"text"}' }]),
+    data: "{}",
+    summary: '{"summary":"text"}',
+  };
+  const callId = crypto.randomUUID();
+  ui.begin(callId, JSON.stringify(composed));
+  expect(await ui.show(callId, anchor, composed)).toMatchObject({ status: "shown" });
+  const surface = ui.take(callId, true)!.frame.content as A2uiSurface;
+  expect(readA2uiSurfaceInput(surface)).toEqual({
+    components: JSON.parse(composed.components), data: {}, summary: composed.summary,
+  });
+  expect(typeof composed.data).toBe("string");
+
+  const template = { ...input, data: JSON.stringify(input.data) };
+  ui.begin("template", JSON.stringify(template));
+  expect(await ui.show("template", anchor, template)).toMatchObject({ status: "shown" });
+  expect(readA2uiSurfaceInput(ui.take("template", true)!.frame.content as A2uiSurface)).toEqual(input);
+});
+
+test("failed coercion reports the original issues and unknown values get schema choices", async () => {
+  const ui = run();
+  const anchor = crypto.randomUUID();
+  for (const [callId, data] of [
+    ["invalid-shape", JSON.stringify({ items: [] })],
+    ["nested-json", JSON.stringify({ ...input.data, items: JSON.stringify(input.data.items) })],
+  ] as const) {
+    const bad = { ...input, data };
+    ui.begin(callId, JSON.stringify(bad));
+    expect(await ui.show(callId, anchor, bad)).toMatchObject({
+      code: "invalid_arguments", issues: [{ path: ["data"], code: "invalid_type", message: "Expected object, received string" }],
+    });
+  }
+  const bad = { ...input, template: "private model text" };
+  ui.begin("template", JSON.stringify(bad));
+  const rejected = await ui.show("template", anchor, bad);
+  expect(rejected).toMatchObject({ code: "invalid_arguments", issues: [
+    { path: ["template"], message: expect.stringContaining('"stats"') },
+  ] });
+  expect(JSON.stringify(rejected)).not.toContain(bad.template);
+
+  const tooLarge = { ...input, data: JSON.stringify({ title: "x".repeat(UI_SHOW_ARGUMENT_MAX_BYTES) }) };
+  expect(ui.begin("oversized", JSON.stringify(tooLarge))).toMatchObject({ code: "invalid_arguments" });
+});
+
 test("preview emits closed rows, strips artifact images, and stops at a secret", () => {
   const frames: unknown[] = [];
   let time = 0;
@@ -273,7 +321,7 @@ test("checks revision and ownership and validates the resulting surface before s
     expect(await update(patch, other)).toEqual({ result: expect.objectContaining({ code: "not_found" }), frame: undefined });
   }
   expect((await update({ ...patch, dataUpdates: [{ path: "/rows/0/__proto__/bad", value: true }] })).result).toMatchObject({ code: "invalid_arguments" });
-  const updated = await update(patch);
+  const updated = await update({ ...patch, dataUpdates: JSON.stringify(patch.dataUpdates) });
   expect(updated.result).toEqual({ surfaceId, revision: 2, status: "shown", note: UI_SHOWN_NOTE });
   surface = updated.frame!.content as A2uiSurface;
   expect(surface).toMatchObject({ anchorMessageId, toolCallId: showCall, a2ui_operations: [

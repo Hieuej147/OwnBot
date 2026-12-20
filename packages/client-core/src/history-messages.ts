@@ -240,7 +240,7 @@ function nestSubagents(rows: readonly ThreadMessageRow[], ownContent: (row: Thre
     const content = [...ownContent(row)];
     const interrupts: unknown[] = [];
     for (const entry of row.subagents ?? []) {
-      if (depth >= MAX_SUBAGENT_DEPTH || seen.has(entry.subagentRunId) || !rowsOf.has(entry.subagentRunId)) continue;
+      if (depth >= MAX_SUBAGENT_DEPTH || seen.has(entry.subagentRunId)) continue;
       const index = content.findIndex((part) => part.type === "tool-call" && part.toolCallId === entry.parentToolCallId);
       if (index < 0) continue;
       const inner = subagentMessage(entry, depth + 1, new Set([...seen, entry.subagentRunId]));
@@ -274,7 +274,12 @@ function nestSubagents(rows: readonly ThreadMessageRow[], ownContent: (row: Thre
         unstable_data: [],
         steps: [],
         custom: {
-          [AG_UI_NAMESPACE]: { name: entry.name, ...(entry.parentSubagentRunId !== undefined ? { parentSubagentRunId: entry.parentSubagentRunId } : {}) },
+          [AG_UI_NAMESPACE]: {
+            name: entry.name,
+            ...(entry.description !== undefined ? { description: entry.description } : {}),
+            ...(entry.result !== undefined ? { result: entry.result } : {}),
+            ...(entry.parentSubagentRunId !== undefined ? { parentSubagentRunId: entry.parentSubagentRunId } : {}),
+          },
         },
       },
     };

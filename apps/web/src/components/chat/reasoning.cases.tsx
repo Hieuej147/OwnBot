@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { AssistantRuntimeProvider, useExternalStoreRuntime } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime, type AssistantRuntime } from "@assistant-ui/react";
+import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import type { ThreadAssistantMessagePart, ThreadMessage } from "@assistant-ui/core";
 import { mount, button, click, settled, type Mounted } from "../bots/connectors/test-dom";
@@ -11,6 +12,7 @@ import { toThreadMessages } from "@ownbot/client-core";
 import { foldResumeEvents } from "@ownbot/client-core";
 import type { BaseEvent } from "@ag-ui/client";
 import type { ThreadHistoryMessage } from "@ownbot/contracts";
+import { createBotAgent } from "../../lib/chat/bot-agent";
 
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 globalThis.MutationObserver = window.MutationObserver;
@@ -84,13 +86,25 @@ test("the steps panel scrolls in a bounded height and follows new steps until th
   expect(top).toBe(0);
 });
 
-test("nested subagent reasoning stays inside its tool", async () => {
+test("a live subagent moves outside Thought and keeps its nested reasoning", async () => {
   vi.spyOn(Date, "now").mockReturnValue(3000);
-  mounted = await mount(<App running parts={[thought("plain"), { type: "tool-call", toolCallId: "c", toolName: "worker", args: {}, argsText: "", messages: [{ id: "s", role: "assistant", content: [thought("nested", 2000)], createdAt: new Date(1000), status: { type: "complete", reason: "unknown" }, metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} } }] }]} />);
-  await click(button(mounted.container, "Working… · 2s · 2 steps"));
-  await click(button(mounted.container, "worker"));
-  await click(button(mounted.container, "Subagent"));
-  const nested = mounted.container.querySelector<HTMLElement>("[data-subagent]")!;
+  const call = { type: "tool-call", toolCallId: "c", toolName: "task", args: {}, argsText: "" } as const;
+  mounted = await mount(<App running parts={[thought("plain"), call]} />);
+  const opener = button(mounted.container, "Working… · 2s · 2 steps");
+  await click(opener);
+  opener.focus();
+  await mounted.rerender(<App running parts={[thought("plain"), { ...call, messages: [{
+    id: "s", role: "assistant", content: [thought("nested", 2000)], createdAt: new Date(1000),
+    status: { type: "complete", reason: "unknown" },
+    metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: { agui: { name: "web_researcher", description: "Read this source" } } },
+  }] }, thought("after")] } />);
+  const nested = mounted.container.querySelector<HTMLElement>('[data-subagent="Web researcher"]')!;
+  expect(nested.closest("[data-turn-steps]")).toBeNull();
+  expect(mounted.container.querySelectorAll("[data-turn-steps]")).toHaveLength(3); // Two groups and the child's mounted group.
+  expect(document.activeElement).toBe(opener);
+  expect(opener.getAttribute("aria-expanded")).toBe("true");
+  expect(nested.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+  await click(nested.querySelector("button")!);
   await click(button(nested, "Thought for 1s"));
   expect(nested.textContent).toContain("nested");
 });
@@ -271,4 +285,130 @@ test("a card posted days after a turn does not stretch its thinking time", async
   }
   mounted = await mount(<Thread />);
   expect(mounted.container.querySelector("[data-turn-steps] button")?.textContent).toBe("Thought for 23s");
+});
+
+const subagentHistoryRows = (): ThreadHistoryMessage[] => [{
+  id: "parent", parentId: null, role: "assistant", content: "", reactions: [], createdAt: new Date(1000).toISOString(),
+  toolCalls: [{ id: "task", type: "function", function: { name: "dispatch", arguments: "{}" } }],
+  subagents: [
+    { subagentRunId: "b", name: "document_reader", parentToolCallId: "task", status: "completed",
+      description: "Review this paper\nPay attention to methods", result: "**Reviewed.**" },
+    { subagentRunId: "a", name: "fact_checker", parentToolCallId: "task", status: "failed",
+      description: "Verify the claim" },
+  ],
+}];
+
+function subagentCallFrames(): object[] {
+  return [
+    { type: "TOOL_CALL_START", toolCallId: "task", toolCallName: "dispatch", parentMessageId: "parent" },
+    { type: "TOOL_CALL_ARGS", toolCallId: "task", delta: "{}" },
+    { type: "TOOL_CALL_END", toolCallId: "task" },
+  ];
+}
+
+function AssistantParts() {
+  const role = useAuiState((state) => state.message.role);
+  return role === "assistant" ? <ToolParts Text={({ text }) => <p>{text}</p>} /> : null;
+}
+
+async function liveSubagents(frames: object[], ending: object = {}) {
+  let runtime: AssistantRuntime;
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => { finish = resolve; });
+  const requests: object[] = [];
+  const threadId = crypto.randomUUID();
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    requests.push(body);
+    const ids = { runId: body.runId as string, threadId };
+    const events = [{ type: "RUN_STARTED", ...ids }, ...(requests.length === 1 ? frames : []),
+      { type: "RUN_FINISHED", ...ids, ...(requests.length === 1 ? ending : {}) }];
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  const restore = () => { globalThis.fetch = previous; };
+  const agent = createBotAgent({ botId: "bot", resolveThreadId: async () => threadId, onRunEnd: async () => finish() });
+  function Live() {
+    runtime = useAgUiRuntime({ agent });
+    return <AssistantRuntimeProvider runtime={runtime}><ChatBotProvider botId="bot">
+      <TurnStepsProvider><ThreadPrimitive.Messages>{() => <AssistantParts />}</ThreadPrimitive.Messages></TurnStepsProvider>
+    </ChatBotProvider></AssistantRuntimeProvider>;
+  }
+  try {
+    mounted = await mount(<Live />);
+    await settled(() => runtime.thread.append("Research this"));
+    await finished;
+    await settled(() => {});
+    return { container: mounted.container, restore, requests };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+test("parallel subagent cards match live, reconnect and history, including a child with no message rows", async () => {
+  const [holder] = subagentHistoryRows();
+  const [reader, checker] = holder!.subagents!;
+  const frames = [
+    ...subagentCallFrames(),
+    { type: "SUBAGENT_STARTED", subagentRunId: reader!.subagentRunId, description: reader!.description, name: reader!.name, parentToolCallId: "task" },
+    { type: "SUBAGENT_STARTED", subagentRunId: checker!.subagentRunId, description: checker!.description, name: checker!.name, parentToolCallId: "task" },
+    { type: "SUBAGENT_ERROR", subagentRunId: "a", message: "The check failed." },
+    { type: "SUBAGENT_FINISHED", subagentRunId: "b", result: reader!.result },
+  ];
+  const summary = (container: HTMLElement) => [...container.querySelectorAll("[data-subagent]")].map((card) => [
+    card.querySelector("button")?.textContent,
+    card.getAttribute("data-state"),
+    card.querySelector("button")?.getAttribute("aria-expanded"),
+  ]);
+  const expected = [["Document readerReview this paperDone", "done", "false"], ["Fact checkerVerify the claimFailed", "failed", "false"]];
+  const live = await liveSubagents(frames);
+  try {
+    expect(summary(live.container)).toEqual(expected);
+    const card = live.container.querySelector('[data-subagent="Document reader"]')!;
+    await click(card.querySelector("button")!);
+    expect(card.textContent).toContain("Pay attention to methods");
+    expect(card.querySelector("strong")?.textContent).toBe("Reviewed.");
+  } finally {
+    live.restore();
+  }
+
+  const reconnect = foldResumeEvents([...frames, { type: "RUN_FINISHED" }] as BaseEvent[]);
+  const history = toThreadMessages([holder!], "parent").messages[0]!.message;
+  for (const parts of [reconnect.content, history.content]) {
+    mounted!.unmount();
+    mounted = await mount(<App parts={parts as ThreadAssistantMessagePart[]} />);
+    expect(summary(mounted.container)).toEqual(expected);
+    const card = mounted.container.querySelector('[data-subagent="Document reader"]')!;
+    await click(card.querySelector("button")!);
+    expect(card.querySelector("strong")?.textContent).toBe("Reviewed.");
+    expect(card.textContent).toContain("Pay attention to methods");
+    expect(card.textContent).not.toContain("{}");
+  }
+});
+
+test("a live subagent opens for a nested approval and submits it through the real thread", async () => {
+  const id = crypto.randomUUID();
+  const frames = [
+    ...subagentCallFrames(),
+    { type: "SUBAGENT_STARTED", subagentRunId: "checker", name: "fact_checker", parentToolCallId: "task" },
+    { type: "TOOL_CALL_START", subagentRunId: "checker", toolCallId: "nested", toolCallName: "read_page", parentMessageId: "work" },
+    { type: "TOOL_CALL_ARGS", subagentRunId: "checker", toolCallId: "nested", delta: "{}" },
+    { type: "TOOL_CALL_END", subagentRunId: "checker", toolCallId: "nested" },
+    { type: "SUBAGENT_FINISHED", subagentRunId: "checker", outcome: { type: "suspended", interruptIds: [id] } },
+  ];
+  const live = await liveSubagents(frames, { outcome: { type: "interrupt", interrupts: [{
+    id, reason: "tool_call", toolCallId: "nested", subagentRunId: "checker",
+    metadata: { ownbot: { kind: "remote_approval", subagentRunId: "checker", parentToolCallId: "task" } },
+  }] } });
+  try {
+    const card = live.container.querySelector<HTMLElement>('[data-subagent="Fact checker"]')!;
+    expect(card.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+    await click(button(card, "Approve"));
+    expect(live.requests[1]).toMatchObject({ resume: [{ interruptId: id, status: "resolved", payload: { approved: true } }] });
+  } finally {
+    live.restore();
+  }
 });

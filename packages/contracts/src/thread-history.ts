@@ -34,6 +34,8 @@ const StoredToolCallSchema = z.object({
 const StoredSubagentSchema = z.object({
   subagentRunId: z.string(),
   name: z.string(),
+  description: z.string().optional(),
+  result: z.string().optional(),
   parentToolCallId: z.string(),
   parentSubagentRunId: z.string().optional(),
   status: z.enum(SUBAGENT_STATUSES),

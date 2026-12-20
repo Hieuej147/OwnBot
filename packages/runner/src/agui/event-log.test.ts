@@ -6,6 +6,7 @@ import {
   INTERRUPTED_RUN_ERROR_MESSAGE,
   REFUSED_RUN_ERROR_MESSAGE,
   REMOTE_RUN_ERROR_MESSAGE,
+  REMOTE_MODEL_ERROR_MESSAGES,
   REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE,
   REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE,
   PROVIDER_RUN_ERROR_MESSAGES,
@@ -113,6 +114,7 @@ describe("toWireEvent", () => {
       { type: EventType.RUN_ERROR, message: PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, code: "provider" },
       { type: EventType.RUN_ERROR, message: REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, code: "remote" },
       { type: EventType.RUN_ERROR, message: REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, code: "remote" },
+      ...Object.values(REMOTE_MODEL_ERROR_MESSAGES).map((message) => ({ type: EventType.RUN_ERROR, message, code: "remote" })),
       { type: EventType.RUN_ERROR, message: "cancelled by user", code: "cancelled" },
     ]) {
       expect(toWireEvent({ type: frame.type, payload: frame })).toEqual(frame);

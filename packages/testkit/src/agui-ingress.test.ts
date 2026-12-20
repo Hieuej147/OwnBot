@@ -29,7 +29,7 @@ const ALLOWED_FIELDS: Record<string, readonly string[]> = {
   TOOL_CALL_END: ["type", "toolCallId", "subagentRunId"],
   TOOL_CALL_RESULT: ["type", "messageId", "toolCallId", "content", "role", "subagentRunId"],
   SUBAGENT_STARTED: ["type", "subagentRunId", "name", "description", "parentSubagentRunId", "parentToolCallId", "parentMessageId"],
-  SUBAGENT_FINISHED: ["type", "subagentRunId", "outcome"],
+  SUBAGENT_FINISHED: ["type", "subagentRunId", "outcome", "result"],
   SUBAGENT_ERROR: ["type", "subagentRunId", "message", "code"],
   MESSAGES_SNAPSHOT: ["type", "messages"],
   REASONING_ENCRYPTED_VALUE: ["type", "subtype", "entityId", "encryptedValue"],
@@ -229,15 +229,14 @@ describe("rebuilt frames", () => {
     expect(run([started, ...chunks]).out.map((frame) => frame.type)).toEqual(["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT"]);
   });
 
-  test("RUN_ERROR ends the run as the outcome, cut short, with no frame; usage is kept", () => {
+  test("RUN_ERROR keeps an allowed reason code and usage in the outcome", () => {
     const { ingress, out } = run([
       started,
-      { type: "RUN_ERROR", message: `boom ${"z".repeat(500)}`, code: "RATE_LIMIT", usage: [{ provider: "p", model: "m", inputTokens: 3, extra: "dropped" }] },
+      { type: "RUN_ERROR", message: `boom ${"z".repeat(500)}`, code: "model_rate_limited", usage: [{ provider: "p", model: "m", inputTokens: 3, extra: "dropped" }] },
       { type: "TEXT_MESSAGE_START", messageId: "late", role: "assistant" },
     ]);
     expect(out).toEqual([]);
-    expect(ingress.outcome).toMatchObject({ kind: "remote_error", code: "RATE_LIMIT" });
-    expect(Array.from((ingress.outcome as { message: string }).message)).toHaveLength(200);
+    expect(ingress.outcome).toEqual({ kind: "remote_error", code: "model_rate_limited" });
     expect(ingress.usage).toEqual([{ provider: "p", model: "m", inputTokens: 3 }]);
     expect(ingress.dropped.get("after_terminal")).toBe(1);
   });
@@ -265,7 +264,7 @@ describe("rebuilt frames", () => {
     expect(ingress.dropped.get("tool_result_media")).toBe(1);
     expect(accept({ type: "RUN_FINISHED", ...wire })).toMatchObject([{ type: "RUN_FINISHED", ...IDS }]);
     expect(accept({ type: "RUN_ERROR", code: "late", message: "Cleanup failed" })).toEqual([]);
-    expect(ingress.outcome).toMatchObject({ kind: "remote_error", code: "late" });
+    expect(ingress.outcome).toEqual({ kind: "remote_error", code: undefined });
     expect(() => createIngress(IDS, wire).accept(JSON.stringify({ ...start, runId: "foreign" })))
       .toThrowError(expect.objectContaining({ failure: "wire_id_mismatch" }));
   });
