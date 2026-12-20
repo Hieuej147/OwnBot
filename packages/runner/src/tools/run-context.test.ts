@@ -271,6 +271,18 @@ describe("run tool context", () => {
     expect(at.registry.find((tool) => tool.name === TOOL_CALL)!.resolveCall!({ id: "hidden", arguments: {} }).name).toBe("hidden");
   });
 
+  test("a run whose connector tools are only in the catalog names the connected apps it may use", () => {
+    const connectors = [entry("composio__gmail__GMAIL_GET_LABEL"), entry("composio__gmail__GMAIL_LIST_LABELS"), entry("mcp__notes__list"), entry("mcp__secret__read")];
+    const policy = defaultPolicy({ personalRules: [
+      { id: "deny", effect: "deny", botId: null, label: "deny", match: { tools: ["mcp__secret__read"] } },
+      { id: "allow", effect: "allow", botId: null, label: "allow", match: {} },
+    ] });
+    const options = { base: [entry("first")], connectors, policy, initiator: "person" as const };
+    expect(runTools({ ...options, remote: true }).instructions).toContain("Connected apps: gmail, notes. Their tools are found only with tool_search.");
+    expect(runTools(options).instructions).not.toContain("Connected apps");
+    expect(runTools({ ...options, connectors: [], remote: true }).instructions).not.toContain("Connected apps");
+  });
+
   test("routine restrictions survive always-allow and discovery cannot invoke itself", () => {
     const at = runTools({ base: [entry("schedule_create", "deferred"), entry("schedule_update", "deferred"), entry("schedule_list", "deferred")], connectors: [], policy: defaultPolicy(), initiator: "routine", mode: "always_allow" });
     const call = at.registry.find((tool) => tool.name === TOOL_CALL)!;
