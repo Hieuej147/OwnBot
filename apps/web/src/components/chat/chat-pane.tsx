@@ -93,9 +93,11 @@ export default function ChatPane({
   const group = channel.data;
   const mainThread = useDefaultThread(bot);
   const isMainChat = threadId !== undefined && mainThread.data === threadId;
-  const availableFaces = availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined });
+  const remote = bot.runtime.kind === "agui_remote";
+  const availableFaces = availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined, remote });
 
-  const panel = useSidePanelState(me.data?.id, bot.id, openComputerFromLink, panelRequest);
+  const visiblePanelRequest = remote && (panelRequest?.face === "computer" || panelRequest?.face === "files") ? null : panelRequest;
+  const panel = useSidePanelState(me.data?.id, bot.id, openComputerFromLink && !remote, visiblePanelRequest);
   const [settingsState, setSettingsState] = useState<{ botId: string; section: BotSection | null; routine?: string | undefined }>({
     botId: bot.id,
     section: panelRequest?.botId === bot.id ? (panelRequest.section ?? null) : null,

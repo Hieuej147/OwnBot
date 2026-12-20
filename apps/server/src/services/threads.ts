@@ -1,6 +1,6 @@
 import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
 import { isSetupMessage, readMessageContent, toAgUiMessage, withoutSetupMessages } from "@ownbot/core";
-import { A2uiSurfaceSchema, ARTIFACT_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader } from "@ownbot/contracts";
+import { A2uiSurfaceSchema, ARTIFACT_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader, storedCallTarget } from "@ownbot/contracts";
 import type { ThreadReadStateBody } from "@ownbot/contracts";
 import {
   type Db,
@@ -167,7 +167,8 @@ export function assembleThreadHistory(
         threadId: interrupt.threadId,
         runId: interrupt.runId,
         toolCallId: interrupt.toolCallId,
-        toolName: call.function.name,
+        // As RUN_FINISHED names it: the tool inside a catalog call, but an agent's own call as the agent named it.
+        toolName: (interrupt.kind === "remote_approval" ? call.function : storedCallTarget(call.function)).name,
         originalToolName: interrupt.originalToolName,
         handOffReason: interrupt.handOffReason,
         skillPreview: interrupt.skillPreview,

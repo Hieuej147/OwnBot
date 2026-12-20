@@ -162,11 +162,11 @@ test("routine navigation guards dirty configuration and clears a once-shown webh
   await openSection(body(), "General"); await openSection(body(), "Routines"); expect(body().querySelector("output")).toBeNull();
   expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.state.data))).not.toContain("shown-once");
 });
-test("remote bots have endpoint and display settings, editable instructions sent to the agent, and routines like any bot", async () => {
+test("remote bots have endpoint and display settings, no instructions, and routines like any bot", async () => {
   const remote: Bot = { ...bot, runtime: { kind: "agui_remote", endpointUrl: "https://agent.example/" } };
   await show(createElement(BotSettings, { bot: remote, motion: "idle", initialSection: "runtime", onSave: async () => {}, onAppearanceChange: async () => {}, onClose: () => {} }));
   expect(field<HTMLInputElement>(body(), "Agent endpoint URL").value).toBe("https://agent.example/"); expect(body().textContent).not.toContain("Thinking level"); expect(body().textContent).not.toContain("Model override");
-  await openSection(body(), "Instructions"); expect(body().textContent).toContain("sends these instructions to the external agent"); expect(body().querySelector("textarea")).not.toBeNull();
+  expect([...body().querySelectorAll("button")].some((item) => item.textContent?.includes("Instructions"))).toBe(false);
   await openSection(body(), "Routines"); expect(body().textContent).toContain("Create routine");
 });
 test("confirming routine deletion also discards its draft without a second confirmation", async () => {

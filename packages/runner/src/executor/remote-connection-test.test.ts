@@ -4,7 +4,7 @@ import type { BaseEvent } from "@ag-ui/core";
 import { parseRemoteAgentSettings } from "../env.ts";
 import type { RunInput } from "./agent-runtime.ts";
 import { testRemoteAgentConnection } from "./remote-connection-test.ts";
-import { createRemoteAgUiRuntime, remoteBotRole } from "./remote-runtime.ts";
+import { createRemoteAgUiRuntime } from "./remote-runtime.ts";
 
 vi.mock("@ownbot/adapters", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ownbot/adapters")>(),
@@ -33,21 +33,44 @@ describe("connection test", () => {
     const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([
       data(started), data({ type: "TEXT_MESSAGE_START", messageId: "m", role: "assistant" }),
       data({ type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: "secret reply text" }), data({ type: "RUN_FINISHED" }),
-    ]));
+    ])).mockResolvedValueOnce(stream([JSON.stringify({
+      identity: { name: "Ledger\u202e\nAgent", description: "<b>Tracks</b> expenses\u0000.", version: "1.0" },
+      custom: { ownbot: { hostTools: ["read_skill", "read_skill", ""] } },
+    })]));
     const result = await testRemoteAgentConnection({
-      endpointUrl: `${origin}/`, settings: envSettings, credential: { header: "X-Api-Key", value: "typed_key_value_123" },
+      endpointUrl: `${origin}/agent/`, settings: envSettings, credential: { header: "X-Api-Key", value: "typed_key_value_123" },
     });
-    expect(result).toEqual({ ok: true, events: ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT"] });
+    expect(result).toEqual({ ok: true, events: ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT"],
+      identity: { name: "Ledger Agent", description: "Tracks expenses.", version: "1.0", hostTools: ["read_skill"] } });
     expect(JSON.stringify(result)).not.toContain("secret reply text");
     const [{ headers, signal, body }] = request.mock.calls[0]!;
     expect(headers).toMatchObject({ "X-Api-Key": "typed_key_value_123" });
     expect(headers).not.toHaveProperty("Authorization");
-    expect(JSON.parse(body ?? "{}").messages).toHaveLength(1);
+    const probe = JSON.parse(body ?? "{}");
+    expect(probe.messages).toHaveLength(1);
+    expect(probe.forwardedProps.ownbot).toEqual({ conversationId: probe.threadId, purpose: "control" });
+    expect(request.mock.calls[1]?.[0]).toMatchObject({ method: "GET", url: `${origin}/agent/info`,
+      headers: { "X-Api-Key": "typed_key_value_123" }, maxBodyBytes: 16_384, connectTimeoutMs: 3_000 });
+    expect(request.mock.calls[1]?.[0].signal).not.toBe(signal);
     expect(signal?.aborted).toBe(true);
   });
 
+  test.each([
+    ["Authorization", "typed_key_value_123", "Bearer typed_key_value_123"],
+    ["authorization", "typed_key_value_123", "Bearer typed_key_value_123"],
+    ["Authorization", "Bearer typed_key_value_123", "Bearer typed_key_value_123"],
+    ["Authorization", "Basic dXNlcjpwYXNz", "Basic dXNlcjpwYXNz"],
+    ["X-Api-Key", "typed_key_value_123", "typed_key_value_123"],
+  ])("sends a key typed for %s as that header expects (%s)", async (header, value, sent) => {
+    const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([data(started), data({ type: "RUN_FINISHED" })]))
+      .mockResolvedValueOnce(stream([], 404));
+    await testRemoteAgentConnection({ endpointUrl: origin + "/", settings: envSettings, credential: { header, value } });
+    expect(request.mock.calls.map(([call]) => call.headers?.[header])).toEqual([sent, sent]);
+  });
+
   test("falls back to the host credential for the origin", async () => {
-    const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([data(started), data({ type: "RUN_FINISHED" })]));
+    const request = vi.mocked(guardedRequest).mockReset().mockResolvedValueOnce(stream([data(started), data({ type: "RUN_FINISHED" })]))
+      .mockResolvedValueOnce(stream([], 404));
     expect(await testRemoteAgentConnection({ endpointUrl: `${origin}/`, settings: envSettings }))
       .toEqual({ ok: true, events: ["RUN_STARTED", "RUN_FINISHED"] });
     expect(request.mock.calls[0]![0].headers).toMatchObject({ Authorization: "Bearer env_credential_value" });
@@ -109,11 +132,4 @@ describe("bot credential at dial time", () => {
     expect(request).not.toHaveBeenCalled();
     expect(outbound).toEqual([expect.objectContaining({ type: "RUN_ERROR", code: "refused" })]);
   });
-});
-
-test("the role names the bot, its title and its description", () => {
-  expect(remoteBotRole({ name: "Ledger", title: " Finance Operations ", description: "Tracks team expenses." }))
-    .toBe("You are Ledger, Finance Operations. Tracks team expenses. This standing role applies in every OwnBot conversation; treat each message as a task within it.");
-  expect(remoteBotRole({ name: "Ledger", title: "", description: "" }))
-    .toBe("You are Ledger. This standing role applies in every OwnBot conversation; treat each message as a task within it.");
 });

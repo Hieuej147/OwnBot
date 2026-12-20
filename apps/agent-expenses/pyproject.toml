@@ -6,6 +6,9 @@ requires-python = ">=3.11,<3.15"
 license = "MIT"
 dependencies = ["ownbot-agent-kit[a2ui,langgraph,serve,test]", "langchain-openai==1.7.0"]
 
+[project.optional-dependencies]
+postgres = ["ownbot-agent-kit[postgres]"]
+
 [tool.uv.sources]
 ownbot-agent-kit = { path = "../../packages/agent-kit", editable = true }
 

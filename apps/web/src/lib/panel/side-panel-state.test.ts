@@ -111,4 +111,6 @@ test("a bot's panel offers its computer, files and routines whatever runs it; a 
   expect(availablePanelFaces({ threadId: "t", groupChat: false })).toEqual(["computer", "files", "routines", "settings"]);
   expect(availablePanelFaces({ threadId: "t", groupChat: true })).toEqual(["routines", "settings"]);
   expect(availablePanelFaces({ threadId: "t", groupChat: undefined })).toEqual(["routines", "settings"]);
+  expect(availablePanelFaces({ threadId: "t", groupChat: false, remote: true })).toEqual(["routines", "settings"]);
+  expect(availablePanelFaces({ threadId: undefined, groupChat: undefined, remote: true })).toEqual(["routines", "settings"]);
 });

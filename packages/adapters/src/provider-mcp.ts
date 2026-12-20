@@ -26,8 +26,30 @@ export function portableToolSchema(schema: unknown): unknown {
   return portable;
 }
 
+/**
+ * strictUnions drops a free-form member ({}) from a union, but a later use of the same Zod schema still
+ * points at it. Gemini refuses every request that offers such a tool, so the use becomes {} again.
+ */
+function withoutDroppedReferences(root: Record<string, unknown>): Record<string, unknown> {
+  const exists = (reference: string) => {
+    let value: unknown = root;
+    for (const key of reference.split("/").slice(1)) {
+      if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) return false;
+      value = (value as Record<string, unknown>)[key];
+    }
+    return true;
+  };
+  const copy = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(copy);
+    if (!value || typeof value !== "object") return value;
+    if ("$ref" in value && typeof value.$ref === "string" && !exists(value.$ref)) return {};
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, copy(entry)]));
+  };
+  return copy(root) as Record<string, unknown>;
+}
+
 export function providerMcpToolSchema(schema: z.ZodTypeAny): Tool["inputSchema"] {
-  const generated = toJsonSchemaCompat(schema as z.AnyZodObject, { strictUnions: true });
+  const generated = withoutDroppedReferences(toJsonSchemaCompat(schema as z.AnyZodObject, { strictUnions: true }));
   return { ...(portableToolSchema(generated) as Record<string, unknown>), type: "object" };
 }
 

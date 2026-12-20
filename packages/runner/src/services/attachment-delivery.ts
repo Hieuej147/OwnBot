@@ -76,17 +76,24 @@ export async function remoteAttachmentParts(
 
 export async function describeIncomingAttachments(
   attachments: Attachment[],
-  deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal;
-    workspaceAllowed: boolean; remote?: boolean; sentParts?: ReadonlySet<string>; provider?: string },
+  deps: { db: Db; storage?: AttachmentStorage; gateway: ActionGateway; scope: ActionScope & { threadId: string; runId: string }; signal: AbortSignal; provider?: string }
+    | { shareFiles: boolean; sentParts: ReadonlySet<string> },
 ): Promise<string> {
+  const describe = ({ name, mediaType, sizeBytes }: Attachment, status: string) =>
+    `- ${JSON.stringify(name)} (${mediaType}, ${sizeBytes} bytes), ${status}`;
+  if ("shareFiles" in deps) {
+    const unavailable = deps.shareFiles
+      ? "could not be delivered: the file is unavailable or exceeds the agent’s transfer limit"
+      : "could not be delivered: the agent is not allowed to receive attachments";
+    const lines = attachments.map((attachment) => describe(attachment,
+      deps.sentParts.has(attachment.artifactId) ? "included with this message" : unavailable));
+    return `Attachments:\n${lines.join("\n")}`;
+  }
   const { scope, storage, gateway, signal } = deps;
   const copy = async ({ artifactId, name, sizeBytes }: Attachment): Promise<string> => {
-    if (!deps.workspaceAllowed) return "could not be delivered: the agent is not allowed to receive attachments";
     const { sandbox, store } = storage ?? {};
     if (!store) return "could not be copied: artifact storage is unavailable";
-    if (!sandbox) return deps.remote
-      ? "could not be delivered: the file is unavailable or exceeds the agent’s transfer limit"
-      : "could not be delivered: this bot has no computer";
+    if (!sandbox) return "could not be delivered: this bot has no computer";
     const path = `attachments/${artifactId.slice(0, 8)}/${name}`;
     try {
       const artifact = await getArtifact(deps.db, scope.userId, artifactId);
@@ -123,10 +130,7 @@ export async function describeIncomingAttachments(
   };
   const lines: string[] = [];
   for (const attachment of attachments) {
-    const included = deps.sentParts?.has(attachment.artifactId);
-    const statuses: string[] = included ? ["included with this message"] : [];
-    if (!included || (storage?.sandbox && deps.workspaceAllowed)) statuses.push(await copy(attachment));
-    lines.push(`- ${JSON.stringify(attachment.name)} (${attachment.mediaType}, ${attachment.sizeBytes} bytes), ${statuses.join(", ")}`);
+    lines.push(describe(attachment, await copy(attachment)));
   }
   return `Attachments:\n${lines.join("\n")}`;
 }

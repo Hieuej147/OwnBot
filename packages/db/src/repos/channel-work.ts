@@ -1,4 +1,4 @@
-import { completionAfter } from "@ownbot/contracts";
+import { completionAfter, storedCallTarget } from "@ownbot/contracts";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, not, or, sql } from "drizzle-orm";
 import { ASK_UI_TOOL, ASK_USER_TOOL, CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_REPLY_LIMIT, CHANNEL_TASK_OPEN_STATUSES, ChannelTaskResourcesSchema, mentionTag, plainMentionText, type ConfirmBlock, type InterruptQuestions, type SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -624,14 +624,17 @@ export async function listChannelWaiting(db: Db, scope: { userId: string; channe
     )).orderBy(asc(runInterrupts.createdAt), asc(runInterrupts.id));
   return rows.map(({ interrupt, taskId, tool, content, runPending, live }) => {
     const calls = (content as { toolCalls?: unknown } | null)?.toolCalls;
-    const call = Array.isArray(calls) ? calls.find((entry) => entry && typeof entry === "object" && (entry as { id?: unknown }).id === interrupt.toolCallId) as { function?: { arguments?: unknown } } | undefined : undefined;
+    const call = Array.isArray(calls) ? calls.find((entry) => entry && typeof entry === "object" && (entry as { id?: unknown }).id === interrupt.toolCallId) as { function?: { name?: unknown; arguments?: unknown } } | undefined : undefined;
+    const fn = call?.function;
+    const args = !interrupt.question && !interrupt.confirmBlock && !interrupt.skillPreview && typeof fn?.arguments === "string"
+      ? storedCallTarget({ name: typeof fn.name === "string" ? fn.name : "", arguments: fn.arguments }).arguments : null;
     return {
       interruptId: interrupt.id, kind: interrupt.kind as ChannelWaitingRow["kind"], taskId, botId: interrupt.botId, threadId: interrupt.threadId,
       ...(interrupt.question ? { question: interrupt.question } : {}),
       ...(interrupt.confirmBlock ? { confirmBlock: interrupt.confirmBlock } : {}),
       ...(interrupt.skillPreview ? { skillPreview: interrupt.skillPreview } : {}),
       tool: interrupt.originalToolName ?? tool ?? (interrupt.confirmBlock ? ASK_UI_TOOL : ASK_USER_TOOL),
-      arguments: !interrupt.question && !interrupt.confirmBlock && !interrupt.skillPreview && typeof call?.function?.arguments === "string" ? call.function.arguments : null,
+      arguments: args,
       handOffReason: interrupt.handOffReason, runPending, live, createdAt: interrupt.createdAt,
     };
   });

@@ -1,6 +1,6 @@
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
 import { dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
-import type { BackgroundJobHandlers, JobWorkerHost } from "@ownbot/adapter-kit";
+import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
@@ -18,12 +18,13 @@ import { channelTaskMessage } from "./channels.ts";
 import { routeChannelSend } from "./channel-routing.ts";
 import { summarizeChannel } from "./channel-summary.ts";
 import { reviewMemory } from "./memory-review.ts";
+import { deleteRemoteConversation } from "./remote-conversation-deletion.ts";
 import { createMemorySyncHandler } from "./semantic-memory.ts";
 import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
 
-export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder }) {
+export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; remoteSecrets?: Pick<SecretStore, "load"> }) {
   const owner = deps.owner ?? crypto.randomUUID();
   const leaseMs = 30_000;
   let backgroundComputers = 0;
@@ -47,6 +48,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     }
   };
   const handlers: BackgroundJobHandlers = {
+    "remote.delete": (payload, receipt) => deleteRemoteConversation(deps, payload, receipt),
     "task.notice": (scope, receipt) => dispatchTaskNotice(deps.db, scope, receipt, async (tx, { bot, thread, reports }) => {
       try {
         await admitRun(tx, {
@@ -172,7 +174,8 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
       try {
         await admitRun(tx, {
           actorId: scope.userId, bot, thread, runId, initiator: context.task.rootInitiator, backgroundWork: true,
-          userMessages: [{ id: crypto.randomUUID(), text: channelTaskMessage(context), attachments: context.request.attachments ?? undefined }],
+          userMessages: [{ id: crypto.randomUUID(), text: channelTaskMessage(context, bot.runtimeKind !== "agui_remote"),
+            attachments: context.request.attachments ?? undefined }],
         });
       } catch (error) {
         if (error instanceof ThreadBusyError || (error instanceof RunRefusedError && error.reason === "interrupt_pending")) return undefined;

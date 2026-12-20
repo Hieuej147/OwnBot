@@ -46,6 +46,7 @@ async function findGroupRoutine(context: ToolContext, channelId: string, id: str
 }
 
 export const channelListRoutines = defineTool({
+  surfaces: ["group"],
   name: CHANNEL_LIST_ROUTINES_TOOL,
   description: "Show the routines that post scheduled requests into this group, including paused ones.",
   inputSchema: z.object({}).strict(),
@@ -59,6 +60,7 @@ export const channelListRoutines = defineTool({
 });
 
 export const channelCreateRoutine = defineTool({
+  surfaces: ["group"],
   name: CHANNEL_CREATE_ROUTINE_TOOL,
   description: "Set up a routine that sends a request into this group on a schedule, handled by you or by another member. Give one timing: cron (optional timezone and startAt), every with unit, runAt, delayMinutes or delaySeconds.",
   inputSchema: CreateInputSchema,
@@ -82,6 +84,7 @@ export const channelCreateRoutine = defineTool({
 });
 
 export const channelUpdateRoutine = defineTool({
+  surfaces: ["group"],
   name: CHANNEL_UPDATE_ROUTINE_TOOL,
   description: "Rename, re-word, pause, resume or retime one of this group's routines. Fields you leave out stay as they are.",
   inputSchema: UpdateInputSchema,
@@ -98,6 +101,7 @@ export const channelUpdateRoutine = defineTool({
 });
 
 export const channelDeleteRoutine = defineTool({
+  surfaces: ["group"],
   name: CHANNEL_DELETE_ROUTINE_TOOL,
   description: "Remove one of this group's routines for good. Pausing with channel_update_routine keeps it instead.",
   inputSchema: z.object({ routineId }).strict(),

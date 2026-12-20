@@ -11,6 +11,8 @@ Decide which actions a bot may take, which it should ask about, and which it mus
 
 Both modes evaluate boundaries, built-in safety checks, team and personal rules, command settings, and any applicable review. Eligible effectful host calls from external agents ask by default. Some built-in tools also ask by default, including sharing computer files, sending a semantic memory query, and saving skill revisions. Explicit rules can decide a call before its fallback.
 
+External agents use a limited set of OwnBot tools. Their service authorizes its own commands, files, browser work, and other native tools. See [Remote agents](remote-agents.md#use-ownbot-tools).
+
 ## Set team and personal rules
 
 Use **Admin → Approvals** to set team rules, decide whether personal rules apply, cap computer commands, or require review. Use your personal **Settings → Approvals** and a bot’s permissions to choose how it acts on your behalf.

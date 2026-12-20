@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { SkillProcedureSchema, taughtTaskPrompt, type SkillProcedure, type TeachDraftCard } from "@ownbot/contracts";
 import { chatPath } from "../../app/routes";
+import { useBotList } from "../../lib/bots/queries";
 import { discardTeaching, getTeaching, saveTeaching, teachingError, teachingKey, testTeaching } from "../../lib/panel/teaching";
 import { skillQueries } from "../../lib/skills";
 import { useBotChats } from "../../lib/threads/queries";
@@ -31,11 +32,12 @@ export function DraftSkillCard({ card }: { card: TeachDraftCard }) {
   const { botId, sessionId, draft, truncated } = card;
   const id = useId();
   const client = useQueryClient();
+  const canEdit = useBotList().data?.find(({ id }) => id === botId)?.runtime.kind === "cli";
   const queryKey = teachingKey(botId);
   const { data, isError, refetch } = useQuery({
-    queryKey, queryFn: ({ signal }) => getTeaching(botId, signal), retry: false,
+    queryKey, queryFn: ({ signal }) => getTeaching(botId, signal), enabled: canEdit, retry: false,
   });
-  const current = data?.id === sessionId ? data : undefined;
+  const current = canEdit && data?.id === sessionId ? data : undefined;
   const active = current?.status === "draft";
   const saved = current?.status === "saved" ? current : undefined;
   const [fields, setFields] = useState<SkillProcedure>(() => SkillProcedureSchema.strip().parse(draft));
@@ -152,14 +154,14 @@ export function DraftSkillCard({ card }: { card: TeachDraftCard }) {
         }, "Could not close the teaching session.")}>{saved ? "Done" : "Discard"}</Button>
       </div>}
     </>}
-    {routine && <TaughtRoutine botId={botId} initial={routine} onClose={() => setRoutine(undefined)} onSaved={() => {
+    {canEdit && routine && <TaughtRoutine botId={botId} initial={routine} onClose={() => setRoutine(undefined)} onSaved={() => {
       setRoutine(undefined);
       setRoutineSaved(true);
     }} />}
     {routineSaved && <p role="status">Routine created.</p>}
-    {data !== undefined && !active && !saved && <p className="text-muted-foreground">This draft session has ended.</p>}
+    {canEdit && data !== undefined && !active && !saved && <p className="text-muted-foreground">This draft session has ended.</p>}
     {runThread && <p role="status">Test started. <Link className="underline" to={chatPath(runThread)}>Open test run</Link></p>}
-    {isError && <Button size="sm" variant="outline" className="justify-self-start" onClick={() => { void refetch(); }}>Reload draft actions</Button>}
+    {canEdit && isError && <Button size="sm" variant="outline" className="justify-self-start" onClick={() => { void refetch(); }}>Reload draft actions</Button>}
     {error && <p role="alert" className="text-destructive">{error}</p>}
   </section>;
 }

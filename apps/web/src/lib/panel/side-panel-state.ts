@@ -5,12 +5,9 @@ import type { BotSection } from "../../app/routes";
 export const PANEL_FACES = ["computer", "files", "routines", "settings"] as const;
 export type PanelFace = (typeof PANEL_FACES)[number];
 
-/**
- * The faces a bot's panel offers, the same for a CLI bot and a remote agent: both use the bot's
- * computer and routines through OwnBot's tools. A group chat's thread has no single bot computer.
- */
-export function availablePanelFaces(chat: { threadId: string | undefined; groupChat: boolean | undefined }): PanelFace[] {
-  const computer = !chat.threadId || chat.groupChat === false;
+/** Computer faces require a local bot and a private chat. */
+export function availablePanelFaces(chat: { threadId: string | undefined; groupChat: boolean | undefined; remote?: boolean }): PanelFace[] {
+  const computer = !chat.remote && (!chat.threadId || chat.groupChat === false);
   return [...(computer ? (["computer", "files"] as const) : []), "routines", "settings"];
 }
 

@@ -1,3 +1,4 @@
+import { getThreadTask } from "./task-activity.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { insertEvents } from "./events.ts";
 import { lockThreadForWrite } from "./threads.ts";
@@ -129,7 +130,7 @@ const nameScope = (botId: string, channelId: string | null) => channelId ? eq(sc
 export async function createSchedule(db: Db | DbTransaction, input: Pick<Fields, "cron" | "timezone" | "prompt" | "nextRunAt"> & Partial<Omit<Fields, "cron" | "timezone" | "prompt" | "nextRunAt">> & { userId: string; botId: string; threadId?: string; enabled?: boolean }): Promise<ScheduleRow | "limit" | "not_found" | "duplicate_name" | "forbidden"> {
   return db.transaction(async (tx) => {
     await tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).for("no key update");
-    if (!await lockActorAccess(tx, input.userId)) return "not_found";
+    if (!await lockActorAccess(tx, input.userId) || (input.threadId && await getThreadTask(tx, { userId: input.userId, threadId: input.threadId }))) return "not_found";
     const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
     if (!bot || (bot.memberPrivate && (!bot.provider || !await hasMemberProvider(tx, bot.provider, "share")))) return "not_found";
     if (input.webhookEnabled || input.githubEnabled) {
@@ -165,6 +166,8 @@ export async function changeSchedule(db: Db, input: { userId: string; id: string
     const [old] = await tx.select().from(schedules).where(and(eq(schedules.userId, input.userId), eq(schedules.id, input.id))).for("update");
     if (!old || !await lockActorAccess(tx, input.userId) || !await hasActiveBotAccess(tx, { userId: input.userId, botId: old.botId })) return undefined;
     const fields = input.fields(old);
+    const targetThreadId = fields.threadId === undefined ? old.threadId : fields.threadId;
+    if (targetThreadId && await getThreadTask(tx, { userId: input.userId, threadId: targetThreadId })) return undefined;
     if (fields.webhookEnabled || fields.githubEnabled || (fields.enabled && (old.webhookEnabled || old.githubEnabled))) {
       const [manager] = await tx.select({ id: bots.id }).from(bots).where(and(eq(bots.id, old.botId), botHookActorCondition(input.userId)));
       if (!manager) return "forbidden";

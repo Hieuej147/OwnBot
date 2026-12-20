@@ -50,6 +50,7 @@ async function onComputer<T>(
 export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[] {
   return [
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "run_command",
       description:
         "Run a Bash command in this bot's /workspace or a relative directory. Foreground output streams live. Set background to true to get a job ID immediately and check it later. Files persist between calls.",
@@ -99,6 +100,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
       },
     }),
     ...(["status", "cancel"] as const).map((action) => defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: action === "status" ? "command_job_status" : "cancel_command_job",
       description: action === "status"
         ? "Get a managed shell job's state, exit code and bounded output from its current computer generation."
@@ -122,6 +124,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
       },
     })),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "write_file",
       description: "Write a UTF-8 text file in this bot's sandbox workspace (a relative path; its directory must exist). Replaces the file unless append is true. At most 24 KiB.",
       inputSchema: WriteFileArgsSchema,
@@ -136,6 +139,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
       },
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "list_files",
       description: "List files and directories in this bot's sandbox workspace (recursively, at most 500 entries). Symlinks are listed as other and never followed.",
       inputSchema: ListFilesArgsSchema,
@@ -149,6 +153,7 @@ export function createSandboxTools(lifecycle: SandboxLifecycle): RegisteredTool[
       },
     }),
     defineTool({
+      surfaces: ["chat", "task", "routine", "group"],
       name: "read_file",
       description: "Read a UTF-8 text file from this bot's sandbox workspace (a relative path), at most 64 KiB.",
       inputSchema: ReadFileArgsSchema,

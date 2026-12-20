@@ -13,6 +13,7 @@ const summary = (wait: BotWaitRow) => ({
 });
 
 export const awaitEvent = defineTool({
+  surfaces: ["chat", "routine", "group"],
   name: "await_event",
   exposure: "deferred",
   description: "Pause the current request until a personal routine runs. Record what should be checked on resumption. A webhook that triggers the routine can resume the request too.",
@@ -30,6 +31,8 @@ export const awaitEvent = defineTool({
       ...(args.routineId ? { scheduleId: args.routineId.toLowerCase() } : {}),
     });
     switch (result.status) {
+      case "task_thread":
+        throw new ToolRefusedError("Use task_continue to wait in a task.");
       case "group_thread":
         throw new ToolRefusedError("Open a wait from a private chat with this bot.");
       case "no_request":
@@ -63,6 +66,7 @@ export const awaitEvent = defineTool({
 });
 
 export const listWaits = defineTool({
+  surfaces: ["chat", "routine", "group"],
   name: "list_waits",
   exposure: "deferred",
   description: "Find this bot's pending waits and their notes, routine bindings, and last wake times.",
@@ -76,6 +80,7 @@ export const listWaits = defineTool({
 });
 
 export const closeWait = defineTool({
+  surfaces: ["chat", "routine", "group"],
   name: "close_wait",
   exposure: "deferred",
   description: "Remove one pending wait once the request is complete or no longer needs a follow-up.",

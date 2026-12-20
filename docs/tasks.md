@@ -1,6 +1,8 @@
 # Tasks
 
-A task gives a bot a goal and a chat of its own. Use one for work with many dependent steps, a result you want to review later, or a run you want to leave in the background. Your bot can answer a question or use tools for short jobs in the current chat.
+A task gives a provider CLI bot a goal and a chat of its own. Use one for work with many dependent steps, a result you want to review later, or a run you want to leave in the background. Your bot can answer a question or use tools for short jobs in the current chat.
+
+If a bot switches to an external AG-UI agent, existing tasks keep their chats and review actions.
 
 ## Start a task
 
@@ -51,4 +53,4 @@ Scheduled wake times and queued starts survive a host restart. Overdue work can 
 
 ## Limits on creating tasks
 
-Bots and [routines](routines.md#create-tasks-from-a-check-in) can keep up to 20 open or saved tasks per person across their bots. Mark a task done or archive it to free a slot. Tasks you create yourself are outside this cap. A task you create can hand work to another task. Tasks created by a bot or routine cannot create more tasks.
+Bots and [routines](routines.md#create-tasks-from-a-check-in) can keep up to 20 open or saved tasks per person across their bots. Mark a task done or archive it to free a slot. Tasks you create yourself are outside this cap. A task can ask another bot for help through bot messaging. To create a separate task or set up a repeating routine, start from a chat. A task that needs to wait can use `task_continue`.

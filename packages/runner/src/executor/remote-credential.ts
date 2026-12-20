@@ -1,6 +1,6 @@
 import type { SecretStore } from "@ownbot/adapter-kit";
 import { type Db, getRemoteBotSecret } from "@ownbot/db";
-import type { RemoteAgentCredential } from "../env.ts";
+import { enteredCredential, type RemoteAgentCredential } from "../env.ts";
 import type { RuntimeBot } from "./runtime-registry.ts";
 
 /**
@@ -12,6 +12,6 @@ export function createRemoteCredentialLoader(db: Db, secrets: SecretStore) {
   return async (bot: RuntimeBot, origin: string): Promise<RemoteAgentCredential | undefined> => {
     const saved = await getRemoteBotSecret(db, bot.id);
     if (!saved || !URL.canParse(saved.endpointUrl) || new URL(saved.endpointUrl).origin !== origin) return undefined;
-    return { header: saved.header, value: await secrets.load({ userId: saved.userId, id: saved.secretId }) };
+    return enteredCredential({ header: saved.header, value: await secrets.load({ userId: saved.userId, id: saved.secretId }) });
   };
 }

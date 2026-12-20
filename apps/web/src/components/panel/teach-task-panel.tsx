@@ -3,7 +3,7 @@ import { queryKeys } from "@ownbot/client-core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { canTeachRuntime, type ScreenSession, type TeachingSession } from "@ownbot/contracts";
-import { discardTeaching, getTeaching, getTeachingCapabilities, sendTeachingProtectedInput, startTeaching, stopTeaching, teachingError, teachingErrorCode, teachingKey } from "../../lib/panel/teaching";
+import { discardTeaching, getTeaching, sendTeachingProtectedInput, startTeaching, stopTeaching, teachingError, teachingErrorCode, teachingKey } from "../../lib/panel/teaching";
 import { chatPath } from "../../app/routes";
 import { useBotList } from "../../lib/bots/queries";
 import { Button } from "../ui/button";
@@ -21,11 +21,7 @@ export function TeachTaskPanel({ botId, screen, canStart, takeControl, releaseCo
   const navigate = useNavigate();
   const location = useLocation();
   const bot = useBotList().data?.find((candidate) => candidate.id === botId);
-  const capabilities = useQuery({
-    queryKey: ["teach-capabilities", botId], queryFn: ({ signal }) => getTeachingCapabilities(botId, signal),
-    enabled: canStart && bot?.runtime.kind === "agui_remote", retry: false,
-  });
-  const mayTeach = canStart && !!bot && (canTeachRuntime(bot.runtime) || capabilities.data?.enabled === true);
+  const mayTeach = canStart && !!bot && canTeachRuntime(bot.runtime);
   const queryKey = teachingKey(botId);
   const query = useQuery({
     queryKey, queryFn: ({ signal }) => getTeaching(botId, signal), retry: false,

@@ -4,7 +4,7 @@ import { getItemAsync, setItemAsync } from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
 import { LayoutAnimation, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { filterTasks, groupTasks, taskKeys, taskSorts, taskTabs, type TaskSort } from "@ownbot/client-core";
+import { canRunTasks, filterTasks, groupTasks, taskKeys, taskSorts, taskTabs, type TaskSort } from "@ownbot/client-core";
 import type { CreateTaskInput, Task, TaskActionInput, TaskScope } from "@ownbot/contracts";
 import { foregroundRequest } from "../../lib/api/host";
 import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
@@ -138,7 +138,7 @@ export function TasksScreen() {
       {taskSorts.map(({ value, label }) => <SheetItem key={value} label={label} selected={value === sort}
         onPress={() => { setSort(value); setSortOpen(false); }} />)}
     </Sheet>
-    <TaskComposer open={composing} bots={bots.data ?? []} lastBot={lastBot} enabled={enabled} reduced={reduced} onClose={() => setComposing(false)}
+    <TaskComposer open={composing} bots={(bots.data ?? []).filter(canRunTasks)} lastBot={lastBot} enabled={enabled} reduced={reduced} onClose={() => setComposing(false)}
       onCreate={async (input) => {
         const { task } = await create.mutateAsync(input);
         setLastBot(input.botId);

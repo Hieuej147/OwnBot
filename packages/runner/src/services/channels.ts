@@ -122,7 +122,7 @@ function taskMessageEntry(row: ChannelMessageRow) {
 }
 
 /** Give the model the task and group context as one framed input. */
-export function channelTaskMessage(context: ChannelTaskContext): string {
+export function channelTaskMessage(context: ChannelTaskContext, groupAdministration = true): string {
   const data = {
     type: "ownbot.channel_task",
     channel: context.channel,
@@ -156,7 +156,7 @@ export function channelTaskMessage(context: ChannelTaskContext): string {
     "Use channel_result to post a finished result once. If it succeeds, end the turn without repeating the result in your closing response.",
     ...(context.task.rootInitiator === "person" ? [
       "Use channel_cancel when the person asks you to stop a separate assignment you own. Leave the current assignment and its dependencies intact.",
-      "Manage this group's routines or change its settings when the person requests it.",
+      ...(groupAdministration ? ["Manage this group's routines or change its settings when the person requests it."] : []),
     ] : []),
     "Use the group memory tools for durable facts shared by members of this group.",
     "Find channel tools in the tool catalog if they are not shown directly.",

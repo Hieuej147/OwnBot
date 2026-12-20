@@ -11,6 +11,14 @@ test("preserves the brief and bounds escaped bot progress by UTF-8 bytes", () =>
   expect(utf8Bytes(prompt.slice(prompt.indexOf("<task_progress>")))).toBeLessThanOrEqual(4096);
 });
 
+test("names the progress tools only for a bot that has them", () => {
+  const next = { at: new Date("2026-12-20T00:00:00Z"), note: "Check again." };
+  expect(taskContext("Write the report.", null, [], next)).toContain("task_update");
+  const remote = taskContext("Write the report.", null, [], next, false);
+  expect(remote).toContain("Write the report.");
+  expect(remote).not.toMatch(/task_(update|continue)/);
+});
+
 test("marks task report excerpts as data and bounds the context", () => {
   const reports = Array.from({ length: 12 }, (_, seq) => ({
     seq, taskId: "task", runId: "run", status: "ready_for_review" as const, title: "Draft",

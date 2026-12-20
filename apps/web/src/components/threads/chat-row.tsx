@@ -94,7 +94,9 @@ export default function ChatRow({ thread, bot, href, active, now, motion, wiggle
       {mode === "delete" && (
         <ConfirmDialog
           title={`Delete “${title}”?`}
-          description="The chat leaves your list. Its history is kept."
+          description={bot?.runtime.kind === "agui_remote"
+            ? "The chat leaves your list. OwnBot keeps its history and asks the external agent to delete its own data for this chat."
+            : "The chat leaves your list. Its history is kept."}
           confirmLabel="Delete"
           busy={remove.isPending}
           error={remove.isError ? "Could not delete the chat." : null}

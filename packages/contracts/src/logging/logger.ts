@@ -43,6 +43,7 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "run.frame_refused": "warn",
   "run.listener_dropped": "warn",
   "run.preview_subscription_failed": "warn",
+  "remote.compaction_failed": "warn",
   "remote.run_failed": "warn",
   "policy.rule_invalid": "warn",
   "policy.reviewed": "info",

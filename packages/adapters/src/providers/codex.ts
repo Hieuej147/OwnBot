@@ -1,4 +1,4 @@
-import { CODEX_CONFIG_FLAGS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
+import { CODEX_CONFIG_FLAGS, CliSessionMissingError, MCP_TOOL_PREFIX, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
 import { createHash } from "node:crypto";
 import { isOwnBotMcpTool } from "../provider-mcp.ts";
 import { RpcError, rpcPeer } from "./json-rpc.ts";
@@ -60,6 +60,9 @@ function stepOf(item: Item) {
   }
 }
 
+/** Codex refuses a thread whose dynamic tools use its own "mcp__" prefix. A server slug never starts with "_", so the name stays unique. */
+const codexToolName = (name: string) => name.startsWith(MCP_TOOL_PREFIX) ? `mcp_${name.slice(MCP_TOOL_PREFIX.length)}` : name;
+
 /**
  * Codex through its app-server (protocol from `codex app-server generate-ts --experimental`):
  * one thread per bot conversation
@@ -73,7 +76,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
     name,
     description: name === "ownbot_browser" ? "OwnBot browser and desktop tools." : "OwnBot assistant tools and tool catalog.",
     tools: start.tools.list.filter((tool) => ownBotToolNamespace(tool.name) === name)
-      .map((tool) => ({ type: "function", name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+      .map((tool) => ({ type: "function", name: codexToolName(tool.name), description: tool.description, inputSchema: tool.inputSchema })),
   })).filter(({ tools }) => tools.length > 0);
   // Saved with the thread id; a thread is resumed only while the bot has the same tools.
   const toolsKey = createHash("sha256").update(JSON.stringify(dynamicTools)).digest("hex").slice(0, 16);
@@ -133,12 +136,10 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         return { decision: allowed ? "accept" : "decline" };
       }
       if (method === "item/tool/call") {
-        const name = typeof params.tool === "string" ? params.tool : "";
-        if (!dynamicTools.some(({ name: namespace, tools }) => namespace === params.namespace && tools.some((tool) => tool.name === name))) {
-          throw new RpcError(-32602, "unknown dynamic tool");
-        }
+        const tool = start.tools.list.find(({ name }) => ownBotToolNamespace(name) === params.namespace && codexToolName(name) === params.tool);
+        if (!tool) throw new RpcError(-32602, "unknown dynamic tool");
         const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments as Record<string, unknown> : {};
-        const outcome = await start.tools.call(name, args);
+        const outcome = await start.tools.call(tool.name, args);
         return { contentItems: [
           { type: "inputText", text: outcome.text },
           ...(outcome.image ? [{ type: "inputImage", imageUrl: `data:${outcome.image.mimeType};base64,${outcome.image.data}` }] : []),

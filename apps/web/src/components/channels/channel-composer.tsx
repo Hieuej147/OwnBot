@@ -30,7 +30,7 @@ const isSent = (draft: Draft, attempt: Pick<SendAttempt, "text" | "replyToMessag
  */
 export default function ChannelComposer({ channelId, members, botsById, replyTo, onReplyDone, onSent, onStop, disabled }: {
   channelId: string;
-  /** Members that can take work: active CLI bots. */
+  /** Members that can take work: active bots. */
   members: readonly PickedMention[];
   botsById: ReadonlyMap<string, Bot>;
   /** A message the person chose to reply to; the composer keeps it until sent or cancelled. */
@@ -135,7 +135,7 @@ export default function ChannelComposer({ channelId, members, botsById, replyTo,
       ) : null}
       <div className="flex items-center gap-2 px-1">
         <p className="flex-1 text-xs text-pretty text-muted-foreground">
-          {members.length === 0 ? "Add a CLI bot to this group to ask it." : "Start with @ to ask a bot. Replies go to the bot you reply to."}
+          {members.length === 0 ? "Add a bot to this group to ask it." : "Start with @ to ask a bot. Replies go to the bot you reply to."}
         </p>
         {onStop ? <Button type="button" size="icon-sm" variant="outline" aria-label="Stop all work" onClick={onStop}><IconPlayerStopFilled className="fill-current" /></Button> : null}
         <Button type="submit" size="icon-sm" aria-label="Send" disabled={send.isPending || blank || disabled}><IconArrowUp /></Button>

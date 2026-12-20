@@ -48,7 +48,7 @@ export default function ChannelMembers({ channel, bots }: { channel: ChannelReco
         <label htmlFor={selectId} className="sr-only">Bot to add</label>
         <select id={selectId} value={choice} onChange={(event) => setChoice(event.target.value)} disabled={full || addable.length === 0}
           className={cn(fieldClassName, "h-8 flex-1 py-0 text-sm")}>
-          <option value="">{full ? `A group holds ${CHANNEL_MEMBER_MAX} bots` : addable.length === 0 ? "No other CLI bots" : "Choose a bot to add"}</option>
+          <option value="">{full ? `A group holds ${CHANNEL_MEMBER_MAX} bots` : addable.length === 0 ? "No other bots" : "Choose a bot to add"}</option>
           {addable.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
         </select>
         <Button type="submit" size="sm" variant="outline" disabled={!choice || add.isPending || full}>Add</Button>

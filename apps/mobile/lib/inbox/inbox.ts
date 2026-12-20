@@ -9,8 +9,12 @@ export const mobileBotsKey = ["mobile", "bots"] as const;
 export const mobileChatsKey = ["mobile", "chats"] as const;
 
 const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: true, color: true, activity: true, archivedAt: true, pinned: true, unreadChats: true })
-  // Saved copies from before pinned bots were shown have no value.
-  .extend({ id: BotIdSchema, pinned: z.boolean().default(false) });
+  .extend({
+    id: BotIdSchema,
+    // Older saved inboxes omit these fields. Retain only the runtime kind in inbox data.
+    pinned: z.boolean().default(false),
+    runtime: z.object({ kind: z.enum(["cli", "agui_remote"]) }).optional(),
+  });
 export const inboxThreadSchema = ThreadRecordSchema.extend({ id: ThreadIdSchema, botId: BotIdSchema });
 export const inboxSchema = z.object({ bots: z.array(inboxBotSchema), threads: z.array(inboxThreadSchema) });
 export type Inbox = z.infer<typeof inboxSchema>;

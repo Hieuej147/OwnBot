@@ -7,14 +7,17 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
 } from "@ownbot/contracts";
 import {
-  CHANGE_CHANNEL, appendMessages, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
+  CHANGE_CHANNEL, appendMessages, openBotWait, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
   archiveBot, dispatchTaskContinuation, finishRun, getTaskContinuationReceipt, requestTaskContinuation, settleRunningRuns,
   enqueueChatMessage, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
-  recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError,
+  recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError, updateBot,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
+import type { RuntimeFactory } from "@ownbot/runner/executor/runtime-registry.ts";
+import type { RunInput } from "@ownbot/runner/executor/agent-runtime.ts";
+import { runErrorFrame } from "@ownbot/runner/agui/mapper.ts";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { createApp } from "@ownbot/server";
@@ -31,14 +34,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
   beforeEach(() => { vi.stubEnv("TOOL_POLICY_MODE", "always_allow"); vi.stubEnv("THREAD_TITLES", "off"); });
   afterEach(() => { vi.unstubAllEnvs(); });
 
-  async function setup(steps: ScriptedStep[] = []) {
+  async function setup(steps: ScriptedStep[] = [], remoteRuntime?: RuntimeFactory) {
     const { db } = scratch.handle;
     const userId = await seedActor(db);
     const bot = await createBot(db, { userId, name: "Writer" });
     const emulator = scriptTurns(steps);
     onTestFinished(() => emulator.stop());
     const handlers = createRunWorker({
-      db, runtime: framesOf(emulator.runtime({ model: "emulator" })), runs: new RunRegistry({ db }),
+      db, runtime: framesOf(emulator.runtime({ model: "emulator" })), remoteRuntime, runs: new RunRegistry({ db }),
       host: { async start() {}, async stop() {}, completion: Promise.resolve() },
     }).handlers;
     const app = createApp({ db, durable: true });
@@ -261,9 +264,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
       { response: { kind: "tool-calls", calls } },
       { response: { kind: "stream", chunks: ["Suggestions are ready."] } },
     ]);
-    const task = await at.add();
-    const run = await at.start(task);
-    await at.continueRun(task.threadId, run.id);
+    const origin = await createThread(at.db, { userId: at.userId, botId: at.bot.id, title: "Planning chat" });
+    const chat = await at.chat(origin.id, "Suggest follow-up tasks.");
+    await at.continueRun(origin.id, chat.runId);
+    await chat.finished;
     const suggestions = TaskListSchema.parse(await (await at.call("GET", "/api/tasks?scope=up_next")).json()).tasks;
     expect(suggestions).toHaveLength(BOT_TASK_OPEN_LIMIT);
     expect(suggestions.every((row) => row.status === "saved" && row.suggestedByBotId === at.bot.id)).toBe(true);
@@ -285,6 +289,36 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const scheduled = TaskListSchema.parse(await (await call("GET", "/api/tasks?scope=active")).json());
     expect(scheduled.tasks).toMatchObject([{ title: "Review inventory", source: "routine", scheduleId: routine.id, status: "working", originThreadId: null }]);
     expect(scheduled.tasks[0]?.routineName).toBe("Inventory check-in");
+  });
+
+  test("hides task creation for a remote recipient from people, bots, and routines", async () => {
+    const chatCall = { id: "chat-attempt", name: "task_create", arguments: "" };
+    const routineCall = { ...chatCall, id: "routine-attempt" };
+    const at = await setup([
+      { response: { kind: "tool-calls", calls: [chatCall] } }, answer("Could not create it."),
+      { response: { kind: "tool-calls", calls: [routineCall] } }, answer("Could not create it."),
+    ]);
+    const remote = await createBot(at.db, { userId: at.userId, name: "External",
+      runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example", provider: null });
+    chatCall.arguments = routineCall.arguments = JSON.stringify({ botId: remote.id, title: "Review inventory", brief: "Check the inventory report." });
+    const create = await at.call("POST", "/api/tasks", { botId: remote.id, text: "Check inventory", start: true });
+    expect(create.status).toBe(404);
+    expect(await create.json()).toEqual({ error: "not_found" });
+
+    const origin = await createThread(at.db, { userId: at.userId, botId: at.bot.id });
+    const chat = await at.chat(origin.id, "Create a task.");
+    await at.continueRun(origin.id, chat.runId);
+    expect(await chat.finished).toContain("External agents cannot run tasks.");
+    const { schedule } = ScheduleResponseSchema.parse(await (await at.call("POST", "/api/routines", {
+      botId: at.bot.id, name: "Inventory", prompt: "Check inventory.", crons: ["0 9 * * *"], timezone: "UTC",
+    })).json());
+    const run = RoutineRunNowResponseSchema.parse(await (await at.call("POST", `/api/routines/${schedule.id}/run`)).json());
+    if (!("runId" in run)) throw new Error("Expected a bot routine run");
+    await at.continueRun(run.threadId, run.runId);
+    const results = await at.db.select({ payload: events.payload }).from(events)
+      .where(and(eq(events.runId, run.runId), eq(events.type, "TOOL_CALL_RESULT"))).orderBy(asc(events.seq));
+    expect(JSON.stringify(results)).toContain("External agents cannot run tasks.");
+    expect(await at.db.select().from(tasks).where(eq(tasks.userId, at.userId))).toEqual([]);
   });
 
 
@@ -313,6 +347,54 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     }, now);
     return (await at.detail(task.id)).task;
   }
+
+  test("existing tasks still start, retry, continue and remain editable after the bot switches to remote", async () => {
+    const turns: RunInput[] = [];
+    const at = await setup([continuationCall(nextStep, "Draft saved."), answer("Waiting.")], () => ({
+      async run(input, push) {
+        turns.push(input);
+        if (turns.length === 1) await push(runErrorFrame("remote", "The external agent failed."));
+        else await push({ type: "RUN_FINISHED", threadId: input.threadId, runId: input.runId } as Parameters<typeof push>[0]);
+      },
+    }));
+    const waiting = await at.add();
+    const first = await at.start(waiting);
+    await at.continueRun(waiting.threadId, first.id);
+    const pending = (await at.detail(waiting.id)).task;
+    expect(pending.continueAt).toBeTruthy();
+    const saved = await at.add(false);
+    const removable = await at.add(false);
+    await updateBot(at.db, { userId: at.userId, botId: at.bot.id, fields: {
+      runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example",
+    } });
+
+    expect((await at.action(saved.id, { action: "start" })).status).toBe(204);
+    const started = await at.start(saved);
+    await at.continueRun(saved.threadId, started.id);
+    expect((await at.detail(saved.id)).task.status).toBe("failed");
+    expect((await at.action(saved.id, { action: "retry", runId: started.id })).status).toBe(204);
+    const retried = await at.start(saved, started.id);
+    await at.continueRun(saved.threadId, retried.id);
+    expect((await at.detail(saved.id)).task.status).toBe("ready_for_review");
+
+    expect((await at.action(waiting.id, { action: "continue" })).status).toBe(204);
+    const continued = await wake(at, waiting, new Date(pending.continueAt!));
+    expect(continued.activeRunId).toBeTruthy();
+    await at.continueRun(waiting.threadId, continued.activeRunId!);
+    const chat = await at.chat(waiting.threadId, "Thanks for the draft.");
+    await at.continueRun(waiting.threadId, chat.runId);
+    expect(await chat.finished).toContain("RUN_FINISHED");
+    expect(turns).toHaveLength(4);
+    for (const turn of turns) {
+      expect(turn.turnInstruction).toContain(saved.brief);
+      expect(turn.turnInstruction).not.toMatch(/task_(update|continue)/);
+    }
+    expect((await at.action(waiting.id, { action: "done" })).status).toBe(204);
+    expect((await at.action(waiting.id, { action: "archive" })).status).toBe(204);
+    expect((await at.detail(waiting.id)).task.archivedAt).toBeTruthy();
+    expect((await at.action(removable.id, { action: "delete" })).status).toBe(204);
+    expect((await at.call("GET", `/api/tasks/${removable.id}`)).status).toBe(404);
+  });
 
   async function timeout(at: Awaited<ReturnType<typeof setup>>, threadId: string, runId: string, finishedAt: Date) {
     const scope = { userId: at.userId, threadId, runId };
@@ -344,6 +426,46 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(task).toMatchObject({ originThreadId: origin.id });
     return { origin, task: task!, runId: chat.runId };
   }
+
+  test("routine creation and retargeting hide task execution threads", async () => {
+    const at = await setup();
+    const saved = await at.add(false);
+    const ordinary = await at.call("POST", "/api/routines", { botId: at.bot.id, name: "Inventory",
+      prompt: "Check the inventory.", crons: ["0 9 * * *"], timezone: "UTC" });
+    const { schedule } = ScheduleResponseSchema.parse(await ordinary.json());
+    for (const threadId of [saved.threadId, crypto.randomUUID()]) {
+      const create = await at.call("POST", "/api/routines", { botId: at.bot.id, threadId, name: "Check costs",
+        prompt: "Check the costs.", crons: ["0 9 * * *"], timezone: "UTC" });
+      const change = await at.call("PATCH", `/api/routines/${schedule.id}`, { threadId });
+      for (const response of [create, change]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "not_found" });
+      }
+    }
+  });
+
+  test("the task repository refuses children even for a task the person created", async () => {
+    const at = await setup();
+    const task = await at.add();
+    const run = await at.start(task);
+    const fromRun = { userId: at.userId, threadId: task.threadId, runId: run.id };
+    const lease = await claimRunLease(at.db, { ...fromRun, owner: crypto.randomUUID(), durationMs: 30_000 });
+    if (!lease || typeof lease === "string") throw new Error("Task run was not claimed");
+    expect(await createTask(at.db, { userId: at.userId, botId: at.bot.id, fromRun, lease,
+      text: "Review the supporting documents.", start: false })).toBeUndefined();
+  });
+
+  test("a running task cannot wait for a routine in another chat", async () => {
+    const at = await setup([answer("First result.")]);
+    const task = await at.add();
+    const run = await at.start(task);
+    await at.continueRun(task.threadId, run.id);
+    const created = await at.call("POST", "/api/routines", { botId: at.bot.id, name: "Inventory",
+      prompt: "Check the inventory.", crons: ["0 9 * * *"], timezone: "UTC" });
+    const { schedule } = ScheduleResponseSchema.parse(await created.json());
+    expect(await openBotWait(at.db, { userId: at.userId, botId: at.bot.id, threadId: task.threadId,
+      runId: run.id, note: "Check later.", scheduleId: schedule.id })).toEqual({ status: "task_thread" });
+  });
 
   test("a continuation waits without reporting, then admits one fresh turn carrying the next step", async () => {
     const at = await setup([taskCall, answer("I started it."), continuationCall(nextStep, "The first draft is saved."),

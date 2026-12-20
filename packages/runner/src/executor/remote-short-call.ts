@@ -10,7 +10,7 @@ import type { RuntimeBot } from "./runtime-registry.ts";
 import { createRunUsageRecorder } from "./usage-recorder.ts";
 
 /** A bounded control task with its own agent checkpoint and no host tool authority. */
-export async function completeRemoteShortCall(db: Db, bot: RuntimeBot, runtime: AgentRuntime, input: ProviderShortCallInput) {
+export async function completeRemoteShortCall(db: Db, bot: RuntimeBot, runtime: AgentRuntime, input: ProviderShortCallInput & { onRemoteActivity?: () => void }) {
   const { userId, botId, threadId, runId } = input;
   const verify = async () => {
     await input.verify?.();
@@ -20,15 +20,18 @@ export async function completeRemoteShortCall(db: Db, bot: RuntimeBot, runtime: 
       (bot.remoteSurfaceEpoch !== undefined && current.remoteSurfaceEpoch !== bot.remoteSurfaceEpoch)) {
       throw new Error("The remote short call is no longer authorized.");
     }
+    return current;
   };
-  const gateway = createActionGateway({ mode: toolPolicyMode(), audit: createDbAuditStore(db), policies: createDbPolicySource(db), verify });
+  const gateway = createActionGateway({ mode: toolPolicyMode(), audit: createDbAuditStore(db), policies: createDbPolicySource(db), verify: async () => { await verify(); } });
   const timeout = AbortSignal.timeout(input.timeoutMs ?? 15_000);
   const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
   const instructions = `${input.system}\nAnswer in at most ${input.maxOutputTokens} tokens. Do not use tools.`;
   let text = "";
   let complete = false;
-  await verify();
-  await runtime.run({ threadId: runId, runId, signal,
+  const { name } = await verify();
+  await runtime.run({ threadId: runId, runId, signal, remotePurpose: "control", turnInstruction: instructions,
+    ...(name ? { remoteContext: { name } } : {}),
+    ...(input.onRemoteActivity ? { onRemoteActivity: input.onRemoteActivity } : {}),
     messages: [{ id: crypto.randomUUID(), role: "system", text: instructions },
       { id: crypto.randomUUID(), role: "user", text: redactCliOutput(input.user) }],
     dial: remoteDial(gateway, { userId, botId, threadId: null, runId: null, initiator: input.initiator }),

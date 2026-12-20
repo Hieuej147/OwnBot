@@ -1,4 +1,4 @@
-import type { BaseEvent, ContentPart, ImagePart } from "@ag-ui/core";
+import type { BaseEvent, ContentPart } from "@ag-ui/core";
 import type { ActionPermit } from "@ownbot/adapter-kit";
 import type { A2uiUserAction, InternalMessageRole, RoutineHookPayload, StoredProviderState, StoredToolCall, ThinkingLevel, MemoryContext } from "@ownbot/contracts";
 import type { GovernedToolSet } from "../tools/governed.ts";
@@ -108,9 +108,10 @@ export interface RunInput {
   dial?: DialGovernor;
   surfaceAction?: A2uiUserAction;
   remoteA2ui?: boolean;
-  remoteContext?: Partial<Record<"role" | "prompt" | "memory" | "skills", string>>;
-  remoteToolMedia?: ReadonlyMap<string, ImagePart>;
+  remoteContext?: Partial<Record<"name" | "guidance" | "memory" | "skills", string>>;
   remoteCompaction?: { key: string; summary: string };
+  remotePurpose?: "chat" | "control";
+  onRemoteActivity?: () => void;
   takeRemoteSteers?: () => Promise<boolean>;
   /** Server-owned tools executed after the remote finishes a successful POST. */
   remoteTools?: {

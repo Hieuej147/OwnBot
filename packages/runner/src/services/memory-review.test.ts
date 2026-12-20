@@ -19,7 +19,7 @@ const bot: MemoryReviewInput["bot"] = {
   runtimeKind: "cli", runtimeEndpointUrl: null, remoteSurfaceEpoch: 0,
 };
 
-test("a remote review uses the opted-in endpoint and withholds its host prompt without prompt opt-in", async () => {
+test("a remote review uses a control call and withholds the bot instructions and description", async () => {
   const read: MemoryReviewInput = {
     context: {} as MemoryReviewInput["context"],
     bot: { ...bot, runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example", instructions: "Private host prompt" },
@@ -28,8 +28,9 @@ test("a remote review uses the opted-in endpoint and withholds its host prompt w
   vi.mocked(loadMemoryReview).mockResolvedValue(read);
   const run = vi.fn<AgentRuntime["run"]>(async (request, push) => {
     expect(request.remoteTools).toBeUndefined();
+    expect(request.remotePurpose).toBe("control");
     expect(request.messages.at(-1)?.text).toContain("metric units");
-    expect(JSON.stringify(request.messages)).not.toContain("Private host prompt");
+    expect(JSON.stringify(request.messages)).not.toMatch(/Private host prompt|Project notes/);
     const reply: TextMessageContentEvent = { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "review", delta: '{"requests":[]}' };
     await push(reply);
     await push({ type: EventType.RUN_FINISHED });

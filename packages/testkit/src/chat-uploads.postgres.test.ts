@@ -284,7 +284,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
     } finally { await harness.close(); }
   });
 
-  test.each([false, true])("sends remote parts with workspace fallback (computer: %s)", async (computer) => {
+  test.each([false, true])("sends remote parts without a workspace transfer (sandbox configured: %s)", async (computer) => {
     botId = (await createBot(handle.db, { userId, name: "Remote fixture", provider: null,
       runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example/agent" })).id;
     const small = await parse(await upload(crypto.randomUUID()));
@@ -308,11 +308,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("chat uploads", () => {
       await response.text();
       expect(turn?.remoteAttachments).toEqual([{ type: "document", source: { type: "data", value: "c2FtcGxl", mimeType: "text/plain" } }]);
       expect(turn?.text).toContain("included with this message");
-      const filePath = `attachments/${big.artifactId.slice(0, 8)}/large.txt`;
-      if (computer) {
-        expect(turn?.text).toContain(`copied to "${filePath}"`);
-        expect(provider.binaryFiles(botId).get(filePath)).toHaveLength(big.sizeBytes);
-      } else expect(turn?.text).toContain("the file is unavailable or exceeds the agent’s transfer limit");
+      expect(turn?.text).toContain("the file is unavailable or exceeds the agent’s transfer limit");
+      expect(turn?.text).not.toContain("copied to");
+      expect(provider.calls).toEqual([]);
     } finally { await harness.close(); }
   });
 });

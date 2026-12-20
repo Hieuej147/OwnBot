@@ -226,9 +226,10 @@ describe("ConnectorsSection", () => {
     expect(status).not.toContain("MCP_ORIGINS");
   });
 
-  test("an external agent's panel offers no grants and reads none", async () => {
+  test("an external agent is granted MCP servers like a CLI bot", async () => {
     const container = await show({ ...bot, runtime: { kind: "agui_remote", endpointUrl: "https://agent.example.com/" } });
-    expect(container.textContent).toContain("An external agent brings its own tools");
-    expect(requestsOf("GET")).not.toContain(`/api/bots/${bot.id}/mcp-servers`);
+    expect(container.textContent).not.toContain("brings its own tools");
+    expect(container.querySelector('section[aria-label="This bot"]')?.textContent).toContain(server.name);
+    expect(requestsOf("GET")).toContain(`/api/bots/${bot.id}/mcp-servers`);
   });
 });

@@ -62,7 +62,7 @@ export function TaskComposer({ open, onClose, bots, lastBot, onCreate }: {
             </DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>
-        {!bot && <p className="text-muted-foreground">Add a bot before creating a task.</p>}
+        {!bot && <p className="text-muted-foreground">Tasks need a provider CLI bot.</p>}
         {error && <p role="alert" className="text-destructive">Could not create the task. Try again.</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <DropdownMenu>

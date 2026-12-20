@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   BOT_DESCRIPTION_MAX_LENGTH,
   BOT_INSTRUCTIONS_MAX_LENGTH,
@@ -132,6 +132,8 @@ export default function BotEditor(props: BotEditorProps) {
     if (creating && provider === null && firstReady) setProvider(firstReady);
   }, [creating, provider, firstReady]);
 
+  const testedAddress = useRef(endpointUrl);
+  testedAddress.current = endpointUrl;
   const remote = runtimeKind === "agui_remote";
   const runtimeLocked = !creating && (member || bot?.memberPrivate);
   // A saved key follows the bot only while the address stays on the origin it was saved for.
@@ -148,7 +150,7 @@ export default function BotEditor(props: BotEditorProps) {
   const selectedEffort = thinkingLevel && efforts.includes(thinkingLevel) ? thinkingLevel : "";
   // A remote agent keeps its own thinking level: the server accepts only null for one.
   const fields: BotInput = {
-    name: name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}), description, instructions, modelId: modelId.trim() || null, runtime,
+    name: name.trim(), ...(title.trim() || bot?.title ? { title: title.trim() } : {}), description, instructions: remote ? bot?.instructions ?? "" : instructions, modelId: modelId.trim() || null, runtime,
     thinkingLevel: remote ? null : thinkingLevel || null, reasoningDisplay: showReasoning ? "on" : "off",
     busyMessageMode: busyMode || null, richUi, remoteFilesInPages,
     ...(bot || voice.trim() ? { voice: voice.trim() || null } : {}),
@@ -261,7 +263,7 @@ export default function BotEditor(props: BotEditorProps) {
         <Input id={`${id}-title`} value={title} onChange={(event) => setTitle(event.target.value)} maxLength={BOT_TITLE_MAX_LENGTH}
           placeholder="Finance Operations" aria-describedby={`${id}-title-note`} />
         <p id={`${id}-title-note`} className="text-xs text-muted-foreground">
-          The agent is told its name, title and description as its role with every message.
+          The title appears on the bot profile.
         </p>
       </Field>}
       <Field label={creating ? "What should this bot help with?" : "Description"} htmlFor={`${id}-description`}>
@@ -275,7 +277,7 @@ export default function BotEditor(props: BotEditorProps) {
         />
       </Field>
       </>}
-      {(!section || section === "instructions") && <Field label="Instructions (system prompt)" htmlFor={`${id}-instructions`}>
+      {!remote && (!section || section === "instructions") && <Field label="Instructions (system prompt)" htmlFor={`${id}-instructions`}>
         <Textarea
           id={`${id}-instructions`}
           value={instructions}
@@ -340,6 +342,11 @@ export default function BotEditor(props: BotEditorProps) {
           </p>
           <RemoteAgentConnection id={id} endpointUrl={endpointUrl} botId={bot?.id ?? null} keySaved={keptSecret !== null}
             header={secretHeader} keyValue={keyValue} disabled={saving}
+            onIdentity={creating ? (identity, address) => {
+              if (testedAddress.current.trim() !== address) return;
+              setName((current) => current || identity.name || "");
+              setDescription((current) => current || identity.description || "");
+            } : undefined}
             onHeaderChange={setSecretHeader} onKeyChange={setKeyValue} onRemoveKey={() => setSavedSecretId(null)} />
         </Field>
       )) : (

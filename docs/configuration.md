@@ -97,6 +97,8 @@ Use matching semantic memory settings on the API and worker. See [Memory and ski
 | `REMOTE_AGENT_IDLE_TIMEOUT_MS` | `120000` | Integer ≥ `1`. Maximum response silence. |
 | `REMOTE_AGENT_MAX_EVENT_BYTES` | `1048576` | Integer ≥ `1024`. Maximum bytes per SSE event. |
 | `REMOTE_AGENT_MAX_RUN_BYTES` | `16777216` | Integer ≥ `REMOTE_AGENT_MAX_EVENT_BYTES`. Response byte budget across a run’s dials. |
+| `REMOTE_AGENT_MAX_TOOL_ROUNDS` | `100` | Integer ≥ `1`. Maximum host tool continuation rounds per remote run. |
+| `REMOTE_AGENT_COMPACT_BYTES` | `400000` | Integer ≥ `0`. When the UTF-8 transcript text exceeds this threshold, OwnBot tries to compact earlier messages before the next eligible turn. Set `0` to disable automatic compaction. |
 
 See [Remote agents](remote-agents.md) for the data sent and how to implement the endpoint.
 

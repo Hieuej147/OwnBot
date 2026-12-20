@@ -13,7 +13,8 @@ import { hasRunLease, ownedRun } from "./run-fence.ts";
 import { requestRunStop } from "./run-leases.ts";
 import { getRunRoutineLinks } from "./execution-intents.ts";
 import { createThread, getThreadForUser, lockThreadForWrite } from "./threads.ts";
-import { publishTasksChange, taskThreadScope } from "./task-activity.ts";
+import { stageRemoteConversationDeletion } from "./remote-conversations.ts";
+import { getThreadTask, publishTasksChange, taskThreadScope } from "./task-activity.ts";
 import { isOrdinaryChatTurn } from "./task-reports.ts";
 import { settleInterruptInTransaction } from "./interrupts.ts";
 import { transitionEffect } from "./effects.ts";
@@ -121,14 +122,9 @@ async function verifyTaskToolRun(tx: DbTransaction, scope: RunScope, lease?: Run
   return Boolean(run);
 }
 
-/**
- * A task made by a bot or a routine does not make more tasks, so tasks cannot spawn each other without end, and
- * bots and routines keep at most BOT_TASK_OPEN_LIMIT open tasks per person. A task the person made may hand off.
- */
+/** Bots and routines may suggest tasks from outside a task execution thread. */
 async function botMayCreateTask(tx: DbTransaction, scope: RunScope) {
-  const [parent] = await tx.select({ source: tasks.source }).from(tasks)
-    .where(and(eq(tasks.userId, scope.userId), eq(tasks.executionThreadId, scope.threadId)));
-  if (parent && parent.source !== "person") return false;
+  if (await getThreadTask(tx, scope)) return false;
   const [row] = await tx.select({ open: sql<number>`count(*)::int` }).from(tasks).where(and(
     eq(tasks.userId, scope.userId), ne(tasks.source, "person"), inArray(tasks.state, ["open", "saved"]), isNull(tasks.archivedAt)));
   return (row?.open ?? 0) < BOT_TASK_OPEN_LIMIT;
@@ -165,7 +161,7 @@ export async function createTask(db: Db, input: CreateTaskInput & { userId: stri
         || !await botMayCreateTask(tx, input.fromRun)) return;
     }
     const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
-    if (!bot) return;
+    if (!bot || bot.runtimeKind === "agui_remote") return;
     const scheduleId = input.fromRun ? await taskRoutineId(tx, input.fromRun) : undefined;
     const originThreadId = input.fromRun && !scheduleId && await isOrdinaryChatTurn(tx, input.fromRun) ? input.fromRun.threadId : undefined;
     const suggestedBy = input.fromRun && await getThreadForUser(tx, input.fromRun);
@@ -250,6 +246,7 @@ export async function applyTaskAction(db: Db, scope: TaskKey, input: TaskActionI
       case "delete":
         if (task.state !== "saved") return "task_conflict";
         await cancelTaskContinuations(tx, key!);
+        await stageRemoteConversationDeletion(tx, { userId: scope.userId, botId: task.botId, threadId: task.executionThreadId });
         await tx.delete(threads).where(and(eq(threads.id, task.executionThreadId), eq(threads.userId, scope.userId)));
         await publishTasksChange(tx, scope.userId);
         return { stopping };

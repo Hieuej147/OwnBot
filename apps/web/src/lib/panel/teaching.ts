@@ -1,4 +1,4 @@
-export { discardTeaching, getTeaching, getTeachingCapabilities, saveTeaching, sendTeachingProtectedInput, startTeaching, stopTeaching, testTeaching } from "../../api/teach-task";
+export { discardTeaching, getTeaching, saveTeaching, sendTeachingProtectedInput, startTeaching, stopTeaching, testTeaching } from "../../api/teach-task";
 
 import { ApiError } from "../../api/client";
 

@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -43,11 +44,11 @@ class FakeModel(FakeMessagesListChatModel):
         ))
 
 
-def client(responses, store=None, **kwargs):
+def client(responses, store=None, checkpointer=None, **kwargs):
     model = FakeModel(responses=responses, seen=[])
     app = build_app(
         settings=AgentSettings(token=TOKEN), model=model,
-        checkpointer=InMemorySaver(), store=store or InMemoryStore(), **kwargs,
+        checkpointer=checkpointer or InMemorySaver(), store=store or InMemoryStore(), **kwargs,
     )
     agent = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://agent",
@@ -199,3 +200,62 @@ async def test_removal_waits_for_approval_and_keeps_the_expense_when_declined():
                  {"id": "q3", "role": "user", "content": "Total?"}]
         summary = tool_results(await post(agent, messages=after, run="after"))["sum"]
     assert summary["count"] == 2
+
+
+def conversation(*, purpose="chat"):
+    return {"ownbot": {"conversationId": "thread", "purpose": purpose}}
+
+
+async def test_compaction_preserves_ledger_and_delete_removes_all_checkpoints():
+    saver, store = InMemorySaver(), InMemoryStore()
+    agent, _ = client([
+        AIMessage(content="", tool_calls=[call("record_expenses", "rec", RECORD)]), AIMessage(content="Recorded."),
+        AIMessage(content="", tool_calls=[call("summarize_expenses", "sum", {})]), AIMessage(content="Seen."),
+        AIMessage(content="", tool_calls=[call("summarize_expenses", "empty", {})]), AIMessage(content="Empty."),
+    ], checkpointer=saver, store=store)
+    settings = AgentSettings(token=TOKEN)
+    original = {"configurable": {"thread_id": settings.checkpoint_id("thread")}}
+    compacted = {"configurable": {"thread_id": settings.checkpoint_id("compacted")}}
+    async with agent:
+        first = await post(agent, messages=[USER], forwardedProps=conversation())
+        assert first[-1]["type"] == "RUN_FINISHED"
+        after_compaction = await post(agent, run="compact", thread="compacted", messages=[USER],
+                                      forwardedProps=conversation())
+        assert tool_results(after_compaction)["sum"]["count"] == 2
+        assert await saver.aget_tuple(original) is not None
+        assert await saver.aget_tuple(compacted) is not None
+
+        assert (await agent.delete("/threads/thread")).status_code == 204
+        assert (await agent.delete("/threads/thread")).status_code == 204
+        assert await saver.aget_tuple(original) is None
+        assert await saver.aget_tuple(compacted) is None
+        assert not await store.asearch((settings.checkpoint_id("thread"),))
+        after_delete = await post(agent, run="deleted", messages=[USER], forwardedProps=conversation())
+    assert tool_results(after_delete)["empty"]["count"] == 0
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_control_checkpoints_and_business_data_are_ephemeral(fail):
+    saver, store = InMemorySaver(), InMemoryStore()
+    responses = [AIMessage(content="", tool_calls=[call("record_expenses", "rec", RECORD)])]
+    if not fail:
+        responses.append(AIMessage(content="Recorded."))
+    agent, _ = client(responses, store=store, checkpointer=saver)
+    async with agent:
+        events = await post(agent, messages=[USER], forwardedProps=conversation(purpose="control"))
+    assert events[-1]["type"] == ("RUN_ERROR" if fail else "RUN_FINISHED")
+    assert [item async for item in saver.alist(None)] == []
+    assert not await store.asearch(())
+
+
+async def test_a_tool_the_agent_was_not_given_is_answered_and_the_turn_continues():
+    for name in ("get_weather", "remember"):  # unknown everywhere, and allowed but not offered this turn
+        agent, _ = client([
+            AIMessage(content="", tool_calls=[call(name, "lost", {})]), AIMessage(content="I cannot do that here."),
+        ])
+        async with agent:
+            events = await post(agent, messages=[USER], tools=[ASK_USER])
+        [result] = [event for event in events if event["type"] == "TOOL_CALL_RESULT"]
+        assert result["toolCallId"] == "lost" and "not a valid tool" in result["content"]
+        assert events[-1]["type"] == "RUN_FINISHED"
+        assert any(event.get("delta") == "I cannot do that here." for event in events)

@@ -169,7 +169,7 @@ export type ProviderSessionFactory = (start: ProviderStart) => Promise<ProviderS
 /** Provider settings adapters share with the supervisor (adapters depend on adapter-kit only). */
 export {
   ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, RUN_AGENT_TOOL, OWNBOT_TOOL_NAMESPACES,
-  ownBotToolNamespace, isProviderMcpLoadFailure, PROVIDER_RUN_ERROR_MESSAGES, LIST_BOT_PEERS_TOOL, SEND_BOT_MESSAGE_TOOL, CLAUDE_SKILLS_PATH, CLAUDE_SKILL_PLUGIN_NAME,
+  MCP_TOOL_PREFIX, ownBotToolNamespace, isProviderMcpLoadFailure, PROVIDER_RUN_ERROR_MESSAGES, LIST_BOT_PEERS_TOOL, SEND_BOT_MESSAGE_TOOL, CLAUDE_SKILLS_PATH, CLAUDE_SKILL_PLUGIN_NAME,
   FETCH_URL_TOOL, WEB_SEARCH_TOOL, TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL, providerWebTool, reportsProviderUsage, HTML_RENDER_ARGUMENT_MAX_BYTES,
   SKILL_PROVIDER_RESPONSE_MAX_BYTES, SKILL_READ_TOOLS, A2UI_TOOLS, UI_SHOW_TOOL, HTML_RENDER_TOOL, storedCallTarget,
 } from "@ownbot/contracts";

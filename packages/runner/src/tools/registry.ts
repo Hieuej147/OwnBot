@@ -42,7 +42,6 @@ import type { ToolRegistry } from "./types.ts";
 export { type ComposioOperation, createComposioToolListing, logComposioFailure } from "./connectors/composio.ts";
 export { type McpConnectionTest, createMcpConnectionTest } from "./connectors/mcp.ts";
 export type { ConnectorTools } from "./connectors/source.ts";
-export { HISTORY_TOOLS } from "./builtin/history.ts";
 export { htmlRender, uiClose, uiShow, uiUpdate } from "./builtin/ui-show.ts";
 export { type RegisteredTool, ToolCallError, type ToolCallContext, ToolRefusedError, type ToolRegistry } from "./types.ts";
 

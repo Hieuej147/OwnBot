@@ -60,6 +60,11 @@ export interface RemoteAgentCredential {
   value: string;
 }
 
+/** A key a person entered. Authorization needs a scheme, so a token without one is sent as a bearer token. */
+export function enteredCredential({ header, value }: RemoteAgentCredential): RemoteAgentCredential {
+  return { header, value: header.toLowerCase() === "authorization" && !/\s/.test(value) ? `Bearer ${value}` : value };
+}
+
 /** The origin allowlist and transport limits for remote AG-UI requests. */
 export interface RemoteAgentSettings {
   /** Origins that may use plain http or resolve to private or loopback addresses (REMOTE_AGENT_PRIVATE_ORIGINS). */
@@ -72,12 +77,14 @@ export interface RemoteAgentSettings {
   maxEventBytes: number;
   /** Most bytes one dial may read. */
   maxRunBytes: number;
+  maxToolRounds: number;
+  compactBytes: number;
 }
 
-const remoteDataKinds = ["prompt", "memory", "skills", "attachments", "screenshots", "teach"] as const;
+const remoteDataKinds = ["memory", "skills", "attachments"] as const;
 export type RemoteDataKind = (typeof remoteDataKinds)[number];
 
-/** Every data kind goes to a valid endpoint, as a CLI bot reads it locally (owner decision 2026-12-06). */
+/** The owner shares these data kinds with a valid endpoint. */
 const allRemoteData: ReadonlySet<RemoteDataKind> = new Set(remoteDataKinds);
 
 export function checkRemoteEndpoint(settings: Pick<RemoteAgentSettings, "privateOrigins">, endpoint: string | null) {
@@ -137,6 +144,8 @@ export function parseRemoteAgentSettings(source: Record<string, string | undefin
     idleTimeoutMs: integerSetting(source, "REMOTE_AGENT_IDLE_TIMEOUT_MS", 120_000, 1),
     maxEventBytes,
     maxRunBytes: integerSetting(source, "REMOTE_AGENT_MAX_RUN_BYTES", 16 * 1024 * 1024, maxEventBytes),
+    maxToolRounds: integerSetting(source, "REMOTE_AGENT_MAX_TOOL_ROUNDS", 100, 1),
+    compactBytes: integerSetting(source, "REMOTE_AGENT_COMPACT_BYTES", 400_000, 0),
   };
 }
 

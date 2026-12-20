@@ -2,6 +2,7 @@ import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { botAccessCondition, getAccessibleBot } from "./host-access.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
+import { stageRemoteConversationDeletion } from "./remote-conversations.ts";
 import { IsolationError } from "../scope.ts";
 import { botInboxes, bots, channelBotThreads, schedules, tasks, threads, type NewThread, type Thread } from "../schema.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
@@ -228,7 +229,10 @@ export function channelThreadGuard(options?: { includeTaskThreads: true }) {
       where ${tasks.executionThreadId} = ${threads.id} and ${tasks.userId} = ${threads.userId})`}`;
 }
 
-/** Archives a non-archived thread of the user; undefined when nothing was archived. */
+/**
+ * Archives a non-archived thread of the user; undefined when nothing was archived. This is what Delete chat does:
+ * OwnBot keeps the history, and a remote agent is asked to drop its copy because the chat never opens again.
+ */
 export async function archiveThread(
   db: Db,
   input: { threadId: string; userId: string },
@@ -251,6 +255,7 @@ export async function archiveThread(
     // Archiving pauses the routines that wake in the thread; a person re-enables them.
     if (thread) {
       await pauseRoutines(tx, and(eq(schedules.userId, input.userId), eq(schedules.threadId, thread.id), eq(schedules.enabled, true))!, input.userId, "thread_archived");
+      await stageRemoteConversationDeletion(tx, { userId: input.userId, botId: thread.botId, threadId: thread.id });
       await publishThreadChanges(tx, [thread.id]);
     }
     return thread;

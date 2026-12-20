@@ -5,6 +5,7 @@ import type { PreparedToolAction, RegisteredTool, ToolCallContext, ToolContext, 
 
 interface ToolDefinition<TSchema extends z.ZodTypeAny, TResult> {
   name: string;
+  surfaces?: RegisteredTool["surfaces"];
   description: string;
   guidance?: readonly string[];
   exposure?: "direct" | "deferred";
@@ -27,6 +28,7 @@ interface ToolDefinition<TSchema extends z.ZodTypeAny, TResult> {
 export function defineTool<TSchema extends z.ZodTypeAny, TResult>(definition: ToolDefinition<TSchema, TResult>): RegisteredTool {
   return Object.freeze({
     name: definition.name,
+    ...(definition.surfaces ? { surfaces: Object.freeze([...definition.surfaces]) } : {}),
     description: definition.description,
     ...(definition.guidance ? { guidance: Object.freeze([...definition.guidance]) } : {}),
     ...(definition.exposure ? { exposure: definition.exposure } : {}),

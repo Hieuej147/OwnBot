@@ -5,7 +5,7 @@ import {
   BotTemplatePreviewResponseSchema, BotTemplateSchema, SKILL_LIBRARY_LIMIT, formatSkillMarkdown, type BotTemplate,
 } from "@ownbot/contracts";
 import {
-  botBuiltinSkills, bots, builtinSkill, createDb, createSkill, deleteUsersByIds, jobOutbox, listSchedules, listSkills,
+  botBuiltinSkills, bots, builtinSkill, createBot, createDb, createSkill, deleteUsersByIds, jobOutbox, listSchedules, listSkills,
   loadEnabledSkills, reviseSkill, runs, skills, threads, writeBotSkill,
 } from "@ownbot/db";
 import { createApp } from "@ownbot/server";
@@ -156,6 +156,19 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("bot template API", () => {
     const enabled = await post(userId, `/api/routines/${routine!.id}/enable`, {});
     expect(enabled.status).toBe(200);
     expect(await enabled.json()).toMatchObject({ schedule: { enabled: true, nextRunAt: expect.any(String) } });
+  });
+
+  test("a remote bot export omits instructions and retains the stored profile", async () => {
+    const userId = await actor();
+    const bot = await createBot(handle.db, { userId, name: "External editor", description: "Edits drafts.",
+      title: "Editor", instructions: "Old standing instructions", runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example/run" });
+    const exported = await request(userId, "GET", `/api/bots/${bot.id}/template`);
+    expect(exported.status).toBe(200);
+    const template = BotTemplateSchema.parse(await exported.json());
+    expect(template).toMatchObject({ name: bot.name, title: bot.title, description: bot.description });
+    expect(template).not.toHaveProperty("instructions");
+    const [stored] = await handle.db.select().from(bots).where(and(eq(bots.userId, userId), eq(bots.id, bot.id)));
+    expect(stored?.instructions).toBe("Old standing instructions");
   });
 
   test("scopes lookups to the owner and drops unavailable runtime settings on install", async () => {

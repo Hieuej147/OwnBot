@@ -1,6 +1,6 @@
 # Bot computers
 
-Give a bot a Docker workspace, shell, browser, and desktop. Use the live screen to watch or take control. Use Teach to demonstrate a task.
+Give a local bot a Docker workspace, shell, browser, and desktop. Use the live screen to watch or take control. Use Teach with a supported provider CLI to demonstrate a task. External AG-UI agents provide their own working environments.
 
 ## Enable computers
 

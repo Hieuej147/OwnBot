@@ -36,7 +36,7 @@ import { guardHostResources } from "./auth/host-resources.ts";
 import { createHostMembershipService } from "./services/host-membership.ts";
 import { memberExitRoutes, peopleRoutes } from "./routes/people.ts";
 import { createPeopleService } from "./services/people.ts";
-import { type RemoteAgentSettings, env, remoteDataAt } from "@ownbot/runner/env.ts";
+import { type RemoteAgentSettings, env } from "@ownbot/runner/env.ts";
 import type { EventPipelineConfig } from "@ownbot/runner/executor/event-pipeline.ts";
 import type { AgentRuntime } from "@ownbot/runner/executor/agent-runtime.ts";
 import { startRun, type RunExecutorDeps } from "@ownbot/runner/executor/run-executor.ts";
@@ -45,7 +45,6 @@ import { createUsageRecorder } from "@ownbot/runner/executor/usage-recorder.ts";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "@ownbot/runner/gateway/gateway.ts";
 import { toolPolicyMode } from "@ownbot/runner/gateway/mode.ts";
 import { createRemoteAgUiRuntime } from "@ownbot/runner/executor/remote-runtime.ts";
-import { completeRemoteShortCall } from "@ownbot/runner/executor/remote-short-call.ts";
 import { createRemoteCredentialLoader } from "@ownbot/runner/executor/remote-credential.ts";
 import type { RuntimeFactory } from "@ownbot/runner/executor/runtime-registry.ts";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
@@ -323,7 +322,6 @@ export function createApp(deps: AppDeps): Hono {
     sessions: createTeachSessionRepo(deps.db),
     ownedBot: teachingBot,
     canUseProvider: async (userId) => Boolean(sandbox && await cli.cliOwner(userId)),
-    canUseRemoteDraft: async ({ userId }, endpoint) => Boolean(sandbox && remoteDataAt(remoteAgents, endpoint)?.has("teach") && await cli.cliOwner(userId)),
     teachingLease: sandboxScreen.teachingLease,
     capture: sandboxScreen.captureTeaching,
     protectedInput: sandboxScreen.protectedTeachInput,
@@ -331,15 +329,6 @@ export function createApp(deps: AppDeps): Hono {
       write: (record) => insertUsageRecord(deps.db, record),
       run: { userId: input.userId, botId: input.botId, threadId: input.threadId, runId: input.runId },
     }) }),
-    async remoteDraft(endpoint, input) {
-      const bot = { id: input.botId, runtimeKind: "agui_remote" as const, runtimeEndpointUrl: endpoint };
-      const runtime = deps.remoteRuntime?.(bot) ?? createRemoteAgUiRuntime({ bot, settings: remoteAgents, credential: remoteCredential });
-      return completeRemoteShortCall(deps.db, bot, runtime, { ...input, verify: async () => {
-        await input.verify?.();
-        if (!remoteDataAt(remoteAgents, endpoint)?.has("teach") || !await cli.cliOwner(input.userId)) throw new TeachTaskError("teach_unavailable");
-      },
-      });
-    },
     audit: skillAudit,
     gateway: createActionGateway({ mode: toolPolicyMode(), audit: skillAudit, policies: createDbPolicySource(deps.db) }),
     install: ({ userId, botId }, slug, content, tx) => skills.installForBot(userId, botId, slug, content, tx),

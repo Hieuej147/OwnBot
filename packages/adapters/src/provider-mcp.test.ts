@@ -99,3 +99,23 @@ test("a connector's JSON Schema is made portable the same way, and a property na
   expect(portableToolSchema({ type: "object", properties: { items: { type: "array", items: [{ type: "string" }] } } }))
     .toEqual({ type: "object", properties: { items: { type: "array", items: { type: "string" } } } });
 });
+
+test("a reused free-form value keeps no reference to the union member the generator dropped", () => {
+  const anything = z.unknown();
+  const schema = providerMcpToolSchema(z.object({
+    id: z.string().min(1),
+    data: z.union([z.object({ path: z.string() }), anything]),
+    value: anything,
+    sameId: z.object({ nested: z.array(anything) }),
+  }));
+  const references = (value: unknown): string[] => !value || typeof value !== "object" ? []
+    : Object.entries(value).flatMap(([key, entry]) => key === "$ref" && typeof entry === "string" ? [entry] : references(entry));
+  expect(references(schema)).toEqual([]);
+  expect(schema.properties).toMatchObject({ value: {}, sameId: { properties: { nested: { type: "array" } } } });
+});
+
+test("a reference whose target exists is kept", () => {
+  const id = z.string().min(1);
+  expect(providerMcpToolSchema(z.object({ first: id, second: id })).properties)
+    .toEqual({ first: { type: "string", minLength: 1 }, second: { $ref: "#/properties/first" } });
+});

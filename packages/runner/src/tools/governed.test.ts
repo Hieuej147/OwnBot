@@ -129,7 +129,7 @@ function memoryLedger() {
   return { ledger, effects };
 }
 
-function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person") {
+function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false) {
   const rows: Array<AuditRecord & { id: string }> = [];
   const audit: AuditStore = {
     async append(record) {
@@ -145,6 +145,7 @@ function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet
   const { ledger, effects } = memoryLedger();
   const set = governedTools({
     cli,
+    remote,
     messagingTurn,
     gateway,
     scope: { ...scope, initiator },
@@ -257,6 +258,20 @@ test.each([
     expect(outcome).toEqual({ error: false, text: JSON.stringify(result) });
     if (name === "schedule_create") expect(effects.get("effect")?.status).toBe("completed");
   }
+});
+
+test("a catalog call wrapped in an extra arguments object is told the exact shape, and runs nothing", async () => {
+  const policy = defaultPolicy({ personalRules: [rule("a", "allow")] });
+  const execute = vi.fn(async () => "ran");
+  const entry: RegisteredTool = { name: "probe", description: "probe", inputSchema: z.object({ text: z.string() }),
+    intent: "read", recordsEffect: false, exposure: "deferred", describe: () => ({}), execute };
+  const { registry, offered } = runTools({ base: [entry], connectors: [], policy, initiator: "person" });
+  const { tool, rows } = setup(policy, { registry: [...registry], spy: () => execute }, offered);
+  await expect(tool("tool_call").execute({ arguments: { id: "probe", arguments: { text: "a private fact" } } }, { toolCallId: "wrapped" }))
+    .rejects.toMatchObject({ code: "invalid_arguments",
+      message: 'invalid arguments: pass exactly {"id":"<tool ID>","arguments":{...}}, with id and arguments side by side' });
+  expect(execute).not.toHaveBeenCalled();
+  expect(rows).toEqual([]);
 });
 
 describe("governedTools", () => {
@@ -473,6 +488,19 @@ describe("effects and approved calls", () => {
   });
   const approvedEffect = (ledger: ReturnType<typeof setup>["effects"]) =>
     ledger.set("effect-a", { toolCallId: "call-a", status: "approved", argsFingerprint: approved().argsFingerprint, decidedAuditId: "ask-1" });
+
+  test("a pending approval for a withheld remote tool ends as a refusal", async () => {
+    const registry = spiedRegistry();
+    const at = runTools({ base: registry.registry, remote: true, connectors: [], policy: defaultPolicy(), initiator: "person" });
+    const { set, effects, rows, spy } = setup(defaultPolicy(), { ...registry, registry: [...at.registry] }, at.offered, false, false, "person", true);
+    approvedEffect(effects);
+    expect(await set.runApproved(approved())).toEqual({
+      content: '{"error":"tool rename_thread is no longer available"}', error: "refused",
+    });
+    expect(spy("rename_thread")).not.toHaveBeenCalled();
+    expect(effects.get("effect-a")?.status).toBe("denied");
+    expect(rows).toEqual([expect.objectContaining({ decisionSource: "unknown_tool", carriedOut: false })]);
+  });
 
   test("an approval is about what the ask row described: another target asks anew, nothing runs", async () => {
     const { set, effects, rows, spy } = setup(defaultPolicy({ personalRules: [rule("k", "ask", { tools: ["rename_thread"] })] }));
@@ -809,4 +837,16 @@ describe("runTools channel tools", () => {
     // Without a durable lease, none of them.
     expect(offeredNames(true, false).filter((name) => /channel/.test(name))).toEqual([]);
   });
+});
+
+test("a catalog call names the field that is wrong", async () => {
+  const policy = defaultPolicy({ personalRules: [rule("a", "allow")] });
+  const execute = vi.fn(async () => "ran");
+  const entry: RegisteredTool = { name: "probe", description: "probe", inputSchema: z.object({ name: z.string(), when: z.object({ hour: z.number() }) }),
+    intent: "read", recordsEffect: false, exposure: "deferred", describe: () => ({}), execute };
+  const { registry, offered } = runTools({ base: [entry], connectors: [], policy, initiator: "person" });
+  const { tool } = setup(policy, { registry: [...registry], spy: () => execute }, offered);
+  await expect(tool("tool_call").execute({ id: "probe", arguments: { when: {} } }, { toolCallId: "missing" }))
+    .rejects.toMatchObject({ code: "invalid_arguments", message: "invalid arguments: name: Required; when.hour: Required" });
+  expect(execute).not.toHaveBeenCalled();
 });

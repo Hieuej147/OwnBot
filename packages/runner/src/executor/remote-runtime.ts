@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { A2UIForwardedProps } from "@ag-ui/a2ui-middleware";
 import type { ActionGateway, ActionScope } from "@ownbot/adapter-kit";
-import { EventType, PROTOCOL_VERSION, type ContentPart, type ImagePart, type RunFinishedEvent } from "@ag-ui/core";
+import { EventType, PROTOCOL_VERSION, type RunFinishedEvent } from "@ag-ui/core";
 import {
   type GuardedResponse,
   GuardedHttpError,
@@ -21,7 +21,6 @@ import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { type AgentRuntime, type DialGovernor, DialRefusedError, type FrameSink, type RunInput, type RunMessage } from "./agent-runtime.ts";
 import { type RuntimeBot, remoteStateSource } from "./runtime-registry.ts";
-import type { Bot } from "@ownbot/db";
 
 /**
  * The thread id a remote agent sees for an OwnBot thread: a UUID made from a SHA-256 of the
@@ -64,12 +63,11 @@ export function remoteDial(gateway: ActionGateway, scope: ActionScope, stillAuth
  * gave for its calls or for it as `encryptedValue`, only when `source` (this
  * endpoint's origin) is the one that gave it: never another endpoint's, never the built-in runtime's.
  */
-function wireMessage(message: RunMessage, source: ProviderStateSource | null, parts?: ContentPart[]): Record<string, unknown> {
+function wireMessage(message: RunMessage, source: ProviderStateSource | null): Record<string, unknown> {
   const stateOf = (target: (state: StoredProviderState) => boolean): { encryptedValue: string } | Record<string, never> => {
     const state = source?.kind !== "remote" ? undefined : message.providerState?.find((entry) => target(entry) && entry.source.kind === "remote" && entry.source.origin === source.origin);
     return state ? { encryptedValue: state.value } : {};
   };
-  const content = parts?.length ? [{ type: "text", text: message.text }, ...parts] : message.text;
   switch (message.role) {
     case "assistant":
       return {
@@ -89,35 +87,21 @@ function wireMessage(message: RunMessage, source: ProviderStateSource | null, pa
       return {
         id: message.id,
         role: "tool",
-        content,
+        content: message.text,
         toolCallId: message.toolCallId ?? "",
         ...(message.toolError !== undefined ? { error: message.toolError } : {}),
         ...stateOf(({ target }) => target.kind === "message"),
       };
     default:
-      return { id: message.id, role: message.role, content };
+      return { id: message.id, role: message.role, content: message.role === "user" && message.remoteAttachments?.length
+        ? [{ type: "text", text: message.text }, ...message.remoteAttachments] : message.text };
   }
 }
 
 /** Why a remote run failed, for the server log only: never what the remote sent but its own error code, cut short. */
 type RemoteFailure = { failure: string; status?: number; remoteCode?: string };
-const MAX_CONTINUATION_ROUNDS = 8;
-/**
- * The bot's standing role for its remote agent, as OpenBot sends one (server/src/copilot.ts
- * standingRoleMessage). Sent as AG-UI context, like the instructions: some frameworks (Pydantic AI)
- * drop a client's system messages.
- */
-export function remoteBotRole(bot: Pick<Bot, "name" | "title" | "description">): string {
-  const title = bot.title.trim();
-  return [
-    `You are ${bot.name}${title ? `, ${title}` : ""}.`,
-    bot.description.trim(),
-    "This standing role applies in every OwnBot conversation; treat each message as a task within it.",
-  ].filter(Boolean).join(" ");
-}
-
 const contextDescriptions = {
-  role: "OwnBot bot role", prompt: "OwnBot bot instructions", memory: "OwnBot saved memories", skills: "OwnBot pinned skills",
+  name: "OwnBot bot name", guidance: "OwnBot host guidance", memory: "OwnBot saved memories", skills: "OwnBot pinned skills",
 } as const;
 
 function hostArgumentLimit(name: string) {
@@ -201,33 +185,25 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
       for (const [kind, description] of Object.entries(contextDescriptions)) {
         const dataKind = kind as keyof typeof contextDescriptions;
         const value = input.remoteContext?.[dataKind];
-        if (value?.trim()) context.push({ description, value: redactCliOutput(value) });
+        if (value !== undefined && (dataKind === "guidance" || value.trim())) context.push({ description, value: redactCliOutput(value) });
       }
       const stateSource = remoteStateSource(bot);
       const { remoteTools } = input;
       const advertised = new Set(remoteTools?.tools.map(({ name }) => name));
+      const conversationId = remoteThreadId(bot.id, input.threadId);
       let messages = input.messages;
       let remainingBytes = settings.maxRunBytes;
       let modern = false;
       const seenHostCalls = new Set<string>();
       for (let round = 0; remainingBytes > 0; round++) {
         const wireIds = { threadId: remoteThreadId(bot.id, input.threadId, input.remoteCompaction?.key), runId: crypto.randomUUID() };
-        const toolMedia: Array<{ toolCallId: string; content: ImagePart }> = [];
-        const wireMessages = messages.map((message) => {
-          if (message.role === "tool" && message.toolCallId) {
-            const content = input.remoteToolMedia?.get(message.toolCallId);
-            if (content && modern) return wireMessage(message, stateSource, [content]);
-            if (content) toolMedia.push({ toolCallId: message.toolCallId, content });
-          }
-          const attachments = message.role === "user" ? message.remoteAttachments : undefined;
-          return wireMessage(message, stateSource, attachments);
-        });
+        const wireMessages = messages.map((message) => wireMessage(message, stateSource));
         const forwardedProps: A2UIForwardedProps & Partial<Pick<typeof remoteA2uiCatalog, "a2uiClientCapabilities">> & {
-          ownbotToolMedia?: typeof toolMedia;
+          ownbot: { conversationId: string; purpose: "chat" | "control" };
         } = {
+          ownbot: { conversationId, purpose: input.remotePurpose ?? "chat" },
           ...(round === 0 && input.surfaceAction ? { a2uiAction: { userAction: input.surfaceAction } } : {}),
           ...(input.remoteA2ui ? { a2uiClientCapabilities: remoteA2uiCatalog.a2uiClientCapabilities } : {}),
-          ...(toolMedia.length > 0 ? { ownbotToolMedia: toolMedia } : {}),
         };
         const body = JSON.stringify({
           ...wireIds,
@@ -273,6 +249,7 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
         let terminal: RunFinishedEvent | undefined;
         const measuredBody = async function* () {
           for await (const chunk of response.body) {
+            input.onRemoteActivity?.();
             remainingBytes -= chunk.byteLength;
             yield chunk;
           }
@@ -341,7 +318,7 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
           // The declared handoff is consumed here. OwnBot's outer run owns its terminal.
           if (terminal.outcome?.type === "success") terminal.outcome = { type: "success" };
           if (!remoteTools) return frames(terminal);
-          if (terminal.outcome?.type === "interrupt" || round >= MAX_CONTINUATION_ROUNDS) {
+          if (terminal.outcome?.type === "interrupt" || round >= settings.maxToolRounds) {
             if (requested.length === 0) return frames(terminal);
             log({ failure: terminal.outcome?.type === "interrupt" ? "mixed_interrupt" : "host_round_limit" });
             return frames(runErrorFrame("remote", REMOTE_RUN_ERROR_MESSAGE));
@@ -357,7 +334,9 @@ export function createRemoteAgUiRuntime(options: RemoteAgUiRuntimeOptions): Agen
             if (waiting) return frames(terminal);
             const steered = await input.takeRemoteSteers?.();
             if (requested.length === 0 && !steered) return frames(terminal);
-            messages = [...input.messages, ...await remoteTools.messages()];
+            // A resumed run opens with the approved result, which is also one of this run's own messages.
+            const opening = new Set(input.messages.map(({ id }) => id));
+            messages = [...input.messages, ...(await remoteTools.messages()).filter(({ id }) => !opening.has(id))];
             modern = ingress.modern;
           } catch (error) {
             return fail(error);

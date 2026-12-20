@@ -170,9 +170,9 @@ Artifact IDs identify stored versions. Postgres records file identity, content t
 
 | Input or output | How it crosses the boundary |
 | --- | --- |
-| File from a person | Upload it to the host from a direct chat and attach it to the message. The runner copies it to the bot's workspace through the governed attachment path when a computer is available. |
+| File from a person | Upload it to the host from a direct chat and attach it to the message. The runner copies it to a local bot's workspace through the governed attachment path when a computer is available. |
 | File from a bot computer | Read it from the scoped workspace and use the governed attachment path to publish it into the conversation. |
-| Remote runtime input | Build attachment content and context on the host. Send the parts supported by the receiving runtime. |
+| Remote runtime input | Build attachment content and context on the host. Send eligible attachments inline within the turn's transfer budget. |
 | A2UI surface | Validate the component catalog and data. Persist the rendered surface and validate user actions against it. |
 | HTML page | Serve the page in a sandboxed viewer. Check file references and the bot’s access before loading artifact media. |
 
@@ -182,7 +182,7 @@ The browser gets separate actions for previewing and downloading files. A file o
 
 Threads keep the current message head and context boundaries. A reset starts fresh working context. A compaction can preserve a summary of earlier work for a supported runtime. The history and export endpoints use the thread’s authorized state, including when the user asks for earlier messages.
 
-Bot memory and pinned skills come from their repositories. Skills are revisioned so a change to the library can be reviewed before switching a bot’s revision. The runner gathers the context usable by the current runtime. A remote endpoint can receive the included memory, instructions, skills, and attachment data.
+Bot memory and pinned skills come from their repositories. Skills are revisioned so a change to the library can be reviewed before switching a bot’s revision. The runner gathers the context usable by the current runtime. A remote endpoint can receive the display name, host guidance, memory, skills, and attachment data.
 
 ## Runtimes
 
@@ -206,7 +206,7 @@ OwnBot derives a stable wire thread ID for the bot and context. Each POST gets a
 
 A remote agent can request a host tool by name and emit its arguments in tool frames. The host waits for the handoff, checks the call, and records its result. It POSTs the transcript back with the tool result and continues until the remote finishes or the host stops the run. Pending approval can defer execution to a later resume. The host bounds continuation rounds.
 
-Remote agents run their native tools in their own process. OwnBot applies its policy to remote dials, calls into host tools, and exposure of host data. Full wire details are in [Remote agents](remote-agents.md).
+Remote agents provide their own computers, browser tools, and background work. OwnBot applies its policy to remote dials, calls into its limited host tool set, and exposure of host data. New personal tasks require a provider CLI bot. Full wire details are in [Remote agents](remote-agents.md).
 
 ## Runs, tools, and approvals
 

@@ -49,7 +49,7 @@ const routine = z.object({
 export const BotTemplateSchema = profile.extend({
   format: z.literal(BOT_TEMPLATE_FORMAT),
   version: z.literal(BOT_TEMPLATE_VERSION),
-  instructions: bot.instructions.unwrap().refine(portableText),
+  instructions: bot.instructions.unwrap().refine(portableText).optional(),
   runtime: runtime.optional(),
   skills: z.array(skill).max(BOT_SKILLS_LIMIT),
   routines: z.array(routine).max(BOT_TEMPLATE_ROUTINE_LIMIT).default([]),

@@ -101,7 +101,11 @@ export interface ConnectorToolInfo {
 }
 
 /** A tool as the governed layer sees it: `describe` and `execute` get input `inputSchema` parsed. */
+export type ToolSurface = "chat" | "task" | "routine" | "group";
+
 export interface RegisteredTool {
+  /** Fixed tools declare their eligible execution surfaces. */
+  readonly surfaces?: readonly ToolSurface[];
   readonly name: string;
   readonly description: string;
   /** Detailed, host-owned workflow instructions, loaded with the schema rather than every prompt. */

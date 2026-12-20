@@ -99,7 +99,7 @@ describe.skipIf(!enabled)("pydantic-ai recording through OwnBot (Postgres, emula
     const request = emulator.requests.at(-1)!;
     expect(request.validInput).toBe(true);
     expect(request.body?.threadId).toBe(remoteThreadId(botId, threadId));
-    expect(request.body?.forwardedProps).toEqual({});
+    expect(request.body?.forwardedProps).toEqual({ ownbot: { conversationId: request.body?.threadId, purpose: "chat" } });
     expect(request.body?.resume).toEqual(answer.request.resume);
     expect(request.body?.messages).toEqual(answer.request.messages);
     // Including the call's provider state as the agent streamed it: from it the agent

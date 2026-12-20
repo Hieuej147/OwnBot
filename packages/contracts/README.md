@@ -36,6 +36,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |
 | `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
 | `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. The overview includes the signed-in person's `unreadChats` count for each bot. |
+| `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
 | `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |
 | `POST /api/threads/:id/read-state` | Send `ThreadReadStateBodySchema` and parse `ThreadReadPositionSchema`. |

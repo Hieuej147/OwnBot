@@ -1,6 +1,6 @@
 # Integrations
 
-Use connections to expose selected tools to a provider CLI bot. The connection decides which credentials and calls are available. OwnBot policy decides whether each call can run.
+Use connections to expose selected tools to a provider CLI bot or a remote agent. OwnBot makes each call, so a remote agent never receives the connection's credentials. It finds these tools through `tool_search`. The connection decides which credentials and calls are available. OwnBot policy decides whether each call can run.
 
 ## Add an MCP server
 
@@ -43,3 +43,5 @@ When reconciliation finds multiple new active accounts, it reports ambiguity ins
 | `tool_call` | Invoke a named tool with arguments that match its schema. |
 
 The catalog exposes permitted tools without putting every integration schema in the prompt upfront. Calls still use the same [approval and boundary pipeline](approvals-and-boundaries.md).
+
+External agents ask before eligible host tools make changes at the policy fallback. A CLI bot runs the call unless approval settings or a permission rule stop it.

@@ -1,5 +1,9 @@
 import { PLAN_PART_NAME } from "./resume-fold.ts";
-import { PlanActivitySchema, TaskCreateToolResultSchema, storedCallTarget, type Task, type TaskReport, type TaskScope } from "@ownbot/contracts";
+import { PlanActivitySchema, TaskCreateToolResultSchema, storedCallTarget, type BotRecord, type Task, type TaskReport, type TaskScope } from "@ownbot/contracts";
+
+export function canRunTasks(bot: { runtime?: Pick<BotRecord["runtime"], "kind"> | undefined }): boolean {
+  return bot.runtime?.kind === "cli";
+}
 
 export function readTaskCreateResult(part: { toolName: string; argsText?: string; result?: unknown; isError?: boolean }) {
   if (part.isError || storedCallTarget({ name: part.toolName, arguments: part.argsText ?? "" }).name !== "task_create") return;

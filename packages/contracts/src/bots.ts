@@ -33,7 +33,7 @@ export const REMOTE_AGENT_DEFAULT_SECRET_HEADER = "Authorization";
 const REMOTE_AGENT_SECRET_HEADER_MAX_LENGTH = 128;
 
 /** The header a remote agent's secret is sent on: one OwnBot does not set itself. */
-const RemoteAgentSecretHeaderSchema = z
+export const RemoteAgentSecretHeaderSchema = z
   .string()
   .trim()
   .min(1)
@@ -92,9 +92,8 @@ const BotBodySchema = z
   .strict();
 
 /**
- * A connection test before saving uses one POST and reads the first events
- * only. The credential is either typed in the form (never stored by the test) or, with botId and no
- * credential, the bot's saved secret.
+ * A connection test before saving reads the first events of one POST and then tries GET /info.
+ * It uses the credential typed in the form or, with botId, the bot's saved secret.
  */
 export const RemoteAgentTestBodySchema = z
   .object({
@@ -109,8 +108,16 @@ export type RemoteAgentTestBody = z.infer<typeof RemoteAgentTestBodySchema>;
 export const REMOTE_AGENT_TEST_FAILURES = [
   "timeout", "unreachable", "unauthorized", "http_error", "not_agui", "broken", "secret_unavailable",
 ] as const;
+export const RemoteAgentIdentitySchema = z.object({
+  name: z.string().min(1).max(BOT_NAME_MAX_LENGTH).optional(),
+  description: z.string().min(1).max(BOT_DESCRIPTION_MAX_LENGTH).optional(),
+  version: z.string().min(1).max(64).optional(),
+  hostTools: z.array(z.string().min(1).max(64)).max(32).optional(),
+}).strict();
+export type RemoteAgentIdentity = z.infer<typeof RemoteAgentIdentitySchema>;
+
 export const RemoteAgentTestResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), events: z.array(z.string().max(64)).max(32) }).strict(),
+  z.object({ ok: z.literal(true), events: z.array(z.string().max(64)).max(32), identity: RemoteAgentIdentitySchema.optional() }).strict(),
   z.object({ ok: z.literal(false), reason: z.string().max(64), status: z.number().int().optional() }).strict(),
 ]);
 export type RemoteAgentTestResult = z.infer<typeof RemoteAgentTestResultSchema>;

@@ -55,14 +55,14 @@ function BotSettings({ bot }: { bot: BotOverview }) {
         <Text className="text-center text-muted-foreground">{runtime}</Text>
       </View>
       {editable && <RowGroup>
-        {(Object.keys(botSections) as BotSection[]).map((section) => <Row key={section} {...botSections[section]} testID={`bot-${section}`}
+        {(Object.keys(botSections) as BotSection[]).filter((section) => bot.runtime.kind !== "agui_remote" || section !== "instructions").map((section) => <Row key={section} {...botSections[section]} testID={`bot-${section}`}
           onPress={() => router.push({ pathname: "/bot/[botId]/[section]", params: { botId: bot.id, section } })} />)}
       </RowGroup>}
       <RowGroup>
         <Row icon="clock" label="Routines" detail="Work the bot does on a schedule" testID="bot-routines"
           onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} />
-        <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
-          onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />
+        {bot.runtime.kind !== "agui_remote" && <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
+          onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />}
         <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
           onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />
         {!member && <>

@@ -1,6 +1,6 @@
 import {
   SkillProcedureSchema, StartTeachingSchema, TeachIdSchema, TEACH_MAX_REQUEST_BYTES,
-  TeachingCapabilitiesSchema, TeachingSessionSchema, TeachingStatusSchema, TeachingTestBodySchema, TeachingTestSchema,
+  TeachingSessionSchema, TeachingStatusSchema, TeachingTestBodySchema, TeachingTestSchema,
   TEACH_PROTECTED_INPUT_BYTES, TeachProtectedInputSchema,
 } from "@ownbot/contracts";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
@@ -34,7 +34,6 @@ export function teachTaskRoutes(service: TeachTaskService) {
     return next();
   });
   app.get("/", async (c) => c.json(TeachingStatusSchema.parse(await service.get(owner(c)))));
-  app.get("/capabilities", async (c) => c.json(TeachingCapabilitiesSchema.parse(await service.capabilities(owner(c)))));
   app.post("/", limit, async (c) => c.json(TeachingSessionSchema.parse(await service.start(owner(c), await parseBody(c, StartTeachingSchema))), 201));
   app.post("/:id/stop", async (c) => {
     return c.json(TeachingSessionSchema.parse(await service.stop(owner(c), id(c))));

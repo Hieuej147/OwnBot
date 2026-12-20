@@ -1,7 +1,14 @@
 import { z } from "zod";
+import { RemoteAgentSecretHeaderSchema } from "./bots.ts";
 
 const userId = z.string().uuid();
+export const REMOTE_DELETE_MAX_ATTEMPTS = 3;
 export const BackgroundJobSchema = z.discriminatedUnion("name", [
+  z.object({ name: z.literal("remote.delete"), payload: z.object({
+    userId, botId: z.string().uuid(), threadId: z.string().uuid(), endpointUrl: z.string().min(1).max(2048),
+    credential: z.object({ userId, secretId: z.string().uuid(), header: RemoteAgentSecretHeaderSchema }).strict().nullable(),
+    attempt: z.number().int().min(1).max(REMOTE_DELETE_MAX_ATTEMPTS),
+  }).strict() }).strict(),
   z.object({ name: z.literal("task.start"), payload: z.object({
     userId, taskId: z.string().uuid(), updateId: z.string().uuid().optional(), retryOfRunId: z.string().uuid().optional(),
   }).strict() }).strict(),
@@ -32,6 +39,9 @@ export type BackgroundJobName = BackgroundJob["name"];
 /** Keys are generated from validated scope, never supplied by an HTTP client. */
 export function backgroundJobKey(input: BackgroundJob): string {
   const job = BackgroundJobSchema.parse(input);
+  if (job.name === "remote.delete") {
+    return `${job.payload.userId.toLowerCase()}:${job.name}:${job.payload.threadId.toLowerCase()}`;
+  }
   if (job.name === "push.send" || job.name === "push.receipt") {
     const id = job.name === "push.send" ? job.payload.eventId : job.payload.batchId;
     return `${job.payload.userId.toLowerCase()}:${job.name}:${id.toLowerCase()}`;
