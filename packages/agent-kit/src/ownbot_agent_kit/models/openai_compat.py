@@ -4,7 +4,8 @@ Gemini 3+ rejects (400) a request whose current turn holds a function call witho
 signature. langchain-openai drops the signature Gemini returns (``extra_content.google``), and OwnBot
 rebuilds the transcript each run, so the real one cannot travel with the history. Google documents a
 dummy value for history built elsewhere (docs/thought-signatures, FAQ); it is added only for Gemini's
-endpoint. Tool calls a provider streams in one chunk are split the way OpenAI streams them
+endpoint. Gemini also refuses, at random, requests whose tool schemas carry many limits
+(without_schema_limits). Tool calls a provider streams in one chunk are split the way OpenAI streams them
 (split_tool_call_chunks). Needs the application's ``langchain-openai``.
 """
 from collections.abc import AsyncIterator
@@ -31,6 +32,48 @@ def with_thought_signatures(payload: dict) -> dict:
         for call in message.get("tool_calls") or []:
             google = call.setdefault("extra_content", {}).setdefault("google", {})
             google.setdefault("thought_signature", SKIP_THOUGHT_SIGNATURE)
+    return payload
+
+
+_SCHEMA_LIMITS = frozenset({
+    "$schema", "minItems", "maxItems", "minLength", "maxLength", "pattern", "format",
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+})
+
+
+def _without_limits(schema: Any) -> Any:
+    if isinstance(schema, list):
+        return [_without_limits(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result = {}
+    for key, value in schema.items():
+        if key in _SCHEMA_LIMITS or (key == "additionalProperties" and not value):
+            continue
+        if key in ("properties", "definitions", "$defs") and isinstance(value, dict):
+            # These keys are names the tool chose, not schema keywords.
+            result[key] = {name: _without_limits(item) for name, item in value.items()}
+        elif key in ("const", "default", "enum", "examples", "required"):
+            result[key] = value
+        else:
+            result[key] = _without_limits(value)
+    return result
+
+
+def without_schema_limits(payload: dict) -> dict:
+    """Drops the limits from the tool schemas a model sees; returns the payload.
+
+    With a tool call in the history and many limits across the schemas, such as the ones in ui_show,
+    Gemini answers "Request contains an invalid argument" to some of the identical requests (8 of 12
+    measured with gemini-3.5-flash-lite, none without the limits). Whoever runs the tool still checks
+    the arguments.
+    """
+    if payload.get("tools"):
+        payload["tools"] = [
+            {**tool, "function": {**tool["function"], "parameters": _without_limits(tool["function"]["parameters"])}}
+            if "parameters" in tool.get("function", {}) else tool
+            for tool in payload["tools"]
+        ]
     return payload
 
 
@@ -88,7 +131,7 @@ class OpenAICompatibleChat(ChatOpenAI):
 
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
-        return with_thought_signatures(payload) if is_gemini_endpoint(self.openai_api_base) else payload
+        return without_schema_limits(with_thought_signatures(payload)) if is_gemini_endpoint(self.openai_api_base) else payload
 
     async def _astream(self, messages: Any, stop: list[str] | None = None, run_manager: Any = None,
                        **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:

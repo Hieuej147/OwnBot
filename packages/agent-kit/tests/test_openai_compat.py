@@ -1,3 +1,5 @@
+import copy
+
 import pytest
 
 pytest.importorskip("langchain_openai")
@@ -25,9 +27,9 @@ HISTORY = [
 ]
 
 
-def payload(base_url: str) -> dict:
+def payload(base_url: str, **kwargs) -> dict:
     model = OpenAICompatibleChat(model="any", base_url=base_url, api_key=SecretStr("not-a-real-key"))
-    return model._get_request_payload(HISTORY)
+    return model._get_request_payload(HISTORY, **kwargs)
 
 
 def tool_calls(body: dict) -> list[dict]:
@@ -42,6 +44,31 @@ def test_gemini_requests_carry_a_thought_signature_on_every_replayed_tool_call()
 def test_other_endpoints_get_the_payload_unchanged():
     for base_url in ("https://api.openai.com/v1", "https://openrouter.ai/api/v1", "https://generativelanguage.googleapis.com.evil.example/"):
         assert all("extra_content" not in call for call in tool_calls(payload(base_url)))
+
+
+LIMITED_TOOL = {"type": "function", "function": {"name": "save", "description": "Save", "parameters": {
+    "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "required": ["pattern"], "additionalProperties": False,
+    "properties": {
+        "pattern": {"type": "string", "minLength": 1, "maxLength": 9, "pattern": "^a", "description": "A name"},
+        "minimum": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"anyOf": [{"type": "integer", "minimum": 1}, {"enum": ["minItems"]}]}},
+        "labels": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 5}},
+    },
+}}}
+
+
+def test_gemini_gets_tool_schemas_without_limits():
+    before = copy.deepcopy(LIMITED_TOOL)
+    sent = payload("https://generativelanguage.googleapis.com/v1beta/openai/", tools=[LIMITED_TOOL])["tools"][0]["function"]
+    assert sent == {"name": "save", "description": "Save", "parameters": {
+        "type": "object", "required": ["pattern"],
+        "properties": {
+            "pattern": {"type": "string", "description": "A name"},
+            "minimum": {"type": "array", "items": {"anyOf": [{"type": "integer"}, {"enum": ["minItems"]}]}},
+            "labels": {"type": "object", "additionalProperties": {"type": "string"}},
+        },
+    }}
+    assert LIMITED_TOOL == before
+    assert payload("https://api.openai.com/v1", tools=[LIMITED_TOOL])["tools"] == [before]
 
 
 def test_only_googles_host_counts_as_gemini():
