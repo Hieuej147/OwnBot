@@ -27,7 +27,7 @@ export const ACTIVITY_MAX_CHUNKS = 256;
 const utf8 = new TextEncoder();
 export const utf8Bytes = (text: string): number => utf8.encode(text).length;
 
-export const SANDBOX_COMMAND_STATUSES = ["running", "completed", "failed", "cancelled"] as const;
+export const SANDBOX_COMMAND_STATUSES = ["waiting", "running", "completed", "failed", "cancelled"] as const;
 export type SandboxCommandStatus = (typeof SANDBOX_COMMAND_STATUSES)[number];
 
 export const COMPUTER_ACTIVITY_LIMIT = 30;

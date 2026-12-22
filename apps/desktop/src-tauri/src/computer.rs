@@ -10,9 +10,8 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tauri_plugin_notification::NotificationExt;
 use tokio::{
-    sync::{mpsc, Notify},
+    sync::{mpsc, oneshot, Notify},
     task::JoinHandle,
 };
 use tokio_tungstenite::tungstenite::{
@@ -24,6 +23,7 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use crate::{
+    commands,
     files::{self, Encoding, Entry, FileError, Input, Mode},
     tray, window, Desktop,
 };
@@ -46,6 +46,8 @@ enum ToServer {
         enabled: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         files: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        commands: Option<bool>,
     },
     Frame {
         id: String,
@@ -98,6 +100,8 @@ enum Revocation {
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Request {
     Ping,
+    #[serde(rename = "command.run")]
+    Command(commands::Request),
     #[serde(rename = "files.list", rename_all = "camelCase")]
     List {
         path: String,
@@ -180,6 +184,35 @@ pub(crate) enum Frame {
     },
     Ready,
     Working,
+    #[serde(rename = "command.waiting")]
+    CommandWaiting {
+        seq: u64,
+    },
+    #[serde(rename = "command.started")]
+    CommandStarted {
+        seq: u64,
+        confirmed: bool,
+    },
+    Stdout {
+        seq: u64,
+        chunk: String,
+    },
+    Stderr {
+        seq: u64,
+        chunk: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Exit {
+        code: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+        duration_ms: u64,
+        truncated: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timed_out: Option<bool>,
+    },
+    Denied,
+    Cancelled,
     Done {
         bytes: u64,
         sha256: String,
@@ -190,7 +223,14 @@ impl Frame {
     fn terminal(&self) -> bool {
         !matches!(
             self,
-            Self::Data { .. } | Self::Ack { .. } | Self::Ready | Self::Working
+            Self::Data { .. }
+                | Self::Ack { .. }
+                | Self::Ready
+                | Self::Working
+                | Self::CommandWaiting { .. }
+                | Self::CommandStarted { .. }
+                | Self::Stdout { .. }
+                | Self::Stderr { .. }
         )
     }
 }
@@ -249,10 +289,11 @@ pub(crate) struct Computer {
 }
 
 impl Computer {
-    fn stop(&self, revoke: bool) {
+    fn stop(&self, revoke: bool, commands: &commands::Commands) {
         {
             let mut switch = self.switch.lock().unwrap();
             switch.stop();
+            commands.stop();
             if revoke {
                 switch.signed_in = false;
                 switch.credential_epoch += 1;
@@ -268,7 +309,8 @@ impl Computer {
 }
 
 pub(crate) fn stop(app: &AppHandle, revoke: bool) {
-    app.state::<Desktop>().computer.stop(revoke);
+    let state = app.state::<Desktop>();
+    state.computer.stop(revoke, &state.commands);
     tray::computer(app);
 }
 
@@ -286,7 +328,7 @@ pub(crate) fn toggle(app: &AppHandle) {
     tray::computer(app);
     let mut consent = app
         .dialog()
-        .message("Bots you allow in settings can read, write, and transfer files that your account can access. Choose Stop bots now in the tray to turn sharing off and cancel active requests.")
+        .message("Bots you allow in settings can access your files and request to run commands as your desktop account. Choose Stop bots now in the tray to turn sharing off and cancel active requests.")
         .title("Let bots use this computer?")
         .buttons(MessageDialogButtons::OkCancelCustom("Allow".into(), "Cancel".into()));
     if let Some(parent) = window::main(app) {
@@ -311,17 +353,25 @@ fn jitter(attempt: u32) -> Duration {
     Duration::from_millis(rand::random_range(0..=cap))
 }
 
+enum Job {
+    File(JoinHandle<()>),
+    Command(Option<oneshot::Sender<()>>),
+}
+
 struct Operation {
     input: mpsc::Sender<Input>,
     output: mpsc::Receiver<Frame>,
-    task: JoinHandle<()>,
+    job: Job,
     active: Arc<Mutex<bool>>,
 }
 
 impl Drop for Operation {
     fn drop(&mut self) {
         *self.active.lock().unwrap() = false;
-        self.task.abort();
+        if let Job::File(task) = &self.job {
+            task.abort();
+        }
+        // Dropping the command's sender wakes its cleanup task, which reaps the shell.
     }
 }
 
@@ -338,6 +388,22 @@ impl Pending {
         let active = Arc::new(Mutex::new(true));
         let current = active.clone();
         let app = app.clone();
+        let (cancel, cancelled) = oneshot::channel();
+        let is_command = matches!(&request, Request::Command(_));
+        let command_slot = if is_command {
+            let state = app.state::<Desktop>();
+            let sharing = state.computer.switch.lock().unwrap();
+            if !sharing.valid(revision) {
+                return false;
+            }
+            let Ok(permit) = state.commands.reserve() else {
+                return false;
+            };
+            Some(permit)
+        } else {
+            None
+        };
+        let request_id = id.clone();
         let task = tokio::runtime::Handle::current().spawn(async move {
             let notice = match &request {
                 Request::Write { path, .. } => Some(("A bot wrote", path.clone())),
@@ -355,7 +421,26 @@ impl Pending {
                 commit().map_err(FileError::from)
             };
             let frame = if with_sharing(&|| Ok(())).is_ok() {
-                let job = files::run(request, &mut rx, &tx, with_sharing);
+                let job = async {
+                    match request {
+                        Request::Command(request) => {
+                            let (_slot, stopped) =
+                                command_slot.expect("command slot reserved before spawn");
+                            commands::handle(
+                                &app,
+                                request_id,
+                                request,
+                                &mut rx,
+                                &tx,
+                                cancelled,
+                                stopped,
+                                with_sharing,
+                            )
+                            .await
+                        }
+                        request => files::run(request, &mut rx, &tx, with_sharing).await,
+                    }
+                };
                 tokio::pin!(job);
                 let mut heartbeat = tokio::time::interval_at(
                     tokio::time::Instant::now() + Duration::from_secs(5),
@@ -380,9 +465,7 @@ impl Pending {
                         .map(|c| if c.is_control() { ' ' } else { c })
                         .take(300)
                         .collect();
-                    let _ = app
-                        .notification()
-                        .builder()
+                    let _ = crate::notify::builder(&app)
                         .title("OwnBot file activity")
                         .body(format!("{action} {path}"))
                         .show();
@@ -397,7 +480,11 @@ impl Pending {
             Operation {
                 input,
                 output,
-                task,
+                job: if is_command {
+                    Job::Command(Some(cancel))
+                } else {
+                    Job::File(task)
+                },
                 active,
             },
         );
@@ -414,6 +501,15 @@ impl Pending {
     }
 
     fn cancel(&mut self, id: &str) {
+        if let Some(operation) = self.0.get_mut(id) {
+            if let Job::Command(cancel) = &mut operation.job {
+                *operation.active.lock().unwrap() = false;
+                if let Some(cancel) = cancel.take() {
+                    let _ = cancel.send(());
+                }
+                return;
+            }
+        }
         self.0.remove(id);
     }
 
@@ -436,7 +532,7 @@ impl Pending {
                     Err(mpsc::error::TryRecvError::Empty) => None,
                 })?;
         if frame.terminal() {
-            self.cancel(&id);
+            self.0.remove(&id);
         }
         Some(ToServer::Frame { id, frame })
     }
@@ -530,6 +626,7 @@ fn connect(
             app_version: env!("CARGO_PKG_VERSION").into(),
             enabled: true,
             files: Some(true),
+            commands: Some(true),
         },
     )
     .is_err()
@@ -758,7 +855,7 @@ mod tests {
             revision
         };
         assert_eq!(control.snapshot(), (Status::Connected, true, true));
-        control.stop(true);
+        control.stop(true, &commands::Commands::default());
         assert_eq!(control.snapshot(), (Status::Off, false, false));
         assert!(!control.switch.lock().unwrap().valid(revision));
     }
@@ -785,11 +882,11 @@ mod tests {
             Operation {
                 input,
                 output,
-                task,
+                job: Job::File(task),
                 active: active.clone(),
             },
         );
-        control.stop(false);
+        control.stop(false, &commands::Commands::default());
         pending.stop();
         assert!(cancelled.await.is_err());
         assert!(!*active.lock().unwrap());

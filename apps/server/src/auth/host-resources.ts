@@ -114,6 +114,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "PUT /api/artifacts/uploads/:botId/:uploadId",
   "PUT /api/me/timezone",
   "PUT /api/bots/:id/user-computer-grant",
+  "PUT /api/bots/:id/user-computer-grant/commands",
   "PUT /api/me/devices/current/push-token",
   "PUT /api/mcp-servers/:serverId/credential",
 ]);

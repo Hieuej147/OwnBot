@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { backgroundJobKey, HostDeviceCreatedSchema, UserComputerFromServerSchema } from "@ownbot/contracts";
+import { backgroundJobKey, HostDeviceCreatedSchema, USER_COMPUTER_COMMAND_TOOL, UserComputerFromServerSchema, type UserComputerFrame } from "@ownbot/contracts";
 import { createBot, jobOutbox } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
@@ -9,13 +9,22 @@ import { createApp, createAppAuth } from "@ownbot/server";
 import { createComputerSockets } from "../../../apps/server/src/http/user-computer-socket.ts";
 import { computerSocketFixture } from "../../../apps/server/src/http/user-computer.test-helper.ts";
 import { createHttpUserComputerGateway } from "../../../apps/worker/src/user-computer-gateway.ts";
-import { asUser, scriptedRuntime, seedActor } from "./harness.ts";
+import { asUser, scriptedRuntime, seedActor, signInAs } from "./harness.ts";
 import { TEST_AUTH_SECRET } from "./test-auth-env.ts";
 
 export const SAMPLE_PATH = "~/sample.txt";
 export const SAMPLE_TEXT = "Sample text from the paired computer.";
 
-export async function desktopFileChatFixture(databaseUrl: string, origin: string) {
+export const SAMPLE_COMMAND = "printf 'Desktop command output'";
+export const SAMPLE_OUTPUT = "Desktop command output";
+
+function barrier() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { release, promise };
+}
+
+export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false) {
   // A separate database keeps the harness's main worker from claiming this scripted run.
   const scratch = await createScratchDatabase(databaseUrl);
   const { db } = scratch.handle;
@@ -23,7 +32,8 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
   try {
     await migrate(db, { migrationsFolder });
     const userId = await seedActor(db);
-    const bot = await createBot(db, { userId, name: "Desktop file demo", provider: null });
+    if (commandChat) await signInAs(db, userId, "owner");
+    const bot = await createBot(db, { userId, name: commandChat ? "Desktop command demo" : "Desktop file demo", provider: null });
     const auth = createAppAuth(db, {
       mode: "providers", baseUrl: origin, trustedOrigins: [origin], secret: TEST_AUTH_SECRET,
       initialAdminEmails: [], allowedEmailDomains: [],
@@ -43,35 +53,80 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
     const device = HostDeviceCreatedSchema.parse(await (await app.request("/api/me/devices", {
       method: "POST", headers, body: JSON.stringify({ name: "Fake desktop" }),
     })).json());
-    socket = await computerSocketFixture(db, app, computerSockets, auth, origin);
-    const desktop = await socket.hello(device.key, { files: true });
+    let browserRequest: ((request: Request) => Promise<Response>) | undefined;
+    socket = await computerSocketFixture(db, app, computerSockets, auth, origin, commandChat ? async (incoming) => {
+      const url = new URL(incoming.url);
+      if (url.pathname.startsWith("/internal/")) return app.fetch(incoming);
+      const target = new URL(url.pathname + url.search, origin);
+      if (url.pathname.startsWith("/api/")) {
+        const headers = new Headers(incoming.headers);
+        if (headers.get("origin") === url.origin) headers.set("origin", origin);
+        const referer = headers.get("referer");
+        if (referer?.startsWith(url.origin + "/")) headers.set("referer", origin + referer.slice(url.origin.length));
+        return browserRequest!(new Request(new Request(target, incoming), { headers }));
+      }
+      // Serve the actual browser build on the test listener so SSE can be read as it arrives.
+      const web = await fetch(target);
+      const headers = new Headers(web.headers);
+      headers.delete("content-length");
+      headers.delete("content-encoding");
+      return new Response(web.body, { status: web.status, headers });
+    } : undefined);
+    const desktop = await socket.hello(device.key, { files: true, commands: true });
     if (!("type" in desktop.result) || desktop.result.type !== "hello-ack") throw new Error("Desktop did not pair");
     const requests: string[] = [];
+    const approve = barrier();
+    const finish = barrier();
+    let commandId: string | undefined;
+    const send = (id: string, frame: UserComputerFrame) => {
+      if (desktop.ws.readyState === 1) desktop.ws.send(JSON.stringify({ type: "frame", id, frame }));
+    };
     desktop.ws.on("message", (raw) => {
       const command = UserComputerFromServerSchema.parse(JSON.parse(String(raw)));
+      if (command.type === "ack" && command.id === commandId) {
+        if (command.seq === 0) void approve.promise.then(() => send(command.id, { type: "command.started", seq: 1, confirmed: true }));
+        if (command.seq === 1) send(command.id, { type: "stdout", seq: 2, chunk: SAMPLE_OUTPUT });
+        if (command.seq === 2) void finish.promise.then(() => send(command.id, {
+          type: "exit", code: 0, durationMs: 42, truncated: false,
+        }));
+        return;
+      }
       if (command.type !== "request") return;
       const type = command.request.type;
       requests.push(type);
+      if (command.request.type === "command.run") {
+        if (!command.request.confirm) {
+          send(command.id, { type: "error", code: "invalid_data" });
+          return;
+        }
+        commandId = command.id;
+        send(command.id, { type: "command.waiting", seq: 0 });
+        return;
+      }
       const frame = type === "files.list"
         ? { type, count: 1, truncated: false, entries: [{ name: "sample.txt", kind: "file", size: Buffer.byteLength(SAMPLE_TEXT), modifiedAt: null }] }
         : type === "files.read" ? { type, data: SAMPLE_TEXT, bytes: Buffer.byteLength(SAMPLE_TEXT), eof: true }
         : { type: "error", code: "invalid_data" };
       desktop.ws.send(JSON.stringify({ type: "frame", id: command.id, frame }));
     });
-    const grant = await app.request(`/api/bots/${bot.id}/user-computer-grant`, {
-      method: "PUT", headers, body: '{"enabled":true}',
-    });
-    if (grant.status !== 200 || !executor) throw new Error("Desktop test grant or worker is unavailable");
+    if (!commandChat) {
+      const grant = await app.request(`/api/bots/${bot.id}/user-computer-grant`, {
+        method: "PUT", headers, body: '{"enabled":true}',
+      });
+      if (grant.status !== 200) throw new Error("Desktop test grant is unavailable");
+    }
+    if (!executor) throw new Error("Desktop test worker is unavailable");
     const { handlers } = createRunWorker({ ...executor, userComputers: createHttpUserComputerGateway(socket.url, internalKey) });
     runtime.next(async (input, emit) => {
       const scope = { threadId: input.threadId, runId: input.runId };
       const messageId = crypto.randomUUID();
       await emit({ type: "run.started", payload: scope });
       await emit({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } });
-      for (const [toolName, args] of [
+      const calls = commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : [
         ["my_computer_list_files", { path: "~" }],
         ["my_computer_read_file", { path: SAMPLE_PATH, encoding: "text" }],
-      ] as const) {
+      ] as const;
+      for (const [toolName, args] of calls) {
         const tool = input.tools?.tools.find(({ name }) => name === toolName);
         if (!tool) throw new Error(`The scripted model was not offered ${toolName}`);
         const toolCallId = crypto.randomUUID();
@@ -86,24 +141,36 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       await emit({ type: "thread.message.ended", payload: { ...scope, messageId } });
       await emit({ type: "run.completed", payload: scope });
     });
+    let running: Promise<void> | undefined;
+    let runError: unknown;
+    browserRequest = async (request: Request) => {
+      const run = request.method === "POST" && new URL(request.url).pathname === `/api/agents/${bot.id}/runs`
+        ? parseRunInput(await request.clone().json()) : undefined;
+      const response = await app.request(request);
+      if (run && response.ok) {
+        const scope = { userId, threadId: run.threadId, runId: run.runId };
+        const key = backgroundJobKey({ name: "run.continue", payload: scope });
+        const [job] = await db.select({ revision: jobOutbox.revision }).from(jobOutbox)
+          .where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key)));
+        if (!job) throw new Error("The API did not admit the scripted run");
+        running = Promise.resolve(handlers["run.continue"](scope, { userId, key, revision: job.revision }))
+          .then(() => undefined).catch((error: unknown) => { runError = error; });
+        if (!commandChat) await running;
+      }
+      return response;
+    };
     return {
-      bot, requests, cookie: asUser(userId).cookie!,
-      async request(request: Request) {
-        const run = request.method === "POST" && new URL(request.url).pathname === `/api/agents/${bot.id}/runs`
-          ? parseRunInput(await request.clone().json()) : undefined;
-        const response = await app.request(request);
-        if (run && response.ok) {
-          const scope = { userId, threadId: run.threadId, runId: run.runId };
-          const key = backgroundJobKey({ name: "run.continue", payload: scope });
-          const [job] = await db.select({ revision: jobOutbox.revision }).from(jobOutbox)
-            .where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key)));
-          if (!job) throw new Error("The API did not admit the scripted run");
-          await handlers["run.continue"](scope, { userId, key, revision: job.revision });
-        }
-        return response;
-      },
+      bot, requests, cookie: asUser(userId).cookie!, url: socket.url,
+      approve: approve.release, finish: finish.release, request: browserRequest,
       async close() {
-        try { await socket?.close(); } finally { await scratch.drop(); }
+        approve.release();
+        finish.release();
+        try {
+          await running;
+          if (runError) throw runError;
+        } finally {
+          try { await socket?.close(); } finally { await scratch.drop(); }
+        }
       },
     };
   } catch (error) {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_FILE_TOOLS, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -20,7 +20,7 @@ import {
   runTools,
 } from "./governed.ts";
 import { toolRegistry } from "./registry.ts";
-import type { RegisteredTool } from "./types.ts";
+import type { RegisteredTool, ToolCallContext } from "./types.ts";
 import { z } from "zod";
 import { EventType } from "@ag-ui/core";
 import type { ProviderToolResult } from "@ownbot/adapter-kit";
@@ -38,6 +38,7 @@ const scope = {
 
 /** Valid input for every registry tool; a tool added without one fails the coverage test. */
 const SAMPLE_INPUT: Record<string, unknown> = {
+  my_computer_run_command: { command: "printf ok" },
   my_computer_list_files: { path: "~/Documents" },
   my_computer_read_file: { path: "~/note.txt", encoding: "text" },
   my_computer_write_file: { path: "~/note.txt", encoding: "text", mode: "create", data: "hello" },
@@ -132,7 +133,9 @@ function memoryLedger() {
   return { ledger, effects };
 }
 
-function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false) {
+function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false,
+  desktop: { userComputer?: ToolCallContext["userComputer"]; taskThread?: boolean; mode?: "rules" | "always_allow" } = {},
+) {
   const rows: Array<AuditRecord & { id: string }> = [];
   const audit: AuditStore = {
     async append(record) {
@@ -141,7 +144,7 @@ function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet
       return { id };
     },
   };
-  const gateway = createActionGateway({ audit, policies: { load: async () => policy } });
+  const gateway = createActionGateway({ audit, policies: { load: async () => policy }, mode: desktop.mode });
   // The arguments "the run stored" for each call; by default the input the call is made with.
   const stored = new Map<string, string | Error>();
   const pending: ApprovalPending[] = [];
@@ -150,6 +153,8 @@ function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet
     cli,
     remote,
     messagingTurn,
+    userComputer: desktop.userComputer,
+    taskThread: desktop.taskThread,
     gateway,
     scope: { ...scope, initiator },
     lease: { userId: scope.userId, threadId: scope.threadId, runId: scope.runId, owner: "20000000-0000-4000-8000-000000000001", fence: 1 },
@@ -291,8 +296,8 @@ describe("governedTools", () => {
     const messaging = setup(defaultPolicy(), undefined, undefined, false, true);
     const routine = setup(defaultPolicy(), undefined, undefined, false, false, "routine");
     expect(toolRegistry.map((entry) => entry.name).sort()).toEqual(Object.keys(SAMPLE_INPUT).sort());
-    expect(regular.set.tools.some(({ name }) => USER_COMPUTER_FILE_TOOLS.includes(name))).toBe(false);
-    for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name) && !USER_COMPUTER_FILE_TOOLS.includes(name))) {
+    expect(regular.set.tools.some(({ name }) => USER_COMPUTER_TOOLS.includes(name))).toBe(false);
+    for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name) && !USER_COMPUTER_TOOLS.includes(name))) {
       const { tool } = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? routine : MESSAGING_MEMORY_TOOLS.includes(entry.name) ? messaging : regular;
       expect(tool(entry.name)).toMatchObject({ description: entry.description, inputSchema: entry.inputSchema });
     }
@@ -461,7 +466,7 @@ describe("governedTools", () => {
       defaultPolicy({ personalRules: [rule("k", "ask"), rule("d", "deny")] }),
     ];
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...toolRegistry.filter(({ name }) => !USER_COMPUTER_FILE_TOOLS.includes(name))), fc.nat(4), async (entry, which) => {
+      fc.asyncProperty(fc.constantFrom(...toolRegistry.filter(({ name }) => !USER_COMPUTER_TOOLS.includes(name))), fc.nat(4), async (entry, which) => {
         const policyIndex = SKILL_WRITE_TOOLS.includes(entry.name) && which < 2 ? which + 2 : which;
         const initiator = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? "routine" : "person";
         const { rows, tool, spy } = setup(policies(entry.name, entry.intent)[policyIndex]!, spiedRegistry(), undefined, inputTools.includes(entry.name), MESSAGING_MEMORY_TOOLS.includes(entry.name), initiator);
@@ -662,7 +667,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_list_files", "my_computer_read_file", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -676,7 +681,7 @@ describe("governedTools offered", () => {
     const { set } = setup(defaultPolicy({ personalRules: [rule("a", "allow")] }));
     expect(set.tools.map((entry) => entry.name).sort()).toEqual(toolRegistry.filter(({ name }) =>
       !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name) && name !== REPORT_ROUTINE_OUTCOME_TOOL &&
-      !USER_COMPUTER_FILE_TOOLS.includes(name)).map((entry) => entry.name).sort());
+      !USER_COMPUTER_TOOLS.includes(name)).map((entry) => entry.name).sort());
   });
 });
 
@@ -854,4 +859,47 @@ test("a catalog call names the field that is wrong", async () => {
   await expect(tool("tool_call").execute({ id: "probe", arguments: { when: {} } }, { toolCallId: "missing" }))
     .rejects.toMatchObject({ code: "invalid_arguments", message: "invalid arguments: name: Required; when.hour: Required" });
   expect(execute).not.toHaveBeenCalled();
+});
+
+// The run gateway turns error frames into thrown errors before tools see them.
+type RunFrame = Exclude<UserComputerFrame, { type: "error" }>;
+
+test("only an eligible person run offers the desktop command", () => {
+  const userComputer = { id: crypto.randomUUID(), gateway: {
+    connected: async () => true,
+    async * request(): AsyncGenerator<RunFrame> {},
+  } };
+  const hasCommand = (state: ReturnType<typeof setup>) => state.set.tools.some(({ name }) => name === USER_COMPUTER_COMMAND_TOOL);
+  const policy = defaultPolicy();
+  expect(hasCommand(setup(policy))).toBe(false);
+  expect(hasCommand(setup(policy, undefined, undefined, false, false, "person", false, { userComputer }))).toBe(true);
+  expect(hasCommand(setup(policy, undefined, undefined, false, false, "person", false, { userComputer, taskThread: true }))).toBe(false);
+  expect(hasCommand(setup(policy, undefined, undefined, false, false, "routine", false, { userComputer }))).toBe(false);
+  expect(hasCommand(setup(policy, undefined, undefined, false, false, "person", true, { userComputer }))).toBe(false);
+});
+
+test("desktop command refusal has a clear result, is audited and cannot run again for the same call", async () => {
+  const request = vi.fn(async function* (): AsyncGenerator<RunFrame> {
+    yield { type: "command.waiting", seq: 0 };
+    yield { type: "denied" };
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const options = { userComputer, mode: "always_allow" as const };
+  const input = { command: "printf sample" };
+  const desktop = setup(defaultPolicy({ preferences: { ...defaultPolicy().preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, options);
+  const command = desktop.tool(USER_COMPUTER_COMMAND_TOOL);
+  await expect(command.execute(input, { toolCallId: "local" })).rejects.toMatchObject({
+    code: "refused", message: "The command was denied or the approval expired on your computer.",
+  });
+  await expect(command.execute(input, { toolCallId: "local" })).rejects.toMatchObject({ code: "refused" });
+  expect(request).toHaveBeenCalledOnce();
+  expect(desktop.pending).toEqual([]);
+  expect(desktop.rows).toContainEqual(expect.objectContaining({ action: USER_COMPUTER_COMMAND_TOOL, intent: "execute", decision: "allow" }));
+
+  const blocked = setup(defaultPolicy({ personalRules: [rule("no-desktop", "deny", { intents: ["execute"] })] }),
+    undefined, undefined, false, false, "person", false, options);
+  await expect(blocked.tool(USER_COMPUTER_COMMAND_TOOL).execute(input, { toolCallId: "blocked" })).rejects.toMatchObject({ code: "refused" });
+  expect(request).toHaveBeenCalledOnce();
+  expect(blocked.rows).toContainEqual(expect.objectContaining({ action: USER_COMPUTER_COMMAND_TOOL, intent: "execute", decision: "deny", ruleId: "no-desktop" }));
 });

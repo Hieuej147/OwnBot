@@ -8,6 +8,7 @@ import {
   IconBulb,
   IconClock,
   IconCpu,
+  IconDeviceDesktop,
   IconMessage,
   IconPlug,
   IconShield,
@@ -80,6 +81,7 @@ const SECTION_GROUPS: readonly SectionGroup[] = [
     title: "Does",
     items: [
       { id: "permissions", label: "Permissions", description: "Tool approval rules", icon: <IconShield className="size-4" /> },
+      { id: "computer", label: "Your computer", description: "Files and commands on your connected desktop", icon: <IconDeviceDesktop className="size-4" /> },
       { id: "sandbox", label: "Sandbox", description: "Network access and website logins", icon: <IconTerminal2 className="size-4" /> },
       { id: "routines", label: "Routines", description: "Scheduled runs and webhooks", icon: <IconClock className="size-4" /> },
       { id: "messaging", label: "Messaging", description: "Slack and Microsoft Teams", icon: <IconMessage className="size-4" /> },
@@ -130,7 +132,7 @@ export default function BotSettings(props: Props) {
 function SettingsPanelBody(props: Props) {
   const leave = useLeaveGuard();
   const { bot, motion, onSection, onClose, onAppearanceChange } = props;
-  const available = (id: BotSection) => bot.runtime.kind !== "agui_remote" || (id !== "instructions" && id !== "sandbox");
+  const available = (id: BotSection) => bot.runtime.kind !== "agui_remote" || (id !== "instructions" && id !== "sandbox" && id !== "computer");
   const section = props.section && available(props.section) ? props.section : null;
 
   if (section === null) {
@@ -228,9 +230,9 @@ function SettingsBody({
       {section === "permissions" && <PermissionsSection key={bot.id} botId={bot.id} />}
       {section === "notifications" && <NotificationsSection key={bot.id} botId={bot.id} />}
       {section === "messaging" && <MessagingSection key={bot.id} bot={bot} />}
+      {section === "computer" && <UserComputerGrant key={`computer:${bot.id}`} botId={bot.id} />}
       {section === "sandbox" && (
         <>
-          <UserComputerGrant key={`computer:${bot.id}`} botId={bot.id} />
           <SandboxSection key={bot.id} botId={bot.id} />
           <WebsiteLogins key={`logins:${bot.id}`} botId={bot.id} />
         </>

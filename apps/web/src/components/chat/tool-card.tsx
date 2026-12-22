@@ -1,4 +1,4 @@
-import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_FILE_TOOLS } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -97,7 +97,8 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
   if (part.type === "data") return part.name !== ACTIVITY_PART_NAME;
   if (part.type !== "tool-call") return true;
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
-  return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL || isRichUiTool(target)
+  return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL ||
+    target === USER_COMPUTER_COMMAND_TOOL || isRichUiTool(target)
     || part.messages?.some((message) => message.status?.type === "requires-action" ||
       (message.role === "assistant" && message.content.some((child) =>
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
@@ -577,6 +578,7 @@ function CommandOutput({ activity }: { activity: SandboxCommandActivity }) {
 }
 
 const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = {
+  waiting: "Waiting for approval on your computer…",
   running: "Running…",
   completed: "Done",
   failed: "Failed",
@@ -591,7 +593,10 @@ const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = 
 function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const now = useNow();
   const activity = useCommandActivity(part.toolCallId);
-  const outputRunning = activity?.status === "running" && !USER_COMPUTER_FILE_TOOLS.includes(part.toolName);
+  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
+  const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
+  const outputRunning = activity?.status === "running" && !USER_COMPUTER_FILE_TOOLS.includes(target);
+  const waitingOnComputer = desktopCommand && activity?.status === "waiting" && part.result === undefined;
   const liveError = useLiveToolError(part);
   const { interrupts } = useRunState();
   const interrupt = part.approval ? interrupts.find((item) => item.id === part.approval?.id) : undefined;
@@ -616,10 +621,12 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
     wasRunning.current = outputRunning;
   }, [outputRunning]);
   const failed = state === "failed";
-  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   const isWebSearch = target === "web_search";
   const result = part.result;
   const desktopFile = USER_COMPUTER_FILE_TOOLS.includes(target);
+  const commandArgs = target === part.toolName ? part.args : part.args?.arguments;
+  const command = desktopCommand ? textArg(commandArgs, "command") : undefined;
+  const cwd = desktopCommand ? textArg(commandArgs, "cwd") ?? "~" : undefined;
   const desktopPath = desktopFile && typeof part.args?.path === "string" ? part.args.path : undefined;
   const fileResult = result && typeof result === "object" ? result as { bytes?: number; sizeBytes?: number } : undefined;
   const fileSize = fileResult?.bytes ?? fileResult?.sizeBytes;
@@ -644,10 +651,16 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         <TraceLine status={traceStatus(state)}>
           <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
           <TraceTitle className="font-normal">{title}</TraceTitle>
-          {desktopFile && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">on your computer</span>}
-          {(showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
+          {(desktopFile || desktopCommand) && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">on your computer</span>}
+          {!waitingOnComputer && (showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
+      {desktopCommand && command && <div className="ml-6 min-w-0">
+        <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md bg-accent px-2 py-1 font-mono text-xs">{redactCliOutput(command)}</pre>
+        <p className="mt-1 break-all text-xs text-muted-foreground">Working directory <code>{redactCliOutput(cwd ?? "~")}</code></p>
+        {waitingOnComputer && <p role="status" className="mt-1 text-xs text-muted-foreground">{COMMAND_STATUS_LABELS.waiting}</p>}
+        {!open && activity?.exitCode != null && <p className="mt-1 text-xs text-muted-foreground">Exit code {activity.exitCode}</p>}
+      </div>}
       {desktopFile && <p className="ml-6 break-all text-xs text-muted-foreground">
         {desktopPath}
         {typeof fileSize === "number" && <span className="ml-2">{fileSize.toLocaleString()} bytes</span>}
@@ -661,8 +674,8 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}
       {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns>{({ message }) => <LegacySubagentRun message={message} />}</SubagentRuns>}
       {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
-      {!skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
-      {activity && !desktopFile && <CommandOutput activity={activity} />}
+      {!desktopCommand && !skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
+      {activity && !desktopFile && !waitingOnComputer && <CommandOutput activity={activity} />}
       {part.result !== undefined && <>
           <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>
           {search ? (

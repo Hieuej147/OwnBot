@@ -14,7 +14,7 @@ import { createStreamRedactor } from "./redact-stream.ts";
 
 /** How a command's output reached its end. */
 export interface CommandEnd {
-  status: Exclude<SandboxCommandStatus, "running">;
+  status: Exclude<SandboxCommandStatus, "waiting" | "running">;
   exitCode: number | null;
 }
 
@@ -23,13 +23,15 @@ export interface CommandEnd {
  * shown: the tool still returns its own bounded result, the one TOOL_CALL_RESULT the model reads.
  */
 export interface CommandActivity {
+  started?(): Promise<void>;
+  heartbeat?(): void;
   output(stream: ActivityChunk["stream"], text: string): Promise<void>;
   /** Sends what is left and the end; later calls do nothing. Resolves with whether output was dropped. */
   finish(end: CommandEnd): Promise<{ truncated: boolean }>;
 }
 
 /** Opens the activity of the running call; `secrets` are redacted from its output, also across chunks. */
-export type ReportCommand = (options: { secrets: readonly string[] }) => Promise<CommandActivity>;
+export type ReportCommand = (options: { secrets: readonly string[]; waiting?: boolean }) => Promise<CommandActivity>;
 
 /** Arms a flush `ms` from now; returns its cancel. Tests inject one to flush when they decide. */
 export type ScheduleFlush = (flush: () => void, ms: number) => () => void;
@@ -87,6 +89,8 @@ export async function startCommandActivity(options: {
   toolCallId: string;
   messageId: string;
   secrets: readonly string[];
+  waiting?: boolean;
+  heartbeat?: () => void;
   sink: (frame: BaseEvent) => Promise<void>;
   flushMs?: number;
   scheduleFlush?: ScheduleFlush;
@@ -157,10 +161,21 @@ export async function startCommandActivity(options: {
     pendingBytes += size;
   };
 
-  const initial: SandboxCommandActivity = { toolCallId, status: "running", chunks: [] };
+  const initial: SandboxCommandActivity = { toolCallId, status: options.waiting ? "waiting" : "running", chunks: [] };
   await send({ type: EventType.ACTIVITY_SNAPSHOT, content: initial, replace: true });
 
   return {
+    heartbeat: options.heartbeat,
+    async started() {
+      if (!finished && options.waiting) {
+        // The extra status transition counts toward the same activity delta limit.
+        deltas += 1;
+        await send({
+          type: EventType.ACTIVITY_DELTA,
+          patch: [{ op: "replace", path: "/status", value: "running" }] satisfies SandboxCommandPatchOp[],
+        });
+      }
+    },
     async output(stream, text) {
       if (finished) return;
       keep(stream, redactors[stream].push(text));

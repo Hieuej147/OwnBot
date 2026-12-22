@@ -12,5 +12,6 @@
   {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.download","path":"~/notes.txt","mode":"overwrite","bytes":5,"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}},
   {"type":"data","id":"22222222-2222-4222-8222-222222222222","seq":0,"chunk":"aGVsbG8="},
   {"type":"end","id":"22222222-2222-4222-8222-222222222222"},
-  {"type":"ack","id":"22222222-2222-4222-8222-222222222222","seq":0}
+  {"type":"ack","id":"22222222-2222-4222-8222-222222222222","seq":0},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.run","command":"printf sample","cwd":"~/Documents","timeoutSeconds":300,"env":{"LANG":"C"},"confirm":true,"botName":"Sample bot"}}
 ]

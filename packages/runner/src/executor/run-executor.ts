@@ -46,7 +46,7 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
   MESSAGE_ATTACHMENTS_EVENT,
   SHARED_CLI_TOOLS,
-  USER_COMPUTER_FILE_TOOLS,
+  USER_COMPUTER_TOOLS,
   supportsSharedProvider,
   HTML_RENDER_TOOL,
   HTML_RENDER_ARGUMENT_MAX_BYTES,
@@ -171,7 +171,7 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
   const hostShared = !ownerCli && !!provider && supportsSharedProvider(provider) &&
     !!deps.cliRuntime && await hasSharedCliAccess(deps.db, scope);
   const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
-  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_FILE_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
+  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
   return { ownerCli, hostShared, base };
 }
 
@@ -1363,11 +1363,11 @@ function playRun(
         },
         // A local call's command output, shown while it runs; the id is the executor's, never a runtime's.
         ...(remote ? {} : {
-          reportCommand: (toolCallId: string, { secrets }: { secrets: readonly string[] }) => {
+          reportCommand: (toolCallId: string, { secrets, waiting }: { secrets: readonly string[]; waiting?: boolean }) => {
             const messageId = crypto.randomUUID();
             activities.set(messageId, { toolCallId, open: false });
             return startCommandActivity({
-              toolCallId, messageId, secrets, sink: push,
+              toolCallId, messageId, secrets, waiting, sink: push, heartbeat: () => pipeline.noteActivity(),
               ...(deps.scheduleActivityFlush ? { scheduleFlush: deps.scheduleActivityFlush } : {}),
             });
           },

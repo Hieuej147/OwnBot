@@ -43,7 +43,7 @@ export type InitiatorKind = (typeof INITIATOR_KINDS)[number];
  * A closed set keeps mistyped policy intents from silently failing to match. "fetch" covers
  * network calls such as dialling a bot's remote agent endpoint.
  */
-export const ACTION_INTENTS = ["read", "write", "fetch"] as const;
+export const ACTION_INTENTS = ["read", "write", "fetch", "execute"] as const;
 export type ActionIntent = (typeof ACTION_INTENTS)[number];
 
 /**

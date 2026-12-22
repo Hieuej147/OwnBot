@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::OnceLock;
 
 use reqwest::Url;
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{NotificationBuilder, NotificationExt};
 
 use crate::{links, window, Desktop};
 
@@ -100,9 +101,7 @@ pub(crate) fn show(app: &AppHandle, origin: &Url, alert: &Alert) {
     if window::is_viewing(app, origin, &alert.thread) {
         return;
     }
-    let _ = app
-        .notification()
-        .builder()
+    let _ = builder(app)
         .id(NEXT_ID.fetch_add(1, Ordering::Relaxed))
         .title("OwnBot")
         .body(alert.title)
@@ -112,14 +111,30 @@ pub(crate) fn show(app: &AppHandle, origin: &Url, alert: &Alert) {
 }
 
 pub(crate) fn update(app: &AppHandle, tag: &str) {
-    let _ = app
-        .notification()
-        .builder()
+    let _ = builder(app)
         .id(NEXT_ID.fetch_add(1, Ordering::Relaxed))
         .title("OwnBot update available")
         .body(format!("{tag} is ready to view in About."))
         .extra("about", true)
         .show();
+}
+
+/// Starts a notification that carries the OwnBot icon. Notification servers load the icon from a file, and
+/// development builds and AppImages have no icon installed in the system theme, so the app writes its own copy once.
+pub(crate) fn builder(app: &AppHandle) -> NotificationBuilder<tauri::Wry> {
+    static ICON: OnceLock<Option<String>> = OnceLock::new();
+    let icon = ICON.get_or_init(|| {
+        let dir = app.path().app_cache_dir().ok()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join("notification-icon.png");
+        std::fs::write(&path, include_bytes!("../icons/128x128.png")).ok()?;
+        path.to_str().map(str::to_owned)
+    });
+    let builder = app.notification().builder();
+    match icon {
+        Some(path) => builder.icon(path.clone()),
+        None => builder,
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import {
-  USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
+  USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_COMMAND_OUTPUT_BYTES, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
   type UserComputerFrame, type UserComputerFromServer,
 } from "@ownbot/contracts";
 import {
@@ -57,6 +57,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
     let active = true;
     let enabled = false;
     let files = false;
+    let commands = false;
     let operation = Promise.resolve();
     let queued = 0;
     let lastPong = now();
@@ -118,7 +119,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           return;
         }
         if (signal.aborted) return;
-        if (request.type !== "ping" && !files) {
+        if (request.type === "command.run" ? !commands : request.type !== "ping" && !files) {
           yield { type: "error", code: "update_desktop" };
           return;
         }
@@ -128,9 +129,11 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
         let completed = false;
         let waiter: ((frame: UserComputerFrame | undefined) => void) | undefined;
         let waitingTimer: ReturnType<typeof setTimeout> | undefined;
-        let stopCode: "offline" | "sharing_off" = "offline";
+        // A listener may change this after the request starts, so keep the wider type.
+        let stopCode = "offline" as "offline" | "sharing_off";
         pending.set(requestId, {
           receive(frame) {
+            if (lifetime.aborted) return;
             if (frame.type === "working" && request.type !== "ping") {
               waitingTimer?.refresh();
               return;
@@ -170,6 +173,36 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
         signal.addEventListener("abort", onAbort, { once: true });
         try {
           let frame = await exchange({ type: "request", id: requestId, request });
+          if (request.type === "command.run") {
+            let seq = 0;
+            let started = false;
+            let waiting = false;
+            let bytes = 0;
+            while (frame && !lifetime.aborted) {
+              if (frame.type === "command.waiting" && request.confirm && !waiting && !started) {
+                waiting = true;
+              } else if (frame.type === "command.started" && !started && waiting === request.confirm && frame.confirmed === request.confirm) {
+                started = true;
+              } else if (started && (frame.type === "stdout" || frame.type === "stderr")) {
+                bytes += Buffer.byteLength(frame.chunk);
+                if (bytes > USER_COMPUTER_COMMAND_OUTPUT_BYTES) break;
+              } else {
+                if (frame.type === "error" || frame.type === "cancelled" ||
+                    (frame.type === "denied" && waiting && !started) || (frame.type === "exit" && started)) {
+                  completed = frame.type !== "error" || frame.code !== "timeout";
+                  yield frame;
+                  return;
+                }
+                break;
+              }
+              if (frame.seq !== seq) break;
+              yield frame;
+              frame = await exchange({ type: "ack", id: requestId, seq: seq++ });
+            }
+            if (!lifetime.aborted) yield { type: "error", code: "invalid_data" };
+            else if (!signal.aborted) yield stopCode === "sharing_off" ? { type: "cancelled" } : { type: "error", code: stopCode };
+            return;
+          }
           if (request.type === "files.upload") {
             let seq = 0;
             while (frame?.type === "data" && !lifetime.aborted) {
@@ -259,6 +292,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             if (!active) return;
             enabled = message.enabled;
             files = message.files === true;
+            commands = message.commands === true;
             const prior = connected.get(id);
             connected.set(id, peer);
             prior?.close();

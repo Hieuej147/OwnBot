@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { listUserComputers, removeUserComputer, userComputerGrant } from "../../api/user-computers";
+import { listUserComputers, removeUserComputer, setUserComputerCommandPreference, userComputerGrant } from "../../api/user-computers";
 
 
 export function useUserComputers(userId: string) {
@@ -21,6 +21,10 @@ export function useUserComputerGrant(userId: string | undefined, botId: string) 
   const queryKey = ["user-computer-grant", userId, botId];
   return {
     grant: useQuery({ queryKey, queryFn: () => userComputerGrant(botId), enabled: Boolean(userId), retry: false }),
+    updateCommands: useMutation({
+      mutationFn: (runWithoutAsking: boolean) => setUserComputerCommandPreference(botId, runWithoutAsking),
+      onSuccess: (grant) => client.setQueryData(queryKey, grant),
+    }),
     update: useMutation({
       mutationFn: (enabled: boolean) => userComputerGrant(botId, enabled),
       onSuccess: (grant) => client.setQueryData(queryKey, grant),

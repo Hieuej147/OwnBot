@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { FakeArtifactStore } from "@ownbot/adapters";
 import { once } from "node:events";
-import { defaultPolicy, ExecutionIntentSchema, HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerListSchema } from "@ownbot/contracts";
+import { defaultPolicy, ExecutionIntentSchema, HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerListSchema, type UserComputerFrame } from "@ownbot/contracts";
 import {
-  artifacts, auditEvents, claimRunLease, clearUserComputerPresence, eligibleUserComputerRun, listUserComputers, createBot, createThread, hostBotGrants, runs, users, type Db,
+  artifacts, auditEvents, claimRunLease, clearUserComputerPresence, eligibleUserComputerRun, listUserComputers, createBot, createThread, hostBotGrants, runs, userComputerGrants, users, type Db,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp, createAppAuth } from "@ownbot/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createComputerSockets } from "../../../apps/server/src/http/user-computer-socket.ts";
@@ -245,4 +245,107 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
     live.ws.terminate();
   });
 
+  test("command opt-out defaults off and only the owner of the granted bot can change it", async () => {
+    const bot = await createBot(db, { userId: owner, name: "Command settings bot" });
+    const grant = `/api/bots/${bot.id}/user-computer-grant`;
+    const update = (url: string, userId: string, data: unknown) => app.request(url, {
+      method: "PUT", headers: headers(userId), body: JSON.stringify(data),
+    });
+    await hidden(await update(`${grant}/commands`, owner, { runWithoutAsking: true }));
+    await db.insert(hostBotGrants).values({ userId: member, botId: bot.id });
+    await update(grant, member, { enabled: true });
+    await hidden(await update(`${grant}/commands`, member, { runWithoutAsking: true }));
+    expect(await (await update(grant, owner, { enabled: true })).json()).toEqual({ enabled: true, runWithoutAsking: false });
+    const match = and(eq(userComputerGrants.userId, owner), eq(userComputerGrants.botId, bot.id));
+    expect(await db.select().from(userComputerGrants).where(match)).toEqual([{ userId: owner, botId: bot.id, runWithoutAsking: false }]);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await (await update(`${grant}/commands`, owner, { runWithoutAsking: true })).json())
+        .toEqual({ enabled: true, runWithoutAsking: true });
+    }
+    const audit = await db.select().from(auditEvents).where(and(
+      eq(auditEvents.botId, bot.id), eq(auditEvents.eventType, "user_computer.command_preference_changed"),
+    ));
+    expect(audit).toEqual([expect.objectContaining({ userId: owner, botId: bot.id, target: { runWithoutAsking: "true" } })]);
+    await update(grant, owner, { enabled: false });
+    expect(await (await update(grant, owner, { enabled: true })).json()).toEqual({ enabled: true, runWithoutAsking: false });
+  });
+
+  test("the API rechecks command eligibility, sets confirm from the grant and audits without output", async () => {
+    const desktop = await device(owner);
+    const live = await fixture.hello(desktop.key, { files: true, commands: true });
+    if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Desktop did not pair");
+    const computerId = live.result.computerId;
+    try {
+      const bot = await createBot(db, { userId: owner, name: "Command bot" });
+      const thread = await createThread(db, { userId: owner, botId: bot.id });
+      const scope = { userId: owner, botId: bot.id, threadId: thread.id, runId: crypto.randomUUID() };
+      const intent = ExecutionIntentSchema.parse({
+        version: 1, initiator: "person", continuesRoutine: false, admitted: true, userMessages: [],
+        resume: null, resumed: [], remote: [],
+        bot: { id: bot.id, runtimeKind: "cli", runtimeEndpointUrl: null, instructions: "", modelId: null,
+          thinkingLevel: null, reasoningDisplay: "off" },
+      });
+      await db.insert(runs).values({ id: scope.runId, threadId: thread.id, status: "running", initiator: "person", executionIntent: intent });
+      const gateway = createHttpUserComputerGateway(fixture.url, key);
+      const launch = () => gateway.request(scope, computerId, {
+        type: "command.run", command: "printf sample", cwd: "~",
+      }, new AbortController().signal)[Symbol.asyncIterator]();
+      const sent: string[] = [];
+      live.ws.on("message", (raw) => sent.push(String(raw)));
+      const ungranted = launch();
+      expect(await ungranted.next()).toMatchObject({ value: { type: "error", code: "denied" } });
+      expect((await ungranted.next()).done).toBe(true);
+      const grant = `/api/bots/${bot.id}/user-computer-grant`;
+      const update = (url: string, data: unknown) => app.request(url, {
+        method: "PUT", headers: headers(owner), body: JSON.stringify(data),
+      });
+      expect((await update(grant, { enabled: true })).status).toBe(200);
+      for (const executionIntent of [
+        { ...intent, continuesRoutine: true }, { ...intent, backgroundWork: true as const },
+        { ...intent, bot: { ...intent.bot, runtimeKind: "agui_remote" as const } },
+      ]) {
+        await db.update(runs).set({ executionIntent }).where(eq(runs.id, scope.runId));
+        const command = launch();
+        expect(await command.next()).toMatchObject({ value: { type: "error", code: "denied" } });
+        expect((await command.next()).done).toBe(true);
+      }
+      expect(sent).toEqual([]);
+      await db.update(runs).set({ executionIntent: intent }).where(eq(runs.id, scope.runId));
+
+      for (const confirm of [true, false]) {
+        if (!confirm) expect((await update(`${grant}/commands`, { runWithoutAsking: true })).status).toBe(200);
+        const command = launch();
+        const onRequest = once(live.ws, "message");
+        let result = command.next();
+        const request = UserComputerFromServerSchema.parse(JSON.parse(String((await onRequest)[0])));
+        if (request.type !== "request") throw new Error("Expected command");
+        expect(request.request).toEqual({ type: "command.run", botName: bot.name, command: "printf sample", cwd: "~", confirm });
+        const send = (frame: UserComputerFrame) => live.ws.send(JSON.stringify({ type: "frame", id: request.id, frame }));
+        let seq = 0;
+        const progress = async (frame: UserComputerFrame) => {
+          const ack = once(live.ws, "message");
+          send(frame);
+          expect(await result).toEqual({ done: false, value: frame });
+          result = command.next();
+          expect(JSON.parse(String((await ack)[0]))).toEqual({ type: "ack", id: request.id, seq: seq++ });
+        };
+        if (confirm) await progress({ type: "command.waiting", seq });
+        await progress({ type: "command.started", seq, confirmed: confirm });
+        await progress({ type: "stdout", seq, chunk: "sample stdout omitted from audit" });
+        const exit = { type: "exit", code: 7, truncated: false, durationMs: 20 } as const;
+        send(exit);
+        expect(await result).toEqual({ done: false, value: exit });
+        expect((await command.next()).done).toBe(true);
+      }
+      const audit = await db.select().from(auditEvents).where(eq(auditEvents.runId, scope.runId));
+      expect(audit.filter((row) => row.target.outcome === "completed")).toEqual(expect.arrayContaining([true, false].map((confirmed) =>
+        expect.objectContaining({ userId: owner, botId: bot.id, intent: "execute", target: {
+          computerId, command: "printf sample", cwd: "~", confirmed: String(confirmed),
+          exitCode: "7", durationMs: "20", outcome: "completed",
+        } }))));
+      expect(JSON.stringify(audit)).not.toContain("sample stdout omitted from audit");
+    } finally {
+      live.ws.terminate();
+    }
+  });
 });

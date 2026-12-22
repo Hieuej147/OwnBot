@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { desktopFileChatFixture, SAMPLE_PATH, SAMPLE_TEXT } from "../../../packages/testkit/src/user-computer.e2e-fixture.ts";
+import { desktopFileChatFixture, SAMPLE_COMMAND, SAMPLE_OUTPUT, SAMPLE_PATH, SAMPLE_TEXT } from "../../../packages/testkit/src/user-computer.e2e-fixture.ts";
 import { assertE2eDatabaseUrl } from "./environment.ts";
 import { chat, sendMessage } from "./helpers.ts";
 
@@ -35,6 +35,50 @@ test("a scripted bot reads the paired computer and chat identifies the result", 
     expect(fixture.requests).toEqual(["files.list", "files.read"]);
   } finally {
     await context.unrouteAll({ behavior: "ignoreErrors" });
+    await fixture.close();
+  }
+});
+
+test("a desktop command waits locally, streams output and shows its exit code", async ({ context, page, baseURL }) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  assertE2eDatabaseUrl(databaseUrl);
+  if (!baseURL) throw new Error("Missing browser origin");
+  const fixture = await desktopFileChatFixture(databaseUrl, baseURL, true);
+  try {
+    await context.addCookies([{
+      name: "ownbot.session_token", value: fixture.cookie.slice("ownbot.session_token=".length), url: fixture.url, httpOnly: true,
+    }]);
+    await page.goto(`${fixture.url}/bots/${fixture.bot.id}/computer`);
+    const grant = page.getByRole("switch", { name: "Can use my computer", exact: true });
+    const commandSetting = page.getByRole("switch", { name: "Run commands on my computer without asking", exact: true });
+    await expect(grant).toBeVisible();
+    await expect(commandSetting).toHaveCount(0);
+    await grant.click();
+    await expect(commandSetting).toBeVisible();
+    await expect(commandSetting).not.toBeChecked();
+    await commandSetting.click();
+    await expect(commandSetting).toBeChecked();
+    await grant.click();
+    await expect(commandSetting).toHaveCount(0);
+    await grant.click();
+    await expect(commandSetting).toBeVisible();
+    await expect(commandSetting).not.toBeChecked();
+
+    await page.goto(`${fixture.url}/b/${fixture.bot.id}`);
+    await sendMessage(page, "Run the sample command on my computer.");
+    const card = chat(page).locator('[data-tool="my_computer_run_command"]');
+    await expect(card.getByText("Waiting for approval on your computer…", { exact: true })).toBeVisible();
+    await expect(card.getByText("on your computer", { exact: true })).toBeVisible();
+    await expect(card.getByText(SAMPLE_COMMAND, { exact: true })).toBeVisible();
+    await expect(card.getByText("Working directory ~", { exact: true })).toBeVisible();
+    fixture.approve();
+    await expect(card.getByRole("log", { name: "Command output" })).toContainText(SAMPLE_OUTPUT);
+    await expect(card.getByText("Waiting for approval on your computer…", { exact: true })).toHaveCount(0);
+    fixture.finish();
+    await expect(card.getByText("Output · Exit code 0", { exact: true })).toBeVisible();
+    expect(fixture.requests).toEqual(["command.run"]);
+  } finally {
+    await page.close();
     await fixture.close();
   }
 });

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "command-approval",
+  "description": "The bundled local approval dialog for a desktop command.",
+  "local": true,
+  "webviews": ["command-approval-*"],
+  "permissions": ["allow-command-details", "allow-command-decide"]
+}

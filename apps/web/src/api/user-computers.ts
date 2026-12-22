@@ -1,4 +1,4 @@
-import { UserComputerGrantSchema, UserComputerListSchema } from "@ownbot/contracts";
+import { UserComputerCommandPreferenceSchema, UserComputerGrantSchema, UserComputerListSchema } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 export async function listUserComputers() {
@@ -15,5 +15,14 @@ export async function userComputerGrant(botId: string, enabled?: boolean) {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(UserComputerGrantSchema.parse({ enabled })),
+  }));
+}
+
+export async function setUserComputerCommandPreference(botId: string, runWithoutAsking: boolean) {
+  const path = `/api/bots/${encodeURIComponent(botId)}/user-computer-grant/commands`;
+  return UserComputerGrantSchema.parse(await apiJson(path, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(UserComputerCommandPreferenceSchema.parse({ runWithoutAsking })),
   }));
 }

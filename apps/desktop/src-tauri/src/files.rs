@@ -110,7 +110,7 @@ fn entry(name: String, metadata: &std::fs::Metadata) -> Entry {
     }
 }
 
-fn expand(path: &str, home: Option<PathBuf>) -> Result<PathBuf, FileError> {
+pub(crate) fn expand(path: &str, home: Option<PathBuf>) -> Result<PathBuf, FileError> {
     if path == "~" || path.starts_with("~/") {
         let mut home = home.ok_or(FileError::NotFound)?;
         if path.len() > 2 {
@@ -401,6 +401,7 @@ pub(crate) async fn run(
 ) -> Result<Frame, FileError> {
     let path = |path: &str| expand(path, std::env::var_os("HOME").map(PathBuf::from));
     match request {
+        Request::Command(_) => Err(FileError::InvalidData),
         Request::Ping => {
             let at = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)

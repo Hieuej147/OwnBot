@@ -4,16 +4,16 @@ import { ArtifactSpaceError, SandboxRequestError, SandboxUnavailableError, type 
 import { z } from "zod";
 import {
   ARTIFACT_MAX_BYTES, ARTIFACT_TRANSFER_TIMEOUT_MS, AttachmentSchema, relativePathProblem, TOOL_RESULT_MAX_BYTES, USER_COMPUTER_CHUNK_BYTES,
-  UserComputerDestinationSchema, UserComputerListFilesSchema, UserComputerPathSchema,
+  redactCliOutput, USER_COMPUTER_COMMAND_TIMEOUT_SECONDS, USER_COMPUTER_COMMAND_TOOL, UserComputerCommandArgsSchema, UserComputerDestinationSchema, UserComputerListFilesSchema, UserComputerPathSchema,
   UserComputerReadFileSchema, UserComputerWriteFileSchema, type UserComputerDownloadFrame,
-  type UserComputerFrame, type UserComputerRequest,
+  type UserComputerFrame, type UserComputerWorkerRequest,
 } from "@ownbot/contracts";
 import { ArtifactError, getArtifact, getArtifactByOperation } from "@ownbot/db";
 import type { AttachmentStorage } from "../../services/attachment-delivery.ts";
 import { createArtifactVersion } from "../../services/artifacts.ts";
 import { UserComputerError } from "../../services/user-computer-gateway.ts";
 import { defineTool } from "../define-tool.ts";
-import type { CommandActivity } from "../activity.ts";
+import type { CommandActivity, CommandEnd } from "../activity.ts";
 import { ToolCallError, ToolRefusedError, type ToolCallContext, type ToolContext } from "../types.ts";
 
 const surfaces = ["chat", "group"] as const;
@@ -49,14 +49,14 @@ function access(call: ToolCallContext, permit: ActionPermit) {
 }
 
 function frames(
-  call: ToolCallContext, request: UserComputerRequest, input?: AsyncIterable<UserComputerDownloadFrame>,
+  call: ToolCallContext, request: UserComputerWorkerRequest, input?: AsyncIterable<UserComputerDownloadFrame>,
 ) {
   const { id, gateway } = call.userComputer!;
   return gateway.request(id, request, call.signal, input);
 }
 
 async function result<T extends UserComputerFrame["type"]>(
-  call: ToolCallContext, request: UserComputerRequest, type: T,
+  call: ToolCallContext, request: UserComputerWorkerRequest, type: T,
   input?: AsyncIterable<UserComputerDownloadFrame>,
 ): Promise<Extract<UserComputerFrame, { type: T }>> {
   const stream = frames(call, request, input);
@@ -155,6 +155,68 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
   const store = storage?.store;
   const sandbox = storage?.sandbox;
   return [
+    defineTool({
+      name: USER_COMPUTER_COMMAND_TOOL, surfaces, intent: "execute", recordsEffect: true,
+      description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home and the timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds. Supply only public environment values. Returns stdout, stderr, exit code, duration and whether output was truncated.`,
+      inputSchema: UserComputerCommandArgsSchema,
+      describe: ({ command, cwd }, context) => ({
+        computerId: context.userComputer?.id, command: redactCliOutput(command), cwd: redactCliOutput(cwd ?? "~"),
+      }),
+      commandLine: ({ command }) => command,
+      async execute(args, permit, call) {
+        access(call, permit);
+        let progress: CommandActivity | undefined;
+        let end: CommandEnd = { status: "failed", exitCode: null };
+        let stdout = "";
+        let stderr = "";
+        let truncated = false;
+        let remaining = TOOL_RESULT_MAX_BYTES - 1024;
+        try {
+          for await (const frame of frames(call, { type: "command.run", ...args })) {
+            switch (frame.type) {
+              case "working":
+                progress?.heartbeat?.();
+                break;
+              case "command.waiting":
+                progress = await call.reportCommand?.({ secrets: [], waiting: true });
+                break;
+              case "command.started":
+                if (progress) await progress.started?.();
+                else progress = await call.reportCommand?.({ secrets: [] });
+                break;
+              case "stdout":
+              case "stderr": {
+                const text = redactCliOutput(frame.chunk);
+                await progress?.output(frame.type, text);
+                const size = Buffer.byteLength(JSON.stringify(text)) - 2;
+                if (!truncated && size <= remaining) {
+                  remaining -= size;
+                  if (frame.type === "stdout") stdout += text;
+                  else stderr += text;
+                } else truncated = true;
+                break;
+              }
+              case "exit":
+                end = { status: frame.code === 0 && !frame.timedOut ? "completed" : "failed", exitCode: frame.code };
+                return { exitCode: frame.code, signal: frame.signal, durationMs: frame.durationMs,
+                  timedOut: frame.timedOut ?? false, stdout, stderr, truncated: truncated || frame.truncated };
+              case "denied":
+                throw new ToolRefusedError("The command was denied or the approval expired on your computer.");
+              case "cancelled":
+                end = { status: "cancelled", exitCode: null };
+                throw new ToolCallError("failed", "The command was stopped on your computer.");
+            }
+          }
+          call.signal.throwIfAborted();
+          throw new ToolCallError("failed", "The response from your computer was lost. Check your computer before trying again.");
+        } catch (error) {
+          if (call.signal.aborted) end = { status: "cancelled", exitCode: null };
+          clearError(error);
+        } finally {
+          await progress?.finish(end).catch(() => undefined);
+        }
+      },
+    }),
     defineTool({
       name: "my_computer_list_files", surfaces, intent: "read",
       description: "List entries on the user's real computer. Directory depth defaults to 1 and can be up to 3.",

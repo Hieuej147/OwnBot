@@ -1,6 +1,7 @@
 import type {
-  UserComputerHello, UserComputerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
+  UserComputerHello, UserComputerWorkerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
 } from "@ownbot/contracts";
+import { redactCliOutput } from "@ownbot/contracts";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { hostDeviceKeys, runs, threads, userComputerGrants, userComputers, userRoles } from "../schema.ts";
@@ -137,10 +138,46 @@ export async function userComputerGrant(db: Db, scope: BotScope, enabled?: boole
         });
       }
     });
-    return { enabled };
+    if (!enabled) return { enabled };
   }
-  const [grant] = await db.select({ botId: userComputerGrants.botId }).from(userComputerGrants).where(match);
-  return { enabled: Boolean(grant) };
+  const [grant] = await db.select().from(userComputerGrants).where(match);
+  return {
+    enabled: Boolean(grant),
+    ...(grant && bot.userId === scope.userId ? { runWithoutAsking: grant.runWithoutAsking } : {}),
+  };
+}
+
+export async function setUserComputerCommandPreference(db: Db, scope: BotScope, runWithoutAsking: boolean) {
+  return db.transaction(async (tx) => {
+    const bot = await getAccessibleBot(tx, scope);
+    if (!bot || bot.userId !== scope.userId || bot.archivedAt || bot.runtimeKind === "agui_remote") return;
+    const match = and(eq(userComputerGrants.userId, scope.userId), eq(userComputerGrants.botId, scope.botId));
+    const [grant] = await tx.select().from(userComputerGrants).where(match).for("update");
+    if (!grant) return;
+    if (grant.runWithoutAsking !== runWithoutAsking) {
+      await tx.update(userComputerGrants).set({ runWithoutAsking }).where(match);
+      const event = "user_computer.command_preference_changed";
+      await insertAuditEvent(tx, {
+        ...scope, initiatorKind: "person", eventType: event, action: event, intent: "write",
+        target: { runWithoutAsking: String(runWithoutAsking) },
+        decision: "observed", decisionSource: "user_request", carriedOut: false,
+      });
+    }
+    return { enabled: true, runWithoutAsking };
+  });
+}
+
+export async function userComputerCommandGrant(db: Db, scope: UserComputerRun) {
+  if (!await eligibleUserComputerRun(db, scope, true)) return;
+  const bot = await getAccessibleBot(db, scope);
+  if (!bot || bot.userId !== scope.userId || bot.archivedAt || bot.runtimeKind === "agui_remote") return;
+  const [grant] = await db.select().from(userComputerGrants).where(and(
+    eq(userComputerGrants.userId, scope.userId), eq(userComputerGrants.botId, scope.botId),
+  ));
+  if (grant) return {
+    confirm: !grant.runWithoutAsking,
+    botName: Array.from(bot.name.trim()).slice(0, 40).join("") || "OwnBot",
+  };
 }
 
 export async function isDirectUserComputerGroupTurn(db: Db, scope: UserComputerRun) {
@@ -162,7 +199,7 @@ export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun, fi
     intent.untrustedPayload || intent.compactContext || intent.taskReports?.notice) return false;
   if (files) {
     const bot = await getAccessibleBot(db, scope);
-    if (bot?.userId !== scope.userId || await getThreadTask(db, scope)) return false;
+    if (bot?.userId !== scope.userId || bot.archivedAt || bot.runtimeKind === "agui_remote" || await getThreadTask(db, scope)) return false;
     if ((intent.backgroundWork || await isChannelExecutionThread(db, scope)) &&
       !await isDirectUserComputerGroupTurn(db, scope)) return false;
   } else if (intent.backgroundWork) return false;
@@ -181,7 +218,7 @@ export async function resolveUserComputer(db: Db, userId: string, id: string) {
 }
 
 export async function auditUserComputerRequest(
-  db: Db, scope: UserComputerRun, computerId: string, request: UserComputerRequest,
+  db: Db, scope: UserComputerRun, computerId: string, request: Exclude<UserComputerWorkerRequest, { type: "command.run" }>,
   outcome: "started" | "completed" | "failed" | "denied", bytes: number,
 ) {
   const ping = request.type === "ping";
@@ -191,5 +228,23 @@ export async function auditUserComputerRequest(
     target: { computerId, ...(ping ? {} : { path: request.path, fileBytes: String(bytes), outcome }) },
     decision: outcome === "denied" ? "deny" : "allow", decisionSource: "user_request",
     carriedOut: ping || outcome === "completed",
+  });
+}
+
+export async function auditUserComputerCommand(
+  db: Db, scope: UserComputerRun, computerId: string,
+  request: Extract<UserComputerWorkerRequest, { type: "command.run" }>,
+  outcome: "started" | "completed" | "failed" | "denied" | "cancelled",
+  details: { durationMs: number; code: number | null; confirmed: boolean; exited: boolean },
+) {
+  await insertAuditEvent(db, {
+    ...scope, eventType: "user_computer.requested", action: "user_computer.command.run",
+    initiatorKind: "person", intent: "execute",
+    target: {
+      computerId, outcome, command: redactCliOutput(request.command), cwd: redactCliOutput(request.cwd ?? "~"),
+      exitCode: String(details.code), durationMs: String(details.durationMs), confirmed: String(details.confirmed),
+    },
+    decision: outcome === "denied" ? "deny" : "allow", decisionSource: "user_request",
+    carriedOut: details.exited,
   });
 }

@@ -24,7 +24,7 @@ test("remote, routine and task runs cannot call the gateway", async () => {
   ]) {
     const computer = userComputerForRun(gateway, scope, input);
     await expect(computer.connected(computerId, signal)).rejects.toMatchObject({ code: "denied" });
-    await expect(computer.request(computerId, { type: "ping" }, signal).next()).rejects.toMatchObject({ code: "denied" });
+    await expect(computer.request(computerId, { type: "command.run", command: "printf sample" }, signal).next()).rejects.toMatchObject({ code: "denied" });
   }
   expect(gateway.connected).not.toHaveBeenCalled();
   expect(gateway.request).not.toHaveBeenCalled();

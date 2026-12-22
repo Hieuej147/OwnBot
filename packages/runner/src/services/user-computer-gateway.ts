@@ -1,8 +1,8 @@
-import type { ExecutionIntent, UserComputerDownloadFrame, UserComputerErrorCode, UserComputerFrame, UserComputerRequest, UserComputerRun } from "@ownbot/contracts";
+import type { ExecutionIntent, UserComputerDownloadFrame, UserComputerErrorCode, UserComputerFrame, UserComputerWorkerRequest, UserComputerRun } from "@ownbot/contracts";
 
 export interface UserComputerGateway {
   connected(scope: UserComputerRun, computerId: string, signal: AbortSignal): Promise<boolean>;
-  request(scope: UserComputerRun, computerId: string, request: UserComputerRequest, signal: AbortSignal, input?: AsyncIterable<UserComputerDownloadFrame>): AsyncIterable<UserComputerFrame>;
+  request(scope: UserComputerRun, computerId: string, request: UserComputerWorkerRequest, signal: AbortSignal, input?: AsyncIterable<UserComputerDownloadFrame>): AsyncIterable<UserComputerFrame>;
 }
 
 export class UserComputerError extends Error {
@@ -10,7 +10,7 @@ export class UserComputerError extends Error {
     super({
       denied: "This run cannot use your computer. Check the bot’s computer grant.",
       offline: "Your computer is offline. Open OwnBot Desktop and check that sharing is on.",
-      update_desktop: "Update OwnBot Desktop on your computer to use file tools.",
+      update_desktop: "Update OwnBot Desktop on your computer to use this tool.",
       sharing_off: "Computer sharing is off. Enable it in OwnBot Desktop.",
       not_found: "That path was not found on your computer.",
       permission_denied: "Your computer denied access to that path.",
@@ -44,7 +44,7 @@ export function userComputerForRun(
       check();
       return gateway.connected(scope, computerId, signal);
     },
-    async * request(computerId: string, request: UserComputerRequest, signal: AbortSignal, input?: AsyncIterable<UserComputerDownloadFrame>) {
+    async * request(computerId: string, request: UserComputerWorkerRequest, signal: AbortSignal, input?: AsyncIterable<UserComputerDownloadFrame>) {
       check();
       for await (const frame of gateway.request(scope, computerId, request, signal, input)) {
         if (frame.type === "error") throw new UserComputerError(frame.code);

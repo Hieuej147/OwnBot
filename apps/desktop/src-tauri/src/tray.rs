@@ -105,13 +105,8 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             "about" => window::show_about(app),
             "quit" => {
                 window::remember(app);
-                let state = app.state::<Desktop>();
-                if state.server().is_some() {
-                    state.quit_pairing.notify_one();
-                } else {
-                    state.downloads.cleanup();
-                    app.exit(0);
-                }
+                computer::stop(app, false);
+                app.state::<Desktop>().quit_pairing.notify_one();
             }
             _ => {}
         });

@@ -123,6 +123,7 @@ export const AUDIT_EVENT_TYPES = [
   "user_computer.requested",
   "user_computer.grant_enabled",
   "user_computer.grant_disabled",
+  "user_computer.command_preference_changed",
   ...AUTH_AUDIT_EVENT_TYPES,
 ] as const;
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
@@ -167,6 +168,12 @@ export const AuditTargetSchema = z
     /** rename_thread: the thread renamed, always the run's own thread. */
     threadId: auditTargetValue.optional(),
     computerId: auditTargetValue.optional(),
+    command: auditTargetValue.optional(),
+    cwd: auditTargetValue.optional(),
+    exitCode: auditTargetValue.optional(),
+    durationMs: auditTargetValue.optional(),
+    confirmed: auditTargetValue.optional(),
+    runWithoutAsking: auditTargetValue.optional(),
     /** A surface click admitted as a person's chat turn. */
     surfaceId: auditTargetValue.optional(),
     surfaceRevision: auditTargetValue.optional(),

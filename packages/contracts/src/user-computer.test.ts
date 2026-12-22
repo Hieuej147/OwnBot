@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import {
   USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerHelloSchema, UserComputerToServerSchema,
+  UserComputerCommandArgsSchema, UserComputerWorkerRequestSchema, UserComputerRequestSchema, UserComputerFrameSchema,
 } from "./user-computer.ts";
 
 const fixtures = (file: string): unknown => JSON.parse(readFileSync(new URL(`../fixtures/user-computer/${file}.json`, import.meta.url), "utf8"));
@@ -40,4 +41,39 @@ test("caps the decoded chunk and rejects oversized read ranges in either directi
   }
   expect(UserComputerFromServerSchema.safeParse({ type: "data", id, seq: 0, chunk: "xxx_" }).success).toBe(false);
   expect(UserComputerFromServerSchema.safeParse({ type: "request", id, request: { type: "files.execute", path: "~/file" } }).success).toBe(false);
+});
+
+test("command arguments are bounded and desktop consent metadata is host-only", () => {
+  const args = { command: "printf sample", cwd: "~", timeoutSeconds: 3600, env: { LANG: "C" } };
+  const request = { type: "command.run", ...args };
+  expect(UserComputerCommandArgsSchema.parse({ command: args.command })).toEqual({ command: args.command });
+  expect(UserComputerWorkerRequestSchema.parse(request)).toEqual(request);
+  expect(UserComputerRequestSchema.safeParse(request).success).toBe(false);
+  expect(UserComputerRequestSchema.safeParse({ ...request, confirm: true, botName: "Sample bot" }).success).toBe(true);
+  for (const input of [
+    { timeoutSeconds: 0 }, { timeoutSeconds: 3601 }, { timeoutSeconds: 1.5 },
+    { command: "" }, { command: " " }, { command: "\uD800" }, { command: "x".repeat(4097) }, { cwd: "~/bad\0" },
+    { env: { "BAD-NAME": "sample" } }, { env: { TOKEN: "sample" } }, { env: { A: "x".repeat(1025) } },
+    { env: { SAMPLE_URL: "https://demo:sample-pass@example.test" } },
+    { env: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`ARG${i}`, "sample"])) },
+    { botName: "A bot" }, { confirm: false }, { unknown: true },
+  ]) {
+    expect(UserComputerCommandArgsSchema.safeParse({ ...args, ...input }).success, JSON.stringify(input)).toBe(false);
+    expect(UserComputerWorkerRequestSchema.safeParse({ ...request, ...input }).success, JSON.stringify(input)).toBe(false);
+  }
+  expect(UserComputerRequestSchema.safeParse({ ...request, confirm: true, botName: "Sample bot", extra: 1 }).success).toBe(false);
+});
+
+test("command frames reject unknown fields and out-of-range data", () => {
+  for (const frame of [
+    { type: "stdout", seq: -1, chunk: "a" },
+    { type: "stdout", seq: 1, chunk: "x".repeat(16 * 1024 + 1) },
+    { type: "stderr", seq: 1, chunk: "" },
+    { type: "exit", code: 256, truncated: false, durationMs: 1 },
+    { type: "exit", code: null, signal: 65, truncated: false, durationMs: 1 },
+    { type: "exit", code: 0, truncated: false, durationMs: -1 },
+    { type: "exit", code: 0, truncated: false, durationMs: 1, stdout: "sample" },
+    { type: "denied", reason: "sample" },
+    { type: "cancelled", exitCode: 4 },
+  ]) expect(UserComputerFrameSchema.safeParse(frame).success, frame.type).toBe(false);
 });

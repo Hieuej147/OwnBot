@@ -1,5 +1,5 @@
 import { ProviderToolQualifierSchema, RUN_AGENT_TOOL } from "./policy.ts";
-import { USER_COMPUTER_FILE_TOOLS } from "./user-computer.ts";
+import { USER_COMPUTER_TOOLS } from "./user-computer.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
 
 /** Reserved display tool sent by the CLI runner and persisted with its tool results. */
@@ -7,26 +7,11 @@ export const PROVIDER_ACTIVITY_TOOL = "ownbot_provider_activity";
 
 export const STEP_LABEL_TOOLS: ReadonlySet<string> = new Set([
   PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, "run_command", "read_file", "list_files", "write_file", "fetch_url", "web_search",
-  ...USER_COMPUTER_FILE_TOOLS,
+  ...USER_COMPUTER_TOOLS,
   "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui", "task_continue",
 ]);
 
-/**
- * Whether bot-written page text holds something that reads as a real credential: a known token
- * shape, URL credentials, or a secret-named key set to a literal of 8+ characters with no spaces.
- * Code such as `password = input.value` and prose such as `error = 'Password too short'` pass.
- */
-export function holdsCredential(value: string): boolean {
-  return redactKnownShapes(value) !== value
-    || /[\w-]*(?:token|password|secret|api[_-]?key|authorization)["']?\s*[:=]\s*(?:"[^"\s]{8,}"|'[^'\s]{8,}')/i.test(value);
-}
-
-function redactKnownShapes(value: string): string {
-  return value.replace(/\b(?:sk-(?:ant-|proj-)?|gh[opurs]_|github_pat_|xox[baprs]-|ya29\.|AIza)[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "Bearer [redacted]")
-    .replace(/(https?:\/\/)[^\s/"'@:]+:[^\s/"'@]+@/gi, "$1[redacted]@");
-}
+export { holdsCredential } from "./credential-text.ts";
 
 export function redactCliOutput(value: string): string {
   return value.replace(/\b(?:sk-(?:ant-|proj-)?|gh[opurs]_|github_pat_|xox[baprs]-|ya29\.|AIza)[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
@@ -82,6 +67,7 @@ function commandLabel(command: string): string | undefined {
 /** The same display label for the live step and its card. */
 export function stepLabel(tool: string, args: unknown): string {
   switch (tool) {
+    case "my_computer_run_command": return "Run command";
     case "my_computer_list_files": return "List files";
     case "my_computer_read_file": return "Read file";
     case "my_computer_write_file": return "Write file";

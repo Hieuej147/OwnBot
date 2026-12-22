@@ -12,7 +12,7 @@
     "windows": [],
     "withGlobalTauri": true,
     "security": {
-      "capabilities": ["local-ui"],
+      "capabilities": ["local-ui", "command-approval"],
       "csp": {
         "default-src": "'self'",
         "script-src": "'self'",

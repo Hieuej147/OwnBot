@@ -1,5 +1,8 @@
+mod commands;
 mod computer;
 mod config;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod downloads;
 mod events;
 mod files;
@@ -38,6 +41,7 @@ struct Desktop {
     sign_out: Notify,
     computer_revoked: Notify,
     computer: computer::Computer,
+    commands: commands::Commands,
     quit_pairing: Notify,
     return_route: Mutex<Option<pairing::ReturnRoute>>,
     handoff_navigation: Mutex<Option<Url>>,
@@ -130,6 +134,8 @@ pub fn run() {
             ui::start_sign_in,
             ui::cancel_sign_in,
             ui::set_update_checks,
+            commands::command_details,
+            commands::command_decide,
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -147,6 +153,7 @@ pub fn run() {
                 sign_out: Notify::new(),
                 computer_revoked: Notify::new(),
                 computer: computer::Computer::default(),
+                commands: commands::Commands::default(),
                 quit_pairing: Notify::new(),
                 return_route: Mutex::new(None),
                 handoff_navigation: Mutex::new(None),
@@ -169,6 +176,11 @@ pub fn run() {
                 .is_ok();
             tray::setup(handle, shortcut_available)?;
             notify::setup(handle);
+            #[cfg(target_os = "linux")]
+            if let (Ok(data), Some(exe)) = (handle.path().data_dir(), desktop_entry::executable()) {
+                // The taskbar icon is cosmetic; a read-only home must not stop the app.
+                let _ = desktop_entry::ensure(&data, &exe);
+            }
             let state = app.state::<Desktop>();
             if state.server().is_some() {
                 state.session(

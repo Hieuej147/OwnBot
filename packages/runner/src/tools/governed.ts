@@ -32,7 +32,7 @@ import {
   type RunLease,
   type ToolPolicyMode,
   TOOL_RESULT_MAX_BYTES,
-  USER_COMPUTER_FILE_TOOLS,
+  USER_COMPUTER_TOOLS,
   type ToolCallErrorCode,
   storedCallTarget,
 } from "@ownbot/contracts";
@@ -102,7 +102,7 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(!cli ? [REQUEST_SECRET_TOOL] : []),
   ];
   return registry.filter(({ name, surfaces }) => {
-    if (USER_COMPUTER_FILE_TOOLS.includes(name) && (!userComputer || remote || taskThread ||
+    if (USER_COMPUTER_TOOLS.includes(name) && (!userComputer || remote || taskThread ||
       messagingTurn || initiator !== "person" || !hasLease)) return false;
     if ((!hasLease && leased.includes(name)) || outside.includes(name)) return false;
     // An unspecified channel context preserves the collaboration tools already selected for this run.
@@ -323,7 +323,7 @@ export interface GovernedToolsOptions {
   updateUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["updateUi"]>>;
   closeUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["closeUi"]>>;
   renderHtml?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["renderHtml"]>>;
-  reportCommand?(toolCallId: string, options: { secrets: readonly string[] }): Promise<CommandActivity>;
+  reportCommand?(toolCallId: string, options: { secrets: readonly string[]; waiting?: boolean }): Promise<CommandActivity>;
   waitForPerson?: ToolCallContext["waitForPerson"];
   resourceLane?: ToolCallContext["resourceLane"];
 }
@@ -518,7 +518,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     ...(options.updateUi ? { updateUi: (input: unknown) => options.updateUi!(toolCallId, input) } : {}),
     ...(options.closeUi ? { closeUi: (input: unknown) => options.closeUi!(toolCallId, input) } : {}),
     ...(options.renderHtml ? { renderHtml: (input: unknown) => options.renderHtml!(toolCallId, input) } : {}),
-    ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[] }) => reportCommand(toolCallId, report) } : {}),
+    ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[]; waiting?: boolean }) => reportCommand(toolCallId, report) } : {}),
     waitForPerson: options.waitForPerson,
   });
   const failed =(tool: string): ToolCallError => new ToolCallError("failed", `tool ${tool} failed`);
@@ -675,7 +675,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     try {
       // A person's approval never outlives what it was about: a connector tool is here only while its
       // server or connection is usable, granted to this bot, allows the tool and answers.
-      if (!entry && (options.remote || isConnectorToolName(call.tool) || USER_COMPUTER_FILE_TOOLS.includes(call.tool))) throw await noLongerAvailable();
+      if (!entry && (options.remote || isConnectorToolName(call.tool) || USER_COMPUTER_TOOLS.includes(call.tool))) throw await noLongerAvailable();
       if (!entry) throw new ToolCallError("unknown_tool", "unknown tool");
       let text: string;
       if ("offeredTool" in call) {

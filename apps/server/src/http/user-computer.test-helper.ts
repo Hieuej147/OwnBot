@@ -13,8 +13,9 @@ import { computerUpgradeAuth, createComputerSockets } from "./user-computer-sock
 /** Real upgrade and HTTP listener for the opt-in Postgres and browser tests. */
 export async function computerSocketFixture(
   db: Db, app: Hono, sockets: ReturnType<typeof createComputerSockets>, auth: AppAuth, origin: string,
+  handle?: (request: Request) => Response | Promise<Response>,
 ) {
-  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 }) as Server;
+  const server = serve({ fetch: handle ?? app.fetch, hostname: "127.0.0.1", port: 0 }) as Server;
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Computer test listener did not bind");

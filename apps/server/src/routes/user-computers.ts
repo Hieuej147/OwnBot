@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerDownloadFrameSchema, UserComputerGrantSchema, UserComputerIdSchema,
+  USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerCommandPreferenceSchema, UserComputerDownloadFrameSchema, UserComputerGrantSchema, UserComputerIdSchema,
   UserComputerInternalRequestSchema, UserComputerListSchema, type UserComputerFrame,
 } from "@ownbot/contracts";
 import {
@@ -34,8 +34,13 @@ export function userComputerRoutes(service: UserComputerService) {
   });
   app.put("/bots/:id/user-computer-grant", async (c) => {
     const botId = id(c.req.param("id"));
-    const { enabled } = await parseBody(c, UserComputerGrantSchema);
+    const { enabled } = await parseBody(c, UserComputerGrantSchema.pick({ enabled: true }));
     return c.json(UserComputerGrantSchema.parse(await service.grant(c.get("actorId"), botId, enabled)));
+  });
+  app.put("/bots/:id/user-computer-grant/commands", async (c) => {
+    const botId = id(c.req.param("id"));
+    const { runWithoutAsking } = await parseBody(c, UserComputerCommandPreferenceSchema);
+    return c.json(UserComputerGrantSchema.parse(await service.setCommandPreference(c.get("actorId"), botId, runWithoutAsking)));
   });
   return app;
 }
@@ -113,7 +118,7 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
       clean();
       throw error;
     });
-    const transfer = request?.type === "files.download" || request?.type === "files.upload";
+    const streaming = request?.type === "files.download" || request?.type === "files.upload" || request?.type === "command.run";
     let pending: ReturnType<typeof frames.next> | undefined;
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -121,7 +126,7 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
         const wait = new AbortController();
         try {
           pending ??= frames.next();
-          const next = transfer ? await Promise.race([
+          const next = streaming ? await Promise.race([
             pending, delay(5_000, null, { signal: wait.signal, ref: false }),
           ]) : await pending;
           if (next === null) {

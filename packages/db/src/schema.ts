@@ -417,6 +417,7 @@ export const userComputers = pgTable("user_computers", {
 export const userComputerGrants = pgTable("user_computer_grants", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   botId: uuid("bot_id").notNull().references(() => bots.id, { onDelete: "cascade" }),
+  runWithoutAsking: boolean("run_without_asking").notNull().default(false),
 }, (table) => [primaryKey({ columns: [table.userId, table.botId] })]);
 
 export const threads = pgTable(
@@ -1294,7 +1295,7 @@ export const auditEvents = pgTable(
         "sandbox.computer_started", "sandbox.computer_stopped", "sandbox.screen_mode_changed",
         "sandbox.terminal_opened", "sandbox.terminal_closed", "sandbox.file_downloaded",
         ...AUTH_AUDIT_EVENT_TYPES, ...USER_COMPUTER_LIFECYCLE_EVENTS, "user_computer.requested",
-        "user_computer.grant_enabled", "user_computer.grant_disabled", "question.answered",
+        "user_computer.grant_enabled", "user_computer.grant_disabled", "user_computer.command_preference_changed", "question.answered",
       ])}) = (${table.decidedEventId} is null)`,
     ),
     check("audit_events_bot_check", sql`${table.botId} is not null or ${oneOf(table.eventType, BOTLESS_AUDIT_EVENT_TYPES)}`),

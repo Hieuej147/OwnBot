@@ -35,11 +35,11 @@ class Socket extends EventEmitter {
 
 function peers(clock = Date.now) {
   const sockets = createComputerSockets({} as Db, clock);
-  const open = async (helloId?: string) => {
+  const open = async (helloId?: string, commands?: true) => {
     const socket = new Socket();
     sockets.accept(socket as unknown as WebSocket, identity);
     const response = socket.sent();
-    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true });
+    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true, commands });
     expect(await response).toEqual({ type: "hello-ack", computerId });
     return socket;
   };
@@ -194,5 +194,54 @@ test("sharing off stops the active upload and refuses fresh requests", async () 
   const refused = connection.request({ type: "files.upload", path: "~/sample.bin" }, signal)[Symbol.asyncIterator]();
   expect(await refused.next()).toEqual({ done: false, value: { type: "error", code: "sharing_off" } });
   await refused.return?.();
+  socket.terminate();
+});
+
+test("commands stream in order with one unacknowledged frame and propagate cancellation", async () => {
+  const { sockets, open } = peers();
+  const socket = await open(undefined, true);
+  const request = { type: "command.run", command: "printf sample", confirm: true, botName: "Sample bot" } as const;
+  const connection = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const abort = new AbortController();
+  const commands = connection.request(request, abort.signal)[Symbol.asyncIterator]();
+  const sent = socket.sent();
+  let next = commands.next();
+  const start = await sent;
+  if (start.type !== "request") throw new Error("Expected command request");
+  expect(start.request).toEqual(request);
+  const emitted: UserComputerFromServer[] = [];
+  socket.on("sent", (frame) => emitted.push(frame));
+  for (const frame of [
+    { type: "command.waiting", seq: 0 },
+    { type: "command.started", seq: 1, confirmed: true },
+    { type: "stdout", seq: 2, chunk: "sample" },
+    { type: "stderr", seq: 3, chunk: "sample warning" },
+  ]) {
+    socket.input({ type: "frame", id: start.id, frame });
+    expect(await next).toEqual({ done: false, value: frame });
+    expect(emitted).toHaveLength(frame.seq);
+    const ack = socket.sent();
+    next = commands.next();
+    expect(await ack).toEqual({ type: "ack", id: start.id, seq: frame.seq });
+  }
+  const cancel = socket.sent();
+  abort.abort();
+  expect(await cancel).toEqual({ type: "cancel", id: start.id });
+  expect((await next).done).toBe(true);
+  expect(emitted.map(({ type }) => type)).toEqual(["ack", "ack", "ack", "ack", "cancel"]);
+  socket.terminate();
+});
+
+test("a desktop that only advertises file support receives no command request", async () => {
+  const { sockets, open } = peers();
+  const socket = await open();
+  const connection = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const sent = vi.fn();
+  socket.on("sent", sent);
+  const commands = connection.request({
+    type: "command.run", command: "printf sample", confirm: true, botName: "Sample bot",
+  }, new AbortController().signal)[Symbol.asyncIterator]();
+  expect(await commands.next()).toEqual({ done: false, value: { type: "error", code: "update_desktop" } });
+  expect(sent).not.toHaveBeenCalled();
   socket.terminate();
 });

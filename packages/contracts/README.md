@@ -37,7 +37,10 @@ A native desktop app uses `GET /api/me/computers/connect` to upgrade with the sa
 
 - `GET /api/me/computers` returns `UserComputerListSchema` for the current user.
 - `DELETE /api/me/computers/:id` removes a computer and revokes its linked device key (204). Invalid, missing, and unowned IDs use the hidden 404.
-- `GET /api/bots/:id/user-computer-grant` returns `UserComputerGrantSchema` for the current user. `PUT` accepts and returns the same schema. The grant defaults to off and is available to bot owners and members with access to an eligible bot.
+- `GET /api/bots/:id/user-computer-grant` returns `UserComputerGrantSchema` for the current user. `PUT` accepts `{ enabled }` and returns the current grant. The grant defaults to off and is available to bot owners and members with access to an eligible bot.
+- `PUT /api/bots/:id/user-computer-grant/commands` accepts `{ runWithoutAsking }` for the current user's own granted bot and returns the current grant. This preference defaults to false and resets when the grant is removed. Ineligible bots use the hidden 404.
+
+Desktops that support commands send `commands: true` in `hello`. The host sends `command.run` with its confirmation decision and the bot name. Approval state and stdout/stderr share a single sequence and are acknowledged in order. The terminal frame is `exit`, `denied`, `cancelled`, or `error`. The desktop stops the command on `cancel` or disconnect.
 
 
 Both handoff routes use `Cache-Control: no-store` and `Referrer-Policy: no-referrer` and share the device sign-in request budget.

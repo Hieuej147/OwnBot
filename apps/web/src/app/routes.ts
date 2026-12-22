@@ -25,7 +25,7 @@ export function auditUrl(filters: AuditFilters, scope: "mine" | "everyone" = "mi
 /** The account settings pages, in sidebar order (OpenBot `settings/*`). */
 export const settingsSections = ["general", "providers", "voice", "skills", "connections", "devices", "vault", "secrets", "notifications", "approvals", "audit"] as const;
 export const adminSections = ["people", "sign-in-activity", "boundaries", "approvals", "audit"] as const;
-export const botSections = ["general", "instructions", "runtime", "connections", "memory", "skills", "permissions", "routines", "messaging", "sandbox", "notifications"] as const;
+export const botSections = ["general", "instructions", "runtime", "connections", "memory", "skills", "permissions", "routines", "messaging", "sandbox", "computer", "notifications"] as const;
 export type SettingsSection = typeof settingsSections[number];
 export type AdminSection = typeof adminSections[number];
 export type BotSection = typeof botSections[number];

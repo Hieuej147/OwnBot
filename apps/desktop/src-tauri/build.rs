@@ -11,6 +11,8 @@ fn main() {
         "start_sign_in",
         "cancel_sign_in",
         "set_update_checks",
+        "command_details",
+        "command_decide",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
         .expect("failed to generate desktop permissions");

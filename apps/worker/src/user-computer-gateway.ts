@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   fileTransferIdle, USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFrameSchema,
-  UserComputerInternalRequestSchema, type UserComputerDownloadFrame, type UserComputerRequest, type UserComputerRun,
+  UserComputerInternalRequestSchema, type UserComputerDownloadFrame, type UserComputerWorkerRequest, type UserComputerRun,
 } from "@ownbot/contracts";
 import {
   signUserComputerRequest, userComputerLines, USER_COMPUTER_SIGNATURE_HEADER,
@@ -15,7 +15,7 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
   }
 
   async function* request(
-    scope: UserComputerRun, computerId: string, command: UserComputerRequest | undefined, signal: AbortSignal,
+    scope: UserComputerRun, computerId: string, command: UserComputerWorkerRequest | undefined, signal: AbortSignal,
     input?: AsyncIterable<UserComputerDownloadFrame>,
   ) {
     const header = JSON.stringify(UserComputerInternalRequestSchema.parse({
@@ -26,8 +26,8 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
     }));
     if (Buffer.byteLength(header) > USER_COMPUTER_MAX_MESSAGE_BYTES) throw new UserComputerError("invalid_data");
     const close = new AbortController();
-    const transfer = command?.type === "files.upload" || command?.type === "files.download";
-    const idle = fileTransferIdle(AbortSignal.any([signal, close.signal]), transfer ? undefined : 20_000);
+    const streaming = command?.type === "files.upload" || command?.type === "files.download" || command?.type === "command.run";
+    const idle = fileTransferIdle(AbortSignal.any([signal, close.signal]), streaming ? undefined : 20_000);
     async function* outgoing() {
       const encode = new TextEncoder();
       yield encode.encode(header + "\n");
@@ -59,7 +59,10 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
       for await (const line of userComputerLines(response.body, USER_COMPUTER_MAX_MESSAGE_BYTES, idle.signal)) {
         idle.progress();
         const frame = UserComputerFrameSchema.parse(JSON.parse(line));
-        if (frame.type === "working") continue;
+        if (frame.type === "working") {
+          if (command?.type === "command.run") yield frame;
+          continue;
+        }
         received = true;
         yield frame;
       }

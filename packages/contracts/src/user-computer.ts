@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { holdsCredential } from "./credential-text.ts";
 
 export const USER_COMPUTER_CHUNK_BYTES = 256 * 1024;
 const encodedChunkLength = 4 * Math.ceil(USER_COMPUTER_CHUNK_BYTES / 3);
@@ -13,10 +14,15 @@ const appVersion = z.string().min(1).max(32);
 const timestamp = z.string().datetime();
 const id = UserComputerIdSchema;
 
+export const USER_COMPUTER_COMMAND_TOOL = "my_computer_run_command";
+export const USER_COMPUTER_COMMAND_OUTPUT_BYTES = 1024 * 1024;
+export const USER_COMPUTER_COMMAND_TIMEOUT_SECONDS = 300;
 export const USER_COMPUTER_FILE_TOOLS: readonly string[] = [
   "my_computer_list_files", "my_computer_read_file", "my_computer_write_file",
   "my_computer_send_file", "my_computer_receive_file",
 ];
+
+export const USER_COMPUTER_TOOLS = [...USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_COMMAND_TOOL];
 
 const count = z.number().int().nonnegative().safe();
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -51,7 +57,25 @@ export const UserComputerWriteFileSchema = z.object({
 export const UserComputerDestinationSchema = z.object(destination).strict();
 export const UserComputerPathSchema = z.object({ path }).strict();
 
-export const UserComputerRequestSchema = z.discriminatedUnion("type", [
+const commandText = (value: string) => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value);
+const env = z.record(
+  z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/).refine(
+    (key) => !/(token|secret|password|api_?key|credential|authorization)/i.test(key) &&
+      !Object.hasOwn(Object.prototype, key),
+    "Use public environment variables only",
+  ),
+  z.string().max(1024).refine(commandText).refine((value) => !holdsCredential(value), "Use public environment values only"),
+).refine((value) => Object.keys(value).length <= 8);
+
+export const UserComputerCommandArgsSchema = z.object({
+  command: path.refine((value) => commandText(value) && value.trim().length > 0),
+  cwd: path.refine(commandText).optional(),
+  timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+  env: env.optional(),
+}).strict();
+
+const commandRun = UserComputerCommandArgsSchema.extend({ type: z.literal("command.run") });
+const commonRequests = [
   z.object({ type: z.literal("ping") }).strict(),
   UserComputerListFilesSchema.extend({ type: z.literal("files.list") }),
   UserComputerPathSchema.extend({ type: z.literal("files.stat") }),
@@ -59,6 +83,10 @@ export const UserComputerRequestSchema = z.discriminatedUnion("type", [
   UserComputerWriteFileSchema.extend({ type: z.literal("files.write") }),
   UserComputerPathSchema.extend({ type: z.literal("files.upload") }),
   UserComputerDestinationSchema.extend({ type: z.literal("files.download"), bytes: count, sha256 }),
+] as const;
+export const UserComputerWorkerRequestSchema = z.discriminatedUnion("type", [...commonRequests, commandRun]);
+export const UserComputerRequestSchema = z.discriminatedUnion("type", [
+  ...commonRequests, commandRun.extend({ confirm: z.boolean(), botName: name }),
 ]);
 
 export const UserComputerErrorCodeSchema = z.enum([
@@ -79,12 +107,24 @@ export const UserComputerFrameSchema = z.discriminatedUnion("type", [
   UserComputerDataSchema,
   z.object({ type: z.literal("ack"), seq }).strict(),
   z.object({ type: z.literal("ready") }).strict(),
+  z.object({ type: z.literal("command.waiting"), seq }).strict(),
+  z.object({ type: z.literal("command.started"), seq, confirmed: z.boolean() }).strict(),
+  z.object({ type: z.literal("stdout"), seq, chunk: z.string().min(1).max(16 * 1024) }).strict(),
+  z.object({ type: z.literal("stderr"), seq, chunk: z.string().min(1).max(16 * 1024) }).strict(),
+  z.object({
+    type: z.literal("exit"), code: z.number().int().min(0).max(255).nullable(),
+    signal: z.number().int().min(1).max(64).optional(), durationMs: count, truncated: z.boolean(),
+    timedOut: z.literal(true).optional(),
+  }).strict(),
+  z.object({ type: z.literal("denied") }).strict(),
+  z.object({ type: z.literal("cancelled") }).strict(),
   z.object({ type: z.literal("working") }).strict(),
   z.object({ type: z.literal("done"), bytes: count, sha256 }).strict(),
 ]);
 
 export const UserComputerHelloSchema = z.object({
   type: z.literal("hello"), computerId: id.optional(), name, platform, appVersion, enabled: z.boolean(), files: z.literal(true).optional(),
+  commands: z.literal(true).optional(),
 }).strict();
 export const UserComputerToServerSchema = z.discriminatedUnion("type", [
   UserComputerHelloSchema,
@@ -106,18 +146,23 @@ export const UserComputerListSchema = z.object({
     id, name, platform, appVersion, connected: z.boolean(), lastConnectedAt: timestamp.nullable(),
   }).strict()),
 }).strict();
-export const UserComputerGrantSchema = z.object({ enabled: z.boolean() }).strict();
+export const UserComputerGrantSchema = z.object({
+  enabled: z.boolean(),
+  runWithoutAsking: z.boolean().optional(),
+}).strict();
+export const UserComputerCommandPreferenceSchema = z.object({ runWithoutAsking: z.boolean() }).strict();
 
 export const UserComputerRunSchema = z.object({ userId: id, botId: id, threadId: id, runId: id }).strict();
 export const UserComputerInternalRequestSchema = z.object({
   nonce: id,
   scope: UserComputerRunSchema,
   computerId: id,
-  request: UserComputerRequestSchema.optional(),
+  request: UserComputerWorkerRequestSchema.optional(),
 }).strict();
 
 export type UserComputerHello = z.infer<typeof UserComputerHelloSchema>;
 export type UserComputerFrame = z.infer<typeof UserComputerFrameSchema>;
+export type UserComputerWorkerRequest = z.infer<typeof UserComputerWorkerRequestSchema>;
 export type UserComputerRequest = z.infer<typeof UserComputerRequestSchema>;
 export type UserComputerFromServer = z.infer<typeof UserComputerFromServerSchema>;
 export type UserComputerList = z.infer<typeof UserComputerListSchema>;

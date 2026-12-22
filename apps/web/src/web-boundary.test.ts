@@ -19,7 +19,8 @@ test("web transport and URL interpretation stay at their boundaries", () => {
     if (relative.startsWith("api/")) continue;
     const source = readFileSync(path, "utf8");
     if (/\bfetch\s*\(/.test(source.replace(/async fetch\(threadId\)/g, "async adapterMethod(threadId)"))) failures.push(`${relative}: fetch`);
-    if (relative !== "app/routes.ts") {
+    // The desktop entry picks its bundled local screen from its own URL; it has no app routes.
+    if (relative !== "app/routes.ts" && relative !== "desktop/main.tsx") {
       if (/window\.location/.test(source)) failures.push(`${relative}: window.location`);
       if (/new URLSearchParams|\buseSearchParams\b|\buseParams\b|\.searchParams\.(get|has|set|delete)/.test(source)) failures.push(`${relative}: URL parameters`);
       if (/["`\x27]\/api\//.test(source)) failures.push(`${relative}: API path`);

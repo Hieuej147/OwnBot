@@ -1,8 +1,8 @@
 import {
-  auditUserComputerRequest, eligibleUserComputerRun, listUserComputers, removeUserComputer,
-  resolveUserComputer, userComputerGrant, type Db,
+  auditUserComputerCommand, auditUserComputerRequest, eligibleUserComputerRun, listUserComputers, removeUserComputer,
+  resolveUserComputer, setUserComputerCommandPreference, userComputerCommandGrant, userComputerGrant, type Db,
 } from "@ownbot/db";
-import type { UserComputerDownloadFrame, UserComputerFrame, UserComputerRequest, UserComputerRun } from "@ownbot/contracts";
+import type { UserComputerDownloadFrame, UserComputerFrame, UserComputerRequest, UserComputerRun, UserComputerWorkerRequest } from "@ownbot/contracts";
 
 export class UserComputerNotFoundError extends Error {
   constructor() {
@@ -41,15 +41,25 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
       if (!grant) throw new UserComputerNotFoundError();
       return grant;
     },
-    async dispatch(scope: UserComputerRun, computerId: string, request: UserComputerRequest | undefined, signal: AbortSignal, input?: DownloadInput) {
+    async setCommandPreference(userId: string, botId: string, runWithoutAsking: boolean) {
+      const grant = await setUserComputerCommandPreference(db, { userId, botId }, runWithoutAsking);
+      if (!grant) throw new UserComputerNotFoundError();
+      return grant;
+    },
+    async dispatch(scope: UserComputerRun, computerId: string, request: UserComputerWorkerRequest | undefined, signal: AbortSignal, input?: DownloadInput) {
       const presence = await resolveUserComputer(db, scope.userId, computerId);
       if (!presence) throw new UserComputerNotFoundError();
       const { sharingOff } = presence;
-      const eligible = !signal.aborted && await eligibleUserComputerRun(db, scope, !!request && request.type !== "ping");
+      const eligible = request?.type !== "command.run" && !signal.aborted &&
+        await eligibleUserComputerRun(db, scope, !!request && request.type !== "ping");
       const connection = sockets && presence.connected && presence.apiInstanceId === sockets.instanceId && presence.connectionId
         ? sockets.get(computerId, presence.connectionId) : undefined;
       async function* frames(): AsyncGenerator<UserComputerFrame> {
         if (signal.aborted) return;
+        if (request?.type === "command.run") {
+          yield* commandFrames(db, scope, computerId, request, signal, connection, sharingOff);
+          return;
+        }
         if (!eligible) {
           if (request) await auditUserComputerRequest(db, scope, computerId, request, "denied", 0);
           yield { type: "error", code: "denied" };
@@ -99,3 +109,53 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
 }
 
 export type UserComputerService = ReturnType<typeof createUserComputerService>;
+
+async function* commandFrames(
+  db: Db, scope: UserComputerRun, computerId: string,
+  request: Extract<UserComputerWorkerRequest, { type: "command.run" }>, signal: AbortSignal,
+  connection: ComputerConnection | undefined, sharingOff: boolean,
+): AsyncGenerator<UserComputerFrame> {
+  const startedAt = performance.now();
+  let confirmed = false;
+  const audit = (outcome: Parameters<typeof auditUserComputerCommand>[4], exit?: Extract<UserComputerFrame, { type: "exit" }>) =>
+    auditUserComputerCommand(db, scope, computerId, request, outcome, {
+      confirmed, exited: exit !== undefined, durationMs: exit?.durationMs ?? Math.round(performance.now() - startedAt),
+      code: exit?.code ?? null,
+    });
+  const grant = await userComputerCommandGrant(db, scope);
+  if (!grant) {
+    await audit("denied");
+    yield { type: "error", code: "denied" };
+    return;
+  }
+  if (!connection?.enabled) {
+    await audit("failed");
+    yield { type: "error", code: sharingOff || connection ? "sharing_off" : "offline" };
+    return;
+  }
+  await audit("started");
+  let recorded = false;
+  try {
+    if (signal.aborted) return;
+    for await (const frame of connection.request({ ...request, ...grant }, signal)) {
+      switch (frame.type) {
+        case "command.started":
+          confirmed = frame.confirmed;
+          break;
+        case "exit":
+          await audit(frame.timedOut ? "failed" : "completed", frame);
+          recorded = true;
+          break;
+        case "denied":
+        case "cancelled":
+        case "error":
+          await audit(frame.type === "error" ? "failed" : frame.type);
+          recorded = true;
+          break;
+      }
+      yield frame;
+    }
+  } finally {
+    if (!recorded) await audit(signal.aborted ? "cancelled" : "failed");
+  }
+}
