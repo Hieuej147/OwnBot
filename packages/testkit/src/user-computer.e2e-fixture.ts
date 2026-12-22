@@ -1,3 +1,5 @@
+import { FakeArtifactStore } from "@ownbot/adapters";
+import { cliToolResult } from "@ownbot/runner/tools/governed.ts";
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { backgroundJobKey, HostDeviceCreatedSchema, USER_COMPUTER_COMMAND_TOOL, UserComputerFromServerSchema, type UserComputerFrame } from "@ownbot/contracts";
@@ -18,6 +20,7 @@ export const SAMPLE_TEXT = "Sample text from the paired computer.";
 export const SAMPLE_COMMAND = "printf 'Desktop command output'";
 export const SAMPLE_DIFF = "--- ~/sample.txt\n+++ ~/sample.txt\n@@ -1 +1 @@\n-Sample text from the paired computer.\n+Updated sample text.";
 export const SAMPLE_OUTPUT = "Desktop command output";
+export const SAMPLE_SCREEN_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwSJjwHwAEZAI4x/b4VQAAAABJRU5ErkJggg==";
 
 function barrier() {
   let release!: () => void;
@@ -25,7 +28,7 @@ function barrier() {
   return { release, promise };
 }
 
-export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false, fileParity = false) {
+export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false, fileParity = false, screenChat = false) {
   // A separate database keeps the harness's main worker from claiming this scripted run.
   const scratch = await createScratchDatabase(databaseUrl);
   const { db } = scratch.handle;
@@ -46,6 +49,7 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
     let executor: Parameters<typeof createRunWorker>[0] | undefined;
     const app = createApp({
       db, auth, computerSockets, secretsKey: internalKey, runtime: runtime.runtime,
+      ...(screenChat && { artifactStore: new FakeArtifactStore() }),
       onRunExecutorReady(deps) {
         executor = { ...deps, host: { async start() {}, async stop() {}, completion: Promise.resolve() } };
       },
@@ -73,17 +77,30 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       headers.delete("content-encoding");
       return new Response(web.body, { status: web.status, headers });
     } : undefined);
-    const desktop = await socket.hello(device.key, { files: true, commands: true, parity: true });
+    const desktop = await socket.hello(device.key, { files: true, commands: true, parity: true, ...(screenChat && { screen: true as const }) });
     if (!("type" in desktop.result) || desktop.result.type !== "hello-ack") throw new Error("Desktop did not pair");
     const requests: string[] = [];
     const approve = barrier();
     const finish = barrier();
     let commandId: string | undefined;
+    let captureId: string | undefined;
+    let controlId: string | undefined;
+    let watchId: string | undefined;
     const send = (id: string, frame: UserComputerFrame) => {
       if (desktop.ws.readyState === 1) desktop.ws.send(JSON.stringify({ type: "frame", id, frame }));
     };
     desktop.ws.on("message", (raw) => {
       const command = UserComputerFromServerSchema.parse(JSON.parse(String(raw)));
+      if (command.type === "ack" && command.id === captureId) {
+        send(command.id, { type: "screen.image", width: 1, height: 1, screenWidth: 1, screenHeight: 1,
+          bytes: Buffer.from(SAMPLE_SCREEN_PNG, "base64").length });
+        return;
+      }
+      if (command.type === "ack" && command.id === controlId) {
+        if (command.seq === 0) send(command.id, { type: "screen.session", state: "active", opened: true });
+        if (command.seq === 1) send(command.id, { type: "screen.input" });
+        return;
+      }
       if (command.type === "ack" && command.id === commandId) {
         if (command.seq === 0) void approve.promise.then(() => send(command.id, { type: "command.started", seq: 1, confirmed: true }));
         if (command.seq === 1) send(command.id, { type: "stdout", seq: 2, chunk: SAMPLE_OUTPUT });
@@ -95,6 +112,26 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       if (command.type !== "request") return;
       const type = command.request.type;
       requests.push(type);
+      if (type === "screen.capture") {
+        captureId = command.id;
+        send(command.id, { type: "screen.image.chunk", seq: 0, chunk: SAMPLE_SCREEN_PNG });
+        return;
+      }
+      if (type === "screen.input") {
+        controlId = command.id;
+        send(command.id, { type: "screen.session", state: "waiting" });
+        return;
+      }
+      if (type === "screen.watch") {
+        watchId = command.id;
+        return;
+      }
+      if (type === "screen.end") {
+        const frame = { type: "screen.session", state: "ended", reason: "run_ended" } as const;
+        if (watchId) send(watchId, frame);
+        send(command.id, frame);
+        return;
+      }
       if (command.request.type === "command.run") {
         if (!command.request.confirm) {
           send(command.id, { type: "error", code: "invalid_data" });
@@ -134,7 +171,10 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       const messageId = crypto.randomUUID();
       await emit({ type: "run.started", payload: scope });
       await emit({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } });
-      const calls = commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : fileParity ? [
+      const calls = screenChat ? [
+        ["my_computer_screenshot", {}],
+        ["my_computer_click", { x: 0, y: 0 }],
+      ] as const : commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : fileParity ? [
         ["my_computer_edit_file", { path: SAMPLE_PATH, edits: [{ oldString: SAMPLE_TEXT, newString: "Updated sample text." }] }],
         ["my_computer_search", { pattern: "sample", path: "~" }],
       ] as const : [
@@ -149,8 +189,12 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
         await emit({ type: "tool.call.args", payload: { ...scope, toolCallId, delta: JSON.stringify(args) } });
         await emit({ type: "tool.call.ended", payload: { ...scope, toolCallId } });
         const result = await tool.execute(args, { toolCallId });
+        const outcome = screenChat ? cliToolResult(toolName, result) : { content: JSON.stringify(result), image: undefined };
+        if (toolName === "my_computer_screenshot" && (!("image" in outcome) || outcome.image?.data !== SAMPLE_SCREEN_PNG)) {
+          throw new Error("The scripted model did not receive the screenshot");
+        }
         await emit({ type: "tool.call.result", payload: {
-          ...scope, messageId: crypto.randomUUID(), toolCallId, content: JSON.stringify(result),
+          ...scope, messageId: crypto.randomUUID(), toolCallId, content: outcome.content,
         } });
       }
       await emit({ type: "thread.message.ended", payload: { ...scope, messageId } });

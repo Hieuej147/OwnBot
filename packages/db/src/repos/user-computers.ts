@@ -1,7 +1,7 @@
 import type {
   UserComputerFrame, UserComputerHello, UserComputerWorkerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
 } from "@ownbot/contracts";
-import { redactCliOutput } from "@ownbot/contracts";
+import { redactCliOutput, userComputerScreenAudit } from "@ownbot/contracts";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { hostDeviceKeys, runs, threads, userComputerGrants, userComputers, userRoles } from "../schema.ts";
@@ -186,12 +186,13 @@ export async function isDirectUserComputerGroupTurn(db: Db, scope: UserComputerR
     task.rootInitiator === "person" && !task.requestedByBotId && !task.parentTaskId);
 }
 
-export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun, files = false) {
+export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun, files = false, requireCurrentLease = false) {
   const [run] = await db.select({ intent: runs.executionIntent }).from(runs)
     .innerJoin(threads, eq(runs.threadId, threads.id)).where(and(
       eq(runs.id, scope.runId), eq(threads.id, scope.threadId), eq(threads.userId, scope.userId),
       eq(threads.botId, scope.botId), eq(runs.status, "running"), eq(runs.initiator, "person"),
       sql`${runs.taskId} is null and ${runs.stopRequestedAt} is null`,
+      requireCurrentLease ? sql`(${runs.leaseUntil} is null or ${runs.leaseUntil} > clock_timestamp())` : undefined,
     ));
   const intent = run?.intent;
   if (!intent || intent.initiator !== "person" || intent.bot.id !== scope.botId ||
@@ -222,6 +223,7 @@ export async function auditUserComputerRequest(
   outcome: "started" | "completed" | "failed" | "denied" | "cancelled", bytes: number, frame?: UserComputerFrame,
 ) {
   const ping = request.type === "ping";
+  const screen = request.type.startsWith("screen.");
   const write = ["files.write", "files.download", "files.edit", "files.apply_patch", "files.delete", "files.move", "command.stop"].includes(request.type);
   const paths = frame?.type === "files.apply_patch" ? frame.files.flatMap((file) => [file.path, ...(file.target ? [file.target] : [])]) : [];
   const page = frame?.type === "files.search" || frame?.type === "files.find" ? frame : undefined;
@@ -230,10 +232,11 @@ export async function auditUserComputerRequest(
   if (frame?.type === "command.output") bytes = frame.entries.reduce((total, entry) => total + Buffer.byteLength(entry.chunk), 0);
   await insertAuditEvent(db, {
     ...scope, eventType: "user_computer.requested", action: `user_computer.${request.type}`,
-    initiatorKind: "person", intent: write ? "write" : "read",
+    initiatorKind: "person", intent: request.type === "screen.input" ? "execute" : write ? "write" : "read",
     target: {
       computerId,
-      ...(!ping && { fileBytes: String(bytes), outcome }),
+      ...(!ping && (screen ? { outcome } : { fileBytes: String(bytes), outcome })),
+      ...(request.type === "screen.input" && userComputerScreenAudit(request.action)),
       ...(("path" in request || request.type === "files.apply_patch" || "pattern" in request) &&
         { path: redactCliOutput("path" in request ? (request.path ?? "~") : "~") }),
       ...("pattern" in request && { query: redactCliOutput(request.pattern) }),

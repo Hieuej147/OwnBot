@@ -50,7 +50,7 @@ test("a desktop command waits locally, streams output and shows its exit code", 
     }]);
     await page.goto(`${fixture.url}/bots/${fixture.bot.id}/computer`);
     const grant = page.getByRole("switch", { name: "Can use my computer", exact: true });
-    const commandSetting = page.getByRole("switch", { name: "Run commands on my computer without asking", exact: true });
+    const commandSetting = page.getByRole("switch", { name: "Run commands and control the screen without asking", exact: true });
     await expect(grant).toBeVisible();
     await expect(commandSetting).toHaveCount(0);
     await grant.click();
@@ -114,6 +114,40 @@ test("desktop edits show a collapsed diff and search reports the match count", a
     await expect(search.getByText("sample", { exact: true })).toBeVisible();
     await expect(search.getByText("2 matches", { exact: true })).toBeVisible();
     expect(fixture.requests).toEqual(["files.edit", "files.search"]);
+  } finally {
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+    await fixture.close();
+  }
+});
+
+test("a fake desktop screenshot opens a preview and a click shows its coordinates", async ({ context, page, baseURL }) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  assertE2eDatabaseUrl(databaseUrl);
+  if (!baseURL) throw new Error("Missing browser origin");
+  const fixture = await desktopFileChatFixture(databaseUrl, baseURL, false, false, true);
+  try {
+    await context.addCookies([{
+      name: "ownbot.session_token", value: fixture.cookie.slice("ownbot.session_token=".length), url: baseURL, httpOnly: true,
+    }]);
+    await context.route(/^https?:\/\/[^/]+\/api\//, async (route) => {
+      const request = route.request();
+      const response = await fixture.request(new Request(request.url(), {
+        method: request.method(), headers: await request.allHeaders(), body: request.postData(),
+      }));
+      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+    });
+    await page.goto(`/b/${fixture.bot.id}`);
+    await sendMessage(page, "Take a screenshot and click the sample point.");
+    const conversation = chat(page);
+    const screenshot = conversation.locator('[data-tool="my_computer_screenshot"]');
+    await expect(screenshot.getByRole("img", { name: "Desktop screenshot.png" })).toBeVisible();
+    await screenshot.getByRole("button", { name: "Enlarge Desktop screenshot.png" }).click();
+    const preview = page.getByRole("dialog", { name: "Desktop screenshot.png" });
+    await expect(preview.getByRole("img", { name: "Desktop screenshot.png" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(conversation.locator('[data-tool="my_computer_click"]').getByText("Clicked at 0, 0")).toBeVisible();
+    await expect(conversation.getByText("Screen control ended", { exact: true })).toBeVisible();
+    expect(fixture.requests.filter((type) => type !== "screen.watch")).toEqual(["screen.capture", "screen.input", "screen.end"]);
   } finally {
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await fixture.close();

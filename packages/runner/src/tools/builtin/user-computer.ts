@@ -1,7 +1,11 @@
 import {
   USER_COMPUTER_STOP_TOOL, UserComputerEditSchema, UserComputerPatchSchema, UserComputerDeleteSchema,
   UserComputerMoveSchema, UserComputerFindSchema, UserComputerSearchSchema, UserComputerOutputSchema,
-  UserComputerStopSchema, userComputerLineMode,
+  UserComputerStopSchema, userComputerLineMode, userComputerScreenAudit,
+  USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_SCREEN_MAX_BYTES,
+  UserComputerScreenCaptureArgsSchema, UserComputerScreenClickSchema, UserComputerScreenDragSchema,
+  UserComputerScreenKeySchema, UserComputerScreenMoveSchema, UserComputerScreenScrollSchema,
+  UserComputerScreenTypeSchema, type UserComputerScreenAction,
 } from "@ownbot/contracts";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
@@ -157,10 +161,125 @@ async function stageWorkspaceFile(
   });
 }
 
+async function watchScreen(call: ToolCallContext, activity: CommandActivity) {
+  try {
+    for await (const frame of frames(call, { type: "screen.watch" })) {
+      if (frame.type === "screen.session" && frame.state === "ended" && frame.reason === "user_took_over") {
+        await activity.output("stdout", "user_took_over");
+      }
+    }
+  } catch { /* The run may finish before the desktop can report why the session ended. */ }
+  finally { await activity.finish({ status: "completed", exitCode: null }).catch(() => undefined); }
+}
+
+const screenInstructions = "Act on the person's real screen. Take my_computer_screenshot first, use pixel coordinates in that image, and take another screenshot to check the result.";
+
+function screenAction<S extends z.ZodTypeAny>(
+  name: string, description: string, inputSchema: S,
+  action: (args: z.output<S>) => UserComputerScreenAction,
+) {
+  return defineTool({
+    name, description: `${description} ${screenInstructions}`, inputSchema, surfaces, intent: "execute", recordsEffect: true,
+    describe: (args, context) => ({ computerId: context.userComputer?.id, ...userComputerScreenAudit(action(args)) }),
+    async execute(args, permit, call) {
+      access(call, permit);
+      const input = action(args);
+      let session: Extract<UserComputerFrame, { type: "screen.session" }> | undefined;
+      let waiting: CommandActivity | undefined;
+      let completed = false;
+      let observing = false;
+      try {
+        for await (const frame of frames(call, { type: "screen.input", action: input })) {
+          if (frame.type === "screen.session") {
+            session = frame;
+            if (frame.state === "waiting") waiting = await call.reportCommand?.({ secrets: [], waiting: true });
+            else if (frame.state === "active") {
+              if (waiting) await waiting.started?.();
+              else if (frame.opened) waiting = await call.reportCommand?.({ secrets: [] });
+            }
+          }
+          if (frame.type === "screen.input") completed = true;
+        }
+        if (completed && session?.opened && waiting) {
+          observing = true;
+          void watchScreen(call, waiting);
+        }
+      } catch (error) {
+        if (error instanceof UserComputerError && ["user_took_over", "denied", "portal_denied", "portal_unavailable"].includes(error.code)) {
+          return { error: error.message, screenState: "ended", screenReason: error.code };
+        }
+        clearError(error);
+      } finally {
+        if (!observing) await waiting?.finish({ status: completed ? "completed" : call.signal.aborted ? "cancelled" : "failed", exitCode: null }).catch(() => undefined);
+      }
+      call.signal.throwIfAborted();
+      if (!completed) return {
+        error: session?.reason === "denied" ? "The person denied screen control."
+          : session?.reason === "user_took_over" ? "The person took over the screen."
+          : "Screen control ended before the action completed.",
+        screenState: "ended", screenReason: session?.reason,
+      };
+      return { ...userComputerScreenAudit(input), screenState: "active", screenReason: session?.reason, screenOpened: session?.opened };
+    },
+  });
+}
+
 export function createUserComputerTools(storage?: AttachmentStorage) {
   const store = storage?.store;
   const sandbox = storage?.sandbox;
   return [
+    defineTool({
+      name: USER_COMPUTER_SCREENSHOT_TOOL, surfaces, intent: "read",
+      description: "Take a screenshot of the person's real screen. Use its pixel coordinates for input, then take another screenshot to check the result.",
+      inputSchema: UserComputerScreenCaptureArgsSchema,
+      describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "capture" }),
+      recordsEffect: store !== undefined,
+      async execute(_, permit, call) {
+        access(call, permit);
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        let size: Extract<UserComputerFrame, { type: "screen.image" }> | undefined;
+        try {
+          for await (const frame of frames(call, { type: "screen.capture" })) {
+            if (frame.type === "screen.image") size = frame;
+            else if (frame.type === "screen.image.chunk" && frame.seq === chunks.length) {
+              const chunk = Buffer.from(frame.chunk, "base64");
+              bytes += chunk.length;
+              if (bytes > USER_COMPUTER_SCREEN_MAX_BYTES) break;
+              chunks.push(chunk);
+            } else break;
+          }
+          call.signal.throwIfAborted();
+          const png = Buffer.concat(chunks);
+          if (!size || size.bytes !== bytes || png.length < 24 || png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+              png.toString("ascii", 12, 16) !== "IHDR" || png.readUInt32BE(16) !== size.width || png.readUInt32BE(20) !== size.height) {
+            throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
+          }
+          const { db, userId, botId, threadId, runId, toolCallId, effect, signal } = call;
+          const artifact = store && effect?.lease ? attachment(await createArtifactVersion(db, store, {
+            userId, botId, channelId: null, operationKey: `screen-capture:${effect.id}`, name: "Desktop screenshot.png",
+            source: { threadId, runId, toolCallId }, lease: effect.lease, signal,
+            bytes: (async function* () { yield png; })(),
+          })) : undefined;
+          const { width, height, screenWidth, screenHeight } = size;
+          return { width, height, screenWidth, screenHeight, artifact, image: png.toString("base64") };
+        } catch (error) {
+          clearError(error);
+        }
+      },
+    }),
+    screenAction("my_computer_click", "Click at (x, y), optionally with a different mouse button or a double click.",
+      UserComputerScreenClickSchema, (args) => ({ kind: "click", ...args })),
+    screenAction("my_computer_type", "Type text at the focused control.",
+      UserComputerScreenTypeSchema, (args) => ({ kind: "type", ...args })),
+    screenAction("my_computer_key", 'Press key combinations in order, for example ["ctrl+s"].',
+      UserComputerScreenKeySchema, (args) => ({ kind: "key", ...args })),
+    screenAction("my_computer_scroll", "Scroll by dx and dy at (x, y). Positive values scroll right and down.",
+      UserComputerScreenScrollSchema, (args) => ({ kind: "scroll", ...args })),
+    screenAction("my_computer_drag", "Drag with the left button from one screenshot point to another.",
+      UserComputerScreenDragSchema, (args) => ({ kind: "drag", ...args })),
+    screenAction("my_computer_move_pointer", "Move the pointer to (x, y).",
+      UserComputerScreenMoveSchema, (args) => ({ kind: "move_pointer", ...args })),
     defineTool({
       name: USER_COMPUTER_COMMAND_TOOL, surfaces, intent: "execute", recordsEffect: true,
       description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home and the timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds. Supply only public environment values. Use my_computer_search or my_computer_find_files instead of shell grep or find. Pass background to return a processId after launch and use my_computer_command_output to poll it. Foreground commands return stdout, stderr, exit code and duration.`,

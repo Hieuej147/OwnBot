@@ -113,15 +113,24 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           writeUsage: (record) => withCompletedRunFence(deps.db, lease, (tx) => insertUsageRecord(tx, record), { accountForCompletedCall: true }),
           writeTitle: (job, title) => withCompletedRunFence(deps.db, lease, (tx) => setGeneratedTitle(tx, { userId: job.userId, threadId: job.threadId, title })),
         });
+        const computerScope = { ...scope, botId: thread.botId };
+        let screenComputerId: string | undefined;
         try {
-          const computerScope = { ...scope, botId: thread.botId };
           const desktop = deps.userComputers && !intent.taskReports?.notice && await eligibleUserComputerRun(deps.db, computerScope, true)
             ? await listUserComputers(deps.db, scope.userId) : [];
           const computer = desktop.find((device) => device.connected) ?? desktop[0];
-          const userComputer = computer && deps.userComputers ? {
+          const computerGateway = deps.userComputers;
+          const gateway = computer && computerGateway && userComputerForRun(computerGateway, computerScope, intent,
+            Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope));
+          const userComputer = computer && gateway ? {
             id: computer.id,
-            gateway: userComputerForRun(deps.userComputers, computerScope, intent,
-              Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope)),
+            gateway: {
+              ...gateway,
+              request: ((id, request, signal, input) => {
+                if (request.type === "screen.input" || request.type === "screen.capture") screenComputerId = id;
+                return gateway.request(id, request, signal, input);
+              }) satisfies typeof gateway.request,
+            },
           } : undefined;
           await startClaimedRun({
             ...deps, lease, titleThread, userComputer, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
@@ -137,7 +146,15 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
             surfaceAction: intent.surfaceAction,
           }, intent.resumed, intent.remote);
         } finally {
-          clearInterval(timer); active.delete(key); await checking;
+          clearInterval(timer); active.delete(key);
+          if (screenComputerId && deps.userComputers) {
+            try {
+              for await (const _ of deps.userComputers.request(computerScope, screenComputerId, { type: "screen.end" }, AbortSignal.timeout(5_000))) {
+                // Drain the desktop cleanup response.
+              }
+            } catch { /* The API also monitors run eligibility. */ }
+          }
+          await checking;
         }
         await retireBackgroundJob(deps.db, receipt);
       } finally {

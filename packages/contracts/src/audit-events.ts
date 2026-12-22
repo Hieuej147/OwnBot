@@ -168,6 +168,11 @@ export const AuditTargetSchema = z
     /** rename_thread: the thread renamed, always the run's own thread. */
     threadId: auditTargetValue.optional(),
     computerId: auditTargetValue.optional(),
+    screenAction: auditTargetValue.optional(),
+    screenCoordinates: auditTargetValue.optional(),
+    screenDelta: auditTargetValue.optional(),
+    screenKeys: auditTargetValue.optional(),
+    characterCount: auditTargetValue.optional(),
     command: auditTargetValue.optional(),
     cwd: auditTargetValue.optional(),
     exitCode: auditTargetValue.optional(),

@@ -375,4 +375,124 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
       live.ws.terminate();
     }
   });
+  test("screen relay gates requests, passes local consent, excludes content from audit, and closes on cancellation", async () => {
+    const desktop = await device(owner);
+    const live = await fixture.hello(desktop.key, { screen: true });
+    if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Desktop did not pair");
+    const computerId = live.result.computerId;
+    const bot = await createBot(db, { userId: owner, name: "Screen bot" });
+    const thread = await createThread(db, { userId: owner, botId: bot.id });
+    const scope = { userId: owner, botId: bot.id, threadId: thread.id, runId: crypto.randomUUID() };
+    const intent = ExecutionIntentSchema.parse({
+      version: 1, initiator: "person", continuesRoutine: false, admitted: true, userMessages: [],
+      resume: null, resumed: [], remote: [],
+      bot: { id: bot.id, runtimeKind: "cli", runtimeEndpointUrl: null, instructions: "", modelId: null,
+        thinkingLevel: null, reasoningDisplay: "off" },
+    });
+    await db.insert(runs).values({ id: scope.runId, threadId: thread.id, status: "running", initiator: "person", executionIntent: intent });
+    const gateway = createHttpUserComputerGateway(fixture.url, key);
+    const capture = { type: "screen.capture" } as const;
+    const text = "sample text kept out of the audit";
+    const typing = { type: "screen.input", action: { kind: "type", text } } as const;
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwSJjwHwAEZAI4x/b4VQAAAABJRU5ErkJggg==";
+    const grant = `/api/bots/${bot.id}/user-computer-grant`;
+    const update = (url: string, data: unknown) => app.request(url, {
+      method: "PUT", headers: headers(owner), body: JSON.stringify(data),
+    });
+    const nextMessage = async () => UserComputerFromServerSchema.parse(JSON.parse(String((await once(live.ws, "message"))[0])));
+    const send = (id: string, frame: UserComputerFrame) => {
+      live.ws.send(JSON.stringify({ type: "frame", id, frame }));
+    };
+    try {
+      const collect = async (operation: typeof capture | typeof typing) => {
+        const items: UserComputerFrame[] = [];
+        for await (const frame of gateway.request(scope, computerId, operation, AbortSignal.timeout(5000))) items.push(frame);
+        return items;
+      };
+      expect(await collect(capture)).toEqual([{ type: "error", code: "denied" }]);
+      expect((await update(grant, { enabled: true })).status).toBe(200);
+      for (const executionIntent of [
+        { ...intent, continuesRoutine: true },
+        { ...intent, backgroundWork: true as const },
+        { ...intent, bot: { ...intent.bot, runtimeKind: "agui_remote" as const } },
+      ]) {
+        await db.update(runs).set({ executionIntent }).where(eq(runs.id, scope.runId));
+        expect(await collect(typing)).toEqual([{ type: "error", code: "denied" }]);
+      }
+      await db.update(runs).set({ executionIntent: intent }).where(eq(runs.id, scope.runId));
+
+      const captureRequest = nextMessage();
+      const images = collect(capture);
+      const taking = await captureRequest;
+      if (taking.type !== "request") throw new Error("Expected capture");
+      expect(taking.request).toEqual({ ...capture, runId: scope.runId });
+      const imageAck = nextMessage();
+      send(taking.id, { type: "screen.image.chunk", seq: 0, chunk: png });
+      expect(await imageAck).toEqual({ type: "ack", id: taking.id, seq: 0 });
+      send(taking.id, { type: "screen.image", width: 1, height: 1, screenWidth: 1, screenHeight: 1, bytes: 70 });
+      expect(await images).toMatchObject([{ type: "screen.image.chunk" }, { type: "screen.image", bytes: 70 }]);
+
+      for (const confirm of [true, false]) {
+        if (!confirm) expect((await update(`${grant}/commands`, { runWithoutAsking: true })).status).toBe(200);
+        const inputRequest = nextMessage();
+        const results = collect(typing);
+        const input = await inputRequest;
+        if (input.type !== "request") throw new Error("Expected screen input");
+        expect(input.request).toEqual({ ...typing, runId: scope.runId, botName: bot.name, confirm });
+        let seq = 0;
+        const progress = async (frame: UserComputerFrame) => {
+          const ack = nextMessage();
+          send(input.id, frame);
+          expect(await ack).toEqual({ type: "ack", id: input.id, seq: seq++ });
+        };
+        if (confirm) await progress({ type: "screen.session", state: "waiting" });
+        await progress({ type: "screen.session", state: "active" });
+        send(input.id, { type: "screen.input" });
+        expect((await results).at(-1)).toEqual({ type: "screen.input" });
+      }
+
+      const abort = new AbortController();
+      const inputRequest = nextMessage();
+      const result = gateway.request(scope, computerId, typing, abort.signal)[Symbol.asyncIterator]();
+      const reply = result.next();
+      const input = await inputRequest;
+      if (input.type !== "request") throw new Error("Expected cancellable screen input");
+      // Either ordering is valid. Cancellation of the action and closure of its run are separate frames.
+      const stopped = new Promise<void>((resolve, reject) => {
+        let cancelled = false;
+        let ended = false;
+        const receive = (raw: unknown) => {
+          try {
+            const message = UserComputerFromServerSchema.parse(JSON.parse(String(raw)));
+            if (message.type === "cancel" && message.id === input.id) cancelled = true;
+            if (message.type === "request" && message.request.type === "screen.end") {
+              expect(message.request.runId).toBe(scope.runId);
+              send(message.id, { type: "screen.session", state: "ended", reason: "stopped" });
+              ended = true;
+            }
+            if (cancelled && ended) {
+              live.ws.off("message", receive);
+              resolve();
+            }
+          } catch (error) { reject(error); }
+        };
+        live.ws.on("message", receive);
+      });
+      abort.abort();
+      await expect(reply).rejects.toMatchObject({ name: "AbortError" });
+      await stopped;
+
+      const audit = await db.select().from(auditEvents).where(eq(auditEvents.runId, scope.runId));
+      expect(audit).toEqual(expect.arrayContaining([
+        expect.objectContaining({ action: "user_computer.screen.capture", intent: "read", target: { computerId, outcome: "completed" } }),
+        expect.objectContaining({ action: "user_computer.screen.input", intent: "execute",
+          target: { computerId, outcome: "completed", screenAction: "type", characterCount: String(text.length) } }),
+      ]));
+      expect(JSON.stringify(audit)).not.toContain(text);
+      expect(JSON.stringify(audit)).not.toContain(png);
+    } finally {
+      live.ws.terminate();
+    }
+  });
+
 });

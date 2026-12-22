@@ -27,8 +27,14 @@ export class UserComputerError extends Error {
       disk_full: "Your computer has insufficient disk space.",
       io_error: "Your computer could not complete the file operation.",
       binary_file: "That file range is not UTF-8 text. Use base64 or a file transfer.",
-      invalid_data: "The file data is invalid or exceeds the chunk limit. Use a file transfer for larger writes.",
+      invalid_data: request?.type === "screen.input"
+        ? "Screen input is invalid. Take a screenshot first and use coordinates inside that image."
+        : request?.type === "screen.capture" ? "Your computer returned an invalid screenshot."
+          : "The file data is invalid or exceeds the chunk limit. Use a file transfer for larger writes.",
       checksum_mismatch: "The file transfer failed its size or checksum check.",
+      user_took_over: "Screen control ended because the person used their computer.",
+      portal_denied: "The desktop portal declined screen access.",
+      portal_unavailable: "Screen access requires a supported Wayland session and a single monitor.",
       timeout: "Your computer did not answer.",
       unavailable: "The computer connection service is unavailable.",
     }[code]);

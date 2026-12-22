@@ -145,6 +145,7 @@ impl Commands {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DialogDetails {
     bot_name: String,
+    screen: bool,
     command: String,
     cwd: String,
     env: BTreeMap<String, String>,
@@ -231,6 +232,12 @@ async fn approval(app: &AppHandle, id: String, details: DialogDetails) -> bool {
     let (send_answer, receive_answer) = oneshot::channel();
     let (shown, visible) = oneshot::channel();
 
+    let title = if details.screen {
+        "Control your screen?"
+    } else {
+        "Run command on your computer?"
+    };
+
     // The placeholder deadline is replaced on the UI thread before its webview loads.
     *state.commands.dialog.lock().unwrap() = Some(Dialog {
         label: label.clone(),
@@ -251,7 +258,7 @@ async fn approval(app: &AppHandle, id: String, details: DialogDetails) -> bool {
                 dialog.deadline = deadline;
             }
             let view = WebviewWindowBuilder::new(&ui, &label, WebviewUrl::App(ENTRY.into()))
-                .title("Run command on your computer?")
+                .title(title)
                 .inner_size(460.0, 520.0)
                 .center()
                 .always_on_top(true)
@@ -282,6 +289,22 @@ async fn approval(app: &AppHandle, id: String, details: DialogDetails) -> bool {
         return false;
     };
     matches!(timeout_at(deadline, receive_answer).await, Ok(Ok(true)))
+}
+
+pub(crate) async fn screen_approval(app: &AppHandle, id: String, bot_name: String) -> bool {
+    approval(
+        app,
+        id,
+        DialogDetails {
+            bot_name,
+            screen: true,
+            command: String::new(),
+            cwd: String::new(),
+            env: BTreeMap::new(),
+            remaining_ms: 0,
+        },
+    )
+    .await
 }
 
 struct Relay<'a> {
@@ -617,6 +640,7 @@ pub(crate) async fn handle(
     let shell = std::env::var_os("SHELL").map(PathBuf::from);
     let details = DialogDetails {
         bot_name: request.bot_name.clone(),
+        screen: false,
         command: request.command.clone(),
         cwd: cwd.display().to_string(),
         env: request.env.clone().unwrap_or_default(),

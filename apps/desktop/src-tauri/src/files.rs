@@ -42,6 +42,9 @@ pub(crate) enum FileError {
     BinaryFile,
     InvalidData,
     ChecksumMismatch,
+    UserTookOver,
+    PortalDenied,
+    PortalUnavailable,
 }
 
 impl From<io::Error> for FileError {
@@ -230,7 +233,7 @@ pub(crate) fn checksum(hash: Sha256) -> String {
     result
 }
 
-fn encode(bytes: &[u8]) -> String {
+pub(crate) fn encode(bytes: &[u8]) -> String {
     let mut result = String::with_capacity(4 * bytes.len().div_ceil(3));
     for part in bytes.chunks(3) {
         let a = part[0] as usize;
@@ -417,7 +420,7 @@ pub(crate) async fn run(
                 .as_millis() as u64;
             Ok(Frame::Ping { ok: true, at })
         }
-        // The connection routes these to the command and file tool handlers before this point.
+        // The connection routes these to the command, file tool and screen handlers before this point.
         Request::Command(_)
         | Request::CommandOutput(_)
         | Request::CommandStop(_)
@@ -426,7 +429,11 @@ pub(crate) async fn run(
         | Request::Find(_)
         | Request::Search(_)
         | Request::Delete(_)
-        | Request::Move(_) => Err(FileError::InvalidData),
+        | Request::Move(_)
+        | Request::ScreenCapture { .. }
+        | Request::ScreenInput(_)
+        | Request::ScreenWatch { .. }
+        | Request::ScreenEnd { .. } => Err(FileError::InvalidData),
         Request::List {
             path: input,
             depth,

@@ -119,3 +119,22 @@ test("a reference whose target exists is kept", () => {
   expect(providerMcpToolSchema(z.object({ first: id, second: id })).properties)
     .toEqual({ first: { type: "string", minLength: 1 }, second: { $ref: "#/properties/first" } });
 });
+
+test("the HTTP relay carries a paired computer PNG larger than a regular tool result", async () => {
+  const name = "my_computer_screenshot";
+  const image = { data: Buffer.alloc(80 * 1024).toString("base64"), mimeType: "image/png" as const };
+  const bridge = await createProviderMcpBridge({
+    signal: new AbortController().signal,
+    tools: [{ name, description: "Take a screenshot", inputSchema: { type: "object" } }],
+    call: async () => ({ text: "Desktop screenshot", error: false, image }),
+  });
+  const response = await bridge.request(new Request("http://ownbot.relay/mcp/ownbot", {
+    method: "POST",
+    headers: { authorization: `Bearer ${bridge.token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {} } }),
+  }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ result: { content: [
+    { type: "text", text: "Desktop screenshot" }, { type: "image", ...image },
+  ] } });
+});

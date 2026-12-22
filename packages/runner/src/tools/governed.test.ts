@@ -10,6 +10,7 @@ import {
   ApprovalPending,
   QuestionPending,
   cliQuestionToolResult,
+  cliToolResult,
   type EffectLedger,
   ToolCallError,
   createToolRegistry,
@@ -50,6 +51,13 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   my_computer_move: { path: "~/note.txt", target: "~/draft.txt" },
   my_computer_command_output: { processId: "10000000-0000-4000-8000-000000000001" },
   my_computer_command_stop: { processId: "10000000-0000-4000-8000-000000000001" },
+  my_computer_screenshot: {},
+  my_computer_click: { x: 10, y: 20 },
+  my_computer_type: { text: "sample" },
+  my_computer_key: { keys: ["ctrl+s"] },
+  my_computer_scroll: { x: 10, y: 20, dx: 0, dy: 3 },
+  my_computer_drag: { from: { x: 1, y: 2 }, to: { x: 3, y: 4 } },
+  my_computer_move_pointer: { x: 10, y: 20 },
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
   task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
   task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
@@ -675,7 +683,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_apply_patch", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_edit_file", "my_computer_find_files", "my_computer_list_files", "my_computer_move", "my_computer_read_file", "my_computer_run_command", "my_computer_search", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_type", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -945,4 +953,44 @@ test("desktop mutations ask before changes and desktop reads and stopping do not
   expect(desktop.pending).toHaveLength(4);
   expect(JSON.stringify(desktop.rows)).not.toContain("sample-result-only");
   expect(desktop.rows.find((row) => row.action === "my_computer_edit_file")?.target).toMatchObject({ path: "~/note.txt" });
+});
+
+test("screen reads return a PNG to the model and screen input uses local approval through governance", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwSJjwHwAEZAI4x/b4VQAAAABJRU5ErkJggg==";
+  const decision = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type === "screen.capture") {
+      yield { type: "screen.image.chunk", seq: 0, chunk: png };
+      yield { type: "screen.image", width: 1, height: 1, screenWidth: 1, screenHeight: 1, bytes: 70 };
+    } else if (operation.type === "screen.input") {
+      yield { type: "screen.session", state: "waiting" };
+      yield { type: "screen.session", state: "active" };
+      yield { type: "screen.input" };
+    }
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request: decision } };
+  const base = defaultPolicy();
+  const desktop = setup(defaultPolicy({ preferences: { ...base.preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  const screenshot = await desktop.tool("my_computer_screenshot").execute({}, { toolCallId: "capture" });
+  expect(cliToolResult("my_computer_screenshot", screenshot)).toMatchObject({
+    image: { mimeType: "image/png", data: png },
+    providerText: expect.stringContaining("1 × 1"),
+  });
+  const text = "sample private typing";
+  const typing = desktop.tool("my_computer_type");
+  await expect(typing.execute({ text }, { toolCallId: "type" })).resolves.toMatchObject({
+    screenState: "active", screenAction: "type", characterCount: String(text.length),
+  });
+  await expect(typing.execute({ text }, { toolCallId: "type" })).rejects.toMatchObject({ code: "refused" });
+  expect(desktop.pending).toEqual([]);
+  expect(decision).toHaveBeenCalledTimes(2);
+  expect(desktop.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ action: "my_computer_screenshot", intent: "read", decision: "allow" }),
+    expect.objectContaining({
+      action: "my_computer_type", intent: "execute", decision: "allow",
+      target: expect.objectContaining({ screenAction: "type", characterCount: String(text.length) }),
+    }),
+  ]));
+  expect(JSON.stringify(desktop.rows)).not.toContain(text);
+  expect(JSON.stringify(desktop.rows)).not.toContain(png);
 });

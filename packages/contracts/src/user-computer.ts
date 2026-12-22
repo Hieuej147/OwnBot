@@ -25,7 +25,16 @@ export const USER_COMPUTER_FILE_TOOLS: readonly string[] = [
   "my_computer_delete", "my_computer_move",
 ];
 
-export const USER_COMPUTER_TOOLS = [...USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_COMMAND_TOOL, "my_computer_command_output", USER_COMPUTER_STOP_TOOL];
+export const USER_COMPUTER_SCREENSHOT_TOOL = "my_computer_screenshot";
+export const USER_COMPUTER_SCREEN_ACTION_TOOLS = [
+  "my_computer_click", "my_computer_type", "my_computer_key", "my_computer_scroll",
+  "my_computer_drag", "my_computer_move_pointer",
+] as const;
+export const isUserComputerScreenAction = (tool: string) => USER_COMPUTER_SCREEN_ACTION_TOOLS.some((name) => tool === name);
+export const USER_COMPUTER_SCREEN_MAX_SIDE = 1568;
+export const USER_COMPUTER_SCREEN_MAX_BYTES = 12 * 1024 * 1024;
+
+export const USER_COMPUTER_TOOLS = [USER_COMPUTER_SCREENSHOT_TOOL, ...USER_COMPUTER_SCREEN_ACTION_TOOLS, ...USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_COMMAND_TOOL, "my_computer_command_output", USER_COMPUTER_STOP_TOOL];
 
 const count = z.number().int().nonnegative().safe();
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -48,6 +57,54 @@ const base64 = z.string().max(encodedChunkLength).refine((value) => {
       digits.length % 4 === 3 && value.length - digits.length === 1);
 });
 const chunk = base64.refine((value) => value.length !== 0);
+const screenPixel = count.max(USER_COMPUTER_SCREEN_MAX_SIDE - 1);
+const point = { x: screenPixel, y: screenPixel };
+const screenPoint = z.object(point).strict();
+const modifier = "(?:ctrl|shift|alt|super)";
+const key = "(?:ctrl|shift|alt|super|enter|tab|escape|left|right|up|down|space|backspace|delete|home|end|pageup|pagedown|f(?:1[0-2]|[1-9])|[a-z0-9])";
+const combo = z.string().regex(new RegExp(`^(?:${modifier}\\+){0,4}${key}(?![\\s\\S])`, "i"))
+  .refine((value) => new Set(value.toLowerCase().split("+")).size === value.split("+").length);
+const delta = z.number().int().min(-2000).max(2000);
+export const UserComputerScreenCaptureArgsSchema = z.object({}).strict();
+export const UserComputerScreenClickSchema = z.object({ ...point, button: z.enum(["left", "middle", "right"]).optional(), double: z.boolean().optional() }).strict();
+export const UserComputerScreenTypeSchema = z.object({ text: z.string().min(1).max(4096).refine((text) => scalarText(text) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(text)) }).strict();
+export const UserComputerScreenKeySchema = z.object({ keys: z.array(combo).min(1).max(16) }).strict();
+export const UserComputerScreenScrollSchema = z.object({ ...point, dx: delta, dy: delta }).strict();
+export const UserComputerScreenDragSchema = z.object({ from: screenPoint, to: screenPoint }).strict();
+export const UserComputerScreenMoveSchema = screenPoint;
+export const UserComputerScreenActionSchema = z.discriminatedUnion("kind", [
+  UserComputerScreenClickSchema.extend({ kind: z.literal("click") }),
+  UserComputerScreenTypeSchema.extend({ kind: z.literal("type") }),
+  UserComputerScreenKeySchema.extend({ kind: z.literal("key") }),
+  UserComputerScreenScrollSchema.extend({ kind: z.literal("scroll") }),
+  UserComputerScreenDragSchema.extend({ kind: z.literal("drag") }),
+  UserComputerScreenMoveSchema.extend({ kind: z.literal("move_pointer") }),
+]);
+export type UserComputerScreenAction = z.infer<typeof UserComputerScreenActionSchema>;
+
+export function userComputerScreenAudit(action: UserComputerScreenAction) {
+  switch (action.kind) {
+    case "type": return { screenAction: action.kind, characterCount: String(Array.from(action.text).length) };
+    case "key": return { screenAction: action.kind, screenKeys: action.keys.join(", ") };
+    case "drag": return { screenAction: action.kind, screenCoordinates: `${action.from.x}, ${action.from.y} → ${action.to.x}, ${action.to.y}` };
+    case "scroll": return { screenAction: action.kind, screenCoordinates: `${action.x}, ${action.y}`, screenDelta: `${action.dx}, ${action.dy}` };
+    case "move_pointer":
+    case "click": return { screenAction: action.kind, screenCoordinates: `${action.x}, ${action.y}` };
+  }
+}
+
+const screenCapture = z.object({ type: z.literal("screen.capture") }).strict();
+const screenInput = z.object({ type: z.literal("screen.input"), action: UserComputerScreenActionSchema }).strict();
+const screenWatch = z.object({ type: z.literal("screen.watch") }).strict();
+const screenEnd = z.object({ type: z.literal("screen.end") }).strict();
+const screenSide = count.min(1).max(USER_COMPUTER_SCREEN_MAX_SIDE);
+const realSide = count.min(1).max(32768);
+const screenSession = z.object({
+  type: z.literal("screen.session"),
+  state: z.enum(["waiting", "active", "ended"]),
+  opened: z.literal(true).optional(),
+  reason: z.enum(["user_takeover_unavailable", "user_took_over", "run_ended", "stopped", "denied", "portal_denied", "portal_unavailable"]).optional(),
+}).strict();
 const fileInfo = {
   name: z.string(), kind: z.enum(["file", "directory", "other"]), size: count, modifiedAt: count.nullable(),
 };
@@ -142,11 +199,14 @@ const validRequest = (input: { type: string }) => {
   return true;
 };
 export const UserComputerWorkerRequestSchema = z.discriminatedUnion("type", [
-  ...commonRequests, commandRun, commandOutput, commandStop,
+  ...commonRequests, commandRun, commandOutput, commandStop, screenCapture, screenInput, screenWatch, screenEnd,
 ]).refine(validRequest);
 export const UserComputerRequestSchema = z.discriminatedUnion("type", [
   ...commonRequests, commandRun.extend({ confirm: z.boolean(), botName: name, owner: owner.optional() }),
   commandOutput.extend({ owner }), commandStop.extend({ owner }),
+  screenCapture.extend({ runId: id }),
+  screenInput.extend({ runId: id, confirm: z.boolean(), botName: name }),
+  screenEnd.extend({ runId: id }), screenWatch.extend({ runId: id }),
 ]).refine((input) => validRequest(input) &&
   (input.type !== "command.run" || !input.background || input.owner !== undefined));
 
@@ -163,6 +223,7 @@ export function needsDesktopParity(request: { type: string }) {
 export const UserComputerErrorCodeSchema = z.enum([
   "offline", "sharing_off", "update_desktop", "timeout", "denied", "not_found", "permission_denied", "is_directory",
   "ambiguous", "no_change", "changed_on_disk", "not_empty", "not_a_file", "exists", "disk_full", "io_error", "binary_file", "invalid_data", "checksum_mismatch",
+  "user_took_over", "portal_denied", "portal_unavailable",
 ]);
 
 export const UserComputerDataSchema = z.object({ type: z.literal("data"), seq, chunk }).strict();
@@ -198,6 +259,12 @@ export const UserComputerFrameSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("command.stop"), processId: id, stopped: z.boolean() }).strict(),
   UserComputerDataSchema,
+  screenSession,
+  z.object({ type: z.literal("screen.input") }).strict(),
+  z.object({ type: z.literal("screen.image.chunk"), seq, chunk }).strict(),
+  z.object({ type: z.literal("screen.image"), width: screenSide, height: screenSide,
+    screenWidth: realSide, screenHeight: realSide, bytes: count.min(1).max(USER_COMPUTER_SCREEN_MAX_BYTES),
+  }).strict(),
   z.object({ type: z.literal("ack"), seq }).strict(),
   z.object({ type: z.literal("ready") }).strict(),
   z.object({ type: z.literal("command.waiting"), seq }).strict(),
@@ -217,7 +284,7 @@ export const UserComputerFrameSchema = z.discriminatedUnion("type", [
 
 export const UserComputerHelloSchema = z.object({
   type: z.literal("hello"), computerId: id.optional(), name, platform, appVersion, enabled: z.boolean(), files: z.literal(true).optional(),
-  commands: z.literal(true).optional(), parity: z.literal(true).optional(),
+  commands: z.literal(true).optional(), parity: z.literal(true).optional(), screen: z.literal(true).optional(),
 }).strict();
 export const UserComputerToServerSchema = z.discriminatedUnion("type", [
   UserComputerHelloSchema,

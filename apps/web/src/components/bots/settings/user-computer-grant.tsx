@@ -8,7 +8,7 @@ export default function UserComputerGrant({ botId }: { botId: string }) {
   if (!grant.data || grant.isError) return null;
 
   const busy = update.isPending || updateCommands.isPending;
-  const commandLabel = "Run commands on my computer without asking";
+  const commandLabel = "Run commands and control the screen without asking";
   return <section className="rounded-xl border border-border p-3">
     <div className="flex items-center justify-between gap-3">
       <p className="text-sm font-medium">Can use my computer</p>
@@ -22,7 +22,7 @@ export default function UserComputerGrant({ botId }: { botId: string }) {
           <Switch label={commandLabel} checked={grant.data.runWithoutAsking} disabled={busy}
             onChange={(enabled) => updateCommands.mutate(enabled)} />
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">This bot can run shell commands with your desktop account’s permissions without a local prompt.</p>
+        <p className="mt-1 text-xs text-muted-foreground">This bot can run shell commands as your desktop account and start controlling your screen without an OwnBot approval dialog. Your desktop may still ask for screen permissions.</p>
       </div>
     )}
     {(update.isError || updateCommands.isError) && <p role="alert" className="mt-2 text-sm">Could not save computer access. Try again.</p>}

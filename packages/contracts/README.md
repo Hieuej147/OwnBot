@@ -160,3 +160,9 @@ A run submission can set `forwardedProps.runConfig.voice` to `true`. The flag ap
 ## Desktop app actions
 
 The `computer_act` action `{ "kind": "open_app", "app": "writer", "path": "/workspace/report.docx" }` opens a viewing copy in Writer. The [catalog](src/desktop-apps.json) also provides `browser`, `files`, `editor`, `calc`, and `impress`. Only document apps accept the optional workspace path. The broker transfers that file within the signed action's size, storage, and time limits.
+
+## Paired computer screen access
+
+The desktop screen relay advertises `screen: true` in its hello. The host supplies the authorized run ID for `screen.capture` and `screen.input` and includes local approval metadata with input. Captures send acknowledged `screen.image.chunk` frames followed by `screen.image` with the PNG byte count and both screenshot and screen dimensions. Input may send acknowledged `screen.session` waiting and active frames before its terminal result. The run can observe the session ending with `screen.watch` and close it with `screen.end`.
+
+Screen coordinates are integer pixels in the latest screenshot for the run, bounded by its width and height. A session can report `user_takeover_unavailable` when the compositor lacks idle notifications. Portal refusal and unavailability report `portal_denied` and `portal_unavailable`. Pending input reports `user_took_over` when the person takes control.

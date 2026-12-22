@@ -13,6 +13,7 @@ const TRAY: &str = "ownbot";
 struct TrayItems {
     unread: MenuItem<tauri::Wry>,
     computer_status: MenuItem<tauri::Wry>,
+    screen_status: MenuItem<tauri::Wry>,
     computer_enabled: CheckMenuItem<tauri::Wry>,
     computer_stop: MenuItem<tauri::Wry>,
     background_count: MenuItem<tauri::Wry>,
@@ -28,6 +29,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             .global_shortcut()
             .on_shortcut(config.shortcut.as_str(), |app, _, event| {
                 if event.state == ShortcutState::Pressed {
+                    crate::screen::stop(app);
                     window::show_path(app, "/c/new");
                 }
             })
@@ -66,6 +68,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         false,
         None::<&str>,
     )?;
+    let screen_status = item(app, "screen-status", "Screen control: inactive", false)?;
     let computer_stop = item(app, "computer-stop", "Stop bots now", false)?;
     let background_count = item(app, "background-count", "Running bot commands: 0", false)?;
     let background_stop = item(app, "background-stop", "Stop all", false)?;
@@ -81,6 +84,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             &unread,
             &separator,
             &computer_status,
+            &screen_status,
             &computer_enabled,
             &computer_stop,
             &background_count,
@@ -125,6 +129,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         unread,
         autostart,
         computer_status,
+        screen_status,
         computer_enabled,
         computer_stop,
         background_count,
@@ -207,5 +212,17 @@ pub(crate) fn background_commands(app: &AppHandle) {
             .background_count
             .set_text(format!("Running bot commands: {count}"));
         let _ = items.background_stop.set_enabled(count != 0);
+    });
+}
+
+pub(crate) fn screen(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let label = if handle.state::<Desktop>().screen.active() {
+            "Bot is controlling the screen"
+        } else {
+            "Screen control: inactive"
+        };
+        let _ = handle.state::<TrayItems>().screen_status.set_text(label);
     });
 }

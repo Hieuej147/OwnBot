@@ -1,4 +1,4 @@
-import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
+import { AttachmentSchema, isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -34,6 +34,7 @@ import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import type { BotRecord } from "../../lib/bots/types";
 import { Avatar } from "../bots/bot-avatar";
 import MarkdownText from "./markdown-text";
+import FileChips from "./file-chips";
 import { Reasoning, reasoningTitle, TurnStepsDisclosure } from "./reasoning";
 import { SkillPackageDetails } from "../skills/skill-package-details";
 
@@ -98,7 +99,7 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
   if (part.type !== "tool-call") return true;
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL ||
-    target === USER_COMPUTER_COMMAND_TOOL || isRichUiTool(target)
+    target === USER_COMPUTER_COMMAND_TOOL || target === USER_COMPUTER_SCREENSHOT_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
     || part.messages?.some((message) => message.status?.type === "requires-action" ||
       (message.role === "assistant" && message.content.some((child) =>
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
@@ -585,18 +586,35 @@ const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = 
   cancelled: "Stopped",
 };
 
+function screenActionSummary(result: Record<string, unknown> | undefined) {
+  const coordinates = textArg(result, "screenCoordinates");
+  switch (result?.screenAction) {
+    case "click": return `Clicked at ${coordinates}`;
+    case "type": {
+      const count = textArg(result, "characterCount");
+      return `Typed ${count} ${count === "1" ? "character" : "characters"}`;
+    }
+    case "key": return `Pressed ${textArg(result, "screenKeys")}`;
+    case "scroll": return `Scrolled at ${coordinates}`;
+    case "drag": return `Dragged from ${coordinates?.replace(" → ", " to ")}`;
+    case "move_pointer": return `Moved pointer to ${coordinates}`;
+    default: return undefined;
+  }
+}
+
 /**
  * One tool call of the bot, drawn outside the text bubbles: what it does, its state, Approve /
  * Reject while it waits for approval, its command output while it runs, and its result folded away.
- * The result is shown as text only, never as markup.
  */
 function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const now = useNow();
   const activity = useCommandActivity(part.toolCallId);
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
-  const outputRunning = activity?.status === "running" && !USER_COMPUTER_FILE_TOOLS.includes(target);
-  const waitingOnComputer = desktopCommand && activity?.status === "waiting" && part.result === undefined;
+  const screenInput = isUserComputerScreenAction(target);
+  const screenCapture = target === USER_COMPUTER_SCREENSHOT_TOOL;
+  const outputRunning = activity?.status === "running" && !screenInput && !USER_COMPUTER_FILE_TOOLS.includes(target);
+  const waitingOnComputer = (desktopCommand || screenInput) && activity?.status === "waiting" && part.result === undefined;
   const liveError = useLiveToolError(part);
   const { interrupts } = useRunState();
   const interrupt = part.approval ? interrupts.find((item) => item.id === part.approval?.id) : undefined;
@@ -631,6 +649,19 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const desktopPath = desktopFile ? textArg(commandArgs, "path") ?? (desktopQuery ? "~" : undefined) : undefined;
   const destination = target === "my_computer_move" ? textArg(commandArgs, "target") : undefined;
   const fileResult = USER_COMPUTER_TOOLS.includes(target) ? computerResult(result) : undefined;
+  const screenImage = screenCapture ? AttachmentSchema.safeParse(fileResult?.artifact) : undefined;
+  const screenSummary = screenInput ? screenActionSummary(fileResult) : undefined;
+  const message = useAuiState((state) => state.message);
+  const turn = useContext(TurnStepsContext)?.byMessage.get(message.id)?.turn;
+  const screenRunActive = turn ? turn.running || turn.waiting : message.status?.type === "running";
+  const screenEnded = fileResult?.screenOpened && activity?.status === "completed";
+  const tookOver = screenEnded && activity?.chunks.some((chunk) => chunk.text === "user_took_over");
+  const screenState = waitingOnComputer ? COMMAND_STATUS_LABELS.waiting
+    : (tookOver || fileResult?.screenReason === "user_took_over") ? "You took over the screen"
+    : fileResult?.screenReason === "denied" ? "Screen control denied"
+    : fileResult?.screenState === "ended" || screenEnded || (fileResult?.screenOpened && !screenRunActive) ? "Screen control ended"
+    : screenInput && (fileResult?.screenOpened || activity?.status === "running")
+      ? "Screen control active" : undefined;
   const count = desktopQuery && typeof fileResult?.count === "number" ? fileResult.count : undefined;
   const diff = desktopFile && typeof fileResult?.diff === "string" ? fileResult.diff : undefined;
   const processId = desktopCommand || target === "my_computer_command_output" || target === "my_computer_command_stop"
@@ -667,6 +698,11 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         {waitingOnComputer && <p role="status" className="mt-1 text-xs text-muted-foreground">{COMMAND_STATUS_LABELS.waiting}</p>}
         {!open && activity?.exitCode != null && <p className="mt-1 text-xs text-muted-foreground">Exit code {activity.exitCode}</p>}
       </div>}
+      {screenImage?.success && <div className="ml-6 max-w-60"><FileChips attachments={[screenImage.data]} inlineImages /></div>}
+      {screenSummary && <p className="ml-6 text-xs text-muted-foreground">{screenSummary}</p>}
+      {screenInput && screenState && <p role="status" className="ml-6 text-xs text-muted-foreground">
+        {screenState}{screenState === "Screen control active" && fileResult?.screenReason === "user_takeover_unavailable" && " · Automatic takeover detection unavailable"}
+      </p>}
       {processId && <p className="ml-6 break-all text-xs text-muted-foreground">
         {(fileResult?.background === true || fileResult?.running === true) && "Running in background · "}
         <code>{processId}</code>
@@ -689,8 +725,8 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}
       {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns>{({ message }) => <LegacySubagentRun message={message} />}</SubagentRuns>}
       {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
-      {!desktopCommand && !skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
-      {activity && !desktopFile && !waitingOnComputer && <CommandOutput activity={activity} />}
+      {!desktopCommand && !screenInput && !skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
+      {activity && !desktopFile && !screenInput && !waitingOnComputer && <CommandOutput activity={activity} />}
       {part.result !== undefined && <>
           <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>
           {diff ? <pre aria-label="File diff" className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md bg-accent p-2 font-mono text-xs">
@@ -721,6 +757,8 @@ function computerResult(value: unknown) {
   }
   return value && typeof value === "object" ? value as {
     bytes?: number; sizeBytes?: number; count?: number; diff?: string; processId?: string; background?: boolean; running?: boolean;
+    artifact?: unknown; screenAction?: string; screenCoordinates?: string; screenKeys?: string;
+    characterCount?: string; screenState?: string; screenReason?: string; screenOpened?: boolean;
   } : undefined;
 }
 
@@ -812,6 +850,13 @@ export const toolCards = {
     fetch_url: FetchUrlCard,
     web_search: StepCard,
     run_command: StepCard,
+    my_computer_screenshot: StepCard,
+    my_computer_click: StepCard,
+    my_computer_type: StepCard,
+    my_computer_key: StepCard,
+    my_computer_scroll: StepCard,
+    my_computer_drag: StepCard,
+    my_computer_move_pointer: StepCard,
     read_file: StepCard,
     list_files: StepCard,
     write_file: StepCard,

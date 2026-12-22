@@ -40,6 +40,7 @@ pub(crate) struct Config {
     pub autostart: bool,
     /// The person allowed bots to use this computer and has not turned it off since.
     pub share_computer: bool,
+    pub screen_restore_token: Option<String>,
 }
 
 impl Default for Config {
@@ -51,6 +52,7 @@ impl Default for Config {
             update_checks: true,
             autostart: false,
             share_computer: false,
+            screen_restore_token: None,
         }
     }
 }

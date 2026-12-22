@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import {
-  needsDesktopParity, USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_COMMAND_OUTPUT_BYTES, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
+  needsDesktopParity, USER_COMPUTER_SCREEN_MAX_BYTES, USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_COMMAND_OUTPUT_BYTES, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
   type UserComputerFrame, type UserComputerFromServer,
 } from "@ownbot/contracts";
 import {
@@ -59,6 +59,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
     let files = false;
     let commands = false;
     let parity = false;
+    let screen = false;
     let operation = Promise.resolve();
     let queued = 0;
     let lastPong = now();
@@ -115,12 +116,14 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
         }
       },
       async * request(request, signal, input) {
-        if (!peer.enabled || pending.size >= 32) {
+        const screenEnd = request.type === "screen.end" && screen;
+        if (!peer.enabled || pending.size >= (screen && !screenEnd ? 31 : 32)) {
+          if (screenEnd && peer.enabled) peer.close();
           yield { type: "error", code: peer.enabled || !active ? "offline" : "sharing_off" };
           return;
         }
         if (signal.aborted) return;
-        if ((needsDesktopParity(request) && !parity) ||
+        if (request.type.startsWith("screen.") ? !screen : (needsDesktopParity(request) && !parity) ||
             (request.type.startsWith("command.") ? !commands : request.type !== "ping" && !files)) {
           yield { type: "error", code: "update_desktop" };
           return;
@@ -171,7 +174,10 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             send(message);
           });
         }
-        const onAbort = () => send({ type: "cancel", id: requestId });
+        const onAbort = () => {
+          send({ type: "cancel", id: requestId });
+          if (screenEnd && !completed) peer.close();
+        };
         signal.addEventListener("abort", onAbort, { once: true });
         try {
           let frame = await exchange({ type: "request", id: requestId, request });
@@ -206,7 +212,38 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             else if (!signal.aborted) yield stopCode === "sharing_off" ? { type: "cancelled" } : { type: "error", code: stopCode };
             return;
           }
-          if (request.type === "files.upload") {
+          if (request.type === "screen.capture") {
+            let seq = 0;
+            let bytes = 0;
+            while (frame?.type === "screen.image.chunk" && !lifetime.aborted) {
+              bytes += Buffer.from(frame.chunk, "base64").length;
+              if (frame.seq !== seq || bytes > USER_COMPUTER_SCREEN_MAX_BYTES) break;
+              yield frame;
+              frame = await exchange({ type: "ack", id: requestId, seq: seq++ });
+            }
+            if (frame?.type === "screen.image" && frame.bytes === bytes && !lifetime.aborted) {
+              completed = true;
+              yield frame;
+              return;
+            }
+          } else if (request.type === "screen.input") {
+            let seq = 0;
+            let state: "waiting" | "active" | undefined;
+            while (frame?.type === "screen.session" && !lifetime.aborted) {
+              if (frame.state === "ended") {
+                completed = true;
+                yield frame;
+                return;
+              }
+              if (frame.state === "waiting"
+                ? state !== undefined || !request.confirm || frame.opened
+                : state === "active" || (frame.opened && request.confirm && state !== "waiting")) break;
+              state = frame.state;
+              yield frame;
+              frame = await exchange({ type: "ack", id: requestId, seq: seq++ });
+            }
+            if (frame?.type === "screen.input" && state !== "active") frame = undefined;
+          } else if (request.type === "files.upload") {
             let seq = 0;
             while (frame?.type === "data" && !lifetime.aborted) {
               if (frame.seq !== seq) break;
@@ -229,8 +266,9 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
 
           if (signal.aborted) return;
           if (stopped.signal.aborted) frame = { type: "error", code: stopCode };
-          const expected = request.type === "files.upload" || request.type === "files.download" ? "done" : request.type;
-          if (frame?.type === expected || frame?.type === "error") {
+          const expected = request.type === "files.upload" || request.type === "files.download" ? "done"
+            : (request.type === "screen.end" || request.type === "screen.watch") ? "screen.session" : request.type;
+          if ((frame?.type === expected && (frame.type !== "screen.session" || frame.state === "ended")) || frame?.type === "error") {
             completed = frame.type !== "error" || frame.code !== "timeout";
             yield frame;
           } else {
@@ -297,6 +335,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             files = message.files === true;
             commands = message.commands === true;
             parity = message.parity === true;
+            screen = message.screen === true;
             const prior = connected.get(id);
             connected.set(id, peer);
             prior?.close();

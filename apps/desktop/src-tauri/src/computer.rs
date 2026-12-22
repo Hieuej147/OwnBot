@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::{
 use crate::{
     commands, file_tools,
     files::{self, Encoding, Entry, FileError, Input, Mode},
-    patch, tray, window, Desktop,
+    patch, screen, tray, window, Desktop,
 };
 
 const MAX_MESSAGE: usize = 4 * files::CHUNK.div_ceil(3) + 4096;
@@ -50,6 +50,8 @@ enum ToServer {
         commands: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         parity: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        screen: Option<bool>,
     },
     Frame {
         id: String,
@@ -102,6 +104,20 @@ enum Revocation {
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Request {
     Ping,
+    #[serde(rename = "screen.capture", rename_all = "camelCase")]
+    ScreenCapture {
+        run_id: String,
+    },
+    #[serde(rename = "screen.input")]
+    ScreenInput(screen::InputRequest),
+    #[serde(rename = "screen.watch", rename_all = "camelCase")]
+    ScreenWatch {
+        run_id: String,
+    },
+    #[serde(rename = "screen.end", rename_all = "camelCase")]
+    ScreenEnd {
+        run_id: String,
+    },
     #[serde(rename = "command.run")]
     Command(commands::Request),
     #[serde(rename = "command.output")]
@@ -173,6 +189,29 @@ pub(crate) enum Request {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Frame {
+    #[serde(rename = "screen.image.chunk")]
+    ScreenChunk {
+        seq: u64,
+        chunk: String,
+    },
+    #[serde(rename = "screen.image", rename_all = "camelCase")]
+    ScreenImage {
+        width: u32,
+        height: u32,
+        screen_width: u32,
+        screen_height: u32,
+        bytes: usize,
+    },
+    #[serde(rename = "screen.session")]
+    ScreenSession {
+        state: screen::SessionState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        opened: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<screen::Reason>,
+    },
+    #[serde(rename = "screen.input")]
+    ScreenInput,
     Ping {
         ok: bool,
         at: u64,
@@ -310,7 +349,12 @@ impl Frame {
     fn terminal(&self) -> bool {
         !matches!(
             self,
-            Self::Data { .. }
+            Self::ScreenChunk { .. }
+                | Self::ScreenSession {
+                    state: screen::SessionState::Waiting | screen::SessionState::Active,
+                    ..
+                }
+                | Self::Data { .. }
                 | Self::Ack { .. }
                 | Self::Ready
                 | Self::Working
@@ -409,6 +453,7 @@ impl Computer {
 pub(crate) fn stop(app: &AppHandle, revoke: bool) {
     let state = app.state::<Desktop>();
     state.computer.stop(revoke, &state.commands);
+    screen::stop(app);
     if revoke {
         remember(app, false);
     }
@@ -442,7 +487,7 @@ pub(crate) fn toggle(app: &AppHandle) {
     tray::computer(app);
     let mut consent = app
         .dialog()
-        .message("Bots you allow in settings can access your files and request to run commands as your desktop account. Choose Stop bots now in the tray to turn sharing off and cancel active requests.")
+        .message("Bots you allow in settings can access your files, take screenshots, and request to run commands or control your screen as your desktop account. Choose Stop bots now in the tray to turn sharing off and cancel active requests.")
         .title("Let bots use this computer?")
         .buttons(MessageDialogButtons::OkCancelCustom("Allow".into(), "Cancel".into()));
     if let Some(parent) = window::main(app) {
@@ -473,6 +518,7 @@ fn jitter(attempt: u32) -> Duration {
 enum Job {
     File(JoinHandle<()>),
     Command(Option<oneshot::Sender<()>>),
+    Screen(Option<oneshot::Sender<()>>),
 }
 
 struct Operation {
@@ -507,6 +553,7 @@ impl Pending {
         let app = app.clone();
         let (cancel, cancelled) = oneshot::channel();
         let is_command = matches!(&request, Request::Command(_));
+        let is_screen = matches!(&request, Request::ScreenInput(_));
         let command_slot = if is_command {
             let state = app.state::<Desktop>();
             let sharing = state.computer.switch.lock().unwrap();
@@ -547,6 +594,14 @@ impl Pending {
             let frame = if with_sharing(&|| Ok(())).is_ok() {
                 let job = async {
                     match request {
+                        Request::ScreenCapture { run_id } => {
+                            screen::capture(&app, run_id, &mut rx, &tx).await
+                        }
+                        Request::ScreenInput(request) => {
+                            screen::input(&app, request_id, request, &mut rx, &tx, cancelled).await
+                        }
+                        Request::ScreenEnd { run_id } => screen::end(&app, &run_id).await,
+                        Request::ScreenWatch { run_id } => screen::watch(&app, &run_id).await,
                         Request::Command(request) => {
                             let (slot, stopped) =
                                 command_slot.expect("command slot reserved before spawn");
@@ -636,6 +691,8 @@ impl Pending {
                 output,
                 job: if is_command {
                     Job::Command(Some(cancel))
+                } else if is_screen {
+                    Job::Screen(Some(cancel))
                 } else {
                     Job::File(task)
                 },
@@ -656,7 +713,7 @@ impl Pending {
 
     fn cancel(&mut self, id: &str) {
         if let Some(operation) = self.0.get_mut(id) {
-            if let Job::Command(cancel) = &mut operation.job {
+            if let Job::Command(cancel) | Job::Screen(cancel) = &mut operation.job {
                 *operation.active.lock().unwrap() = false;
                 if let Some(cancel) = cancel.take() {
                     let _ = cancel.send(());
@@ -779,6 +836,7 @@ fn connect(
             files: Some(true),
             commands: Some(true),
             parity: Some(true),
+            screen: Some(true),
         },
     )
     .is_err()
@@ -787,6 +845,7 @@ fn connect(
     }
     let mut acknowledged = None::<Instant>;
     let mut received = Instant::now();
+    let _screen = screen::StopOnDisconnect(app);
     let mut pending = Pending::default();
     loop {
         if !valid() {

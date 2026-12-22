@@ -25,6 +25,35 @@ export interface ComputerConnections {
 }
 
 export function createUserComputerService(db: Db, sockets?: ComputerConnections) {
+  const screenSessions = new Map<string, { close(): Promise<void> }>();
+  const sessionKey = (scope: UserComputerRun, computerId: string) => `${scope.userId}:${scope.botId}:${scope.threadId}:${scope.runId}:${computerId}`;
+
+  function watchScreen(scope: UserComputerRun, computerId: string, connection: ComputerConnection) {
+    const key = sessionKey(scope, computerId);
+    const existing = screenSessions.get(key);
+    if (existing) return existing;
+    const close = async () => {
+      if (screenSessions.get(key) !== session) return;
+      clearInterval(timer);
+      screenSessions.delete(key);
+      for await (const _ of connection.request({ type: "screen.end", runId: scope.runId }, AbortSignal.timeout(5_000))) {
+        // Drain the terminal response.
+      }
+    };
+    let checking = false;
+    const timer = setInterval(() => {
+      if (checking) return;
+      checking = true;
+      void (async () => {
+        if (!connection.enabled || !await eligibleUserComputerRun(db, scope, true, true)) await close();
+      })().catch(close).catch(() => {}).finally(() => { checking = false; });
+    }, 2_000);
+    timer.unref();
+    const session = { close };
+    screenSessions.set(key, session);
+    return session;
+  }
+
   return {
     async list(userId: string) {
       return { computers: (await listUserComputers(db, userId)).map((row) => ({
@@ -51,7 +80,7 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
       if (!presence) throw new UserComputerNotFoundError();
       const { sharingOff } = presence;
       const eligible = request?.type !== "command.run" && !signal.aborted &&
-        await eligibleUserComputerRun(db, scope, !!request && request.type !== "ping");
+        await eligibleUserComputerRun(db, scope, !!request && request.type !== "ping", request?.type.startsWith("screen."));
       const connection = sockets && presence.connected && presence.apiInstanceId === sockets.instanceId && presence.connectionId
         ? sockets.get(computerId, presence.connectionId) : undefined;
       async function* frames(): AsyncGenerator<UserComputerFrame> {
@@ -60,7 +89,20 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
           yield* commandFrames(db, scope, computerId, request, signal, connection, sharingOff);
           return;
         }
-        if (!eligible) {
+        if (request?.type === "screen.end") {
+          await screenSessions.get(sessionKey(scope, computerId))?.close();
+          yield { type: "screen.session", state: "ended", reason: "run_ended" };
+          return;
+        }
+        if (request?.type === "screen.watch") {
+          if (!eligible) yield { type: "error", code: "denied" };
+          else if (!connection?.enabled) yield { type: "error", code: "offline" };
+          else yield* connection.request({ type: "screen.watch", runId: scope.runId }, signal);
+          return;
+        }
+        const screenGrant = request?.type === "screen.input" && eligible
+          ? await userComputerCommandGrant(db, scope) : undefined;
+        if (!eligible || (request?.type === "screen.input" && !screenGrant)) {
           if (request) await auditUserComputerRequest(db, scope, computerId, request, "denied", 0);
           yield { type: "error", code: "denied" };
           return;
@@ -87,22 +129,35 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
             yield part;
           }
         });
+        const session = request.type === "screen.input" || request.type === "screen.capture"
+          ? watchScreen(scope, computerId, connection) : undefined;
+        const stopScreen = () => { void session?.close().catch(() => {}); };
+        if (request.type === "screen.input") signal.addEventListener("abort", stopScreen, { once: true });
         try {
-          if (signal.aborted) return;
+          if (signal.aborted) {
+            if (request.type === "screen.input") stopScreen();
+            return;
+          }
           const owner = { userId: scope.userId, botId: scope.botId };
           const desktopRequest = request.type === "command.output" || request.type === "command.stop"
-            ? { ...request, owner } : request;
+            ? { ...request, owner }
+            : request.type === "screen.input" ? { ...request, ...screenGrant!, runId: scope.runId }
+            : request.type === "screen.capture" ? { ...request, runId: scope.runId }
+            : request;
           for await (const frame of connection.request(desktopRequest, signal, tracked)) {
             if (frame.type === "data") {
               bytes += Buffer.from(frame.chunk, "base64").length;
-            } else {
+            } else if (frame.type !== "screen.image.chunk" && (frame.type !== "screen.session" || frame.state === "ended")) {
               if ("bytes" in frame) bytes = frame.bytes;
-              await auditUserComputerRequest(db, scope, computerId, request, frame.type === "error" ? (frame.code === "denied" ? "denied" : "failed") : "completed", bytes, frame);
+              await auditUserComputerRequest(db, scope, computerId, request, frame.type === "screen.session" ? (frame.reason === "denied" || frame.reason === "portal_denied" ? "denied" : "failed")
+                : frame.type === "error" ? (frame.code === "denied" || frame.code === "portal_denied" ? "denied" : "failed") : "completed", bytes, frame);
               recorded = true;
             }
             yield frame;
           }
         } finally {
+          signal.removeEventListener("abort", stopScreen);
+          if (!recorded && request.type === "screen.input") stopScreen();
           if (!recorded) await auditUserComputerRequest(db, scope, computerId, request, signal.aborted ? "cancelled" : "failed", bytes);
         }
       }

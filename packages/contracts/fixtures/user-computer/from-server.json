@@ -23,5 +23,9 @@
   {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.move","path":"~/old","target":"~/drafts/new","overwrite":false,"createParents":true}},
   {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.run","command":"printf sample","background":true,"confirm":false,"botName":"Sample bot","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"}}},
   {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.output","processId":"33333333-3333-4333-8333-333333333333","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"},"since":1}},
-  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.stop","processId":"33333333-3333-4333-8333-333333333333","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"}}}
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.stop","processId":"33333333-3333-4333-8333-333333333333","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"}}},
+  {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.capture", "runId": "44444444-4444-4444-8444-444444444444"}},
+  {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.input", "runId": "44444444-4444-4444-8444-444444444444", "botName": "Sample bot", "confirm": true, "action": {"kind": "click", "x": 0, "y": 0}}},
+  {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.watch", "runId": "44444444-4444-4444-8444-444444444444"}},
+  {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.end", "runId": "44444444-4444-4444-8444-444444444444"}}
 ]

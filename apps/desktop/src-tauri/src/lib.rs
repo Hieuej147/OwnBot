@@ -14,6 +14,7 @@ mod notify;
 mod origin;
 mod pairing;
 mod patch;
+mod screen;
 mod tray;
 mod ui;
 mod updates;
@@ -44,6 +45,7 @@ struct Desktop {
     computer_revoked: Notify,
     computer: computer::Computer,
     commands: commands::Commands,
+    screen: screen::Screen,
     quit_pairing: Notify,
     return_route: Mutex<Option<pairing::ReturnRoute>>,
     handoff_navigation: Mutex<Option<Url>>,
@@ -156,6 +158,7 @@ pub fn run() {
                 computer_revoked: Notify::new(),
                 computer: computer::Computer::default(),
                 commands: commands::Commands::default(),
+                screen: screen::Screen::default(),
                 quit_pairing: Notify::new(),
                 return_route: Mutex::new(None),
                 handoff_navigation: Mutex::new(None),

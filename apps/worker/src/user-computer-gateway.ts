@@ -27,7 +27,7 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
     }));
     if (Buffer.byteLength(header) > USER_COMPUTER_MAX_MESSAGE_BYTES) throw new UserComputerError("invalid_data");
     const close = new AbortController();
-    const streaming = command?.type === "files.upload" || command?.type === "files.download" || command?.type === "command.run";
+    const streaming = command?.type === "files.upload" || command?.type === "files.download" || command?.type === "command.run" || command?.type.startsWith("screen.");
     const idle = fileTransferIdle(AbortSignal.any([signal, close.signal]), streaming ? undefined : 20_000);
     async function* outgoing() {
       const encode = new TextEncoder();

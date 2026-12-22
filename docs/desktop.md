@@ -39,7 +39,7 @@ An eligible bot can run shell commands on your computer as your desktop account.
 
 By default, each command opens a local OwnBot approval window with the bot name, command, and working directory. Select **Run** to approve it. **Deny**, Escape, closing the window, or letting the 60-second countdown expire refuses the command. If several commands need approval, the desktop shows their dialogs one at a time.
 
-In the bot's **Sandbox** settings, turn on **Can use my computer** to reveal **Run commands on my computer without asking**. The second switch starts off. Turning it on lets the bot run commands under your desktop account without the local prompt. OwnBot Desktop shows command notifications, and your OwnBot rules can still block a command. Turning the computer grant off also resets the command setting.
+In the bot's **Sandbox** settings, turn on **Can use my computer** to reveal **Run commands and control the screen without asking**. The second switch starts off. Turning it on lets the bot run commands under your desktop account and start screen control without the local OwnBot prompt. OwnBot Desktop shows command notifications, and your OwnBot rules can still block a command. Turning the computer grant off also resets the command setting.
 
 | Tool | What it does |
 | --- | --- |
@@ -48,6 +48,16 @@ In the bot's **Sandbox** settings, turn on **Can use my computer** to reveal **R
 | `my_computer_command_stop` | Stop this bot's background command by process ID. |
 
 Background commands can run after the chat turn finishes, for up to 12 hours. Their process IDs and output belong to the person and bot that started them. The tray shows **Running bot commands: N** and **Stop all**. **Stop bots now**, signing out, and quitting the app also stop background process groups.
+
+## Screenshot and screen control
+
+Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals. The target is KDE Plasma 6.8 with xdg-desktop-portal 1.22 and one monitor. Give the bot **Can use my computer**, turn on computer sharing in the tray, and ask in a chat or address the bot directly in a group. A bot can inspect the screenshot and click, double-click, type, press key combinations, scroll, drag, or move the pointer. Coordinates refer to the screenshot shown in chat, whose longest side is at most 1568 pixels.
+
+The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. The screenshot becomes a chat artifact so you can open it at full size. Audit records store screen actions, coordinates, key names, and typed character counts.
+
+On the first input action of a run, OwnBot Desktop shows the bot name and a 60-second approval dialog. Choose **Run** to allow control for that run. **Deny**, Escape, closing the dialog, or expiration refuses control. KDE may also show a dialog to allow keyboard and pointer control and share a monitor. OwnBot Desktop keeps the portal restore token in its local configuration so KDE can reuse the permission it granted.
+
+The tray displays **Bot is controlling the screen** while a session is active. Moving the mouse or using the keyboard after Wayland's idle detector has armed ends the session. Choose **Stop bots now** in the tray to stop immediately and disable sharing. The registered OwnBot shortcut also stops screen control. Control ends when the run finishes, you sign out, or OwnBot Desktop quits. On a compositor without Wayland idle notifications, use the tray or the registered shortcut.
 
 ## Stop or remove the connection
 

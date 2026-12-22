@@ -18,7 +18,7 @@ import {
   TEACH_PROTECTED_INPUT_TOOL,
   TASK_TOOLS,
   WEB_SEARCH_TOOL,
-  USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_STOP_TOOL,
+  USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_STOP_TOOL, isUserComputerScreenAction,
   desktopDocumentPath,
   effectiveSandboxCommands,
   workspaceUploadPath,
@@ -202,7 +202,7 @@ export async function decideAction(input: DecideInput): Promise<PolicyDecision> 
   }
 
   if (nativeWebRead) return decided("allow", "default", "The provider is reading public web information.");
-  if (policy.preferences.askBeforeChanges && context.intent !== "read" && context.tool !== USER_COMPUTER_COMMAND_TOOL && context.tool !== USER_COMPUTER_STOP_TOOL) {
+  if (policy.preferences.askBeforeChanges && context.intent !== "read" && context.tool !== USER_COMPUTER_COMMAND_TOOL && context.tool !== USER_COMPUTER_STOP_TOOL && !isUserComputerScreenAction(context.tool)) {
     return decided("ask", "ask_before_changes", "You asked to review changes before they happen.", null, review);
   }
   if (context.nativeProviderTool && context.tool === "write_file" && context.intent === "write") {
@@ -231,5 +231,5 @@ export function offeredToModel(policy: Policy, context: RuleTarget, mode: ToolPo
   // "Ask every time" asks whatever the default, as decideAction does.
   return isRichUiTool(context.tool) || context.tool === ATTACH_FILES_TOOL || context.tool === "browser_act" || context.tool === RECALL_MEMORY_TOOL ||
     context.tool === SECRET_REQUEST_TOOL || context.tool === FORGET_SECRET_TOOL || commands === "ask" || mode !== "rules" ||
-    (policy.preferences.askBeforeChanges && context.intent !== "read" && context.tool !== USER_COMPUTER_COMMAND_TOOL && context.tool !== USER_COMPUTER_STOP_TOOL);
+    (policy.preferences.askBeforeChanges && context.intent !== "read" && context.tool !== USER_COMPUTER_COMMAND_TOOL && context.tool !== USER_COMPUTER_STOP_TOOL && !isUserComputerScreenAction(context.tool));
 }

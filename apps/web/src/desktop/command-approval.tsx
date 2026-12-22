@@ -4,6 +4,7 @@ import { Button } from "../components/ui/button";
 
 interface CommandDetails {
   botName: string;
+  screen: boolean;
   command: string;
   cwd: string;
   env: Record<string, string>;
@@ -51,17 +52,20 @@ export function CommandApproval() {
       if (event.key === "Enter" || event.key === "Escape") event.preventDefault();
       if (event.key === "Escape") void decide(false);
     }} tabIndex={-1}>
-      <AuthScreen title="Run this command?" description={details ? `${details.botName} wants to run a command on your computer.` : undefined}
+      <AuthScreen title={details?.screen ? "Control your screen?" : "Run this command?"}
+        description={details ? `${details.botName} ${details.screen ? "wants to control your screen." : "wants to run a command on your computer."}` : undefined}
         className="desktop-screen py-3 sm:py-3" brand={<BrandAvatar motion="waiting" compact />}>
         {details && <div className="space-y-3">
-          <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted p-3 font-mono text-sm">{details.command}</pre>
-          <p className="break-all text-xs text-muted-foreground">Working directory <code>{details.cwd}</code></p>
-          {Object.keys(details.env).length > 0 && <details className="text-xs">
-            <summary>Environment</summary>
-            <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2">
-              {Object.entries(details.env).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join("\n")}
-            </pre>
-          </details>}
+          {!details.screen && <>
+            <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-muted p-3 font-mono text-sm">{details.command}</pre>
+            <p className="break-all text-xs text-muted-foreground">Working directory <code>{details.cwd}</code></p>
+            {Object.keys(details.env).length > 0 && <details className="text-xs">
+              <summary>Environment</summary>
+              <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2">
+                {Object.entries(details.env).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join("\n")}
+              </pre>
+            </details>}
+          </>}
           <div className="flex items-center gap-2">
             <span className="grid size-10 place-items-center rounded-full"
               style={{ background: `conic-gradient(var(--primary) ${seconds * 6}deg, var(--muted) 0deg)` }}
@@ -74,7 +78,7 @@ export function CommandApproval() {
             </div>
           </div>
         </div>}
-        {error && <p role="alert" className="text-sm text-destructive">The approval dialog could not load. Close it to deny the command.</p>}
+        {error && <p role="alert" className="text-sm text-destructive">The approval dialog could not load. Close it to deny the request.</p>}
       </AuthScreen>
     </div>
   );

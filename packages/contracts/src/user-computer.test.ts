@@ -111,3 +111,42 @@ test("validates desktop parity request bounds and keeps process ownership host-o
   expect(UserComputerFrameSchema.safeParse({ type: "files.search", count: -1, nextCursor: null, entries: [] }).success).toBe(false);
   expect(UserComputerFrameSchema.safeParse({ type: "command.unknown", processId }).success).toBe(false);
 });
+
+test("validates screenshot coordinates, input actions and host-only session fields", () => {
+  const request = { type: "screen.input", action: { kind: "click", x: 1567, y: 0, double: true } };
+  const metadata = { runId: crypto.randomUUID(), botName: "Sample bot", confirm: true };
+  expect(UserComputerWorkerRequestSchema.parse(request)).toEqual(request);
+  expect(UserComputerWorkerRequestSchema.safeParse({ ...request, ...metadata }).success).toBe(false);
+  expect(UserComputerRequestSchema.safeParse({ ...request, ...metadata }).success).toBe(true);
+  for (const action of [
+    { kind: "click", x: 1568, y: 0 },
+    { kind: "click", x: 1, y: -1 },
+    { kind: "move_pointer", x: 1.5, y: 1 },
+    { kind: "scroll", x: 0, y: 0, dx: 2001, dy: 0 },
+    { kind: "drag", from: { x: 0, y: 1, extra: true }, to: { x: 1, y: 1 } },
+    { kind: "type", text: "x".repeat(4097) },
+    { kind: "type", text: "\uD800" },
+    { kind: "type", text: "\0" },
+    { kind: "key", keys: [] },
+    { kind: "key", keys: ["ctrl+ctrl+s"] },
+    { kind: "key", keys: ["s+ctrl"] },
+    { kind: "key", keys: ["ctrl+F13"] },
+    { kind: "key", keys: ["ctrl+s\n"] },
+  ]) expect(UserComputerWorkerRequestSchema.safeParse({ ...request, action }).success).toBe(false);
+  expect(UserComputerWorkerRequestSchema.safeParse({ ...request, action: { kind: "key", keys: ["ctrl+shift+s", "F12"] } }).success).toBe(true);
+  expect(UserComputerRequestSchema.safeParse({ ...request, ...metadata, extra: true }).success).toBe(false);
+  expect(UserComputerWorkerRequestSchema.safeParse({ type: "screen.capture", interactive: true }).success).toBe(false);
+});
+
+test("bounds screenshot frames and accepts only known session reasons", () => {
+  const image = { type: "screen.image", width: 1568, height: 882, screenWidth: 1920, screenHeight: 1080, bytes: 1024 };
+  expect(UserComputerFrameSchema.safeParse(image).success).toBe(true);
+  for (const frame of [
+    { ...image, width: 1569 }, { ...image, height: 0 }, { ...image, screenWidth: 32769 },
+    { ...image, bytes: 12 * 1024 * 1024 + 1 }, { ...image, data: "YWJj" },
+    { type: "screen.image.chunk", seq: 0, chunk: "not-base64" },
+    { type: "screen.image.chunk", seq: -1, chunk: "YWJj" },
+    { type: "screen.session", state: "active", reason: "unknown" },
+    { type: "screen.session", state: "ended", text: "sample" },
+  ]) expect(UserComputerFrameSchema.safeParse(frame).success).toBe(false);
+});

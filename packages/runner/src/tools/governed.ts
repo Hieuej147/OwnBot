@@ -32,7 +32,7 @@ import {
   type RunLease,
   type ToolPolicyMode,
   TOOL_RESULT_MAX_BYTES,
-  USER_COMPUTER_TOOLS,
+  USER_COMPUTER_TOOLS, USER_COMPUTER_SCREENSHOT_TOOL,
   type ToolCallErrorCode,
   storedCallTarget,
 } from "@ownbot/contracts";
@@ -403,6 +403,14 @@ export function cliToolResult(tool: string, result: unknown): ToolOutcome {
       const note = typeof resourceNote === "string" ? `\n${redactCliOutput(resourceNote).slice(0, 1024)}` : "";
       return { content: `Desktop screenshot (${width} × ${height} pixels).${note}`, image: { data, mimeType } };
     }
+  }
+  if (tool === USER_COMPUTER_SCREENSHOT_TOOL && result && typeof result === "object" && "image" in result && typeof result.image === "string") {
+    const { image: data, ...details } = result as { image: string; width: number; height: number; screenWidth: number; screenHeight: number };
+    return {
+      ...cliJsonOutcome(details),
+      providerText: `Screenshot ${details.width} × ${details.height} pixels from a ${details.screenWidth} × ${details.screenHeight} screen. Use screenshot pixel coordinates for input.`,
+      image: { data, mimeType: "image/png" },
+    };
   }
   if (isRichUiTool(tool) && result && typeof result === "object" && "retriesLeft" in result) {
     return cliJsonOutcome(result, "invalid_arguments");

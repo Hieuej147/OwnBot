@@ -445,6 +445,7 @@ pub(crate) async fn run(app: AppHandle) {
     }
     crate::computer::stop(&app, false);
     state.commands.drain().await;
+    crate::screen::drain(&app).await;
     state.downloads.cleanup();
     app.exit(0);
 }

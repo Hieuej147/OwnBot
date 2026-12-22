@@ -48,11 +48,21 @@ In a chat or direct group turn you start, a bot you own can use the following to
 | `my_computer_run_command` | Foreground output and exit status, or a background process ID. |
 | `my_computer_command_output` and `my_computer_command_stop` | Paged output and status for a background process, or a request to stop its group. |
 
-For each command, the desktop normally presents a local approval window showing the bot, command, working directory, and 60-second countdown. **Run** starts it in your login shell, using your home directory by default. **Deny**, Escape, closing the window, and an expired countdown all refuse it. The chat shows whether the desktop is waiting for approval, then streams stdout, stderr, and the exit code. The optional per-bot **Run commands on my computer without asking** setting appears with an active grant for a bot you own. It starts off. Desktop notifications report completed or denied commands, including commands run with that setting on.
+For each command, the desktop normally presents a local approval window showing the bot, command, working directory, and 60-second countdown. **Run** starts it in your login shell, using your home directory by default. **Deny**, Escape, closing the window, and an expired countdown all refuse it. The chat shows whether the desktop is waiting for approval, then streams stdout, stderr, and the exit code. The optional per-bot **Run commands and control the screen without asking** setting appears with an active grant for a bot you own. It starts off. Desktop notifications report completed or denied commands, including commands run with that setting on.
 
 Choose **Stop bots now** to cancel active requests and turn sharing off until you enable it again. It dismisses pending command approvals and stops active foreground and background process groups. The tray also shows the background command count and a **Stop all** action. Background commands can run for up to 12 hours and end on sign-out or quit. Receiving a file uses a temporary file beside the destination and checks its size and SHA-256 before publishing it. Removing the computer or revoking its device key ends the connection and requires a new desktop sign-in.
 
 The client uses an outbound WebSocket authenticated by the same device key as desktop sign-in. See the [desktop guide](../../docs/desktop.md) for user steps.
+
+## Screenshot and screen control
+
+Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals. The target is KDE Plasma 6.8 with xdg-desktop-portal 1.22 and one monitor. Give the bot **Can use my computer**, turn on computer sharing in the tray, and ask in a chat or address the bot directly in a group. A bot can inspect the screenshot and click, double-click, type, press key combinations, scroll, drag, or move the pointer. Coordinates refer to the screenshot shown in chat, whose longest side is at most 1568 pixels.
+
+The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. The screenshot becomes a chat artifact so you can open it at full size. Audit records store screen actions, coordinates, key names, and typed character counts.
+
+On the first input action of a run, OwnBot Desktop shows the bot name and a 60-second approval dialog. Choose **Run** to allow control for that run. **Deny**, Escape, closing the dialog, or expiration refuses control. KDE may also show a dialog to allow keyboard and pointer control and share a monitor. OwnBot Desktop keeps the portal restore token in its local configuration so KDE can reuse the permission it granted.
+
+The tray displays **Bot is controlling the screen** while a session is active. Moving the mouse or using the keyboard after Wayland's idle detector has armed ends the session. Choose **Stop bots now** in the tray to stop immediately and disable sharing. The registered OwnBot shortcut also stops screen control. Control ends when the run finishes, you sign out, or OwnBot Desktop quits. On a compositor without Wayland idle notifications, use the tray or the registered shortcut.
 
 ## Security
 
