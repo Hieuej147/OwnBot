@@ -12,7 +12,7 @@ From the repository root, with workspace dependencies already available, run:
 pnpm --filter @ownbot/desktop dev
 ```
 
-Choose the deployment address that serves both the web app and `/health`. Select **Check connection**, then **Continue** once the server responds. If your server becomes unavailable during launch, OwnBot retries while its window is visible. Select **Retry** to reconnect now or **Change server** to connect to another deployment.
+Choose the deployment address that serves both the web app and `/health`. If the app says **This server needs an update**, update your OwnBot deployment and select **Retry**. Select **Check connection**, then **Continue** once the server responds. If your server becomes unavailable during launch, OwnBot retries while its window is visible. Select **Retry** to reconnect now or **Change server** to connect to another deployment.
 
 To build just the bundled screens, run `pnpm --filter @ownbot/desktop build:ui` from the repository root. The command builds the desktop entry in `apps/web` and writes it to `apps/desktop/dist`. The Tauri dev and build commands run the same frontend build.
 
@@ -35,7 +35,9 @@ You have five minutes to complete approval. Select **Cancel** in the desktop win
 
 With a device key from provider sign-in, select **Let bots use this computer** in the tray and confirm in the local dialog. Sharing starts off on app launch. The tray reports whether sharing is off, offline, or connected. In **Settings → Devices → Your computers**, you can see the connection and remove the computer. Turn on **Can use my computer** for each bot you want to grant access.
 
-R2 keeps a live connection and supports an internal ping. R3 and R4 introduce file and command operations. Use **Stop bots now** to cancel requests and turn sharing off until you enable it again. Removing the computer or revoking its device key ends the connection and requires a new desktop sign-in.
+In a chat or direct group turn you start, a bot you own can list files, read text or binary ranges, write small files, and copy whole files between your computer and the OwnBot artifact store. Paths include absolute paths and paths starting with `~/`. The app follows symlinks and uses the permissions of your desktop account. Writes and transfers show a local desktop notification.
+
+Choose **Stop bots now** to cancel active requests and turn sharing off until you enable it again. Receiving a file uses a temporary file beside the destination and checks its size and SHA-256 before publishing it. Removing the computer or revoking its device key ends the connection and requires a new desktop sign-in.
 
 The client uses an outbound WebSocket authenticated by the same device key as desktop sign-in. See the [desktop guide](../../docs/desktop.md) for user steps.
 

@@ -4,9 +4,13 @@ use reqwest::{header, Method, Url};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     Unauthorized,
+    Missing,
+    MethodNotAllowed,
     Failed,
+    InvalidResponse,
 }
 
 pub(crate) struct Request<'a> {
@@ -40,7 +44,9 @@ impl Body {
         let mut response = match self {
             Self::Network(response) => response,
             #[cfg(test)]
-            Self::Fake(value) => return serde_json::from_value(value).map_err(|_| Error::Failed),
+            Self::Fake(value) => {
+                return serde_json::from_value(value).map_err(|_| Error::InvalidResponse)
+            }
         };
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| Error::Failed)? {
@@ -49,7 +55,7 @@ impl Body {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| Error::Failed)
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
     }
 }
 
@@ -75,6 +81,20 @@ impl Client {
     }
 }
 
+pub(crate) fn check_status(status: reqwest::StatusCode) -> Result<(), Error> {
+    if status.is_success() {
+        return Ok(());
+    }
+    #[cfg(debug_assertions)]
+    eprintln!("OwnBot desktop HTTP status {}", status.as_u16());
+    match status.as_u16() {
+        401 => Err(Error::Unauthorized),
+        404 => Err(Error::Missing),
+        405 => Err(Error::MethodNotAllowed),
+        _ => Err(Error::Failed),
+    }
+}
+
 impl HttpClient for Client {
     fn send<'a>(&'a self, request: Request<'a>) -> ResponseFuture<'a> {
         Box::pin(async move {
@@ -91,11 +111,30 @@ impl HttpClient for Client {
                 builder = builder.json(&json);
             }
             let response = builder.send().await.map_err(|_| Error::Failed)?;
-            match response.status() {
-                reqwest::StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
-                status if status.is_success() => Ok(Body::Network(response)),
-                _ => Err(Error::Failed),
-            }
+            check_status(response.status())?;
+            Ok(Body::Network(response))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_http_failures_without_request_details() {
+        for (status, expected) in [
+            (401, Err(Error::Unauthorized)),
+            (404, Err(Error::Missing)),
+            (405, Err(Error::MethodNotAllowed)),
+            (500, Err(Error::Failed)),
+            (503, Err(Error::Failed)),
+            (200, Ok(())),
+        ] {
+            assert_eq!(
+                check_status(reqwest::StatusCode::from_u16(status).unwrap()),
+                expected
+            );
+        }
     }
 }

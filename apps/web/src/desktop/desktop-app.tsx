@@ -193,8 +193,9 @@ export function DesktopApp({ bridge }: { bridge: DesktopBridge }) {
       description = details?.sessionStatus;
       avatar = "done";
       break;
+    case "updateRequired":
     case "offline":
-      title = "Server unavailable";
+      title = step === "updateRequired" ? "This server needs an update" : "Server unavailable";
       description = details?.sessionStatus;
       avatar = "failed";
       content = <div className="flex flex-wrap justify-center gap-2">

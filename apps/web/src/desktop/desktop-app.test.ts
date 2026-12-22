@@ -231,3 +231,19 @@ test("About shows version and updates and delegates the release page to the open
   await click(button(screen, "Back"));
   expect(title(screen)).toBe("Sign in");
 });
+
+test("an older server shows the update screen with retry and change server", async () => {
+  const { bridge, update } = fake({
+    serverOrigin: origin, phase: "updateRequired", sessionStatus: "Update the OwnBot server to use the desktop app.",
+  });
+  const screen = await show(bridge);
+  expect(title(screen)).toBe("This server needs an update");
+  expect(screen.textContent).toContain("Update the OwnBot server");
+  expect(avatar(screen)).toBe("failed");
+  expect(screen.textContent).not.toContain("Sign in");
+  await click(button(screen, "Retry"));
+  expect(bridge.retryLoad).toHaveBeenCalledWith(false);
+  await act(async () => update({ phase: "updateRequired" }));
+  await click(button(screen, "Change server"));
+  expect(title(screen)).toBe("Choose server");
+});

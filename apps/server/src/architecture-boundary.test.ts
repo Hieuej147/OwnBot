@@ -52,7 +52,8 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   mobile: ["contracts", "client-core"],
   // The desktop shell is Rust plus a small local UI; it uses no workspace package.
   desktop: [],
-  testkit: ["core", "contracts", "db", "adapter-kit", "adapters", "runner", "server", "web", "client-core"],
+  // The desktop e2e fixture drives a real run worker through the worker computer gateway.
+  testkit: ["core", "contracts", "db", "adapter-kit", "adapters", "runner", "server", "web", "client-core", "worker"],
   // Sandbox deployables depend only on shared wire contracts.
   supervisor: ["contracts"],
   "agent-computer": ["contracts"],

@@ -1,8 +1,9 @@
+import { AuthConfigResponseSchema } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { Hono } from "hono";
 import { expect, test, vi } from "vitest";
 import { createApp } from "../app.ts";
-import { actorRoutes, trustedOriginOnly, type AppAuth } from "./app-auth.ts";
+import { actorRoutes, publicAuthRoutes, trustedOriginOnly, type AppAuth } from "./app-auth.ts";
 import { guardHostResources, MEMBER_ROUTES } from "./host-resources.ts";
 import { mapHttpError } from "../http/errors.ts";
 import { threadRoutes } from "../routes/threads.ts";
@@ -11,6 +12,16 @@ import type { PeopleService } from "../services/people.ts";
 import { ThreadError, type ThreadService } from "../services/threads.ts";
 
 const db = {} as Db;
+
+test("auth config advertises the desktop routes and still accepts older server payloads", async () => {
+  const app = publicAuthRoutes({ mode: "single_user", trustedOrigins: ["http://localhost:3000"] }, db, () => {});
+  const reply = await app.request("/auth-config");
+  expect(reply.status).toBe(200);
+  expect(AuthConfigResponseSchema.parse(await reply.json())).toEqual({
+    mode: "single_user", desktop: { webSession: true, computers: true },
+  });
+  expect(AuthConfigResponseSchema.parse({ mode: "single_user" })).toEqual({ mode: "single_user" });
+});
 
 test("a member can leave only as their authenticated actor", async () => {
   const leave = vi.fn(async () => {});

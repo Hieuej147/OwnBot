@@ -25,7 +25,7 @@ import { useAttachmentDraft } from "../../lib/chat/attachment-drafts";
 import { fileSize } from "../../lib/files/preview";
 
 type DraftFiles = ReturnType<ReturnType<typeof useAttachmentDraft>["take"]>;
-const pickerAccept = [...ARTIFACT_MEDIA_TYPES, ...ARTIFACT_FILE_EXTENSIONS].join(",");
+const pickerAccept = [...ARTIFACT_MEDIA_TYPES.filter((mediaType) => mediaType !== "application/octet-stream"), ...ARTIFACT_FILE_EXTENSIONS].join(",");
 
 /**
  * Asks before a message is sent while the bot waits for an approval: sending it cancels the

@@ -29,3 +29,45 @@ export function createUserComputerVerifier(key: string, now = Date.now) {
     return true;
   };
 }
+
+/** Read bounded NDJSON lines independent of the HTTP chunk boundaries. */
+export async function* userComputerLines(
+  body: ReadableStream<Uint8Array>, maxLineBytes: number, signal: AbortSignal,
+): AsyncGenerator<string> {
+  const reader = body.getReader();
+  const abort = () => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener("abort", abort, { once: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const parts: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      if (done) {
+        if (bytes !== 0) throw new Error("Incomplete computer stream");
+        return;
+      }
+      let start = 0;
+      while (start < value.length) {
+        const newline = value.indexOf(10, start);
+        const end = newline < 0 ? value.length : newline;
+        const part = value.subarray(start, end);
+        bytes += part.length;
+        if (bytes > maxLineBytes) throw new Error("Computer frame exceeds the message limit");
+        if (part.length) parts.push(part);
+        if (newline < 0) break;
+        const line = decoder.decode(Buffer.concat(parts, bytes));
+        bytes = 0;
+        parts.length = 0;
+        yield line;
+        start = end + 1;
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", abort);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}

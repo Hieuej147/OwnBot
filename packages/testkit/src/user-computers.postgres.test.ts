@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
+import { FakeArtifactStore } from "@ownbot/adapters";
 import { once } from "node:events";
-import { HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerListSchema } from "@ownbot/contracts";
+import { defaultPolicy, ExecutionIntentSchema, HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerListSchema } from "@ownbot/contracts";
 import {
-  auditEvents, clearUserComputerPresence, createBot, createThread, hostBotGrants, runs, users, type Db,
+  artifacts, auditEvents, claimRunLease, clearUserComputerPresence, eligibleUserComputerRun, listUserComputers, createBot, createThread, hostBotGrants, runs, users, type Db,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp, createAppAuth } from "@ownbot/server";
@@ -11,7 +13,10 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createComputerSockets } from "../../../apps/server/src/http/user-computer-socket.ts";
 import { computerSocketFixture } from "../../../apps/server/src/http/user-computer.test-helper.ts";
 import { createHttpUserComputerGateway } from "../../../apps/worker/src/user-computer-gateway.ts";
-import { asUser, signInAs } from "./harness.ts";
+import { asUser, askBeforeChanges, signInAs } from "./harness.ts";
+import { createActionGateway, createDbAuditStore, createDbPolicySource } from "@ownbot/runner/gateway/gateway.ts";
+import { createToolRegistry, governedTools, isApprovalPending, runTools } from "@ownbot/runner/tools/governed.ts";
+import { userComputerForRun } from "@ownbot/runner/services/user-computer-gateway.ts";
 import { TEST_AUTH_SECRET } from "./test-auth-env.ts";
 
 const origin = "https://ownbot.example.test";
@@ -167,4 +172,77 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
     live.ws.send("x".repeat(USER_COMPUTER_MAX_MESSAGE_BYTES + 1));
     expect(await live.closed).toEqual({ closed: 1009 });
   });
+  test("governs desktop effects and stores an uploaded file for the run owner and thread", async () => {
+    const desktop = await device(member);
+    const bot = await createBot(db, { userId: member, name: "File bot", memberPrivate: true });
+    const thread = await createThread(db, { userId: member, botId: bot.id });
+    const scope = { userId: member, botId: bot.id, threadId: thread.id, runId: crypto.randomUUID(), initiator: "person" as const };
+    const intent = ExecutionIntentSchema.parse({
+      version: 1, initiator: "person", continuesRoutine: false, admitted: true, userMessages: [],
+      resume: null, resumed: [], remote: [],
+      bot: { id: bot.id, runtimeKind: "cli", runtimeEndpointUrl: null, instructions: "", modelId: null,
+        thinkingLevel: null, reasoningDisplay: "off" },
+    });
+    await db.insert(runs).values({ id: scope.runId, threadId: thread.id, status: "queued", initiator: "person", executionIntent: intent });
+    const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000 });
+    if (!lease || typeof lease !== "object") throw new Error("Missing file run lease");
+    expect(await eligibleUserComputerRun(db, scope, true)).toBe(false);
+    await app.request(`/api/bots/${bot.id}/user-computer-grant`, {
+      method: "PUT", headers: headers(member), body: '{"enabled":true}',
+    });
+    expect(await eligibleUserComputerRun(db, scope, true)).toBe(true);
+    expect(await listUserComputers(db, member)).toHaveLength(0);
+
+    const store = new FakeArtifactStore();
+    const registry = createToolRegistry({ attachments: { store, maxBytes: 1 } });
+    const offered = (userComputer?: Parameters<typeof runTools>[0]["userComputer"]) =>
+      runTools({ base: registry, connectors: [], policy: defaultPolicy(), initiator: "person", mode: "always_allow", hasLease: true, userComputer }).offered;
+    expect(offered().has("my_computer_send_file")).toBe(false);
+    const live = await fixture.hello(desktop.key, { files: true });
+    if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Expected desktop to pair");
+    const id = live.result.computerId;
+    const userComputer = { id, gateway: userComputerForRun(createHttpUserComputerGateway(fixture.url, key), scope, intent) };
+    expect(offered(userComputer).has("my_computer_send_file")).toBe(true);
+    await askBeforeChanges(db, member);
+
+    const write = { path: "~/note.txt", mode: "append", encoding: "text", data: "sample" };
+    const send = { path: "~/sample.bin" };
+    const governed = governedTools({
+      db, lease, scope, registry, userComputer,
+      gateway: createActionGateway({ audit: createDbAuditStore(db, lease), policies: createDbPolicySource(db), mode: "always_allow" }),
+      storedArguments: async (call) => JSON.stringify(call === "write" ? write : send),
+    });
+    const outgoing: string[] = [];
+    live.ws.on("message", (raw) => outgoing.push(String(raw)));
+    const approval = await governed.tools.find(({ name }) => name === "my_computer_write_file")!.execute(write, { toolCallId: "write" });
+    expect(isApprovalPending(approval)).toBe(true);
+    expect(outgoing).toEqual([]);
+
+    const response = once(live.ws, "message");
+    const pending = governed.tools.find(({ name }) => name === "my_computer_send_file")!.execute(send, { toolCallId: "send" });
+    const command = JSON.parse(String((await response)[0]));
+    expect(command).toMatchObject({ type: "request", request: { type: "files.upload", path: send.path } });
+    const payload = Buffer.from([0, 255, 97, 10]);
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const reply = (frame: unknown) => live.ws.send(JSON.stringify({ type: "frame", id: command.id, frame }));
+    const ack = once(live.ws, "message");
+    reply({ type: "data", seq: 0, chunk: payload.toString("base64") });
+    expect(JSON.parse(String((await ack)[0]))).toEqual({ type: "ack", id: command.id, seq: 0 });
+    reply({ type: "done", bytes: payload.length, sha256 });
+    const artifact = await pending;
+    const [row] = await db.select().from(artifacts).where(eq(artifacts.userId, member));
+    expect(artifact).toMatchObject({ artifactId: row!.id, sizeBytes: payload.length, name: "sample.bin" });
+    expect(row).toMatchObject({ userId: member, botId: bot.id, sourceThreadId: thread.id, sourceRunId: scope.runId, sha256 });
+    expect(await app.request(`/api/artifacts/${row!.id}/content`, { headers: headers(owner) })).toMatchObject({ status: 404 });
+    const trail = await db.select().from(auditEvents).where(eq(auditEvents.runId, scope.runId));
+    expect(trail).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "my_computer_write_file", decision: "ask",
+        target: { computerId: id, path: write.path, fileMode: write.mode } }),
+      expect.objectContaining({ userId: member, botId: bot.id, action: "user_computer.files.upload",
+        target: { computerId: id, path: send.path, fileBytes: String(payload.length), outcome: "completed" } }),
+    ]));
+    expect(JSON.stringify(trail)).not.toContain(payload.toString("base64"));
+    live.ws.terminate();
+  });
+
 });

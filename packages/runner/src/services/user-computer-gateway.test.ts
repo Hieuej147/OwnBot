@@ -35,7 +35,7 @@ test("an offline computer returns a clear error without retry", async () => {
   const computer = userComputerForRun({ connected: async () => false, request }, scope, intent);
   await expect(computer.connected(computerId, signal)).resolves.toBe(false);
   await expect(computer.request(computerId, { type: "ping" }, signal).next()).rejects.toMatchObject({
-    code: "offline", message: "Your computer is offline. Check OwnBot Desktop and try again.",
+    code: "offline", message: "Your computer is offline. Open OwnBot Desktop and check that sharing is on.",
   });
   expect(request).toHaveBeenCalledOnce();
 });

@@ -1415,6 +1415,13 @@
       "when": 1797911278278,
       "tag": "0201_user_computers",
       "breakpoints": true
+    },
+    {
+      "idx": 202,
+      "version": "7",
+      "when": 1797914498833,
+      "tag": "0202_binary_artifacts",
+      "breakpoints": true
     }
   ]
 }

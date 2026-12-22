@@ -37,7 +37,7 @@ const INLINE_ARTIFACT_MEDIA_TYPES = [
 ] as const;
 export const ARTIFACT_MEDIA_TYPES = [
   ...INLINE_ARTIFACT_MEDIA_TYPES,
-  "application/pdf", "text/plain", "text/markdown", "text/csv", "text/html", "application/json",
+  "application/octet-stream", "application/pdf", "text/plain", "text/markdown", "text/csv", "text/html", "application/json",
   "application/zip", "application/vnd.ms-excel",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

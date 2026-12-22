@@ -1,4 +1,5 @@
 import { ProviderToolQualifierSchema, RUN_AGENT_TOOL } from "./policy.ts";
+import { USER_COMPUTER_FILE_TOOLS } from "./user-computer.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
 
 /** Reserved display tool sent by the CLI runner and persisted with its tool results. */
@@ -6,6 +7,7 @@ export const PROVIDER_ACTIVITY_TOOL = "ownbot_provider_activity";
 
 export const STEP_LABEL_TOOLS: ReadonlySet<string> = new Set([
   PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, "run_command", "read_file", "list_files", "write_file", "fetch_url", "web_search",
+  ...USER_COMPUTER_FILE_TOOLS,
   "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui", "task_continue",
 ]);
 
@@ -79,6 +81,13 @@ function commandLabel(command: string): string | undefined {
 
 /** The same display label for the live step and its card. */
 export function stepLabel(tool: string, args: unknown): string {
+  switch (tool) {
+    case "my_computer_list_files": return "List files";
+    case "my_computer_read_file": return "Read file";
+    case "my_computer_write_file": return "Write file";
+    case "my_computer_send_file": return "Copy file to OwnBot";
+    case "my_computer_receive_file": return "Copy file to your computer";
+  }
   if (tool === "task_continue") return "Schedule task continuation";
   if (tool === RUN_AGENT_TOOL) {
     const qualifier = ProviderToolQualifierSchema.safeParse(args).data;

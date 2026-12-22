@@ -193,9 +193,26 @@ pub(crate) fn navigate_handoff(app: &AppHandle, url: Url) -> bool {
 }
 
 fn retry_handoff(app: &AppHandle) {
-    if app.state::<Desktop>().phase() == Phase::Open {
-        offline_with(app, "Could not open your OwnBot session. Try again.");
+    let state = app.state::<Desktop>();
+    if state.phase() != Phase::Open {
+        return;
     }
+    let Some(server) = state.server() else {
+        return;
+    };
+    let attempt = state.load_attempt.load(Ordering::Acquire);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<Desktop>();
+        let result = pairing::check_handoff_route(&state.http, &server).await;
+        if state.phase() == Phase::Open && state.load_attempt.load(Ordering::Acquire) == attempt {
+            match result {
+                Err(crate::http::Error::Unauthorized) => state.computer_revoked.notify_one(),
+                Err(error) => pairing::show_http_failure(&app, error),
+                Ok(()) => offline_with(&app, "Could not open your OwnBot session. Try again."),
+            }
+        }
+    });
 }
 
 pub(crate) fn changed(app: &AppHandle) {
@@ -248,16 +265,19 @@ fn confirm_load(app: &AppHandle, server: Url) {
         let state = app.state::<Desktop>();
         // Tauri's page-load event does not carry an HTTP status. Verify the document
         // endpoint again in case reachability changed after the first native probe.
-        let reachable = state.http.send(Request::get(server)).await.is_ok();
+        let result = state.http.send(Request::get(server)).await;
         if state
             .load_attempt
             .compare_exchange(attempt, attempt + 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
-            && !reachable
             && state.phase() == Phase::Open
             && !state.about.load(Ordering::Acquire)
         {
-            offline(&app);
+            match result {
+                Err(crate::http::Error::Unauthorized) => state.computer_revoked.notify_one(),
+                Err(error) => pairing::show_http_failure(&app, error),
+                Ok(_) => {}
+            }
         }
     });
 }
@@ -270,11 +290,23 @@ pub(crate) fn offline(app: &AppHandle) {
 }
 
 pub(crate) fn offline_with(app: &AppHandle, message: &'static str) {
+    local_failure(app, Phase::Offline, message);
+}
+
+pub(crate) fn update_required(app: &AppHandle) {
+    local_failure(
+        app,
+        Phase::UpdateRequired,
+        "Update the OwnBot server to use the desktop app.",
+    );
+}
+
+fn local_failure(app: &AppHandle, phase: Phase, message: &'static str) {
     let state = app.state::<Desktop>();
     state.load_attempt.fetch_add(1, Ordering::AcqRel);
     state.pending_web_load.store(false, Ordering::Release);
     state.handoff_navigation.lock().unwrap().take();
-    state.session(app, Phase::Offline, message);
+    state.session(app, phase, message);
     show_local(app);
 }
 

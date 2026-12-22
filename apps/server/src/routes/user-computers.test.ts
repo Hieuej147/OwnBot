@@ -68,3 +68,39 @@ test("NDJSON delivers a frame while dispatch is active and cancellation reaches 
   await next;
   await cancelled.promise;
 });
+
+test("validates the signed download header before forwarding an incrementally streamed body", async () => {
+  const received = barrier();
+  const sha256 = "a".repeat(64);
+  const data = JSON.stringify({ ...JSON.parse(body()), request: {
+    type: "files.download", path: "~/sample.bin", mode: "create", bytes: 1, sha256,
+  } });
+  const app = internalUserComputerRoutes({
+    async * dispatch(_scope, _computerId, request, signal, input) {
+      expect(request).toMatchObject({ type: "files.download", sha256 });
+      let byteCount = 0;
+      for await (const frame of input!(signal)) {
+        if (frame.type === "end") break;
+        expect(frame).toEqual({ type: "data", seq: 0, chunk: "AA==" });
+        byteCount += Buffer.from(frame.chunk, "base64").length;
+        received.release();
+      }
+      yield { type: "done", bytes: byteCount, sha256 } as const;
+    },
+  }, key, () => now);
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const requestBody = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+  const pending = app.request(USER_COMPUTER_INTERNAL_PATH, {
+    method: "POST", body: requestBody, duplex: "half", headers: {
+      "content-type": "application/x-ndjson",
+      [USER_COMPUTER_SIGNATURE_HEADER]: signUserComputerRequest(key, USER_COMPUTER_INTERNAL_PATH, data, now),
+    },
+  } as RequestInit & { duplex: "half" });
+  stream.enqueue(encoder.encode(data + "\n" + '{"type":"data",'));
+  stream.enqueue(encoder.encode('"seq":0,"chunk":"AA=="}\n'));
+  await received.promise;
+  stream.enqueue(encoder.encode('{"type":"end"}\n'));
+  stream.close();
+  expect(await (await pending).text()).toBe(JSON.stringify({ type: "done", bytes: 1, sha256 }) + "\n");
+});

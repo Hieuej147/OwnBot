@@ -1,7 +1,7 @@
-import { FETCH_URL_TOOL, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, SEND_TO_CHANNEL_TOOL, SendToChannelInputSchema, providerWebTool, storedCallTarget } from "@ownbot/contracts";
+import { FETCH_URL_TOOL, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, SEND_TO_CHANNEL_TOOL, SendToChannelInputSchema, UserComputerDestinationSchema, providerWebTool, storedCallTarget } from "@ownbot/contracts";
 
 export interface ApprovalDetail {
-  label: "Destination" | "Recipients" | "Message" | "Attachments";
+  label: "Destination" | "Recipients" | "Message" | "Attachments" | "Write mode";
   value: string;
 }
 
@@ -11,9 +11,17 @@ export function approvalDetails(
 ): ApprovalDetail[] {
   const target = storedCallTarget(call);
   const web = providerWebTool(target.name) === FETCH_URL_TOOL;
-  if (!web && target.name !== SEND_TO_CHANNEL_TOOL && target.name !== SEND_BOT_MESSAGE_TOOL) return [];
+  const desktopWrite = target.name === "my_computer_write_file" || target.name === "my_computer_receive_file";
+  if (!desktopWrite && !web && target.name !== SEND_TO_CHANNEL_TOOL && target.name !== SEND_BOT_MESSAGE_TOOL) return [];
   let args: unknown;
   try { args = JSON.parse(target.arguments); } catch { return []; }
+
+  if (desktopWrite) {
+    const destination = UserComputerDestinationSchema.strip().safeParse(args);
+    if (!destination.success) return [];
+    const { path, mode } = destination.data;
+    return [{ label: "Destination", value: path }, { label: "Write mode", value: mode }];
+  }
 
   if (web) {
     if (!args || typeof args !== "object" || !("url" in args) || typeof args.url !== "string") return [];

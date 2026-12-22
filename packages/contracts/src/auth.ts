@@ -24,9 +24,11 @@ export type AuthProviderId = (typeof AUTH_PROVIDER_IDS)[number];
  * GET /api/auth-config (public): how this deployment signs people in. "single_user": no sign-in,
  * every request is the one dev user (OWNBOT_SINGLE_USER); "providers": sign in with one of these.
  */
+const DesktopCapabilitySchema = z.object({ webSession: z.boolean(), computers: z.boolean() }).strict();
+
 export const AuthConfigResponseSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("single_user") }).strict(),
-  z.object({ mode: z.literal("providers"), providers: z.array(z.object({ id: z.enum(AUTH_PROVIDER_IDS), name: z.string() }).strict()) }).strict(),
+  z.object({ mode: z.literal("single_user"), desktop: DesktopCapabilitySchema.optional() }).strict(),
+  z.object({ mode: z.literal("providers"), desktop: DesktopCapabilitySchema.optional(), providers: z.array(z.object({ id: z.enum(AUTH_PROVIDER_IDS), name: z.string() }).strict()) }).strict(),
 ]);
 export type AuthConfigResponse = z.infer<typeof AuthConfigResponseSchema>;
 

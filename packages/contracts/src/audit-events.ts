@@ -203,6 +203,10 @@ export const AuditTargetSchema = z
     /** routine.webhook_received (with outcome): which routine, and the body size in bytes. */
     routineId: auditTargetValue.optional(),
     bodyBytes: auditTargetValue.optional(),
+    fileBytes: auditTargetValue.optional(),
+    fileMode: auditTargetValue.optional(),
+    artifactId: auditTargetValue.optional(),
+    sourcePath: auditTargetValue.optional(),
     integrationId: auditTargetValue.optional(),
     bindingId: auditTargetValue.optional(),
     recipientBotId: auditTargetValue.optional(),

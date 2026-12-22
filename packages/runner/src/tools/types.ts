@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { ActionPermit } from "@ownbot/adapter-kit";
 import type { UiShowFailure, UiShowResult, ActionIntent, AuditTarget, ComputerResourceLane, InitiatorKind, PolicyContext, RunLease, SkillApprovalPreview, ToolCallErrorCode } from "@ownbot/contracts";
 import type { Db, EnabledSkill } from "@ownbot/db";
+import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import type { ReportCommand } from "./activity.ts";
 
 /**
@@ -40,6 +41,7 @@ export interface ToolContext {
   botId: string;
   runId: string;
   skills?: readonly EnabledSkill[];
+  userComputer?: { id: string; gateway: ReturnType<typeof userComputerForRun> };
   omitSiteMemories?: true;
   now(): Date;
   /** ActionGateway.redeem of the gateway that issued the permit: called before any effect. */

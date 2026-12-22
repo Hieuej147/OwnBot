@@ -1,13 +1,14 @@
 import { Hono } from "hono";
+import { setTimeout as delay } from "node:timers/promises";
 import {
-  USER_COMPUTER_INTERNAL_PATH, UserComputerGrantSchema, UserComputerIdSchema,
+  USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerDownloadFrameSchema, UserComputerGrantSchema, UserComputerIdSchema,
   UserComputerInternalRequestSchema, UserComputerListSchema, type UserComputerFrame,
 } from "@ownbot/contracts";
 import {
-  createUserComputerVerifier, USER_COMPUTER_SIGNATURE_HEADER,
+  createUserComputerVerifier, userComputerLines, USER_COMPUTER_SIGNATURE_HEADER,
 } from "../../../../packages/contracts/src/user-computer.node.ts";
 import { RequestError } from "../http/errors.ts";
-import { requestBodyLimit } from "../http/request-body-limit.ts";
+import { limitRequestBody } from "../http/request-body-limit.ts";
 import type { UserComputerService } from "../services/user-computers.ts";
 import { parseBody } from "./bots.ts";
 
@@ -45,36 +46,91 @@ type ComputerDispatch = (...args: Parameters<UserComputerService["dispatch"]>) =
 export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch }, key?: string, now = Date.now) {
   const app = new Hono();
   const verify = key && createUserComputerVerifier(key, now);
-  app.post(USER_COMPUTER_INTERNAL_PATH, requestBodyLimit(4096), async (c) => {
-    const body = await c.req.text();
-    if (!verify || !verify(USER_COMPUTER_INTERNAL_PATH, body, c.req.header(USER_COMPUTER_SIGNATURE_HEADER))) {
-      throw new RequestError("not_found");
-    }
-    let input: unknown;
-    try {
-      input = JSON.parse(body);
-    } catch {
-      throw new RequestError("not_found");
-    }
-    const parsed = UserComputerInternalRequestSchema.safeParse(input);
-    if (!parsed.success) throw new RequestError("not_found");
-    const { scope, computerId, request } = parsed.data;
+  app.post(USER_COMPUTER_INTERNAL_PATH, async (c) => {
+    const client = c.req.raw.signal;
     const abort = new AbortController();
     const disconnected = () => abort.abort();
-    const client = c.req.raw.signal;
     if (client.aborted) abort.abort();
     else client.addEventListener("abort", disconnected, { once: true });
-    const clean = () => client.removeEventListener("abort", disconnected);
-    const frames = await Promise.resolve().then(() => service.dispatch(scope, computerId, request, abort.signal)).catch((error) => {
+    const bodyAbort = new AbortController();
+    const streamBody = c.req.header("content-type") === "application/x-ndjson";
+    const bodyStream = c.req.raw.body;
+    const requestBodyIdle = streamBody ? AbortSignal.timeout(15_000) : undefined;
+    const lines = streamBody && bodyStream
+      ? userComputerLines(bodyStream, USER_COMPUTER_MAX_MESSAGE_BYTES, AbortSignal.any([abort.signal, bodyAbort.signal]))
+      : undefined;
+    // Apply the header deadline independently of the file transfer.
+    const expireHeader = () => abort.abort();
+    requestBodyIdle?.addEventListener("abort", expireHeader, { once: true });
+    const clean = () => {
+      abort.abort();
+      client.removeEventListener("abort", disconnected);
+      void lines?.return(undefined).catch(() => undefined);
+    };
+    let parsed;
+    try {
+      const body = lines
+        ? (await lines.next()).value
+        : await (await limitRequestBody(c.req.raw, USER_COMPUTER_MAX_MESSAGE_BYTES)).text();
+      if (typeof body !== "string" || Buffer.byteLength(body) > USER_COMPUTER_MAX_MESSAGE_BYTES ||
+        !verify || !verify(USER_COMPUTER_INTERNAL_PATH, body, c.req.header(USER_COMPUTER_SIGNATURE_HEADER))) {
+        throw new RequestError("not_found");
+      }
+      parsed = UserComputerInternalRequestSchema.parse(JSON.parse(body));
+      if (Boolean(lines) !== (parsed.request?.type === "files.download")) throw new RequestError("not_found");
+    } catch (error) {
+      clean();
+      if (error instanceof RequestError) throw error;
+      throw new RequestError("not_found");
+    } finally {
+      requestBodyIdle?.removeEventListener("abort", expireHeader);
+    }
+    const { scope, computerId, request } = parsed;
+    const input: Parameters<ComputerDispatch>[4] = lines ? async function* (signal) {
+      const stop = () => bodyAbort.abort();
+      const timer = setTimeout(stop, 120_000);
+      signal.addEventListener("abort", stop, { once: true });
+      try {
+        signal.throwIfAborted();
+        for (;;) {
+          const line = await lines.next();
+          if (line.done) throw new Error("Computer download ended before its final frame");
+          timer.refresh();
+          const frame = UserComputerDownloadFrameSchema.parse(JSON.parse(line.value));
+          if (frame.type === "end") {
+            if (!(await lines.next()).done) throw new Error("Unexpected data after computer download");
+            yield frame;
+            return;
+          }
+          yield frame;
+        }
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+      }
+    } : undefined;
+    const frames = await Promise.resolve().then(() => service.dispatch(scope, computerId, request, abort.signal, input)).catch((error) => {
       clean();
       throw error;
     });
+    const transfer = request?.type === "files.download" || request?.type === "files.upload";
+    let pending: ReturnType<typeof frames.next> | undefined;
+    const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
+        const wait = new AbortController();
         try {
-          const next = await frames.next();
+          pending ??= frames.next();
+          const next = transfer ? await Promise.race([
+            pending, delay(5_000, null, { signal: wait.signal, ref: false }),
+          ]) : await pending;
+          if (next === null) {
+            controller.enqueue(encoder.encode('{"type":"working"}\n'));
+            return;
+          }
+          pending = undefined;
           if (!abort.signal.aborted && !next.done) {
-            controller.enqueue(new TextEncoder().encode(JSON.stringify(next.value) + "\n"));
+            controller.enqueue(encoder.encode(JSON.stringify(next.value) + "\n"));
           } else {
             controller.close();
             clean();
@@ -82,6 +138,8 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
         } catch (error) {
           clean();
           controller.error(error);
+        } finally {
+          wait.abort();
         }
       },
       async cancel() {

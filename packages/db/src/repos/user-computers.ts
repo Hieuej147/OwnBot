@@ -1,10 +1,12 @@
 import type {
-  UserComputerHello, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
+  UserComputerHello, UserComputerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
 } from "@ownbot/contracts";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { hostDeviceKeys, runs, threads, userComputerGrants, userComputers, userRoles } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
+import { currentChannelTask, isChannelExecutionThread } from "./channel-tasks.ts";
+import { getThreadTask } from "./task-activity.ts";
 import { getAccessibleBot } from "./host-access.ts";
 
 export const USER_COMPUTER_REMOVED_CHANNEL = "ownbot_user_computer_removed";
@@ -141,7 +143,13 @@ export async function userComputerGrant(db: Db, scope: BotScope, enabled?: boole
   return { enabled: Boolean(grant) };
 }
 
-export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun) {
+export async function isDirectUserComputerGroupTurn(db: Db, scope: UserComputerRun) {
+  const task = await currentChannelTask(db, scope);
+  return Boolean(task && task.recipientBotId === scope.botId && task.kind === "request" &&
+    task.rootInitiator === "person" && !task.requestedByBotId && !task.parentTaskId);
+}
+
+export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun, files = false) {
   const [run] = await db.select({ intent: runs.executionIntent }).from(runs)
     .innerJoin(threads, eq(runs.threadId, threads.id)).where(and(
       eq(runs.id, scope.runId), eq(threads.id, scope.threadId), eq(threads.userId, scope.userId),
@@ -149,14 +157,22 @@ export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun) {
       sql`${runs.taskId} is null and ${runs.stopRequestedAt} is null`,
     ));
   const intent = run?.intent;
-  return Boolean(intent && intent.initiator === "person" && intent.bot.id === scope.botId &&
-    intent.bot.runtimeKind !== "agui_remote" && !intent.backgroundWork && !intent.continuesRoutine &&
-    (await userComputerGrant(db, { userId: scope.userId, botId: scope.botId }))?.enabled);
+  if (!intent || intent.initiator !== "person" || intent.bot.id !== scope.botId ||
+    intent.bot.runtimeKind === "agui_remote" || intent.continuesRoutine ||
+    intent.untrustedPayload || intent.compactContext || intent.taskReports?.notice) return false;
+  if (files) {
+    const bot = await getAccessibleBot(db, scope);
+    if (bot?.userId !== scope.userId || await getThreadTask(db, scope)) return false;
+    if ((intent.backgroundWork || await isChannelExecutionThread(db, scope)) &&
+      !await isDirectUserComputerGroupTurn(db, scope)) return false;
+  } else if (intent.backgroundWork) return false;
+  return Boolean((await userComputerGrant(db, scope))?.enabled);
 }
 
 export async function resolveUserComputer(db: Db, userId: string, id: string) {
   const [row] = await db.select({
     apiInstanceId: userComputers.apiInstanceId, connectionId: userComputers.connectionId,
+    sharingOff: sql<boolean>`not ${userComputers.enabled}`,
     connected: sql<boolean>`coalesce(${userComputers.enabled} and ${userComputers.presenceUntil} > clock_timestamp(), false)`,
   }).from(userComputers).innerJoin(hostDeviceKeys, eq(hostDeviceKeys.id, userComputers.deviceId)).where(and(
     eq(userComputers.id, id), eq(userComputers.userId, userId), gt(hostDeviceKeys.expiresAt, sql`clock_timestamp()`),
@@ -164,10 +180,16 @@ export async function resolveUserComputer(db: Db, userId: string, id: string) {
   return row;
 }
 
-export async function auditUserComputerRequest(db: Db, scope: UserComputerRun, computerId: string) {
+export async function auditUserComputerRequest(
+  db: Db, scope: UserComputerRun, computerId: string, request: UserComputerRequest,
+  outcome: "started" | "completed" | "failed" | "denied", bytes: number,
+) {
+  const ping = request.type === "ping";
   await insertAuditEvent(db, {
-    ...scope, eventType: "user_computer.requested", action: "user_computer.ping",
-    initiatorKind: "person", intent: "read", target: { computerId },
-    decision: "allow", decisionSource: "user_request", carriedOut: true,
+    ...scope, eventType: "user_computer.requested", action: `user_computer.${request.type}`,
+    initiatorKind: "person", intent: request.type === "files.write" || request.type === "files.download" ? "write" : "read",
+    target: { computerId, ...(ping ? {} : { path: request.path, fileBytes: String(bytes), outcome }) },
+    decision: outcome === "denied" ? "deny" : "allow", decisionSource: "user_request",
+    carriedOut: ping || outcome === "completed",
   });
 }

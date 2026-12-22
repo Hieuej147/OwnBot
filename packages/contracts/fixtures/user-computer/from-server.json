@@ -3,5 +3,14 @@
   {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"ping"}},
   {"type":"cancel","id":"22222222-2222-4222-8222-222222222222"},
   {"type":"revoked","reason":"removed"},
-  {"type":"revoked","reason":"device_revoked"}
+  {"type":"revoked","reason":"device_revoked"},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.list","path":"~","depth":2,"includeHidden":true}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.stat","path":"~/notes.txt"}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.read","path":"~/notes.txt","encoding":"text","offset":0,"length":5}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.write","path":"~/notes.txt","mode":"create","createParents":true,"encoding":"base64","data":"aGVsbG8="}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.upload","path":"~/notes.txt"}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.download","path":"~/notes.txt","mode":"overwrite","bytes":5,"sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}},
+  {"type":"data","id":"22222222-2222-4222-8222-222222222222","seq":0,"chunk":"aGVsbG8="},
+  {"type":"end","id":"22222222-2222-4222-8222-222222222222"},
+  {"type":"ack","id":"22222222-2222-4222-8222-222222222222","seq":0}
 ]

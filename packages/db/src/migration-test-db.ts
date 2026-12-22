@@ -24,16 +24,17 @@ export function assertScratchDatabaseName(name: string): void {
 }
 
 /** Creates `ownbot_migration_<uuid>`; the configured database only issues CREATE/DROP DATABASE. */
-export async function createScratchDatabase(): Promise<ScratchDatabase> {
-  const configuredUrl = new URL(databaseUrl());
-  if (configuredUrl.pathname !== "/ownbot_test" || configuredUrl.searchParams.has("database")) {
-    throw new Error("refusing to create a scratch database outside ownbot_test");
+export async function createScratchDatabase(e2eUrl?: string): Promise<ScratchDatabase> {
+  const configuredUrl = new URL(e2eUrl ?? databaseUrl());
+  const source = e2eUrl === undefined ? "/ownbot_test" : "/ownbot_e2e";
+  if (configuredUrl.pathname !== source || configuredUrl.searchParams.has("database")) {
+    throw new Error(`refusing to create a scratch database outside ${source.slice(1)}`);
   }
   const name = `ownbot_migration_${crypto.randomUUID().replaceAll("-", "")}`;
   assertScratchDatabaseName(name);
-  const admin = createDb();
+  const admin = createDb(configuredUrl.toString());
   await admin.db.execute(sql`create database ${sql.identifier(name)}`);
-  const url = new URL(databaseUrl());
+  const url = new URL(configuredUrl);
   url.pathname = `/${name}`;
   const handle = createDb(url.toString());
   return {

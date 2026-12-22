@@ -1,16 +1,20 @@
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     io,
     net::{TcpStream, ToSocketAddrs},
-    sync::Mutex,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tokio::sync::Notify;
+use tauri_plugin_notification::NotificationExt;
+use tokio::{
+    sync::{mpsc, Notify},
+    task::JoinHandle,
+};
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     client_tls_with_config,
@@ -19,9 +23,12 @@ use tokio_tungstenite::tungstenite::{
     Error, HandshakeError, Message, WebSocket,
 };
 
-use crate::{tray, window, Desktop};
+use crate::{
+    files::{self, Encoding, Entry, FileError, Input, Mode},
+    tray, window, Desktop,
+};
 
-const MAX_MESSAGE: usize = 1024 * 1024;
+const MAX_MESSAGE: usize = 4 * files::CHUNK.div_ceil(3) + 4096;
 const READ_SLICE: Duration = Duration::from_millis(150);
 const HEALTHY: Duration = Duration::from_secs(60);
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(75);
@@ -37,6 +44,8 @@ enum ToServer {
         #[serde(rename = "appVersion")]
         app_version: String,
         enabled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        files: Option<bool>,
     },
     Frame {
         id: String,
@@ -61,6 +70,18 @@ enum FromServer {
     Cancel {
         id: String,
     },
+    Data {
+        id: String,
+        seq: u64,
+        chunk: String,
+    },
+    End {
+        id: String,
+    },
+    Ack {
+        id: String,
+        seq: u64,
+    },
     Revoked {
         reason: Revocation,
     },
@@ -75,23 +96,103 @@ enum Revocation {
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
     Ping,
+    #[serde(rename = "files.list", rename_all = "camelCase")]
+    List {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        depth: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        include_hidden: Option<bool>,
+    },
+    #[serde(rename = "files.stat")]
+    Stat {
+        path: String,
+    },
+    #[serde(rename = "files.read")]
+    Read {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        length: Option<usize>,
+        encoding: Encoding,
+    },
+    #[serde(rename = "files.write", rename_all = "camelCase")]
+    Write {
+        path: String,
+        mode: Mode,
+        encoding: Encoding,
+        data: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        create_parents: Option<bool>,
+    },
+    #[serde(rename = "files.upload")]
+    Upload {
+        path: String,
+    },
+    #[serde(rename = "files.download", rename_all = "camelCase")]
+    Download {
+        path: String,
+        mode: Mode,
+        bytes: u64,
+        sha256: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        create_parents: Option<bool>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-enum Frame {
-    Ping { ok: bool, at: u64 },
-    Error { code: FrameError },
+pub(crate) enum Frame {
+    Ping {
+        ok: bool,
+        at: u64,
+    },
+    Error {
+        code: FileError,
+    },
+    #[serde(rename = "files.list")]
+    List {
+        entries: Vec<Entry>,
+        count: u64,
+        truncated: bool,
+    },
+    #[serde(rename = "files.stat")]
+    Stat(Entry),
+    #[serde(rename = "files.read")]
+    Read {
+        bytes: usize,
+        data: String,
+        eof: bool,
+    },
+    #[serde(rename = "files.write")]
+    Write {
+        bytes: u64,
+    },
+    Data {
+        seq: u64,
+        chunk: String,
+    },
+    Ack {
+        seq: u64,
+    },
+    Ready,
+    Working,
+    Done {
+        bytes: u64,
+        sha256: String,
+    },
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum FrameError {
-    Offline,
-    Timeout,
-    Denied,
+impl Frame {
+    fn terminal(&self) -> bool {
+        !matches!(
+            self,
+            Self::Data { .. } | Self::Ack { .. } | Self::Ready | Self::Working
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -185,7 +286,7 @@ pub(crate) fn toggle(app: &AppHandle) {
     tray::computer(app);
     let mut consent = app
         .dialog()
-        .message("OwnBot will keep a connection open to this computer. A bot you allow in settings can only test the connection in this release. Upcoming releases will add file access and the ability to run commands on this computer. You can use Stop bots now in the tray at any time.")
+        .message("Bots you allow in settings can read, write, and transfer files that your account can access. Choose Stop bots now in the tray to turn sharing off and cancel active requests.")
         .title("Let bots use this computer?")
         .buttons(MessageDialogButtons::OkCancelCustom("Allow".into(), "Cancel".into()));
     if let Some(parent) = window::main(app) {
@@ -210,14 +311,106 @@ fn jitter(attempt: u32) -> Duration {
     Duration::from_millis(rand::random_range(0..=cap))
 }
 
+struct Operation {
+    input: mpsc::Sender<Input>,
+    output: mpsc::Receiver<Frame>,
+    task: JoinHandle<()>,
+    active: Arc<Mutex<bool>>,
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        *self.active.lock().unwrap() = false;
+        self.task.abort();
+    }
+}
+
 #[derive(Default)]
-struct Pending(BTreeSet<String>);
+struct Pending(BTreeMap<String, Operation>);
 
 impl Pending {
-    fn add(&mut self, id: String) {
-        if self.0.len() < 32 {
-            self.0.insert(id);
+    fn add(&mut self, id: String, request: Request, app: &AppHandle, revision: u64) -> bool {
+        if self.0.len() >= 32 || self.0.contains_key(&id) {
+            return false;
         }
+        let (input, mut rx) = mpsc::channel(1);
+        let (tx, output) = mpsc::channel(1);
+        let active = Arc::new(Mutex::new(true));
+        let current = active.clone();
+        let app = app.clone();
+        let task = tokio::runtime::Handle::current().spawn(async move {
+            let notice = match &request {
+                Request::Write { path, .. } => Some(("A bot wrote", path.clone())),
+                Request::Upload { path } => Some(("A bot sent to OwnBot", path.clone())),
+                Request::Download { path, .. } => Some(("A bot saved from OwnBot", path.clone())),
+                _ => None,
+            };
+            let state = app.state::<Desktop>();
+            let with_sharing = |commit: &dyn Fn() -> io::Result<()>| {
+                let active = current.lock().unwrap();
+                let sharing = state.computer.switch.lock().unwrap();
+                if !*active || !sharing.valid(revision) {
+                    return Err(FileError::SharingOff);
+                }
+                commit().map_err(FileError::from)
+            };
+            let frame = if with_sharing(&|| Ok(())).is_ok() {
+                let job = files::run(request, &mut rx, &tx, with_sharing);
+                tokio::pin!(job);
+                let mut heartbeat = tokio::time::interval_at(
+                    tokio::time::Instant::now() + Duration::from_secs(5),
+                    Duration::from_secs(5),
+                );
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = &mut job => break result,
+                        _ = heartbeat.tick() => {
+                            let _ = tx.try_send(Frame::Working);
+                        }
+                    }
+                }
+            } else {
+                Err(FileError::SharingOff)
+            };
+            if frame.is_ok() {
+                if let Some((action, path)) = notice {
+                    let path: String = path
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .take(300)
+                        .collect();
+                    let _ = app
+                        .notification()
+                        .builder()
+                        .title("OwnBot file activity")
+                        .body(format!("{action} {path}"))
+                        .show();
+                }
+            }
+            let _ = tx
+                .send(frame.unwrap_or_else(|code| Frame::Error { code }))
+                .await;
+        });
+        self.0.insert(
+            id,
+            Operation {
+                input,
+                output,
+                task,
+                active,
+            },
+        );
+        true
+    }
+
+    fn input(&mut self, id: &str, input: Input) -> bool {
+        self.0
+            .get(id)
+            .is_none_or(|request| match request.input.try_send(input) {
+                Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => false,
+            })
     }
 
     fn cancel(&mut self, id: &str) {
@@ -229,15 +422,23 @@ impl Pending {
     }
 
     fn next(&mut self) -> Option<ToServer> {
-        let id = self.0.pop_first()?;
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        Some(ToServer::Frame {
-            id,
-            frame: Frame::Ping { ok: true, at },
-        })
+        let (id, frame) =
+            self.0
+                .iter_mut()
+                .find_map(|(id, operation)| match operation.output.try_recv() {
+                    Ok(frame) => Some((id.clone(), frame)),
+                    Err(mpsc::error::TryRecvError::Disconnected) => Some((
+                        id.clone(),
+                        Frame::Error {
+                            code: FileError::IoError,
+                        },
+                    )),
+                    Err(mpsc::error::TryRecvError::Empty) => None,
+                })?;
+        if frame.terminal() {
+            self.cancel(&id);
+        }
+        Some(ToServer::Frame { id, frame })
     }
 }
 
@@ -304,11 +505,11 @@ fn connect(
     // Use tungstenite's bounded blocking handshake on a blocking thread. It performs no redirects.
     let mut stream = match client_tls_with_config(request, tcp, Some(config), None) {
         Ok((stream, _)) => stream,
-        Err(HandshakeError::Failure(Error::Http(response)))
-            if response.status().as_u16() == 401 =>
-        {
+        Err(HandshakeError::Failure(Error::Http(response))) => {
+            #[cfg(debug_assertions)]
+            eprintln!("OwnBot desktop HTTP status {}", response.status().as_u16());
             return Outcome {
-                revoked: valid(),
+                revoked: response.status().as_u16() == 401 && valid(),
                 ..Outcome::default()
             };
         }
@@ -328,6 +529,7 @@ fn connect(
             platform: std::env::consts::OS.into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             enabled: true,
+            files: Some(true),
         },
     )
     .is_err()
@@ -364,11 +566,27 @@ fn connect(
                         }
                         tray::computer(app);
                     }
-                    Ok(FromServer::Request {
-                        id,
-                        request: Request::Ping,
-                    }) if acknowledged.is_some() && crate::links::uuid(&id) => {
-                        pending.add(id);
+                    Ok(FromServer::Request { id, request })
+                        if acknowledged.is_some() && crate::links::uuid(&id) =>
+                    {
+                        if !valid() || !pending.add(id, request, app, revision) {
+                            break;
+                        }
+                    }
+                    Ok(FromServer::Data { id, seq, chunk }) if acknowledged.is_some() => {
+                        if !pending.input(&id, Input::Data(seq, chunk)) {
+                            break;
+                        }
+                    }
+                    Ok(FromServer::Ack { id, seq }) if acknowledged.is_some() => {
+                        if !pending.input(&id, Input::Ack(seq)) {
+                            break;
+                        }
+                    }
+                    Ok(FromServer::End { id }) if acknowledged.is_some() => {
+                        if !pending.input(&id, Input::End) {
+                            break;
+                        }
                     }
                     Ok(FromServer::Cancel { id }) => pending.cancel(&id),
                     Ok(FromServer::Revoked { .. }) => {
@@ -398,17 +616,15 @@ fn connect(
                 if matches!(
                     err.kind(),
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) =>
-            {
-                if valid() {
-                    if let Some(response) = pending.next() {
-                        if send(&mut stream, response).is_err() {
-                            break;
-                        }
-                    }
+                ) => {}
+            _ => break,
+        }
+        if valid() {
+            while let Some(response) = pending.next() {
+                if !valid() || send(&mut stream, response).is_err() {
+                    return Outcome::default();
                 }
             }
-            _ => break,
         }
     }
     Outcome {
@@ -547,8 +763,8 @@ mod tests {
         assert!(!control.switch.lock().unwrap().valid(revision));
     }
 
-    #[test]
-    fn stop_clears_pending_responses_and_invalidates_consent() {
+    #[tokio::test]
+    async fn stop_aborts_pending_work_and_invalidates_consent() {
         let control = Computer::default();
         let revision = {
             let mut switch = control.switch.lock().unwrap();
@@ -556,15 +772,30 @@ mod tests {
             switch.begin_consent().unwrap()
         };
         let mut pending = Pending::default();
-        pending.add("pending-ping".into());
+        let (input, _receive) = mpsc::channel(1);
+        let (_send, output) = mpsc::channel(1);
+        let active = Arc::new(Mutex::new(true));
+        let (guard, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        pending.0.insert(
+            "test".into(),
+            Operation {
+                input,
+                output,
+                task,
+                active: active.clone(),
+            },
+        );
         control.stop(false);
         pending.stop();
+        assert!(cancelled.await.is_err());
+        assert!(!*active.lock().unwrap());
         assert!(pending.next().is_none());
         let mut switch = control.switch.lock().unwrap();
         switch.consent(revision, true);
         assert!(!switch.valid(revision));
-        pending.add("cancelled".into());
-        pending.cancel("cancelled");
-        assert!(pending.next().is_none());
     }
 }

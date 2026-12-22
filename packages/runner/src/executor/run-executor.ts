@@ -1,3 +1,4 @@
+import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import { getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
@@ -45,6 +46,7 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
   MESSAGE_ATTACHMENTS_EVENT,
   SHARED_CLI_TOOLS,
+  USER_COMPUTER_FILE_TOOLS,
   supportsSharedProvider,
   HTML_RENDER_TOOL,
   HTML_RENDER_ARGUMENT_MAX_BYTES,
@@ -169,7 +171,7 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
   const hostShared = !ownerCli && !!provider && supportsSharedProvider(provider) &&
     !!deps.cliRuntime && await hasSharedCliAccess(deps.db, scope);
   const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
-  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
+  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_FILE_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
   return { ownerCli, hostShared, base };
 }
 
@@ -186,6 +188,7 @@ export interface RunExecutorDeps {
   /** Where CLI bots run their provider (SANDBOX_PROVIDER docker); absent, a CLI run cannot start one. */
   cliSandbox?: SandboxLifecycle;
   attachmentStorage?: AttachmentStorage;
+  userComputer?: { id: string; gateway: ReturnType<typeof userComputerForRun> };
   cliOwner?: (actorId: string) => Promise<boolean>;
   /** What one run may write, whatever its runtime sends. Default: env (RUN_MAX_*). */
   frameGate?: FrameGateLimits;
@@ -1325,7 +1328,7 @@ function playRun(
         ({ registry, offered, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
           taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
-          fixtureFileWrites, messagingTurn, richUi: remote ? richUi : richUiListed,
+          fixtureFileWrites, messagingTurn, userComputer: deps.userComputer, richUi: remote ? richUi : richUiListed,
         }));
       }
       tools = governedTools({
@@ -1338,6 +1341,7 @@ function playRun(
         remote,
         remoteData,
         fixtureFileWrites,
+        userComputer: deps.userComputer,
         taskThread: Boolean(personalTask),
         messagingTurn,
         canRequestSecret: !taskNotice && cli && !channelTask && !messagingTurn && !input.botMessage,

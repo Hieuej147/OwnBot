@@ -53,7 +53,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 
 | Method and path | Contract |
 | --- | --- |
-| `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |
+| `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode, providers, and optional desktop capabilities. Desktop clients check for `desktop.webSession` and `desktop.computers` before sign-in. |
 | `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
 | `POST /api/me/devices/web-session` | Device bearer key and no body. Returns `DesktopSessionCodeSchema` (201). |
 | `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |

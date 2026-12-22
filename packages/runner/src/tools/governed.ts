@@ -32,6 +32,7 @@ import {
   type RunLease,
   type ToolPolicyMode,
   TOOL_RESULT_MAX_BYTES,
+  USER_COMPUTER_FILE_TOOLS,
   type ToolCallErrorCode,
   storedCallTarget,
 } from "@ownbot/contracts";
@@ -63,6 +64,7 @@ export { ToolCallError, createComposioToolListing, logComposioFailure, createMcp
 const PRIVATE_MESSAGING_TOOLS = [SEND_BOT_MESSAGE_TOOL, LIST_BOT_PEERS_TOOL, INTERRUPT_AGENT_TOOL];
 type RuntimeToolContext = {
   initiator: InitiatorKind;
+  userComputer?: ToolCallContext["userComputer"];
   hasLease?: boolean;
   channelTask?: boolean;
   taskThread?: boolean;
@@ -74,7 +76,7 @@ type RuntimeToolContext = {
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote, userComputer }: RuntimeToolContext): ToolRegistry {
   const surface: ToolSurface = taskThread ? "task" : channelTask ? "group" : initiator === "routine" ? "routine" : "chat";
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
@@ -100,6 +102,8 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(!cli ? [REQUEST_SECRET_TOOL] : []),
   ];
   return registry.filter(({ name, surfaces }) => {
+    if (USER_COMPUTER_FILE_TOOLS.includes(name) && (!userComputer || remote || taskThread ||
+      messagingTurn || initiator !== "person" || !hasLease)) return false;
     if ((!hasLease && leased.includes(name)) || outside.includes(name)) return false;
     // An unspecified channel context preserves the collaboration tools already selected for this run.
     return !surfaces || surfaces.includes(surface) || (!taskThread && channelTask === undefined && surfaces.includes("group"));
@@ -118,6 +122,7 @@ export function runTools(input: {
   policy: Policy;
   initiator: InitiatorKind;
   mode?: ToolPolicyMode;
+  userComputer?: ToolCallContext["userComputer"];
   hasLease?: boolean;
   /** The run answers a channel task (its thread is a channel execution thread). */
   channelTask?: boolean;
@@ -280,6 +285,7 @@ export function createDbEffectLedger(db: Db, scope: RunActionScope, lease?: RunL
 export type RunActionScope = ActionScope & { threadId: string; runId: string };
 
 export interface GovernedToolsOptions {
+  userComputer?: ToolCallContext["userComputer"];
   taskThread?: boolean;
   canRequestSecret?: boolean;
   lease?: RunLease;
@@ -480,6 +486,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     botId: scope.botId,
     runId: scope.runId,
     skills: options.skills,
+    userComputer: options.userComputer,
     ...(options.remote && !options.remoteData?.has("memory") ? { omitSiteMemories: true as const } : {}),
     now: options.now ?? (() => new Date()),
     redeem: gateway.redeem.bind(gateway),
@@ -668,7 +675,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     try {
       // A person's approval never outlives what it was about: a connector tool is here only while its
       // server or connection is usable, granted to this bot, allows the tool and answers.
-      if (!entry && (options.remote || isConnectorToolName(call.tool))) throw await noLongerAvailable();
+      if (!entry && (options.remote || isConnectorToolName(call.tool) || USER_COMPUTER_FILE_TOOLS.includes(call.tool))) throw await noLongerAvailable();
       if (!entry) throw new ToolCallError("unknown_tool", "unknown tool");
       let text: string;
       if ("offeredTool" in call) {

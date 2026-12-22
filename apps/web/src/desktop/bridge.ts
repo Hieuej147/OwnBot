@@ -1,6 +1,6 @@
 export type Phase =
   | "signIn" | "waiting" | "working" | "paired" | "loading" | "ready"
-  | "open" | "signedOut" | "failed" | "offline" | "switching";
+  | "open" | "signedOut" | "failed" | "offline" | "updateRequired" | "switching";
 
 export interface DesktopDetails {
   serverOrigin: string | null;

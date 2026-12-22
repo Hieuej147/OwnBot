@@ -1,14 +1,13 @@
 use std::{sync::atomic::Ordering, time::Duration};
 
 use reqwest::Url;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::{
-    http::{HttpClient, Request},
     origin,
-    pairing::Phase,
+    pairing::{self, Phase},
     updates::Update,
     window, Desktop,
 };
@@ -65,30 +64,6 @@ pub(crate) fn desktop_details(
     })
 }
 
-async fn health(state: &Desktop, address: &str) -> Result<Url, &'static str> {
-    let endpoint = origin::normalize(address)
-        .ok_or("Enter an HTTPS address or a local HTTP development address.")?;
-    #[derive(Deserialize)]
-    struct Health {
-        status: String,
-        db: String,
-    }
-    let error = "OwnBot did not return a healthy response. Check the server address.";
-    let result = state
-        .http
-        .send(Request::get(endpoint.join("/health").unwrap()))
-        .await
-        .map_err(|_| error)?
-        .json::<Health>()
-        .await
-        .map_err(|_| error)?;
-    if result.status == "ok" && result.db == "ok" {
-        Ok(endpoint)
-    } else {
-        Err(error)
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn check_server(
     view: WebviewWindow,
@@ -96,9 +71,15 @@ pub(crate) async fn check_server(
     address: String,
 ) -> Result<String, &'static str> {
     local(&view)?;
-    health(&state, &address)
-        .await
-        .map(|url| url.origin().ascii_serialization())
+    let endpoint = origin::normalize(&address)
+        .ok_or("Enter an HTTPS address or a local HTTP development address.")?;
+    if let Err(error) = pairing::check_connection(&state.http, &endpoint).await {
+        local(&view)?;
+        remember_server(&state, &endpoint)?;
+        pairing::show_http_failure(view.app_handle(), error);
+        state.server_configured.notify_one();
+    }
+    Ok(endpoint.origin().ascii_serialization())
 }
 
 #[tauri::command]
@@ -108,8 +89,16 @@ pub(crate) async fn save_server(
     address: String,
 ) -> Result<(), &'static str> {
     local(&view)?;
-    let endpoint = health(&state, &address).await?;
-    local(&view)?;
+    let endpoint = origin::normalize(&address)
+        .ok_or("Enter an HTTPS address or a local HTTP development address.")?;
+    remember_server(&state, &endpoint)?;
+    let app = view.app_handle();
+    state.session(app, Phase::Loading, "Connecting to your server…");
+    state.server_configured.notify_one();
+    Ok(())
+}
+
+fn remember_server(state: &Desktop, endpoint: &Url) -> Result<(), &'static str> {
     {
         let _save = state.save_server.lock().unwrap();
         if state.server().is_some() || state.phase() == Phase::Switching {
@@ -120,9 +109,6 @@ pub(crate) async fn save_server(
             .change(|config| config.server_origin = Some(endpoint.origin().ascii_serialization()))
             .map_err(|_| "Could not save the desktop configuration.")?;
     }
-    let app = view.app_handle();
-    state.session(app, Phase::Loading, "Connecting to your server…");
-    state.server_configured.notify_one();
     Ok(())
 }
 
@@ -155,8 +141,8 @@ pub(crate) fn retry_load(
     automatic: bool,
 ) -> Result<(), &'static str> {
     local(&view)?;
-    if state.phase() == Phase::Offline
-        && (!automatic || window::visible(&view))
+    if ((!automatic && state.phase() == Phase::UpdateRequired)
+        || state.phase() == Phase::Offline && (!automatic || window::visible(&view)))
         && !state.about.load(Ordering::Acquire)
     {
         state.session(
@@ -175,7 +161,7 @@ pub(crate) fn change_server(
     state: State<'_, Desktop>,
 ) -> Result<(), &'static str> {
     local(&view)?;
-    if state.phase() == Phase::Offline {
+    if matches!(state.phase(), Phase::Offline | Phase::UpdateRequired) {
         state.session(
             view.app_handle(),
             Phase::Switching,
@@ -275,6 +261,7 @@ mod tests {
             (Phase::SignedOut, "signedOut"),
             (Phase::Failed, "failed"),
             (Phase::Offline, "offline"),
+            (Phase::UpdateRequired, "updateRequired"),
             (Phase::Switching, "switching"),
         ] {
             assert_eq!(serde_json::to_value(phase).unwrap(), name);

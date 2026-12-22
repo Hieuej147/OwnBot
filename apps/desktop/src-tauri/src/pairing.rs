@@ -156,6 +156,7 @@ pub(crate) enum Phase {
     SignedOut,
     Failed,
     Offline,
+    UpdateRequired,
     Switching,
 }
 
@@ -189,9 +190,12 @@ async fn wait_for_return(
 }
 
 async fn pair(app: &AppHandle, endpoint: &Url, state: &Desktop) -> Result<String, Decision> {
-    let Ok(flow) = begin(&state.http, endpoint, &device_name()).await else {
-        state.session(app, Phase::Failed, "Could not start sign-in. Try again.");
-        return Err(Decision::Cancel);
+    let flow = match begin(&state.http, endpoint, &device_name()).await {
+        Ok(flow) => flow,
+        Err(error) => {
+            show_http_failure(app, error);
+            return Err(Decision::Cancel);
+        }
     };
     let deadline = Instant::now() + TIMEOUT;
     let (send, receive) = oneshot::channel();
@@ -213,9 +217,12 @@ async fn pair(app: &AppHandle, endpoint: &Url, state: &Desktop) -> Result<String
     state.return_route.lock().unwrap().take();
     if let Decision::Return(code) = &decision {
         state.session(app, Phase::Working, "Finishing sign-in…");
-        if let Ok(key) = exchange(&state.http, &state.keys, endpoint, &flow, code).await {
-            return Ok(key);
+        match exchange(&state.http, &state.keys, endpoint, &flow, code).await {
+            Ok(key) => return Ok(key),
+            Err(error) => show_http_failure(app, error),
         }
+        let _ = post(&state.http, endpoint, "cancel", json!(flow)).await;
+        return Err(decision);
     }
     let (phase, status) = pairing_outcome(&decision, opened);
     state.session(app, phase, status);
@@ -237,7 +244,7 @@ fn pairing_outcome(decision: &Decision, opened: bool) -> (Phase, &'static str) {
 enum Handoff {
     Navigate(Url),
     SignIn { removed: bool },
-    Retry,
+    Failed(Error),
 }
 
 async fn handoff(
@@ -260,12 +267,36 @@ async fn handoff(
                 url.query_pairs_mut().append_pair("code", &code.code);
                 Handoff::Navigate(url)
             }
-            _ => Handoff::Retry,
+            Ok(_) | Err(Error::InvalidResponse) => Handoff::Failed(Error::Missing),
+            Err(error) => Handoff::Failed(error),
         },
         Err(Error::Unauthorized) => Handoff::SignIn {
             removed: keys.delete(endpoint).await.is_ok(),
         },
-        Err(Error::Failed) => Handoff::Retry,
+        Err(error) => Handoff::Failed(error),
+    }
+}
+
+pub(crate) fn show_http_failure(app: &AppHandle, error: Error) {
+    match error {
+        Error::Missing | Error::MethodNotAllowed => window::update_required(app),
+        Error::Unauthorized => {
+            show_sign_in(app, Phase::SignIn, "Sign in to OwnBot in your browser.")
+        }
+        Error::Failed | Error::InvalidResponse => window::offline(app),
+    }
+}
+
+pub(crate) async fn check_handoff_route(
+    http: &dyn HttpClient,
+    endpoint: &Url,
+) -> Result<(), Error> {
+    let mut request = Request::get(endpoint.join(HANDOFF).unwrap());
+    request.method = Method::HEAD;
+    match http.send(request).await {
+        Err(Error::MethodNotAllowed) => Ok(()),
+        Ok(_) => Err(Error::Missing),
+        Err(error) => Err(error),
     }
 }
 
@@ -331,17 +362,64 @@ async fn end_session(app: &AppHandle, state: &Desktop, endpoint: &Url, key: Opti
     window::show(app);
 }
 
-async fn single_user(http: &dyn HttpClient, endpoint: &Url) -> Result<bool, Error> {
+pub(crate) async fn single_user(http: &dyn HttpClient, endpoint: &Url) -> Result<bool, Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Capability {
+        #[serde(default)]
+        web_session: bool,
+        #[serde(default)]
+        computers: bool,
+    }
     #[derive(Deserialize)]
     struct Config {
         mode: String,
+        desktop: Option<Capability>,
     }
     let config: Config = http
         .send(Request::get(endpoint.join("/api/auth-config").unwrap()))
         .await?
         .json()
-        .await?;
+        .await
+        .map_err(|error| {
+            if error == Error::InvalidResponse {
+                Error::Missing
+            } else {
+                error
+            }
+        })?;
+    if !config
+        .desktop
+        .is_some_and(|desktop| desktop.web_session && desktop.computers)
+    {
+        return Err(Error::Missing);
+    }
     Ok(config.mode == "single_user")
+}
+
+pub(crate) async fn check_connection(http: &dyn HttpClient, endpoint: &Url) -> Result<bool, Error> {
+    let single = single_user(http, endpoint).await?;
+    #[derive(Deserialize)]
+    struct Health {
+        status: String,
+        db: String,
+    }
+    let health: Health = http
+        .send(Request::get(endpoint.join("/health").unwrap()))
+        .await
+        .map_err(|error| {
+            if error == Error::Missing {
+                Error::Failed
+            } else {
+                error
+            }
+        })?
+        .json()
+        .await?;
+    if health.status != "ok" || health.db != "ok" {
+        return Err(Error::Failed);
+    }
+    Ok(single)
 }
 
 fn stop_feed(feed: &mut Option<JoinHandle<()>>) {
@@ -374,17 +452,19 @@ async fn run_server(app: &AppHandle, state: &Desktop, endpoint: Url) -> bool {
     let mut feed: Option<JoinHandle<()>> = None;
     let mut key = None;
     let mut keyring_unavailable = false;
-    let mut load = true;
+    let mut load = !matches!(state.phase(), Phase::UpdateRequired | Phase::Offline);
     loop {
         if load {
             state.session(app, Phase::Loading, "Connecting to your server…");
-            if state
-                .http
-                .send(Request::get(endpoint.clone()))
-                .await
-                .is_err()
-            {
-                window::offline(app);
+            let config = check_connection(&state.http, &endpoint).await;
+            if let Err(error) = config {
+                if error == Error::Unauthorized {
+                    stop_feed(&mut feed);
+                    key = None;
+                    rejected_key(app, state.keys.delete(&endpoint).await.is_ok());
+                } else {
+                    show_http_failure(app, error);
+                }
             } else {
                 if key.is_none() {
                     match state.keys.get(&endpoint).await {
@@ -396,7 +476,14 @@ async fn run_server(app: &AppHandle, state: &Desktop, endpoint: Url) -> bool {
                     }
                 }
                 if let Some(saved) = key.as_deref() {
-                    match handoff(&state.http, &state.keys, &endpoint, saved).await {
+                    let outcome = match check_handoff_route(&state.http, &endpoint).await {
+                        Ok(()) => handoff(&state.http, &state.keys, &endpoint, saved).await,
+                        Err(Error::Unauthorized) => Handoff::SignIn {
+                            removed: state.keys.delete(&endpoint).await.is_ok(),
+                        },
+                        Err(error) => Handoff::Failed(error),
+                    };
+                    match outcome {
                         Handoff::Navigate(url) => {
                             crate::computer::signed_in(app, endpoint.clone(), saved.to_owned());
                             window::ready(app, url);
@@ -414,10 +501,10 @@ async fn run_server(app: &AppHandle, state: &Desktop, endpoint: Url) -> bool {
                             key = None;
                             rejected_key(app, removed);
                         }
-                        Handoff::Retry => window::offline(app),
+                        Handoff::Failed(error) => show_http_failure(app, error),
                     }
                 } else {
-                    match single_user(&state.http, &endpoint).await {
+                    match config {
                         Ok(true) => window::ready(app, endpoint.clone()),
                         Ok(false) if keyring_unavailable => {
                             show_sign_in(app, Phase::Failed, "Unlock Secret Service to continue.");
@@ -492,8 +579,8 @@ async fn run_server(app: &AppHandle, state: &Desktop, endpoint: Url) -> bool {
                             load = true;
                             continue;
                         }
-                        Err(_) => {
-                            state.session(app, Phase::Failed, "Could not reach the sign-in service. Try again.");
+                        Err(error) => {
+                            show_http_failure(app, error);
                             load = false;
                             continue;
                         }
@@ -704,6 +791,67 @@ mod tests {
         ));
         assert!(keys.get(&endpoint).await.unwrap().is_none());
         assert!(fake.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn missing_desktop_capability_and_missing_route_are_distinct_from_offline() {
+        let endpoint = Url::parse("https://example.test").unwrap();
+        for (result, expected) in [
+            (
+                Ok(Body::Fake(json!({"mode": "providers"}))),
+                Err(Error::Missing),
+            ),
+            (
+                Ok(Body::Fake(
+                    json!({"mode": "single_user", "desktop": {"webSession": true, "computers": true}}),
+                )),
+                Ok(true),
+            ),
+            (Err(Error::Missing), Err(Error::Missing)),
+            (Err(Error::Unauthorized), Err(Error::Unauthorized)),
+            (Err(Error::Failed), Err(Error::Failed)),
+        ] {
+            let fake = Fake(Mutex::new(VecDeque::from([Expected {
+                path: "/api/auth-config",
+                method: Method::GET,
+                bearer: None,
+                json: None,
+                result,
+            }])));
+            assert_eq!(single_user(&fake, &endpoint).await, expected);
+        }
+        for (result, expected) in [
+            (Err(Error::MethodNotAllowed), Ok(())),
+            (Err(Error::Missing), Err(Error::Missing)),
+            (Ok(Body::Fake(json!(null))), Err(Error::Missing)),
+            (Err(Error::Unauthorized), Err(Error::Unauthorized)),
+            (Err(Error::Failed), Err(Error::Failed)),
+        ] {
+            let fake = Fake(Mutex::new(VecDeque::from([Expected {
+                path: HANDOFF,
+                method: Method::HEAD,
+                bearer: None,
+                json: None,
+                result,
+            }])));
+            assert_eq!(check_handoff_route(&fake, &endpoint).await, expected);
+        }
+        for error in [Error::Missing, Error::Failed] {
+            let key = format!("obd_{}", "k".repeat(43));
+            let keys = Memory::default();
+            keys.put(&endpoint, &key).await.unwrap();
+            let fake = Fake(Mutex::new(VecDeque::from([Expected {
+                path: "/api/me/devices/web-session",
+                method: Method::POST,
+                bearer: Some(key.clone()),
+                json: None,
+                result: Err(error),
+            }])));
+            assert!(
+                matches!(handoff(&fake, &keys, &endpoint, &key).await, Handoff::Failed(received) if received == error)
+            );
+            assert_eq!(keys.get(&endpoint).await.unwrap(), Some(key));
+        }
     }
 
     #[tokio::test]

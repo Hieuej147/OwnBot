@@ -1,4 +1,4 @@
-import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_FILE_TOOLS } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -591,7 +591,7 @@ const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = 
 function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const now = useNow();
   const activity = useCommandActivity(part.toolCallId);
-  const outputRunning = activity?.status === "running";
+  const outputRunning = activity?.status === "running" && !USER_COMPUTER_FILE_TOOLS.includes(part.toolName);
   const liveError = useLiveToolError(part);
   const { interrupts } = useRunState();
   const interrupt = part.approval ? interrupts.find((item) => item.id === part.approval?.id) : undefined;
@@ -619,6 +619,12 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   const isWebSearch = target === "web_search";
   const result = part.result;
+  const desktopFile = USER_COMPUTER_FILE_TOOLS.includes(target);
+  const desktopPath = desktopFile && typeof part.args?.path === "string" ? part.args.path : undefined;
+  const fileResult = result && typeof result === "object" ? result as { bytes?: number; sizeBytes?: number } : undefined;
+  const fileSize = fileResult?.bytes ?? fileResult?.sizeBytes;
+  const transferred = desktopFile && activity?.status === "running"
+    ? activity.chunks.map((chunk) => chunk.text).join("").trim().split("\n").at(-1) : undefined;
   const visualValidation = target === UI_SHOW_TOOL && ((storedToolError(part.artifact) ?? liveError) === "invalid_arguments"
     || (result && typeof result === "object" && "code" in result && result.code === "invalid_arguments"));
   const search = isWebSearch ? searchResult(part.result) : undefined;
@@ -638,9 +644,17 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         <TraceLine status={traceStatus(state)}>
           <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
           <TraceTitle className="font-normal">{title}</TraceTitle>
+          {desktopFile && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">on your computer</span>}
           {(showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
+      {desktopFile && <p className="ml-6 break-all text-xs text-muted-foreground">
+        {desktopPath}
+        {typeof fileSize === "number" && <span className="ml-2">{fileSize.toLocaleString()} bytes</span>}
+        {activity?.status === "running" && <span className="ml-2" role="status">
+          {transferred && /^\d+$/.test(transferred) ? `${Number(transferred).toLocaleString()} bytes ${target === "my_computer_receive_file" ? "sent" : "received"}` : "Transferring…"}
+        </span>}
+      </p>}
       {failed && result !== undefined && !visualValidation && <p className="ml-6 truncate text-xs text-muted-foreground">{toolResultText(result).replace(/\s+/g, " ")}</p>}
       <TraceCollapsibleContent keepMounted className="ml-6 min-w-0 max-w-[42rem] pb-2">
       {skillPreview && <SkillPackageDetails {...skillPreview} />}
@@ -648,7 +662,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns>{({ message }) => <LegacySubagentRun message={message} />}</SubagentRuns>}
       {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
       {!skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
-      {activity && <CommandOutput activity={activity} />}
+      {activity && !desktopFile && <CommandOutput activity={activity} />}
       {part.result !== undefined && <>
           <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>
           {search ? (

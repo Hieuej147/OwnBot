@@ -2,6 +2,7 @@ mod computer;
 mod config;
 mod downloads;
 mod events;
+mod files;
 mod http;
 mod keystore;
 mod links;

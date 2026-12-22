@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_FILE_TOOLS, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -38,6 +38,9 @@ const scope = {
 
 /** Valid input for every registry tool; a tool added without one fails the coverage test. */
 const SAMPLE_INPUT: Record<string, unknown> = {
+  my_computer_list_files: { path: "~/Documents" },
+  my_computer_read_file: { path: "~/note.txt", encoding: "text" },
+  my_computer_write_file: { path: "~/note.txt", encoding: "text", mode: "create", data: "hello" },
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
   task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
   task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
@@ -288,7 +291,8 @@ describe("governedTools", () => {
     const messaging = setup(defaultPolicy(), undefined, undefined, false, true);
     const routine = setup(defaultPolicy(), undefined, undefined, false, false, "routine");
     expect(toolRegistry.map((entry) => entry.name).sort()).toEqual(Object.keys(SAMPLE_INPUT).sort());
-    for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name))) {
+    expect(regular.set.tools.some(({ name }) => USER_COMPUTER_FILE_TOOLS.includes(name))).toBe(false);
+    for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name) && !USER_COMPUTER_FILE_TOOLS.includes(name))) {
       const { tool } = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? routine : MESSAGING_MEMORY_TOOLS.includes(entry.name) ? messaging : regular;
       expect(tool(entry.name)).toMatchObject({ description: entry.description, inputSchema: entry.inputSchema });
     }
@@ -457,7 +461,7 @@ describe("governedTools", () => {
       defaultPolicy({ personalRules: [rule("k", "ask"), rule("d", "deny")] }),
     ];
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...toolRegistry), fc.nat(4), async (entry, which) => {
+      fc.asyncProperty(fc.constantFrom(...toolRegistry.filter(({ name }) => !USER_COMPUTER_FILE_TOOLS.includes(name))), fc.nat(4), async (entry, which) => {
         const policyIndex = SKILL_WRITE_TOOLS.includes(entry.name) && which < 2 ? which + 2 : which;
         const initiator = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? "routine" : "person";
         const { rows, tool, spy } = setup(policies(entry.name, entry.intent)[policyIndex]!, spiedRegistry(), undefined, inputTools.includes(entry.name), MESSAGING_MEMORY_TOOLS.includes(entry.name), initiator);
@@ -658,7 +662,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_list_files", "my_computer_read_file", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -671,7 +675,8 @@ describe("governedTools offered", () => {
   test("with no offered set, tools still respect the run context", () => {
     const { set } = setup(defaultPolicy({ personalRules: [rule("a", "allow")] }));
     expect(set.tools.map((entry) => entry.name).sort()).toEqual(toolRegistry.filter(({ name }) =>
-      !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name) && name !== REPORT_ROUTINE_OUTCOME_TOOL).map((entry) => entry.name).sort());
+      !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name) && name !== REPORT_ROUTINE_OUTCOME_TOOL &&
+      !USER_COMPUTER_FILE_TOOLS.includes(name)).map((entry) => entry.name).sort());
   });
 });
 

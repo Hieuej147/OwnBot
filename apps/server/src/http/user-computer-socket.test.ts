@@ -39,7 +39,7 @@ function peers(clock = Date.now) {
     const socket = new Socket();
     sockets.accept(socket as unknown as WebSocket, identity);
     const response = socket.sent();
-    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true });
+    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true });
     expect(await response).toEqual({ type: "hello-ack", computerId });
     return socket;
   };
@@ -111,5 +111,88 @@ test("a lost response is not sent again and abort propagates to the socket", asy
   abort.abort();
   expect((await pending).done).toBe(true);
   expect(await cancelled).toEqual({ type: "cancel", id: sent.id });
+  socket.terminate();
+});
+
+test("upload waits for consumption before acknowledging a chunk and cancels without replay", async () => {
+  const { sockets, open } = peers();
+  const socket = await open();
+  const connection = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const signal = new AbortController();
+  const upload = connection.request({ type: "files.upload", path: "~/sample.bin" }, signal.signal)[Symbol.asyncIterator]();
+  const started = socket.sent();
+  const chunk = upload.next();
+  const request = await started;
+  if (request.type !== "request") throw new Error("Expected upload request");
+  const emitted: UserComputerFromServer[] = [];
+  socket.on("sent", (message: UserComputerFromServer) => emitted.push(message));
+  const data = { type: "data", seq: 0, chunk: "AAEC" };
+  socket.input({ type: "frame", id: request.id, frame: data });
+  expect(await chunk).toEqual({ done: false, value: data });
+  expect(emitted).toEqual([]);
+  const ack = socket.sent();
+  const pending = upload.next();
+  expect(await ack).toEqual({ type: "ack", id: request.id, seq: 0 });
+  const cancel = socket.sent();
+  signal.abort();
+  expect((await pending).done).toBe(true);
+  expect(await cancel).toEqual({ type: "cancel", id: request.id });
+  expect(emitted.map(({ type }) => type)).toEqual(["ack", "cancel"]);
+  socket.terminate();
+});
+
+test("download sends one chunk at a time and closes the request after the checksum receipt", async () => {
+  const { sockets, open } = peers();
+  const socket = await open();
+  const connection = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const sha256 = "a".repeat(64);
+  let read = 0;
+  const download = connection.request({ type: "files.download", path: "~/sample.bin", mode: "create", bytes: 2, sha256 },
+    new AbortController().signal, async function* () {
+      yield { type: "data", seq: read++, chunk: "AA==" };
+      yield { type: "data", seq: read++, chunk: "AQ==" };
+      yield { type: "end" };
+    })[Symbol.asyncIterator]();
+  const started = socket.sent();
+  const pending = download.next();
+  const request = await started;
+  if (request.type !== "request") throw new Error("Expected download request");
+  const respond = (frame: unknown) => socket.input({ type: "frame", id: request.id, frame });
+  expect(read).toBe(0);
+  const first = socket.sent();
+  respond({ type: "ready" });
+  expect(await first).toEqual({ type: "data", id: request.id, seq: 0, chunk: "AA==" });
+  expect(read).toBe(1);
+  const second = socket.sent();
+  respond({ type: "ack", seq: 0 });
+  expect(await second).toEqual({ type: "data", id: request.id, seq: 1, chunk: "AQ==" });
+  const end = socket.sent();
+  respond({ type: "ack", seq: 1 });
+  expect(await end).toEqual({ type: "end", id: request.id });
+  const done = { type: "done", bytes: 2, sha256 };
+  respond(done);
+  expect(await pending).toEqual({ done: false, value: done });
+  expect((await download.next()).done).toBe(true);
+  socket.terminate();
+});
+
+test("sharing off stops the active upload and refuses fresh requests", async () => {
+  const { sockets, open } = peers();
+  const socket = await open();
+  const connection = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const signal = new AbortController().signal;
+  const stream = connection.request({ type: "files.upload", path: "~/sample.bin" }, signal)[Symbol.asyncIterator]();
+  const started = socket.sent();
+  const pending = stream.next();
+  const request = await started;
+  if (request.type !== "request") throw new Error("Expected upload");
+  const cancel = socket.sent();
+  socket.input({ type: "state", enabled: false });
+  expect(await cancel).toMatchObject({ type: "cancel", id: request.id });
+  expect(await pending).toEqual({ done: false, value: { type: "error", code: "sharing_off" } });
+  expect((await stream.next()).done).toBe(true);
+  const refused = connection.request({ type: "files.upload", path: "~/sample.bin" }, signal)[Symbol.asyncIterator]();
+  expect(await refused.next()).toEqual({ done: false, value: { type: "error", code: "sharing_off" } });
+  await refused.return?.();
   socket.terminate();
 });

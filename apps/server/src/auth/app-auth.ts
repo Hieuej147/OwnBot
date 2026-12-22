@@ -143,7 +143,8 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
 export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget): Hono {
   const app = new Hono();
   app.get("/auth-config", (c) => {
-    if (auth.mode === "single_user") return c.json({ mode: "single_user" } satisfies AuthConfigResponse);
+    const desktop = { webSession: true, computers: true };
+    if (auth.mode === "single_user") return c.json({ mode: "single_user", desktop } satisfies AuthConfigResponse);
     const { settings } = auth;
     const providers: Extract<AuthConfigResponse, { mode: "providers" }>["providers"] = [
       ...(settings.google ? [{ id: "google" as const, name: "Google" }] : []),
@@ -151,7 +152,7 @@ export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckReques
       ...(settings.okta ? [{ id: "okta" as const, name: "Okta" }] : []),
       ...(settings.oidc ? [{ id: "oidc" as const, name: settings.oidc.name }] : []),
     ];
-    return c.json({ mode: "providers", providers } satisfies AuthConfigResponse);
+    return c.json({ mode: "providers", providers, desktop } satisfies AuthConfigResponse);
   });
   if (auth.mode === "providers") {
     app.on(["GET", "POST"], "/auth/*", trustedOriginOnly(auth), requestBodyLimit(MAX_AUTH_REQUEST_BYTES),

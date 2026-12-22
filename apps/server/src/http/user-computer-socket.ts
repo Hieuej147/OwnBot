@@ -3,7 +3,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
-  type UserComputerFrame, type UserComputerFromServer, type UserComputerRequest,
+  type UserComputerFrame, type UserComputerFromServer,
 } from "@ownbot/contracts";
 import {
   clearUserComputerPresence, pairUserComputer, refreshUserComputerPresence, setUserComputerState,
@@ -56,19 +56,23 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
     let id: string | undefined;
     let active = true;
     let enabled = false;
+    let files = false;
     let operation = Promise.resolve();
     let queued = 0;
     let lastPong = now();
     let nextPing = lastPong + PING_MS;
     let pingToken: Buffer | undefined;
-    const pending = new Map<string, (frame: UserComputerFrame) => void>();
+    const pending = new Map<string, {
+      receive(frame: UserComputerFrame): void;
+      stop(code: "offline" | "sharing_off"): void;
+    }>();
 
     function send(message: UserComputerFromServer) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
     }
 
-    function settlePending() {
-      for (const finish of pending.values()) finish({ type: "error", code: "offline" });
+    function settlePending(code: "offline" | "sharing_off") {
+      for (const operation of pending.values()) operation.stop(code);
     }
 
     function dispose() {
@@ -76,7 +80,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
       active = false;
       all.delete(peer);
       if (id && connected.get(id) === peer) connected.delete(id);
-      settlePending();
+      settlePending("offline");
       void operation.then(async () => { if (id) await clearUserComputerPresence(db, socket); }).catch(report);
     }
 
@@ -108,30 +112,102 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           }
         }
       },
-      async * request(request, signal) {
+      async * request(request, signal, input) {
         if (!peer.enabled || pending.size >= 32) {
-          yield { type: "error", code: "offline" };
+          yield { type: "error", code: peer.enabled || !active ? "offline" : "sharing_off" };
           return;
         }
         if (signal.aborted) return;
+        if (request.type !== "ping" && !files) {
+          yield { type: "error", code: "update_desktop" };
+          return;
+        }
         const requestId = randomUUID();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let abort: (() => void) | undefined;
+        const stopped = new AbortController();
+        const lifetime = AbortSignal.any([signal, stopped.signal]);
         let completed = false;
-        try {
-          const frame = await new Promise<UserComputerFrame | undefined>((resolve) => {
-            abort = () => resolve(undefined);
-            signal.addEventListener("abort", abort, { once: true });
-            pending.set(requestId, (received) => { completed = true; resolve(received); });
-            timer = setTimeout(() => resolve({ type: "error", code: "timeout" }), REQUEST_TIMEOUT_MS);
-            send({ type: "request", id: requestId, request });
+        let waiter: ((frame: UserComputerFrame | undefined) => void) | undefined;
+        let waitingTimer: ReturnType<typeof setTimeout> | undefined;
+        let stopCode: "offline" | "sharing_off" = "offline";
+        pending.set(requestId, {
+          receive(frame) {
+            if (frame.type === "working" && request.type !== "ping") {
+              waitingTimer?.refresh();
+              return;
+            }
+            if (!waiter) {
+              // An unsolicited frame would defeat the one-chunk window.
+              peer.close();
+              return;
+            }
+            waiter(frame);
+            waiter = undefined;
+          },
+          stop(code) {
+            stopCode = code;
+            stopped.abort();
+          },
+        });
+        async function exchange(message: UserComputerFromServer): Promise<UserComputerFrame | undefined> {
+          if (signal.aborted) return;
+          if (stopped.signal.aborted) return { type: "error", code: stopCode };
+          return new Promise((resolve) => {
+            waitingTimer = setTimeout(() => finish({ type: "error", code: "timeout" }), REQUEST_TIMEOUT_MS);
+            const abort = () => finish(signal.aborted ? undefined : { type: "error", code: stopCode });
+            const finish = (frame: UserComputerFrame | undefined) => {
+              clearTimeout(waitingTimer);
+              waitingTimer = undefined;
+              lifetime.removeEventListener("abort", abort);
+              waiter = undefined;
+              resolve(frame);
+            };
+            waiter = finish;
+            lifetime.addEventListener("abort", abort, { once: true });
+            send(message);
           });
-          if (frame && !signal.aborted) yield frame;
+        }
+        const onAbort = () => send({ type: "cancel", id: requestId });
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          let frame = await exchange({ type: "request", id: requestId, request });
+          if (request.type === "files.upload") {
+            let seq = 0;
+            while (frame?.type === "data" && !lifetime.aborted) {
+              if (frame.seq !== seq) break;
+              yield frame;
+              frame = await exchange({ type: "ack", id: requestId, seq: seq++ });
+            }
+          } else if (request.type === "files.download" && frame?.type === "ready" && input) {
+            let seq = 0;
+            for await (const part of input(lifetime)) {
+              if (lifetime.aborted) break;
+              if (part.type === "end") {
+                frame = await exchange({ ...part, id: requestId });
+                break;
+              }
+              if (part.seq !== seq) break;
+              frame = await exchange({ ...part, id: requestId });
+              if (frame?.type !== "ack" || frame.seq !== seq++) break;
+            }
+          }
+
+          if (signal.aborted) return;
+          if (stopped.signal.aborted) frame = { type: "error", code: stopCode };
+          const expected = request.type === "files.upload" || request.type === "files.download" ? "done" : request.type;
+          if (frame?.type === expected || frame?.type === "error") {
+            completed = frame.type !== "error" || frame.code !== "timeout";
+            yield frame;
+          } else {
+            yield { type: "error", code: "invalid_data" };
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          if (!stopped.signal.aborted) throw error;
+          yield { type: "error", code: stopCode };
         } finally {
           pending.delete(requestId);
-          if (timer) clearTimeout(timer);
-          if (abort) signal.removeEventListener("abort", abort);
-          if (!completed) send({ type: "cancel", id: requestId });
+          signal.removeEventListener("abort", onAbort);
+          if (!completed && !signal.aborted) send({ type: "cancel", id: requestId });
         }
       },
     };
@@ -158,12 +234,16 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
       if (!input.success) return peer.close();
       const message = input.data;
       if (id && message.type === "frame") {
-        pending.get(message.id)?.(message.frame);
+        pending.get(message.id)?.receive(message.frame);
         return;
       }
       if (queued >= 2) return peer.close();
       queued++;
-      if (message.type === "state" && !message.enabled) enabled = false;
+      if (message.type === "state" && !message.enabled) {
+        enabled = false;
+        for (const requestId of pending.keys()) send({ type: "cancel", id: requestId });
+        settlePending("sharing_off");
+      }
       operation = operation.then(async () => {
         if (!id && message.type === "hello") {
           if (!active) return;
@@ -178,6 +258,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             }
             if (!active) return;
             enabled = message.enabled;
+            files = message.files === true;
             const prior = connected.get(id);
             connected.set(id, peer);
             prior?.close();
@@ -202,10 +283,6 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           }
         } else if (id && message.type === "state") {
           enabled = message.enabled;
-          if (!enabled) {
-            for (const requestId of pending.keys()) send({ type: "cancel", id: requestId });
-            settlePending();
-          }
           if (!await setUserComputerState(db, socket, enabled)) peer.close();
         } else {
           peer.close();

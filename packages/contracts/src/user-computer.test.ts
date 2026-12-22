@@ -25,3 +25,19 @@ test("bounds the advertised computer metadata", () => {
   expect(UserComputerHelloSchema.safeParse({ ...hello, platform: hello.platform + "x" }).success).toBe(false);
   expect(UserComputerHelloSchema.safeParse({ ...hello, appVersion: "x".repeat(USER_COMPUTER_MAX_MESSAGE_BYTES) }).success).toBe(false);
 });
+
+test("caps the decoded chunk and rejects oversized read ranges in either direction", () => {
+  const id = crypto.randomUUID();
+  const limit = 256 * 1024;
+  for (const bytes of [limit, limit + 1]) {
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    const data = { type: "data", seq: 0, chunk };
+    expect(UserComputerFromServerSchema.safeParse({ ...data, id }).success).toBe(bytes === limit);
+    expect(UserComputerToServerSchema.safeParse({ type: "frame", id, frame: data }).success).toBe(bytes === limit);
+    expect(UserComputerFromServerSchema.safeParse({
+      type: "request", id, request: { type: "files.read", path: "~/file", encoding: "base64", length: bytes },
+    }).success).toBe(bytes === limit);
+  }
+  expect(UserComputerFromServerSchema.safeParse({ type: "data", id, seq: 0, chunk: "xxx_" }).success).toBe(false);
+  expect(UserComputerFromServerSchema.safeParse({ type: "request", id, request: { type: "files.execute", path: "~/file" } }).success).toBe(false);
+});

@@ -1,7 +1,7 @@
 import { userComputerForRun, type UserComputerGateway } from "./user-computer-gateway.ts";
 import { ATTACHMENTS_MAX_COUNT, type Attachment, type UserComputerRun } from "@ownbot/contracts";
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
-import { dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
+import { eligibleUserComputerRun, isDirectUserComputerGroupTurn, listUserComputers, dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
@@ -114,8 +114,17 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           writeTitle: (job, title) => withCompletedRunFence(deps.db, lease, (tx) => setGeneratedTitle(tx, { userId: job.userId, threadId: job.threadId, title })),
         });
         try {
+          const computerScope = { ...scope, botId: thread.botId };
+          const desktop = deps.userComputers && !intent.taskReports?.notice && await eligibleUserComputerRun(deps.db, computerScope, true)
+            ? await listUserComputers(deps.db, scope.userId) : [];
+          const computer = desktop.find((device) => device.connected) ?? desktop[0];
+          const userComputer = computer && deps.userComputers ? {
+            id: computer.id,
+            gateway: userComputerForRun(deps.userComputers, computerScope, intent,
+              Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope)),
+          } : undefined;
           await startClaimedRun({
-            ...deps, lease, titleThread, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
+            ...deps, lease, titleThread, userComputer, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
             ...(previews ? { publishPreview: previews.publish } : {}),
             eventPipeline: { checkpointMs: 25, batchMaxBytes: 65_536, batchMaxFrames: 512, ...deps.eventPipeline },
           }, {
