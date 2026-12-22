@@ -40,7 +40,9 @@ A native desktop app uses `GET /api/me/computers/connect` to upgrade with the sa
 - `GET /api/bots/:id/user-computer-grant` returns `UserComputerGrantSchema` for the current user. `PUT` accepts `{ enabled }` and returns the current grant. The grant defaults to off and is available to bot owners and members with access to an eligible bot.
 - `PUT /api/bots/:id/user-computer-grant/commands` accepts `{ runWithoutAsking }` for the current user's own granted bot and returns the current grant. This preference defaults to false and resets when the grant is removed. Ineligible bots use the hidden 404.
 
-Desktops that support commands send `commands: true` in `hello`. The host sends `command.run` with its confirmation decision and the bot name. Approval state and stdout/stderr share a single sequence and are acknowledged in order. The terminal frame is `exit`, `denied`, `cancelled`, or `error`. The desktop stops the command on `cancel` or disconnect.
+Desktops that support commands send `commands: true` in `hello`. The host sends `command.run` with its confirmation decision and the bot name. Approval state and stdout/stderr share a single sequence and are acknowledged in order. The terminal frame is `exit`, `denied`, `cancelled`, or `error`. The desktop stops foreground commands on `cancel` or disconnect.
+
+Desktop clients advertise `parity: true` for numbered reads, additional file tools, and background commands. Older clients continue to use byte reads and foreground commands. Numbered `files.read` responses carry the whole-file SHA-256 and line paging information. Find and search return bounded pages and continuation cursors. A successful background launch ends with `command.background`. The host adds the owning person and bot to background launch, output, and stop requests. An already launched background process can survive a dropped connection.
 
 
 Both handoff routes use `Cache-Control: no-store` and `Referrer-Policy: no-referrer` and share the device sign-in request budget.

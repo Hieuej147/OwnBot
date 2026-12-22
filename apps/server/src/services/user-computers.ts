@@ -89,18 +89,21 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
         });
         try {
           if (signal.aborted) return;
-          for await (const frame of connection.request(request, signal, tracked)) {
+          const owner = { userId: scope.userId, botId: scope.botId };
+          const desktopRequest = request.type === "command.output" || request.type === "command.stop"
+            ? { ...request, owner } : request;
+          for await (const frame of connection.request(desktopRequest, signal, tracked)) {
             if (frame.type === "data") {
               bytes += Buffer.from(frame.chunk, "base64").length;
             } else {
               if ("bytes" in frame) bytes = frame.bytes;
-              await auditUserComputerRequest(db, scope, computerId, request, frame.type === "error" ? "failed" : "completed", bytes);
+              await auditUserComputerRequest(db, scope, computerId, request, frame.type === "error" ? (frame.code === "denied" ? "denied" : "failed") : "completed", bytes, frame);
               recorded = true;
             }
             yield frame;
           }
         } finally {
-          if (!recorded) await auditUserComputerRequest(db, scope, computerId, request, "failed", bytes);
+          if (!recorded) await auditUserComputerRequest(db, scope, computerId, request, signal.aborted ? "cancelled" : "failed", bytes);
         }
       }
       return frames();
@@ -117,11 +120,14 @@ async function* commandFrames(
 ): AsyncGenerator<UserComputerFrame> {
   const startedAt = performance.now();
   let confirmed = false;
-  const audit = (outcome: Parameters<typeof auditUserComputerCommand>[4], exit?: Extract<UserComputerFrame, { type: "exit" }>) =>
-    auditUserComputerCommand(db, scope, computerId, request, outcome, {
+  const audit = (outcome: Parameters<typeof auditUserComputerCommand>[4], frame?: Extract<UserComputerFrame, { type: "exit" | "command.background" }>) => {
+    const exit = frame?.type === "exit" ? frame : undefined;
+    const processId = frame?.type === "command.background" ? frame.processId : undefined;
+    return auditUserComputerCommand(db, scope, computerId, request, outcome, {
       confirmed, exited: exit !== undefined, durationMs: exit?.durationMs ?? Math.round(performance.now() - startedAt),
-      code: exit?.code ?? null,
+      code: exit?.code ?? null, processId,
     });
+  };
   const grant = await userComputerCommandGrant(db, scope);
   if (!grant) {
     await audit("denied");
@@ -137,10 +143,15 @@ async function* commandFrames(
   let recorded = false;
   try {
     if (signal.aborted) return;
-    for await (const frame of connection.request({ ...request, ...grant }, signal)) {
+    const owner = request.background ? { userId: scope.userId, botId: scope.botId } : undefined;
+    for await (const frame of connection.request({ ...request, ...grant, ...(owner && { owner }) }, signal)) {
       switch (frame.type) {
         case "command.started":
           confirmed = frame.confirmed;
+          break;
+        case "command.background":
+          await audit("completed", frame);
+          recorded = true;
           break;
         case "exit":
           await audit(frame.timedOut ? "failed" : "completed", frame);

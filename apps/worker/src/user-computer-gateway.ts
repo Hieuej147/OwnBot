@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   fileTransferIdle, USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFrameSchema,
-  UserComputerInternalRequestSchema, type UserComputerDownloadFrame, type UserComputerWorkerRequest, type UserComputerRun,
+  UserComputerInternalRequestSchema, type UserComputerDownloadFrame, type UserComputerFrame, type UserComputerWorkerRequest,
+  type UserComputerRun,
 } from "@ownbot/contracts";
 import {
   signUserComputerRequest, userComputerLines, USER_COMPUTER_SIGNATURE_HEADER,
@@ -17,7 +18,7 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
   async function* request(
     scope: UserComputerRun, computerId: string, command: UserComputerWorkerRequest | undefined, signal: AbortSignal,
     input?: AsyncIterable<UserComputerDownloadFrame>,
-  ) {
+  ): AsyncGenerator<UserComputerFrame> {
     const header = JSON.stringify(UserComputerInternalRequestSchema.parse({
       nonce: randomUUID(),
       // Callers may hold a wider run scope; the signed header carries only these fields.
@@ -81,7 +82,7 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
     request: (scope, computerId, command, signal, input) => request(scope, computerId, command, signal, input),
     async connected(scope, computerId, signal) {
       for await (const frame of request(scope, computerId, undefined, signal)) {
-        if (frame.type === "error" && !["offline", "sharing_off"].includes(frame.code)) throw new UserComputerError(frame.code);
+        if (frame.type === "error" && !["offline", "sharing_off"].includes(frame.code)) throw new UserComputerError(frame.code, frame);
         return frame.type === "ping";
       }
       return false;

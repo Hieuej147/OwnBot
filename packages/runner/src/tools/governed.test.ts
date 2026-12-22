@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type UserComputerWorkerRequest, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -42,6 +42,14 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   my_computer_list_files: { path: "~/Documents" },
   my_computer_read_file: { path: "~/note.txt", encoding: "text" },
   my_computer_write_file: { path: "~/note.txt", encoding: "text", mode: "create", data: "hello" },
+  my_computer_edit_file: { path: "~/note.txt", edits: [{ oldString: "old", newString: "new" }] },
+  my_computer_apply_patch: { patch: "*** Begin Patch\n*** Add File: note.txt\n+sample\n*** End Patch" },
+  my_computer_find_files: { pattern: "**/*.txt" },
+  my_computer_search: { pattern: "sample" },
+  my_computer_delete: { path: "~/note.txt" },
+  my_computer_move: { path: "~/note.txt", target: "~/draft.txt" },
+  my_computer_command_output: { processId: "10000000-0000-4000-8000-000000000001" },
+  my_computer_command_stop: { processId: "10000000-0000-4000-8000-000000000001" },
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
   task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
   task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
@@ -667,7 +675,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_apply_patch", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_edit_file", "my_computer_find_files", "my_computer_list_files", "my_computer_move", "my_computer_read_file", "my_computer_run_command", "my_computer_search", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -864,18 +872,19 @@ test("a catalog call names the field that is wrong", async () => {
 // The run gateway turns error frames into thrown errors before tools see them.
 type RunFrame = Exclude<UserComputerFrame, { type: "error" }>;
 
-test("only an eligible person run offers the desktop command", () => {
+test("only an eligible person run offers desktop tools", () => {
   const userComputer = { id: crypto.randomUUID(), gateway: {
     connected: async () => true,
     async * request(): AsyncGenerator<RunFrame> {},
   } };
-  const hasCommand = (state: ReturnType<typeof setup>) => state.set.tools.some(({ name }) => name === USER_COMPUTER_COMMAND_TOOL);
+  const desktopTools = (state: ReturnType<typeof setup>) => state.set.tools.map(({ name }) => name).filter((name) => USER_COMPUTER_TOOLS.includes(name)).sort();
   const policy = defaultPolicy();
-  expect(hasCommand(setup(policy))).toBe(false);
-  expect(hasCommand(setup(policy, undefined, undefined, false, false, "person", false, { userComputer }))).toBe(true);
-  expect(hasCommand(setup(policy, undefined, undefined, false, false, "person", false, { userComputer, taskThread: true }))).toBe(false);
-  expect(hasCommand(setup(policy, undefined, undefined, false, false, "routine", false, { userComputer }))).toBe(false);
-  expect(hasCommand(setup(policy, undefined, undefined, false, false, "person", true, { userComputer }))).toBe(false);
+  expect(desktopTools(setup(policy))).toEqual([]);
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "person", false, { userComputer })))
+    .toEqual(USER_COMPUTER_TOOLS.filter((name) => !["my_computer_send_file", "my_computer_receive_file"].includes(name)).sort());
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "person", false, { userComputer, taskThread: true }))).toEqual([]);
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "routine", false, { userComputer }))).toEqual([]);
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "person", true, { userComputer }))).toEqual([]);
 });
 
 test("desktop command refusal has a clear result, is audited and cannot run again for the same call", async () => {
@@ -902,4 +911,38 @@ test("desktop command refusal has a clear result, is audited and cannot run agai
   await expect(blocked.tool(USER_COMPUTER_COMMAND_TOOL).execute(input, { toolCallId: "blocked" })).rejects.toMatchObject({ code: "refused" });
   expect(request).toHaveBeenCalledOnce();
   expect(blocked.rows).toContainEqual(expect.objectContaining({ action: USER_COMPUTER_COMMAND_TOOL, intent: "execute", decision: "deny", ruleId: "no-desktop" }));
+});
+
+test("desktop mutations ask before changes and desktop reads and stopping do not prompt", async () => {
+  const processId = "10000000-0000-4000-8000-000000000001";
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type === "files.search") {
+      yield { type: "files.search", count: 1, nextCursor: null, entries: [{ path: "~/note.txt", line: 1, text: "sample-result-only" }] };
+    } else if (operation.type === "files.find") {
+      yield { type: "files.find", count: 0, nextCursor: null, entries: [] };
+    } else if (operation.type === "command.output") {
+      yield { type: "command.output", processId, running: true, exitCode: null, entries: [], nextSince: 0, truncated: false };
+    } else if (operation.type === "command.stop") {
+      yield { type: "command.stop", processId, stopped: true };
+    } else {
+      throw new Error("Unexpected operation before approval");
+    }
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy({ preferences: { ...defaultPolicy().preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  for (const name of ["my_computer_edit_file", "my_computer_apply_patch", "my_computer_delete", "my_computer_move"]) {
+    expect(await desktop.tool(name).execute(SAMPLE_INPUT[name], { toolCallId: name })).toBeInstanceOf(ApprovalPending);
+  }
+  expect(request).not.toHaveBeenCalled();
+  for (const name of ["my_computer_search", "my_computer_find_files", "my_computer_command_output", "my_computer_command_stop"]) {
+    await desktop.tool(name).execute(SAMPLE_INPUT[name], { toolCallId: name });
+    expect(desktop.rows).toContainEqual(expect.objectContaining({
+      action: name, intent: name === "my_computer_command_stop" ? "write" : "read", decision: "allow",
+    }));
+  }
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(desktop.pending).toHaveLength(4);
+  expect(JSON.stringify(desktop.rows)).not.toContain("sample-result-only");
+  expect(desktop.rows.find((row) => row.action === "my_computer_edit_file")?.target).toMatchObject({ path: "~/note.txt" });
 });

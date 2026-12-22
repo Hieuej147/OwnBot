@@ -272,7 +272,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
 
   test("the API rechecks command eligibility, sets confirm from the grant and audits without output", async () => {
     const desktop = await device(owner);
-    const live = await fixture.hello(desktop.key, { files: true, commands: true });
+    const live = await fixture.hello(desktop.key, { files: true, commands: true, parity: true });
     if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Desktop did not pair");
     const computerId = live.result.computerId;
     try {
@@ -344,6 +344,33 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
           exitCode: "7", durationMs: "20", outcome: "completed",
         } }))));
       expect(JSON.stringify(audit)).not.toContain("sample stdout omitted from audit");
+
+      const call = { type: "files.search", path: "~/sample", pattern: "sample" } as const;
+      await db.update(runs).set({ executionIntent: { ...intent, continuesRoutine: true } }).where(eq(runs.id, scope.runId));
+      const denied = gateway.request(scope, computerId, call, new AbortController().signal)[Symbol.asyncIterator]();
+      expect(await denied.next()).toMatchObject({ value: { type: "error", code: "denied" } });
+      expect((await denied.next()).done).toBe(true);
+      await db.update(runs).set({ executionIntent: intent }).where(eq(runs.id, scope.runId));
+
+      const onSearch = once(live.ws, "message");
+      const search = gateway.request(scope, computerId, call, new AbortController().signal)[Symbol.asyncIterator]();
+      const response = search.next();
+      const searchRequest = UserComputerFromServerSchema.parse(JSON.parse(String((await onSearch)[0])));
+      if (searchRequest.type !== "request") throw new Error("Expected search");
+      expect(searchRequest.request).toEqual(call);
+      const matches = { type: "files.search", count: 1, nextCursor: null, entries: [
+        { path: "~/sample/notes.txt", line: 3, text: "sample content omitted from audit" },
+      ] } satisfies UserComputerFrame;
+      live.ws.send(JSON.stringify({ type: "frame", id: searchRequest.id, frame: matches }));
+      expect(await response).toEqual({ done: false, value: matches });
+      expect((await search.next()).done).toBe(true);
+      const searchAudit = await db.select().from(auditEvents).where(and(
+        eq(auditEvents.runId, scope.runId), eq(auditEvents.action, "user_computer.files.search"),
+      ));
+      expect(searchAudit).toEqual(expect.arrayContaining([expect.objectContaining({
+        intent: "read", target: expect.objectContaining({ path: call.path, query: call.pattern, matchCount: "1", outcome: "completed" }),
+      })]));
+      expect(JSON.stringify(searchAudit)).not.toContain("sample content omitted from audit");
     } finally {
       live.ws.terminate();
     }

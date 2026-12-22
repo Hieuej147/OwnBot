@@ -77,3 +77,37 @@ test("command frames reject unknown fields and out-of-range data", () => {
     { type: "cancelled", exitCode: 4 },
   ]) expect(UserComputerFrameSchema.safeParse(frame).success, frame.type).toBe(false);
 });
+
+test("validates desktop parity request bounds and keeps process ownership host-only", () => {
+  const processId = "33333333-3333-4333-8333-333333333333";
+  const owner = { userId: processId, botId: processId };
+  expect(UserComputerRequestSchema.safeParse({ type: "command.output", processId, owner }).success).toBe(true);
+  expect(UserComputerWorkerRequestSchema.safeParse({ type: "command.output", processId, owner }).success).toBe(false);
+  for (const request of [
+    { type: "files.read", path: "~", startLine: 0 },
+    { type: "files.read", path: "~", lineCount: 2001 },
+    { type: "files.read", path: "~", startLine: 1, encoding: "base64" },
+    { type: "files.read", path: "~", startLine: 1, offset: 0 },
+    { type: "files.edit", path: "~", edits: [] },
+    { type: "files.edit", path: "~", edits: [{ oldString: "", newString: "x" }] },
+    { type: "files.edit", path: "~", edits: [{ oldString: "x", newString: "y", unknown: false }] },
+    { type: "files.edit", path: "~", edits: [{ oldString: "x", newString: "y".repeat(48 * 1024) }] },
+    { type: "files.apply_patch", patch: "x".repeat(48 * 1024 + 1) },
+    { type: "files.find", pattern: "*", maxResults: 0 },
+    { type: "files.search", pattern: "x", maxResults: 1001 },
+    { type: "files.search", pattern: "x", contextAfter: 21 },
+    { type: "files.search", pattern: "x", outputMode: "raw" },
+    { type: "files.delete", path: "~/sample", recursive: "true" },
+    { type: "files.move", path: "~/sample", target: "~/bad\0" },
+    { type: "command.output", processId, since: -1 },
+    { type: "command.stop", processId: "123" },
+    { type: "files.chmod", path: "~/sample" },
+  ]) expect(UserComputerWorkerRequestSchema.safeParse(request).success, request.type).toBe(false);
+
+  expect(UserComputerRequestSchema.safeParse({
+    type: "command.run", command: "printf sample", background: true, confirm: true, botName: "Sample bot",
+  }).success).toBe(false);
+  expect(UserComputerFrameSchema.safeParse({ type: "files.move", bytes: 5, contents: "sample" }).success).toBe(false);
+  expect(UserComputerFrameSchema.safeParse({ type: "files.search", count: -1, nextCursor: null, entries: [] }).success).toBe(false);
+  expect(UserComputerFrameSchema.safeParse({ type: "command.unknown", processId }).success).toBe(false);
+});

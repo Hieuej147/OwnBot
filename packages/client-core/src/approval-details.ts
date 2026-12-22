@@ -12,7 +12,8 @@ export function approvalDetails(
   const target = storedCallTarget(call);
   const web = providerWebTool(target.name) === FETCH_URL_TOOL;
   const desktopWrite = target.name === "my_computer_write_file" || target.name === "my_computer_receive_file";
-  if (!desktopWrite && !web && target.name !== SEND_TO_CHANNEL_TOOL && target.name !== SEND_BOT_MESSAGE_TOOL) return [];
+  const desktopMutation = ["my_computer_edit_file", "my_computer_apply_patch", "my_computer_delete", "my_computer_move"].includes(target.name);
+  if (!desktopWrite && !desktopMutation && !web && target.name !== SEND_TO_CHANNEL_TOOL && target.name !== SEND_BOT_MESSAGE_TOOL) return [];
   let args: unknown;
   try { args = JSON.parse(target.arguments); } catch { return []; }
 
@@ -21,6 +22,15 @@ export function approvalDetails(
     if (!destination.success) return [];
     const { path, mode } = destination.data;
     return [{ label: "Destination", value: path }, { label: "Write mode", value: mode }];
+  }
+
+  if (desktopMutation) {
+    if (!args || typeof args !== "object") return [];
+    const path = "path" in args && typeof args.path === "string" ? args.path
+      : target.name === "my_computer_apply_patch" ? "~" : undefined;
+    if (!path) return [];
+    const value = "target" in args && typeof args.target === "string" ? `${path} → ${args.target}` : path;
+    return [{ label: "Destination", value }];
   }
 
   if (web) {

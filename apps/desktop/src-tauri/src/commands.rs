@@ -16,7 +16,7 @@ use tauri::{
 };
 use tokio::{
     io::AsyncReadExt,
-    process::{Child, Command},
+    process::{Child, ChildStderr, ChildStdout, Command},
     sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore, TryAcquireError},
     time::{sleep, timeout_at, Instant},
 };
@@ -26,6 +26,10 @@ use crate::{
     files::{self, FileError, Input},
     Desktop,
 };
+
+#[path = "background_commands.rs"]
+mod background;
+pub(crate) use background::{BackgroundOutput, OutputRequest, StopRequest};
 
 const APPROVAL: Duration = Duration::from_secs(60);
 const DEFAULT_TIMEOUT: u64 = 300;
@@ -47,12 +51,18 @@ pub(crate) struct Request {
     env: Option<BTreeMap<String, String>>,
     confirm: bool,
     bot_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<background::Owner>,
 }
 
 impl Request {
     fn valid(&self) -> bool {
         let text = |value: &str| value.encode_utf16().count() <= 4096 && !value.contains('\0');
-        !self.command.trim().is_empty()
+        (!self.background.unwrap_or(false)
+            || self.owner.as_ref().is_some_and(background::Owner::valid))
+            && !self.command.trim().is_empty()
             && text(&self.command)
             && self
                 .cwd
@@ -96,6 +106,7 @@ pub(crate) struct Commands {
     queue: Semaphore,
     stopped: watch::Sender<()>,
     dialog: Mutex<Option<Dialog>>,
+    pub(crate) background: background::Registry,
 }
 
 impl Default for Commands {
@@ -105,6 +116,7 @@ impl Default for Commands {
             queue: Semaphore::new(1),
             stopped: watch::channel(()).0,
             dialog: Mutex::new(None),
+            background: background::Registry::default(),
         }
     }
 }
@@ -121,6 +133,7 @@ impl Commands {
 
     pub(crate) fn stop(&self) {
         self.stopped.send_replace(());
+        self.background.stop_all();
     }
 
     pub(crate) async fn drain(&self) {
@@ -430,33 +443,64 @@ impl Output {
     }
 }
 
+struct Pipes {
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    out: Pipe,
+    err: Pipe,
+    out_buf: [u8; 4096],
+    err_buf: [u8; 4096],
+    out_open: bool,
+    err_open: bool,
+}
+
+impl Pipes {
+    fn take(child: &mut Child) -> io::Result<Self> {
+        Ok(Self {
+            stdout: child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
+            stderr: child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?,
+            out: Pipe::default(),
+            err: Pipe::default(),
+            out_buf: [0; 4096],
+            err_buf: [0; 4096],
+            out_open: true,
+            err_open: true,
+        })
+    }
+
+    async fn next(&mut self) -> io::Result<Option<(bool, String)>> {
+        if !self.out_open && !self.err_open {
+            return Ok(None);
+        }
+        let (is_stdout, count) = tokio::select! {
+            count = self.stdout.read(&mut self.out_buf), if self.out_open => (true, count?),
+            count = self.stderr.read(&mut self.err_buf), if self.err_open => (false, count?),
+        };
+        let text = if is_stdout {
+            self.out_open = count != 0;
+            self.out.decode(&self.out_buf[..count], !self.out_open)
+        } else {
+            self.err_open = count != 0;
+            self.err.decode(&self.err_buf[..count], !self.err_open)
+        };
+        Ok(Some((is_stdout, text)))
+    }
+}
+
 async fn collect(
     child: &mut Child,
     relay: &mut Relay<'_>,
     output: &mut Output,
 ) -> Result<std::process::ExitStatus, FileError> {
-    let mut stdout = child.stdout.take().ok_or(FileError::IoError)?;
-    let mut stderr = child.stderr.take().ok_or(FileError::IoError)?;
-    let (mut out, mut err) = (Pipe::default(), Pipe::default());
-    let (mut out_buf, mut err_buf) = ([0; 4096], [0; 4096]);
-    let (mut out_open, mut err_open) = (true, true);
-    while out_open || err_open {
-        let (is_stdout, count) = tokio::select! {
-            count = stdout.read(&mut out_buf), if out_open => (true, count?),
-            count = stderr.read(&mut err_buf), if err_open => (false, count?),
-        };
-        let text = if is_stdout {
-            out_open = count != 0;
-            out.decode(&out_buf[..count], !out_open)
-        } else {
-            err_open = count != 0;
-            err.decode(&err_buf[..count], !err_open)
-        };
+    let mut pipes = Pipes::take(child)?;
+    while let Some((is_stdout, text)) = pipes.next().await? {
         output.stream(relay, is_stdout, text).await?;
     }
     Ok(child.wait().await?)
 }
 
+// The command loop owns these handles; a struct would only regroup the same arguments.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     request: &Request,
     cwd: &Path,
@@ -465,6 +509,7 @@ async fn run(
     cancel: impl Future<Output = ()>,
     approve: impl Future<Output = bool>,
     commit: impl Fn(&dyn Fn() -> io::Result<()>) -> Result<(), FileError>,
+    background: Option<background::Launch>,
 ) -> Result<Frame, FileError> {
     tokio::pin!(cancel);
     let prepare = async {
@@ -487,6 +532,20 @@ async fn run(
         _ = &mut cancel => return Ok(Frame::Cancelled),
         result = prepare => if !result? { return Ok(Frame::Denied); },
     };
+
+    if let Some(launch) = background {
+        let process_id = launch.id.clone();
+        let launch = Mutex::new(Some(launch));
+        commit(&|| {
+            launch
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or(io::ErrorKind::InvalidInput)?
+                .start(request, cwd, shell)
+        })?;
+        return Ok(Frame::Background { process_id });
+    }
 
     let started = Instant::now();
     // The sharing lock covers spawn, so Stop cannot race a new process into existence.
@@ -547,6 +606,7 @@ pub(crate) async fn handle(
     tx: &mpsc::Sender<Frame>,
     cancel: oneshot::Receiver<()>,
     mut stopped: watch::Receiver<()>,
+    slot: OwnedSemaphorePermit,
     commit: impl Fn(&dyn Fn() -> io::Result<()>) -> Result<(), FileError>,
 ) -> Result<Frame, FileError> {
     if !request.valid() {
@@ -562,6 +622,17 @@ pub(crate) async fn handle(
         env: request.env.clone().unwrap_or_default(),
         remaining_ms: 0,
     };
+    let mut slot = Some(slot);
+    let background = request
+        .background
+        .unwrap_or(false)
+        .then(|| background::Launch {
+            id: id.clone(),
+            slot: slot.take().unwrap(),
+            app: Some(app.clone()),
+            registry: app.state::<Desktop>().commands.background.clone(),
+            lifetime: Duration::from_secs(12 * 60 * 60),
+        });
     let cancelled = async {
         tokio::select! {
             _ = cancel => {},
@@ -581,9 +652,11 @@ pub(crate) async fn handle(
         cancelled,
         approval(app, id, details),
         commit,
+        background,
     )
     .await;
     let message: String = match &result {
+        Ok(Frame::Background { .. }) => "Command running in background".into(),
         Ok(Frame::Exit {
             timed_out: Some(true),
             ..
@@ -632,6 +705,8 @@ mod tests {
             env: None,
             confirm: false,
             bot_name: "Test bot".into(),
+            background: None,
+            owner: None,
         }
     }
 
@@ -660,6 +735,7 @@ mod tests {
                 cancel,
                 ready(approve),
                 |spawn| spawn().map_err(FileError::from),
+                None,
             )
             .await
         });

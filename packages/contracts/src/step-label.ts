@@ -71,6 +71,14 @@ export function stepLabel(tool: string, args: unknown): string {
     case "my_computer_list_files": return "List files";
     case "my_computer_read_file": return "Read file";
     case "my_computer_write_file": return "Write file";
+    case "my_computer_edit_file": return "Edit file";
+    case "my_computer_apply_patch": return "Apply patch";
+    case "my_computer_find_files": return "Find files";
+    case "my_computer_search": return "Search files";
+    case "my_computer_delete": return "Delete file or folder";
+    case "my_computer_move": return "Move file or folder";
+    case "my_computer_command_output": return "Read background command output";
+    case "my_computer_command_stop": return "Stop background command";
     case "my_computer_send_file": return "Copy file to OwnBot";
     case "my_computer_receive_file": return "Copy file to your computer";
   }

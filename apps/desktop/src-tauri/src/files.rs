@@ -29,6 +29,10 @@ pub(crate) enum FileError {
     Timeout,
     Denied,
     NotFound,
+    Ambiguous,
+    NoChange,
+    ChangedOnDisk,
+    NotEmpty,
     PermissionDenied,
     IsDirectory,
     NotAFile,
@@ -44,6 +48,7 @@ impl From<io::Error> for FileError {
     fn from(error: io::Error) -> Self {
         match error.raw_os_error() {
             Some(19) => Self::NotAFile,
+            Some(39) => Self::NotEmpty,
             Some(21) => Self::IsDirectory,
             Some(28 | 122) => Self::DiskFull,
             _ => match error.kind() {
@@ -52,6 +57,7 @@ impl From<io::Error> for FileError {
                 io::ErrorKind::AlreadyExists => Self::Exists,
                 io::ErrorKind::IsADirectory => Self::IsDirectory,
                 io::ErrorKind::StorageFull => Self::DiskFull,
+                io::ErrorKind::WouldBlock => Self::ChangedOnDisk,
                 _ => Self::IoError,
             },
         }
@@ -124,7 +130,7 @@ pub(crate) fn expand(path: &str, home: Option<PathBuf>) -> Result<PathBuf, FileE
     Ok(PathBuf::from(path))
 }
 
-fn regular(metadata: &std::fs::Metadata) -> Result<(), FileError> {
+pub(crate) fn regular(metadata: &std::fs::Metadata) -> Result<(), FileError> {
     if metadata.is_file() {
         return Ok(());
     }
@@ -215,7 +221,7 @@ async fn list(path: &Path, depth: u8, hidden: bool) -> Result<Frame, FileError> 
     })
 }
 
-fn checksum(hash: Sha256) -> String {
+pub(crate) fn checksum(hash: Sha256) -> String {
     use std::fmt::Write;
     let mut result = String::with_capacity(64);
     for byte in hash.finalize().iter() {
@@ -338,10 +344,13 @@ async fn read(
         data,
         bytes: used,
         eof: physical_eof && used == bytes.len(),
+        sha256: None,
+        next_line: None,
+        total_lines: None,
     })
 }
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub(crate) PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -401,7 +410,6 @@ pub(crate) async fn run(
 ) -> Result<Frame, FileError> {
     let path = |path: &str| expand(path, std::env::var_os("HOME").map(PathBuf::from));
     match request {
-        Request::Command(_) => Err(FileError::InvalidData),
         Request::Ping => {
             let at = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -409,6 +417,16 @@ pub(crate) async fn run(
                 .as_millis() as u64;
             Ok(Frame::Ping { ok: true, at })
         }
+        // The connection routes these to the command and file tool handlers before this point.
+        Request::Command(_)
+        | Request::CommandOutput(_)
+        | Request::CommandStop(_)
+        | Request::Edit(_)
+        | Request::Patch(_)
+        | Request::Find(_)
+        | Request::Search(_)
+        | Request::Delete(_)
+        | Request::Move(_) => Err(FileError::InvalidData),
         Request::List {
             path: input,
             depth,
@@ -435,12 +453,13 @@ pub(crate) async fn run(
             offset,
             length,
             encoding,
+            ..
         } => {
             read(
                 &path(&input)?,
                 offset.unwrap_or(0),
                 length.unwrap_or(CHUNK),
-                encoding,
+                encoding.unwrap_or(Encoding::Text),
             )
             .await
         }
@@ -746,10 +765,10 @@ mod tests {
         let file = folder.0.join("file");
         fs::write(&file, "one résumé").await.unwrap();
         assert!(
-            matches!(read(&file, 4, 4, Encoding::Text).await.unwrap(), Frame::Read { data, bytes: 4, eof: false } if data == "rés")
+            matches!(read(&file, 4, 4, Encoding::Text).await.unwrap(), Frame::Read { data, bytes: 4, eof: false, .. } if data == "rés")
         );
         assert!(
-            matches!(read(&file, 4, 2, Encoding::Text).await.unwrap(), Frame::Read { data, bytes: 1, eof: false } if data == "r")
+            matches!(read(&file, 4, 2, Encoding::Text).await.unwrap(), Frame::Read { data, bytes: 1, eof: false, .. } if data == "r")
         );
         fs::write(&file, [0, 255, 10]).await.unwrap();
         assert!(matches!(
@@ -757,7 +776,7 @@ mod tests {
             Err(FileError::BinaryFile)
         ));
         assert!(
-            matches!(read(&file, 1, 2, Encoding::Base64).await.unwrap(), Frame::Read { data, bytes: 2, eof: true } if data == "/wo=")
+            matches!(read(&file, 1, 2, Encoding::Base64).await.unwrap(), Frame::Read { data, bytes: 2, eof: true, .. } if data == "/wo=")
         );
         assert!(matches!(
             read(&file, 0, CHUNK + 1, Encoding::Base64).await,

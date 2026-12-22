@@ -16,6 +16,7 @@ export const SAMPLE_PATH = "~/sample.txt";
 export const SAMPLE_TEXT = "Sample text from the paired computer.";
 
 export const SAMPLE_COMMAND = "printf 'Desktop command output'";
+export const SAMPLE_DIFF = "--- ~/sample.txt\n+++ ~/sample.txt\n@@ -1 +1 @@\n-Sample text from the paired computer.\n+Updated sample text.";
 export const SAMPLE_OUTPUT = "Desktop command output";
 
 function barrier() {
@@ -24,7 +25,7 @@ function barrier() {
   return { release, promise };
 }
 
-export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false) {
+export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false, fileParity = false) {
   // A separate database keeps the harness's main worker from claiming this scripted run.
   const scratch = await createScratchDatabase(databaseUrl);
   const { db } = scratch.handle;
@@ -72,7 +73,7 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       headers.delete("content-encoding");
       return new Response(web.body, { status: web.status, headers });
     } : undefined);
-    const desktop = await socket.hello(device.key, { files: true, commands: true });
+    const desktop = await socket.hello(device.key, { files: true, commands: true, parity: true });
     if (!("type" in desktop.result) || desktop.result.type !== "hello-ack") throw new Error("Desktop did not pair");
     const requests: string[] = [];
     const approve = barrier();
@@ -103,6 +104,17 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
         send(command.id, { type: "command.waiting", seq: 0 });
         return;
       }
+      if (type === "files.edit") {
+        send(command.id, { type, diff: SAMPLE_DIFF, sha256: "0".repeat(64), bytes: 20 });
+        return;
+      }
+      if (type === "files.search") {
+        send(command.id, { type, count: 2, nextCursor: null, entries: [
+          { path: SAMPLE_PATH, line: 1, text: "Updated sample text." },
+          { path: "~/other.txt", line: 1, text: "Other sample." },
+        ] });
+        return;
+      }
       const frame = type === "files.list"
         ? { type, count: 1, truncated: false, entries: [{ name: "sample.txt", kind: "file", size: Buffer.byteLength(SAMPLE_TEXT), modifiedAt: null }] }
         : type === "files.read" ? { type, data: SAMPLE_TEXT, bytes: Buffer.byteLength(SAMPLE_TEXT), eof: true }
@@ -122,7 +134,10 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       const messageId = crypto.randomUUID();
       await emit({ type: "run.started", payload: scope });
       await emit({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } });
-      const calls = commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : [
+      const calls = commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : fileParity ? [
+        ["my_computer_edit_file", { path: SAMPLE_PATH, edits: [{ oldString: SAMPLE_TEXT, newString: "Updated sample text." }] }],
+        ["my_computer_search", { pattern: "sample", path: "~" }],
+      ] as const : [
         ["my_computer_list_files", { path: "~" }],
         ["my_computer_read_file", { path: SAMPLE_PATH, encoding: "text" }],
       ] as const;

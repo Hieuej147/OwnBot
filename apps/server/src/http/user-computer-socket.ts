@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import {
-  USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_COMMAND_OUTPUT_BYTES, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
+  needsDesktopParity, USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_COMMAND_OUTPUT_BYTES, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
   type UserComputerFrame, type UserComputerFromServer,
 } from "@ownbot/contracts";
 import {
@@ -58,6 +58,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
     let enabled = false;
     let files = false;
     let commands = false;
+    let parity = false;
     let operation = Promise.resolve();
     let queued = 0;
     let lastPong = now();
@@ -119,7 +120,8 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           return;
         }
         if (signal.aborted) return;
-        if (request.type === "command.run" ? !commands : request.type !== "ping" && !files) {
+        if ((needsDesktopParity(request) && !parity) ||
+            (request.type.startsWith("command.") ? !commands : request.type !== "ping" && !files)) {
           yield { type: "error", code: "update_desktop" };
           return;
         }
@@ -188,7 +190,8 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
                 if (bytes > USER_COMPUTER_COMMAND_OUTPUT_BYTES) break;
               } else {
                 if (frame.type === "error" || frame.type === "cancelled" ||
-                    (frame.type === "denied" && waiting && !started) || (frame.type === "exit" && started)) {
+                    (frame.type === "denied" && waiting && !started) || (frame.type === "exit" && started && !request.background) ||
+                    (frame.type === "command.background" && started && request.background)) {
                   completed = frame.type !== "error" || frame.code !== "timeout";
                   yield frame;
                   return;
@@ -293,6 +296,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             enabled = message.enabled;
             files = message.files === true;
             commands = message.commands === true;
+            parity = message.parity === true;
             const prior = connected.get(id);
             connected.set(id, peer);
             prior?.close();

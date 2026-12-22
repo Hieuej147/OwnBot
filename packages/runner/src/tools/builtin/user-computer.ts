@@ -1,3 +1,8 @@
+import {
+  USER_COMPUTER_STOP_TOOL, UserComputerEditSchema, UserComputerPatchSchema, UserComputerDeleteSchema,
+  UserComputerMoveSchema, UserComputerFindSchema, UserComputerSearchSchema, UserComputerOutputSchema,
+  UserComputerStopSchema, userComputerLineMode,
+} from "@ownbot/contracts";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import { ArtifactSpaceError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type ArtifactStore } from "@ownbot/adapter-kit";
@@ -23,7 +28,7 @@ const attachment = (row: { id: string; name: string; sizeBytes: number; mediaTyp
   AttachmentSchema.parse({ artifactId: row.id, name: row.name, mediaType: row.mediaType, sizeBytes: row.sizeBytes });
 
 function target(input: { path: string; mode?: string }, context: ToolContext) {
-  return { path: input.path, computerId: context.userComputer?.id, fileMode: input.mode };
+  return { path: redactCliOutput(input.path), computerId: context.userComputer?.id, fileMode: input.mode };
 }
 
 function clearError(error: unknown): never {
@@ -68,7 +73,8 @@ async function result<T extends UserComputerFrame["type"]>(
   } catch (error) {
     clearError(error);
   }
-  throw new ToolCallError("failed", "The response from your computer was lost. Check the file before trying again.");
+  call.signal.throwIfAborted();
+  throw new ToolCallError("failed", "The response from your computer was lost. Check your computer before trying again.");
 }
 
 async function* upload(
@@ -157,7 +163,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
   return [
     defineTool({
       name: USER_COMPUTER_COMMAND_TOOL, surfaces, intent: "execute", recordsEffect: true,
-      description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home and the timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds. Supply only public environment values. Returns stdout, stderr, exit code, duration and whether output was truncated.`,
+      description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home and the timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds. Supply only public environment values. Use my_computer_search or my_computer_find_files instead of shell grep or find. Pass background to return a processId after launch and use my_computer_command_output to poll it. Foreground commands return stdout, stderr, exit code and duration.`,
       inputSchema: UserComputerCommandArgsSchema,
       describe: ({ command, cwd }, context) => ({
         computerId: context.userComputer?.id, command: redactCliOutput(command), cwd: redactCliOutput(cwd ?? "~"),
@@ -196,6 +202,9 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
                 } else truncated = true;
                 break;
               }
+              case "command.background":
+                end = { status: "completed", exitCode: null };
+                return { processId: frame.processId, background: true };
               case "exit":
                 end = { status: frame.code === 0 && !frame.timedOut ? "completed" : "failed", exitCode: frame.code };
                 return { exitCode: frame.code, signal: frame.signal, durationMs: frame.durationMs,
@@ -236,10 +245,14 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
     }),
     defineTool({
       name: "my_computer_read_file", surfaces, intent: "read",
-      description: "Read a page from a file on the user's real computer as UTF-8 text or base64. Use nextOffset for the next page. Use my_computer_send_file to copy the whole file into OwnBot.",
+      description: "Read numbered UTF-8 lines on the person’s real computer. startLine defaults to 1 and lineCount to 2000. Use nextLine to page and sha256 for guarded edits. Use encoding base64 with offset and length for binary data, or my_computer_send_file to transfer the whole file.",
       inputSchema: UserComputerReadFileSchema, describe: target,
       async execute(args, permit, call) {
         access(call, permit);
+        if (userComputerLineMode(args)) {
+          const { data, bytes, eof, sha256, totalLines, nextLine } = await result(call, { type: "files.read", ...args }, "files.read");
+          return { path: args.path, data, bytes, eof, sha256, totalLines, nextLine: nextLine ?? null };
+        }
         const budget = Math.floor((TOOL_RESULT_MAX_BYTES - Buffer.byteLength(JSON.stringify(args.path)) - 512) / 2);
         const { data, bytes, eof } = await result(call, {
           type: "files.read", ...args, length: Math.min(args.length ?? pageBytes, pageBytes, budget),
@@ -249,12 +262,92 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
     }),
     defineTool({
       name: "my_computer_write_file", surfaces, intent: "write",
-      description: "Write a small text or base64 payload to a file on the user's real computer. Choose create, overwrite, or append. For larger data, copy an OwnBot artifact with my_computer_receive_file.",
+      description: "For changes to existing text prefer my_computer_edit_file. Write a small text or base64 payload to a file on the user's real computer. Choose create, overwrite, or append. For larger data, copy an OwnBot artifact with my_computer_receive_file.",
       inputSchema: UserComputerWriteFileSchema, describe: target,
       async execute(args, permit, call) {
         access(call, permit);
         const { bytes } = await result(call, { type: "files.write", ...args }, "files.write");
         return { path: args.path, bytes };
+      },
+    }),
+    defineTool({
+      name: "my_computer_edit_file", surfaces, intent: "write", recordsEffect: true,
+      description: "Apply exact string replacements in order on the person’s real computer. Prefer this over rewriting a file. Pass expectedSha256 from a read to reject concurrent edits.",
+      inputSchema: UserComputerEditSchema, describe: target,
+      async execute(args, permit, call) {
+        access(call, permit);
+        const reply = await result(call, { type: "files.edit", ...args }, "files.edit");
+        return { sha256: reply.sha256, bytes: reply.bytes, diff: reply.diff };
+      },
+    }),
+    defineTool({
+      name: "my_computer_apply_patch", surfaces, intent: "write", recordsEffect: true,
+      description: "Apply a unified diff or Codex Begin Patch on the person’s real computer. Relative paths resolve from path, which defaults to home. Supports adding, updating, deleting and moving files in one transaction.",
+      inputSchema: UserComputerPatchSchema, describe: (args, context) => target({ path: args.path ?? "~" }, context),
+      async execute(args, permit, call) {
+        access(call, permit);
+        const reply = await result(call, { type: "files.apply_patch", ...args }, "files.apply_patch");
+        return { files: reply.files, bytes: reply.bytes, diff: reply.diff };
+      },
+    }),
+    defineTool({
+      name: "my_computer_find_files", surfaces, intent: "read",
+      description: "Find paths by glob on the person’s real computer, newest modified first. Prefer this over shell find. Defaults to home and skips hidden and ignored entries unless requested. Page with nextCursor.",
+      inputSchema: UserComputerFindSchema, describe: (args, context) => ({ ...target({ path: args.path ?? "~" }, context), query: redactCliOutput(args.pattern) }),
+      async execute(args, permit, call) {
+        access(call, permit);
+        const reply = await result(call, { type: "files.find", ...args }, "files.find");
+        return { entries: reply.entries, count: reply.count, nextCursor: reply.nextCursor };
+      },
+    }),
+    defineTool({
+      name: "my_computer_search", surfaces, intent: "read",
+      description: "Search file contents by regex on the person’s real computer. Prefer this over shell grep. Defaults to home and skips hidden, ignored and binary files unless requested. Use outputMode for content, files or counts and page with nextCursor.",
+      inputSchema: UserComputerSearchSchema, describe: (args, context) => ({ ...target({ path: args.path ?? "~" }, context), query: redactCliOutput(args.pattern) }),
+      async execute(args, permit, call) {
+        access(call, permit);
+        const reply = await result(call, { type: "files.search", ...args }, "files.search");
+        return { entries: reply.entries, count: reply.count, nextCursor: reply.nextCursor };
+      },
+    }),
+    defineTool({
+      name: "my_computer_delete", surfaces, intent: "write", recordsEffect: true,
+      description: "Delete a file or directory on the person’s real computer. A non-empty directory requires recursive.",
+      inputSchema: UserComputerDeleteSchema, describe: target,
+      async execute(args, permit, call) {
+        access(call, permit);
+        await result(call, { type: "files.delete", ...args }, "files.delete");
+        return { path: args.path, deleted: true };
+      },
+    }),
+    defineTool({
+      name: "my_computer_move", surfaces, intent: "write", recordsEffect: true,
+      description: "Move a file or directory on the person’s real computer. An existing target requires overwrite. Pass createParents to create missing destination directories.",
+      inputSchema: UserComputerMoveSchema, describe: (args, context) => ({ ...target({ path: args.target }, context), sourcePath: redactCliOutput(args.path) }),
+      async execute(args, permit, call) {
+        access(call, permit);
+        await result(call, { type: "files.move", ...args }, "files.move");
+        return { path: args.path, target: args.target };
+      },
+    }),
+    defineTool({
+      name: "my_computer_command_output", surfaces, intent: "read",
+      description: "Read a page of stdout and stderr from a background command on the person’s real computer, including running and exit status. Pass nextSince back as since to continue.",
+      inputSchema: UserComputerOutputSchema, describe: (args, context) => ({ processId: args.processId, computerId: context.userComputer?.id }),
+      async execute(args, permit, call) {
+        access(call, permit);
+        const reply = await result(call, { type: "command.output", ...args }, "command.output");
+        return { ...reply, entries: reply.entries.map((entry) => ({ ...entry, chunk: redactCliOutput(entry.chunk) })) };
+      },
+    }),
+    defineTool({
+      name: USER_COMPUTER_STOP_TOOL, surfaces, intent: "write", recordsEffect: true,
+      description: "Stop a background command belonging to this bot on the person’s real computer. Use the processId returned by my_computer_run_command.",
+      inputSchema: UserComputerStopSchema, describe: (args, context) => ({ processId: args.processId, computerId: context.userComputer?.id }),
+      async execute(args, permit, call) {
+        access(call, permit);
+        const reply = await result(call, { type: "command.stop", ...args }, "command.stop");
+        return { processId: reply.processId, stopped: reply.stopped };
       },
     }),
     ...(store ? [

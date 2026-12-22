@@ -1,4 +1,4 @@
-import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, redactCliOutput } from "@ownbot/contracts";
+import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -627,8 +627,14 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const commandArgs = target === part.toolName ? part.args : part.args?.arguments;
   const command = desktopCommand ? textArg(commandArgs, "command") : undefined;
   const cwd = desktopCommand ? textArg(commandArgs, "cwd") ?? "~" : undefined;
-  const desktopPath = desktopFile && typeof part.args?.path === "string" ? part.args.path : undefined;
-  const fileResult = result && typeof result === "object" ? result as { bytes?: number; sizeBytes?: number } : undefined;
+  const desktopQuery = desktopFile ? textArg(commandArgs, "pattern") : undefined;
+  const desktopPath = desktopFile ? textArg(commandArgs, "path") ?? (desktopQuery ? "~" : undefined) : undefined;
+  const destination = target === "my_computer_move" ? textArg(commandArgs, "target") : undefined;
+  const fileResult = USER_COMPUTER_TOOLS.includes(target) ? computerResult(result) : undefined;
+  const count = desktopQuery && typeof fileResult?.count === "number" ? fileResult.count : undefined;
+  const diff = desktopFile && typeof fileResult?.diff === "string" ? fileResult.diff : undefined;
+  const processId = desktopCommand || target === "my_computer_command_output" || target === "my_computer_command_stop"
+    ? textArg(fileResult, "processId") ?? textArg(commandArgs, "processId") : undefined;
   const fileSize = fileResult?.bytes ?? fileResult?.sizeBytes;
   const transferred = desktopFile && activity?.status === "running"
     ? activity.chunks.map((chunk) => chunk.text).join("").trim().split("\n").at(-1) : undefined;
@@ -651,7 +657,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         <TraceLine status={traceStatus(state)}>
           <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
           <TraceTitle className="font-normal">{title}</TraceTitle>
-          {(desktopFile || desktopCommand) && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">on your computer</span>}
+          {USER_COMPUTER_TOOLS.includes(target) && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">on your computer</span>}
           {!waitingOnComputer && (showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
@@ -661,8 +667,17 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         {waitingOnComputer && <p role="status" className="mt-1 text-xs text-muted-foreground">{COMMAND_STATUS_LABELS.waiting}</p>}
         {!open && activity?.exitCode != null && <p className="mt-1 text-xs text-muted-foreground">Exit code {activity.exitCode}</p>}
       </div>}
+      {processId && <p className="ml-6 break-all text-xs text-muted-foreground">
+        {(fileResult?.background === true || fileResult?.running === true) && "Running in background · "}
+        <code>{processId}</code>
+      </p>}
       {desktopFile && <p className="ml-6 break-all text-xs text-muted-foreground">
         {desktopPath}
+        {destination && <> → {destination}</>}
+        {desktopQuery && <code className="ml-2">{desktopQuery}</code>}
+        {count !== undefined && <span className="ml-2">{count.toLocaleString()} {target === "my_computer_search"
+          ? count === 1 ? "match" : "matches"
+          : count === 1 ? "file" : "files"}</span>}
         {typeof fileSize === "number" && <span className="ml-2">{fileSize.toLocaleString()} bytes</span>}
         {activity?.status === "running" && <span className="ml-2" role="status">
           {transferred && /^\d+$/.test(transferred) ? `${Number(transferred).toLocaleString()} bytes ${target === "my_computer_receive_file" ? "sent" : "received"}` : "Transferring…"}
@@ -678,7 +693,10 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       {activity && !desktopFile && !waitingOnComputer && <CommandOutput activity={activity} />}
       {part.result !== undefined && <>
           <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>
-          {search ? (
+          {diff ? <pre aria-label="File diff" className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md bg-accent p-2 font-mono text-xs">
+            {diff.split("\n").map((line, index) => <span key={index} className={line.startsWith("+") ? "text-success"
+              : line.startsWith("-") ? "text-destructive" : undefined}>{line}{"\n"}</span>)}
+          </pre> : search ? (
             <>
             {search.answer && <p className="mt-1 whitespace-pre-wrap break-words text-xs">{search.answer}</p>}
             <ul className="mt-1 max-h-40 space-y-2 overflow-auto rounded-md bg-accent p-2 text-xs">
@@ -695,6 +713,15 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
+}
+
+function computerResult(value: unknown) {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return undefined; }
+  }
+  return value && typeof value === "object" ? value as {
+    bytes?: number; sizeBytes?: number; count?: number; diff?: string; processId?: string; background?: boolean; running?: boolean;
+  } : undefined;
 }
 
 const textArg = (args: unknown, key: string): string | undefined => {

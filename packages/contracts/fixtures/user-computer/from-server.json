@@ -13,5 +13,15 @@
   {"type":"data","id":"22222222-2222-4222-8222-222222222222","seq":0,"chunk":"aGVsbG8="},
   {"type":"end","id":"22222222-2222-4222-8222-222222222222"},
   {"type":"ack","id":"22222222-2222-4222-8222-222222222222","seq":0},
-  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.run","command":"printf sample","cwd":"~/Documents","timeoutSeconds":300,"env":{"LANG":"C"},"confirm":true,"botName":"Sample bot"}}
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.run","command":"printf sample","cwd":"~/Documents","timeoutSeconds":300,"env":{"LANG":"C"},"confirm":true,"botName":"Sample bot"}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.read","path":"~/notes.txt","startLine":2,"lineCount":20}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.edit","path":"~/notes.txt","expectedSha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","edits":[{"oldString":"note","newString":"draft","replaceAll":true}]}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.apply_patch","path":"~","patch":"*** Begin Patch\n*** Add File: draft.txt\n+draft\n*** End Patch"}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.find","pattern":"**/*.txt","path":"~","maxResults":1,"cursor":0,"includeHidden":true,"includeIgnored":true}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.search","pattern":"draft","glob":"**/*.txt","fileType":"txt","caseInsensitive":true,"multiline":false,"outputMode":"content","contextBefore":1,"contextAfter":1,"includeBinary":false}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.delete","path":"~/old","recursive":true}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"files.move","path":"~/old","target":"~/drafts/new","overwrite":false,"createParents":true}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.run","command":"printf sample","background":true,"confirm":false,"botName":"Sample bot","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"}}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.output","processId":"33333333-3333-4333-8333-333333333333","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"},"since":1}},
+  {"type":"request","id":"22222222-2222-4222-8222-222222222222","request":{"type":"command.stop","processId":"33333333-3333-4333-8333-333333333333","owner":{"userId":"22222222-2222-4222-8222-222222222222","botId":"33333333-3333-4333-8333-333333333333"}}}
 ]

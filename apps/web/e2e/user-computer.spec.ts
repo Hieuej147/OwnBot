@@ -82,3 +82,40 @@ test("a desktop command waits locally, streams output and shows its exit code", 
     await fixture.close();
   }
 });
+
+test("desktop edits show a collapsed diff and search reports the match count", async ({ context, page, baseURL }) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  assertE2eDatabaseUrl(databaseUrl);
+  if (!baseURL) throw new Error("Missing browser origin");
+  const fixture = await desktopFileChatFixture(databaseUrl, baseURL, false, true);
+  try {
+    await context.addCookies([{
+      name: "ownbot.session_token", value: fixture.cookie.slice("ownbot.session_token=".length), url: baseURL, httpOnly: true,
+    }]);
+    await context.route(/^https?:\/\/[^/]+\/api\//, async (route) => {
+      const request = route.request();
+      const response = await fixture.request(new Request(request.url(), {
+        method: request.method(), headers: await request.allHeaders(), body: request.postData(),
+      }));
+      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+    });
+    await page.goto(`/b/${fixture.bot.id}`);
+    await sendMessage(page, "Edit the sample file and search for sample.");
+    const conversation = chat(page);
+    await conversation.getByRole("button", { name: /Thought for.*2 steps/ }).click();
+    const edit = conversation.locator('[data-tool="my_computer_edit_file"]');
+    await expect(edit.getByText("on your computer", { exact: true })).toBeVisible();
+    const diff = edit.locator('pre[aria-label="File diff"]');
+    await expect(diff).toBeHidden();
+    await edit.getByRole("button", { name: "Edit file", exact: true }).click();
+    await expect(diff.locator(".text-destructive").filter({ hasText: "-Sample text" })).toBeVisible();
+    await expect(diff.locator(".text-success").filter({ hasText: "+Updated sample text." })).toBeVisible();
+    const search = conversation.locator('[data-tool="my_computer_search"]');
+    await expect(search.getByText("sample", { exact: true })).toBeVisible();
+    await expect(search.getByText("2 matches", { exact: true })).toBeVisible();
+    expect(fixture.requests).toEqual(["files.edit", "files.search"]);
+  } finally {
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+    await fixture.close();
+  }
+});

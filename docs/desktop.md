@@ -13,11 +13,25 @@ Sharing starts off when you launch the app. Bot grants start off and are saved t
 
 ## What bots can do
 
-Bots you grant can list folders, read files in text or base64, and create, overwrite, or append to files. They can copy whole files from your computer into OwnBot artifacts and save OwnBot artifacts or files from their workspace to your computer. Whole-file transfers stream in chunks and uploads respect the host's free-disk reserve. A list can be truncated, so ask for a specific subfolder when you need more entries.
+| Tool | What it does |
+| --- | --- |
+| `my_computer_list_files` | List a folder and optionally its immediate subfolders. |
+| `my_computer_read_file` | Read numbered UTF-8 lines and page with `nextLine`. Read binary ranges with base64 and `nextOffset`. |
+| `my_computer_write_file` | Create, overwrite, or append a small payload. |
+| `my_computer_edit_file` | Apply exact replacements in order as one edit. Use the read's SHA-256 to detect a stale edit. |
+| `my_computer_apply_patch` | Apply a unified diff or Codex patch. Relative patch paths use the given base folder or the desktop user's home. |
+| `my_computer_find_files` | Find files by glob in newest-first order. |
+| `my_computer_search` | Search by regex and return matching text, files, or per-file counts. |
+| `my_computer_delete` | Delete a file or folder. A non-empty folder requires `recursive`. |
+| `my_computer_move` | Rename or move an item. Pass `overwrite` for an existing destination and `createParents` for missing folders. |
+| `my_computer_send_file` | Copy a whole file from your computer into an OwnBot artifact. |
+| `my_computer_receive_file` | Save an OwnBot artifact or a bot-workspace file to your computer. |
 
-Use an absolute path or a path starting with `~/`. A bot can access files wherever your desktop account has permission, including through symlinks. An incoming transfer needs permission to create a temporary file in the destination folder. A small write to an existing file can use the file’s write permission directly. OwnBot asks about writes and incoming transfers when **Before a bot acts** is set to review changes. Reads and sending a file to OwnBot use read permissions.
+Use an absolute path or a path starting with `~/`. File access uses the desktop account's permissions. An atomic edit or incoming transfer needs permission to create a temporary file in the destination folder. Whole-file transfers stream in chunks, and uploads respect the host's free-disk reserve.
 
-Desktop access is available in chats and direct group turns you start. Personal tasks, routines, delegated group work, and external AG-UI agents are ineligible. In chat, file operations carry an **on your computer** badge. The desktop app shows a local notification for completed writes and transfers.
+Numbered reads request up to 2,000 lines by default and cut individual lines after 2,000 characters. Globs and searches default to the user's home and skip hidden and ignored files. Use `includeHidden` and `includeIgnored` independently to broaden the scan. Search also skips binary files by default. Use `includeBinary` to include them. Find and search return up to 200 results by default. Pass `nextCursor` as `cursor` to continue. Start a new scan if files have changed between pages.
+
+Desktop access is available in chats and direct group turns you start. Personal tasks, routines, delegated group work, and external AG-UI agents are ineligible. OwnBot asks about file changes and incoming transfers when **Before a bot acts** is set to review changes. The chat labels desktop activity **on your computer** and shows a collapsed diff for edits and patches. Completed changes and transfers show a desktop notification.
 
 ## Run commands
 
@@ -26,6 +40,14 @@ An eligible bot can run shell commands on your computer as your desktop account.
 By default, each command opens a local OwnBot approval window with the bot name, command, and working directory. Select **Run** to approve it. **Deny**, Escape, closing the window, or letting the 60-second countdown expire refuses the command. If several commands need approval, the desktop shows their dialogs one at a time.
 
 In the bot's **Sandbox** settings, turn on **Can use my computer** to reveal **Run commands on my computer without asking**. The second switch starts off. Turning it on lets the bot run commands under your desktop account without the local prompt. OwnBot Desktop shows command notifications, and your OwnBot rules can still block a command. Turning the computer grant off also resets the command setting.
+
+| Tool | What it does |
+| --- | --- |
+| `my_computer_run_command` | Run a foreground command or pass `background: true` to return a process ID after the same local approval. |
+| `my_computer_command_output` | Read stdout, stderr, and process status for a background command. Pass `nextSince` as `since` for subsequent output. |
+| `my_computer_command_stop` | Stop this bot's background command by process ID. |
+
+Background commands can run after the chat turn finishes, for up to 12 hours. Their process IDs and output belong to the person and bot that started them. The tray shows **Running bot commands: N** and **Stop all**. **Stop bots now**, signing out, and quitting the app also stop background process groups.
 
 ## Stop or remove the connection
 

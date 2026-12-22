@@ -1,5 +1,5 @@
 import type {
-  UserComputerHello, UserComputerWorkerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
+  UserComputerFrame, UserComputerHello, UserComputerWorkerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
 } from "@ownbot/contracts";
 import { redactCliOutput } from "@ownbot/contracts";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
@@ -219,13 +219,29 @@ export async function resolveUserComputer(db: Db, userId: string, id: string) {
 
 export async function auditUserComputerRequest(
   db: Db, scope: UserComputerRun, computerId: string, request: Exclude<UserComputerWorkerRequest, { type: "command.run" }>,
-  outcome: "started" | "completed" | "failed" | "denied", bytes: number,
+  outcome: "started" | "completed" | "failed" | "denied" | "cancelled", bytes: number, frame?: UserComputerFrame,
 ) {
   const ping = request.type === "ping";
+  const write = ["files.write", "files.download", "files.edit", "files.apply_patch", "files.delete", "files.move", "command.stop"].includes(request.type);
+  const paths = frame?.type === "files.apply_patch" ? frame.files.flatMap((file) => [file.path, ...(file.target ? [file.target] : [])]) : [];
+  const page = frame?.type === "files.search" || frame?.type === "files.find" ? frame : undefined;
+  const matchCount = page?.count ?? (frame?.type === "error" ? frame.matches : undefined);
+  if (page) bytes = Buffer.byteLength(JSON.stringify(page.entries));
+  if (frame?.type === "command.output") bytes = frame.entries.reduce((total, entry) => total + Buffer.byteLength(entry.chunk), 0);
   await insertAuditEvent(db, {
     ...scope, eventType: "user_computer.requested", action: `user_computer.${request.type}`,
-    initiatorKind: "person", intent: request.type === "files.write" || request.type === "files.download" ? "write" : "read",
-    target: { computerId, ...(ping ? {} : { path: request.path, fileBytes: String(bytes), outcome }) },
+    initiatorKind: "person", intent: write ? "write" : "read",
+    target: {
+      computerId,
+      ...(!ping && { fileBytes: String(bytes), outcome }),
+      ...(("path" in request || request.type === "files.apply_patch" || "pattern" in request) &&
+        { path: redactCliOutput("path" in request ? (request.path ?? "~") : "~") }),
+      ...("pattern" in request && { query: redactCliOutput(request.pattern) }),
+      ...("target" in request && { sourcePath: redactCliOutput(request.path), path: redactCliOutput(request.target) }),
+      ...("processId" in request && { processId: request.processId }),
+      ...(paths.length > 0 && { paths: paths.map(redactCliOutput).join("\n") }),
+      ...(matchCount !== undefined && { matchCount: String(matchCount) }),
+    },
     decision: outcome === "denied" ? "deny" : "allow", decisionSource: "user_request",
     carriedOut: ping || outcome === "completed",
   });
@@ -235,7 +251,7 @@ export async function auditUserComputerCommand(
   db: Db, scope: UserComputerRun, computerId: string,
   request: Extract<UserComputerWorkerRequest, { type: "command.run" }>,
   outcome: "started" | "completed" | "failed" | "denied" | "cancelled",
-  details: { durationMs: number; code: number | null; confirmed: boolean; exited: boolean },
+  details: { durationMs: number; code: number | null; confirmed: boolean; exited: boolean; processId?: string },
 ) {
   await insertAuditEvent(db, {
     ...scope, eventType: "user_computer.requested", action: "user_computer.command.run",
@@ -243,8 +259,9 @@ export async function auditUserComputerCommand(
     target: {
       computerId, outcome, command: redactCliOutput(request.command), cwd: redactCliOutput(request.cwd ?? "~"),
       exitCode: String(details.code), durationMs: String(details.durationMs), confirmed: String(details.confirmed),
+      ...(details.processId && { processId: details.processId }),
     },
     decision: outcome === "denied" ? "deny" : "allow", decisionSource: "user_request",
-    carriedOut: details.exited,
+    carriedOut: details.exited || details.processId !== undefined,
   });
 }

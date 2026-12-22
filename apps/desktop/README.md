@@ -35,11 +35,22 @@ You have five minutes to complete approval. Select **Cancel** in the desktop win
 
 With a device key from provider sign-in, select **Let bots use this computer** in the tray and confirm in the local dialog. Sharing starts off on app launch. The tray reports whether sharing is off, offline, or connected. In **Settings → Devices → Your computers**, you can see the connection and remove the computer. Turn on **Can use my computer** for each bot you want to grant access.
 
-In a chat or direct group turn you start, a bot you own can list files, read text or binary ranges, write small files, copy whole files between your computer and the OwnBot artifact store, and request shell commands. Paths include absolute paths and paths starting with `~/`. The app follows symlinks and uses the permissions of your desktop account. Writes and transfers show a local desktop notification.
+In a chat or direct group turn you start, a bot you own can use the following tools with your desktop account's permissions. Paths can be absolute or start with `~/`. Local notifications identify completed file changes and transfers.
+
+| Tool | Result |
+| --- | --- |
+| `my_computer_list_files` and `my_computer_read_file` | Directory entries, numbered UTF-8 lines, or base64 byte ranges. |
+| `my_computer_write_file` and `my_computer_edit_file` | Small writes or exact replacements with a checksum guard and a diff. |
+| `my_computer_apply_patch` | Per-file add, update, delete, or move results and a short diff. |
+| `my_computer_find_files` and `my_computer_search` | Paged glob or regex results. Hidden and ignored paths can be included explicitly. |
+| `my_computer_delete` and `my_computer_move` | Deletion or a move, with explicit recursive and overwrite options. |
+| `my_computer_send_file` and `my_computer_receive_file` | Whole-file copies between your computer and OwnBot. |
+| `my_computer_run_command` | Foreground output and exit status, or a background process ID. |
+| `my_computer_command_output` and `my_computer_command_stop` | Paged output and status for a background process, or a request to stop its group. |
 
 For each command, the desktop normally presents a local approval window showing the bot, command, working directory, and 60-second countdown. **Run** starts it in your login shell, using your home directory by default. **Deny**, Escape, closing the window, and an expired countdown all refuse it. The chat shows whether the desktop is waiting for approval, then streams stdout, stderr, and the exit code. The optional per-bot **Run commands on my computer without asking** setting appears with an active grant for a bot you own. It starts off. Desktop notifications report completed or denied commands, including commands run with that setting on.
 
-Choose **Stop bots now** to cancel active requests and turn sharing off until you enable it again. It dismisses pending command approvals and stops active command process groups. Receiving a file uses a temporary file beside the destination and checks its size and SHA-256 before publishing it. Removing the computer or revoking its device key ends the connection and requires a new desktop sign-in.
+Choose **Stop bots now** to cancel active requests and turn sharing off until you enable it again. It dismisses pending command approvals and stops active foreground and background process groups. The tray also shows the background command count and a **Stop all** action. Background commands can run for up to 12 hours and end on sign-out or quit. Receiving a file uses a temporary file beside the destination and checks its size and SHA-256 before publishing it. Removing the computer or revoking its device key ends the connection and requires a new desktop sign-in.
 
 The client uses an outbound WebSocket authenticated by the same device key as desktop sign-in. See the [desktop guide](../../docs/desktop.md) for user steps.
 

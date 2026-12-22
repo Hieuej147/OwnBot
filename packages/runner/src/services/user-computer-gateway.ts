@@ -6,13 +6,20 @@ export interface UserComputerGateway {
 }
 
 export class UserComputerError extends Error {
-  constructor(readonly code: UserComputerErrorCode | "unavailable") {
+  constructor(readonly code: UserComputerErrorCode | "unavailable", detail?: { matches?: number; lines?: number[]; reason?: "exact_text" }, request?: UserComputerWorkerRequest) {
     super({
       denied: "This run cannot use your computer. Check the bot’s computer grant.",
       offline: "Your computer is offline. Open OwnBot Desktop and check that sharing is on.",
       update_desktop: "Update OwnBot Desktop on your computer to use this tool.",
       sharing_off: "Computer sharing is off. Enable it in OwnBot Desktop.",
-      not_found: "That path was not found on your computer.",
+      ambiguous: `The exact text has ${detail?.matches ?? "multiple"} matches on your computer${detail?.lines?.length ? ` (first lines: ${detail.lines.join(", ")})` : ""}. Specify a unique string or use replaceAll.`,
+      no_change: "The operation would not change the file.",
+      changed_on_disk: "The file changed on your computer. Read it again before editing.",
+      not_empty: "The directory is not empty. Pass recursive to delete its contents.",
+      not_found: detail?.reason === "exact_text" ? "The exact text was not found in the file on your computer."
+        : request?.type === "command.output" || request?.type === "command.stop"
+          ? "That background command was not found for this bot on your computer."
+          : "That path or patch context was not found on your computer.",
       permission_denied: "Your computer denied access to that path.",
       is_directory: "That path is a directory.",
       not_a_file: "That path is not a regular file.",
@@ -47,7 +54,7 @@ export function userComputerForRun(
     async * request(computerId: string, request: UserComputerWorkerRequest, signal: AbortSignal, input?: AsyncIterable<UserComputerDownloadFrame>) {
       check();
       for await (const frame of gateway.request(scope, computerId, request, signal, input)) {
-        if (frame.type === "error") throw new UserComputerError(frame.code);
+        if (frame.type === "error") throw new UserComputerError(frame.code, frame, request);
         yield frame;
       }
     },

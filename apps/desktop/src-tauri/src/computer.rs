@@ -23,9 +23,9 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use crate::{
-    commands,
+    commands, file_tools,
     files::{self, Encoding, Entry, FileError, Input, Mode},
-    tray, window, Desktop,
+    patch, tray, window, Desktop,
 };
 
 const MAX_MESSAGE: usize = 4 * files::CHUNK.div_ceil(3) + 4096;
@@ -48,6 +48,8 @@ enum ToServer {
         files: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         commands: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parity: Option<bool>,
     },
     Frame {
         id: String,
@@ -102,6 +104,22 @@ pub(crate) enum Request {
     Ping,
     #[serde(rename = "command.run")]
     Command(commands::Request),
+    #[serde(rename = "command.output")]
+    CommandOutput(commands::OutputRequest),
+    #[serde(rename = "command.stop")]
+    CommandStop(commands::StopRequest),
+    #[serde(rename = "files.edit")]
+    Edit(file_tools::EditRequest),
+    #[serde(rename = "files.apply_patch")]
+    Patch(patch::PatchRequest),
+    #[serde(rename = "files.find")]
+    Find(file_tools::FindRequest),
+    #[serde(rename = "files.search")]
+    Search(file_tools::SearchRequest),
+    #[serde(rename = "files.delete")]
+    Delete(file_tools::DeleteRequest),
+    #[serde(rename = "files.move")]
+    Move(file_tools::MoveRequest),
     #[serde(rename = "files.list", rename_all = "camelCase")]
     List {
         path: String,
@@ -114,14 +132,19 @@ pub(crate) enum Request {
     Stat {
         path: String,
     },
-    #[serde(rename = "files.read")]
+    #[serde(rename = "files.read", rename_all = "camelCase")]
     Read {
         path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         offset: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         length: Option<usize>,
-        encoding: Encoding,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        encoding: Option<Encoding>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        start_line: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line_count: Option<u64>,
     },
     #[serde(rename = "files.write", rename_all = "camelCase")]
     Write {
@@ -156,6 +179,12 @@ pub(crate) enum Frame {
     },
     Error {
         code: FileError,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        matches: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lines: Option<Vec<u64>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<file_tools::ErrorReason>,
     },
     #[serde(rename = "files.list")]
     List {
@@ -165,11 +194,60 @@ pub(crate) enum Frame {
     },
     #[serde(rename = "files.stat")]
     Stat(Entry),
-    #[serde(rename = "files.read")]
+    #[serde(rename = "files.read", rename_all = "camelCase")]
     Read {
         bytes: usize,
         data: String,
         eof: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_lines: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_line: Option<u64>,
+    },
+    #[serde(rename = "files.edit")]
+    Edit {
+        bytes: usize,
+        sha256: String,
+        diff: String,
+    },
+    #[serde(rename = "files.apply_patch")]
+    Patch {
+        bytes: usize,
+        diff: String,
+        files: Vec<patch::FileResult>,
+    },
+    #[serde(rename = "files.find", rename_all = "camelCase")]
+    Find {
+        count: usize,
+        next_cursor: Option<usize>,
+        entries: Vec<file_tools::Found>,
+    },
+    #[serde(rename = "files.search", rename_all = "camelCase")]
+    Search {
+        count: usize,
+        next_cursor: Option<usize>,
+        entries: Vec<file_tools::Hit>,
+    },
+    #[serde(rename = "files.delete")]
+    Delete {
+        bytes: u64,
+    },
+    #[serde(rename = "files.move")]
+    Move {
+        bytes: u64,
+    },
+    #[serde(rename = "command.background", rename_all = "camelCase")]
+    Background {
+        process_id: String,
+    },
+    #[serde(rename = "command.output")]
+    CommandOutput(commands::BackgroundOutput),
+    #[serde(rename = "command.stop", rename_all = "camelCase")]
+    CommandStop {
+        process_id: String,
+        stopped: bool,
     },
     #[serde(rename = "files.write")]
     Write {
@@ -220,6 +298,15 @@ pub(crate) enum Frame {
 }
 
 impl Frame {
+    pub(crate) fn error(code: FileError) -> Self {
+        Self::Error {
+            code,
+            matches: None,
+            lines: None,
+            reason: None,
+        }
+    }
+
     fn terminal(&self) -> bool {
         !matches!(
             self,
@@ -305,6 +392,7 @@ impl Computer {
             switch.stop();
             commands.stop();
             if revoke {
+                commands.background.clear();
                 switch.signed_in = false;
                 switch.credential_epoch += 1;
             }
@@ -435,6 +523,13 @@ impl Pending {
         let request_id = id.clone();
         let task = tokio::runtime::Handle::current().spawn(async move {
             let notice = match &request {
+                Request::Delete(request) => Some(("A bot deleted", request.path.clone())),
+                Request::Move(request) => Some((
+                    "A bot moved",
+                    format!("{} → {}", request.path, request.target),
+                )),
+                Request::Edit(request) => Some(("A bot edited", request.path.clone())),
+                Request::Patch(_) => Some(("A bot applied a patch", String::new())),
                 Request::Write { path, .. } => Some(("A bot wrote", path.clone())),
                 Request::Upload { path } => Some(("A bot sent to OwnBot", path.clone())),
                 Request::Download { path, .. } => Some(("A bot saved from OwnBot", path.clone())),
@@ -453,7 +548,7 @@ impl Pending {
                 let job = async {
                     match request {
                         Request::Command(request) => {
-                            let (_slot, stopped) =
+                            let (slot, stopped) =
                                 command_slot.expect("command slot reserved before spawn");
                             commands::handle(
                                 &app,
@@ -463,9 +558,38 @@ impl Pending {
                                 &tx,
                                 cancelled,
                                 stopped,
+                                slot,
                                 with_sharing,
                             )
                             .await
+                        }
+                        Request::CommandOutput(request) => {
+                            state.commands.background.output(request)
+                        }
+                        Request::CommandStop(request) => {
+                            state
+                                .commands
+                                .background
+                                .stop_process(request, with_sharing)
+                                .await
+                        }
+                        request if file_tools::handles(&request) => {
+                            let app = app.clone();
+                            let current = current.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let state = app.state::<Desktop>();
+                                let commit = |action: &dyn Fn() -> io::Result<()>| {
+                                    let active = current.lock().unwrap();
+                                    let sharing = state.computer.switch.lock().unwrap();
+                                    if !*active || !sharing.valid(revision) {
+                                        return Err(FileError::SharingOff);
+                                    }
+                                    action().map_err(FileError::from)
+                                };
+                                file_tools::run(request, commit)
+                            })
+                            .await
+                            .map_err(|_| FileError::IoError)?
                         }
                         request => files::run(request, &mut rx, &tx, with_sharing).await,
                     }
@@ -487,7 +611,10 @@ impl Pending {
             } else {
                 Err(FileError::SharingOff)
             };
-            if frame.is_ok() {
+            if frame
+                .as_ref()
+                .is_ok_and(|frame| !matches!(frame, Frame::Error { .. }))
+            {
                 if let Some((action, path)) = notice {
                     let path: String = path
                         .chars()
@@ -500,9 +627,7 @@ impl Pending {
                         .show();
                 }
             }
-            let _ = tx
-                .send(frame.unwrap_or_else(|code| Frame::Error { code }))
-                .await;
+            let _ = tx.send(frame.unwrap_or_else(Frame::error)).await;
         });
         self.0.insert(
             id,
@@ -552,12 +677,9 @@ impl Pending {
                 .iter_mut()
                 .find_map(|(id, operation)| match operation.output.try_recv() {
                     Ok(frame) => Some((id.clone(), frame)),
-                    Err(mpsc::error::TryRecvError::Disconnected) => Some((
-                        id.clone(),
-                        Frame::Error {
-                            code: FileError::IoError,
-                        },
-                    )),
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        Some((id.clone(), Frame::error(FileError::IoError)))
+                    }
                     Err(mpsc::error::TryRecvError::Empty) => None,
                 })?;
         if frame.terminal() {
@@ -656,6 +778,7 @@ fn connect(
             enabled: true,
             files: Some(true),
             commands: Some(true),
+            parity: Some(true),
         },
     )
     .is_err()

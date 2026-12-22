@@ -15,6 +15,8 @@ struct TrayItems {
     computer_status: MenuItem<tauri::Wry>,
     computer_enabled: CheckMenuItem<tauri::Wry>,
     computer_stop: MenuItem<tauri::Wry>,
+    background_count: MenuItem<tauri::Wry>,
+    background_stop: MenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
 }
 
@@ -65,6 +67,8 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         None::<&str>,
     )?;
     let computer_stop = item(app, "computer-stop", "Stop bots now", false)?;
+    let background_count = item(app, "background-count", "Running bot commands: 0", false)?;
+    let background_stop = item(app, "background-stop", "Stop all", false)?;
     let updates = item(app, "updates", "Check for updates", true)?;
     let about = item(app, "about", "About OwnBot", true)?;
     let quit = item(app, "quit", "Quit", true)?;
@@ -79,6 +83,8 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             &computer_status,
             &computer_enabled,
             &computer_stop,
+            &background_count,
+            &background_stop,
             &sign_out,
             &autostart,
             &updates,
@@ -97,6 +103,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             }
             "computer-enabled" => computer::toggle(app),
             "computer-stop" => computer::turn_off(app),
+            "background-stop" => app.state::<Desktop>().commands.background.stop_all(),
             "autostart" => toggle_autostart(app),
             "updates" => {
                 app.state::<Desktop>().check_updates.notify_one();
@@ -120,6 +127,8 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         computer_status,
         computer_enabled,
         computer_stop,
+        background_count,
+        background_stop,
     });
     Ok(())
 }
@@ -187,4 +196,16 @@ pub(crate) fn computer(app: &AppHandle) {
     let _ = items
         .computer_stop
         .set_enabled(status != computer::Status::Off);
+}
+
+pub(crate) fn background_commands(app: &AppHandle) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let count = app.state::<Desktop>().commands.background.running();
+        let items = app.state::<TrayItems>();
+        let _ = items
+            .background_count
+            .set_text(format!("Running bot commands: {count}"));
+        let _ = items.background_stop.set_enabled(count != 0);
+    });
 }

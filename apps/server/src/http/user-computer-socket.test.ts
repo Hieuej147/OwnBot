@@ -35,11 +35,11 @@ class Socket extends EventEmitter {
 
 function peers(clock = Date.now) {
   const sockets = createComputerSockets({} as Db, clock);
-  const open = async (helloId?: string, commands?: true) => {
+  const open = async (helloId?: string, commands?: true, parity?: true) => {
     const socket = new Socket();
     sockets.accept(socket as unknown as WebSocket, identity);
     const response = socket.sent();
-    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true, commands });
+    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true, commands, parity });
     expect(await response).toEqual({ type: "hello-ack", computerId });
     return socket;
   };
@@ -243,5 +243,30 @@ test("a desktop that only advertises file support receives no command request", 
   }, new AbortController().signal)[Symbol.asyncIterator]();
   expect(await commands.next()).toEqual({ done: false, value: { type: "error", code: "update_desktop" } });
   expect(sent).not.toHaveBeenCalled();
+  socket.terminate();
+});
+
+test("desktop parity is negotiated and in-flight searches receive cancel without a retry", async () => {
+  const { sockets, open } = peers();
+  const old = await open(undefined, true);
+  const initial = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const request = { type: "files.search", path: "~", pattern: "sample" } as const;
+  const unsupported = initial.request(request, new AbortController().signal)[Symbol.asyncIterator]();
+  expect(await unsupported.next()).toMatchObject({ value: { type: "error", code: "update_desktop" } });
+  expect((await unsupported.next()).done).toBe(true);
+
+  const socket = await open(computerId, true, true);
+  expect(old.terminate).toHaveBeenCalledOnce();
+  const current = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const abort = new AbortController();
+  const sent = socket.sent();
+  const frame = current.request(request, abort.signal)[Symbol.asyncIterator]().next();
+  const message = await sent;
+  if (message.type !== "request") throw new Error("Expected search request");
+  expect(message.request).toEqual(request);
+  const cancel = socket.sent();
+  abort.abort();
+  expect((await frame).done).toBe(true);
+  expect(await cancel).toEqual({ type: "cancel", id: message.id });
   socket.terminate();
 });

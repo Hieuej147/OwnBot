@@ -118,7 +118,7 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
       clean();
       throw error;
     });
-    const streaming = request?.type === "files.download" || request?.type === "files.upload" || request?.type === "command.run";
+    const streaming = request && request.type !== "ping";
     let pending: ReturnType<typeof frames.next> | undefined;
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
