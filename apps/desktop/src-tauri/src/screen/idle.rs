@@ -27,10 +27,14 @@ use crate::{files::FileError, Desktop};
 const IDLE_MS: u32 = 1500;
 const INJECTION_GRACE: Duration = Duration::from_millis(120);
 const POLL: Duration = Duration::from_millis(25);
+/// Extra time after the idle timeout before steady activity counts as the person's.
+const ACTIVITY_SLACK: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Events {
     resumed: bool,
+    /// The latest idle state the compositor reported in this batch, true when idle.
+    idle: Option<bool>,
 }
 
 delegate_noop!(Events: ignore WlSeat);
@@ -57,8 +61,13 @@ impl Dispatch<notification::ExtIdleNotificationV1, ()> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, notification::Event::Resumed) {
-            state.resumed = true;
+        match event {
+            notification::Event::Resumed => {
+                state.resumed = true;
+                state.idle = Some(false);
+            }
+            notification::Event::Idled => state.idle = Some(true),
+            _ => {}
         }
     }
 }
@@ -92,7 +101,50 @@ pub(super) async fn single_output() -> Result<(), FileError> {
     .map_err(|_| FileError::PortalUnavailable)?
 }
 
-type Stamp = Arc<Mutex<Option<Instant>>>;
+#[derive(Default)]
+struct Injection {
+    animating: bool,
+    last: Option<Instant>,
+    /// The seat's idle state as last reported; only trusted for input-only notifications.
+    idle: bool,
+    input_only: bool,
+}
+
+impl Injection {
+    fn resumed(&self, now: Instant) -> Option<Reason> {
+        (!self.animating
+            && self
+                .last
+                .is_none_or(|last| now.duration_since(last) > INJECTION_GRACE))
+        .then_some(Reason::UserTookOver)
+    }
+
+    /// A resume during an animation is indistinguishable from the bot's own input, so it is ignored.
+    /// If the person kept using the computer, the seat never goes idle after the bot's last event;
+    /// once the idle timeout has clearly passed, that activity can only be theirs.
+    fn kept_active(&self, now: Instant) -> Option<Reason> {
+        let timeout = Duration::from_millis(IDLE_MS.into()) + ACTIVITY_SLACK;
+        (self.input_only
+            && !self.animating
+            && !self.idle
+            && self
+                .last
+                .is_some_and(|last| now.duration_since(last) > timeout))
+        .then_some(Reason::UserTookOver)
+    }
+}
+
+type Stamp = Arc<Mutex<Injection>>;
+
+pub(super) struct Animation(Stamp);
+
+impl Drop for Animation {
+    fn drop(&mut self) {
+        let mut injection = self.0.lock().unwrap();
+        injection.animating = false;
+        injection.last = Some(Instant::now());
+    }
+}
 
 pub(super) struct Watcher {
     stop: Arc<AtomicBool>,
@@ -100,8 +152,15 @@ pub(super) struct Watcher {
 }
 
 impl IdleSource for Watcher {
-    fn injected(&mut self) {
-        *self.last_injection.lock().unwrap() = Some(Instant::now());
+    type Animation = Animation;
+
+    fn animation(&self) -> Animation {
+        self.last_injection.lock().unwrap().animating = true;
+        Animation(self.last_injection.clone())
+    }
+
+    fn injected(&self) {
+        self.last_injection.lock().unwrap().last = Some(Instant::now());
     }
 }
 
@@ -159,6 +218,8 @@ fn watch(
         let seat = globals
             .bind::<WlSeat, _, _>(&qh, 1..=1, ())
             .map_err(|_| FileError::PortalUnavailable)?;
+        // Version 2 ignores idle inhibitors such as a playing video, so its idle state reflects input only.
+        stamp.lock().unwrap().input_only = notifier.version() >= 2;
         let notification = if notifier.version() >= 2 {
             notifier.get_input_idle_notification(IDLE_MS, &seat, &qh, ())
         } else {
@@ -189,15 +250,82 @@ fn watch(
         if queue.dispatch_pending(&mut events).is_err() || !one_monitor(&globals) {
             return Some(Reason::PortalUnavailable);
         }
-        if std::mem::take(&mut events.resumed)
-            && stamp
-                .lock()
-                .unwrap()
-                .is_none_or(|last| last.elapsed() > INJECTION_GRACE)
-        {
-            return Some(Reason::UserTookOver);
+        let mut injection = stamp.lock().unwrap();
+        if let Some(idle) = events.idle.take() {
+            injection.idle = idle;
         }
+        let now = Instant::now();
+        let resumed = std::mem::take(&mut events.resumed)
+            .then(|| injection.resumed(now))
+            .flatten();
+        if let Some(reason) = resumed.or_else(|| injection.kept_active(now)) {
+            return Some(reason);
+        }
+        drop(injection);
         thread::sleep(POLL);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_injected_resume_during_animation_and_until_grace_ends() {
+        let watcher = Watcher {
+            stop: Arc::default(),
+            last_injection: Arc::default(),
+        };
+        let now = Instant::now();
+        assert_eq!(
+            watcher.last_injection.lock().unwrap().resumed(now),
+            Some(Reason::UserTookOver)
+        );
+        let animation = watcher.animation();
+        watcher.injected();
+        assert_eq!(
+            watcher
+                .last_injection
+                .lock()
+                .unwrap()
+                .resumed(now + Duration::from_secs(1)),
+            None
+        );
+        drop(animation);
+        let injection = watcher.last_injection.lock().unwrap();
+        let last = injection.last.unwrap();
+        assert_eq!(injection.resumed(last + INJECTION_GRACE), None);
+        assert_eq!(
+            injection.resumed(last + INJECTION_GRACE + POLL),
+            Some(Reason::UserTookOver)
+        );
+    }
+
+    #[test]
+    fn steady_activity_after_the_bot_stops_counts_as_the_person() {
+        let start = Instant::now();
+        let mut injection = Injection {
+            last: Some(start),
+            input_only: true,
+            ..Injection::default()
+        };
+        let timeout = Duration::from_millis(IDLE_MS.into()) + ACTIVITY_SLACK;
+        assert_eq!(injection.kept_active(start + timeout), None);
+        assert_eq!(
+            injection.kept_active(start + timeout + POLL),
+            Some(Reason::UserTookOver)
+        );
+        injection.animating = true;
+        assert_eq!(injection.kept_active(start + timeout + POLL), None);
+        injection.animating = false;
+        injection.idle = true;
+        assert_eq!(injection.kept_active(start + timeout + POLL), None);
+        injection.idle = false;
+        injection.input_only = false;
+        assert_eq!(injection.kept_active(start + timeout + POLL), None);
+        injection.input_only = true;
+        injection.last = None;
+        assert_eq!(injection.kept_active(start + timeout + POLL), None);
+    }
 }

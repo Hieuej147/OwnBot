@@ -141,9 +141,13 @@ test("validates screenshot coordinates, input actions and host-only session fiel
 test("bounds screenshot frames and accepts only known session reasons", () => {
   const image = { type: "screen.image", width: 1568, height: 882, screenWidth: 1920, screenHeight: 1080, bytes: 1024 };
   expect(UserComputerFrameSchema.safeParse(image).success).toBe(true);
+  const region = { bounds: { x: 640, y: 40, width: 640, height: 320 }, fullWidth: 1280, fullHeight: 720 };
+  expect(UserComputerFrameSchema.safeParse({ ...image, width: 640, height: 320, region }).success).toBe(true);
   for (const frame of [
     { ...image, width: 1569 }, { ...image, height: 0 }, { ...image, screenWidth: 32769 },
     { ...image, bytes: 12 * 1024 * 1024 + 1 }, { ...image, data: "YWJj" },
+    { ...image, region: { ...region, fullWidth: 1279 } },
+    { ...image, region: { ...region, bounds: { ...region.bounds, unexpected: true } } },
     { type: "screen.image.chunk", seq: 0, chunk: "not-base64" },
     { type: "screen.image.chunk", seq: -1, chunk: "YWJj" },
     { type: "screen.session", state: "active", reason: "unknown" },

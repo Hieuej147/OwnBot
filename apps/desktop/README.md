@@ -56,13 +56,15 @@ The client uses an outbound WebSocket authenticated by the same device key as de
 
 ## Screenshot and screen control
 
-Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals. The target is KDE Plasma 6.8 with xdg-desktop-portal 1.22 and one monitor. Give the bot **Can use my computer**, turn on computer sharing in the tray, and ask in a chat or address the bot directly in a group. A bot can inspect the screenshot and click, double-click, type, press key combinations, scroll, drag, or move the pointer. Coordinates refer to the screenshot shown in chat, whose longest side is at most 1568 pixels.
+Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals. The target is KDE Plasma 6.8 with xdg-desktop-portal 1.22 and one monitor. Give the bot **Can use my computer**, turn on computer sharing in the tray, and ask in a chat or address the bot directly in a group. A bot can inspect the screenshot and click, double-click, type, press key combinations, scroll, drag, or move the pointer. Pointer moves and drags follow a curved path once the bot has positioned the pointer. The bot pauses briefly between clicks, keystrokes, and scroll increments.
+
+A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit from 640 to 1568 pixels or capture a region at higher detail for small text. Screen input always uses coordinates from the latest full screenshot.
 
 The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. The screenshot becomes a chat artifact so you can open it at full size. Audit records store screen actions, coordinates, key names, and typed character counts.
 
 On the first input action of a run, OwnBot Desktop shows the bot name and a 60-second approval dialog. Choose **Run** to allow control for that run. **Deny**, Escape, closing the dialog, or expiration refuses control. KDE may also show a dialog to allow keyboard and pointer control and share a monitor. OwnBot Desktop keeps the portal restore token in its local configuration so KDE can reuse the permission it granted.
 
-The tray displays **Bot is controlling the screen** while a session is active. Moving the mouse or using the keyboard after Wayland's idle detector has armed ends the session. Choose **Stop bots now** in the tray to stop immediately and disable sharing. The registered OwnBot shortcut also stops screen control. Control ends when the run finishes, you sign out, or OwnBot Desktop quits. On a compositor without Wayland idle notifications, use the tray or the registered shortcut.
+The tray displays **Bot is controlling the screen** while a session is active. Moving the mouse or pressing a key ends control and releases any keys the bot held. Wayland does not say who made an input, so OwnBot ignores activity while its own pointer is moving. If you keep using the computer, control ends about two seconds after the bot’s last input; a brief touch during a bot movement can go unnoticed. Choose **Stop bots now** in the tray to stop immediately and disable sharing. The registered OwnBot shortcut also stops screen control. Control ends when the run finishes, you sign out, or OwnBot Desktop quits. On a compositor without Wayland idle notifications, use the tray or the registered shortcut.
 
 ## Security
 

@@ -1,4 +1,5 @@
 mod idle;
+mod input;
 mod portal;
 
 use std::{
@@ -7,9 +8,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
 };
 
+use input::{Control, IdleSource, InputPortal, RealTime};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
@@ -21,9 +22,10 @@ use crate::{
     notify, tray, Desktop,
 };
 
+const MIN_SIDE: u32 = 640;
+const DEFAULT_SIDE: u32 = 1280;
 const MAX_SIDE: u32 = 1568;
 const MAX_PNG_BYTES: usize = 12 * 1024 * 1024;
-const EVENT_DELAY: Duration = Duration::from_millis(12);
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,7 +64,7 @@ pub(crate) struct InputRequest {
     action: Action,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Point {
     x: u32,
@@ -128,15 +130,57 @@ struct Geometry {
     screen_height: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Region {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RegionMapping {
+    bounds: Region,
+    full_width: u32,
+    full_height: u32,
+}
+
 impl Geometry {
-    fn point(self, point: Point, stream: (i32, i32)) -> Result<Event, FileError> {
-        if point.x >= self.width || point.y >= self.height || stream.0 <= 0 || stream.1 <= 0 {
+    fn region(self, bounds: Region) -> Result<RegionMapping, FileError> {
+        if bounds.width == 0
+            || bounds.height == 0
+            || bounds
+                .x
+                .checked_add(bounds.width)
+                .is_none_or(|end| end > self.width)
+            || bounds
+                .y
+                .checked_add(bounds.height)
+                .is_none_or(|end| end > self.height)
+        {
+            return Err(FileError::InvalidData);
+        }
+        Ok(RegionMapping {
+            bounds,
+            full_width: self.width,
+            full_height: self.height,
+        })
+    }
+
+    fn contains(self, point: Point) -> bool {
+        point.x < self.width && point.y < self.height
+    }
+
+    fn point(self, point: Point, stream: (i32, i32)) -> Result<(f64, f64), FileError> {
+        if !self.contains(point) || stream.0 <= 0 || stream.1 <= 0 {
             return Err(FileError::InvalidData);
         }
         // Portal sizes are logical coordinates and can differ from screenshot device pixels.
         let x = f64::from(point.x) * f64::from(stream.0) / f64::from(self.width);
         let y = f64::from(point.y) * f64::from(stream.1) / f64::from(self.height);
-        Ok(Event::Move(x, y))
+        Ok((x, y))
     }
 
     fn agrees_with(self, (width, height): (i32, i32)) -> bool {
@@ -147,6 +191,28 @@ impl Geometry {
         let cross_y = i64::from(height) * i64::from(self.screen_width);
         // Allow a logical pixel of rounding at fractional compositor scale.
         (cross_x - cross_y).abs() <= i64::from(self.screen_width.max(self.screen_height))
+    }
+}
+
+impl RegionMapping {
+    fn device_bounds(self, screen_width: u32, screen_height: u32) -> Region {
+        let Region {
+            x,
+            y,
+            width,
+            height,
+        } = self.bounds;
+        // Map both edges independently so adjacent regions share a device-pixel boundary.
+        let left = x * screen_width / self.full_width;
+        let top = y * screen_height / self.full_height;
+        let right = (x + width) * screen_width / self.full_width;
+        let bottom = (y + height) * screen_height / self.full_height;
+        Region {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        }
     }
 }
 
@@ -164,195 +230,9 @@ enum Event {
     FinishScroll,
 }
 
-fn keysym(c: char) -> i32 {
-    match c {
-        '\n' | '\r' => 0xff0d,
-        '\t' => 0xff09,
-        ' '..='~' | '\u{a0}'..='\u{ff}' => c as i32,
-        _ => 0x0100_0000 | c as i32,
-    }
-}
-
-fn named_key(key: &str) -> Option<(i32, bool)> {
-    Some(match key {
-        "ctrl" => (0xffe3, true),
-        "shift" => (0xffe1, true),
-        "alt" => (0xffe9, true),
-        "super" => (0xffeb, true),
-        "enter" => (0xff0d, false),
-        "tab" => (0xff09, false),
-        "escape" => (0xff1b, false),
-        "left" => (0xff51, false),
-        "up" => (0xff52, false),
-        "right" => (0xff53, false),
-        "down" => (0xff54, false),
-        "space" => (0x20, false),
-        "backspace" => (0xff08, false),
-        "delete" => (0xffff, false),
-        "home" => (0xff50, false),
-        "end" => (0xff57, false),
-        "pageup" => (0xff55, false),
-        "pagedown" => (0xff56, false),
-        "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
-            (0xffbd + key[1..].parse::<i32>().ok()?, false)
-        }
-        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => {
-            (i32::from(key.as_bytes()[0]), false)
-        }
-        _ => return None,
-    })
-}
-
-fn combo(keys: &str) -> Result<Vec<Held>, FileError> {
-    if keys.len() > 40 {
-        return Err(FileError::InvalidData);
-    }
-    let lower = keys.to_ascii_lowercase();
-    let mut parts = lower.split('+').peekable();
-    let mut held = Vec::new();
-    while let Some(part) = parts.next() {
-        let (key, modifier) = named_key(part).ok_or(FileError::InvalidData)?;
-        let key = Held::Key(key);
-        if held.len() == 5 || held.contains(&key) || (parts.peek().is_some() && !modifier) {
-            return Err(FileError::InvalidData);
-        }
-        held.push(key);
-    }
-    Ok(held)
-}
-
-impl Action {
-    fn events(self, geometry: Geometry, stream: (i32, i32)) -> Result<Vec<Event>, FileError> {
-        fn tap(events: &mut Vec<Event>, held: Held) {
-            events.extend([Event::Set(held, true), Event::Set(held, false)]);
-        }
-        let point = |point| geometry.point(point, stream);
-        let mut events = Vec::new();
-        match self {
-            Self::Click {
-                x,
-                y,
-                button,
-                double,
-            } => {
-                events.push(point(Point { x, y })?);
-                let held = Held::Button(button.unwrap_or(Button::Left).code());
-                tap(&mut events, held);
-                if double.unwrap_or_default() {
-                    tap(&mut events, held);
-                }
-            }
-            Self::MovePointer { x, y } => events.push(point(Point { x, y })?),
-            Self::Scroll { x, y, dx, dy } => {
-                if !(-2000..=2000).contains(&dx) || !(-2000..=2000).contains(&dy) {
-                    return Err(FileError::InvalidData);
-                }
-                events.extend([
-                    point(Point { x, y })?,
-                    Event::Scroll(dx, dy),
-                    Event::FinishScroll,
-                ]);
-            }
-            Self::Drag { from, to } => {
-                let (Event::Move(x, y), Event::Move(end_x, end_y)) = (point(from)?, point(to)?)
-                else {
-                    return Err(FileError::InvalidData);
-                };
-                let left = Held::Button(Button::Left.code());
-                events.extend([Event::Move(x, y), Event::Set(left, true)]);
-                for step in 1..=12 {
-                    let t = f64::from(step) / 12.0;
-                    events.push(Event::Move(x + (end_x - x) * t, y + (end_y - y) * t));
-                }
-                events.push(Event::Set(left, false));
-            }
-            Self::Type { text } => {
-                if text.is_empty()
-                    || text.encode_utf16().count() > 4096
-                    || text
-                        .chars()
-                        .any(|c| c.is_ascii_control() && !matches!(c, '\n' | '\r' | '\t'))
-                {
-                    return Err(FileError::InvalidData);
-                }
-                for c in text.chars() {
-                    tap(&mut events, Held::Key(keysym(c)));
-                }
-            }
-            Self::Key { keys } => {
-                if keys.is_empty() || keys.len() > 16 {
-                    return Err(FileError::InvalidData);
-                }
-                for keys in keys {
-                    let held = combo(&keys)?;
-                    events.extend(held.iter().map(|key| Event::Set(*key, true)));
-                    events.extend(held.into_iter().rev().map(|key| Event::Set(key, false)));
-                }
-            }
-        }
-        Ok(events)
-    }
-}
-
-trait InputPortal {
-    async fn inject(&mut self, event: Event) -> Result<(), FileError>;
-    async fn close(&mut self);
-}
-
-trait IdleSource {
-    fn injected(&mut self);
-}
-
-struct Control<P, I> {
-    portal: P,
-    idle: Option<I>,
-    held: Vec<Held>,
-    scrolling: bool,
-}
-
-impl<P: InputPortal, I: IdleSource> Control<P, I> {
-    async fn perform(&mut self, events: Vec<Event>) -> Result<(), FileError> {
-        for event in events {
-            // Record presses before awaiting D-Bus. A cancelled reply can still have taken effect.
-            if let Event::Set(held, true) = event {
-                self.held.push(held);
-            }
-            if matches!(event, Event::Scroll(..)) {
-                self.scrolling = true;
-            }
-            if let Some(idle) = self.idle.as_mut() {
-                idle.injected();
-            }
-            self.portal.inject(event).await?;
-            if let Event::Set(held, false) = event {
-                self.held.retain(|key| *key != held);
-            }
-            if matches!(event, Event::FinishScroll) {
-                self.scrolling = false;
-            }
-            tokio::time::sleep(EVENT_DELAY).await;
-        }
-        Ok(())
-    }
-
-    async fn close(mut self) {
-        self.idle.take();
-        let release = async {
-            while let Some(held) = self.held.pop() {
-                let _ = self.portal.inject(Event::Set(held, false)).await;
-            }
-            if self.scrolling {
-                let _ = self.portal.inject(Event::FinishScroll).await;
-            }
-        };
-        let _ = tokio::time::timeout(Duration::from_secs(2), release).await;
-        self.portal.close().await;
-    }
-}
-
 struct Run {
     geometry: Mutex<Option<Geometry>>,
-    capture_slot: AsyncMutex<()>,
+    screen_slot: AsyncMutex<()>,
     stopped: watch::Sender<Option<Reason>>,
     approved: AtomicBool,
 }
@@ -361,7 +241,7 @@ impl Default for Run {
     fn default() -> Self {
         Self {
             geometry: Mutex::new(None),
-            capture_slot: AsyncMutex::new(()),
+            screen_slot: AsyncMutex::new(()),
             stopped: watch::channel(None).0,
             approved: AtomicBool::new(false),
         }
@@ -533,15 +413,31 @@ async fn wait_for_stop(receiver: &mut watch::Receiver<Option<Reason>>) -> Reason
 pub(crate) async fn capture(
     app: &AppHandle,
     run_id: String,
+    max_size: Option<u32>,
+    region: Option<Region>,
     rx: &mut mpsc::Receiver<Input>,
     tx: &mpsc::Sender<Frame>,
+    cancelled: oneshot::Receiver<()>,
 ) -> Result<Frame, FileError> {
+    let max_size = max_size.unwrap_or(DEFAULT_SIDE);
+    if !(MIN_SIDE..=MAX_SIDE).contains(&max_size) {
+        return Err(FileError::InvalidData);
+    }
     let state = app.state::<Desktop>();
     let run = state.screen.run(&run_id)?;
     let mut stopped = run.stopped.subscribe();
     let capture = async {
-        let _capture_slot = run.capture_slot.lock().await;
-        let (png, geometry) = portal::capture().await?;
+        let _screen_slot = run.screen_slot.lock().await;
+        let crop = {
+            let full = *run.geometry.lock().unwrap();
+            region
+                .map(|bounds| {
+                    let full = full.ok_or(FileError::InvalidData)?;
+                    full.region(bounds).map(|mapping| (full, mapping))
+                })
+                .transpose()?
+        };
+        let (png, geometry) = portal::capture(max_size, crop).await?;
         for (seq, bytes) in png.chunks(files::CHUNK).enumerate() {
             progress(
                 rx,
@@ -554,7 +450,9 @@ pub(crate) async fn capture(
             )
             .await?;
         }
-        *run.geometry.lock().unwrap() = Some(geometry);
+        if crop.is_none() {
+            *run.geometry.lock().unwrap() = Some(geometry);
+        }
         notice(app, "A bot took a screenshot");
         Ok(Frame::ScreenImage {
             width: geometry.width,
@@ -562,10 +460,12 @@ pub(crate) async fn capture(
             screen_width: geometry.screen_width,
             screen_height: geometry.screen_height,
             bytes: png.len(),
+            region: crop.map(|(_, mapping)| mapping),
         })
     };
     tokio::select! {
         biased;
+        _ = cancelled => Err(FileError::Denied),
         reason = wait_for_stop(&mut stopped) => Err(stop_error(reason)),
         result = capture => result,
     }
@@ -603,21 +503,17 @@ pub(crate) async fn input(
     };
     let mut opening = None;
     let action = async {
-        let geometry = run.geometry.lock().unwrap().ok_or(FileError::InvalidData)?;
-        // Validate all action arguments before asking or emitting any input.
-        let events = request.action.events(
-            geometry,
-            (
-                i32::try_from(geometry.width).unwrap(),
-                i32::try_from(geometry.height).unwrap(),
-            ),
-        )?;
         if current
             .as_ref()
             .is_some_and(|active| !Arc::ptr_eq(&active.run, &run))
         {
             return Err(FileError::Denied);
         }
+        // A full capture can change the coordinate space by choosing a different maxSize.
+        let _screen_slot = run.screen_slot.lock().await;
+        let geometry = run.geometry.lock().unwrap().ok_or(FileError::InvalidData)?;
+        // Validate all action arguments before asking or emitting any input.
+        let steps = request.action.steps(geometry)?;
         let mut seq = 0;
         let opened = current.is_none();
         if opened && run.needs_approval(request.confirm) {
@@ -645,12 +541,7 @@ pub(crate) async fn input(
             }
             *current = Some(Active {
                 run: run.clone(),
-                control: Control {
-                    portal: opening.take().unwrap(),
-                    idle: watcher,
-                    held: Vec::new(),
-                    scrolling: false,
-                },
+                control: Control::new(opening.take().unwrap(), watcher),
             });
             screen.active.store(true, Ordering::Release);
             tray::screen(app);
@@ -679,18 +570,10 @@ pub(crate) async fn input(
             seq,
         )
         .await?;
-        let (width, height) = control.portal.size;
-        let events = events
-            .into_iter()
-            .map(|event| match event {
-                Event::Move(x, y) => Event::Move(
-                    x * f64::from(width) / f64::from(geometry.width),
-                    y * f64::from(height) / f64::from(geometry.height),
-                ),
-                event => event,
-            })
-            .collect();
-        control.perform(events).await?;
+        let stream = control.portal.size;
+        control
+            .perform(steps, geometry, stream, &mut RealTime)
+            .await?;
         Ok(Frame::ScreenInput)
     };
     let result = tokio::select! {
@@ -718,6 +601,7 @@ pub(crate) async fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use input::{keysym, Step};
 
     fn geometry() -> Geometry {
         Geometry {
@@ -736,7 +620,7 @@ mod tests {
         assert!(!geometry.agrees_with((1280, 800)));
         assert_eq!(
             geometry.point(Point { x: 784, y: 441 }, stream),
-            Ok(Event::Move(640.0, 360.0))
+            Ok((640.0, 360.0))
         );
         assert!(geometry.point(Point { x: 1567, y: 881 }, stream).is_ok());
         assert_eq!(
@@ -759,7 +643,16 @@ mod tests {
             Action::Key {
                 keys: vec![keys.into()],
             }
-            .events(geometry(), (1280, 720))
+            .steps(geometry())
+            .map(|steps| {
+                steps
+                    .into_iter()
+                    .filter_map(|step| match step {
+                        Step::Emit(event) => Some(event),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
         };
         assert_eq!(
             event("Ctrl+shift+s"),
@@ -803,14 +696,93 @@ mod tests {
 
     #[test]
     fn scales_landscape_portrait_and_small_images() {
-        for ((w, h), expected) in [
-            ((2560, 1440), (1568, 882)),
-            ((1440, 2560), (882, 1568)),
-            ((400, 200), (400, 200)),
+        for ((w, h), max_size, expected) in [
+            ((2560, 1440), DEFAULT_SIDE, (1280, 720)),
+            ((1440, 2560), MAX_SIDE, (882, 1568)),
+            ((2560, 1440), MIN_SIDE, (640, 360)),
+            ((400, 200), DEFAULT_SIDE, (400, 200)),
         ] {
-            let image = portal::scale(image::DynamicImage::new_rgba8(w, h));
+            let (image, _) =
+                portal::prepare_image(image::DynamicImage::new_rgba8(w, h), max_size, None)
+                    .unwrap();
             assert_eq!((image.width(), image.height()), expected);
         }
+    }
+
+    #[test]
+    fn crops_in_device_pixels_before_scaling_and_keeps_full_geometry() {
+        let full = Geometry {
+            width: 1000,
+            height: 500,
+            screen_width: 3000,
+            screen_height: 1500,
+        };
+        let region = Region {
+            x: 500,
+            y: 250,
+            width: 500,
+            height: 250,
+        };
+        let mapping = full.region(region).unwrap();
+        let device = mapping.device_bounds(3000, 1500);
+        assert_eq!(
+            device,
+            Region {
+                x: 1500,
+                y: 750,
+                width: 1500,
+                height: 750
+            }
+        );
+        let inside = image::Rgba([30u8, 40, 50, 255]);
+        let outside = image::Rgba([0u8, 0, 0, 255]);
+        let image = image::RgbaImage::from_fn(3000, 1500, |x, y| {
+            if x >= device.x && y >= device.y {
+                inside
+            } else {
+                outside
+            }
+        });
+        let (crop, geometry) = portal::prepare_image(
+            image::DynamicImage::ImageRgba8(image),
+            640,
+            Some((full, mapping)),
+        )
+        .unwrap();
+        assert_eq!((geometry.width, geometry.height), (640, 320));
+        assert_eq!(
+            (geometry.screen_width, geometry.screen_height),
+            (3000, 1500)
+        );
+        assert!(crop.into_rgba8().pixels().all(|pixel| *pixel == inside));
+        assert_eq!(
+            full.point(
+                Point {
+                    x: region.x,
+                    y: region.y
+                },
+                (1500, 750)
+            ),
+            Ok((750.0, 375.0))
+        );
+        for invalid in [
+            Region { width: 0, ..region },
+            Region {
+                x: u32::MAX,
+                ..region
+            },
+            Region { y: 251, ..region },
+        ] {
+            assert!(matches!(full.region(invalid), Err(FileError::InvalidData)));
+        }
+        assert!(matches!(
+            portal::prepare_image(
+                image::DynamicImage::new_rgba8(1, 1),
+                640,
+                Some((full, mapping))
+            ),
+            Err(FileError::InvalidData),
+        ));
     }
 
     #[derive(Default)]
@@ -838,11 +810,15 @@ mod tests {
 
     struct FakeIdle {
         run: Arc<Run>,
-        injected: bool,
+        injected: AtomicBool,
     }
     impl IdleSource for FakeIdle {
-        fn injected(&mut self) {
-            self.injected = true;
+        type Animation = ();
+
+        fn animation(&self) {}
+
+        fn injected(&self) {
+            self.injected.store(true, Ordering::Release);
         }
     }
     impl FakeIdle {
@@ -873,21 +849,17 @@ mod tests {
             };
             let idle = FakeIdle {
                 run: run.clone(),
-                injected: false,
+                injected: AtomicBool::new(false),
             };
-            let mut control = Control {
-                portal: fake,
-                idle: Some(idle),
-                held: Vec::new(),
-                scrolling: false,
-            };
+            let mut control = Control::new(fake, Some(idle));
+            let mut clock = RealTime;
             let mut stopped = run.stopped.subscribe();
             let signal_end = async {
                 pressed.notified().await;
                 if reason == Reason::UserTookOver {
                     FakeIdle {
                         run: run.clone(),
-                        injected: false,
+                        injected: AtomicBool::new(false),
                     }
                     .take_over();
                 } else {
@@ -897,10 +869,15 @@ mod tests {
             };
             tokio::select! {
                 _ = signal_end => unreachable!(),
-                result = control.perform(vec![Event::Set(held, true)]) => panic!("unexpected action result {result:?}"),
+                result = control.perform(vec![Step::Emit(Event::Set(held, true))], geometry(), (1280, 720), &mut clock) => panic!("unexpected action result {result:?}"),
                 observed = wait_for_stop(&mut stopped) => assert_eq!(observed, reason),
             }
-            assert!(control.idle.as_ref().unwrap().injected);
+            assert!(control
+                .idle
+                .as_ref()
+                .unwrap()
+                .injected
+                .load(Ordering::Acquire));
             run.stop(Reason::RunEnded);
             assert_eq!(*run.stopped.borrow(), Some(reason));
             control.close().await;

@@ -107,6 +107,10 @@ pub(crate) enum Request {
     #[serde(rename = "screen.capture", rename_all = "camelCase")]
     ScreenCapture {
         run_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_size: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        region: Option<screen::Region>,
     },
     #[serde(rename = "screen.input")]
     ScreenInput(screen::InputRequest),
@@ -201,6 +205,8 @@ pub(crate) enum Frame {
         screen_width: u32,
         screen_height: u32,
         bytes: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        region: Option<screen::RegionMapping>,
     },
     #[serde(rename = "screen.session")]
     ScreenSession {
@@ -594,8 +600,13 @@ impl Pending {
             let frame = if with_sharing(&|| Ok(())).is_ok() {
                 let job = async {
                     match request {
-                        Request::ScreenCapture { run_id } => {
-                            screen::capture(&app, run_id, &mut rx, &tx).await
+                        Request::ScreenCapture {
+                            run_id,
+                            max_size,
+                            region,
+                        } => {
+                            screen::capture(&app, run_id, max_size, region, &mut rx, &tx, cancelled)
+                                .await
                         }
                         Request::ScreenInput(request) => {
                             screen::input(&app, request_id, request, &mut rx, &tx, cancelled).await

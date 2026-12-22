@@ -172,7 +172,7 @@ async function watchScreen(call: ToolCallContext, activity: CommandActivity) {
   finally { await activity.finish({ status: "completed", exitCode: null }).catch(() => undefined); }
 }
 
-const screenInstructions = "Act on the person's real screen. Take my_computer_screenshot first, use pixel coordinates in that image, and take another screenshot to check the result.";
+const screenInstructions = "Act on the person's real screen. Take a full my_computer_screenshot first. Use pixel coordinates in the latest full screenshot for actions, converting crop coordinates using the screenshot result. Take a new screenshot after acting.";
 
 function screenAction<S extends z.ZodTypeAny>(
   name: string, description: string, inputSchema: S,
@@ -230,17 +230,17 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
   return [
     defineTool({
       name: USER_COMPUTER_SCREENSHOT_TOOL, surfaces, intent: "read",
-      description: "Take a screenshot of the person's real screen. Use its pixel coordinates for input, then take another screenshot to check the result.",
+      description: "Take a screenshot of the person's real screen. maxSize limits the long edge to 640–1568 pixels and defaults to 1280. Prefer region {x, y, width, height} in the latest full screenshot to read small text. Use full-screenshot coordinates for actions. Take a new screenshot after acting.",
       inputSchema: UserComputerScreenCaptureArgsSchema,
       describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "capture" }),
       recordsEffect: store !== undefined,
-      async execute(_, permit, call) {
+      async execute(args, permit, call) {
         access(call, permit);
         const chunks: Buffer[] = [];
         let bytes = 0;
         let size: Extract<UserComputerFrame, { type: "screen.image" }> | undefined;
         try {
-          for await (const frame of frames(call, { type: "screen.capture" })) {
+          for await (const frame of frames(call, { type: "screen.capture", ...args })) {
             if (frame.type === "screen.image") size = frame;
             else if (frame.type === "screen.image.chunk" && frame.seq === chunks.length) {
               const chunk = Buffer.from(frame.chunk, "base64");
@@ -255,6 +255,13 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
               png.toString("ascii", 12, 16) !== "IHDR" || png.readUInt32BE(16) !== size.width || png.readUInt32BE(20) !== size.height) {
             throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
           }
+          const bounds = size.region?.bounds;
+          const region = args.region;
+          if ((args.maxSize !== undefined && Math.max(size.width, size.height) > args.maxSize) ||
+              (region ? !bounds || bounds.x !== region.x || bounds.y !== region.y ||
+                bounds.width !== region.width || bounds.height !== region.height : bounds !== undefined)) {
+            throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
+          }
           const { db, userId, botId, threadId, runId, toolCallId, effect, signal } = call;
           const artifact = store && effect?.lease ? attachment(await createArtifactVersion(db, store, {
             userId, botId, channelId: null, operationKey: `screen-capture:${effect.id}`, name: "Desktop screenshot.png",
@@ -262,8 +269,11 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
             bytes: (async function* () { yield png; })(),
           })) : undefined;
           const { width, height, screenWidth, screenHeight } = size;
-          return { width, height, screenWidth, screenHeight, artifact, image: png.toString("base64") };
+          return { width, height, screenWidth, screenHeight, region: size.region, artifact, image: png.toString("base64") };
         } catch (error) {
+          if (args.region && error instanceof UserComputerError && error.code === "invalid_data") {
+            throw new ToolCallError("failed", "Take a new full screenshot and choose a region within its bounds.");
+          }
           clearError(error);
         }
       },

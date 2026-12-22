@@ -12,7 +12,7 @@ use ashpd::{
 use image::{imageops::FilterType, ImageFormat, ImageReader, Limits};
 use reqwest::Url;
 
-use super::{idle, Event, Geometry, Held, InputPortal, MAX_PNG_BYTES, MAX_SIDE};
+use super::{idle, Event, Geometry, Held, InputPortal, RegionMapping, MAX_PNG_BYTES};
 use crate::files::FileError;
 
 const PORTAL_STEP: Duration = Duration::from_secs(90);
@@ -195,7 +195,10 @@ impl InputPortal for Portal {
     }
 }
 
-pub(super) async fn capture() -> Result<(Vec<u8>, Geometry), FileError> {
+pub(super) async fn capture(
+    max_size: u32,
+    crop: Option<(Geometry, RegionMapping)>,
+) -> Result<(Vec<u8>, Geometry), FileError> {
     idle::single_output().await?;
     let screenshot = tokio::time::timeout(PORTAL_STEP, async {
         let connection = Connection::session()
@@ -216,12 +219,16 @@ pub(super) async fn capture() -> Result<(Vec<u8>, Geometry), FileError> {
         .filter(|url| url.scheme() == "file" && url.query().is_none() && url.fragment().is_none())
         .and_then(|url| url.to_file_path().ok())
         .ok_or(FileError::PortalUnavailable)?;
-    tokio::task::spawn_blocking(move || decode(path))
+    tokio::task::spawn_blocking(move || decode(path, max_size, crop))
         .await
         .map_err(|_| FileError::IoError)?
 }
 
-fn decode(path: PathBuf) -> Result<(Vec<u8>, Geometry), FileError> {
+fn decode(
+    path: PathBuf,
+    max_size: u32,
+    crop: Option<(Geometry, RegionMapping)>,
+) -> Result<(Vec<u8>, Geometry), FileError> {
     let canonical = path.canonicalize()?;
     let temp_dirs = [
         Some(std::env::temp_dir()),
@@ -247,15 +254,7 @@ fn decode(path: PathBuf) -> Result<(Vec<u8>, Geometry), FileError> {
         limits.max_alloc = Some(192 * 1024 * 1024);
         reader.limits(limits);
         let image = reader.decode().map_err(|_| FileError::InvalidData)?;
-        let screen_width = image.width();
-        let screen_height = image.height();
-        let scaled = scale(image);
-        let geometry = Geometry {
-            width: scaled.width(),
-            height: scaled.height(),
-            screen_width,
-            screen_height,
-        };
+        let (scaled, geometry) = prepare_image(image, max_size, crop)?;
         let mut png = io::Cursor::new(Vec::new());
         scaled
             .write_to(&mut png, ImageFormat::Png)
@@ -278,11 +277,29 @@ fn decode(path: PathBuf) -> Result<(Vec<u8>, Geometry), FileError> {
     result
 }
 
-pub(super) fn scale(image: image::DynamicImage) -> image::DynamicImage {
-    // Encode an 8-bit PNG even when the compositor returns a high-depth image.
-    let image = image::DynamicImage::ImageRgba8(image.into_rgba8());
-    if image.width().max(image.height()) <= MAX_SIDE {
-        return image;
+pub(super) fn prepare_image(
+    mut image: image::DynamicImage,
+    max_size: u32,
+    crop: Option<(Geometry, RegionMapping)>,
+) -> Result<(image::DynamicImage, Geometry), FileError> {
+    let (screen_width, screen_height) = (image.width(), image.height());
+    if let Some((full, mapping)) = crop {
+        if (screen_width, screen_height) != (full.screen_width, full.screen_height) {
+            return Err(FileError::InvalidData);
+        }
+        let bounds = mapping.device_bounds(screen_width, screen_height);
+        image = image.crop_imm(bounds.x, bounds.y, bounds.width, bounds.height);
     }
-    image.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
+    // Encode an 8-bit PNG even when the compositor returns a high-depth image.
+    let mut image = image::DynamicImage::ImageRgba8(image.into_rgba8());
+    if image.width().max(image.height()) > max_size {
+        image = image.resize(max_size, max_size, FilterType::Triangle);
+    }
+    let geometry = Geometry {
+        width: image.width(),
+        height: image.height(),
+        screen_width,
+        screen_height,
+    };
+    Ok((image, geometry))
 }

@@ -994,3 +994,50 @@ test("screen reads return a PNG to the model and screen input uses local approva
   expect(JSON.stringify(desktop.rows)).not.toContain(text);
   expect(JSON.stringify(desktop.rows)).not.toContain(png);
 });
+
+test("screenshot validates size and region before sending the capture request", async () => {
+  const request = vi.fn();
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy(), undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  const screenshot = desktop.tool("my_computer_screenshot");
+  const region = { x: 25, y: 50, width: 100, height: 120 };
+  for (const args of [{}, { maxSize: 640 }, { maxSize: 1568, region }]) {
+    expect(screenshot.inputSchema.parse(args)).toEqual(args);
+  }
+  const invalid = [
+    { maxSize: 639 }, { maxSize: 1569 }, { maxSize: 640.5 }, { maxSize: "1280" }, { maxSize: null },
+    { region: { ...region, x: -1 } }, { region: { ...region, y: 0.5 } }, { region: { ...region, width: 0 } },
+    { region: { ...region, y: 1560 } }, { region: { ...region, extra: true } },
+    { region: { x: 1, y: 1, width: 2 } }, { extra: true },
+  ];
+  for (const [i, args] of invalid.entries()) {
+    await expect(screenshot.execute(args, { toolCallId: `invalid-capture-${i}` }))
+      .rejects.toMatchObject({ code: "invalid_arguments" });
+  }
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("region screenshot forwards its bounds and gives the model full-screenshot action coordinates", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAGCAYAAADkOT91AAAAEklEQVR4nGMQME35j4wZaCEAAMg/J8EvAm6+AAAAAElFTkSuQmCC";
+  const region = { x: 100, y: 200, width: 2, height: 3 };
+  const mapping = { bounds: region, fullWidth: 1280, fullHeight: 720 };
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type !== "screen.capture") throw new Error("Expected a screenshot");
+    yield { type: "screen.image.chunk", seq: 0, chunk: png };
+    yield { type: "screen.image", width: 4, height: 6, screenWidth: 2560, screenHeight: 1440, bytes: 75, region: mapping };
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy(), undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  const screenshot = desktop.tool("my_computer_screenshot");
+  const result = await screenshot.execute({ maxSize: 640, region }, { toolCallId: "capture-region" });
+  expect(request.mock.calls[0]?.slice(0, 2)).toEqual([
+    userComputer.id, { type: "screen.capture", maxSize: 640, region },
+  ]);
+  expect(result).toMatchObject({ width: 4, height: 6, region: mapping });
+  const outcome = cliToolResult("my_computer_screenshot", result);
+  expect(outcome.image).toEqual({ mimeType: "image/png", data: png });
+  expect(outcome.providerText).toContain("latest 1280 × 720 full screenshot");
+  expect(outcome.providerText).toContain("x = 100 + floor(u * 2 / 4), y = 200 + floor(v * 3 / 6)");
+  await expect(screenshot.execute({ region: { ...region, x: 101 } }, { toolCallId: "wrong-region" }))
+    .rejects.toMatchObject({ code: "failed", message: "Your computer returned an invalid screenshot." });
+});

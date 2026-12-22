@@ -65,7 +65,14 @@ const key = "(?:ctrl|shift|alt|super|enter|tab|escape|left|right|up|down|space|b
 const combo = z.string().regex(new RegExp(`^(?:${modifier}\\+){0,4}${key}(?![\\s\\S])`, "i"))
   .refine((value) => new Set(value.toLowerCase().split("+")).size === value.split("+").length);
 const delta = z.number().int().min(-2000).max(2000);
-export const UserComputerScreenCaptureArgsSchema = z.object({}).strict();
+const screenSide = count.min(1).max(USER_COMPUTER_SCREEN_MAX_SIDE);
+const screenRegion = z.object({ ...point, width: screenSide, height: screenSide }).strict()
+  .refine(({ x, y, width, height }) =>
+    x + width <= USER_COMPUTER_SCREEN_MAX_SIDE && y + height <= USER_COMPUTER_SCREEN_MAX_SIDE);
+export const UserComputerScreenCaptureArgsSchema = z.object({
+  maxSize: count.min(640).max(USER_COMPUTER_SCREEN_MAX_SIDE).optional(),
+  region: screenRegion.optional(),
+}).strict();
 export const UserComputerScreenClickSchema = z.object({ ...point, button: z.enum(["left", "middle", "right"]).optional(), double: z.boolean().optional() }).strict();
 export const UserComputerScreenTypeSchema = z.object({ text: z.string().min(1).max(4096).refine((text) => scalarText(text) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(text)) }).strict();
 export const UserComputerScreenKeySchema = z.object({ keys: z.array(combo).min(1).max(16) }).strict();
@@ -93,12 +100,15 @@ export function userComputerScreenAudit(action: UserComputerScreenAction) {
   }
 }
 
-const screenCapture = z.object({ type: z.literal("screen.capture") }).strict();
+const screenCapture = UserComputerScreenCaptureArgsSchema.extend({ type: z.literal("screen.capture") });
 const screenInput = z.object({ type: z.literal("screen.input"), action: UserComputerScreenActionSchema }).strict();
 const screenWatch = z.object({ type: z.literal("screen.watch") }).strict();
 const screenEnd = z.object({ type: z.literal("screen.end") }).strict();
-const screenSide = count.min(1).max(USER_COMPUTER_SCREEN_MAX_SIDE);
 const realSide = count.min(1).max(32768);
+const screenRegionMapping = z.object({
+  bounds: screenRegion, fullWidth: screenSide, fullHeight: screenSide,
+}).strict().refine(({ bounds, fullWidth, fullHeight }) =>
+  bounds.x + bounds.width <= fullWidth && bounds.y + bounds.height <= fullHeight);
 const screenSession = z.object({
   type: z.literal("screen.session"),
   state: z.enum(["waiting", "active", "ended"]),
@@ -264,6 +274,7 @@ export const UserComputerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("screen.image.chunk"), seq, chunk }).strict(),
   z.object({ type: z.literal("screen.image"), width: screenSide, height: screenSide,
     screenWidth: realSide, screenHeight: realSide, bytes: count.min(1).max(USER_COMPUTER_SCREEN_MAX_BYTES),
+    region: screenRegionMapping.optional(),
   }).strict(),
   z.object({ type: z.literal("ack"), seq }).strict(),
   z.object({ type: z.literal("ready") }).strict(),

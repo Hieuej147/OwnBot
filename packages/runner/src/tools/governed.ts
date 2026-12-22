@@ -17,6 +17,7 @@ import {
   type CliInputResult,
   CHANNEL_TOOLS,
   DesktopResultSchema,
+  type UserComputerFrame,
   BOT_MEMORY_TOOLS,
   INTERRUPT_AGENT_TOOL,
   LIST_BOT_PEERS_TOOL,
@@ -405,10 +406,17 @@ export function cliToolResult(tool: string, result: unknown): ToolOutcome {
     }
   }
   if (tool === USER_COMPUTER_SCREENSHOT_TOOL && result && typeof result === "object" && "image" in result && typeof result.image === "string") {
-    const { image: data, ...details } = result as { image: string; width: number; height: number; screenWidth: number; screenHeight: number };
+    const { image: data, ...details } = result as { image: string } &
+      Pick<Extract<UserComputerFrame, { type: "screen.image" }>, "width" | "height" | "screenWidth" | "screenHeight" | "region">;
+    const { width, height, screenWidth, screenHeight, region } = details;
+    let providerText = `Screenshot ${width} × ${height} pixels from a ${screenWidth} × ${screenHeight} screen. Use these full-screenshot pixel coordinates for input.`;
+    if (region) {
+      const { bounds, fullWidth, fullHeight } = region;
+      providerText = `Region screenshot ${width} × ${height} pixels. The crop covers ${bounds.width} × ${bounds.height} pixels at (${bounds.x}, ${bounds.y}) in the latest ${fullWidth} × ${fullHeight} full screenshot. For crop pixel (u, v), send full-screenshot coordinates x = ${bounds.x} + floor(u * ${bounds.width} / ${width}), y = ${bounds.y} + floor(v * ${bounds.height} / ${height}).`;
+    }
     return {
       ...cliJsonOutcome(details),
-      providerText: `Screenshot ${details.width} × ${details.height} pixels from a ${details.screenWidth} × ${details.screenHeight} screen. Use screenshot pixel coordinates for input.`,
+      providerText,
       image: { data, mimeType: "image/png" },
     };
   }
