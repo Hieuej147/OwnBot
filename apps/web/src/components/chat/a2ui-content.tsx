@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { lazy, Suspense, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -14,6 +14,7 @@ import {
 import { artifactContentUrl } from "../../lib/chat/artifacts";
 import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
+import { useRecentPage } from "../../lib/chat/use-recent-page";
 import DataTable from "./a2ui-table";
 import { ChatCodeBlock } from "./code-block";
 import { HtmlFrame } from "./html-frame";
@@ -177,9 +178,12 @@ type CatalogRenderers = {
 function CustomView({ component, valuePath }: CatalogProps<Extract<A2uiRenderComponent, { component: "Custom" }>>) {
   const block = useRef<HTMLDivElement>(null);
   const near = useNearViewport(block);
+  // Like a page, a recently seen block stays loaded when a new question scrolls it away.
+  const id = useId();
+  const recent = useRecentPage(id, near);
   const value = useA2uiCustomValue(valuePath, component.value);
   return <div ref={block} className="min-w-0 overflow-hidden rounded-md border border-border bg-background text-foreground">
-    <HtmlFrame title={component.title} html={component.html} visible={near} initialHeight={component.height}
+    <HtmlFrame title={component.title} html={component.html} visible={near || recent} initialHeight={component.height}
       fallback={component.title} custom={{ data: component.data, ...value }} />
   </div>;
 }
