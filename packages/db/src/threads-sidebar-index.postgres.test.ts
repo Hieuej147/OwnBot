@@ -26,6 +26,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("sidebar thread index", () 
     await scratch.handle.db.execute(sql`
       update threads set reply_seq = 1 where user_id = ${userId} and updated_at < timestamptz '2026-01-01 00:00:11+00'
     `);
+    await scratch.handle.db.execute(sql`
+      update threads set archived_at = now() where user_id = ${userId} and updated_at > timestamptz '2026-01-01 01:10:00+00'
+    `);
     await scratch.handle.db.execute(sql`analyze threads`);
     await scratch.handle.db.execute(sql`analyze bots`);
   });
@@ -48,10 +51,11 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("sidebar thread index", () 
       const second = await listThreadsForUser(db, { userId, limit: 30, cursor: first.nextCursor! });
       expect(second.threads).toHaveLength(30);
       expect(new Set([...first.threads, ...second.threads].map((thread) => thread.id)).size).toBe(60);
-      expect(queries).toHaveLength(2);
+      const lists = queries.filter(({ query }) => query.includes('from "threads"'));
+      expect(lists).toHaveLength(2);
 
       // Explain the repository's actual SQL, including its bot join and owner-scoped cursor.
-      for (const [page, captured] of queries.entries()) {
+      for (const [page, captured] of lists.entries()) {
         const params = captured.params.map((value) => {
           if (typeof value !== "string" && typeof value !== "number") {
             throw new Error("Unexpected sidebar query parameter");
@@ -71,6 +75,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("sidebar thread index", () 
         expect(scan!["Index Cond"]).toContain("user_id");
         if (page === 1) expect(scan!["Index Cond"]).toContain("ROW(updated_at, id)");
       }
+      const delta = await listThreadsForUser(db, { userId, limit: 30, changedSince: "2026-01-01T01:22:00Z" });
+      expect(delta.threads).toHaveLength(30);
+      const deltaQuery = queries.at(-1)!;
+      const deltaPlan = await client.unsafe(`EXPLAIN (FORMAT JSON) ${deltaQuery.query}`, deltaQuery.params as Array<number | string>);
+      const deltaPlanText = JSON.stringify(deltaPlan);
+      expect(deltaPlanText).toContain("threads_user_id_sync_idx");
+      expect(deltaPlanText).toContain("updated_at >");
       expect(await listBotActivity(db, { userId })).toEqual([expect.objectContaining({ unreadChats: 10 })]);
       const count = queries.at(-1)!;
       const plan = await client.unsafe(`EXPLAIN (FORMAT JSON) ${count.query}`, count.params as Array<number | string>);

@@ -56,7 +56,7 @@ The Tasks flow in `.maestro/tasks.yaml` needs a test bot that replies to `OWNBOT
 
 Style components with Tailwind classes through [Uniwind](https://docs.uniwind.dev). `global.css` holds the light and dark colors and uses the web app's token names. Use `useTheme()` only where a native view takes a color value, such as charts, Markdown, and navigation. Write class names in full so that Tailwind can find them.
 
-The app keeps its device key in secure storage. It can open the saved chat list and recently used chats offline. Cached messages are read-only until the host syncs. The app checks for changes and resumes active runs in the foreground. Sign out from **Settings** to remove the local key and saved chats.
+The app keeps its device key in secure storage. It can open the saved chat list and recently used chats offline. A chat opened from a saved copy can send once the host confirms its first load. An already loaded chat stays usable when you return to the app while it checks for changes and reconnects any running reply. Android can save the reply it fetches to build a notification so it is available when you open the chat. Sign out from **Settings** to remove the local key and saved chats.
 
 The inbox uses a dot and bold title for unread chats. Pinned bots show their unread chat counts. A chat is marked read after the latest reply is displayed in the foreground, including when you open it from a push alert. **Mark as unread** in chat options keeps it unread until you reopen the chat. Offline copies show the last known unread status.
 

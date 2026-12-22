@@ -43,7 +43,8 @@ export function TasksScreen() {
   }, [preference]);
   const list = useTasks(scope);
   const resolved = useTasks("resolved", scope === "active" && resolvedOpen);
-  const bots = useQuery({ queryKey: mobileBotsKey, enabled, queryFn: ({ signal }) => listBots(foregroundRequest(request, foreground!), signal) });
+  const bots = useQuery({ queryKey: mobileBotsKey, enabled, staleTime: Infinity,
+    queryFn: ({ signal }) => listBots(foregroundRequest(request, foreground!), signal) });
   const action = useTaskAction();
   const create = useMutation({ mutationFn: (input: CreateTaskInput) => createTask(foregroundRequest(request, foreground!), input),
     onSuccess: (detail) => {

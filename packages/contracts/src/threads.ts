@@ -60,8 +60,19 @@ export type ThreadReadStateBody = z.infer<typeof ThreadReadStateBodySchema>;
 export const ThreadResponseSchema = z.object({ thread: ThreadRecordSchema });
 export const ThreadsResponseSchema = z.object({ threads: z.array(ThreadRecordSchema) });
 /** GET /api/threads: one page of the actor's chats across all their bots; nothing else is accepted. */
-export const ThreadListQuerySchema = z.object({ cursor: ThreadIdSchema.optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }).strict();
-export const ThreadPageSchema = z.object({ threads: z.array(ThreadRecordSchema), nextCursor: ThreadIdSchema.nullable() });
+const ThreadSyncTimeSchema = z.string().datetime({ offset: true })
+  .refine((value) => !value.startsWith("0000-") && Number.isFinite(Date.parse(value)), "Invalid sync date.");
+export const ThreadListQuerySchema = z.object({
+  cursor: ThreadIdSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+  changedSince: ThreadSyncTimeSchema.optional(),
+}).strict();
+export const ThreadPageSchema = z.object({
+  threads: z.array(ThreadRecordSchema),
+  nextCursor: ThreadIdSchema.nullable(),
+  // Mobile also connects to hosts that predate incremental sync.
+  syncedAt: ThreadSyncTimeSchema.optional(),
+});
 export const EXPORT_FORMATS = ["json", "md"] as const;
 export const ExportFormatSchema = z.enum(EXPORT_FORMATS);
 export const ExportQuerySchema = z.array(ExportFormatSchema).length(1).transform((formats) => formats[0]!);

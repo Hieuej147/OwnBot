@@ -77,7 +77,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in response to a person in a private chat. |
 | `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
-| `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. |
+| `GET /api/threads/:id/events?runId=…` | AG-UI SSE. Reconnect with the thread, optional run ID and optional sequence cursor in `after` or `Last-Event-ID`, validated by `RunCursorSchema`. For a named run, send `Last-Event-ID` without `after` to continue an existing reducer from its applied sequence. Use `after` when rebuilding the run from its start. |
 | `GET /api/events` | Authenticated SSE change hints. On `ready`, refresh loaded views. Parse `changed` with `ChangeEventSchema`. A thread hint carries `{"topic":"thread","id":"<thread UUID>"}` to its owner for durable history and read-state changes. Refresh the thread history, chat lists, and bot counts. On `{"topic":"tasks"}`, refresh task lists and details. |
 | `POST /api/threads/:threadId/runs/:runId/stop` | `StopRunResponseSchema`. |
 | `GET /api/approvals/inbox`, `POST /api/approvals/inbox/:interruptId/answer` | `ApprovalInboxSchema`, `AnswerApprovalBodySchema`, and an answer acknowledgement with `threadId` and `runId`. Pending named provider tools include `provider` and `providerTool`. |
@@ -96,6 +96,8 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 When revoke or leave returns 503 with `OffboardingCleanupPendingSchema`, the deny has committed. A host manager can retry revoke to finish local cleanup. Restore returns the same response if it cannot complete that cleanup.
 
 Both chat lists include `unread` on each thread. Current chat history supplies `readPosition`. Send `{"action":"read","seq":<displayed sequence>}` once that position is visible. The server advances the read position monotonically and returns 400 for a sequence beyond the latest available position. To leave a reminder, send `{"action":"unread"}`. A later open can acknowledge that marker. Either action preserves the chat's list order.
+
+The all-chats list at `GET /api/threads` returns a server `syncedAt` timestamp. Pass it as `changedSince` to receive threads whose last activity is strictly newer. Follow `nextCursor` with the same `changedSince` until the final page, then retain the first delta page's `syncedAt` for the next sync. A delta can include an archived thread so the inbox can remove it. Older hosts omit `syncedAt`.
 
 Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
 

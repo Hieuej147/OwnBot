@@ -16,7 +16,7 @@ import { syncBadge } from "./set-badge";
 export function NotificationBadge() {
   const { foreground } = useSession();
   const { lifetime } = useSessionServices();
-  const bots = useBots(true, true);
+  const bots = useBots(true);
   const groups = useUnreadGroupCount();
   const last = useRef({ foreground, bots: 0, groups: 0 });
   useEffect(() => {

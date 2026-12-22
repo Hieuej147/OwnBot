@@ -1,6 +1,6 @@
 import { commitBotMemoryChanges, discardRunMemoryChanges, setThreadMemoryDelivered } from "./bot-memories.ts";
 import { cancelRunCliApprovals } from "./cli-approvals.ts";
-import { DrizzleQueryError, and, asc, desc, eq, inArray, or } from "drizzle-orm";
+import { DrizzleQueryError, and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { ActionIntent, BotMessageOrigin, ContextCompactionState, InitiatorKind, MemoryContext, RunStatus, SkillApprovalPreview } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { RUNS_ONE_RUNNING_PER_THREAD, events, externalEffects, routineTasks, runs, threads, type Event, type Run } from "../schema.ts";
@@ -283,6 +283,9 @@ export async function finishRun(
         if (current === "running") await wakeRoutineCapacityWaiters(tx, input.userId);
       }
     }
+    // A reply can finish long after its message row was inserted.
+    await tx.update(threads).set({ updatedAt: sql`greatest(${threads.updatedAt}, clock_timestamp())` })
+      .where(and(eq(threads.id, input.threadId), eq(threads.userId, input.userId)));
     await publishThreadBotChange(tx, input);
     return { ...result, events: logged };
   });

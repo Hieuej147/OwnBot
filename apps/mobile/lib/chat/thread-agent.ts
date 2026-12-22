@@ -7,6 +7,7 @@ import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ChatArtifa
 import type { HostRequest } from "../api/host";
 import { ATTACHMENTS_ACTIVITY } from "../content/surface-events";
 import { frameRunResponse, type ScheduleFrame } from "./run-stream";
+import type { RunTransport } from "./run-transport";
 
 export class ThreadAgent extends HttpAgent {
   replay: ThreadHistoryActiveRun | null = null;
@@ -23,6 +24,7 @@ export class ThreadAgent extends HttpAgent {
     private readonly onSubmitArtifacts?: (messageId: string, artifactIds: string[]) => void,
     private readonly onAdmitArtifacts?: (messageId: string) => void,
     private readonly onMissingArtifacts?: (messageId: string) => void,
+    private readonly transport?: RunTransport,
   ) {
     super({ agentId: thread.id, threadId: thread.id, url: agentRunPath(thread.botId), fetch: request, debug: false });
     this.fetch = async (path, init) => {
@@ -30,13 +32,14 @@ export class ThreadAgent extends HttpAgent {
       const history = this.messages;
       const runId = this.submittingRunId;
       const messageId = this.submittingArtifactMessageId;
+      const scope = this.transport?.current();
       const response = await request(path, init);
       if (runId && response.ok && !signal.aborted) {
         if (messageId) this.onAdmitArtifacts?.(messageId);
         this.onAdmitted(runId);
       }
       if (messageId && response.status === 404 && !signal.aborted) this.onMissingArtifacts?.(messageId);
-      return this.frameResponse(response, signal, history, runId);
+      return this.frameResponse(response, signal, history, runId, scope, 0);
     };
   }
 
@@ -58,13 +61,14 @@ export class ThreadAgent extends HttpAgent {
   protected override connect(input: RunAgentInput) {
     const signal = this.abortController.signal;
     const run = this.replay;
+    const scope = this.transport?.current();
     return transformHttpEventStream(runHttpRequest(async () => {
       if (!run) throw new Error("OwnBot did not report an active run.");
       // History omits the active run's output. Starting at its first seq rebuilds it once.
       const path = threadReplayPath(this.thread.id, run.startSeq, run.runId);
       const response = await this.request(path, { signal, headers: { Accept: "text/event-stream" } });
       if (response.ok && !signal.aborted) this.onAdmitted(run.runId);
-      return this.frameResponse(response, signal, input.messages, run.runId);
+      return this.frameResponse(response, signal, input.messages, run.runId, scope, run.startSeq - 1);
     }), false);
   }
 
@@ -86,11 +90,15 @@ export class ThreadAgent extends HttpAgent {
     return super.requestInit({ ...input, messages });
   }
 
-  private frameResponse(response: Response, signal: AbortSignal, history: RunAgentInput["messages"], runId: string | undefined) {
+  private frameResponse(response: Response, signal: AbortSignal, history: RunAgentInput["messages"],
+    runId: string | undefined, scope: AbortSignal | undefined, cursor: number) {
+    const transport = this.transport;
     return frameRunResponse(response, signal, history, this.schedule, () => { this.completed = true; }, (event) => {
       if (!runId) return;
       if (event) noteProviderRetryFrame(this.thread.id, runId, event);
       else clearProviderRetry(this.thread.id, runId);
-    });
+    }, transport && scope && runId
+      ? (reading, flush, completed) => transport.frames(response, scope, runId, cursor, reading, flush, completed)
+      : undefined);
   }
 }

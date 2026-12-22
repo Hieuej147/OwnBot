@@ -18,7 +18,7 @@ export function useMember() {
 
 export function useBotRecords() {
   const { request, foreground } = useSession();
-  return useQuery({ queryKey: recordsKey, enabled: !!foreground, queryFn: ({ signal }) => listBotRecords(request, signal) });
+  return useQuery({ queryKey: recordsKey, enabled: !!foreground, staleTime: Infinity, queryFn: ({ signal }) => listBotRecords(request, signal) });
 }
 
 export function useBotRecord(id: string) {

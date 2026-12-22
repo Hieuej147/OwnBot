@@ -42,7 +42,9 @@ test("a change hint bypasses a pending retry and abort cancels the next attempt"
     expect(load).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(0);
     sync.settled(false);
+    expect(vi.getTimerCount()).toBe(1);
     scope.abort();
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(load).toHaveBeenCalledTimes(2);
   } finally { scope.abort(); vi.useRealTimers(); }

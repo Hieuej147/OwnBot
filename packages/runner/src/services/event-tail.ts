@@ -15,7 +15,7 @@ const EVENT_PAGE_SIZE = 500;
 /** Subscribe before taking the snapshot; notification delivery is never a cursor or authority. */
 export async function createEventTail(input: {
   db: Db; userId: string; threadId: string; runId?: string; after?: number;
-  listen?: SubscribeRunEvents; pollMs?: number; authorize?: () => Promise<boolean>;
+  listen?: SubscribeRunEvents; pollMs?: number; authorize?: () => Promise<boolean>; resumeFromCursor?: boolean;
 }): Promise<AsyncIterableIterator<BaseEvent>> {
   const scope = { userId: input.userId, threadId: input.threadId };
   const abort = new AbortController();
@@ -92,9 +92,10 @@ export async function createEventTail(input: {
         }
       }
       if (!target) return;
-      // The cursor filters the prefix from older runs. Replay the target from its start so a
-      // reconnect can fold deltas, open tool calls and reasoning from the same base as a live run.
-      let cursor = (await runStartSeq(input.db, { ...scope, runId: target })) - 1;
+      // A fresh reducer needs the whole run. A client with a live reducer can resume a
+      // named run at its last applied sequence.
+      const start = (await runStartSeq(input.db, { ...scope, runId: target })) - 1;
+      let cursor = Math.max(start, input.resumeFromCursor && input.runId ? input.after ?? start : start);
       let draining = false;
       for (;;) {
         if (!await mayStream()) return;

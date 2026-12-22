@@ -1,64 +1,48 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { showInitialLoading } from "../appearance/initial-loading";
 import { useSession } from "../session/session";
 import { useSessionServices } from "../session/session-root";
-import { listBots, listChats, mobileBotsKey, mobileChatsKey, orderedChats, type Inbox } from "./inbox";
+import { chatListOptions, saveInboxSnapshot } from "./chat-catchup";
+import { listBots, mobileBotsKey, mobileChatsKey, orderedChats, type Inbox } from "./inbox";
 
-export function useBots(focused: boolean, watchActivity = false) {
+export function useBots(focused: boolean) {
   const { request, foreground } = useSession();
-  const { changes } = useSessionServices();
-  const query = useQuery({ queryKey: mobileBotsKey, enabled: focused && !!foreground,
-    queryFn: ({ signal }) => listBots(request, signal), staleTime: 30_000 });
-  const { refetch } = query;
-  useEffect(() => {
-    if (!focused || !foreground) return;
-    if (watchActivity) void refetch({ cancelRefetch: false });
-    return changes.subscribe((change) => {
-      if (change.topic === "ready" || change.topic === "safety" || change.topic === "bots" || (watchActivity && change.topic === "thread")) {
-        void refetch({ cancelRefetch: false });
-      }
-    });
-  }, [changes, focused, foreground, refetch, watchActivity]);
-  return query;
+  return useQuery({ queryKey: mobileBotsKey, enabled: focused && !!foreground,
+    queryFn: ({ signal }) => listBots(request, signal), staleTime: Infinity });
 }
 
 export function useInbox(focused: boolean) {
   const { foreground, request } = useSession();
-  const { changes, saved, lifetime } = useSessionServices();
-  const bots = useBots(focused, true);
+  const { saved, lifetime } = useSessionServices();
+  const client = useQueryClient();
+  const bots = useBots(focused);
   const chats = useInfiniteQuery({
-    queryKey: mobileChatsKey, enabled: focused && !!foreground, staleTime: 30_000,
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ signal, pageParam }) => listChats(request, signal, pageParam),
-    getNextPageParam: (page, _pages, _parameter, parameters) =>
-      page.nextCursor && !parameters.includes(page.nextCursor) ? page.nextCursor : undefined,
+    ...chatListOptions(request, foreground),
+    // The session restores the inbox and checks its watermark before initiating the first request.
+    enabled: focused && !!foreground && !!client.getQueryData(mobileChatsKey),
+    staleTime: Infinity,
   });
   const [savedInbox, setSavedInbox] = useState<Inbox>();
   const [manual, setManual] = useState(false);
   const { refetch } = chats;
+  const written = useRef<{ chats: typeof chats.data; bots: typeof bots.data } | undefined>(undefined);
 
   useEffect(() => {
-    if (!focused || !foreground) return;
-    void saved.readInbox().then((inbox) => { if (!lifetime.aborted && !foreground.aborted) setSavedInbox(inbox); });
-  }, [focused, foreground, lifetime, saved]);
-
-  useEffect(() => {
-    if (!focused || !foreground) return;
-    void refetch({ cancelRefetch: false });
-    return changes.subscribe((change) => {
-      if (change.topic === "ready" || change.topic === "safety" || change.topic === "thread" || change.topic === "bots") {
-        void refetch({ cancelRefetch: false });
-      }
-    });
-  }, [changes, focused, foreground, refetch]);
+    if (client.getQueryData(mobileChatsKey)) return;
+    let mounted = true;
+    void saved.readInbox().then((inbox) => { if (mounted && !lifetime.aborted) setSavedInbox(inbox); });
+    return () => { mounted = false; };
+  }, [client, lifetime, saved]);
 
   const loaded = useMemo(() => chats.data && orderedChats(chats.data.pages.flatMap((page) => page.threads)), [chats.data]);
   useEffect(() => {
-    if (focused && foreground && !foreground.aborted && loaded && bots.data && !chats.isError && !bots.isError && !lifetime.aborted) {
-      void saved.writeInbox({ threads: loaded, bots: bots.data });
+    if (focused && foreground && !foreground.aborted && chats.data && bots.data && !chats.isError && !bots.isError && !lifetime.aborted) {
+      if (written.current?.chats === chats.data && written.current.bots === bots.data) return;
+      written.current = { chats: chats.data, bots: bots.data };
+      void saveInboxSnapshot(saved, chats.data, bots.data, foreground);
     }
-  }, [bots.data, bots.isError, chats.isError, focused, foreground, lifetime, loaded, saved]);
+  }, [bots.data, bots.isError, chats.data, chats.isError, focused, foreground, lifetime, saved]);
 
   async function loadMore() {
     if (!focused || !foreground || !chats.hasNextPage || chats.isFetching || manual) return;

@@ -1,13 +1,17 @@
 import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
-import { describeRunError, historyRepository, parseThreadHistoryResponse, requestStopRun, threadMessagesPath } from "@ownbot/client-core";
+import { describeRunError, historyRepository, requestStopRun } from "@ownbot/client-core";
 import type { Reaction, ThreadHistoryResponse, ThreadRecord } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChangeFeed } from "../api/changes";
 import { foregroundRequest, type HostRequest } from "../api/host";
+import { HostResponseError } from "../api/json";
 import type { SavedChats } from "../saved/saved-chats";
 import type { createMobileAttachmentDrafts } from "../files/chat-upload-store";
 import type { ReactionMap } from "./reactions";
+import { readChatHistory, saveChatHistory, type ChatHistorySnapshot } from "./chat-history";
+import { chatReady, createHistoryImport } from "./history-state";
+import { createRunTransport } from "./run-transport";
 import { ThreadAgent } from "./thread-agent";
 import { startThreadSync } from "./thread-sync";
 import { unsentText } from "./unsent-message";
@@ -16,7 +20,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   changes, saved, initial, attachmentDrafts,
 }: { changes: ChangeFeed; saved: SavedChats; initial?: ThreadHistoryResponse; attachmentDrafts: ReturnType<typeof createMobileAttachmentDrafts> }) {
   const scope = useRef<AbortSignal | undefined>(undefined);
-  const [synced, setSynced] = useState<AbortSignal>();
+  const [loaded, setLoaded] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [readView, setReadView] = useState<Pick<ThreadHistoryResponse, "readPosition" | "readTarget" | "mailbox" | "headId" | "queue">>();
   const [history, setHistory] = useState<ThreadHistoryResponse>();
@@ -30,6 +34,12 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   const sendFailed = useRef(false);
   const hasServerHistory = useRef(false);
   const importedSaved = useRef(false);
+  const importedHead = useRef<string | null>(null);
+  const latestSnapshot = useRef(0);
+  const needsHistory = useRef(false);
+  const runningWhenPaused = useRef(false);
+  const [importHistory] = useState(createHistoryImport);
+  const [transport] = useState(() => createRunTransport(request, thread.id));
   const latestThread = useRef(thread);
   latestThread.current = thread;
   const [showingSaved, setShowingSaved] = useState(false);
@@ -40,9 +50,9 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     if (!signal || signal.aborted) throw new DOMException("Chat is in the background.", "AbortError");
     return foregroundRequest(request, signal)(path, init);
   }, uuid.v4, setRunId, undefined, (id, ids) => attachmentDrafts.sending(thread.id, id, ids),
-  (id) => attachmentDrafts.admitted(thread.id, id), (id) => attachmentDrafts.missing(thread.id, id)));
+  (id) => attachmentDrafts.admitted(thread.id, id), (id) => attachmentDrafts.missing(thread.id, id), transport));
 
-  const ready = !!foreground && synced === foreground && !missing;
+  const ready = chatReady(foreground, loaded, missing);
   const runtime = useAgUiRuntime({
     agent,
     isSendDisabled: !ready,
@@ -57,44 +67,58 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   useLayoutEffect(() => {
     if (!initial || hasServerHistory.current || importedSaved.current) return;
     importedSaved.current = true;
-    runtime.thread.import(historyRepository(initial));
+    importHistory(initial, () => {
+      const repository = historyRepository(initial);
+      runtime.thread.import(repository);
+      importedHead.current = repository.headId ?? null;
+    });
     setHistory(initial);
     setShowingSaved(true);
-  }, [initial, runtime]);
+  }, [importHistory, initial, runtime]);
 
-  useEffect(() => {
+  useEffect(() => () => agent.abortRun(), [agent]);
+
+  useLayoutEffect(() => {
     if (!foreground || foreground.aborted) return;
     const closed = new AbortController();
     const signal = AbortSignal.any([foreground, closed.signal]);
     scope.current = signal;
-    savedUnread.current = undefined;
-    const scopedRequest = foregroundRequest(request, signal);
+    transport.setForeground(signal);
     const threadRuntime = runtime.thread;
     const busy = () => threadRuntime.getState().isRunning;
     let wasBusy = busy();
+    let prefetched: ChatHistorySnapshot | undefined;
 
     const sync = startThreadSync({
       signal,
       busy,
       inspectWhileBusy: true,
       async load() {
-        const response = await scopedRequest(threadMessagesPath(thread.id));
-        if (response.status === 404 || response.status === 403) {
+        let snapshot = prefetched;
+        prefetched = undefined;
+        const hasPrefetch = snapshot !== undefined;
+        if (snapshot && snapshot.observedAt < latestSnapshot.current) return;
+        try {
+          snapshot ??= await readChatHistory(request, thread.id, signal);
+        } catch (error) {
+          if (!(error instanceof HostResponseError) || (error.status !== 404 && error.status !== 403)) throw error;
           if (signal.aborted) return;
           if (busy()) { sync.refresh(); return; }
           hasServerHistory.current = true;
-          threadRuntime.import(historyRepository({ messages: [], headId: null }));
-          void saved.removeChat(thread.id);
+          const empty = { messages: [], headId: null };
+          importHistory(empty, () => threadRuntime.import(historyRepository(empty)), needsHistory.current);
+          importedHead.current = null;
+          void saved.removeChat(thread.id, signal);
           setShowingSaved(false);
           setMissing(true);
           setHistory(undefined);
-          setSynced(undefined);
+          setLoaded(false);
           setError(undefined);
           return;
         }
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const history = parseThreadHistoryResponse(await response.json());
         if (signal.aborted) return;
+        latestSnapshot.current = snapshot.observedAt;
+        const { history } = snapshot;
         setHistory(history);
         attachmentDrafts.reconcile(thread.id, [...history.messages, ...(history.queue ?? [])]);
         const view = { readPosition: history.readPosition, readTarget: history.readTarget, mailbox: history.mailbox, queue: history.queue };
@@ -110,14 +134,21 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         }
         const unsent = checkUnsent.current ? unsentText(threadRuntime.getState().messages, history.messages) : undefined;
         checkUnsent.current = false;
-        const repository = historyRepository(history);
         hasServerHistory.current = true;
-        threadRuntime.import(repository);
-        void saved.writeChat({ ...latestThread.current, unread: history.readPosition?.unread ?? latestThread.current.unread }, history);
+        const imported = importHistory(history, () => {
+          const repository = historyRepository(history);
+          threadRuntime.import(repository);
+          importedHead.current = repository.headId ?? null;
+        }, unsent !== undefined || needsHistory.current);
+        needsHistory.current = false;
+        // Catch-up already saved the snapshot when it supplied it.
+        if (imported && !hasPrefetch && !latestThread.current.archivedAt) {
+          void saveChatHistory(saved, latestThread.current, snapshot, signal);
+        }
         setShowingSaved(false);
         setMissing(false);
-        setHistoryVersion((version) => version + 1);
-        setReadView({ ...view, headId: repository.headId ?? null });
+        if (imported) setHistoryVersion((version) => version + 1);
+        setReadView({ ...view, headId: importedHead.current });
         setReactions(new Map(history.messages.map((message) => [message.id, message.reactions])));
         if (unsent !== undefined) {
           sendFailed.current = true;
@@ -128,20 +159,23 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         agent.replay = history.activeRun ?? null;
         if (agent.replay) {
           // Typed as void, but it returns a promise that rejects after onError has already reported the failure.
-          void Promise.resolve(threadRuntime.resumeRun({ parentId: repository.headId ?? null })).catch(() => undefined);
+          void Promise.resolve(threadRuntime.resumeRun({ parentId: importedHead.current })).catch(() => undefined);
         }
-        setSynced(foreground);
+        setLoaded(true);
       },
       onLoadError: (err) => {
-        setSynced(undefined);
         setError(describeRunError(err instanceof Error ? err.message : undefined));
       },
     });
     const unsubscribeChanges = changes.subscribe((change) => {
-      if (change.topic === "ready" || (change.topic === "thread" && change.id === thread.id)) sync.changed();
-      else if (change.topic === "safety") sync.refresh();
+      if (change.topic === "chat-sync-fallback" || (change.topic === "thread" && change.id === thread.id)) {
+        prefetched = undefined;
+        sync.changed();
+      } else if (change.topic === "chat-catchup" && change.thread.id === thread.id) {
+        prefetched = change.snapshot;
+        sync.changed();
+      } else if (change.topic === "safety") sync.refresh();
     });
-    sync.refresh();
 
     const unsubscribe = threadRuntime.subscribe(() => {
       if (signal.aborted) return;
@@ -155,7 +189,7 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       if (!running && previous) {
         setRunId(undefined);
         checkUnsent.current = !agent.completed;
-        if (!agent.completed) setSynced(undefined);
+        needsHistory.current = !agent.completed;
         sync.settled(agent.completed);
       }
     });
@@ -164,17 +198,19 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
       unsubscribe();
       unsubscribeChanges();
       if (scope.current === signal) scope.current = undefined;
-      if (busy()) {
-        checkUnsent.current = true;
-        agent.abortRun();
-      }
-      setRunId(undefined);
+      runningWhenPaused.current = busy();
       stopRequest.current = undefined;
       setStopping(false);
     };
     signal.addEventListener("abort", disconnect, { once: true });
+    if (runningWhenPaused.current && !busy()) {
+      setRunId(undefined);
+      checkUnsent.current = !agent.completed;
+      needsHistory.current = !agent.completed;
+      sync.refresh();
+    } else if (!hasServerHistory.current || needsHistory.current) sync.refresh();
     return () => closed.abort();
-  }, [agent, attachmentDrafts, changes, foreground, request, runtime, saved, thread.id]);
+  }, [agent, attachmentDrafts, changes, foreground, importHistory, request, runtime.thread, saved, thread.id, transport]);
 
   async function stop() {
     const signal = scope.current;
@@ -198,7 +234,6 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   }
 
   function refreshContext() {
-    setSynced(undefined);
     changes.publish({ topic: "thread", id: thread.id });
   }
 

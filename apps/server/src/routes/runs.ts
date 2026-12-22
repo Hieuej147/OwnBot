@@ -9,8 +9,11 @@ export function runRoutes(service: RunRequestService, stream: RunStream): Hono {
     await service.stop(c.get("actorId"), c.req.param("threadId"), c.req.param("runId"));
     return c.json(StopRunResponseSchema.parse({ status: "stopping" }), 202);
   });
-  app.get("/:id/events", (c) => stream(c, (reserve) => service.connect(
-    c.get("actorId"), c.req.param("id"), c.req.query("after") ?? c.req.header("last-event-id"), c.req.query("runId"), reserve,
-  )));
+  app.get("/:id/events", (c) => stream(c, (reserve) => {
+    const after = c.req.query("after");
+    const lastEventId = c.req.header("last-event-id");
+    return service.connect(c.get("actorId"), c.req.param("id"), after ?? lastEventId, c.req.query("runId"),
+      reserve, after === undefined && lastEventId !== undefined);
+  }));
   return app;
 }

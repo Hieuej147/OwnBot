@@ -20,7 +20,16 @@ const savedHistorySchema = ThreadHistoryResponseSchema.pick({ messages: true, he
   }
   if (headId !== (messages.at(-1)?.id ?? null)) ctx.addIssue({ code: "custom", message: "Invalid saved chat head." });
 });
-const savedChatSchema = z.object({ thread: inboxThreadSchema, history: savedHistorySchema });
+const savedChatSchema = z.object({ thread: inboxThreadSchema, history: savedHistorySchema, observedAt: z.number().optional() });
+const inboxSyncSchema = z.object({
+  since: inboxSchema.shape.syncedAt.unwrap(), syncedAt: inboxSchema.shape.syncedAt.unwrap(),
+});
+
+interface ChatWrite {
+  signal: AbortSignal;
+  observedAt: number;
+  canWrite?: (() => Promise<boolean>) | undefined;
+}
 
 export function savedHistory(history: ThreadHistoryResponse) {
   const byId = new Map(history.messages.map((row) => [row.id, row]));
@@ -55,7 +64,7 @@ interface Entry { name: string; size: number }
 export interface SavedFiles {
   list: () => Entry[];
   read: (name: string) => Promise<string>;
-  write: (name: string, bytes: Uint8Array, signal: AbortSignal) => Promise<void>;
+  write: (name: string, bytes: Uint8Array, signal: AbortSignal, canCommit?: () => Promise<boolean>) => Promise<boolean | void>;
   rename: (from: string, to: string) => void;
   remove: (name: string) => void;
 }
@@ -74,7 +83,7 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
 
   function entries() {
     return files.list().flatMap((file) => {
-      const match = /^(inbox|chat-[0-9a-f-]{36})\.(\d+)\.json$/i.exec(file.name);
+      const match = /^(inbox|inbox-sync|chat-[0-9a-f-]{36})\.(\d+)\.json$/i.exec(file.name);
       return match ? [{ ...file, key: match[1]!, used: Number(match[2]) }] : [];
     }).sort((left, right) => right.used - left.used);
   }
@@ -97,26 +106,28 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
       if (signal.aborted) return;
       older.forEach((file) => files.remove(file.name));
       if (!value) files.remove(entry.name);
-      else if (key !== "inbox") {
+      else if (key.startsWith("chat-")) {
         try { files.rename(entry.name, version(key, all[0]!.used)); } catch { /* The saved copy remains readable. */ }
       }
       return value;
     });
   }
 
-  async function persist(key: string, content: unknown, active = signal) {
+  async function persist(key: string, content: unknown, active = signal, canCommit?: () => Promise<boolean>) {
     if (active.aborted) return;
     const bytes = new TextEncoder().encode(JSON.stringify(content));
     const prior = entries();
-    if (bytes.length <= MAX_BYTES) await files.write(version(key, prior[0]?.used ?? 0), bytes, active);
+    if (bytes.length <= MAX_BYTES &&
+      await files.write(version(key, prior[0]?.used ?? 0), bytes, active, canCommit) === false) return;
     if (active.aborted) return;
     const seen = new Set<string>();
     let bytesUsed = 0;
     let chats = 0;
     // Keep space for the inbox first, then keep the most recently used chats.
-    const newest = entries().sort((left, right) => Number(right.key === "inbox") - Number(left.key === "inbox"));
+    const priority = (key: string) => key === "inbox" ? 2 : key === "inbox-sync" ? 1 : 0;
+    const newest = entries().sort((left, right) => priority(right.key) - priority(left.key));
     for (const entry of newest) {
-      const chat = entry.key !== "inbox";
+      const chat = entry.key.startsWith("chat-");
       if (seen.has(entry.key) || (entry.key === key && bytes.length > MAX_BYTES) ||
         bytesUsed + entry.size > MAX_BYTES || (chat && chats >= MAX_CHATS)) {
         files.remove(entry.name);
@@ -127,8 +138,6 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
       }
     }
   }
-
-  const write = (key: string, content: unknown) => enqueue(() => persist(key, content));
 
   function updateUnread(id: string, unread: boolean, foreground?: AbortSignal) {
     const key = `chat-${inboxThreadSchema.shape.id.parse(id)}`;
@@ -156,21 +165,54 @@ export function createSavedChats(files: SavedFiles, signal: AbortSignal, enqueue
     });
   }
 
+  const readInboxSync = () => read("inbox-sync", (value) => {
+    const parsed = inboxSyncSchema.safeParse(value);
+    return parsed.success ? parsed.data : undefined;
+  });
+
   return {
-    readInbox: () => read("inbox", (value) => {
-      const parsed = inboxSchema.safeParse(value);
-      return parsed.success ? parsed.data : undefined;
-    }),
-    writeInbox: (inbox: Inbox) => write("inbox", inbox),
+    readInbox: async () => {
+      const [inbox, sync] = await Promise.all([read("inbox", (value) => {
+        const parsed = inboxSchema.safeParse(value);
+        return parsed.success ? parsed.data : undefined;
+      }), readInboxSync()]);
+      if (!inbox?.syncedAt || !sync) return inbox;
+      const baseline = Date.parse(inbox.syncedAt);
+      return Date.parse(sync.since) <= baseline && baseline <= Date.parse(sync.syncedAt)
+        ? { ...inbox, syncedAt: sync.syncedAt } : inbox;
+    },
+    writeInbox: (inbox: Inbox, active = signal) => enqueue(() => persist("inbox", inbox, AbortSignal.any([active, signal]))),
+    async advanceInboxSync(since: string, syncedAt: string, active: AbortSignal) {
+      const previous = await readInboxSync();
+      // An empty delta also covers the interval from the last full inbox snapshot.
+      const baseline = previous?.syncedAt === since ? previous.since : since;
+      await enqueue(() => persist("inbox-sync", { since: baseline, syncedAt }, AbortSignal.any([active, signal])));
+    },
+    chatIds: () => enqueue(() => signal.aborted ? [] : [...new Set(entries()
+      .filter(({ key }) => key.startsWith("chat-")).map(({ key }) => key.slice(5)))]),
     readChat: (id: string) => read(`chat-${inboxThreadSchema.shape.id.parse(id)}`, (value) => {
       const parsed = savedChatSchema.safeParse(value);
       return parsed.success && parsed.data.thread.id === id ? parsed.data : undefined;
     }),
-    writeChat: (thread: ThreadRecord, history: ThreadHistoryResponse) =>
-      write(`chat-${inboxThreadSchema.shape.id.parse(thread.id)}`, { thread, history: savedHistory(history) }),
+    writeChat: (thread: ThreadRecord, history: ThreadHistoryResponse, options?: ChatWrite) => {
+      const key = `chat-${inboxThreadSchema.shape.id.parse(thread.id)}`;
+      return enqueue(async () => {
+        const active = options ? AbortSignal.any([signal, options.signal]) : signal;
+        if (active.aborted) return;
+        const [prior] = entries().filter((entry) => entry.key === key);
+        if (options && prior && prior.size <= MAX_BYTES) {
+          try {
+            const previous = savedChatSchema.safeParse(JSON.parse(await files.read(prior.name)));
+            if (previous.success && (previous.data.observedAt ?? 0) > options.observedAt) return;
+          } catch { /* A broken copy can be replaced. */ }
+        }
+        if (active.aborted || (options?.canWrite && !await options.canWrite())) return;
+        await persist(key, { thread, history: savedHistory(history), observedAt: options?.observedAt }, active, options?.canWrite);
+      });
+    },
     updateUnread,
-    removeChat: (id: string) => enqueue(() => {
-      if (!signal.aborted) entries().filter((entry) => entry.key === `chat-${id}`).forEach((entry) => files.remove(entry.name));
+    removeChat: (id: string, active = signal) => enqueue(() => {
+      if (!signal.aborted && !active.aborted) entries().filter((entry) => entry.key === `chat-${id}`).forEach((entry) => files.remove(entry.name));
     }),
   };
 }

@@ -14,7 +14,7 @@ export function useTaskHost() {
 
 export function useTasks(scope: TaskScope, show = true) {
   const { request, foreground, enabled } = useTaskHost();
-  return useQuery({ queryKey: taskKeys.list(scope), enabled: enabled && show, refetchInterval: enabled && show ? 30_000 : false,
+  return useQuery({ queryKey: taskKeys.list(scope), enabled: enabled && show, staleTime: Infinity, refetchInterval: enabled && show ? 30_000 : false,
     queryFn: ({ signal }) => readTasks(foregroundRequest(request, foreground!), scope, signal) });
 }
 
