@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local-ui",
+  "description": "Local pages bundled with the app. Remote server pages get no capability.",
+  "windows": [],
+  "permissions": ["core:default"]
+}
