@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { providerMcpToolSchema } from "@ownbot/adapters";
-import { HTML_RENDER_TOOL, UI_SHOW_TOOL, ProviderIdSchema, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, TOOL_RESULT_MAX_BYTES, WriteFileArgsSchema, defaultPolicy } from "@ownbot/contracts";
+import { HTML_RENDER_TOOL, UI_SHOW_TOOL, ProviderIdSchema, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, TOOL_RESULT_MAX_BYTES, USER_COMPUTER_GUIDANCE, WriteFileArgsSchema, defaultPolicy } from "@ownbot/contracts";
 import { decideAction } from "@ownbot/core";
 import { defineTool } from "./define-tool.ts";
 import { createToolRegistry, runTools } from "./governed.ts";
@@ -222,6 +222,11 @@ test.each([
   expect(instructions).toContain(guidance);
   expect(cliToolInstructions(provider, [])).toBe("");
   expect(cliToolInstructions(provider, [{ name: "browser_snapshot" }])).not.toContain("tool_call");
+});
+
+test("a CLI bot offered the person's computer is told which computer is whose", () => {
+  expect(cliToolInstructions("codex", [{ name: "my_computer_find_files" }])).toContain(USER_COMPUTER_GUIDANCE);
+  expect(cliToolInstructions("codex", [{ name: "browser_snapshot" }])).not.toContain("my_computer_");
 });
 
 test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_show without being asked", (provider) => {

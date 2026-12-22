@@ -2,7 +2,7 @@ import {
   USER_COMPUTER_STOP_TOOL, UserComputerEditSchema, UserComputerPatchSchema, UserComputerDeleteSchema,
   UserComputerMoveSchema, UserComputerFindSchema, UserComputerSearchSchema, UserComputerOutputSchema,
   UserComputerStopSchema, userComputerLineMode, userComputerScreenAudit,
-  USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_SCREEN_MAX_BYTES,
+  USER_COMPUTER_GUIDANCE, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_SCREEN_MAX_BYTES,
   UserComputerScreenCaptureArgsSchema, UserComputerScreenClickSchema, UserComputerScreenDragSchema,
   UserComputerScreenKeySchema, UserComputerScreenMoveSchema, UserComputerScreenScrollSchema,
   UserComputerScreenTypeSchema, type UserComputerScreenAction,
@@ -227,7 +227,7 @@ function screenAction<S extends z.ZodTypeAny>(
 export function createUserComputerTools(storage?: AttachmentStorage) {
   const store = storage?.store;
   const sandbox = storage?.sandbox;
-  return [
+  const tools = [
     defineTool({
       name: USER_COMPUTER_SCREENSHOT_TOOL, surfaces, intent: "read",
       description: "Take a screenshot of the person's real screen. maxSize limits the long edge to 640–1568 pixels and defaults to 1280. Prefer region {x, y, width, height} in the latest full screenshot to read small text. Use full-screenshot coordinates for actions. Take a new screenshot after acting.",
@@ -553,4 +553,6 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       }),
     ] : []),
   ];
+  // Every tool carries the same note; the run keeps one copy, so any offered subset explains itself.
+  return tools.map((tool) => ({ ...tool, guidance: [...(tool.guidance ?? []), USER_COMPUTER_GUIDANCE] }));
 }

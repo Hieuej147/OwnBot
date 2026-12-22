@@ -1,4 +1,4 @@
-import { HTML_RENDER_TOOL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, LIST_BOT_PEERS_TOOL, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_SEARCH, ownBotToolNamespace, type ProviderId } from "@ownbot/contracts";
+import { HTML_RENDER_TOOL, UI_CLOSE_TOOL, UI_SHOW_TOOL, UI_UPDATE_TOOL, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, LIST_BOT_PEERS_TOOL, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_SEARCH, USER_COMPUTER_GUIDANCE, USER_COMPUTER_TOOLS, ownBotToolNamespace, type ProviderId } from "@ownbot/contracts";
 
 /** How each CLI finds and calls OwnBot tools, added to its instructions. */
 export function cliToolInstructions(provider: ProviderId | undefined, tools: readonly { name: string }[]): string {
@@ -16,6 +16,7 @@ export function cliToolInstructions(provider: ProviderId | undefined, tools: rea
     offered.has(UI_CLOSE_TOOL) ? "Use ui_close with surfaceId and expectedRevision to close a visual and disable its actions. Its summary stays visible." : "",
     offered.has(HTML_RENDER_TOOL) ? `${offered.has(UI_SHOW_TOOL) ? "Prefer ui_show over html_render for standard tables and charts. Use Custom for HTML inside a composed visual. " : ""}Use html_render for interactive pages such as diagrams or calculators. Give each piece of content at most one visual. Use a title, plain-text summary, and inline CSS and scripts with the live chat theme. In a click handler, ownbot.suggestReply(text) fills an empty draft for the person to send. Replace your page with replace: {surfaceId, expectedRevision}. Do not embed credentials or ask for sign-in.` : "",
     offered.has(ASK_USER_TOOL) ? `When you need a clarification or a choice, ask with ${provider === "claude" ? CLAUDE_QUESTION_TOOL : ASK_USER_TOOL} and wait for the answer.` : "",
+    USER_COMPUTER_TOOLS.some((name) => offered.has(name)) ? USER_COMPUTER_GUIDANCE : "",
     offered.has("request_secret") ? "Use request_secret for API keys. Never ask for keys in chat text." : "",
     offered.has(ASK_UI_TOOL) ? "Use ask_ui to ask the person to approve a post, deletion, payment, or draft. Include what will happen and put the draft or details in the preview. Wait for the answer before acting. Tool permissions still apply after the person answers." : "",
     offered.has(LIST_BOT_PEERS_TOOL) && offered.has(SEND_BOT_MESSAGE_TOOL)
