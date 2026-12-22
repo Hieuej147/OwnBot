@@ -70,7 +70,7 @@ describe.skipIf(!enabled)("API authentication (sessions)", () => {
   test("the public routes answer without a session: health, how to sign in, better-auth's own", async () => {
     expect((await harness.app.request("/health")).status).not.toBe(401);
     const config = AuthConfigResponseSchema.parse(await (await harness.app.request("/api/auth-config")).json());
-    expect(config).toEqual({ mode: "providers", providers: [{ id: "google", name: "Google" }] });
+    expect(config).toEqual({ mode: "providers", providers: [{ id: "google", name: "Google" }], desktop: { computers: true, webSession: true } });
     expect((await harness.app.request("/api/auth/get-session")).status).toBe(200);
   });
 
@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("single-user mode (OWNBOT_SINGLE_USER)", () => {
     const other = crypto.randomUUID();
     const response = await harness.app.request("/api/me", { headers: { "x-user-id": other } });
     expect(MeResponseSchema.parse(await response.json())).toEqual({ user: { id: DEV_USER_ID, email: DEV_USER_EMAIL, name: null, role: "owner" }, timezone: null });
-    expect(AuthConfigResponseSchema.parse(await (await harness.app.request("/api/auth-config")).json())).toEqual({ mode: "single_user" });
+    expect(AuthConfigResponseSchema.parse(await (await harness.app.request("/api/auth-config")).json())).toEqual({ mode: "single_user", desktop: { computers: true, webSession: true } });
     // better-auth is not mounted: there is nothing to sign in to.
     expect((await harness.app.request("/api/auth/get-session")).status).not.toBe(200);
   });

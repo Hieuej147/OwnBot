@@ -3,14 +3,16 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { expect, onTestFinished, test } from "vitest";
 import { botWaits, createBot, createTask, createThread, routineTasks, runs, scheduleFires, schedules, tasks, threads } from "@ownbot/db";
 import { applyMigrationsBefore, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
-import { seedActor } from "./harness.ts";
+import { seedDevUser } from "@ownbot/db/test-seed";
 
 test.skipIf(process.env.VERIFY_DATABASE !== "1")("retargets task routines and removes task waits while preserving accepted run scope", async () => {
   const scratch = await createScratchDatabase();
   onTestFinished(() => scratch.drop());
   await applyMigrationsBefore(scratch.handle, 197);
   const { db } = scratch.handle;
-  const userId = await seedActor(db);
+  // No session: the sessions table at this migration predates its device_id column.
+  const userId = crypto.randomUUID();
+  await seedDevUser(db, { id: userId, email: `actor-${userId}@example.com` });
   const bot = await createBot(db, { userId, name: "Analyst" });
   const otherBot = await createBot(db, { userId, name: "Writer" });
   const origin = await createThread(db, { userId, botId: bot.id });
