@@ -44,7 +44,7 @@ export function createAppAuth(db: Db, settings: AuthSettings): AppAuth {
 const SINGLE_USER: Actor = { id: DEV_USER_ID, email: DEV_USER_EMAIL, name: null, role: "owner" };
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const DEVICE_ONLY_PATHS = new Set(["/api/me/devices/current", "/api/me/devices/current/push-token"]);
+const DEVICE_ONLY_PATHS = new Set(["/api/me/devices/current", "/api/me/devices/current/push-token", "/api/me/devices/web-session"]);
 const DEVICE_PUSH_REGISTRATION_PATH = /^\/api\/me\/devices\/current\/push-token\/[^/]+\/(settings|delivery)\/?$/;
 
 export function requestOrigin(headers: Headers): string | undefined {

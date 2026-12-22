@@ -154,7 +154,10 @@ test("a member can adopt a valid browser time zone and still choose UTC in Setti
 const BEFORE_GUARD = [
   "ALL /*",
   "ALL /api/*",
+  "ALL /api/me/devices/web-session",
   "GET /api/auth-config",
+  "GET /api/desktop-session",
+  "GET /api/desktop-session/expired",
   "GET /api/auth/*",
   "GET /health",
   "POST /api/auth/*",

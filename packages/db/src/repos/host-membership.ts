@@ -1,11 +1,11 @@
 import { publishBotChanges } from "./host-access.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, bots, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
+import { botComputers, bots, desktopSessionCodes, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
 import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
@@ -305,6 +305,36 @@ export async function findDeviceUser(db: Db, key: string) {
     .innerJoin(users, eq(users.id, hostDeviceKeys.userId))
     .where(and(eq(hostDeviceKeys.keyHash, digest(key)), gt(hostDeviceKeys.expiresAt, new Date())));
   return row;
+}
+
+const activeDevice = (userId: string, deviceId: string, now: Date) => and(
+  eq(hostDeviceKeys.id, deviceId), eq(hostDeviceKeys.userId, userId), gt(hostDeviceKeys.expiresAt, now),
+);
+
+export async function issueDesktopSessionCode(db: Db, userId: string, deviceId: string, now: Date) {
+  return db.transaction(async (tx) => {
+    await tx.delete(desktopSessionCodes).where(lte(desktopSessionCodes.expiresAt, now));
+    const [device] = await tx.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys)
+      .where(activeDevice(userId, deviceId, now)).for("key share");
+    if (!device) return undefined;
+    const code = newSecret();
+    await tx.insert(desktopSessionCodes).values({
+      codeHash: digest(code), userId, deviceId, expiresAt: new Date(now.getTime() + 60_000),
+    });
+    return { code };
+  });
+}
+
+export async function consumeDesktopSessionCode(db: Db, code: string, now: Date) {
+  // DELETE ... RETURNING admits only one consumer, including across API processes.
+  const [binding] = await db.delete(desktopSessionCodes).where(and(
+    eq(desktopSessionCodes.codeHash, digest(code)),
+    gt(desktopSessionCodes.expiresAt, now),
+    exists(db.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys)
+      .where(and(eq(hostDeviceKeys.id, desktopSessionCodes.deviceId),
+        eq(hostDeviceKeys.userId, desktopSessionCodes.userId), gt(hostDeviceKeys.expiresAt, now)))),
+  )).returning({ userId: desktopSessionCodes.userId, deviceId: desktopSessionCodes.deviceId });
+  return binding;
 }
 
 export async function recordDeviceUse(db: Db, userId: string, deviceId: string, lastUsedAt: Date | null): Promise<void> {

@@ -149,10 +149,11 @@ export const sessions = pgTable(
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
     authEpoch: integer("auth_epoch").notNull().default(0),
+    deviceId: uuid("device_id").references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("sessions_user_id_idx").on(table.userId)],
+  (table) => [index("sessions_user_id_idx").on(table.userId), index("sessions_device_id_idx").on(table.deviceId)],
 );
 
 /** better-auth's accounts: one per (identity provider, subject) a person signed in with. Never a password. */
@@ -242,6 +243,16 @@ export const hostDeviceKeys = pgTable("host_device_keys", {
   lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [index("host_device_keys_user_idx").on(table.userId)]);
+
+export const desktopSessionCodes = pgTable("desktop_session_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  deviceId: uuid("device_id").notNull().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("desktop_session_codes_expiry_idx").on(table.expiresAt),
+  index("desktop_session_codes_device_idx").on(table.deviceId),
+]);
 
 export const mobileSignInRequests = pgTable("mobile_sign_in_requests", {
   id: uuid("id").primaryKey().defaultRandom(),

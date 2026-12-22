@@ -1,7 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "local-ui",
-  "description": "Local pages bundled with the app. Remote server pages get no capability.",
-  "windows": [],
-  "permissions": ["core:default"]
+  "description": "OwnBot's bundled desktop settings and about page.",
+  "local": true,
+  "webviews": ["main"],
+  "permissions": [
+    "allow-desktop-details",
+    "allow-check-server",
+    "allow-save-server",
+    "allow-open-server",
+    "allow-start-sign-in",
+    "allow-cancel-sign-in",
+    "allow-set-update-checks"
+  ]
 }

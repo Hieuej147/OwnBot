@@ -1401,6 +1401,13 @@
       "when": 1797762731245,
       "tag": "0199_bright_kid_colt",
       "breakpoints": true
+    },
+    {
+      "idx": 200,
+      "version": "7",
+      "when": 1797909838608,
+      "tag": "0200_desktop_sessions",
+      "breakpoints": true
     }
   ]
 }

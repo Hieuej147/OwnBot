@@ -52,6 +52,8 @@ export function createRequestLimits(): CheckRequestBudget {
     ["POST /api/device-sign-in/cancel", mobileSignIn],
     ["POST /api/me/devices/sign-in/request", mobileSignIn],
     ["POST /api/me/devices/sign-in/decision", mobileSignIn],
+    ["POST /api/me/devices/web-session", mobileSignIn],
+    ["GET /api/desktop-session", mobileSignIn],
     ["POST /api/skills/import/preview", skill],
     ["POST /api/skills/import/save", skill],
     ["POST /api/skills/import/github", skill],

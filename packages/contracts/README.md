@@ -25,6 +25,14 @@ See the [contract rules](AGENTS.md) for compatibility and test requirements.
 
 The server resolves the key's user and their current role and resource grants on every request. Bearer requests can write without a browser origin. Issuing a key requires an active browser session. If the host receives an Authorization header, it validates that credential directly. Expired or revoked credentials receive 401. Out-of-scope resources return 404.
 
+### Desktop browser session
+
+1. Send `POST /api/me/devices/web-session` with the device's bearer key and an empty body. The host returns `201` with `DesktopSessionCodeSchema`. Browser and single-user credentials get the hidden 404.
+2. Navigate the desktop webview to `GET /api/desktop-session?code=<code>` on the same host. The code is valid for one use within 60 seconds. A successful response sets the standard browser session cookie and redirects to `/` with `303`. An unavailable code redirects to `/api/desktop-session/expired`, a plain sign-in expiry page.
+3. Use the cookie for browser API requests. Retain the device key for native requests and future handoffs. Deleting the device key, including through `DELETE /api/me/devices/current`, revokes its linked browser sessions.
+
+Both handoff routes use `Cache-Control: no-store` and `Referrer-Policy: no-referrer` and share the device sign-in request budget.
+
 ## Client endpoints and contracts
 
 Use `GET /api/artifacts/uploads/config?limits=2` for the authenticated actor’s upload limit. A return value of `Number.MAX_SAFE_INTEGER` indicates that no configured byte cap applies, and `0` indicates that uploads are unavailable. The original config URL returns a limit compatible with older clients. Attachment sizes remain JSON numbers in the safe integer range. Downloads return a stream, and storage reserve failures for uploads return HTTP 507.
@@ -38,6 +46,9 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | --- | --- |
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |
 | `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
+| `POST /api/me/devices/web-session` | Device bearer key and no body. Returns `DesktopSessionCodeSchema` (201). |
+| `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |
+| `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |
 | `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. The overview includes the signed-in person's `unreadChats` count for each bot. |
 | `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |

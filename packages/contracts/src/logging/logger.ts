@@ -84,6 +84,7 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "auth.access_revoked": "info",
   "auth.audit_failed": "error",
   "auth.mobile_sign_in_cleanup_failed": "warn",
+  "auth.desktop_session_failed": "warn",
   "auth.library_debug": "debug",
   "auth.library_info": "info",
   "auth.library_warn": "warn",

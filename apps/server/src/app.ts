@@ -32,8 +32,10 @@ import { PROVIDER_NAMES, ProviderIdSchema } from "@ownbot/contracts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
 import { parseAuthSettings } from "./auth/settings.ts";
 import { deviceRoutes, hostMembershipRoutes, publicMobileSignInRoutes } from "./routes/host-membership.ts";
+import { publicDesktopSessionRoutes } from "./routes/desktop-session.ts";
 import { guardHostResources } from "./auth/host-resources.ts";
 import { createHostMembershipService } from "./services/host-membership.ts";
+import { createDesktopSessionService } from "./services/desktop-session.ts";
 import { memberExitRoutes, peopleRoutes } from "./routes/people.ts";
 import { createPeopleService } from "./services/people.ts";
 import { type RemoteAgentSettings, env } from "@ownbot/runner/env.ts";
@@ -143,6 +145,7 @@ export interface AppDeps {
   sandbox?: SandboxLifecycle;
   artifactStore?: ArtifactStore;
   routineNow?: () => Date;
+  desktopSessionNow?: () => Date;
   /** How requests are authenticated; default the sign-in configuration of the environment (refuses to start without one). */
   auth?: AppAuth;
   cliRuntime?: RuntimeFactory;
@@ -193,8 +196,11 @@ export function createApp(deps: AppDeps): Hono {
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
   const checkRequestBudget = createRequestLimits();
   const hostMembership = createHostMembershipService(deps.db, sandbox);
+  const allowsDeviceKeys = deviceKeysEnabled(auth, publicUrl);
+  const desktopSessions = createDesktopSessionService(deps.db, auth, allowsDeviceKeys, deps.desktopSessionNow);
   app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
-  app.route("/api/device-sign-in", publicMobileSignInRoutes(hostMembership, deviceKeysEnabled(auth, publicUrl), checkRequestBudget));
+  app.route("/api", publicDesktopSessionRoutes(desktopSessions, checkRequestBudget));
+  app.route("/api/device-sign-in", publicMobileSignInRoutes(hostMembership, allowsDeviceKeys, checkRequestBudget));
   app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget, publicUrl));
   app.use("/api/*", trustedOriginOnly(auth));
   const guard = guardHostResources(deps.db);
@@ -204,7 +210,7 @@ export function createApp(deps: AppDeps): Hono {
   }));
   app.route("/api", actorRoutes(deps.db));
   app.route("/api/admin", hostMembershipRoutes(hostMembership));
-  app.route("/api/me/devices", deviceRoutes(hostMembership));
+  app.route("/api/me/devices", deviceRoutes(hostMembership, desktopSessions));
   const people = createPeopleService({ db: deps.db, sandbox });
   const voice = createVoiceService({
     db: deps.db, encryptionKey: env.secretsKey,

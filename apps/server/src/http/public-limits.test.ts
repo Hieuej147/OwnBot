@@ -16,6 +16,7 @@ vi.mock("@ownbot/db", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ownbot/db")>(),
   ...mocks,
   getUserRole: async () => "admin",
+  isLocalOwnerEnabled: async () => true,
   getActorAccessEpoch: async () => 0,
   getSignInIdentity: async () => ({ email: "member@example.test", emailVerified: true, providers: [] }),
 }));
@@ -180,7 +181,21 @@ test("mobile sign-in shares an IP limit across its public endpoints", async () =
     expect(refused.status).toBe(404);
   }
   expect((await app.request("/api/device-sign-in/exchange", post(), peer)).status).toBe(429);
+  const handoff = await app.request("/api/desktop-session?code=invalid", {}, peer);
+  expect(handoff.status).toBe(429);
+  expect(handoff.headers.get("cache-control")).toBe("no-store");
+  expect(handoff.headers.get("referrer-policy")).toBe("no-referrer");
+  const freshAddress = await app.request("/api/desktop-session", {}, socket("198.51.100.12"));
+  expect(freshAddress.status).toBe(303);
+  expect(freshAddress.headers.get("location")).toBe("/api/desktop-session/expired");
   expect((await app.request("/api/device-sign-in/cancel", post(), socket("198.51.100.11"))).status).toBe(404);
+});
+
+test("the desktop session code route hides itself from single-user credentials", async () => {
+  const app = createApp({ db: {} as Db, auth: { mode: "single_user", trustedOrigins: [origin] } });
+  const response = await app.request("/api/me/devices/web-session", { method: "POST", headers: { origin } });
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ error: "not_found" });
 });
 
 test.each([

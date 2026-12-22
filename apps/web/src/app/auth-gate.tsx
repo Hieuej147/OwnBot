@@ -119,7 +119,13 @@ export default function AuthGate({ children, navigate = navigateAway }: { childr
   }, [signedOut, queryClient]);
 
   const unauthorized = signedOut || (me.error instanceof ApiError && me.error.status === 401);
+  // The desktop intercepts this navigation because this gate can render after a 401 at any URL.
+  const desktopSignIn = unauthorized && "__OWNBOT_DESKTOP__" in window;
+  useEffect(() => {
+    if (desktopSignIn) navigate("/sign-in");
+  }, [desktopSignIn, navigate]);
   if (me.error instanceof ApiError && me.error.status === 403) return <AcceptInvitation key={invite} fromLink={invite} />;
+  if (desktopSignIn) return <AuthScreen title="Opening OwnBot"><AuthStatus>Restoring your session…</AuthStatus></AuthScreen>;
   if (unauthorized) return <SignInPage invited={Boolean(invite)} navigate={navigate} />;
   if (me.isPending) return <AuthScreen title="Opening OwnBot"><AuthStatus>Checking your session…</AuthStatus></AuthScreen>;
   if (me.isError) return (

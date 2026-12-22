@@ -1,0 +1,645 @@
+use std::time::Duration;
+
+use reqwest::{Method, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_opener::OpenerExt;
+use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
+
+use crate::{
+    http::{Error, HttpClient, Request},
+    keystore::KeyStore,
+    links, window, Desktop,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const APPROVAL_PAGE: &str = "/mobile-sign-in";
+const DEVICE_ENDPOINT: &str = "/api/me/devices/current";
+pub(crate) const HANDOFF: &str = "/api/desktop-session";
+pub(crate) const EXPIRED: &str = "/api/desktop-session/expired";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Flow {
+    flow_id: String,
+    verifier: String,
+}
+
+impl Flow {
+    fn page(&self, endpoint: &Url) -> Url {
+        let mut url = endpoint.join(APPROVAL_PAGE).unwrap();
+        url.set_fragment(Some(&format!("flow={}", self.flow_id)));
+        url
+    }
+}
+
+pub(crate) struct ReturnRoute {
+    flow_id: String,
+    deadline: Instant,
+    send: oneshot::Sender<String>,
+}
+
+pub(crate) fn accept_return(pending: &mut Option<ReturnRoute>, url: &Url) -> bool {
+    let Some(code) = links::sign_in_code(url) else {
+        return false;
+    };
+    if pending.as_ref().is_some_and(|route| {
+        Instant::now() < route.deadline
+            && code
+                .split_once('.')
+                .is_some_and(|(id, _)| id == route.flow_id)
+    }) {
+        return pending.take().unwrap().send.send(code).is_ok();
+    }
+    false
+}
+
+async fn post(
+    http: &dyn HttpClient,
+    endpoint: &Url,
+    action: &str,
+    body: serde_json::Value,
+) -> Result<crate::http::Body, Error> {
+    let mut request = Request::get(
+        endpoint
+            .join(&format!("/api/device-sign-in/{action}"))
+            .unwrap(),
+    );
+    request.method = Method::POST;
+    request.json = Some(body);
+    http.send(request).await
+}
+
+async fn begin(http: &dyn HttpClient, endpoint: &Url, name: &str) -> Result<Flow, Error> {
+    let flow: Flow = post(http, endpoint, "begin", json!({ "name": name }))
+        .await?
+        .json()
+        .await?;
+    if !links::uuid(&flow.flow_id) || !links::token(&flow.verifier) {
+        return Err(Error::Failed);
+    }
+    Ok(flow)
+}
+
+fn valid_key(key: &str) -> bool {
+    key.strip_prefix("obd_").is_some_and(links::token)
+}
+
+async fn revoke(http: &dyn HttpClient, endpoint: &Url, key: &str) -> Result<(), Error> {
+    let mut request = Request::get(endpoint.join(DEVICE_ENDPOINT).unwrap());
+    request.method = Method::DELETE;
+    request.key = Some(key);
+    match http.send(request).await {
+        Ok(_) | Err(Error::Unauthorized) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+async fn exchange(
+    http: &dyn HttpClient,
+    keys: &impl KeyStore,
+    endpoint: &Url,
+    flow: &Flow,
+    code: &str,
+) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct Device {
+        key: String,
+    }
+    let device: Device = post(
+        http,
+        endpoint,
+        "exchange",
+        json!({ "code": code, "verifier": flow.verifier }),
+    )
+    .await?
+    .json()
+    .await?;
+    if !valid_key(&device.key) {
+        return Err(Error::Failed);
+    }
+    if keys.put(endpoint, &device.key).await.is_err() {
+        let _ = revoke(http, endpoint, &device.key).await;
+        return Err(Error::Failed);
+    }
+    Ok(device.key)
+}
+
+fn device_name() -> String {
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host: String = host
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .scan(0, |size, c| {
+            *size += c.len_utf16();
+            (*size <= 62).then_some(c)
+        })
+        .collect();
+    format!(
+        "OwnBot desktop ({})",
+        if host.is_empty() { "Linux" } else { &host }
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Phase {
+    SignIn,
+    Waiting,
+    Working,
+    Open,
+    SignedOut,
+    Retry,
+}
+
+impl Phase {
+    pub fn can_start(self) -> bool {
+        matches!(self, Self::SignIn | Self::SignedOut | Self::Retry)
+    }
+}
+
+enum Decision {
+    Return(String),
+    Cancel,
+    Timeout,
+    SignOut,
+    Quit,
+}
+
+async fn wait_for_return(
+    returned: oneshot::Receiver<String>,
+    deadline: Instant,
+    quit: &tokio::sync::Notify,
+    sign_out: &tokio::sync::Notify,
+) -> Decision {
+    tokio::select! {
+        biased;
+        _ = quit.notified() => Decision::Quit,
+        _ = sign_out.notified() => Decision::SignOut,
+        _ = tokio::time::sleep_until(deadline) => Decision::Timeout,
+        code = returned => code.map_or(Decision::Cancel, Decision::Return),
+    }
+}
+
+async fn pair(app: &AppHandle, endpoint: &Url, state: &Desktop) -> Result<String, Decision> {
+    state.session(Phase::Working, "Starting sign-in…");
+    let Ok(flow) = begin(&state.http, endpoint, &device_name()).await else {
+        state.session(Phase::SignIn, "Could not start sign-in. Try again.");
+        return Err(Decision::Cancel);
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    let (send, receive) = oneshot::channel();
+    *state.return_route.lock().unwrap() = Some(ReturnRoute {
+        flow_id: flow.flow_id.clone(),
+        deadline,
+        send,
+    });
+    state.session(
+        Phase::Waiting,
+        "Continue in your browser and approve this device.",
+    );
+    let decision = if app
+        .opener()
+        .open_url(flow.page(endpoint).as_str(), None::<&str>)
+        .is_ok()
+    {
+        wait_for_return(receive, deadline, &state.quit_pairing, &state.sign_out).await
+    } else {
+        Decision::Cancel
+    };
+    state.return_route.lock().unwrap().take();
+    state.session(Phase::Working, "Finishing sign-in…");
+    let status = match &decision {
+        Decision::Return(code) => {
+            match exchange(&state.http, &state.keys, endpoint, &flow, code).await {
+                Ok(key) => return Ok(key),
+                Err(_) => "Could not finish sign-in. Try again.",
+            }
+        }
+        Decision::Timeout => "Sign-in timed out. Try again.",
+        _ => "Sign-in ended.",
+    };
+    let _ = post(&state.http, endpoint, "cancel", json!(flow)).await;
+    state.session(Phase::SignIn, status);
+    Err(decision)
+}
+
+enum Handoff {
+    Navigate(Url),
+    SignIn { removed: bool },
+    Retry,
+}
+
+async fn handoff(
+    http: &dyn HttpClient,
+    keys: &impl KeyStore,
+    endpoint: &Url,
+    key: &str,
+) -> Handoff {
+    #[derive(Deserialize)]
+    struct Code {
+        code: String,
+    }
+    let mut request = Request::get(endpoint.join("/api/me/devices/web-session").unwrap());
+    request.method = Method::POST;
+    request.key = Some(key);
+    match http.send(request).await {
+        Ok(body) => match body.json::<Code>().await {
+            Ok(code) if links::token(&code.code) => {
+                let mut url = endpoint.join(HANDOFF).unwrap();
+                url.query_pairs_mut().append_pair("code", &code.code);
+                Handoff::Navigate(url)
+            }
+            _ => Handoff::Retry,
+        },
+        Err(Error::Unauthorized) => Handoff::SignIn {
+            removed: keys.delete(endpoint).await.is_ok(),
+        },
+        Err(Error::Failed) => Handoff::Retry,
+    }
+}
+
+fn show_sign_in(app: &AppHandle, phase: Phase, message: &'static str) {
+    app.state::<Desktop>().session(phase, message);
+    window::show_about(app);
+}
+
+fn clear_browser(app: &AppHandle) -> bool {
+    window::main(app).is_some_and(|view| view.clear_all_browsing_data().is_ok())
+}
+
+fn rejected_key(app: &AppHandle, removed: bool) {
+    clear_browser(app);
+    crate::tray::unread(app, 0);
+    if removed {
+        show_sign_in(app, Phase::SignIn, "Sign in to OwnBot in your browser.");
+    } else {
+        show_sign_in(
+            app,
+            Phase::Retry,
+            "Could not remove the device key from Secret Service. Try again.",
+        );
+    }
+}
+
+async fn sign_out(
+    http: &dyn HttpClient,
+    keys: &impl KeyStore,
+    endpoint: &Url,
+    key: Option<&str>,
+) -> bool {
+    let revoked = match key {
+        Some(key) => revoke(http, endpoint, key).await.is_ok(),
+        None => true,
+    };
+    let removed = keys.delete(endpoint).await.is_ok();
+    revoked && removed
+}
+
+async fn end_session(app: &AppHandle, state: &Desktop, endpoint: &Url, key: Option<&str>) {
+    state.session(Phase::Working, "Signing out…");
+    state.handoff_navigation.lock().unwrap().take();
+    state.pending_link.lock().unwrap().take();
+    let signed_out = sign_out(&state.http, &state.keys, endpoint, key).await;
+    let cleared = clear_browser(app);
+    crate::tray::unread(app, 0);
+    show_sign_in(
+        app,
+        Phase::SignedOut,
+        if signed_out && cleared {
+            "Signed out."
+        } else {
+            "Sign-out cleanup could not be completed. Check your connection and Secret Service."
+        },
+    );
+}
+
+async fn single_user(http: &dyn HttpClient, endpoint: &Url) -> bool {
+    #[derive(Deserialize)]
+    struct Config {
+        mode: String,
+    }
+    match http
+        .send(Request::get(endpoint.join("/api/auth-config").unwrap()))
+        .await
+    {
+        Ok(body) => body
+            .json::<Config>()
+            .await
+            .is_ok_and(|config| config.mode == "single_user"),
+        Err(_) => false,
+    }
+}
+
+fn stop_feed(feed: &mut Option<JoinHandle<()>>) {
+    if let Some(feed) = feed.take() {
+        feed.abort();
+    }
+}
+
+pub(crate) async fn run(app: AppHandle, endpoint: Url) {
+    let state = app.state::<Desktop>();
+    let mut feed: Option<JoinHandle<()>> = None;
+    let mut keyring_unavailable = false;
+    let mut key = match state.keys.get(&endpoint).await {
+        Ok(Some(key)) if valid_key(&key) => Some(key),
+        Ok(_) => None,
+        Err(_) => {
+            keyring_unavailable = true;
+            state.session(Phase::Retry, "Unlock Secret Service to continue.");
+            None
+        }
+    };
+    let mut open = key.is_some();
+    if !open && single_user(&state.http, &endpoint).await {
+        state.session(Phase::Open, "OwnBot is ready.");
+        window::navigate(&app, endpoint.clone());
+    }
+    loop {
+        if open {
+            state.session(Phase::Working, "Opening OwnBot…");
+            match handoff(&state.http, &state.keys, &endpoint, key.as_deref().unwrap()).await {
+                Handoff::Navigate(url) => {
+                    state.session(Phase::Open, "Device signed in.");
+                    if !window::navigate_handoff(&app, url) {
+                        show_sign_in(&app, Phase::Retry, "Could not open OwnBot. Try again.");
+                    } else if feed.is_none() {
+                        let app = app.clone();
+                        let endpoint = endpoint.clone();
+                        let key = key.clone().unwrap();
+                        feed = Some(tokio::spawn(async move {
+                            crate::events::run(&app, &endpoint, &key).await
+                        }));
+                    }
+                }
+                Handoff::SignIn { removed } => {
+                    stop_feed(&mut feed);
+                    key = None;
+                    rejected_key(&app, removed);
+                }
+                Handoff::Retry => {
+                    show_sign_in(&app, Phase::Retry, "Could not open OwnBot. Try again.")
+                }
+            }
+        }
+        open = tokio::select! {
+            biased;
+            _ = state.quit_pairing.notified() => break,
+            _ = state.sign_out.notified() => {
+                stop_feed(&mut feed);
+                // A keyring read can succeed after a previous transient failure.
+                let saved = state.keys.get(&endpoint).await;
+                let saved_key = saved.as_ref().ok().and_then(|key| key.as_deref()).filter(|key| valid_key(key));
+                end_session(&app, &state, &endpoint, key.take().as_deref().or(saved_key)).await;
+                false
+            }
+            _ = async {
+                match &mut feed {
+                    Some(task) => { let _ = task.await; }
+                    None => std::future::pending().await,
+                }
+            } => {
+                feed = None;
+                key = None;
+                rejected_key(&app, state.keys.delete(&endpoint).await.is_ok());
+                false
+            }
+            _ = state.resume_session.notified() => {
+                if key.is_none() && state.phase() == Phase::Working {
+                    show_sign_in(&app, Phase::SignIn, "Sign in to OwnBot in your browser.");
+                }
+                key.is_some()
+            }
+            _ = state.start_sign_in.notified() => {
+                if state.phase().can_start() && keyring_unavailable {
+                    if let Ok(saved) = state.keys.get(&endpoint).await {
+                        keyring_unavailable = false;
+                        key = saved.filter(|key| valid_key(key));
+                    }
+                }
+                if !state.phase().can_start() || keyring_unavailable {
+                    false
+                } else if key.is_some() {
+                    true
+                } else if single_user(&state.http, &endpoint).await {
+                    state.session(Phase::Open, "OwnBot is ready.");
+                    window::navigate(&app, endpoint.clone());
+                    false
+                } else {
+                    match pair(&app, &endpoint, &state).await {
+                        Ok(saved) => {
+                            key = Some(saved);
+                            true
+                        }
+                        Err(Decision::Quit) => break,
+                        Err(Decision::SignOut) => {
+                            end_session(&app, &state, &endpoint, None).await;
+                            false
+                        }
+                        Err(_) => false,
+                    }
+                }
+            }
+        };
+    }
+    stop_feed(&mut feed);
+    state.downloads.cleanup();
+    app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::Body;
+    use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex};
+
+    const FLOW: &str = "22222222-2222-4222-8222-222222222222";
+    const OTHER_FLOW: &str = "33333333-3333-4333-8333-333333333333";
+
+    struct Expected {
+        path: &'static str,
+        method: Method,
+        bearer: Option<String>,
+        json: Option<serde_json::Value>,
+        result: Result<Body, Error>,
+    }
+
+    struct Fake(Mutex<VecDeque<Expected>>);
+
+    impl HttpClient for Fake {
+        fn send<'a>(
+            &'a self,
+            request: Request<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<Body, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let expected = self.0.lock().unwrap().pop_front().unwrap();
+                assert_eq!(request.url.path(), expected.path);
+                assert_eq!(request.method, expected.method);
+                assert_eq!(request.key, expected.bearer.as_deref());
+                assert_eq!(request.json, expected.json);
+                expected.result
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct Memory(Mutex<Option<String>>);
+
+    impl KeyStore for Memory {
+        async fn get(&self, _: &Url) -> Result<Option<String>, ()> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        async fn put(&self, _: &Url, key: &str) -> Result<(), ()> {
+            *self.0.lock().unwrap() = Some(key.into());
+            Ok(())
+        }
+        async fn delete(&self, _: &Url) -> Result<(), ()> {
+            self.0.lock().unwrap().take();
+            Ok(())
+        }
+    }
+
+    fn return_link(id: &str) -> Url {
+        Url::parse(&format!(
+            "ownbot://mobile-sign-in?code={id}.{}",
+            "c".repeat(43)
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn deep_link_requires_a_matching_pending_flow_and_is_accepted_once() {
+        let url = return_link(FLOW);
+        let mut pending = None;
+        assert!(!accept_return(&mut pending, &url));
+        let (send, receive) = oneshot::channel();
+        pending = Some(ReturnRoute {
+            flow_id: FLOW.into(),
+            deadline: Instant::now() + TIMEOUT,
+            send,
+        });
+        assert!(!accept_return(&mut pending, &return_link(OTHER_FLOW)));
+        assert!(accept_return(&mut pending, &url));
+        assert!(!accept_return(&mut pending, &url));
+        assert_eq!(receive.await.unwrap(), links::sign_in_code(&url).unwrap());
+
+        let (send, _receive) = oneshot::channel();
+        pending = Some(ReturnRoute {
+            flow_id: FLOW.into(),
+            deadline: Instant::now(),
+            send,
+        });
+        assert!(!accept_return(&mut pending, &url));
+    }
+
+    #[tokio::test]
+    async fn waiting_distinguishes_local_cancel_from_timeout() {
+        let quit = tokio::sync::Notify::new();
+        let sign_out = tokio::sync::Notify::new();
+        let (_send, receive) = oneshot::channel();
+        let expired = wait_for_return(receive, Instant::now(), &quit, &sign_out).await;
+        assert!(matches!(expired, Decision::Timeout));
+
+        let (send, receive) = oneshot::channel();
+        drop(send);
+        let cancelled = wait_for_return(receive, Instant::now() + TIMEOUT, &quit, &sign_out).await;
+        assert!(matches!(cancelled, Decision::Cancel));
+    }
+
+    #[tokio::test]
+    async fn browser_approval_exchanges_the_verifier_and_hands_off_to_the_server() {
+        let endpoint = Url::parse("https://example.test").unwrap();
+        let key = format!("obd_{}", "k".repeat(43));
+        let code = links::sign_in_code(&return_link(FLOW)).unwrap();
+        let web_code = "w".repeat(43);
+        let fake = Fake(Mutex::new(VecDeque::from([
+            Expected {
+                path: "/api/device-sign-in/begin",
+                method: Method::POST,
+                bearer: None,
+                json: Some(json!({"name": "Test desktop"})),
+                result: Ok(Body::Fake(
+                    json!({"flowId": FLOW, "verifier": "v".repeat(43)}),
+                )),
+            },
+            Expected {
+                path: "/api/device-sign-in/exchange",
+                method: Method::POST,
+                bearer: None,
+                json: Some(json!({"code": code, "verifier": "v".repeat(43)})),
+                result: Ok(Body::Fake(json!({"key": key}))),
+            },
+            Expected {
+                path: "/api/me/devices/web-session",
+                method: Method::POST,
+                bearer: Some(key.clone()),
+                json: None,
+                result: Ok(Body::Fake(json!({"code": web_code}))),
+            },
+        ])));
+        let keys = Memory::default();
+        let flow = begin(&fake, &endpoint, "Test desktop").await.ok().unwrap();
+        assert_eq!(flow.page(&endpoint).path(), "/mobile-sign-in");
+        assert_eq!(
+            flow.page(&endpoint).fragment(),
+            Some("flow=22222222-2222-4222-8222-222222222222")
+        );
+        let saved = exchange(&fake, &keys, &endpoint, &flow, &code)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(
+            keys.get(&endpoint).await.unwrap().as_deref(),
+            Some(key.as_str())
+        );
+        let Handoff::Navigate(url) = handoff(&fake, &keys, &endpoint, &saved).await else {
+            panic!("expected web session navigation");
+        };
+        assert_eq!(
+            url.as_str(),
+            format!("https://example.test/api/desktop-session?code={web_code}")
+        );
+        assert!(fake.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn handoff_401_drops_the_key_and_requests_the_local_sign_in_page() {
+        let endpoint = Url::parse("https://example.test").unwrap();
+        let key = format!("obd_{}", "k".repeat(43));
+        let keys = Memory::default();
+        keys.put(&endpoint, &key).await.unwrap();
+        let fake = Fake(Mutex::new(VecDeque::from([Expected {
+            path: "/api/me/devices/web-session",
+            method: Method::POST,
+            bearer: Some(key.clone()),
+            json: None,
+            result: Err(Error::Unauthorized),
+        }])));
+        assert!(matches!(
+            handoff(&fake, &keys, &endpoint, &key).await,
+            Handoff::SignIn { removed: true }
+        ));
+        assert!(keys.get(&endpoint).await.unwrap().is_none());
+        assert!(fake.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sign_out_revokes_the_device_and_clears_the_key() {
+        let endpoint = Url::parse("https://example.test").unwrap();
+        let key = format!("obd_{}", "k".repeat(43));
+        let keys = Memory::default();
+        keys.put(&endpoint, &key).await.unwrap();
+        let fake = Fake(Mutex::new(VecDeque::from([Expected {
+            path: DEVICE_ENDPOINT,
+            method: Method::DELETE,
+            bearer: Some(key.clone()),
+            json: None,
+            result: Ok(Body::Fake(json!(null))),
+        }])));
+        assert!(sign_out(&fake, &keys, &endpoint, Some(&key)).await);
+        assert!(keys.get(&endpoint).await.unwrap().is_none());
+        assert!(fake.0.lock().unwrap().is_empty());
+    }
+}

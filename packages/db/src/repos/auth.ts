@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { AUTH_AUDIT_EVENT_TYPES, type AuthAuditEventType, type AuditTarget, type ChangeEvent, type UserRole } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { accounts, auditEvents, bots, channels, hostDeviceKeys, revokedAccess, schedules, sessions, tasks, threads, userRoles, users } from "../schema.ts";
@@ -132,7 +132,13 @@ export async function getSignInIdentity(db: Db, userId: string) {
 export async function isCurrentBrowserSession(db: Db | DbTransaction, userId: string, sessionId: string): Promise<boolean> {
   const [row] = await db.select({ id: sessions.id }).from(sessions)
     .innerJoin(users, and(eq(users.id, sessions.userId), eq(users.authEpoch, sessions.authEpoch)))
-    .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), gt(sessions.expiresAt, sql`clock_timestamp()`), actorAccessCondition(userId)));
+    .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), gt(sessions.expiresAt, sql`clock_timestamp()`),
+      actorAccessCondition(userId), or(isNull(sessions.deviceId), exists(
+        db.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys).where(and(
+          eq(hostDeviceKeys.id, sessions.deviceId), eq(hostDeviceKeys.userId, userId),
+          gt(hostDeviceKeys.expiresAt, sql`clock_timestamp()`),
+        )),
+      ))));
   return row !== undefined;
 }
 

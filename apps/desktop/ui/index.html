@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OwnBot Desktop</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <header><span class="mark" aria-hidden="true">O</span><strong>OwnBot Desktop</strong></header>
+      <section id="choose" aria-labelledby="choose-heading" hidden>
+        <h1 id="choose-heading">Choose a server</h1>
+        <form id="server-form">
+          <label for="address">OwnBot server address</label>
+          <input id="address" name="address" type="url" placeholder="https://ownbot.example.com" required
+            autocomplete="off" spellcheck="false" aria-describedby="connection-status">
+          <p id="connection-status" class="status" role="status"></p>
+          <div class="actions">
+            <button id="check" type="button">Check connection</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+        </form>
+      </section>
+      <section id="session" aria-labelledby="session-heading" hidden>
+        <h1 id="session-heading">Sign in</h1>
+        <p id="server"></p>
+        <p id="session-status" role="status"></p>
+        <button id="sign-in" class="primary" type="button">Sign in</button>
+        <button id="cancel" type="button" hidden>Cancel</button>
+        <button id="open" class="primary" type="button" hidden>Open OwnBot</button>
+      </section>
+      <section class="about" aria-labelledby="about-heading">
+        <h2 id="about-heading">About</h2>
+        <p id="version"></p>
+        <label class="checkbox"><input id="update-checks" type="checkbox" disabled> Check for updates automatically</label>
+        <p id="update-status" class="status" role="status"></p>
+        <a id="release" rel="noreferrer" hidden></a>
+      </section>
+      <p id="error" class="error" role="alert" hidden></p>
+    </main>
+  </body>
+</html>

@@ -24,6 +24,7 @@ const PACKAGE_DIRS: Record<string, string> = {
   worker: "apps/worker",
   web: "apps/web",
   mobile: "apps/mobile",
+  desktop: "apps/desktop",
   contracts: "packages/contracts",
   "client-core": "packages/client-core",
   core: "packages/core",
@@ -49,6 +50,8 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   runner: ["core", "contracts", "db", "adapter-kit", "adapters"],
   web: ["contracts", "client-core"],
   mobile: ["contracts", "client-core"],
+  // The desktop shell is Rust plus a small local UI; it uses no workspace package.
+  desktop: [],
   testkit: ["core", "contracts", "db", "adapter-kit", "adapters", "runner", "server", "web", "client-core"],
   // Sandbox deployables depend only on shared wire contracts.
   supervisor: ["contracts"],
