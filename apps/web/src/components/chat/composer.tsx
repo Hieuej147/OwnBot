@@ -85,6 +85,7 @@ export default function Composer({ opening, canSteer, busyMessageMode, groupChat
   const teammates = (useBotList().data ?? []).filter((bot) => bot.id !== botId && bot.runtime.kind === "cli");
   const botsById = new Map(teammates.map((bot) => [bot.id, bot]));
   const text = useAuiState((state) => state.composer.text);
+  const hasDraft = text.trim() !== "" || attachments.files.length > 0;
   const pageReply = useContext(PageReplyContext);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -381,19 +382,15 @@ export default function Composer({ opening, canSteer, busyMessageMode, groupChat
         {threadId && history.data?.contextCompaction && <ContextMenu key={threadId} threadId={threadId}
           context={history.data.contextCompaction} busy={busy || waiting} />}
         {voice && <DictationControl voice={voice} disabled={loadingHistory} />}
-        {busy && <>
-          <Button type="submit" variant="outline" aria-label="Queue message" size="icon" disabled={Boolean(attachments.blocked)}>
-            <IconArrowUp />
-          </Button>
-          <Button aria-label="Stop generating" size="icon" onClick={() => void stop()}>
+        {/* One button: Stop while a reply runs and nothing is typed; typing turns it back into Send (queued). */}
+        {busy && !hasDraft
+          ? <Button key="stop" aria-label="Stop generating" size="icon" onClick={() => void stop()}>
             <IconPlayerStopFilled className="fill-current" />
           </Button>
-        </>}
-        {!busy && <>
-          <Button type="submit" aria-label="Send message" size="icon" disabled={loading || Boolean(attachments.blocked)}>
+          : <Button key="send" type="submit" aria-label={busy ? "Queue message" : "Send message"} size="icon"
+            disabled={(!busy && loading) || Boolean(attachments.blocked)}>
             <IconArrowUp />
-          </Button>
-        </>}
+          </Button>}
       </ComposerPrimitive.Root>
       {stopError ? <p role="alert" className="px-4 pt-1 text-xs font-medium">{stopError}</p> : null}
       <UnconfirmedLeaveGuard active={unconfirmed !== null} threadId={threadId} />
