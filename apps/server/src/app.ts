@@ -1,3 +1,5 @@
+import { internalUserComputerRoutes, userComputerRoutes } from "./routes/user-computers.ts";
+import { createUserComputerService, type ComputerConnections } from "./services/user-computers.ts";
 import { taskRoutes } from "./routes/tasks.ts";
 import { createTaskService } from "./services/tasks.ts";
 import { createArtifactService } from "./services/artifacts.ts";
@@ -145,6 +147,7 @@ export interface AppDeps {
   sandbox?: SandboxLifecycle;
   artifactStore?: ArtifactStore;
   routineNow?: () => Date;
+  computerSockets?: ComputerConnections;
   desktopSessionNow?: () => Date;
   /** How requests are authenticated; default the sign-in configuration of the environment (refuses to start without one). */
   auth?: AppAuth;
@@ -195,7 +198,9 @@ export function createApp(deps: AppDeps): Hono {
   const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
   const checkRequestBudget = createRequestLimits();
-  const hostMembership = createHostMembershipService(deps.db, sandbox);
+  const hostMembership = createHostMembershipService(deps.db, sandbox, deps.computerSockets);
+  const userComputers = createUserComputerService(deps.db, deps.computerSockets);
+  app.route("/", internalUserComputerRoutes(userComputers, secretsKey));
   const allowsDeviceKeys = deviceKeysEnabled(auth, publicUrl);
   const desktopSessions = createDesktopSessionService(deps.db, auth, allowsDeviceKeys, deps.desktopSessionNow);
   app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
@@ -209,6 +214,7 @@ export function createApp(deps: AppDeps): Hono {
     await apiRequestBodyLimit(c, next);
   }));
   app.route("/api", actorRoutes(deps.db));
+  app.route("/api", userComputerRoutes(userComputers));
   app.route("/api/admin", hostMembershipRoutes(hostMembership));
   app.route("/api/me/devices", deviceRoutes(hostMembership, desktopSessions));
   const people = createPeopleService({ db: deps.db, sandbox });

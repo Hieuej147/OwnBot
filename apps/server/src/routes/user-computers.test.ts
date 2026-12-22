@@ -1,0 +1,70 @@
+import { USER_COMPUTER_INTERNAL_PATH, type UserComputerFrame } from "@ownbot/contracts";
+import { expect, test } from "vitest";
+import { signUserComputerRequest, USER_COMPUTER_SIGNATURE_HEADER } from "../../../../packages/contracts/src/user-computer.node.ts";
+import { internalUserComputerRoutes } from "./user-computers.ts";
+
+const key = "test-key-for-computer-requests-only";
+const now = 1_797_940_800_000;
+const body = () => JSON.stringify({
+  nonce: crypto.randomUUID(),
+  scope: { userId: crypto.randomUUID(), botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID() },
+  computerId: crypto.randomUUID(),
+  request: { type: "ping" },
+});
+
+test("internal HMAC binds the body and path and rejects stale and replayed requests", async () => {
+  const app = internalUserComputerRoutes({
+    async * dispatch() { yield { type: "ping", ok: true, at: now }; },
+  }, key, () => now);
+  app.onError((_error, c) => c.json({ error: "not_found" }, 404));
+  const data = body();
+  const sign = (path: string, signedBody: string, time = now) => signUserComputerRequest(key, path, signedBody, time);
+  const post = (signature?: string) => app.request(USER_COMPUTER_INTERNAL_PATH, {
+    method: "POST", body: data, ...(signature ? { headers: { [USER_COMPUTER_SIGNATURE_HEADER]: signature } } : {}),
+  });
+  for (const signature of [undefined, "invalid", sign("/other", data), sign(USER_COMPUTER_INTERNAL_PATH, body()),
+    sign(USER_COMPUTER_INTERNAL_PATH, data, now - 30_001), sign(USER_COMPUTER_INTERNAL_PATH, data, now + 5_001)]) {
+    expect((await post(signature)).status).toBe(404);
+  }
+  const valid = sign(USER_COMPUTER_INTERNAL_PATH, data, now - 30_000);
+  const response = await post(valid);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe(JSON.stringify({ type: "ping", ok: true, at: now }) + "\n");
+  expect((await post(valid)).status).toBe(404);
+});
+
+function barrier() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { release, promise };
+}
+
+test("NDJSON delivers a frame while dispatch is active and cancellation reaches dispatch", async () => {
+  const reached = barrier();
+  const waiting = barrier();
+  const cancelled = barrier();
+  const app = internalUserComputerRoutes({
+    async * dispatch(_scope, _computerId, _request, signal): AsyncGenerator<UserComputerFrame> {
+      const abort = new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      reached.release();
+      yield { type: "ping", ok: true, at: now };
+      waiting.release();
+      await abort;
+      cancelled.release();
+    },
+  }, key, () => now);
+  const data = body();
+  const response = await app.request(USER_COMPUTER_INTERNAL_PATH, {
+    method: "POST", body: data,
+    headers: { [USER_COMPUTER_SIGNATURE_HEADER]: signUserComputerRequest(key, USER_COMPUTER_INTERNAL_PATH, data, now) },
+  });
+  await reached.promise;
+  const reader = response.body!.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toBe(JSON.stringify({ type: "ping", ok: true, at: now }) + "\n");
+  // Pull the iterator past its yield before cancelling it.
+  const next = reader.read();
+  await waiting.promise;
+  await reader.cancel();
+  await next;
+  await cancelled.promise;
+});

@@ -1,0 +1,170 @@
+import { once } from "node:events";
+import { HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerListSchema } from "@ownbot/contracts";
+import {
+  auditEvents, clearUserComputerPresence, createBot, createThread, hostBotGrants, runs, users, type Db,
+} from "@ownbot/db";
+import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
+import { createApp, createAppAuth } from "@ownbot/server";
+import { eq } from "drizzle-orm";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { createComputerSockets } from "../../../apps/server/src/http/user-computer-socket.ts";
+import { computerSocketFixture } from "../../../apps/server/src/http/user-computer.test-helper.ts";
+import { createHttpUserComputerGateway } from "../../../apps/worker/src/user-computer-gateway.ts";
+import { asUser, signInAs } from "./harness.ts";
+import { TEST_AUTH_SECRET } from "./test-auth-env.ts";
+
+const origin = "https://ownbot.example.test";
+const key = "test-secrets-key-for-computer-gateway";
+const path = "/api/me/computers";
+const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
+
+describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
+  let scratch: ScratchDatabase;
+  let db: Db;
+  let app: ReturnType<typeof createApp>;
+  let fixture: Awaited<ReturnType<typeof computerSocketFixture>>;
+  let owner: string;
+  let member: string;
+
+  const headers = (id: string) => ({ cookie: `__Secure-${asUser(id).cookie}`, origin, "content-type": "application/json" });
+
+  async function device(userId: string) {
+    const response = await app.request("/api/me/devices", {
+      method: "POST", headers: headers(userId), body: JSON.stringify({ name: "Test desktop" }),
+    });
+    expect(response.status).toBe(201);
+    return HostDeviceCreatedSchema.parse(await response.json());
+  }
+
+  async function list(userId: string) {
+    const response = await app.request(path, { headers: headers(userId) });
+    return UserComputerListSchema.parse(await response.json()).computers;
+  }
+
+  async function hidden(response: Response) {
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "not_found" });
+  }
+
+  beforeAll(async () => {
+    scratch = await createScratchDatabase();
+    db = scratch.handle.db;
+    await migrate(db, { migrationsFolder });
+    const identities = await db.insert(users).values([
+      { email: "computer-owner@example.test", emailVerified: true },
+      { email: "computer-member@example.test", emailVerified: true },
+    ]).returning({ id: users.id });
+    owner = identities[0]!.id;
+    member = identities[1]!.id;
+    await signInAs(db, owner, "owner");
+    await signInAs(db, member, "member");
+    const auth = createAppAuth(db, {
+      mode: "providers", baseUrl: origin, trustedOrigins: [origin], secret: TEST_AUTH_SECRET,
+      initialAdminEmails: [], allowedEmailDomains: [], google: { clientId: "test", clientSecret: "test" },
+    });
+    const computerSockets = createComputerSockets(db);
+    app = createApp({ db, auth, computerSockets, secretsKey: key });
+    fixture = await computerSocketFixture(db, app, computerSockets, auth, origin);
+  });
+
+  afterAll(async () => {
+    try {
+      await fixture?.close();
+    } finally {
+      await scratch?.drop();
+    }
+  });
+
+  test("registrations are scoped to their device; revocation removes the computer and closes the socket", async () => {
+    const desktop = await device(owner);
+    const otherDevice = await device(member);
+    const live = await fixture.hello(desktop.key);
+    if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Expected hello acknowledgement");
+    const id = live.result.computerId;
+
+    expect(await list(owner)).toContainEqual(expect.objectContaining({ id, connected: true }));
+    expect(await list(member)).toEqual([]);
+    for (const [who, resourceId] of [[owner, "wrong"], [owner, crypto.randomUUID()], [member, id]] as const) {
+      await hidden(await app.request(`${path}/${resourceId}`, { method: "DELETE", headers: headers(who) }));
+    }
+    const refused = await fixture.hello(otherDevice.key, { computerId: id });
+    expect(await refused.closed).toEqual({ closed: 4404 });
+
+    await clearUserComputerPresence(db);
+    expect(await list(owner)).toContainEqual(expect.objectContaining({ id, connected: false }));
+    const revoked = once(live.ws, "message");
+    expect((await app.request("/api/me/devices/current", { method: "DELETE", headers: bearer(desktop.key) })).status).toBe(204);
+    expect(JSON.parse(String((await revoked)[0]))).toEqual({ type: "revoked", reason: "device_revoked" });
+    expect(await live.closed).toEqual({ closed: 4401 });
+    expect(await list(owner)).toEqual([]);
+
+    const rejectedUpgrade = fixture.dial(bearer(desktop.key));
+    const [, response] = await once(rejectedUpgrade, "unexpected-response");
+    expect(response.statusCode).toBe(401);
+    response.resume();
+    rejectedUpgrade.terminate();
+  });
+
+  test("members can grant accessible bots only for themselves", async () => {
+    const bot = await createBot(db, { userId: owner, name: "Shared bot" });
+    const grantPath = `/api/bots/${bot.id}/user-computer-grant`;
+    const grant = (userId: string, data?: unknown) => app.request(grantPath, {
+      headers: headers(userId), ...(data ? { method: "PUT", body: JSON.stringify(data) } : {}),
+    });
+    await hidden(await grant(member, { enabled: true }));
+    await db.insert(hostBotGrants).values({ userId: member, botId: bot.id });
+    expect(await (await grant(member)).json()).toEqual({ enabled: false });
+    expect((await grant(member, { enabled: true, userId: owner })).status).toBe(400);
+    expect(await (await grant(member, { enabled: true })).json()).toEqual({ enabled: true });
+    expect(await (await grant(owner)).json()).toEqual({ enabled: false });
+  });
+
+  test("the worker pings a connected computer and audit stores only request scope", async () => {
+    const desktop = await device(owner);
+    const live = await fixture.hello(desktop.key);
+    if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Expected hello acknowledgement");
+    const id = live.result.computerId;
+    const bot = await createBot(db, { userId: owner, name: "Ping bot" });
+    const thread = await createThread(db, { userId: owner, botId: bot.id });
+    const scope = { userId: owner, botId: bot.id, threadId: thread.id, runId: crypto.randomUUID() };
+    await db.insert(runs).values({
+      id: scope.runId, threadId: thread.id, status: "running", initiator: "person",
+      executionIntent: {
+        version: 1, initiator: "person", continuesRoutine: false, admitted: true, userMessages: [],
+        resume: null, resumed: [], remote: [],
+        bot: { id: bot.id, runtimeKind: "cli", runtimeEndpointUrl: null, instructions: "", modelId: null,
+          thinkingLevel: null, reasoningDisplay: "off" },
+      },
+    });
+    const path = `/api/bots/${bot.id}/user-computer-grant`;
+    expect((await app.request(path, { method: "PUT", headers: headers(owner), body: '{"enabled":true}' })).status).toBe(200);
+    const gateway = createHttpUserComputerGateway(fixture.url, key);
+    const signal = new AbortController().signal;
+    expect(await gateway.connected(scope, id, signal)).toBe(true);
+    const ping = once(live.ws, "message");
+    const response = gateway.request(scope, id, { type: "ping" }, signal)[Symbol.asyncIterator]();
+    const reply = response.next();
+    const message = JSON.parse(String((await ping)[0]));
+    expect(message).toMatchObject({ type: "request", request: { type: "ping" } });
+    const frame = { type: "ping", ok: true, at: 1797940800000 };
+    live.ws.send(JSON.stringify({ type: "frame", id: message.id, frame }));
+    expect(await reply).toEqual({ done: false, value: frame });
+    expect((await response.next()).done).toBe(true);
+    const rows = await db.select().from(auditEvents).where(eq(auditEvents.runId, scope.runId));
+    expect(rows).toEqual([expect.objectContaining({ userId: owner, botId: bot.id, eventType: "user_computer.requested", target: { computerId: id } })]);
+    const aborted = new AbortController();
+    const nextPing = once(live.ws, "message");
+    const stopped = gateway.request(scope, id, { type: "ping" }, aborted.signal)[Symbol.asyncIterator]().next();
+    const stoppedResult = stopped.catch((error: unknown) => error);
+    const inFlight = JSON.parse(String((await nextPing)[0]));
+    expect(inFlight.type).toBe("request");
+    const cancel = once(live.ws, "message");
+    aborted.abort();
+    expect(JSON.parse(String((await cancel)[0]))).toEqual({ type: "cancel", id: inFlight.id });
+    expect(await stoppedResult).toMatchObject({ name: "AbortError" });
+
+    live.ws.send("x".repeat(USER_COMPUTER_MAX_MESSAGE_BYTES + 1));
+    expect(await live.closed).toEqual({ closed: 1009 });
+  });
+});

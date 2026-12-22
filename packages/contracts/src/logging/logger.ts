@@ -110,6 +110,8 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "server.listening": "info",
   "server.screen_listening": "info",
   "server.sandbox_terminal_audit_failed": "error",
+  "server.user_computer_socket_failed": "error",
+  "server.user_computer_revocation_invalid": "warn",
   "remote.frames_dropped": "debug",
   "provider_state.dropped": "warn",
   "remote.duplicate_tool_result": "debug",

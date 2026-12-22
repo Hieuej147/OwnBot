@@ -6,12 +6,15 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-use crate::{window, Desktop};
+use crate::{computer, window, Desktop};
 
 const TRAY: &str = "ownbot";
 
 struct TrayItems {
     unread: MenuItem<tauri::Wry>,
+    computer_status: MenuItem<tauri::Wry>,
+    computer_enabled: CheckMenuItem<tauri::Wry>,
+    computer_stop: MenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
 }
 
@@ -52,6 +55,16 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         start_at_login.unwrap_or(config.autostart),
         None::<&str>,
     )?;
+    let computer_status = item(app, "computer-status", "Computer: off", false)?;
+    let computer_enabled = CheckMenuItem::with_id(
+        app,
+        "computer-enabled",
+        "Let bots use this computer",
+        false,
+        false,
+        None::<&str>,
+    )?;
+    let computer_stop = item(app, "computer-stop", "Stop bots now", false)?;
     let updates = item(app, "updates", "Check for updates", true)?;
     let about = item(app, "about", "About OwnBot", true)?;
     let quit = item(app, "quit", "Quit", true)?;
@@ -59,7 +72,18 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
     let menu = Menu::with_items(
         app,
         &[
-            &open, &quick, &unread, &separator, &sign_out, &autostart, &updates, &about, &quit,
+            &open,
+            &quick,
+            &unread,
+            &separator,
+            &computer_status,
+            &computer_enabled,
+            &computer_stop,
+            &sign_out,
+            &autostart,
+            &updates,
+            &about,
+            &quit,
         ],
     )?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
@@ -71,6 +95,8 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             "sign-out" if app.state::<Desktop>().server().is_some() => {
                 app.state::<Desktop>().sign_out.notify_one()
             }
+            "computer-enabled" => computer::toggle(app),
+            "computer-stop" => computer::stop(app, false),
             "autostart" => toggle_autostart(app),
             "updates" => {
                 app.state::<Desktop>().check_updates.notify_one();
@@ -93,7 +119,13 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    app.manage(TrayItems { unread, autostart });
+    app.manage(TrayItems {
+        unread,
+        autostart,
+        computer_status,
+        computer_enabled,
+        computer_stop,
+    });
     Ok(())
 }
 
@@ -142,4 +174,22 @@ pub(crate) fn unread(app: &AppHandle, count: u64) {
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_tooltip(Some(format!("OwnBot · {count} unread")));
     }
+}
+
+pub(crate) fn computer(app: &AppHandle) {
+    let (status, signed_in, enabled) = app.state::<Desktop>().computer.snapshot();
+    let items = app.state::<TrayItems>();
+    let label = match status {
+        computer::Status::Off | computer::Status::Enabling => "Computer: off",
+        computer::Status::Offline => "Computer: offline",
+        computer::Status::Connected => "Computer: connected",
+    };
+    let _ = items.computer_status.set_text(label);
+    let _ = items.computer_enabled.set_checked(enabled);
+    let _ = items
+        .computer_enabled
+        .set_enabled(signed_in && status != computer::Status::Enabling);
+    let _ = items
+        .computer_stop
+        .set_enabled(status != computer::Status::Off);
 }

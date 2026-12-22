@@ -88,6 +88,11 @@ export type AuthAuditEventType = (typeof AUTH_AUDIT_EVENT_TYPES)[number];
  * "audit.exported" records a person taking the trail out as CSV: whose rows and how many; it belongs
  * to no bot.
  */
+export const USER_COMPUTER_LIFECYCLE_EVENTS = [
+  "user_computer.paired", "user_computer.enabled", "user_computer.disabled",
+  "user_computer.removed", "user_computer.revoked",
+] as const;
+
 export const AUDIT_EVENT_TYPES = [
   "action.decided",
   "action.failed",
@@ -114,6 +119,10 @@ export const AUDIT_EVENT_TYPES = [
   "sandbox.terminal_closed",
   "sandbox.file_downloaded",
   "audit.exported",
+  ...USER_COMPUTER_LIFECYCLE_EVENTS,
+  "user_computer.requested",
+  "user_computer.grant_enabled",
+  "user_computer.grant_disabled",
   ...AUTH_AUDIT_EVENT_TYPES,
 ] as const;
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
@@ -125,6 +134,7 @@ export const BOTLESS_AUDIT_EVENT_TYPES = [
   "mcp.connection_tested",
   "composio.connection_changed",
   "audit.exported",
+  ...USER_COMPUTER_LIFECYCLE_EVENTS,
   ...AUTH_AUDIT_EVENT_TYPES,
 ] as const satisfies readonly AuditEventType[];
 
@@ -156,6 +166,7 @@ export const AuditTargetSchema = z
   .object({
     /** rename_thread: the thread renamed, always the run's own thread. */
     threadId: auditTargetValue.optional(),
+    computerId: auditTargetValue.optional(),
     /** A surface click admitted as a person's chat turn. */
     surfaceId: auditTargetValue.optional(),
     surfaceRevision: auditTargetValue.optional(),

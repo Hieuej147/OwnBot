@@ -81,3 +81,5 @@ export * from "./repos/voice-settings.ts";
 
 export * from "./repos/tasks.ts";
 export { getThreadTask, reopenTaskForReply } from "./repos/task-activity.ts";
+
+export * from "./repos/user-computers.ts";

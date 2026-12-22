@@ -159,8 +159,12 @@ services:
   worker:
     <<: *running-app
     command: [node, apps/worker/src/index.ts]
+    # The API uses host networking and binds to loopback.
+    extra_hosts:
+      - "api:127.0.0.1"
     environment:
       <<: *app-env
+      OWNBOT_COMPUTER_API_URL: ${OWNBOT_COMPUTER_API_URL:-http://api:3000}
       AUDIT_RETENTION_DAYS:
       EVENT_DELTA_RETENTION_DAYS:
       ROUTINE_DIGEST_UTC_HOUR:

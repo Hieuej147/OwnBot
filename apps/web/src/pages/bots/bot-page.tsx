@@ -8,6 +8,7 @@ import { botChatPath, botPath, newChatPath, paths, type BotsUrl } from "../../ap
 import { useAppFrame } from "../../app/use-app-frame";
 import { useShellNavigation } from "../../app/use-shell-navigation";
 import BotProfile from "../../components/bots/bot-profile";
+import UserComputerGrant from "../../components/bots/settings/user-computer-grant";
 import BotEditor from "../../components/bots/bot-editor";
 import RoutinesSection from "../../components/bots/routines/routines-section";
 import PageShell from "../../components/layout/page-shell";
@@ -38,6 +39,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
     <PageShell title={bot.name} back={back} onOpenSidebar={frame.openSidebar}>
       {bot.description && <p className="whitespace-pre-wrap text-sm">{bot.description}</p>}
       <Button render={<Link to={newChatPath(bot.id)} />}>Chat</Button>
+      {bot.runtime.kind !== "agui_remote" && <UserComputerGrant key={bot.id} botId={bot.id} />}
       <h2 className="mt-5 font-semibold">Routines</h2>
       <RoutinesSection bot={bot} initialRoutine={url.routine} member />
       {bot.accessLevel === "manage" && <BotEditor key={bot.id} bot={bot} member voiceEnabled={voiceEnabled} onSave={(patch) => frame.saveBot(bot.id, patch)} />}

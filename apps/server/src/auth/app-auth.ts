@@ -80,6 +80,13 @@ export function deviceKeysEnabled(auth: AppAuth, publicUrl?: string): boolean {
   return origin.startsWith("https://") || reachOf(origin) === "loopback";
 }
 
+export async function findAuthorizedDevice(db: Db, authorization: string | undefined) {
+  const key = DEVICE_AUTH.exec(authorization ?? "")?.[1];
+  const device = key ? await findDeviceUser(db, key) : undefined;
+  if (!device || await isEmailRevoked(db, device.email)) return;
+  return device;
+}
+
 /** Resolves the live role on every request for cookie sessions and per-device credentials. */
 export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget, publicUrl?: string): MiddlewareHandler {
   const allowsDeviceKeys = deviceKeysEnabled(auth, publicUrl);
@@ -94,10 +101,10 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
       const browser = credential === "browser"
         ? await auth.auth.api.getSession({ headers: c.req.raw.headers, query: { disableCookieCache: true } })
         : null;
-      const device = allowsDeviceKeys && key ? await findDeviceUser(db, key) : undefined;
+      const device = allowsDeviceKeys ? await findAuthorizedDevice(db, authorization) : undefined;
       const user = credential === "device" ? device : browser?.user;
       c.set("browserSessionId", allowsDeviceKeys ? browser?.session.id : undefined);
-      if (!user || (browser ? !await isCurrentBrowserSession(db, user.id, browser.session.id) : await isEmailRevoked(db, user.email))) {
+      if (!user || (browser && !await isCurrentBrowserSession(db, user.id, browser.session.id))) {
         checkBudget(c);
         throw new AuthRequestError("unauthorized");
       }

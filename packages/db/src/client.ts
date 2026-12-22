@@ -13,7 +13,7 @@ export type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export interface DatabaseHandle {
   db: Db;
-  listen(channel: "ownbot_events" | "ownbot_stop" | "ownbot_actor_revoked" | "ownbot_steer" | typeof CHANGE_CHANNEL | typeof ROUTINE_OUTCOME_CHANNEL | typeof JOB_OUTBOX_CHANNEL | RunPreviewChannel, notify: (payload: string) => void, ready?: () => void): Promise<{ unlisten(): Promise<void> }>;
+  listen(channel: "ownbot_events" | "ownbot_stop" | "ownbot_actor_revoked" | "ownbot_user_computer_removed" | "ownbot_steer" | typeof CHANGE_CHANNEL | typeof ROUTINE_OUTCOME_CHANNEL | typeof JOB_OUTBOX_CHANNEL | RunPreviewChannel, notify: (payload: string) => void, ready?: () => void): Promise<{ unlisten(): Promise<void> }>;
   close(): Promise<void>;
 }
 

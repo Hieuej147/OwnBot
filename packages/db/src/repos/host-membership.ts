@@ -1,3 +1,4 @@
+import { recordUserComputerRevocation } from "./user-computers.ts";
 import { publishBotChanges } from "./host-access.ts";
 import { lockActorAccess } from "./actor-access.ts";
 import { createHash, randomBytes } from "node:crypto";
@@ -347,6 +348,12 @@ export async function recordDeviceUse(db: Db, userId: string, deviceId: string, 
 
 export async function revokeHostSession(db: Db, input: { actorId: string; userId: string; id: string; kind: "browser" | "device" }) {
   return db.transaction(async (tx) => {
+    if (input.kind === "device") {
+      const [device] = await tx.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys)
+        .where(and(eq(hostDeviceKeys.id, input.id), eq(hostDeviceKeys.userId, input.userId))).for("update");
+      if (!device) return false;
+      await recordUserComputerRevocation(tx, input.userId, input.id);
+    }
     const [row] = input.kind === "browser"
       ? await tx.delete(sessions).where(and(eq(sessions.id, input.id), eq(sessions.userId, input.userId))).returning({ id: sessions.id })
       : await tx.delete(hostDeviceKeys).where(and(eq(hostDeviceKeys.id, input.id), eq(hostDeviceKeys.userId, input.userId))).returning({ id: hostDeviceKeys.id });

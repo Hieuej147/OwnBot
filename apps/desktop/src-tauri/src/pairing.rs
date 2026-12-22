@@ -126,7 +126,7 @@ async fn exchange(
     Ok(device.key)
 }
 
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
     let host: String = host
         .trim()
@@ -271,6 +271,7 @@ fn clear_browser(app: &AppHandle) -> bool {
 }
 
 fn rejected_key(app: &AppHandle, removed: bool) {
+    crate::computer::stop(app, true);
     clear_browser(app);
     crate::tray::unread(app, 0);
     if removed {
@@ -299,6 +300,7 @@ async fn sign_out(
 }
 
 async fn end_session(app: &AppHandle, state: &Desktop, endpoint: &Url, key: Option<&str>) {
+    crate::computer::stop(app, true);
     state.session(Phase::Working, "Signing out…");
     state.handoff_navigation.lock().unwrap().take();
     state.pending_link.lock().unwrap().take();
@@ -363,6 +365,7 @@ pub(crate) async fn run(app: AppHandle, endpoint: Url) {
             match handoff(&state.http, &state.keys, &endpoint, key.as_deref().unwrap()).await {
                 Handoff::Navigate(url) => {
                     state.session(Phase::Open, "Device signed in.");
+                    crate::computer::signed_in(&app, endpoint.clone(), key.clone().unwrap());
                     if !window::navigate_handoff(&app, url) {
                         show_sign_in(&app, Phase::Retry, "Could not open OwnBot. Try again.");
                     } else if feed.is_none() {
@@ -387,6 +390,12 @@ pub(crate) async fn run(app: AppHandle, endpoint: Url) {
         open = tokio::select! {
             biased;
             _ = state.quit_pairing.notified() => break,
+            _ = state.computer_revoked.notified() => {
+                stop_feed(&mut feed);
+                key = None;
+                rejected_key(&app, state.keys.delete(&endpoint).await.is_ok());
+                false
+            }
             _ = state.sign_out.notified() => {
                 stop_feed(&mut feed);
                 // A keyring read can succeed after a previous transient failure.

@@ -29,6 +29,14 @@ You have five minutes to complete approval. Select **Cancel** in the desktop win
 - **Sign out** asks the host to revoke the current device key and its linked web sessions, removes the local key, and clears the desktop window's browsing data. **Quit** exits from the tray.
 - **Links** of the form `ownbot://open?thread=<uuid>` open a chat on the configured server. The server checks access to the thread.
 
+## Share this computer with your bots
+
+With a device key from provider sign-in, select **Let bots use this computer** in the tray and confirm in the local dialog. Sharing starts off on app launch. The tray reports whether sharing is off, offline, or connected. In **Settings → Devices → Your computers**, you can see the connection and remove the computer. Turn on **Can use my computer** for each bot you want to grant access.
+
+R2 keeps a live connection and supports an internal ping. R3 and R4 introduce file and command operations. Use **Stop bots now** to cancel requests and turn sharing off until you enable it again. Removing the computer or revoking its device key ends the connection and requires a new desktop sign-in.
+
+The client uses an outbound WebSocket authenticated by the same device key as desktop sign-in. See the [desktop guide](../../docs/desktop.md) for user steps.
+
 ## Security
 
 The window stays on the selected HTTPS origin. HTTP is accepted for `localhost`, `127.0.0.1`, and `[::1]`. Cross-origin web links open in the system browser. The bundled settings page has a small local-only Tauri capability. The app accepts the browser's return link once for the pending flow. Rust stores the device key in Secret Service and keeps the flow verifier in memory. The host's one-time desktop handoff code expires after 60 seconds.

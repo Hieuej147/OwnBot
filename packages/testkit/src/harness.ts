@@ -47,6 +47,7 @@ export function createAgentHarness(
     sandboxScreen?: (db: Db) => NonNullable<AppDeps["sandboxScreen"]>;
     sandbox?: AppDeps["sandbox"];
     artifactStore?: AppDeps["artifactStore"];
+    computerSockets?: AppDeps["computerSockets"];
     /** How the app authenticates; default the test sign-in configuration (test-auth-env.ts). */
     auth?: (db: Db) => NonNullable<AppDeps["auth"]>;
     /** Made from the harness's own database: a store, or what the test needs around it. */
@@ -70,6 +71,7 @@ export function createAgentHarness(
     ...(options.remoteRuntime ? { remoteRuntime: options.remoteRuntime } : {}),
     ...(options.titleThread ? { titleThread: options.titleThread } : {}),
     ...(options.artifactStore ? { artifactStore: options.artifactStore } : {}),
+    ...(options.computerSockets ? { computerSockets: options.computerSockets } : {}),
     ...(options.toolRegistry ? { toolRegistry: options.toolRegistry } : {}),
     ...(options.memoryEmbedder ? { memoryEmbedder: options.memoryEmbedder } : {}),
     ...(options.mcp ? { mcp: options.mcp } : {}),

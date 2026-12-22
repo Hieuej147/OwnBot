@@ -1,3 +1,4 @@
+import { useUserComputers } from "../../lib/auth/user-computers";
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
@@ -104,6 +105,36 @@ function DeviceKeys({ userId }: { userId: string }) {
   </div>;
 }
 
+function UserComputers({ userId }: { userId: string }) {
+  const { computers, remove } = useUserComputers(userId);
+  const [selected, setSelected] = useState<{ id: string; name: string }>();
+
+  return <section aria-labelledby="your-computers" className="mt-6 grid gap-3">
+    <h2 id="your-computers" className="font-semibold">Your computers</h2>
+    {computers.isPending && <p role="status">Loading computers…</p>}
+    {computers.isError && <p role="alert">Could not load computers.</p>}
+    {computers.data?.length === 0 && <p className="text-sm text-muted-foreground">No computers linked.</p>}
+    {!!computers.data?.length && <ul aria-label="Your computers" className="grid divide-y divide-border">
+      {computers.data.map((computer) => <li key={computer.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+        <div className="min-w-0">
+          <p className="break-words font-medium">{computer.name}</p>
+          <p className="text-sm text-muted-foreground">{computer.platform} · {computer.appVersion} · {computer.connected ? "Connected" : "Offline"}</p>
+          <p className="text-sm text-muted-foreground">Last connected <DeviceDate value={computer.lastConnectedAt} /></p>
+        </div>
+        <Button variant="outline" aria-label={`Remove ${computer.name}`} onClick={() => { remove.reset(); setSelected(computer); }}>
+          Remove
+        </Button>
+      </li>)}
+    </ul>}
+    {selected && <ConfirmDialog title={`Remove ${selected.name}?`}
+      description="This closes the computer connection and signs this desktop device out."
+      confirmLabel="Remove computer" busy={remove.isPending}
+      error={remove.isError ? "Could not remove this computer. Try again." : null}
+      onConfirm={() => remove.mutate(selected.id, { onSuccess: () => setSelected(undefined) })}
+      onCancel={() => setSelected(undefined)} />}
+  </section>;
+}
+
 export default function DevicesPage() {
   const { openSidebar } = usePageSidebar();
   const { data: user } = useMe();
@@ -112,6 +143,9 @@ export default function DevicesPage() {
     {config.isPending && <p role="status">Loading devices…</p>}
     {config.isError && <p role="alert">Could not load device settings.</p>}
     {config.data?.mode === "single_user" && <p className="text-sm">Device keys require provider sign-in on this host.</p>}
-    {config.data?.mode === "providers" && user && <DeviceKeys key={user.id} userId={user.id} />}
+    {config.data?.mode === "providers" && user && <div key={user.id}>
+      <DeviceKeys userId={user.id} />
+      <UserComputers userId={user.id} />
+    </div>}
   </PageShell>;
 }

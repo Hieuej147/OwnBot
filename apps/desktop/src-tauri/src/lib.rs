@@ -1,3 +1,4 @@
+mod computer;
 mod config;
 mod downloads;
 mod events;
@@ -29,6 +30,8 @@ struct Desktop {
     start_sign_in: Notify,
     resume_session: Notify,
     sign_out: Notify,
+    computer_revoked: Notify,
+    computer: computer::Computer,
     quit_pairing: Notify,
     return_route: Mutex<Option<pairing::ReturnRoute>>,
     handoff_navigation: Mutex<Option<Url>>,
@@ -120,6 +123,8 @@ pub fn run() {
                 start_sign_in: Notify::new(),
                 resume_session: Notify::new(),
                 sign_out: Notify::new(),
+                computer_revoked: Notify::new(),
+                computer: computer::Computer::default(),
                 quit_pairing: Notify::new(),
                 return_route: Mutex::new(None),
                 handoff_navigation: Mutex::new(None),

@@ -37,6 +37,7 @@ import NotificationsSection from "./notifications-section";
 import PermissionsSection from "./permissions-section";
 import SandboxSection from "./sandbox-section";
 import SkillsSection from "./skills-section";
+import UserComputerGrant from "./user-computer-grant";
 import WebsiteLogins from "./website-logins";
 
 export type { BotSection } from "../../../app/routes";
@@ -229,6 +230,7 @@ function SettingsBody({
       {section === "messaging" && <MessagingSection key={bot.id} bot={bot} />}
       {section === "sandbox" && (
         <>
+          <UserComputerGrant key={`computer:${bot.id}`} botId={bot.id} />
           <SandboxSection key={bot.id} botId={bot.id} />
           <WebsiteLogins key={`logins:${bot.id}`} botId={bot.id} />
         </>

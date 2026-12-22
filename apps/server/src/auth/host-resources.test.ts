@@ -168,6 +168,8 @@ const BEFORE_GUARD = [
   "POST /api/device-sign-in/exchange",
   "POST /api/invitations/accept",
   "POST /api/messaging/:provider/:integrationId",
+  // Signed by the worker with a key derived from OWNBOT_SECRETS_KEY; not under /api, so Caddy never proxies it.
+  "POST /internal/computers/request",
 ];
 
 // Each protected route must have an explicit member access decision.

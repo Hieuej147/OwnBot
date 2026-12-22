@@ -1,3 +1,4 @@
+import { recordUserComputerRevocation } from "./user-computers.ts";
 import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { AUTH_AUDIT_EVENT_TYPES, type AuthAuditEventType, type AuditTarget, type ChangeEvent, type UserRole } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
@@ -169,6 +170,9 @@ export async function revokeUserAccess(db: Db, input: { userId: string; revokedB
     await tx.insert(revokedAccess).values({ email, revokedBy: input.revokedBy }).onConflictDoNothing();
     await tx.update(users).set({ authEpoch: sql`${users.authEpoch} + 1` }).where(eq(users.id, input.userId));
     await tx.delete(sessions).where(eq(sessions.userId, input.userId));
+    const devices = await tx.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys)
+      .where(eq(hostDeviceKeys.userId, input.userId)).for("update");
+    for (const device of devices) await recordUserComputerRevocation(tx, input.userId, device.id);
     await tx.delete(hostDeviceKeys).where(eq(hostDeviceKeys.userId, input.userId));
     await recordAuthEvent(tx, { type: "person.access_revoked", userId: input.revokedBy, personId: input.userId });
     await tx.execute(sql`select pg_notify(${ACTOR_REVOKED_CHANNEL}, ${input.userId})`);

@@ -31,6 +31,15 @@ The server resolves the key's user and their current role and resource grants on
 2. Navigate the desktop webview to `GET /api/desktop-session?code=<code>` on the same host. The code is valid for one use within 60 seconds. A successful response sets the standard browser session cookie and redirects to `/` with `303`. An unavailable code redirects to `/api/desktop-session/expired`, a plain sign-in expiry page.
 3. Use the cookie for browser API requests. Retain the device key for native requests and future handoffs. Deleting the device key, including through `DELETE /api/me/devices/current`, revokes its linked browser sessions.
 
+### Desktop computer connection
+
+A native desktop app uses `GET /api/me/computers/connect` to upgrade with the same device bearer key. Send no cookie. Omit `Origin` or send the deployment's public origin. Use `UserComputerToServerSchema` and `UserComputerFromServerSchema` for text frames. Send `hello` first and wait for `hello-ack`. A ping result has `ok: true` and an `at` timestamp in Unix milliseconds. Messages are limited to 1 MiB. A fresh connection replaces an older socket for the same computer.
+
+- `GET /api/me/computers` returns `UserComputerListSchema` for the current user.
+- `DELETE /api/me/computers/:id` removes a computer and revokes its linked device key (204). Invalid, missing, and unowned IDs use the hidden 404.
+- `GET /api/bots/:id/user-computer-grant` returns `UserComputerGrantSchema` for the current user. `PUT` accepts and returns the same schema. The grant defaults to off and is available to bot owners and members with access to an eligible bot.
+
+
 Both handoff routes use `Cache-Control: no-store` and `Referrer-Policy: no-referrer` and share the device sign-in request budget.
 
 ## Client endpoints and contracts

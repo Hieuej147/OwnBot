@@ -1,4 +1,5 @@
-import { ATTACHMENTS_MAX_COUNT, type Attachment } from "@ownbot/contracts";
+import { userComputerForRun, type UserComputerGateway } from "./user-computer-gateway.ts";
+import { ATTACHMENTS_MAX_COUNT, type Attachment, type UserComputerRun } from "@ownbot/contracts";
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
 import { dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
@@ -25,7 +26,7 @@ import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
 
-export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; remoteSecrets?: Pick<SecretStore, "load"> }) {
+export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; userComputers?: UserComputerGateway; remoteSecrets?: Pick<SecretStore, "load"> }) {
   const owner = deps.owner ?? crypto.randomUUID();
   const leaseMs = 30_000;
   let backgroundComputers = 0;
@@ -202,6 +203,10 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   };
   return {
     handlers,
+    async userComputerForRun(scope: UserComputerRun) {
+      const intent = await loadExecutionIntent(deps.db, scope);
+      return deps.userComputers && intent ? userComputerForRun(deps.userComputers, scope, intent) : undefined;
+    },
     async start() {
       const revocations = await deps.listen?.(ACTOR_REVOKED_CHANNEL, (userId) => {
         deps.abortMessagingForActor?.(userId);

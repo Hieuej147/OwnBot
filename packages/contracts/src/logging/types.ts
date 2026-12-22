@@ -114,7 +114,7 @@ export type ServerLogEvent =
   | { event: "auth.audit_failed"; type: string; errorName: string }
   | { event: `auth.library_${LogLevel}`; message: string }
   | { event: "effects.marked_uncertain" | "runs.settled_orphans"; count: number }
-  | { event: "server.sandbox_terminal_audit_failed" }
+  | { event: "server.sandbox_terminal_audit_failed" | "server.user_computer_socket_failed" | "server.user_computer_revocation_invalid" }
   | { event: "server.listening" | "server.screen_listening"; port: number };
 
 export type ServerLogEventName = ServerLogEvent["event"];

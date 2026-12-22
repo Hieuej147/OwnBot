@@ -72,6 +72,7 @@ import {
   type ComputerProviderKind,
   type ComputerState,
   BOTLESS_AUDIT_EVENT_TYPES,
+  USER_COMPUTER_LIFECYCLE_EVENTS,
   BOUNDARY_EXPRESSION_MAX_LENGTH,
   BOUNDARY_LABEL_MAX_LENGTH,
   BOUNDARY_MODES,
@@ -398,6 +399,25 @@ export const bots = pgTable(
     check("bots_memory_review_interval_check", sql`${table.memoryReviewInterval} in (${sql.raw(MEMORY_REVIEW_INTERVALS.join(", "))})`),
   ],
 );
+
+export const userComputers = pgTable("user_computers", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  deviceId: uuid("device_id").notNull().unique().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  platform: text("platform").notNull(),
+  appVersion: text("app_version").notNull(),
+  enabled: boolean("enabled").notNull().default(false),
+  apiInstanceId: uuid("api_instance_id"),
+  connectionId: uuid("connection_id"),
+  lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
+  presenceUntil: timestamp("presence_until", { withTimezone: true }),
+}, (table) => [index("user_computers_user_idx").on(table.userId)]);
+
+export const userComputerGrants = pgTable("user_computer_grants", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  botId: uuid("bot_id").notNull().references(() => bots.id, { onDelete: "cascade" }),
+}, (table) => [primaryKey({ columns: [table.userId, table.botId] })]);
 
 export const threads = pgTable(
   "threads",
@@ -1273,7 +1293,8 @@ export const auditEvents = pgTable(
         "composio.connection_changed", "audit.exported", "routine.webhook_received", "routine.created", "routine.updated", "routine.paused", "bot.restriction_lifted", "sandbox.egress_changed",
         "sandbox.computer_started", "sandbox.computer_stopped", "sandbox.screen_mode_changed",
         "sandbox.terminal_opened", "sandbox.terminal_closed", "sandbox.file_downloaded",
-        ...AUTH_AUDIT_EVENT_TYPES, "question.answered",
+        ...AUTH_AUDIT_EVENT_TYPES, ...USER_COMPUTER_LIFECYCLE_EVENTS, "user_computer.requested",
+        "user_computer.grant_enabled", "user_computer.grant_disabled", "question.answered",
       ])}) = (${table.decidedEventId} is null)`,
     ),
     check("audit_events_bot_check", sql`${table.botId} is not null or ${oneOf(table.eventType, BOTLESS_AUDIT_EVENT_TYPES)}`),
