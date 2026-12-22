@@ -546,6 +546,14 @@ impl Drop for Operation {
     }
 }
 
+/// Screen jobs wait on their cancel channel, so the operation must keep its sender alive.
+fn cancellable_screen(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ScreenInput(_) | Request::ScreenCapture { .. }
+    )
+}
+
 #[derive(Default)]
 struct Pending(BTreeMap<String, Operation>);
 
@@ -561,7 +569,7 @@ impl Pending {
         let app = app.clone();
         let (cancel, cancelled) = oneshot::channel();
         let is_command = matches!(&request, Request::Command(_));
-        let is_screen = matches!(&request, Request::ScreenInput(_));
+        let is_screen = cancellable_screen(&request);
         let command_slot = if is_command {
             let state = app.state::<Desktop>();
             let sharing = state.computer.switch.lock().unwrap();
@@ -1039,6 +1047,18 @@ pub(crate) fn signed_in(app: &AppHandle, origin: Url, key: String) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn screen_capture_keeps_its_cancel_sender() {
+        // A dropped sender resolves the capture's cancel branch at once and denies the screenshot.
+        let capture: Request = serde_json::from_value(serde_json::json!({
+            "type": "screen.capture",
+            "runId": "00000000-0000-4000-8000-000000000000",
+        }))
+        .unwrap();
+        assert!(cancellable_screen(&capture));
+        assert!(!cancellable_screen(&Request::Ping));
+    }
 
     #[test]
     fn restores_sharing_only_after_sign_in_while_off() {
