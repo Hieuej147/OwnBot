@@ -2,6 +2,10 @@
 
 OwnBot Desktop opens your OwnBot host in a dedicated window. The tray lets you start a chat, check updates, or sign out. The app can show desktop notifications while its window is closed.
 
+## Install and open OwnBot
+
+Choose a Debian package or AppImage for your system architecture. Install the `.deb` with your package manager, then open **OwnBot** from the applications menu. For an AppImage, make the file executable and open it directly from the folder where you plan to keep it. The desktop session needs a Secret Service provider, such as GNOME Keyring or KWallet with Secret Service enabled. See the [download, install, and launch steps](../apps/desktop/README.md#install-on-linux).
+
 ## Connect this computer
 
 1. Open OwnBot Desktop and enter your host's HTTPS address. Select **Check connection**, then **Continue** and **Sign in**. Approve the device in your system browser. Local development hosts can use HTTP on loopback. Computer sharing requires a device key from a host with provider sign-in.
@@ -9,7 +13,7 @@ OwnBot Desktop opens your OwnBot host in a dedicated window. The tray lets you s
 3. Open **Settings → Devices → Your computers** to see your computer's status and last connection time.
 4. For a bot you want to grant access, turn on **Can use my computer** in its settings. Desktop access is available to bots you own.
 
-Sharing starts off when you launch the app. Bot grants start off and are saved to your OwnBot account. The desktop app opens the connection to your host, so your computer needs no incoming port.
+Sharing starts off on first use. Once enabled, it resumes after sign-in on future launches until you turn it off. Bot grants start off and are saved to your OwnBot account. The desktop app opens the connection to your host, so your computer needs no incoming port.
 
 ## What bots can do
 
@@ -67,4 +71,4 @@ The tray displays **Bot is controlling the screen** while a session is active. M
 - **Remove** under **Your computers** closes the connection and revokes the desktop device key. The desktop app will need a new sign-in.
 - **Sign out** from the desktop tray ends the device session and removes the computer from the host.
 
-For the development setup and desktop build requirements, see the [desktop README](../apps/desktop/README.md).
+To remove the app and its local files, follow the [uninstall steps](../apps/desktop/README.md#uninstall).
