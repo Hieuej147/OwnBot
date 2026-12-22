@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "tauri": "tauri",
-    "build:ui": "vite build",
+    "build:ui": "pnpm --filter @ownbot/web build:desktop",
     "dev": "tauri dev --no-dev-server",
     "build": "tauri build"
   },

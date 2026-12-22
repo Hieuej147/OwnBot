@@ -5,8 +5,8 @@
   "identifier": "run.ownbot.desktop",
   "build": {
     "frontendDist": "../dist",
-    "beforeBuildCommand": "pnpm run build:ui",
-    "beforeDevCommand": { "script": "pnpm run build:ui", "wait": true }
+    "beforeBuildCommand": "pnpm --filter @ownbot/web build:desktop",
+    "beforeDevCommand": { "script": "pnpm --filter @ownbot/web build:desktop", "wait": true }
   },
   "app": {
     "windows": [],

@@ -13,7 +13,10 @@ mod ui;
 mod updates;
 mod window;
 
-use std::sync::{atomic::AtomicBool, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Mutex,
+};
 
 use config::ConfigFile;
 use reqwest::Url;
@@ -28,6 +31,8 @@ struct Desktop {
     downloads: downloads::DownloadDir,
     check_updates: Notify,
     start_sign_in: Notify,
+    server_configured: Notify,
+    switch_server: Notify,
     resume_session: Notify,
     sign_out: Notify,
     computer_revoked: Notify,
@@ -36,6 +41,10 @@ struct Desktop {
     return_route: Mutex<Option<pairing::ReturnRoute>>,
     handoff_navigation: Mutex<Option<Url>>,
     local_navigation: AtomicBool,
+    about: AtomicBool,
+    load_attempt: AtomicU64,
+    pending_web_load: AtomicBool,
+    prepared_navigation: Mutex<Option<(Url, tokio::time::Instant)>>,
     session_status: Mutex<(pairing::Phase, &'static str)>,
     update_status: Mutex<&'static str>,
     update: Mutex<Option<updates::Update>>,
@@ -52,18 +61,24 @@ impl Desktop {
             .and_then(origin::normalize)
     }
 
-    fn session(&self, phase: pairing::Phase, status: &'static str) {
+    fn session(&self, app: &AppHandle, phase: pairing::Phase, status: &'static str) {
         *self.session_status.lock().unwrap() = (phase, status);
+        window::changed(app);
     }
 
     fn phase(&self) -> pairing::Phase {
         self.session_status.lock().unwrap().0
     }
 
-    fn renew_session(&self) {
+    fn renew_session(&self, app: &AppHandle) {
         let mut status = self.session_status.lock().unwrap();
         if status.0 == pairing::Phase::Open {
-            *status = (pairing::Phase::Working, "Restoring your session…");
+            *status = (pairing::Phase::Loading, "Restoring your session…");
+            drop(status);
+            self.load_attempt.fetch_add(1, Ordering::AcqRel);
+            self.pending_web_load.store(false, Ordering::Release);
+            window::show_local(app);
+            window::changed(app);
             self.resume_session.notify_one();
         }
     }
@@ -107,6 +122,10 @@ pub fn run() {
             ui::check_server,
             ui::save_server,
             ui::open_server,
+            ui::retry_load,
+            ui::change_server,
+            ui::close_about,
+            ui::open_release,
             ui::start_sign_in,
             ui::cancel_sign_in,
             ui::set_update_checks,
@@ -121,6 +140,8 @@ pub fn run() {
                 downloads: downloads::DownloadDir::new(handle)?,
                 check_updates: Notify::new(),
                 start_sign_in: Notify::new(),
+                server_configured: Notify::new(),
+                switch_server: Notify::new(),
                 resume_session: Notify::new(),
                 sign_out: Notify::new(),
                 computer_revoked: Notify::new(),
@@ -129,6 +150,10 @@ pub fn run() {
                 return_route: Mutex::new(None),
                 handoff_navigation: Mutex::new(None),
                 local_navigation: AtomicBool::new(false),
+                about: AtomicBool::new(false),
+                load_attempt: AtomicU64::new(0),
+                pending_web_load: AtomicBool::new(false),
+                prepared_navigation: Mutex::new(None),
                 session_status: Mutex::new((
                     pairing::Phase::SignIn,
                     "Sign in to OwnBot in your browser.",
@@ -143,10 +168,16 @@ pub fn run() {
                 .is_ok();
             tray::setup(handle, shortcut_available)?;
             notify::setup(handle);
-            window::create(handle)?;
-            if let Some(server) = app.state::<Desktop>().server() {
-                tauri::async_runtime::spawn(pairing::run(handle.clone(), server));
+            let state = app.state::<Desktop>();
+            if state.server().is_some() {
+                state.session(
+                    handle,
+                    pairing::Phase::Loading,
+                    "Connecting to your server…",
+                );
             }
+            window::create(handle)?;
+            tauri::async_runtime::spawn(pairing::run(handle.clone()));
             tauri::async_runtime::spawn(updates::run(handle.clone()));
 
             let listener = handle.clone();

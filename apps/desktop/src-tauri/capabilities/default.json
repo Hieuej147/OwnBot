@@ -9,6 +9,12 @@
     "allow-check-server",
     "allow-save-server",
     "allow-open-server",
+    "allow-retry-load",
+    "allow-change-server",
+    "allow-close-about",
+    "allow-open-release",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-start-sign-in",
     "allow-cancel-sign-in",
     "allow-set-update-checks"

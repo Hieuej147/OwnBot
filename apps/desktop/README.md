@@ -12,7 +12,9 @@ From the repository root, with workspace dependencies already available, run:
 pnpm --filter @ownbot/desktop dev
 ```
 
-Choose the deployment address that serves both the web app and `/health`.
+Choose the deployment address that serves both the web app and `/health`. Select **Check connection**, then **Continue** once the server responds. If your server becomes unavailable during launch, OwnBot retries while its window is visible. Select **Retry** to reconnect now or **Change server** to connect to another deployment.
+
+To build just the bundled screens, run `pnpm --filter @ownbot/desktop build:ui` from the repository root. The command builds the desktop entry in `apps/web` and writes it to `apps/desktop/dist`. The Tauri dev and build commands run the same frontend build.
 
 ## Sign in
 

@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconAlertCircle, IconArrowUpRight, IconBrandGoogle, IconBrandWindows, IconKey, IconLoader2, IconMailForward, IconShieldLock } from "@tabler/icons-react";
 import { queryKeys } from "@ownbot/client-core";
@@ -8,10 +8,9 @@ import {
 } from "@ownbot/contracts";
 import { decideMobileSignIn, mobileSignInRequest } from "../api/devices";
 import { acceptInvitation, ApiError, getAuthConfig, getMe, onUnauthorized, startSignIn } from "../lib/auth/queries";
-import { Avatar } from "../components/bots/bot-avatar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { ONE_SHOT_MS, type AvatarMotionId } from "../lib/avatar/avatar-motion";
+import { AuthScreen } from "./auth-screen";
 import { ChangeFeedReady, useChangeEvents } from "../lib/use-change-events";
 import { AttachmentDraftsProvider } from "../lib/chat/attachment-drafts";
 import { browserPath, invitationCode, mobileSignInFlow, navigateAway, paths, reloadPage, replaceBrowserLocation, signInLocation, subscribeToInvitationLocation } from "./routes";
@@ -30,57 +29,6 @@ const providerIcons = {
   okta: IconShieldLock,
   oidc: IconKey,
 } satisfies Record<AuthProviderId, typeof IconKey>;
-
-const brandAvatar = {
-  id: "ownbot-brand",
-  color: "#3aa3c4",
-  avatar: { seed: null, shape: "gem", face: "bead", accessory: "antenna" },
-} satisfies ComponentProps<typeof Avatar>["bot"];
-
-type AuthMotion = Extract<AvatarMotionId, "idle" | "waiting" | "failed">;
-
-function AuthScreen({ title, description, children, footer, motion = "idle" }: {
-  title: string; description?: string; children: ReactNode; footer?: ReactNode; motion?: AuthMotion;
-}) {
-  const [hatching, setHatching] = useState(motion === "idle");
-  useEffect(() => {
-    if (!hatching) return;
-    if (motion !== "idle") {
-      setHatching(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setHatching(false), ONE_SHOT_MS.hatch);
-    return () => window.clearTimeout(timer);
-  }, [hatching, motion]);
-
-  return (
-    <main className="grid min-h-dvh place-items-center bg-background bg-[radial-gradient(ellipse_at_50%_0%,var(--muted),transparent_65%)] px-4 py-6 sm:py-10">
-      <section aria-labelledby="auth-title" className="w-full max-w-[27rem] rounded-3xl border border-border bg-card px-5 py-7 text-card-foreground shadow-xl shadow-black/5 sm:px-9 sm:py-8 dark:shadow-black/20">
-        <header className="text-center">
-          <div className="mb-5 flex flex-col items-center gap-1">
-            <div className="grid size-24 place-items-center rounded-full bg-linear-to-b from-muted to-card">
-              <Avatar
-                aria-hidden="true"
-                bot={brandAvatar}
-                size="lg"
-                motion={motion === "idle" && hatching ? "hatch" : motion}
-                waiting={false}
-                className="pointer-events-none"
-              />
-            </div>
-            <span className="text-xl font-bold tracking-tight">OwnBot</span>
-          </div>
-          <h1 id="auth-title" className="text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{title}</h1>
-          {description && <p className="mx-auto mt-2 max-w-64 text-sm leading-relaxed text-pretty text-muted-foreground">{description}</p>}
-        </header>
-        <div className="mt-6 motion-reduce:[&_button]:translate-none! motion-reduce:[&_button]:transition-none">
-          {children}
-        </div>
-        {footer && <footer className="mt-6 border-t border-border pt-4 text-center text-sm leading-relaxed text-pretty text-muted-foreground">{footer}</footer>}
-      </section>
-    </main>
-  );
-}
 
 function AuthStatus({ children }: { children: ReactNode }) {
   return (

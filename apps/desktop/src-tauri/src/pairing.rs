@@ -149,14 +149,19 @@ pub(crate) enum Phase {
     SignIn,
     Waiting,
     Working,
+    Paired,
+    Loading,
+    Ready,
     Open,
     SignedOut,
-    Retry,
+    Failed,
+    Offline,
+    Switching,
 }
 
 impl Phase {
     pub fn can_start(self) -> bool {
-        matches!(self, Self::SignIn | Self::SignedOut | Self::Retry)
+        matches!(self, Self::SignIn | Self::SignedOut | Self::Failed)
     }
 }
 
@@ -184,9 +189,8 @@ async fn wait_for_return(
 }
 
 async fn pair(app: &AppHandle, endpoint: &Url, state: &Desktop) -> Result<String, Decision> {
-    state.session(Phase::Working, "Starting sign-in…");
     let Ok(flow) = begin(&state.http, endpoint, &device_name()).await else {
-        state.session(Phase::SignIn, "Could not start sign-in. Try again.");
+        state.session(app, Phase::Failed, "Could not start sign-in. Try again.");
         return Err(Decision::Cancel);
     };
     let deadline = Instant::now() + TIMEOUT;
@@ -196,34 +200,38 @@ async fn pair(app: &AppHandle, endpoint: &Url, state: &Desktop) -> Result<String
         deadline,
         send,
     });
-    state.session(
-        Phase::Waiting,
-        "Continue in your browser and approve this device.",
-    );
-    let decision = if app
+    let opened = app
         .opener()
         .open_url(flow.page(endpoint).as_str(), None::<&str>)
-        .is_ok()
-    {
+        .is_ok();
+    let decision = if opened {
+        state.session(app, Phase::Waiting, "Finish signing in in your browser");
         wait_for_return(receive, deadline, &state.quit_pairing, &state.sign_out).await
     } else {
         Decision::Cancel
     };
     state.return_route.lock().unwrap().take();
-    state.session(Phase::Working, "Finishing sign-in…");
-    let status = match &decision {
-        Decision::Return(code) => {
-            match exchange(&state.http, &state.keys, endpoint, &flow, code).await {
-                Ok(key) => return Ok(key),
-                Err(_) => "Could not finish sign-in. Try again.",
-            }
+    if let Decision::Return(code) = &decision {
+        state.session(app, Phase::Working, "Finishing sign-in…");
+        if let Ok(key) = exchange(&state.http, &state.keys, endpoint, &flow, code).await {
+            return Ok(key);
         }
-        Decision::Timeout => "Sign-in timed out. Try again.",
-        _ => "Sign-in ended.",
-    };
+    }
+    let (phase, status) = pairing_outcome(&decision, opened);
+    state.session(app, phase, status);
     let _ = post(&state.http, endpoint, "cancel", json!(flow)).await;
-    state.session(Phase::SignIn, status);
     Err(decision)
+}
+
+fn pairing_outcome(decision: &Decision, opened: bool) -> (Phase, &'static str) {
+    if !opened {
+        return (Phase::Failed, "Could not open your system browser.");
+    }
+    match decision {
+        Decision::Timeout => (Phase::Failed, "Sign-in timed out. Try again."),
+        Decision::Return(_) => (Phase::Failed, "Could not finish sign-in. Try again."),
+        _ => (Phase::SignIn, "Sign-in canceled."),
+    }
 }
 
 enum Handoff {
@@ -262,8 +270,8 @@ async fn handoff(
 }
 
 fn show_sign_in(app: &AppHandle, phase: Phase, message: &'static str) {
-    app.state::<Desktop>().session(phase, message);
-    window::show_about(app);
+    app.state::<Desktop>().session(app, phase, message);
+    window::show_local(app);
 }
 
 fn clear_browser(app: &AppHandle) -> bool {
@@ -279,7 +287,7 @@ fn rejected_key(app: &AppHandle, removed: bool) {
     } else {
         show_sign_in(
             app,
-            Phase::Retry,
+            Phase::Failed,
             "Could not remove the device key from Secret Service. Try again.",
         );
     }
@@ -301,7 +309,11 @@ async fn sign_out(
 
 async fn end_session(app: &AppHandle, state: &Desktop, endpoint: &Url, key: Option<&str>) {
     crate::computer::stop(app, true);
-    state.session(Phase::Working, "Signing out…");
+    state.session(app, Phase::Working, "Signing out…");
+    state.prepared_navigation.lock().unwrap().take();
+    state
+        .about
+        .store(false, std::sync::atomic::Ordering::Release);
     state.handoff_navigation.lock().unwrap().take();
     state.pending_link.lock().unwrap().take();
     let signed_out = sign_out(&state.http, &state.keys, endpoint, key).await;
@@ -316,23 +328,20 @@ async fn end_session(app: &AppHandle, state: &Desktop, endpoint: &Url, key: Opti
             "Sign-out cleanup could not be completed. Check your connection and Secret Service."
         },
     );
+    window::show(app);
 }
 
-async fn single_user(http: &dyn HttpClient, endpoint: &Url) -> bool {
+async fn single_user(http: &dyn HttpClient, endpoint: &Url) -> Result<bool, Error> {
     #[derive(Deserialize)]
     struct Config {
         mode: String,
     }
-    match http
+    let config: Config = http
         .send(Request::get(endpoint.join("/api/auth-config").unwrap()))
-        .await
-    {
-        Ok(body) => body
-            .json::<Config>()
-            .await
-            .is_ok_and(|config| config.mode == "single_user"),
-        Err(_) => false,
-    }
+        .await?
+        .json()
+        .await?;
+    Ok(config.mode == "single_user")
 }
 
 fn stop_feed(feed: &mut Option<JoinHandle<()>>) {
@@ -341,67 +350,121 @@ fn stop_feed(feed: &mut Option<JoinHandle<()>>) {
     }
 }
 
-pub(crate) async fn run(app: AppHandle, endpoint: Url) {
+pub(crate) async fn run(app: AppHandle) {
     let state = app.state::<Desktop>();
-    let mut feed: Option<JoinHandle<()>> = None;
-    let mut keyring_unavailable = false;
-    let mut key = match state.keys.get(&endpoint).await {
-        Ok(Some(key)) if valid_key(&key) => Some(key),
-        Ok(_) => None,
-        Err(_) => {
-            keyring_unavailable = true;
-            state.session(Phase::Retry, "Unlock Secret Service to continue.");
-            None
-        }
-    };
-    let mut open = key.is_some();
-    if !open && single_user(&state.http, &endpoint).await {
-        state.session(Phase::Open, "OwnBot is ready.");
-        window::navigate(&app, endpoint.clone());
-    }
     loop {
-        if open {
-            state.session(Phase::Working, "Opening OwnBot…");
-            match handoff(&state.http, &state.keys, &endpoint, key.as_deref().unwrap()).await {
-                Handoff::Navigate(url) => {
-                    state.session(Phase::Open, "Device signed in.");
-                    crate::computer::signed_in(&app, endpoint.clone(), key.clone().unwrap());
-                    if !window::navigate_handoff(&app, url) {
-                        show_sign_in(&app, Phase::Retry, "Could not open OwnBot. Try again.");
-                    } else if feed.is_none() {
-                        let app = app.clone();
-                        let endpoint = endpoint.clone();
-                        let key = key.clone().unwrap();
-                        feed = Some(tokio::spawn(async move {
-                            crate::events::run(&app, &endpoint, &key).await
-                        }));
+        if let Some(endpoint) = state.server() {
+            if !run_server(&app, &state, endpoint).await {
+                break;
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = state.quit_pairing.notified() => break,
+                _ = state.server_configured.notified() => {}
+            }
+        }
+    }
+    state.downloads.cleanup();
+    app.exit(0);
+}
+
+// True when the configuration was cleared and the app should wait for a new server.
+async fn run_server(app: &AppHandle, state: &Desktop, endpoint: Url) -> bool {
+    let mut feed: Option<JoinHandle<()>> = None;
+    let mut key = None;
+    let mut keyring_unavailable = false;
+    let mut load = true;
+    loop {
+        if load {
+            state.session(app, Phase::Loading, "Connecting to your server…");
+            if state
+                .http
+                .send(Request::get(endpoint.clone()))
+                .await
+                .is_err()
+            {
+                window::offline(app);
+            } else {
+                if key.is_none() {
+                    match state.keys.get(&endpoint).await {
+                        Ok(saved) => {
+                            key = saved.filter(|key| valid_key(key));
+                            keyring_unavailable = false;
+                        }
+                        Err(_) => keyring_unavailable = true,
                     }
                 }
-                Handoff::SignIn { removed } => {
-                    stop_feed(&mut feed);
-                    key = None;
-                    rejected_key(&app, removed);
-                }
-                Handoff::Retry => {
-                    show_sign_in(&app, Phase::Retry, "Could not open OwnBot. Try again.")
+                if let Some(saved) = key.as_deref() {
+                    match handoff(&state.http, &state.keys, &endpoint, saved).await {
+                        Handoff::Navigate(url) => {
+                            crate::computer::signed_in(app, endpoint.clone(), saved.to_owned());
+                            window::ready(app, url);
+                            if feed.is_none() {
+                                let app = app.clone();
+                                let endpoint = endpoint.clone();
+                                let key = saved.to_owned();
+                                feed = Some(tokio::spawn(async move {
+                                    crate::events::run(&app, &endpoint, &key).await
+                                }));
+                            }
+                        }
+                        Handoff::SignIn { removed } => {
+                            stop_feed(&mut feed);
+                            key = None;
+                            rejected_key(app, removed);
+                        }
+                        Handoff::Retry => window::offline(app),
+                    }
+                } else {
+                    match single_user(&state.http, &endpoint).await {
+                        Ok(true) => window::ready(app, endpoint.clone()),
+                        Ok(false) if keyring_unavailable => {
+                            show_sign_in(app, Phase::Failed, "Unlock Secret Service to continue.");
+                        }
+                        Ok(false) => {
+                            show_sign_in(app, Phase::SignIn, "Sign in to OwnBot in your browser.");
+                        }
+                        Err(_) => window::offline(app),
+                    }
                 }
             }
         }
-        open = tokio::select! {
+        load = tokio::select! {
             biased;
             _ = state.quit_pairing.notified() => break,
+            _ = state.switch_server.notified() => {
+                stop_feed(&mut feed);
+                crate::computer::stop(app, true);
+                state.prepared_navigation.lock().unwrap().take();
+                state.handoff_navigation.lock().unwrap().take();
+                state.pending_link.lock().unwrap().take();
+                crate::tray::unread(app, 0);
+                let cleared = clear_browser(app);
+                let removed = state.keys.delete(&endpoint).await.is_ok();
+                if !cleared || (!removed && key.is_some()) {
+                    window::offline_with(app, "Could not clear the previous server’s session. Try again.");
+                    false
+                } else if state.config.change(|config| config.server_origin = None).is_err() {
+                    key = None;
+                    window::offline_with(app, "Could not save the desktop configuration.");
+                    false
+                } else {
+                    state.session(app, Phase::SignIn, "Choose an OwnBot server.");
+                    return true;
+                }
+            }
             _ = state.computer_revoked.notified() => {
                 stop_feed(&mut feed);
                 key = None;
-                rejected_key(&app, state.keys.delete(&endpoint).await.is_ok());
+                rejected_key(app, state.keys.delete(&endpoint).await.is_ok());
                 false
             }
             _ = state.sign_out.notified() => {
                 stop_feed(&mut feed);
-                // A keyring read can succeed after a previous transient failure.
                 let saved = state.keys.get(&endpoint).await;
                 let saved_key = saved.as_ref().ok().and_then(|key| key.as_deref()).filter(|key| valid_key(key));
-                end_session(&app, &state, &endpoint, key.take().as_deref().or(saved_key)).await;
+                end_session(app, state, &endpoint, key.take().as_deref().or(saved_key)).await;
                 false
             }
             _ = async {
@@ -412,39 +475,41 @@ pub(crate) async fn run(app: AppHandle, endpoint: Url) {
             } => {
                 feed = None;
                 key = None;
-                rejected_key(&app, state.keys.delete(&endpoint).await.is_ok());
+                rejected_key(app, state.keys.delete(&endpoint).await.is_ok());
                 false
             }
-            _ = state.resume_session.notified() => {
-                if key.is_none() && state.phase() == Phase::Working {
-                    show_sign_in(&app, Phase::SignIn, "Sign in to OwnBot in your browser.");
-                }
-                key.is_some()
-            }
+            _ = state.resume_session.notified() => state.phase() == Phase::Loading,
             _ = state.start_sign_in.notified() => {
-                if state.phase().can_start() && keyring_unavailable {
-                    if let Ok(saved) = state.keys.get(&endpoint).await {
-                        keyring_unavailable = false;
-                        key = saved.filter(|key| valid_key(key));
-                    }
-                }
-                if !state.phase().can_start() || keyring_unavailable {
+                if !state.phase().can_start() {
                     false
-                } else if key.is_some() {
+                } else if key.is_some() || keyring_unavailable {
                     true
-                } else if single_user(&state.http, &endpoint).await {
-                    state.session(Phase::Open, "OwnBot is ready.");
-                    window::navigate(&app, endpoint.clone());
-                    false
                 } else {
-                    match pair(&app, &endpoint, &state).await {
+                    state.session(app, Phase::Working, "Starting sign-in…");
+                    match single_user(&state.http, &endpoint).await {
+                        Ok(true) => {
+                            state.session(app, Phase::Loading, "Connecting to your server…");
+                            load = true;
+                            continue;
+                        }
+                        Err(_) => {
+                            state.session(app, Phase::Failed, "Could not reach the sign-in service. Try again.");
+                            load = false;
+                            continue;
+                        }
+                        Ok(false) => {}
+                    }
+                    match pair(app, &endpoint, state).await {
                         Ok(saved) => {
                             key = Some(saved);
+                            state.session(app, Phase::Paired, "Your device is signed in.");
+                            // Leave the paired card on screen for the avatar's one-shot motion.
+                            tokio::time::sleep(Duration::from_millis(1600)).await;
                             true
                         }
                         Err(Decision::Quit) => break,
                         Err(Decision::SignOut) => {
-                            end_session(&app, &state, &endpoint, None).await;
+                            end_session(app, state, &endpoint, None).await;
                             false
                         }
                         Err(_) => false,
@@ -454,8 +519,7 @@ pub(crate) async fn run(app: AppHandle, endpoint: Url) {
         };
     }
     stop_feed(&mut feed);
-    state.downloads.cleanup();
-    app.exit(0);
+    false
 }
 
 #[cfg(test)]
@@ -541,6 +605,14 @@ mod tests {
             send,
         });
         assert!(!accept_return(&mut pending, &url));
+    }
+
+    #[test]
+    fn shows_cancellation_and_pairing_failures_in_separate_phases() {
+        assert!(pairing_outcome(&Decision::Cancel, true).0 == Phase::SignIn);
+        assert!(pairing_outcome(&Decision::Cancel, false).0 == Phase::Failed);
+        assert!(pairing_outcome(&Decision::Timeout, true).0 == Phase::Failed);
+        assert!(pairing_outcome(&Decision::Return(String::new()), true).0 == Phase::Failed);
     }
 
     #[tokio::test]

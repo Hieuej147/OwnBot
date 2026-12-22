@@ -1,0 +1,132 @@
+.desktop-screen {
+  transition: opacity 200ms ease-out;
+}
+
+.desktop-handoff {
+  opacity: 0.24;
+}
+
+.desktop-aura {
+  position: absolute;
+  inset: -15%;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 24% 35%, color-mix(in oklab, #3aa3c4 58%, transparent), transparent 66%),
+    radial-gradient(ellipse at 73% 65%, color-mix(in oklab, var(--primary) 46%, transparent), transparent 68%);
+  filter: blur(12px);
+  opacity: 0.54;
+  animation: desktop-breathe 8s ease-in-out infinite alternate;
+}
+
+.desktop-aura[data-pulse="true"] {
+  animation-duration: 2.8s;
+}
+
+.desktop-aura[data-paused="true"] {
+  animation-play-state: paused;
+}
+
+@keyframes desktop-breathe {
+  from { transform: translate(-4%, 1%) scale(0.92) rotate(-10deg); opacity: 0.45; }
+  to { transform: translate(4%, -2%) scale(1.12) rotate(12deg); opacity: 0.8; }
+}
+
+[data-intro="true"] .desktop-heading h1,
+[data-intro="true"] .desktop-heading p,
+[data-intro="true"] .desktop-controls {
+  animation: desktop-reveal 260ms ease-out both;
+}
+
+[data-intro="true"] .desktop-heading h1 { animation-delay: 800ms; }
+[data-intro="true"] .desktop-heading p { animation-delay: 950ms; }
+[data-intro="true"] .desktop-controls { animation-delay: 1120ms; }
+
+@keyframes desktop-reveal {
+  from { transform: translateY(7px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.desktop-screen button {
+  transition: transform 140ms ease-out, opacity 160ms ease-out;
+}
+
+.desktop-screen button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.desktop-screen button,
+.desktop-field {
+  position: relative;
+}
+
+.desktop-screen button::before,
+.desktop-field::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--ring);
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.desktop-screen button:focus-visible::before,
+.desktop-field:has(input:focus-visible)::before {
+  opacity: 0.44;
+}
+
+.desktop-screen button[aria-busy="true"] {
+  overflow: hidden;
+}
+
+.desktop-screen button[aria-busy="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(107deg, transparent 35%, currentColor 50%, transparent 65%);
+  opacity: 0.15;
+  animation: desktop-shimmer 1.2s linear infinite;
+}
+
+@keyframes desktop-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.desktop-field[data-invalid="true"],
+.desktop-screen .avatar[data-motion="failed"] {
+  animation: desktop-shake 260ms ease-out;
+}
+
+@keyframes desktop-shake {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-5px); }
+  48% { transform: translateX(4px); }
+  74% { transform: translateX(-2px); }
+}
+
+.desktop-check path {
+  transform-origin: left center;
+  animation: desktop-tick 220ms ease-out both;
+}
+
+@keyframes desktop-tick {
+  from { transform: scaleX(0); opacity: 0; }
+  to { transform: scaleX(1); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-screen [data-avatar-effects] {
+    display: none;
+  }
+
+  .desktop-handoff {
+    opacity: 1;
+  }
+
+  .desktop-screen button:active:not(:disabled) {
+    transform: none;
+  }
+}

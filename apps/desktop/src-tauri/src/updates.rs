@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 use crate::{
     config::REPOSITORY,
     http::{HttpClient, Request},
-    notify, Desktop,
+    notify, window, Desktop,
 };
 
 #[derive(Clone, Serialize)]
@@ -117,6 +117,7 @@ pub(crate) async fn run(app: AppHandle) {
         }
 
         *state.update_status.lock().unwrap() = "Checking for updates…";
+        window::changed(&app);
         let release = match state.http.send(Request::get(endpoint.clone())).await {
             Ok(body) => body.json::<Release>().await.ok(),
             Err(_) => None,
@@ -126,6 +127,7 @@ pub(crate) async fn run(app: AppHandle) {
         }
         let Some(release) = release else {
             *state.update_status.lock().unwrap() = "Could not check for updates.";
+            window::changed(&app);
             continue;
         };
         let tag = release.tag_name;
@@ -139,6 +141,7 @@ pub(crate) async fn run(app: AppHandle) {
         }
         *state.update.lock().unwrap() = available;
         *state.update_status.lock().unwrap() = "You have the latest desktop version.";
+        window::changed(&app);
     }
 }
 
