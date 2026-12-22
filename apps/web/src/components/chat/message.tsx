@@ -12,6 +12,7 @@ import { readChannelTaskPacket } from "../../lib/channels/channel-packet";
 import FileChips from "./file-chips";
 import MemoryChanges from "./memory-changes";
 import { DraftSkillCard } from "./teach-draft-card";
+import { TURN_ANCHOR_ATTRIBUTE } from "./turn-anchor";
 
 /** Shown on hover and on keyboard focus; always shown where there is no hover (touch). */
 const REVEAL_ON_INTERACTION =
@@ -57,6 +58,7 @@ export default function Message() {
   const voice = useAuiState((state) => state.message.metadata.custom.voice === true);
   const canRead = useAuiState((state) => state.thread.capabilities.speech && state.message.role === "assistant" &&
     state.message.status.type !== "running" && state.message.content.some((part) => part.type === "text" && part.text.trim()));
+  const messageId = useAuiState((state) => state.message.id);
   const botSender = useAuiState((state) => state.message.metadata.custom.botMessage as BotMessageView | undefined);
   const attachments = useAuiState((state) => state.message.metadata.custom.attachments as Attachment[] | undefined);
   const userText = useAuiState((state) => (state.message.role === "user" ? state.message.content.map((part) => (part.type === "text" ? part.text : "")).join("") : ""));
@@ -75,7 +77,8 @@ export default function Message() {
   if ((!hasContent || stepsMoved) && !attachments?.length) return null;
 
   return (
-    <MessagePrimitive.Root className={cn("group/message my-3 flex flex-col gap-1", isUser ? "items-end" : "items-start")}>
+    <MessagePrimitive.Root {...(isUser && !botSender ? { [TURN_ANCHOR_ATTRIBUTE]: messageId } : {})}
+      className={cn("group/message my-3 flex flex-col gap-1", isUser ? "items-end" : "items-start")}>
       {actionLabel !== null ? (
         <div className={cn(TEXT, "flex max-w-[80%] items-start gap-2 text-muted-foreground")}>
           <IconClick className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
