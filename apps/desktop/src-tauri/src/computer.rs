@@ -277,6 +277,16 @@ impl Switch {
         }
     }
 
+    /// Turns sharing back on after sign-in when the person left it on last time.
+    fn restore(&mut self) -> bool {
+        if !self.signed_in || self.status != Status::Off {
+            return false;
+        }
+        self.revision += 1;
+        self.status = Status::Offline;
+        true
+    }
+
     fn valid(&self, revision: u64) -> bool {
         self.signed_in && self.enabled() && self.revision == revision
     }
@@ -311,13 +321,29 @@ impl Computer {
 pub(crate) fn stop(app: &AppHandle, revoke: bool) {
     let state = app.state::<Desktop>();
     state.computer.stop(revoke, &state.commands);
+    if revoke {
+        remember(app, false);
+    }
     tray::computer(app);
+}
+
+/// Stops sharing because the person turned it off, so the next launch starts with it off.
+pub(crate) fn turn_off(app: &AppHandle) {
+    stop(app, false);
+    remember(app, false);
+}
+
+fn remember(app: &AppHandle, share: bool) {
+    let _ = app
+        .state::<Desktop>()
+        .config
+        .change(|config| config.share_computer = share);
 }
 
 pub(crate) fn toggle(app: &AppHandle) {
     let state = app.state::<Desktop>();
     if state.computer.snapshot().2 {
-        stop(app, false);
+        turn_off(app);
         return;
     }
     let revision = state.computer.switch.lock().unwrap().begin_consent();
@@ -343,6 +369,9 @@ pub(crate) fn toggle(app: &AppHandle) {
             .lock()
             .unwrap()
             .consent(revision, allowed);
+        if allowed {
+            remember(&app, true);
+        }
         state.computer.changed.notify_one();
         tray::computer(&app);
     });
@@ -801,6 +830,9 @@ pub(crate) fn signed_in(app: &AppHandle, origin: Url, key: String) {
         switch.signed_in = true;
         switch.credential_epoch += 1;
         let credential_epoch = switch.credential_epoch;
+        if state.config.get().share_computer && switch.restore() {
+            state.computer.changed.notify_one();
+        }
         drop(switch);
         tray::computer(app);
         tauri::async_runtime::spawn(run(app.clone(), origin, key, credential_epoch));
@@ -811,6 +843,18 @@ pub(crate) fn signed_in(app: &AppHandle, origin: Url, key: String) {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn restores_sharing_only_after_sign_in_while_off() {
+        let mut switch = Switch::default();
+        assert!(!switch.restore());
+        switch.signed_in = true;
+        assert!(switch.restore());
+        assert_eq!(switch.status, Status::Offline);
+        assert!(!switch.restore());
+        switch.stop();
+        assert!(switch.restore());
+    }
 
     #[test]
     fn shared_protocol_fixtures_round_trip() {

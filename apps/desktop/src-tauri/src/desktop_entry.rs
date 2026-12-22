@@ -9,7 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const APP_ID: &str = "run.ownbot.desktop";
+// GTK reports the binary name as the Wayland app ID because the app does not enable the GTK application ID.
+const APP_ID: &str = "ownbot-desktop";
 const ICON: &[u8] = include_bytes!("../icons/128x128.png");
 
 /// The program to start from the entry: the AppImage file rather than its temporary mount.
@@ -81,13 +82,11 @@ mod tests {
     fn writes_the_entry_and_icon_for_an_uninstalled_build() {
         let home = scratch("write");
         ensure(&home, Path::new("/opt/My Apps/ownbot")).unwrap();
-        let entry =
-            fs::read_to_string(home.join("applications/run.ownbot.desktop.desktop")).unwrap();
-        assert!(entry.contains("Icon=run.ownbot.desktop\n"));
+        let entry = fs::read_to_string(home.join("applications/ownbot-desktop.desktop")).unwrap();
+        assert!(entry.contains("Icon=ownbot-desktop\n"));
         assert!(entry.contains("Exec=\"/opt/My Apps/ownbot\" %u\n"));
-        assert!(entry.contains("StartupWMClass=run.ownbot.desktop\n"));
-        let icon =
-            fs::read(home.join("icons/hicolor/128x128/apps/run.ownbot.desktop.png")).unwrap();
+        assert!(entry.contains("StartupWMClass=ownbot-desktop\n"));
+        let icon = fs::read(home.join("icons/hicolor/128x128/apps/ownbot-desktop.png")).unwrap();
         assert_eq!(icon, ICON);
         fs::remove_dir_all(home).unwrap();
     }

@@ -38,6 +38,8 @@ pub(crate) struct Config {
     pub shortcut: String,
     pub update_checks: bool,
     pub autostart: bool,
+    /// The person allowed bots to use this computer and has not turned it off since.
+    pub share_computer: bool,
 }
 
 impl Default for Config {
@@ -48,6 +50,7 @@ impl Default for Config {
             shortcut: DEFAULT_SHORTCUT.into(),
             update_checks: true,
             autostart: false,
+            share_computer: false,
         }
     }
 }

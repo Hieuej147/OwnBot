@@ -96,7 +96,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
                 app.state::<Desktop>().sign_out.notify_one()
             }
             "computer-enabled" => computer::toggle(app),
-            "computer-stop" => computer::stop(app, false),
+            "computer-stop" => computer::turn_off(app),
             "autostart" => toggle_autostart(app),
             "updates" => {
                 app.state::<Desktop>().check_updates.notify_one();
