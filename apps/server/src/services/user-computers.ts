@@ -56,7 +56,7 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
 
   return {
     async list(userId: string) {
-      return { computers: (await listUserComputers(db, userId)).map((row) => ({
+      return { computers: (await listUserComputers(db, userId)).map(({ systemInfo: _systemInfo, ...row }) => ({
         ...row, lastConnectedAt: row.lastConnectedAt?.toISOString() ?? null,
       })) };
     },

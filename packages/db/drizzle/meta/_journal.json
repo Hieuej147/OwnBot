@@ -1429,6 +1429,13 @@
       "when": 1797920769562,
       "tag": "0203_run_without_asking",
       "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1797931296351,
+      "tag": "0204_computer_system_info",
+      "breakpoints": true
     }
   ]
 }

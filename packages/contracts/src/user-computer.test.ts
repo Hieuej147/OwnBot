@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import {
   USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerHelloSchema, UserComputerToServerSchema,
   UserComputerCommandArgsSchema, UserComputerWorkerRequestSchema, UserComputerRequestSchema, UserComputerFrameSchema,
+  UserComputerSystemInfoSchema,
 } from "./user-computer.ts";
 
 const fixtures = (file: string): unknown => JSON.parse(readFileSync(new URL(`../fixtures/user-computer/${file}.json`, import.meta.url), "utf8"));
@@ -25,6 +26,24 @@ test("bounds the advertised computer metadata", () => {
   expect(UserComputerHelloSchema.safeParse({ ...hello, name: hello.name + "x" }).success).toBe(false);
   expect(UserComputerHelloSchema.safeParse({ ...hello, platform: hello.platform + "x" }).success).toBe(false);
   expect(UserComputerHelloSchema.safeParse({ ...hello, appVersion: "x".repeat(USER_COMPUTER_MAX_MESSAGE_BYTES) }).success).toBe(false);
+});
+
+test("rejects unknown keys, invalid UTF-8 scalars, controls, and oversized system facts in hello", () => {
+  const [hello] = UserComputerHelloSchema.array().parse((fixtures("to-server") as unknown[]).slice(0, 1));
+  const info = UserComputerSystemInfoSchema.parse(hello!.systemInfo);
+  for (const systemInfo of [
+    { ...info, extra: true },
+    { ...info, folders: { ...info.folders, extra: "~/Other" } },
+    { ...info, os: "x".repeat(81) },
+    { ...info, home: "/" + "x".repeat(512) },
+    { ...info, folders: { downloads: "~/" + "x".repeat(511) } },
+    { ...info, user: "sample\nuser" },
+    { ...info, folders: { downloads: "~/bad\u0085path" } },
+    { ...info, desktop: "bad\u202Edesktop" },
+    { ...info, shell: "\uD800" },
+  ]) {
+    expect(UserComputerToServerSchema.safeParse({ ...hello, systemInfo }).success).toBe(false);
+  }
 });
 
 test("caps the decoded chunk and rejects oversized read ranges in either direction", () => {

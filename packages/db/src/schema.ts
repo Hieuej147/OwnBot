@@ -1,6 +1,7 @@
 import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
+import type { UserComputerSystemInfo } from "@ownbot/contracts";
 import { DEV_USER_ID } from "./dev-identity.ts";
 import { SKILL_MAX_BYTES, type SkillApprovalPreview, type SkillFiles, type SkillGithubSource, type SkillSource } from "@ownbot/contracts";
 import { DEFAULT_SKILL_LEARNING_MODE, SKILL_LEARNING_MODES, SKILL_QUESTION_STATUSES, type LearnedSkillDraft, type SkillLearningMode, type SkillQuestion } from "@ownbot/contracts";
@@ -407,6 +408,7 @@ export const userComputers = pgTable("user_computers", {
   name: text("name").notNull(),
   platform: text("platform").notNull(),
   appVersion: text("app_version").notNull(),
+  systemInfo: jsonb("system_info").$type<UserComputerSystemInfo>(),
   enabled: boolean("enabled").notNull().default(false),
   apiInstanceId: uuid("api_instance_id"),
   connectionId: uuid("connection_id"),

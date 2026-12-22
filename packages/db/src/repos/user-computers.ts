@@ -41,6 +41,7 @@ export async function pairUserComputer(db: Db, socket: SocketIdentity, hello: Us
     if (hello.computerId && previous?.id !== hello.computerId) return;
     const values = {
       name: hello.name, platform: hello.platform, appVersion: hello.appVersion, enabled: hello.enabled,
+      ...(hello.systemInfo ? { systemInfo: hello.systemInfo } : {}),
       apiInstanceId: socket.apiInstanceId, connectionId: socket.connectionId,
       lastConnectedAt: sql<Date>`clock_timestamp()`, presenceUntil: presenceDeadline,
     };
@@ -83,7 +84,7 @@ export async function clearUserComputerPresence(db: Db, socket?: SocketIdentity)
 export async function listUserComputers(db: Db, userId: string) {
   return db.select({
     id: userComputers.id, name: userComputers.name, platform: userComputers.platform,
-    appVersion: userComputers.appVersion, lastConnectedAt: userComputers.lastConnectedAt,
+    appVersion: userComputers.appVersion, lastConnectedAt: userComputers.lastConnectedAt, systemInfo: userComputers.systemInfo,
     connected: sql<boolean>`coalesce(${userComputers.enabled} and ${userComputers.presenceUntil} > clock_timestamp(), false)`,
   }).from(userComputers).innerJoin(hostDeviceKeys, eq(hostDeviceKeys.id, userComputers.deviceId)).where(and(
     eq(userComputers.userId, userId), gt(hostDeviceKeys.expiresAt, sql`clock_timestamp()`),

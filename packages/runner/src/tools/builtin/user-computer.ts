@@ -1,6 +1,6 @@
 import {
   USER_COMPUTER_STOP_TOOL, UserComputerEditSchema, UserComputerPatchSchema, UserComputerDeleteSchema,
-  UserComputerMoveSchema, UserComputerFindSchema, UserComputerSearchSchema, UserComputerOutputSchema,
+  UserComputerMoveSchema, UserComputerFindSchema, UserComputerSearchSchema, UserComputerOutputSchema, userComputerDestinationSchema,
   UserComputerStopSchema, userComputerLineMode, userComputerScreenAudit,
   USER_COMPUTER_GUIDANCE, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_SCREEN_MAX_BYTES,
   UserComputerScreenCaptureArgsSchema, UserComputerScreenClickSchema, UserComputerScreenDragSchema,
@@ -136,8 +136,12 @@ async function* download(
   }
 }
 
-const fromArtifact = UserComputerDestinationSchema.extend({ artifactId: AttachmentSchema.shape.artifactId });
-const fromWorkspace = UserComputerDestinationSchema.extend({ botPath: UserComputerPathSchema.shape.path });
+const fromArtifact = UserComputerDestinationSchema.extend({
+  artifactId: AttachmentSchema.shape.artifactId.describe("UUID of the OwnBot artifact to copy, supplied in place of botPath."),
+});
+const fromWorkspace = userComputerDestinationSchema().extend({
+  botPath: UserComputerPathSchema.shape.path.describe("Path relative to the bot's workspace, up to 4096 characters, supplied in place of artifactId."),
+});
 
 async function stageWorkspaceFile(
   sandbox: NonNullable<AttachmentStorage["sandbox"]>, store: ArtifactStore, botPath: string,
@@ -292,7 +296,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       UserComputerScreenMoveSchema, (args) => ({ kind: "move_pointer", ...args })),
     defineTool({
       name: USER_COMPUTER_COMMAND_TOOL, surfaces, intent: "execute", recordsEffect: true,
-      description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home and the timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds. Supply only public environment values. Use my_computer_search or my_computer_find_files instead of shell grep or find. Pass background to return a processId after launch and use my_computer_command_output to poll it. Foreground commands return stdout, stderr, exit code and duration.`,
+      description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home. The timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds in the foreground and 12 hours in the background. Supply only public environment values. Use my_computer_search or my_computer_find_files instead of shell grep or find. Pass background to return a processId after launch and use my_computer_command_output to poll it. Foreground commands return stdout, stderr, exit code and duration.`,
       inputSchema: UserComputerCommandArgsSchema,
       describe: ({ command, cwd }, context) => ({
         computerId: context.userComputer?.id, command: redactCliOutput(command), cwd: redactCliOutput(cwd ?? "~"),

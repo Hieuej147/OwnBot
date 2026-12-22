@@ -31,6 +31,7 @@ wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 ignore = "=0.4.35"
+dirs = "=6.0.0"
 globset = "=0.4.22"
 regex = "=1.13.2"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }

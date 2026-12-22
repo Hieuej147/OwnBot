@@ -15,6 +15,7 @@ mod origin;
 mod pairing;
 mod patch;
 mod screen;
+mod system_info;
 mod tray;
 mod ui;
 mod updates;

@@ -35,6 +35,8 @@ The server resolves the key's user and their current role and resource grants on
 
 A native desktop app uses `GET /api/me/computers/connect` to upgrade with the same device bearer key. Send no cookie. Omit `Origin` or send the deployment's public origin. Use `UserComputerToServerSchema` and `UserComputerFromServerSchema` for text frames. Send `hello` first and wait for `hello-ack`. A ping result has `ok: true` and an `at` timestamp in Unix milliseconds. Messages are limited to 1 MiB. A fresh connection replaces an older socket for the same computer.
 
+Linux desktops can include `systemInfo` in `hello` with OS and session labels, home directory, shell, login name, and configured XDG user directories. The server saves these facts on the authenticated device's computer row. When the computer is connected, the owner's eligible bot turns receive these facts and can resolve localized names such as Downloads to the configured path.
+
 - `GET /api/me/computers` returns `UserComputerListSchema` for the current user.
 - `DELETE /api/me/computers/:id` removes a computer and revokes its linked device key (204). Invalid, missing, and unowned IDs use the hidden 404.
 - `GET /api/bots/:id/user-computer-grant` returns `UserComputerGrantSchema` for the current user. `PUT` accepts `{ enabled }` and returns the current grant. The grant defaults to off and is available to bot owners and members with access to an eligible bot.

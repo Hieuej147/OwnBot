@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { FakeArtifactStore } from "@ownbot/adapters";
 import { once } from "node:events";
-import { defaultPolicy, ExecutionIntentSchema, HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerListSchema, type UserComputerFrame } from "@ownbot/contracts";
+import { defaultPolicy, ExecutionIntentSchema, HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerListSchema, type UserComputerFrame, type UserComputerSystemInfo } from "@ownbot/contracts";
 import {
   artifacts, auditEvents, claimRunLease, clearUserComputerPresence, eligibleUserComputerRun, listUserComputers, createBot, createThread, hostBotGrants, runs, userComputerGrants, users, type Db,
 } from "@ownbot/db";
@@ -123,6 +123,45 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
     expect((await grant(member, { enabled: true, userId: owner })).status).toBe(400);
     expect(await (await grant(member, { enabled: true })).json()).toEqual({ enabled: true });
     expect(await (await grant(owner)).json()).toEqual({ enabled: false });
+  });
+
+  test("hello updates system facts only for the authenticated device", async () => {
+    const desktop = await device(owner);
+    const secondDesktop = await device(owner);
+    const otherDevice = await device(member);
+    const systemInfo: UserComputerSystemInfo = {
+      platform: "linux", os: "Sample Linux", desktop: "Sample Desktop", session: "x11",
+      user: "sample", home: "/var/home/sample", shell: "fish", folders: { downloads: "~/Descargas" },
+    };
+    const otherInfo = { ...systemInfo, folders: { downloads: "~/Other files" } };
+    async function register(key: string, info?: UserComputerSystemInfo) {
+      const live = await fixture.hello(key, info ? { systemInfo: info } : {});
+      if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Expected hello acknowledgement");
+      return live.result.computerId;
+    }
+    try {
+      const id = await register(desktop.key, systemInfo);
+      const secondId = await register(secondDesktop.key);
+      const otherId = await register(otherDevice.key, otherInfo);
+      const updated = { ...systemInfo, folders: { downloads: "~/Transferts" } };
+      for (const key of [secondDesktop.key, otherDevice.key]) {
+        const refused = await fixture.hello(key, { computerId: id, systemInfo: updated });
+        expect(await refused.closed).toEqual({ closed: 4404 });
+      }
+      const live = await fixture.hello(desktop.key, { computerId: id, systemInfo: updated });
+      expect(live.result).toEqual({ type: "hello-ack", computerId: id });
+      expect(await register(desktop.key)).toBe(id);
+      expect(await listUserComputers(db, owner)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id, systemInfo: updated }),
+        expect.objectContaining({ id: secondId, systemInfo: null }),
+      ]));
+      expect(await listUserComputers(db, member)).toContainEqual(expect.objectContaining({ id: otherId, systemInfo: otherInfo }));
+      expect((await listUserComputers(db, member)).map((row) => row.id)).not.toContain(id);
+    } finally {
+      for (const { key } of [desktop, secondDesktop, otherDevice]) {
+        await app.request("/api/me/devices/current", { method: "DELETE", headers: bearer(key) });
+      }
+    }
   });
 
   test("the worker pings a connected computer and audit stores only request scope", async () => {

@@ -124,6 +124,8 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
             Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope));
           const userComputer = computer && gateway ? {
             id: computer.id,
+            connected: computer.connected,
+            systemInfo: computer.systemInfo,
             gateway: {
               ...gateway,
               request: ((id, request, signal, input) => {

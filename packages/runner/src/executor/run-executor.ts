@@ -1,4 +1,5 @@
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
+import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
 import { getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
@@ -188,7 +189,7 @@ export interface RunExecutorDeps {
   /** Where CLI bots run their provider (SANDBOX_PROVIDER docker); absent, a CLI run cannot start one. */
   cliSandbox?: SandboxLifecycle;
   attachmentStorage?: AttachmentStorage;
-  userComputer?: { id: string; gateway: ReturnType<typeof userComputerForRun> };
+  userComputer?: { id: string; gateway: ReturnType<typeof userComputerForRun> } & UserComputerTurnState;
   cliOwner?: (actorId: string) => Promise<boolean>;
   /** What one run may write, whatever its runtime sends. Default: env (RUN_MAX_*). */
   frameGate?: FrameGateLimits;
@@ -301,9 +302,9 @@ export async function startRun(deps: RunExecutorDeps & { runs: RunRegistry }, in
 }
 
 /**
- * A runtime without a CLI session gets the memory block in its latest user message.
+ * A runtime without a CLI session gets turn context in its latest user message.
  */
-function withMemoryBlock(messages: RunMessage[], block: string | null): RunMessage[] {
+function withLatestUserContext(messages: RunMessage[], block: string | null): RunMessage[] {
   const last = messages.map((message) => message.role).lastIndexOf("user");
   if (!block || last < 0) return messages;
   return messages.map((message, index) => index === last ? { ...message, text: `${block}\n\n${message.text}` } : message);
@@ -1556,14 +1557,14 @@ function playRun(
           else if (remote && runInput.remoteContext) {
             const block = memoryContextBlock(null, memory.current);
             if (block) runInput.remoteContext.memory = block;
-          } else runInput.messages = withMemoryBlock(runInput.messages, memoryContextBlock(null, memory.current));
+          } else runInput.messages = withLatestUserContext(runInput.messages, memoryContextBlock(null, memory.current));
         }
         if (messagingSource && (!remote || remoteData?.has("memory") || messagingSource.routineIds.length > 0)) {
           // In-flight runs admitted before binding-specific threads can share a transcript.
           const memories = messagingSource.conversationKind === null ? [] : await listMessagingMemories(db, messagingSource);
           const block = messagingMemoryContextBlock(memories);
           if (runInput.cli) runInput.messagingMemoryBlock = block;
-          else runInput.messages = withMemoryBlock(runInput.messages, block);
+          else runInput.messages = withLatestUserContext(runInput.messages, block);
         }
         if (personalTask) {
           const updates = await listTaskUpdates(db, { userId: scope.userId, taskId: personalTask.id }, 12);
@@ -1573,13 +1574,23 @@ function playRun(
             !remote);
           if (runInput.cli || remote) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
-          } else runInput.messages = withMemoryBlock(runInput.messages, block);
+          } else runInput.messages = withLatestUserContext(runInput.messages, block);
         } else if (input.taskReports || (input.webChat && await isOrdinaryChatTurn(db, { ...scope, runId }))) {
           const block = input.taskReports?.context ?? taskReportsContext(await listTaskReports(db, scope, 6));
           if (block && (runInput.cli || remote)) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
           } else if (block && taskNotice) runInput.messages.push({ id: runId, role: "user", text: block });
-          else if (block) runInput.messages = withMemoryBlock(runInput.messages, block);
+          else if (block) runInput.messages = withLatestUserContext(runInput.messages, block);
+        }
+        const computerNote = userComputerTurnNote(deps.userComputer, offered);
+        if (computerNote) {
+          if (runInput.cli) {
+            runInput.turnInstruction = [runInput.turnInstruction, computerNote].filter(Boolean).join("\n\n");
+          } else if (runInput.messages.some(({ role }) => role === "user")) {
+            runInput.messages = withLatestUserContext(runInput.messages, computerNote);
+          } else {
+            runInput.messages.push({ id: runId, role: "user", text: computerNote });
+          }
         }
         await verifyLease?.(actionScope);
         // A run stopped before its runtime starts ends like a runtime that saw the stop. The abort

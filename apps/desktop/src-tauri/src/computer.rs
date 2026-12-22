@@ -52,6 +52,8 @@ enum ToServer {
         parity: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         screen: Option<bool>,
+        #[serde(rename = "systemInfo", skip_serializing_if = "Option::is_none")]
+        system_info: Option<Box<crate::system_info::SystemInfo>>,
     },
     Frame {
         id: String,
@@ -848,6 +850,7 @@ fn connect(
             commands: Some(true),
             parity: Some(true),
             screen: Some(true),
+            system_info: crate::system_info::collect().map(Box::new),
         },
     )
     .is_err()
