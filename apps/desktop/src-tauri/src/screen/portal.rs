@@ -33,6 +33,8 @@ pub(super) struct Portal {
     session: Session<RemoteDesktop>,
     connection: Connection,
     stream: u32,
+    pub(super) position: Option<(i32, i32)>,
+    pub(super) output: u32,
     pub(super) size: (i32, i32),
 }
 
@@ -59,6 +61,8 @@ impl Portal {
             session,
             connection,
             stream: 0,
+            output: 0,
+            position: None,
             size: (0, 0),
         })
     }
@@ -67,8 +71,8 @@ impl Portal {
         &mut self,
         restore: Option<&str>,
     ) -> Result<Option<String>, FileError> {
-        idle::single_output().await?;
-        let (stream, size, restore_token) = tokio::time::timeout(PORTAL_STEP, async {
+        let before = idle::layout().await?;
+        let (stream, size, position, restore_token) = tokio::time::timeout(PORTAL_STEP, async {
             let devices = DeviceType::KEYBOARD | DeviceType::POINTER;
             let select = SelectDevicesOptions::default()
                 .set_devices(devices)
@@ -103,6 +107,7 @@ impl Portal {
             Ok((
                 stream.pipe_wire_node_id(),
                 size,
+                stream.position(),
                 selected.restore_token().map(str::to_owned),
             ))
         })
@@ -110,6 +115,24 @@ impl Portal {
         .map_err(|_| FileError::PortalUnavailable)??;
         self.stream = stream;
         self.size = size;
+        self.position = position;
+        let layout = idle::layout().await?;
+        // Never infer the selected output from a different desktop after the picker closes.
+        if before != layout {
+            return Err(FileError::PortalUnavailable);
+        }
+        self.output = if layout.len() == 1 {
+            *layout.keys().next().ok_or(FileError::PortalUnavailable)?
+        } else {
+            let mut matches = layout
+                .iter()
+                .filter(|(_, m)| m.position == self.position && m.size == self.size);
+            let (&name, _) = matches.next().ok_or(FileError::PortalUnavailable)?;
+            if matches.next().is_some() {
+                return Err(FileError::PortalUnavailable);
+            }
+            name
+        };
         Ok(restore_token)
     }
 }
@@ -195,11 +218,80 @@ impl InputPortal for Portal {
     }
 }
 
+fn monitor_crop(
+    layout: &idle::Layout,
+    selected: u32,
+    width: u32,
+    height: u32,
+) -> Result<Option<super::Region>, FileError> {
+    let monitor = layout.get(&selected).ok_or(FileError::PortalUnavailable)?;
+    if layout.len() == 1 {
+        return Ok(None);
+    }
+    // Map shared logical edges identically, including negative desktop origins.
+    let axis = |horizontal: bool, pixels: u32| -> Result<(u32, u32), FileError> {
+        let edges = |m: &idle::Monitor| {
+            let (x, y) = m.position.ok_or(FileError::PortalUnavailable)?;
+            let (start, len) = if horizontal {
+                (x, m.size.0)
+            } else {
+                (y, m.size.1)
+            };
+            if len <= 0 {
+                return Err(FileError::PortalUnavailable);
+            }
+            Ok((i64::from(start), i64::from(start) + i64::from(len)))
+        };
+        let (start, end) = edges(monitor)?;
+        let (mut low, mut high) = (start, end);
+        for m in layout.values() {
+            let (a, b) = edges(m)?;
+            low = low.min(a);
+            high = high.max(b);
+        }
+        let project =
+            |v: i64| ((v - low) as f64 * f64::from(pixels) / (high - low) as f64).round() as u32;
+        let (a, b) = (project(start), project(end));
+        if a >= b || b > pixels {
+            return Err(FileError::PortalUnavailable);
+        }
+        Ok((a, b - a))
+    };
+    let (x, width) = axis(true, width)?;
+    let (y, height) = axis(false, height)?;
+    Ok(Some(super::Region {
+        x,
+        y,
+        width,
+        height,
+    }))
+}
+
+fn crop_image(
+    image: image::DynamicImage,
+    bounds: Option<super::Region>,
+) -> Result<image::DynamicImage, FileError> {
+    let Some(b) = bounds else { return Ok(image) };
+    if b.width == 0
+        || b.height == 0
+        || b.x
+            .checked_add(b.width)
+            .is_none_or(|end| end > image.width())
+        || b.y
+            .checked_add(b.height)
+            .is_none_or(|end| end > image.height())
+    {
+        return Err(FileError::PortalUnavailable);
+    }
+    Ok(image.crop_imm(b.x, b.y, b.width, b.height))
+}
+
 pub(super) async fn capture(
+    layout: idle::Layout,
+    selected: u32,
     max_size: u32,
     crop: Option<(Geometry, RegionMapping)>,
 ) -> Result<(Vec<u8>, Geometry), FileError> {
-    idle::single_output().await?;
     let screenshot = tokio::time::timeout(PORTAL_STEP, async {
         let connection = Connection::session()
             .await
@@ -219,7 +311,17 @@ pub(super) async fn capture(
         .filter(|url| url.scheme() == "file" && url.query().is_none() && url.fragment().is_none())
         .and_then(|url| url.to_file_path().ok())
         .ok_or(FileError::PortalUnavailable)?;
-    tokio::task::spawn_blocking(move || decode(path, max_size, crop))
+    let selection = idle::layout().await.and_then(|after| {
+        if !after.contains_key(&selected) {
+            return Err(FileError::PortalUnavailable);
+        }
+        // Discard a stale frame without ending control for an unrelated output change.
+        if after != layout {
+            return Err(FileError::InvalidData);
+        }
+        Ok((layout, selected))
+    });
+    tokio::task::spawn_blocking(move || decode(path, max_size, crop, selection))
         .await
         .map_err(|_| FileError::IoError)?
 }
@@ -228,6 +330,7 @@ fn decode(
     path: PathBuf,
     max_size: u32,
     crop: Option<(Geometry, RegionMapping)>,
+    selection: Result<(idle::Layout, u32), FileError>,
 ) -> Result<(Vec<u8>, Geometry), FileError> {
     let canonical = path.canonicalize()?;
     let temp_dirs = [
@@ -254,6 +357,9 @@ fn decode(
         limits.max_alloc = Some(192 * 1024 * 1024);
         reader.limits(limits);
         let image = reader.decode().map_err(|_| FileError::InvalidData)?;
+        let (layout, selected) = selection?;
+        let bounds = monitor_crop(&layout, selected, image.width(), image.height())?;
+        let image = crop_image(image, bounds)?;
         let (scaled, geometry) = prepare_image(image, max_size, crop)?;
         let mut png = io::Cursor::new(Vec::new());
         scaled
@@ -302,4 +408,113 @@ pub(super) fn prepare_image(
         screen_height,
     };
     Ok((image, geometry))
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::super::{Point, Region};
+    use super::*;
+    use idle::{Layout, Monitor};
+
+    fn monitor(x: i32, y: i32, w: i32, h: i32) -> Monitor {
+        Monitor {
+            position: Some((x, y)),
+            size: (w, h),
+        }
+    }
+
+    #[test]
+    fn side_by_side_outputs_share_an_edge() {
+        let layout = Layout::from([
+            (1, monitor(-1920, 0, 1920, 1080)),
+            (2, monitor(0, 0, 1920, 1080)),
+        ]);
+        for (id, x) in [(1, 0), (2, 1920)] {
+            assert_eq!(
+                monitor_crop(&layout, id, 3840, 1080).unwrap(),
+                Some(Region {
+                    x,
+                    y: 0,
+                    width: 1920,
+                    height: 1080
+                })
+            );
+        }
+        assert!(monitor_crop(&layout, 3, 3840, 1080).is_err());
+    }
+
+    #[test]
+    fn mixed_scale_with_vertical_offset() {
+        // A 1920x1080 panel at 1x and another at 1.5x, rendered at 1.5 pixels per logical unit.
+        let layout = Layout::from([
+            (1, monitor(0, 0, 1920, 1080)),
+            (2, monitor(1920, 240, 1280, 720)),
+        ]);
+        assert_eq!(
+            monitor_crop(&layout, 2, 4800, 1620).unwrap(),
+            Some(Region {
+                x: 2880,
+                y: 360,
+                width: 1920,
+                height: 1080
+            })
+        );
+        assert_eq!(
+            monitor_crop(&layout, 1, 4800, 1620).unwrap(),
+            Some(Region {
+                x: 0,
+                y: 0,
+                width: 2880,
+                height: 1620
+            })
+        );
+    }
+
+    #[test]
+    fn outside_crop_is_rejected() {
+        for x in [5, u32::MAX] {
+            assert!(crop_image(
+                image::DynamicImage::new_rgba8(10, 10),
+                Some(Region {
+                    x,
+                    y: 0,
+                    width: 6,
+                    height: 10
+                })
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn cropped_click_is_stream_local() {
+        let layout = Layout::from([
+            (1, monitor(0, 0, 800, 600)),
+            (2, monitor(800, 60, 640, 360)),
+        ]);
+        let bounds = monitor_crop(&layout, 2, 2160, 900).unwrap();
+        let image = crop_image(image::DynamicImage::new_rgba8(2160, 900), bounds).unwrap();
+        let (_, g) = prepare_image(image, 800, None).unwrap();
+        assert_eq!(
+            (g.screen_width, g.screen_height, g.width, g.height),
+            (960, 540, 800, 450)
+        );
+        assert_eq!(
+            g.point(Point { x: 400, y: 225 }, (640, 360)).unwrap(),
+            (320., 180.)
+        );
+    }
+
+    #[test]
+    fn single_output_keeps_original_image_geometry() {
+        let layout = Layout::from([(1, Monitor::default())]);
+        let bounds = monitor_crop(&layout, 1, 1280, 800).unwrap();
+        assert_eq!(bounds, None);
+        let image = crop_image(image::DynamicImage::new_rgba8(1280, 800), bounds).unwrap();
+        let (_, g) = prepare_image(image, 640, None).unwrap();
+        assert_eq!(
+            (g.screen_width, g.screen_height, g.width, g.height),
+            (1280, 800, 640, 400)
+        );
+    }
 }

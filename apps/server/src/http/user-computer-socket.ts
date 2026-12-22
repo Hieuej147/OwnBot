@@ -160,7 +160,9 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           if (signal.aborted) return;
           if (stopped.signal.aborted) return { type: "error", code: stopCode };
           return new Promise((resolve) => {
-            waitingTimer = setTimeout(() => finish({ type: "error", code: "timeout" }), REQUEST_TIMEOUT_MS);
+            // A first capture on a multi-monitor desktop can include local approval and two portal dialogs.
+            const timeout = request.type === "screen.capture" && message.type === "request" ? 255_000 : REQUEST_TIMEOUT_MS;
+            waitingTimer = setTimeout(() => finish({ type: "error", code: "timeout" }), timeout);
             const abort = () => finish(signal.aborted ? undefined : { type: "error", code: stopCode });
             const finish = (frame: UserComputerFrame | undefined) => {
               clearTimeout(waitingTimer);

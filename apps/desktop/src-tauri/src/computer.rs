@@ -108,6 +108,8 @@ pub(crate) enum Request {
     Ping,
     #[serde(rename = "screen.capture", rename_all = "camelCase")]
     ScreenCapture {
+        bot_name: Option<String>,
+        confirm: Option<bool>,
         run_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         max_size: Option<u32>,
@@ -611,12 +613,27 @@ impl Pending {
                 let job = async {
                     match request {
                         Request::ScreenCapture {
+                            bot_name,
+                            confirm,
                             run_id,
                             max_size,
                             region,
                         } => {
-                            screen::capture(&app, run_id, max_size, region, &mut rx, &tx, cancelled)
-                                .await
+                            screen::capture(
+                                &app,
+                                screen::CaptureRequest {
+                                    id: request_id,
+                                    bot_name,
+                                    confirm,
+                                    run_id,
+                                    max_size,
+                                    region,
+                                },
+                                &mut rx,
+                                &tx,
+                                cancelled,
+                            )
+                            .await
                         }
                         Request::ScreenInput(request) => {
                             screen::input(&app, request_id, request, &mut rx, &tx, cancelled).await

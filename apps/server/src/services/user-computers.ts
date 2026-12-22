@@ -100,9 +100,10 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
           else yield* connection.request({ type: "screen.watch", runId: scope.runId }, signal);
           return;
         }
-        const screenGrant = request?.type === "screen.input" && eligible
+        const screenAction = request?.type === "screen.input" || request?.type === "screen.capture";
+        const screenGrant = screenAction && eligible
           ? await userComputerCommandGrant(db, scope) : undefined;
-        if (!eligible || (request?.type === "screen.input" && !screenGrant)) {
+        if (!eligible || (screenAction && !screenGrant)) {
           if (request) await auditUserComputerRequest(db, scope, computerId, request, "denied", 0);
           yield { type: "error", code: "denied" };
           return;
@@ -132,17 +133,16 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
         const session = request.type === "screen.input" || request.type === "screen.capture"
           ? watchScreen(scope, computerId, connection) : undefined;
         const stopScreen = () => { void session?.close().catch(() => {}); };
-        if (request.type === "screen.input") signal.addEventListener("abort", stopScreen, { once: true });
+        if (screenAction) signal.addEventListener("abort", stopScreen, { once: true });
         try {
           if (signal.aborted) {
-            if (request.type === "screen.input") stopScreen();
+            if (screenAction) stopScreen();
             return;
           }
           const owner = { userId: scope.userId, botId: scope.botId };
           const desktopRequest = request.type === "command.output" || request.type === "command.stop"
             ? { ...request, owner }
-            : request.type === "screen.input" ? { ...request, ...screenGrant!, runId: scope.runId }
-            : request.type === "screen.capture" ? { ...request, runId: scope.runId }
+            : request.type === "screen.input" || request.type === "screen.capture" ? { ...request, ...screenGrant!, runId: scope.runId }
             : request;
           for await (const frame of connection.request(desktopRequest, signal, tracked)) {
             if (frame.type === "data") {
@@ -157,7 +157,7 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
           }
         } finally {
           signal.removeEventListener("abort", stopScreen);
-          if (!recorded && request.type === "screen.input") stopScreen();
+          if (!recorded && screenAction) stopScreen();
           if (!recorded) await auditUserComputerRequest(db, scope, computerId, request, signal.aborted ? "cancelled" : "failed", bytes);
         }
       }

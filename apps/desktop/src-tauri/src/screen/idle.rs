@@ -23,6 +23,10 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 
 use super::{IdleSource, Reason, Run};
 use crate::{files::FileError, Desktop};
+use wayland_client::protocol::wl_output::WlOutput;
+use wayland_protocols::xdg::xdg_output::zv1::client::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1 as output,
+};
 
 const IDLE_MS: u32 = 1500;
 const INJECTION_GRACE: Duration = Duration::from_millis(120);
@@ -32,6 +36,7 @@ const ACTIVITY_SLACK: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Events {
+    layout: Layout,
     resumed: bool,
     /// The latest idle state the compositor reported in this batch, true when idle.
     idle: Option<bool>,
@@ -77,23 +82,76 @@ fn globals() -> Result<(GlobalList, EventQueue<Events>), FileError> {
     registry_queue_init::<Events>(&connection).map_err(|_| FileError::PortalUnavailable)
 }
 
-fn one_monitor(globals: &GlobalList) -> bool {
+delegate_noop!(Events: ignore WlOutput);
+delegate_noop!(Events: ignore ZxdgOutputManagerV1);
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Monitor {
+    pub position: Option<(i32, i32)>,
+    pub size: (i32, i32),
+}
+
+pub(super) type Layout = std::collections::BTreeMap<u32, Monitor>;
+
+impl Dispatch<output::ZxdgOutputV1, u32> for Events {
+    fn event(
+        state: &mut Self,
+        _: &output::ZxdgOutputV1,
+        event: output::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let monitor = state.layout.entry(*name).or_default();
+        match event {
+            output::Event::LogicalPosition { x, y } => monitor.position = Some((x, y)),
+            output::Event::LogicalSize { width, height } => monitor.size = (width, height),
+            _ => {}
+        }
+    }
+}
+
+fn outputs(globals: &GlobalList) -> Vec<u32> {
     globals.contents().with_list(|list| {
         list.iter()
             .filter(|global| global.interface == "wl_output")
-            .count()
-            == 1
+            .map(|g| g.name)
+            .collect()
     })
 }
 
-pub(super) async fn single_output() -> Result<(), FileError> {
+pub(super) async fn layout() -> Result<Layout, FileError> {
     tokio::time::timeout(
         Duration::from_secs(2),
         tokio::task::spawn_blocking(|| {
-            if !one_monitor(&globals()?.0) {
+            let (globals, mut queue) = globals()?;
+            let names = outputs(&globals);
+            if let [name] = names.as_slice() {
+                return Ok(Layout::from([(*name, Monitor::default())]));
+            }
+            let qh = queue.handle();
+            let manager = globals
+                .bind::<ZxdgOutputManagerV1, _, _>(&qh, 1..=2, ())
+                .map_err(|_| FileError::PortalUnavailable)?;
+            let mut events = Events::default();
+            for &name in &names {
+                let wl = globals.registry().bind::<WlOutput, _, _>(name, 1, &qh, ());
+                manager.get_xdg_output(&wl, &qh, name);
+            }
+            queue
+                .roundtrip(&mut events)
+                .map_err(|_| FileError::PortalUnavailable)?;
+            if names.is_empty()
+                || names != outputs(&globals)
+                || events.layout.len() != names.len()
+                || events
+                    .layout
+                    .values()
+                    .any(|m| m.position.is_none() || m.size.0 <= 0 || m.size.1 <= 0)
+            {
                 return Err(FileError::PortalUnavailable);
             }
-            Ok(())
+            Ok(events.layout)
         }),
     )
     .await
@@ -149,6 +207,7 @@ impl Drop for Animation {
 pub(super) struct Watcher {
     stop: Arc<AtomicBool>,
     last_injection: Stamp,
+    pub(super) available: bool,
 }
 
 impl IdleSource for Watcher {
@@ -171,10 +230,15 @@ impl Drop for Watcher {
 }
 
 impl Watcher {
-    pub(super) async fn start(app: AppHandle, run: Arc<Run>) -> Result<Option<Self>, FileError> {
-        let watcher = Self {
+    pub(super) async fn start(
+        app: AppHandle,
+        run: Arc<Run>,
+        selected: u32,
+    ) -> Result<Self, FileError> {
+        let mut watcher = Self {
             stop: Arc::default(),
             last_injection: Arc::default(),
+            available: false,
         };
         let stop = watcher.stop.clone();
         let stamp = watcher.last_injection.clone();
@@ -182,7 +246,7 @@ impl Watcher {
         thread::Builder::new()
             .name("ownbot-wayland-idle".into())
             .spawn(move || {
-                let result = watch(&stop, &stamp, ready);
+                let result = watch(selected, &stop, &stamp, ready);
                 if let Some(reason) = result {
                     run.stop(reason);
                     tauri::async_runtime::spawn(async move {
@@ -197,23 +261,25 @@ impl Watcher {
             .await
             .map_err(|_| FileError::PortalUnavailable)?
             .map_err(|_| FileError::PortalUnavailable)??;
-        Ok(available.then_some(watcher))
+        watcher.available = available;
+        Ok(watcher)
     }
 }
 
 fn watch(
+    selected: u32,
     stop: &AtomicBool,
     stamp: &Stamp,
     ready: oneshot::Sender<Result<bool, FileError>>,
 ) -> Option<Reason> {
     let setup = (|| {
         let (globals, queue) = globals()?;
-        if !one_monitor(&globals) {
+        if !outputs(&globals).contains(&selected) {
             return Err(FileError::PortalUnavailable);
         }
         let qh = queue.handle();
         let Ok(notifier) = globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=2, ()) else {
-            return Ok(None);
+            return Ok((globals, queue, None));
         };
         let seat = globals
             .bind::<WlSeat, _, _>(&qh, 1..=1, ())
@@ -226,15 +292,15 @@ fn watch(
             notifier.get_idle_notification(IDLE_MS, &seat, &qh, ())
         };
         queue.flush().map_err(|_| FileError::PortalUnavailable)?;
-        Ok(Some((globals, queue, notification)))
+        Ok((globals, queue, Some(notification)))
     })();
     let (globals, mut queue, _notification) = match setup {
-        Ok(Some(watcher)) => {
-            ready.send(Ok(true)).ok()?;
+        Ok(watcher) => {
+            ready.send(Ok(watcher.2.is_some())).ok()?;
             watcher
         }
-        other => {
-            let _ = ready.send(other.map(|_| false));
+        Err(error) => {
+            let _ = ready.send(Err(error));
             return None;
         }
     };
@@ -247,7 +313,7 @@ fn watch(
                 Err(_) => return Some(Reason::PortalUnavailable),
             }
         }
-        if queue.dispatch_pending(&mut events).is_err() || !one_monitor(&globals) {
+        if queue.dispatch_pending(&mut events).is_err() || !outputs(&globals).contains(&selected) {
             return Some(Reason::PortalUnavailable);
         }
         let mut injection = stamp.lock().unwrap();
@@ -276,6 +342,7 @@ mod tests {
         let watcher = Watcher {
             stop: Arc::default(),
             last_injection: Arc::default(),
+            available: false,
         };
         let now = Instant::now();
         assert_eq!(

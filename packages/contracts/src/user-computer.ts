@@ -290,7 +290,7 @@ export const UserComputerWorkerRequestSchema = z.discriminatedUnion("type", [
 export const UserComputerRequestSchema = z.discriminatedUnion("type", [
   ...commonRequests, commandRun.extend({ confirm: z.boolean(), botName: name, owner: owner.optional() }),
   commandOutput.extend({ owner }), commandStop.extend({ owner }),
-  screenCapture.extend({ runId: id }),
+  screenCapture.extend({ runId: id, confirm: z.boolean(), botName: name }),
   screenInput.extend({ runId: id, confirm: z.boolean(), botName: name }),
   screenEnd.extend({ runId: id }), screenWatch.extend({ runId: id }),
 ]).refine((input) => validRequest(input) &&

@@ -34,7 +34,8 @@ export class UserComputerError extends Error {
       checksum_mismatch: "The file transfer failed its size or checksum check.",
       user_took_over: "Screen control ended because the person used their computer.",
       portal_denied: "The desktop portal declined screen access.",
-      portal_unavailable: "Screen access requires a supported Wayland session and a single monitor.",
+      portal_unavailable:
+        "Screen access requires a supported Wayland session. Choose a monitor when OwnBot asks.",
       timeout: "Your computer did not answer.",
       unavailable: "The computer connection service is unavailable.",
     }[code]);

@@ -165,7 +165,7 @@ The `computer_act` action `{ "kind": "open_app", "app": "writer", "path": "/work
 
 ## Paired computer screen access
 
-The desktop screen relay advertises `screen: true` in its hello. The host supplies the authorized run ID for `screen.capture` and `screen.input` and includes local approval metadata with input. Captures send acknowledged `screen.image.chunk` frames followed by `screen.image` with the PNG byte count and both screenshot and screen dimensions. Input may send acknowledged `screen.session` waiting and active frames before its terminal result. The run can observe the session ending with `screen.watch` and close it with `screen.end`.
+The desktop screen relay advertises `screen: true` in its hello. The host supplies the authorized run ID for `screen.capture` and `screen.input` and includes local approval metadata with input and capture, so a multi-monitor capture can start control. Captures send acknowledged `screen.image.chunk` frames followed by `screen.image` with the PNG byte count and both screenshot and screen dimensions. Input may send acknowledged `screen.session` waiting and active frames before its terminal result. The run can observe the session ending with `screen.watch` and close it with `screen.end`.
 
 `screen.capture` accepts an optional integer `maxSize` from 640 to 1568 pixels. The desktop defaults to 1280 and preserves the aspect ratio without upscaling. An optional `region` with integer `x`, `y`, `width`, and `height` must fit within the latest full screenshot for the run. The desktop crops the native-resolution capture before resizing it. The `screen.image` reply for a crop adds `region.bounds` with the requested rectangle and `region.fullWidth` and `region.fullHeight` with the reference dimensions.
 

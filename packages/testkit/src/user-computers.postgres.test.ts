@@ -464,7 +464,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
       const images = collect(capture);
       const taking = await captureRequest;
       if (taking.type !== "request") throw new Error("Expected capture");
-      expect(taking.request).toEqual({ ...capture, runId: scope.runId });
+      expect(taking.request).toEqual({ ...capture, runId: scope.runId, botName: bot.name, confirm: true });
       const imageAck = nextMessage();
       send(taking.id, { type: "screen.image.chunk", seq: 0, chunk: png });
       expect(await imageAck).toEqual({ type: "ack", id: taking.id, seq: 0 });

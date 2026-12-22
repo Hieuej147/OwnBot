@@ -232,6 +232,7 @@ enum Event {
 
 struct Run {
     geometry: Mutex<Option<Geometry>>,
+    image_output: Mutex<Option<u32>>,
     screen_slot: AsyncMutex<()>,
     stopped: watch::Sender<Option<Reason>>,
     approved: AtomicBool,
@@ -241,6 +242,7 @@ impl Default for Run {
     fn default() -> Self {
         Self {
             geometry: Mutex::new(None),
+            image_output: Mutex::new(None),
             screen_slot: AsyncMutex::new(()),
             stopped: watch::channel(None).0,
             approved: AtomicBool::new(false),
@@ -410,11 +412,56 @@ async fn wait_for_stop(receiver: &mut watch::Receiver<Option<Reason>>) -> Reason
     }
 }
 
+async fn open_control(
+    app: &AppHandle,
+    run: &Arc<Run>,
+    current: &mut Option<Active>,
+    opening: &mut Option<portal::Portal>,
+) -> Result<(), FileError> {
+    if current.is_none() {
+        let desktop = app.state::<Desktop>();
+        let screen = &desktop.screen;
+        *opening = Some(portal::Portal::create().await?);
+        let portal = opening.as_mut().unwrap();
+        let saved = desktop.config.get().screen_restore_token;
+        let token = portal.start(saved.as_deref()).await?;
+        if let Some(token) = token {
+            let _ = desktop
+                .config
+                .change(|config| config.screen_restore_token = Some(token));
+        }
+        let watcher = idle::Watcher::start(app.clone(), run.clone(), portal.output).await?;
+
+        *current = Some(Active {
+            run: run.clone(),
+            control: Control::new(opening.take().unwrap(), Some(watcher)),
+        });
+        screen.active.store(true, Ordering::Release);
+        tray::screen(app);
+        notice(app, "A bot started controlling the screen");
+    }
+    Ok(())
+}
+
+pub(crate) struct CaptureRequest {
+    pub id: String,
+    pub bot_name: Option<String>,
+    pub confirm: Option<bool>,
+    pub run_id: String,
+    pub max_size: Option<u32>,
+    pub region: Option<Region>,
+}
+
 pub(crate) async fn capture(
     app: &AppHandle,
-    run_id: String,
-    max_size: Option<u32>,
-    region: Option<Region>,
+    CaptureRequest {
+        id,
+        bot_name,
+        confirm,
+        run_id,
+        max_size,
+        region,
+    }: CaptureRequest,
     rx: &mut mpsc::Receiver<Input>,
     tx: &mpsc::Sender<Frame>,
     cancelled: oneshot::Receiver<()>,
@@ -426,7 +473,11 @@ pub(crate) async fn capture(
     let state = app.state::<Desktop>();
     let run = state.screen.run(&run_id)?;
     let mut stopped = run.stopped.subscribe();
+    let mut opening = None;
+    let mut current = None;
     let capture = async {
+        current = Some(state.screen.current.lock().await);
+        let active = current.as_mut().unwrap();
         let _screen_slot = run.screen_slot.lock().await;
         let crop = {
             let full = *run.geometry.lock().unwrap();
@@ -437,7 +488,33 @@ pub(crate) async fn capture(
                 })
                 .transpose()?
         };
-        let (png, geometry) = portal::capture(max_size, crop).await?;
+        let mut layout = idle::layout().await?;
+        if layout.len() > 1 && active.is_none() {
+            let name = bot_name
+                .filter(|n| !n.trim().is_empty() && n.encode_utf16().count() <= 80)
+                .ok_or(FileError::Denied)?;
+            if run.needs_approval(confirm.unwrap_or(true)) {
+                if !commands::screen_approval(app, id, name).await {
+                    run.stop(Reason::Denied);
+                    return Err(FileError::Denied);
+                }
+                run.approved.store(true, Ordering::Release);
+            }
+            open_control(app, &run, active, &mut opening).await?;
+            layout = idle::layout().await?;
+        }
+        let selected = match active.as_ref() {
+            Some(session) if Arc::ptr_eq(&session.run, &run) => session.control.portal.output,
+            _ if layout.len() == 1 => *layout.keys().next().unwrap(),
+            _ => return Err(FileError::Denied),
+        };
+        if !layout.contains_key(&selected) {
+            return Err(FileError::PortalUnavailable);
+        }
+        if crop.is_some() && *run.image_output.lock().unwrap() != Some(selected) {
+            return Err(FileError::InvalidData);
+        }
+        let (png, geometry) = portal::capture(layout, selected, max_size, crop).await?;
         for (seq, bytes) in png.chunks(files::CHUNK).enumerate() {
             progress(
                 rx,
@@ -451,6 +528,7 @@ pub(crate) async fn capture(
             .await?;
         }
         if crop.is_none() {
+            *run.image_output.lock().unwrap() = Some(selected);
             *run.geometry.lock().unwrap() = Some(geometry);
         }
         notice(app, "A bot took a screenshot");
@@ -463,12 +541,31 @@ pub(crate) async fn capture(
             region: crop.map(|(_, mapping)| mapping),
         })
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = cancelled => Err(FileError::Denied),
         reason = wait_for_stop(&mut stopped) => Err(stop_error(reason)),
         result = capture => result,
+    };
+    if let Some(mut portal) = opening {
+        portal.close().await;
     }
+    if matches!(
+        result,
+        Err(FileError::PortalUnavailable | FileError::Denied | FileError::PortalDenied)
+    ) {
+        if let Some(mut current) = current {
+            if current.as_ref().is_some_and(|a| Arc::ptr_eq(&a.run, &run)) {
+                run.stop(match &result {
+                    Err(FileError::PortalUnavailable) => Reason::PortalUnavailable,
+                    Err(FileError::PortalDenied) => Reason::PortalDenied,
+                    _ => Reason::Stopped,
+                });
+                state.screen.close(app, &mut current, &run).await;
+            }
+        }
+    }
+    result
 }
 
 fn stop_error(reason: Reason) -> FileError {
@@ -525,40 +622,18 @@ pub(crate) async fn input(
             }
             run.approved.store(true, Ordering::Release);
         }
-        if opened {
-            opening = Some(portal::Portal::create().await?);
-            let portal = opening.as_mut().unwrap();
-            let saved = desktop.config.get().screen_restore_token;
-            let token = portal.start(saved.as_deref()).await?;
-            if let Some(token) = token {
-                let _ = desktop
-                    .config
-                    .change(|config| config.screen_restore_token = Some(token));
-            }
-            let watcher = idle::Watcher::start(app.clone(), run.clone()).await?;
-            if !geometry.agrees_with(portal.size) {
-                return Err(FileError::PortalUnavailable);
-            }
-            *current = Some(Active {
-                run: run.clone(),
-                control: Control::new(opening.take().unwrap(), watcher),
-            });
-            screen.active.store(true, Ordering::Release);
-            tray::screen(app);
-            notice(app, "A bot started controlling the screen");
-        }
+        open_control(app, &run, &mut current, &mut opening).await?;
         let control = &mut current.as_mut().unwrap().control;
-        if !geometry.agrees_with(control.portal.size) {
+        if *run.image_output.lock().unwrap() != Some(control.portal.output)
+            || !geometry.agrees_with(control.portal.size)
+        {
             return Err(FileError::PortalUnavailable);
         }
-        let reason = if control.idle.is_none() {
-            if !opened {
-                idle::single_output().await?;
-            }
-            Some(Reason::UserTakeoverUnavailable)
-        } else {
-            None
-        };
+        let reason = (!control
+            .idle
+            .as_ref()
+            .is_some_and(|watcher| watcher.available))
+        .then_some(Reason::UserTakeoverUnavailable);
         progress(
             rx,
             tx,
