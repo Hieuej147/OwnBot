@@ -1,3 +1,4 @@
+import { queryKeys } from "@ownbot/client-core";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -8,6 +9,7 @@ import { TooltipProvider } from "../ui/tooltip.tsx";
 import AppSidebar from "./app-sidebar.tsx";
 
 vi.mock("../bots/bot-avatar", () => ({ Avatar: () => createElement("span", { "data-avatar": true }) }));
+vi.mock("../../lib/theme/use-theme", () => ({ useTheme: () => ({ theme: "light", toggleTheme: vi.fn() }) }));
 notifyManager.setScheduler(queueMicrotask);
 
 const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
@@ -74,4 +76,17 @@ test("the + menu at the top makes a bot or a group", async () => {
   await click(root.querySelector<HTMLElement>('button[aria-label="New bot or group"]')!);
   await click(item("New bot"));
   expect(calls).toEqual({ newBot: 1, newGroup: 1 });
+});
+
+test.each(["providers", "single_user"])("account menu sign-out visibility in %s mode", async (mode) => {
+  // Imported here: loading the menu before the browser globals are stubbed breaks Base UI menus.
+  const { default: UserMenu } = await import("./user-menu.tsx");
+  client = new QueryClient();
+  client.setQueryData(queryKeys.authConfig, { mode, providers: [] });
+  mounted = await mount(createElement(QueryClientProvider, { client }, createElement(UserMenu, {
+    label: "Member", isAdmin: false, onSettings: vi.fn(), onAdmin: vi.fn(),
+  })));
+  await click(mounted.container.querySelector<HTMLElement>('button[aria-label="Account menu"]')!);
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+  expect(items).toEqual(mode === "providers" ? ["Settings", "Dark theme", "Sign out"] : ["Settings", "Dark theme"]);
 });
