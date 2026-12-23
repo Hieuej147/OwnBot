@@ -291,7 +291,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
    */
   const pending = new Set<Promise<unknown>>();
   let agentVersion: string | undefined;
-  const launch: CliRunAccess["launch"] = (args, launchSignal, relay) => new Promise((resolve, reject) => {
+  const launch: CliRunAccess["launch"] = (args, launchSignal, relay, timings) => new Promise((resolve, reject) => {
     if (!sandbox) {
       reject(new SandboxUnavailableError());
       return;
@@ -306,6 +306,12 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
           skills, agentVersion, waitMs, runLease: lease, lane,
+          onProvisioned(ensureMs, fresh) {
+            if (timings && timings.ensureMs === undefined) {
+              timings.ensureMs = ensureMs;
+              timings.warm = !fresh;
+            }
+          },
           onAdmissionWait(waiting) {
             if (waiting) resumeIdle = waitForComputer?.();
             else { resumeIdle?.(); resumeIdle = undefined; }
@@ -324,9 +330,13 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             });
           };
           try {
+            // A running computer is reused without provisioning, so no ensure time was reported.
+            if (timings) timings.warm ??= true;
+            const spawnStart = performance.now();
             const stdio = await provider.openAgentStdio(computer, { profile: sandbox.provider, args, ...(relay ? { relay: true } : {}) }, permit, context);
             keepAgentAlive?.(stdio);
             const process = await openProviderProcess(stdio, relay);
+            if (timings) timings.spawnMs ??= Math.round(performance.now() - spawnStart);
             opened = true;
             // A retry can claim the computer as soon as this launch has released it.
             resolve({ ...process, exited: process.exited.then(async (code) => {

@@ -9,7 +9,9 @@ export type SupervisorLogEvent =
   | { event: "supervisor.skills_volume_cleanup_failed" | "supervisor.provider_config_volume_cleanup_failed"; botId: string }
   | { event: "supervisor.proxy_started"; botId: string; generation: number; egressRevision: number; hosts: number }
   | { event: "supervisor.computer_replaced"; botId: string; from: number; to: number }
-  | { event: "supervisor.computer_not_ready" | "supervisor.desktop_not_ready" | "supervisor.computer_started" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }
+  | { event: "supervisor.desktop_attached" | "supervisor.desktop_not_ready"; botId: string; generation: number; desktopMs: number }
+  | { event: "supervisor.computer_started"; botId: string; generation: number; fresh: boolean; proxyMs: number; volumesMs: number; containerMs: number; readyMs: number; totalMs: number }
+  | { event: "supervisor.computer_not_ready" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }
   | { event: `provider.${"install" | "update" | "rollback"}`; provider: string; outcome: "requested" | "completed" | "failed"; version?: string | null; stage?: string | undefined };
 
 /** The run an event is about. */
@@ -30,6 +32,7 @@ interface ActionRef {
  * redacted) and run.internal_error's / run.provider_failed's `message`/`stack` (filtered at the callsite, then redacted).
  */
 export type ServerLogEvent =
+  | { event: "run.provider_timings"; runId: string; botId?: string; provider: string; ensureMs?: number; spawnMs?: number; warm?: boolean; firstOutputMs?: number }
   | SupervisorLogEvent
   | { event: "queue.reconcile_failed" }
   | { event: "queue.message" | "queue.failed"; level: string }

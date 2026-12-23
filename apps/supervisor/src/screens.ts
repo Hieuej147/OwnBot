@@ -85,6 +85,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
     const endpoint = await target(claim);
     // A request that fails its own checks never starts a desktop.
     if (!endpoint || !accept(endpoint)) return null;
+    const start = now();
     let pending = starting.get(endpoint.instance);
     if (!pending) {
       // Registered before the first await, so a concurrent caller cannot start a second desktop.
@@ -95,7 +96,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       starting.set(instance, pending);
     }
     if (!await pending) {
-      logEvent({ event: "supervisor.desktop_not_ready", botId: claim.botId, generation: claim.generation });
+      logEvent({ event: "supervisor.desktop_not_ready", desktopMs: Math.max(0, Math.round(now() - start)), botId: claim.botId, generation: claim.generation });
       return null;
     }
     return claimIsCurrent(claim) ? endpoint : null;

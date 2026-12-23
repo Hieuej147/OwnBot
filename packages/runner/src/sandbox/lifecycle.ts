@@ -38,6 +38,7 @@ type RunScope<T = never> = ComputerScope & {
   /** Optional deadline override for a caller with a shorter or longer operation budget. */
   waitMs?: number;
   lane?: ComputerSessionLane;
+  onProvisioned?: (ensureMs: number, fresh: boolean) => void;
   onAdmissionWait?: (waiting: boolean) => void;
   resource?: {
     name: ComputerResource;
@@ -265,6 +266,7 @@ export function createSandboxLifecycle(options: {
         carriedOut: true, target: { computerGeneration: String(row.generation) },
       })).id };
       provisioning = true;
+      const ensureStart = performance.now();
       computer = await provider.provision({
         botId: scope.botId, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation: row.generation, fence,
         ...(bot.userId !== scope.userId ? { sharedWorkspace: true } : {}),
@@ -278,6 +280,7 @@ export function createSandboxLifecycle(options: {
           skills: pinned.map(({ slug, revisionId, contentDigest, content, files }) => ({ slug, revisionId, contentDigest, content, files })),
         } } : {}),
       }, permit, context);
+      run?.onProvisioned?.(Math.round(performance.now() - ensureStart), computer.fresh);
       // The ref is stored before anything else can fail: a crash after this still knows what to remove.
       if (boot && !(await recordBotComputer(db, { ...where, state: "running", providerRef: computer.providerRef,
         sessionCapacity: computer.sessionCapacity ?? null, now: now() }))) throw new Error("the computer claim was lost");

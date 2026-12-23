@@ -548,3 +548,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
   });
   return server;
 }
+
+export function readyFields(offline: boolean, uptimeSeconds: number) {
+  return { offline, bootMs: Math.round(uptimeSeconds * 1000) };
+}

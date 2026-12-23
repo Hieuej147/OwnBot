@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { ComputerHealthSchema } from "../../../packages/contracts/src/sandbox.ts";
+import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { desktopKey } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
 import { DESKTOP_START_TIMEOUT_MS } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import type { DockerEngine } from "./engine.ts";
@@ -53,6 +54,12 @@ export const attachDesktop: DesktopAttach = async (origin, token) => {
  * A computer whose desktop fails to attach exits, so a later ensure replaces it.
  */
 export async function startDesktop(engine: DockerEngine, config: SupervisorConfig, target: DesktopTarget, attach: DesktopAttach = attachDesktop): Promise<boolean> {
+  const start = performance.now();
   await engine.startDesktop(target.container, desktopKey(target.token), desktopCloseKey(config, target.botId, target.ownerKey, target.generation));
-  return attach(target.origin, target.token);
+  const attached = await attach(target.origin, target.token);
+  if (attached) logEvent({
+    event: "supervisor.desktop_attached", botId: target.botId, generation: target.generation,
+    desktopMs: Math.round(performance.now() - start),
+  });
+  return attached;
 }
