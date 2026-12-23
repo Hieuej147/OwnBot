@@ -142,15 +142,17 @@ export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, 
         editable={!disabled && !sending} submitMode="none" placeholderTextColorClassName="accent-muted-foreground"
         className="max-h-36 min-h-11 flex-1 px-2.5 py-2.5 text-base text-foreground" />
       {voice && dictation && !running && <DictationButton dictation={dictation} disabled={disabled} />}
-      <Pressable accessibilityRole="button" disabled={cannotSend} accessibilityLabel={running ? "Queue message" : "Send"} testID="chat-send"
-        accessibilityState={{ disabled: cannotSend }} onPress={() => { void send(); }} className={button}>
-        <Icon name="send" className="text-primary-foreground" />
-      </Pressable>
-      {running && <Pressable accessibilityRole="button" accessibilityLabel="Stop" accessibilityState={{ disabled: !canStop }}
-        testID={canStop ? "chat-stop" : "chat-stop-pending"} onPress={stop} disabled={!canStop}
-        className={button}>
-        <Icon name="stop" className="text-primary-foreground" size={20} />
-      </Pressable>}
+      {/* One button: Stop while a reply runs and nothing is typed; typing turns it back into Send (queued). */}
+      {running && empty && !uploads.files.length
+        ? <Pressable key="stop" accessibilityRole="button" accessibilityLabel="Stop" accessibilityState={{ disabled: !canStop }}
+          testID={canStop ? "chat-stop" : "chat-stop-pending"} onPress={stop} disabled={!canStop}
+          className={button}>
+          <Icon name="stop" className="text-primary-foreground" size={20} />
+        </Pressable>
+        : <Pressable key="send" accessibilityRole="button" disabled={cannotSend} accessibilityLabel={running ? "Queue message" : "Send"} testID="chat-send"
+          accessibilityState={{ disabled: cannotSend }} onPress={() => { void send(); }} className={button}>
+          <Icon name="send" className="text-primary-foreground" />
+        </Pressable>}
     </View>
   </View>;
 }

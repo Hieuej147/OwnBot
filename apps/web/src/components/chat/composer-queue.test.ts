@@ -248,6 +248,19 @@ async function startLocal() {
   await settled(() => calls[0]!.admit());
 }
 
+test("one button stops a running reply and turns into queueing when the person types", async () => {
+  await startLocal();
+  const labelled = (name: string) => mounted!.container.querySelector(`button[aria-label="${name}"]`);
+  await vi.waitFor(() => expect(labelled("Stop generating")).not.toBeNull());
+  expect(labelled("Queue message")).toBeNull();
+  await typeText("later");
+  await vi.waitFor(() => expect(labelled("Queue message")).not.toBeNull());
+  expect(labelled("Stop generating")).toBeNull();
+  await typeText("");
+  await vi.waitFor(() => expect(labelled("Stop generating")).not.toBeNull());
+  expect(labelled("Queue message")).toBeNull();
+});
+
 test("busy Enter and Send use the host queue; rows provide editing, moving, steering and removal", async () => {
   await startLocal();
   await say("one");
