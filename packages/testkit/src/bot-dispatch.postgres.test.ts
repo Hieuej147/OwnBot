@@ -106,8 +106,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     const { receipt } = await job(backgroundJobKey({ name: "run.continue", payload }));
     await handlers["run.continue"](payload, receipt);
   }
+  // send_message is deferred, so the model reaches it through tool_call.
   const send = (id: string, args: object): ScriptedStep => ({
-    response: { kind: "tool-calls", calls: [{ id, name: "send_message", arguments: JSON.stringify(args) }] },
+    response: { kind: "tool-calls", calls: [{ id, name: "tool_call", arguments: JSON.stringify({ id: "send_message", arguments: args }) }] },
   });
   const answer = (text: string): ScriptedStep => ({ response: { kind: "stream", chunks: [text] } });
   async function submit(botId: string, target: string, options: { resume?: { interruptId: string; status: "resolved"; payload: { approved: true } }[] } = {}) {
@@ -260,7 +261,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     const archived = await createBot(handle.db, { userId, name: "Archived peer" });
     await archiveBot(handle.db, { userId, botId: archived.id });
     const { emulator, handlers } = await produceRequest([
-      { response: { kind: "tool-calls", calls: [{ id: "call-roster", name: "list_agents", arguments: "{}" }] } },
+      { response: { kind: "tool-calls", calls: [{ id: "call-roster", name: "tool_call", arguments: JSON.stringify({ id: "list_agents", arguments: {} }) }] } },
       send("call-send", { recipientAgentIds: [recipientId], text: "Check the report", replyToMessageId: null, paths: [] }),
       answer("I asked Recipient."),
       answer("The report is ready."),
