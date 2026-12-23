@@ -1302,6 +1302,7 @@ function playRun(
         ? remoteDataAt(deps.remoteAgents ?? env.remoteAgents, input.bot.runtimeEndpointUrl) : undefined;
       remoteMemoryReview = remoteData?.has("memory") === true || remoteData?.has("skills") === true;
       let toolInstructions = "";
+      let visibleTools: ReadonlySet<string> = new Set();
       const cli = !remote && !fixtureRuntime && !!input.bot.provider;
       const fixtureFileWrites = deps.attachmentStorage?.sandbox?.providerKind === "fake";
       const personalTask = await getThreadTask(db, scope);
@@ -1326,7 +1327,7 @@ function playRun(
           !input.resume?.length && !input.compactContext && !input.untrustedPayload && newUserMessages > 0 &&
           input.userMessages.some((message) => !message.setup && !message.botMessage);
         remoteRichUi = remote && richUi;
-        ({ registry, offered, instructions: toolInstructions } = runTools({
+        ({ registry, offered, visible: visibleTools, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
           taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
           fixtureFileWrites, messagingTurn, userComputer: deps.userComputer, richUi: remote ? richUi : richUiListed,
@@ -1582,7 +1583,7 @@ function playRun(
           } else if (block && taskNotice) runInput.messages.push({ id: runId, role: "user", text: block });
           else if (block) runInput.messages = withLatestUserContext(runInput.messages, block);
         }
-        const computerNote = userComputerTurnNote(deps.userComputer, offered);
+        const computerNote = userComputerTurnNote(deps.userComputer, visibleTools);
         if (computerNote) {
           if (runInput.cli) {
             runInput.turnInstruction = [runInput.turnInstruction, computerNote].filter(Boolean).join("\n\n");

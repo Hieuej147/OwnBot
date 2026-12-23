@@ -60,7 +60,7 @@ function compareNames(a: string, b: string): number {
 }
 
 function sourceOf(tool: RegisteredTool): string {
-  return tool.connector?.group ?? "builtin";
+  return tool.connector?.group ?? tool.area ?? "builtin";
 }
 
 function shortNameOf(tool: RegisteredTool): string {

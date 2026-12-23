@@ -112,6 +112,7 @@ export interface RegisteredTool {
   readonly description: string;
   /** Detailed, host-owned workflow instructions, loaded with the schema rather than every prompt. */
   readonly guidance?: readonly string[];
+  readonly area?: string;
   /** Deferred built-ins are found through the catalog. Connector visibility uses the run's limit. */
   readonly exposure?: "direct" | "deferred";
   readonly inputSchema: z.ZodTypeAny;

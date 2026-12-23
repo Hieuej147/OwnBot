@@ -173,10 +173,12 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       await emit({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } });
       const calls = screenChat ? [
         ["my_computer_screenshot", {}],
-        ["my_computer_click", { x: 0, y: 0 }],
+        ["tool_call", { id: "my_computer_click", arguments: { x: 0, y: 0 } }],
       ] as const : commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : fileParity ? [
-        ["my_computer_edit_file", { path: SAMPLE_PATH, edits: [{ oldString: SAMPLE_TEXT, newString: "Updated sample text." }] }],
-        ["my_computer_search", { pattern: "sample", path: "~" }],
+        ["tool_call", { id: "my_computer_edit_file", arguments: {
+          path: SAMPLE_PATH, edits: [{ oldString: SAMPLE_TEXT, newString: "Updated sample text." }],
+        } }],
+        ["tool_call", { id: "my_computer_search", arguments: { pattern: "sample", path: "~" } }],
       ] as const : [
         ["my_computer_list_files", { path: "~" }],
         ["my_computer_read_file", { path: SAMPLE_PATH, encoding: "text" }],

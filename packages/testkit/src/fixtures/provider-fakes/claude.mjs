@@ -46,6 +46,15 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
     toolOpen(name, id);
     toolStop();
   };
+  function callDeferred(requestId, toolUseId, id, args) {
+    const input = { id, arguments: args };
+    toolOpen("mcp__ownbot__tool_call", toolUseId);
+    toolArgs(JSON.stringify(input));
+    toolStop();
+    return request({ subtype: "mcp_message", server_name: "ownbot", message: {
+      jsonrpc: "2.0", id: requestId, method: "tools/call", params: { name: "tool_call", arguments: input },
+    } });
+  }
   async function askNative(toolUseId, questions) {
     const tool = "AskUserQuestion";
     const input = { questions };
@@ -169,13 +178,10 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
     }
     const skillName = text.trimEnd().split("\n").at(-1)?.match(/^Create fixture skill (fixture-skill-[a-f0-9]{8})\.$/)?.[1];
     if (skillName) {
-      toolStart("mcp__ownbot__create_skill", "toolu_skill");
-      const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
-        jsonrpc: "2.0", id: 41, method: "tools/call", params: { name: "create_skill", arguments: {
-          name: skillName, description: "Summarize a project update.", body: "List decisions with one owner each.\n",
-          files: { "examples/update.txt": "Review the draft on Tuesday." },
-        } },
-      } });
+      const { mcp_response } = await callDeferred(41, "toolu_skill", "create_skill", {
+        name: skillName, description: "Summarize a project update.", body: "List decisions with one owner each.\n",
+        files: { "examples/update.txt": "Review the draft on Tuesday." },
+      });
       delta(mcp_response?.result && !mcp_response.result.isError ? "I saved and enabled the skill." : "The skill was not saved.");
       finish();
       return;
@@ -231,12 +237,7 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
         if (!mcp_response?.result || mcp_response.result.isError) reply = "I couldn't save that memory.";
       }
       if (script.task) {
-        toolOpen("mcp__ownbot__task_create", "toolu_create_task");
-        toolArgs(JSON.stringify(script.task));
-        toolStop();
-        const { mcp_response } = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
-          jsonrpc: "2.0", id: 84, method: "tools/call", params: { name: "task_create", arguments: script.task },
-        } });
+        const { mcp_response } = await callDeferred(84, "toolu_create_task", "task_create", script.task);
         if (!mcp_response?.result || mcp_response.result.isError) reply = "I could not start the task.";
       }
       delta(reply);
@@ -254,10 +255,9 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
     // "ask teammate <bot id>" sends that teammate a request through the OwnBot MCP tool.
     const teammate = text.split("\n").at(-1)?.match(/ask teammate ([0-9a-f-]{36})$/)?.[1];
     if (teammate) {
-      toolStart("mcp__ownbot__send_message", "toolu_send");
-      const sent = await request({ subtype: "mcp_message", server_name: "ownbot", message: {
-        jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "send_message", arguments: { recipientAgentIds: [teammate], text: "Build the landing page" } },
-      } });
+      const sent = await callDeferred(10, "toolu_send", "send_message", {
+        recipientAgentIds: [teammate], text: "Build the landing page",
+      });
       log({ sent: sent.mcp_response });
       delta("I asked my teammate.");
       finish();

@@ -5,6 +5,7 @@ import { defineTool } from "../define-tool.ts";
 
 export const renameCurrentThread = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "history",
   name: "rename_thread",
   description: "Rename the current conversation. Only this conversation can be renamed.",
   inputSchema: z.object({

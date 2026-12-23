@@ -12,6 +12,7 @@ export function isTimeZone(value: string): boolean {
 
 export const getCurrentTime = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "time",
   name: "get_current_time",
   description:
     "Get the current date and time. Optionally pass an IANA time zone (for example Asia/Ho_Chi_Minh); the default is UTC.",

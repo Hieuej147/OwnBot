@@ -678,7 +678,7 @@ describe.skipIf(!enabled)("run-executor offers tools by policy", () => {
 
   test("a denied tool is not offered while an allowed one is", async () => {
     expect(await offeredTools([{ effect: "allow" }, { effect: "deny", tools: ["rename_thread"] }])).toEqual([
-      "create_skill", "forget_memory", "get_current_time", "remember", "search_memories", "task_create", "tool_call", "tool_describe", "tool_search", "update_skill",
+      "get_current_time", "remember", "search_memories", "tool_call", "tool_describe", "tool_search",
     ]);
   });
 

@@ -11,6 +11,7 @@ export function isQuestionPending(value: unknown): value is QuestionPending {
 
 export const askUser = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "ui",
   name: ASK_USER_TOOL,
   description: "Ask the person 1–3 short questions and wait for the answers. Use this tool when you need a clarification or a choice instead of asking in a normal message. In a group, the question appears there for the person to answer.",
   inputSchema: AskUserArgsSchema,

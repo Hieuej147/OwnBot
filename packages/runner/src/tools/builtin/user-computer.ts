@@ -183,6 +183,7 @@ function screenAction<S extends z.ZodTypeAny>(
   action: (args: z.output<S>) => UserComputerScreenAction,
 ) {
   return defineTool({
+    area: "computer", exposure: "deferred",
     name, description: `${description} ${screenInstructions}`, inputSchema, surfaces, intent: "execute", recordsEffect: true,
     describe: (args, context) => ({ computerId: context.userComputer?.id, ...userComputerScreenAudit(action(args)) }),
     async execute(args, permit, call) {
@@ -233,7 +234,9 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
   const sandbox = storage?.sandbox;
   const tools = [
     defineTool({
+      area: "computer",
       name: USER_COMPUTER_SCREENSHOT_TOOL, surfaces, intent: "read",
+      guidance: ['Find pointer, keyboard, scroll and drag actions with tool_search using group "computer".'],
       description: "Take a screenshot of the person's real screen. maxSize limits the long edge to 640–1568 pixels and defaults to 1280. Prefer region {x, y, width, height} in the latest full screenshot to read small text. Use full-screenshot coordinates for actions. Take a new screenshot after acting.",
       inputSchema: UserComputerScreenCaptureArgsSchema,
       describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "capture" }),
@@ -295,6 +298,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
     screenAction("my_computer_move_pointer", "Move the pointer to (x, y).",
       UserComputerScreenMoveSchema, (args) => ({ kind: "move_pointer", ...args })),
     defineTool({
+      area: "computer",
       name: USER_COMPUTER_COMMAND_TOOL, surfaces, intent: "execute", recordsEffect: true,
       description: `Run a shell command on the person's real computer as their desktop account. Unlike run_command, this runs outside the bot's workspace. The working directory defaults to their home. The timeout defaults to ${USER_COMPUTER_COMMAND_TIMEOUT_SECONDS} seconds in the foreground and 12 hours in the background. Supply only public environment values. Use my_computer_search or my_computer_find_files instead of shell grep or find. Pass background to return a processId after launch and use my_computer_command_output to poll it. Foreground commands return stdout, stderr, exit code and duration.`,
       inputSchema: UserComputerCommandArgsSchema,
@@ -360,6 +364,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer",
       name: "my_computer_list_files", surfaces, intent: "read",
       description: "List entries on the user's real computer. Directory depth defaults to 1 and can be up to 3.",
       inputSchema: UserComputerListFilesSchema, describe: target,
@@ -377,6 +382,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer",
       name: "my_computer_read_file", surfaces, intent: "read",
       description: "Read numbered UTF-8 lines on the person’s real computer. startLine defaults to 1 and lineCount to 2000. Use nextLine to page and sha256 for guarded edits. Use encoding base64 with offset and length for binary data, or my_computer_send_file to transfer the whole file.",
       inputSchema: UserComputerReadFileSchema, describe: target,
@@ -394,6 +400,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_write_file", surfaces, intent: "write",
       description: "For changes to existing text prefer my_computer_edit_file. Write a small text or base64 payload to a file on the user's real computer. Choose create, overwrite, or append. For larger data, copy an OwnBot artifact with my_computer_receive_file.",
       inputSchema: UserComputerWriteFileSchema, describe: target,
@@ -404,6 +411,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_edit_file", surfaces, intent: "write", recordsEffect: true,
       description: "Apply exact string replacements in order on the person’s real computer. Prefer this over rewriting a file. Pass expectedSha256 from a read to reject concurrent edits.",
       inputSchema: UserComputerEditSchema, describe: target,
@@ -414,6 +422,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_apply_patch", surfaces, intent: "write", recordsEffect: true,
       description: "Apply a unified diff or Codex Begin Patch on the person’s real computer. Relative paths resolve from path, which defaults to home. Supports adding, updating, deleting and moving files in one transaction.",
       inputSchema: UserComputerPatchSchema, describe: (args, context) => target({ path: args.path ?? "~" }, context),
@@ -424,6 +433,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_find_files", surfaces, intent: "read",
       description: "Find paths by glob on the person’s real computer, newest modified first. Prefer this over shell find. Defaults to home and skips hidden and ignored entries unless requested. Page with nextCursor.",
       inputSchema: UserComputerFindSchema, describe: (args, context) => ({ ...target({ path: args.path ?? "~" }, context), query: redactCliOutput(args.pattern) }),
@@ -434,6 +444,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_search", surfaces, intent: "read",
       description: "Search file contents by regex on the person’s real computer. Prefer this over shell grep. Defaults to home and skips hidden, ignored and binary files unless requested. Use outputMode for content, files or counts and page with nextCursor.",
       inputSchema: UserComputerSearchSchema, describe: (args, context) => ({ ...target({ path: args.path ?? "~" }, context), query: redactCliOutput(args.pattern) }),
@@ -444,6 +455,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_delete", surfaces, intent: "write", recordsEffect: true,
       description: "Delete a file or directory on the person’s real computer. A non-empty directory requires recursive.",
       inputSchema: UserComputerDeleteSchema, describe: target,
@@ -454,6 +466,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_move", surfaces, intent: "write", recordsEffect: true,
       description: "Move a file or directory on the person’s real computer. An existing target requires overwrite. Pass createParents to create missing destination directories.",
       inputSchema: UserComputerMoveSchema, describe: (args, context) => ({ ...target({ path: args.target }, context), sourcePath: redactCliOutput(args.path) }),
@@ -464,6 +477,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: "my_computer_command_output", surfaces, intent: "read",
       description: "Read a page of stdout and stderr from a background command on the person’s real computer, including running and exit status. Pass nextSince back as since to continue.",
       inputSchema: UserComputerOutputSchema, describe: (args, context) => ({ processId: args.processId, computerId: context.userComputer?.id }),
@@ -474,6 +488,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       },
     }),
     defineTool({
+      area: "computer", exposure: "deferred",
       name: USER_COMPUTER_STOP_TOOL, surfaces, intent: "write", recordsEffect: true,
       description: "Stop a background command belonging to this bot on the person’s real computer. Use the processId returned by my_computer_run_command.",
       inputSchema: UserComputerStopSchema, describe: (args, context) => ({ processId: args.processId, computerId: context.userComputer?.id }),
@@ -485,6 +500,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
     }),
     ...(store ? [
       defineTool({
+        area: "computer", exposure: "deferred",
         name: "my_computer_send_file", surfaces, intent: "read", recordsEffect: true,
         description: "Stream a whole file from the user's real computer into an OwnBot artifact. Returns the artifact ID, name, and size.",
         inputSchema: UserComputerPathSchema, describe: target,
@@ -515,6 +531,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
         },
       }),
       defineTool({
+        area: "computer", exposure: "deferred",
         name: "my_computer_receive_file", surfaces, intent: "write",
         description: sandbox
           ? "Copy an OwnBot artifact or a file from the bot’s workspace to the user's real computer. Pass artifactId or a workspace-relative botPath, and choose create, overwrite, or append."

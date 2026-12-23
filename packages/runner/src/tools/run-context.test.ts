@@ -83,8 +83,8 @@ test("only eligible CLI runs list ui_show directly and in discovery", async () =
   const enabled = run({});
   expect(enabled.offered.has("ui_show")).toBe(true);
   expect(enabled.offered.has("html_render")).toBe(true);
-  // ui_update also matches the query; ui_show must rank first.
-  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.ui_show" })).toMatchObject({ tools: [{ id: "ui_show" }, { id: "ui_update" }] });
+  // ui_update and html_render (same "ui" area) also match the query; ui_show must rank first.
+  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.ui_show" })).toMatchObject({ tools: [{ id: "ui_show" }, { id: "ui_update" }, { id: "html_render" }] });
   expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.html_render" })).toMatchObject({ tools: [{ id: "html_render" }] });
   for (const overrides of [{ richUi: false }, { cli: false }, { channelTask: true }, { messagingTurn: true }] as const) {
     const disabled = run(overrides);
@@ -111,7 +111,7 @@ test("remote discovery indexes only tools in the remote policy catalog", async (
 test("the continuation follows task update visibility for OwnBot and CLI bots", () => {
   for (const runtime of [{}, { cli: true }]) {
     for (const personalTask of [true, false]) {
-      const { offered } = runTools({ ...runtime, personalTask, connectors: [], policy: allow, initiator: "person" });
+      const { offered } = runTools({ ...runtime, taskThread: true, personalTask, connectors: [], policy: allow, initiator: "person" });
       expect(offered.has("task_update")).toBe(personalTask);
       expect(offered.has("task_continue")).toBe(personalTask);
     }
@@ -227,13 +227,13 @@ test("OwnBot offers a remote agent every tool the agent kit allows by default", 
 test("remote mailbox and group work tools follow the run origin and lease", () => {
   const options = { connectors: [], policy: allow, mode: "always_allow" as const, initiator: "person" as const, hasLease: true };
   const direct = runTools({ ...options, remote: true, channelTask: false });
-  expect([...direct.offered]).toContain(SEND_BOT_MESSAGE_TOOL);
+  expect(direct.registry.map(({ name }) => name)).toContain(SEND_BOT_MESSAGE_TOOL);
   const group = runTools({ ...options, remote: true, channelTask: true });
   expect(group.registry.map(({ name }) => name).filter((name) => name.startsWith("channel_") || name === "list_agents")).toEqual([
     "list_agents", "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
     "channel_remember", "channel_forget_memory",
   ]);
-  expect([...runTools({ ...options, remote: true, hasLease: false }).offered]).not.toContain(SEND_BOT_MESSAGE_TOOL);
+  expect(runTools({ ...options, remote: true, hasLease: false }).registry.map(({ name }) => name)).not.toContain(SEND_BOT_MESSAGE_TOOL);
 });
 
 test.each([
@@ -406,4 +406,53 @@ test("only a remote agent is given read_skill directly, where its data allows sk
   expect([...runTools({ ...options, remote: true, remoteData: skills }).offered]).toContain("read_skill");
   expect([...runTools({ ...options, remote: true, remoteData: new Set() }).offered]).not.toContain("read_skill");
   expect([...runTools({ ...options, cli: true }).offered]).not.toContain("read_skill");
+});
+
+test.each(["api", "cli", "remote"])("%s keeps eligible deferred tools callable through discovery", async (runtime) => {
+  const remote = runtime === "remote";
+  const options = {
+    cli: runtime === "cli", remote, remoteData: new Set(["memory"] as const),
+    connectors: [], policy: allow, initiator: "person" as const, hasLease: true,
+  };
+  const at = runTools({ ...options, channelTask: false });
+  expect([...at.offered].sort()).toEqual([
+    "get_current_time", "remember", "search_memories", TOOL_SEARCH, TOOL_DESCRIBE, TOOL_CALL,
+    ...(remote ? [] : ["rename_thread"]),
+    ...(runtime === "api" ? [] : ["ask_user", "ask_ui"]),
+  ].sort());
+  const call = at.registry.find(({ name }) => name === TOOL_CALL)!;
+  for (const id of [
+    "forget_memory", "list_agents", SEND_BOT_MESSAGE_TOOL, "list_channels", "send_to_channel",
+    ...(remote ? [] : ["task_create", "task_update", "task_continue", "create_skill", "update_skill",
+      "interrupt_agent", "create_channel", "update_channel"]),
+  ]) {
+    expect(await browse(at, TOOL_SEARCH, { query: id, limit: 1 })).toMatchObject({ tools: [{ id }] });
+    expect(call.resolveCall!({ id, arguments: {} }).name).toBe(id);
+  }
+  const group = runTools({ ...options, channelTask: true });
+  expect([...group.offered]).toEqual(expect.arrayContaining(["channel_history", "channel_assign", "channel_reply"]));
+});
+
+test("a computer grant exposes four direct tools and indexes all actions together", async () => {
+  const base = createToolRegistry({ attachments: { store: {}, sandbox: {} } as never });
+  const at = runTools({ base, connectors: [], policy: allow, initiator: "person", hasLease: true,
+    channelTask: false, userComputer: { id: "computer", gateway: {} as never } });
+  expect([...at.offered].filter((name) => name.startsWith("my_computer_")).sort()).toEqual([
+    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot",
+  ]);
+  expect(await browse(at, TOOL_SEARCH, { group: "computer" })).toEqual({
+    group: "computer", names: [...USER_COMPUTER_TOOLS].sort(),
+  });
+  expect(at.instructions).toContain('tool_search using group "computer"');
+});
+
+test("the catalog groups built-ins by area and retains a fallback group", async () => {
+  const at = context([...createToolRegistry(), entry("unclassified")]);
+  const description = at.registry.find(({ name }) => name === TOOL_SEARCH)!.description;
+  expect(description).toContain("tasks:\n  task_continue, task_create, task_update");
+  expect(description).toContain("memory:\n  forget_memory, remember, search_memories");
+  expect(description).toContain("builtin:\n  unclassified");
+  expect(await browse(at, TOOL_SEARCH, { group: "tasks" })).toEqual({
+    group: "tasks", names: ["task_continue", "task_create", "task_update"],
+  });
 });

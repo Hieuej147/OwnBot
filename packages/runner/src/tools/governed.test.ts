@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type UserComputerWorkerRequest, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, CHANNEL_TOOLS, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type UserComputerWorkerRequest, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -786,29 +786,27 @@ test("a CLI run cannot reach a tool its CLI already has, not even through the ca
 });
 
 describe("runTools channel tools", () => {
-  test.each([false, true])("CLI group tools use the catalog (group task=%s)", (channelTask) => {
+  test.each([false, true])("CLI channel tools are direct only in groups (group task=%s)", (channelTask) => {
     const { offered, registry } = runTools({
       connectors: [], policy: defaultPolicy({ personalRules: [rule("a", "allow")] }),
       initiator: "person", hasLease: true, channelTask, cli: true,
     });
-    const names = /^(?:list_agents|send_message|list_channels|send_to_channel|channel_history|channel_assign|channel_result|channel_reply|channel_transfer|channel_cancel|channel_remember|channel_forget_memory|channel_add_member|channel_remove_member|channel_set_instructions|channel_list_routines|channel_create_routine|channel_update_routine|channel_delete_routine|create_channel|update_channel|tool_search|tool_describe|tool_call)$/;
-    expect([...offered].filter((name) => names.test(name)).sort()).toEqual(channelTask
-      ? ["list_agents", "tool_call", "tool_describe", "tool_search"]
-      : ["list_agents", "send_message", "tool_call", "tool_describe", "tool_search"]);
-    expect(registry.filter(({ name }) => names.test(name)).map(({ name }) => name)).toContain(channelTask ? "channel_history" : "send_to_channel");
+    expect([...offered].filter((name) => name.startsWith("channel_")).sort())
+      .toEqual(channelTask ? [...CHANNEL_TOOLS].sort() : []);
+    expect(registry.map(({ name }) => name)).toContain(channelTask ? "channel_history" : "send_to_channel");
   });
 
-  test.each([false, true])("memory tools are offered directly with their guidance (group task=%s)", (channelTask) => {
+  test.each([false, true])("remember and search are offered directly with their guidance (group task=%s)", (channelTask) => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow")] });
     const memory = ["forget_memory", "remember", "search_memories"];
     for (const cli of [false, true]) {
       const tools = runTools({ connectors: [], policy, initiator: "person", hasLease: true, channelTask, cli });
-      expect([...tools.offered].filter((name) => memory.includes(name)).sort()).toEqual(memory);
+      expect([...tools.offered].filter((name) => memory.includes(name)).sort()).toEqual(["remember", "search_memories"]);
       expect(tools.instructions).toContain("Search them with search_memories before asking the person");
     }
   });
 
-  test("the CLI catalog exposes the new schemas without making the channel tools direct", async () => {
+  test("the CLI catalog also exposes schemas for direct group tools", async () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow")] });
     const { offered, registry } = runTools({ connectors: [], policy, initiator: "person", hasLease: true, channelTask: true, cli: true });
     const { tool } = setup(policy, { ...spiedRegistry(), registry: [...registry] }, offered);
@@ -823,8 +821,8 @@ describe("runTools channel tools", () => {
     expect(await describeTool("channel_history")).toMatchObject({ inputSchema: {
       properties: { beforeSequence: {}, before: {}, messageId: {}, offset: {}, limit: { maximum: 100 } },
     } });
-    expect([...offered]).not.toContain("channel_assign");
-    expect([...offered]).not.toContain("channel_history");
+    expect([...offered]).toContain("channel_assign");
+    expect([...offered]).toContain("channel_history");
   });
 
   test("private history tools are deferred reads and group work uses channel history", () => {

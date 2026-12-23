@@ -21,8 +21,8 @@ function quote(value: string, limit: number) {
   return JSON.stringify(clean).replace(/[<>]/g, (ch) => ch === "<" ? "\\u003c" : "\\u003e");
 }
 
-export function userComputerTurnNote(computer: UserComputerTurnState | undefined, offered: ReadonlySet<string>): string | undefined {
-  if (!computer || !USER_COMPUTER_TOOLS.some((tool) => offered.has(tool))) return;
+export function userComputerTurnNote(computer: UserComputerTurnState | undefined, visible: ReadonlySet<string>): string | undefined {
+  if (!computer || !USER_COMPUTER_TOOLS.some((tool) => visible.has(tool))) return;
   if (!computer.connected) {
     return '<user_computer>The person’s computer is offline. If the task needs it, ask them to open OwnBot Desktop and turn on "Let bots use this computer".</user_computer>';
   }

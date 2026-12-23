@@ -257,8 +257,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
 
   test("saved suggestions count toward a bot's task limit", async () => {
     const calls = Array.from({ length: BOT_TASK_OPEN_LIMIT + 1 }, (_, i) => ({
-      id: "call_suggest_" + i, name: "task_create",
-      arguments: JSON.stringify({ title: "Suggestion " + i, brief: "Review the report.", start: false }),
+      id: "call_suggest_" + i, name: "tool_call",
+      arguments: JSON.stringify({ id: "task_create", arguments: { title: "Suggestion " + i, brief: "Review the report.", start: false } }),
     }));
     const at = await setup([
       { response: { kind: "tool-calls", calls } },
@@ -275,8 +275,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
 
   test("links tasks created without approval to the routine that created them", async () => {
     const { call, bot, continueRun } = await setup([
-      { response: { kind: "tool-calls", calls: [{ id: "call_create", name: "task_create",
-        arguments: JSON.stringify({ title: "Review inventory", brief: "Check the inventory report." }) }] } },
+      { response: { kind: "tool-calls", calls: [{ id: "call_create", name: "tool_call",
+        arguments: JSON.stringify({ id: "task_create", arguments: { title: "Review inventory", brief: "Check the inventory report." } }) }] } },
       { response: { kind: "stream", chunks: ["Created a follow-up."] } },
     ]);
     const created = await call("POST", "/api/routines", { botId: bot.id, name: "Inventory check-in",
@@ -292,7 +292,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
   });
 
   test("hides task creation for a remote recipient from people, bots, and routines", async () => {
-    const chatCall = { id: "chat-attempt", name: "task_create", arguments: "" };
+    const chatCall = { id: "chat-attempt", name: "tool_call", arguments: "" };
     const routineCall = { ...chatCall, id: "routine-attempt" };
     const at = await setup([
       { response: { kind: "tool-calls", calls: [chatCall] } }, answer("Could not create it."),
@@ -300,7 +300,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     ]);
     const remote = await createBot(at.db, { userId: at.userId, name: "External",
       runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example", provider: null });
-    chatCall.arguments = routineCall.arguments = JSON.stringify({ botId: remote.id, title: "Review inventory", brief: "Check the inventory report." });
+    chatCall.arguments = routineCall.arguments = JSON.stringify({ id: "task_create", arguments: { botId: remote.id, title: "Review inventory", brief: "Check the inventory report." } });
     const create = await at.call("POST", "/api/tasks", { botId: remote.id, text: "Check inventory", start: true });
     expect(create.status).toBe(404);
     expect(await create.json()).toEqual({ error: "not_found" });
@@ -323,7 +323,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
 
 
   const taskCall: ScriptedStep = { response: { kind: "tool-calls", calls: [{
-    id: "call_delegate", name: "task_create", arguments: JSON.stringify({ title: "Review the packet", brief: "Read the sample packet." }),
+    id: "call_delegate", name: "tool_call", arguments: JSON.stringify({ id: "task_create", arguments: { title: "Review the packet", brief: "Read the sample packet." } }),
   }] } };
   const answer = (text: string): ScriptedStep => ({ response: { kind: "stream", chunks: [text] } });
   const failure: ScriptedStep = { response: { kind: "error", status: 500, message: "Private provider diagnostics." } };
@@ -882,7 +882,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const release = Promise.withResolvers<void>();
     const at = await setup([
       { response: { kind: "tool-calls", calls: [...taskCall.response.calls, {
-        id: "call_extra", name: "task_create", arguments: JSON.stringify({ title: "Review the glossary", brief: "Read the sample glossary." }),
+        id: "call_extra", name: "tool_call", arguments: JSON.stringify({ id: "task_create", arguments: { title: "Review the glossary", brief: "Read the sample glossary." } }),
       }] } },
       answer("I started both."),
       { response: { kind: "stream", chunks: ["I can answer this."], before: async () => { entered.resolve(); await release.promise; } } },
@@ -1104,7 +1104,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const teammate = await createBot(at.db, { userId: at.userId, name: "Reviewer" });
     const { origin, task } = await originate(at);
     steps.push({ response: { kind: "tool-calls", calls: [{
-      id: "call_ask", name: "send_message", arguments: JSON.stringify({ recipientAgentIds: [teammate.id], text: "Please review the draft.", expectsReply: true }),
+      id: "call_ask", name: "tool_call", arguments: JSON.stringify({ id: "send_message", arguments: { recipientAgentIds: [teammate.id], text: "Please review the draft.", expectsReply: true } }),
     }] } }, answer("I asked the reviewer."), answer("The draft reads well."), answer("The packet is ready."));
     const status = async () => (await at.detail(task.id)).task.status;
     const reports = () => listTaskReports(at.db, { userId: at.userId, threadId: origin.id }, 6);
@@ -1182,8 +1182,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
   });
 
   test("a task a routine made cannot make another task", async () => {
-    const create = (id: string, title: string) => ({ response: { kind: "tool-calls" as const, calls: [{ id, name: "task_create",
-      arguments: JSON.stringify({ title, brief: "Follow up." }) }] } });
+    const create = (id: string, title: string) => ({ response: { kind: "tool-calls" as const, calls: [{ id, name: "tool_call",
+      arguments: JSON.stringify({ id: "task_create", arguments: { title, brief: "Follow up." } }) }] } });
     const { call, bot, db, userId, handlers, receipt, continueRun } = await setup([
       create("call_first", "Review inventory"), { response: { kind: "stream", chunks: ["Created a follow-up."] } },
       create("call_second", "Review again"), { response: { kind: "stream", chunks: ["Could not hand off."] } },

@@ -14,6 +14,7 @@ const summary = (wait: BotWaitRow) => ({
 
 export const awaitEvent = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "schedules",
   name: "await_event",
   exposure: "deferred",
   description: "Pause the current request until a personal routine runs. Record what should be checked on resumption. A webhook that triggers the routine can resume the request too.",
@@ -67,6 +68,7 @@ export const awaitEvent = defineTool({
 
 export const listWaits = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "schedules",
   name: "list_waits",
   exposure: "deferred",
   description: "Find this bot's pending waits and their notes, routine bindings, and last wake times.",
@@ -81,6 +83,7 @@ export const listWaits = defineTool({
 
 export const closeWait = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "schedules",
   name: "close_wait",
   exposure: "deferred",
   description: "Remove one pending wait once the request is complete or no longer needs a follow-up.",

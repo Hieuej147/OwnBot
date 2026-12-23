@@ -125,7 +125,7 @@ describe.skipIf(!enabled)("a bot's memory tools", () => {
     const person = await createBotMemory(observer.db, { userId: at.userId, botId: at.botId, text: "Tên tôi là Hiếu" });
     if (person.status !== "saved") throw new Error("seed");
     steps.push(
-      call("f1", "forget_memory", { memoryId: person.memory.id }),
+      call("f1", "tool_call", { id: "forget_memory", arguments: { memoryId: person.memory.id } }),
       call("e1", "remember", { memoryId: person.memory.id, text: "Tên tôi là Lan" }),
       call("r3", "remember", { text: "Uses pnpm", inclusion: "searchable", site: "https://www.pnpm.io/docs" }),
       answer("OK"),
@@ -136,7 +136,7 @@ describe.skipIf(!enabled)("a bot's memory tools", () => {
     const own = (await memoriesOf(at.botId)).find((row) => row.text === "Uses pnpm")!;
     expect(own).toMatchObject({ inclusion: "searchable", site: "pnpm.io", origin: "automatic" });
 
-    steps.push(call("f2", "forget_memory", { memoryId: own.id }), answer("Forgotten"));
+    steps.push(call("f2", "tool_call", { id: "forget_memory", arguments: { memoryId: own.id } }), answer("Forgotten"));
     const forgetRun = await say(at, "Forget that the project uses pnpm");
     expect((await memoriesOf(at.botId)).map((row) => row.text)).toEqual(["Tên tôi là Hiếu"]);
     expect((await memoryEvents(at.threadId)).at(-1)).toEqual({ runId: null, value: { runId: forgetRun, changes: [{ action: "forgotten", memoryId: own.id, text: "Uses pnpm" }] } });
