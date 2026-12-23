@@ -137,6 +137,24 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
       await expect(computer).toHaveCount(0);
       expect(await live.closed).toEqual({ closed: 4401 });
     });
+
+    await test.step("A member cancels and then confirms sidebar sign-out", async () => {
+      await member.goto("/");
+      const account = member.getByRole("button", { name: "Account menu" });
+      const signOut = member.getByRole("menuitem", { name: "Sign out" });
+      const dialog = member.getByRole("dialog", { name: "Sign out of OwnBot?" });
+      await account.click();
+      await signOut.click();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toBeHidden();
+      await member.reload();
+      await expect(member.getByRole("link", { name: shared.name })).toBeVisible();
+
+      await account.click();
+      await signOut.click();
+      await dialog.getByRole("button", { name: "Sign out" }).click();
+      await expect(member.getByRole("heading", { name: "Sign in to OwnBot" })).toBeVisible();
+    });
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
     await fixture.close();

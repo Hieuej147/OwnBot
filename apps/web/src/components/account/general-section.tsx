@@ -3,13 +3,14 @@ import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useAccountTimezone, useSetAccountTimezone } from "../../lib/routines/account-timezone";
 import { fieldClassName } from "../ui/input";
-import { getAuthConfig, getMe, signOut } from "../../lib/auth/queries";
+import { getMe } from "../../lib/auth/queries";
 import { queryKeys } from "@ownbot/client-core";
 import { Badge, Initial, SettingsGroup, SettingsRow } from "../ui/settings-rows";
 import { Button } from "../ui/button";
 import { isHostManager, OffboardingCleanupPendingSchema } from "@ownbot/contracts";
 import { ApiError, leaveHost } from "../../lib/auth/membership";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
+import { useSignOut } from "./use-sign-out";
 import SkillLearningSetting from "./skill-learning-setting";
 
 /**
@@ -18,12 +19,11 @@ import SkillLearningSetting from "./skill-learning-setting";
  */
 export default function GeneralSection({ reload = reloadPage }: { reload?: () => void }) {
   const me = useQuery({ queryKey: queryKeys.me, queryFn: getMe, retry: false, staleTime: Infinity });
-  const config = useQuery({ queryKey: queryKeys.authConfig, queryFn: getAuthConfig, retry: false });
-  const [leaving, setLeaving] = useState(false);
+  const { config, leaving, signOutAndReload } = useSignOut(reload);
   const [confirmExit, setConfirmExit] = useState(false);
   const [exitingHost, setExitingHost] = useState(false);
   const [exitFailed, setExitFailed] = useState(false);
-  if (!me.data || !config.data) return <p className="text-sm text-muted-foreground" role="status">Loading…</p>;
+  if (!me.data || !config) return <p className="text-sm text-muted-foreground" role="status">Loading…</p>;
   const user = me.data;
   const label = user.name ?? user.email;
   async function exitHost() {
@@ -57,7 +57,7 @@ export default function GeneralSection({ reload = reloadPage }: { reload?: () =>
           }
         />
       </SettingsGroup>
-      {config.data.mode === "providers" && user.role !== "owner" && (
+      {config.mode === "providers" && user.role !== "owner" && (
         <SettingsGroup title="Host membership" label="Host membership">
           <SettingsRow label="Leave this host" control={<Button type="button" variant="outline" size="sm" onClick={() => {
             setExitFailed(false);
@@ -79,12 +79,12 @@ export default function GeneralSection({ reload = reloadPage }: { reload?: () =>
       <AccountTimezone />
       {isHostManager(user.role) && <SkillLearningSetting />}
       <SettingsGroup title="Sign-in" label="Sign-in">
-        {config.data.mode === "single_user" ? (
+        {config.mode === "single_user" ? (
           <SettingsRow label={<span className="text-muted-foreground">Single-user mode: this deployment has no sign-in.</span>} />
         ) : (
           <SettingsRow
             label="Sign out of OwnBot on this browser"
-            control={<Button type="button" variant="outline" size="sm" disabled={leaving} onClick={() => { setLeaving(true); void signOut().finally(reload); }}>Sign out</Button>}
+            control={<Button type="button" variant="outline" size="sm" disabled={leaving} onClick={signOutAndReload}>Sign out</Button>}
           />
         )}
       </SettingsGroup>
