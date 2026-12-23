@@ -51,7 +51,7 @@ export const attachDesktop: DesktopAttach = async (origin, token) => {
 
 /**
  * Starts the managed desktop in a running computer and waits until the computer attaches to it.
- * A computer whose desktop fails to attach exits, so a later ensure replaces it.
+ * A computer whose desktop fails to attach retires once its running work ends, and a later ensure replaces it.
  */
 export async function startDesktop(engine: DockerEngine, config: SupervisorConfig, target: DesktopTarget, attach: DesktopAttach = attachDesktop): Promise<boolean> {
   const start = performance.now();

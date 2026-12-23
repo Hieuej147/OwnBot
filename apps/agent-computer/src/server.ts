@@ -64,6 +64,8 @@ export interface ComputerDesktop {
   screen(): Record<ScreenMode, string> | undefined;
   /** Connects to the desktop the supervisor started; resolves false when it never became ready. */
   attach(): Promise<boolean>;
+  /** Calls the listener when an attached desktop exits. */
+  onLost?(listener: () => void): void;
 }
 
 export interface ComputerApiOptions {
@@ -78,7 +80,9 @@ export interface ComputerApiOptions {
   terminalCwd?: string;
   /** A managed desktop, started by the supervisor only when a desktop operation needs it. */
   desktop?: ComputerDesktop;
-  agent?: { catalog: ReadonlyMap<string, AgentProfile>; retire(): void };
+  agent?: { catalog: ReadonlyMap<string, AgentProfile> };
+  /** Ends this computer once nothing runs in it; the supervisor replaces it on next use. */
+  retire?(): void;
   sessionCapacity?: number;
 }
 
@@ -194,9 +198,16 @@ export function createComputerServer(options: ComputerApiOptions): Server {
   const retireIfIdle = () => {
     if (!retired && sessions.retiring && !sessions.active && !terminalActive) {
       retired = true;
-      options.agent?.retire();
+      options.retire?.();
     }
   };
+  // A desktop that failed or exited is not restarted in place. Running work ends normally (its
+  // desktop operations fail), then the computer retires and the supervisor replaces it.
+  const retireWithoutDesktop = () => {
+    sessions.markDirty();
+    retireIfIdle();
+  };
+  options.desktop?.onLost?.(retireWithoutDesktop);
   const hasToken = (request: IncomingMessage) => {
     const header = request.headers.authorization ?? "";
     return header.startsWith("Bearer ") && sameSecret(header.slice(7), options.token);
@@ -244,7 +255,9 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       }
     }
     if (options.desktop && request.method === "POST" && path === "/v1/desktop/attach") {
-      return await options.desktop.attach() ? send(response, 200, { desktop: true }) : refuse(response, "unavailable");
+      if (await options.desktop.attach()) return send(response, 200, { desktop: true });
+      retireWithoutDesktop();
+      return refuse(response, "unavailable");
     }
     if (options.desktop?.screen() && path.startsWith("/v1/screen/")) return computerScreenAsset(request, response);
     if (options.desktop?.screen() && request.method === "POST" && path === "/v1/screenshot") {
