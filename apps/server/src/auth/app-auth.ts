@@ -139,6 +139,18 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
   };
 }
 
+/**
+ * better-auth refuses (415) a POST whose body stream is present but not JSON. Behind the edge proxy a
+ * bodiless POST such as sign-out arrives as `content-length: 0` with an empty stream, so it is read as `{}`.
+ */
+function emptyAuthBodyAsJson(request: Request): Request {
+  if (request.method !== "POST" || request.headers.get("content-length") !== "0" || request.headers.has("transfer-encoding")) return request;
+  const headers = new Headers(request.headers);
+  headers.set("content-type", "application/json");
+  headers.delete("content-length");
+  return new Request(request, { headers, body: "{}" });
+}
+
 /** Before requireUser: better-auth's own routes (/api/auth/*) and how this deployment signs in. */
 export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget): Hono {
   const app = new Hono();
@@ -156,7 +168,7 @@ export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckReques
   });
   if (auth.mode === "providers") {
     app.on(["GET", "POST"], "/auth/*", trustedOriginOnly(auth), requestBodyLimit(MAX_AUTH_REQUEST_BYTES),
-      (c) => auth.auth.handler(withClientIp(c.req.raw, c.get("clientIp"))));
+      (c) => auth.auth.handler(emptyAuthBodyAsJson(withClientIp(c.req.raw, c.get("clientIp")))));
     app.post("/invitations/accept", trustedOriginOnly(auth), async (c) => {
       const session = await auth.auth.api.getSession({ headers: c.req.raw.headers, query: { disableCookieCache: true } });
       if (!session || !await isCurrentBrowserSession(db, session.user.id, session.session.id)) {

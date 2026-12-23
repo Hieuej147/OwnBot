@@ -7,6 +7,7 @@ use std::{
 };
 
 use reqwest::Url;
+use rustls_platform_verifier::Verifier;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -19,7 +20,7 @@ use tokio_tungstenite::tungstenite::{
     client_tls_with_config,
     http::{header::AUTHORIZATION, HeaderValue},
     protocol::WebSocketConfig,
-    Error, HandshakeError, Message, WebSocket,
+    Connector, Error, HandshakeError, Message, WebSocket,
 };
 
 use crate::{
@@ -795,6 +796,19 @@ struct Outcome {
     revoked: bool,
 }
 
+// Match the HTTP client's browser-like trust in the OS certificate store.
+fn tls_connector(
+    make_verifier: impl FnOnce(Arc<rustls::crypto::CryptoProvider>) -> Result<Verifier, rustls::Error>,
+) -> Result<Connector, rustls::Error> {
+    let builder = rustls::ClientConfig::builder();
+    let verifier = make_verifier(builder.crypto_provider().clone())?;
+    let config = builder
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
 fn connect(
     app: &AppHandle,
     origin: &Url,
@@ -844,8 +858,16 @@ fn connect(
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
+    let connector = if url.scheme() == "wss" {
+        let Ok(connector) = tls_connector(Verifier::new) else {
+            return Outcome::default();
+        };
+        Some(connector)
+    } else {
+        None
+    };
     // Use tungstenite's bounded blocking handshake on a blocking thread. It performs no redirects.
-    let mut stream = match client_tls_with_config(request, tcp, Some(config), None) {
+    let mut stream = match client_tls_with_config(request, tcp, Some(config), connector) {
         Ok((stream, _)) => stream,
         Err(HandshakeError::Failure(Error::Http(response))) => {
             #[cfg(debug_assertions)]
@@ -1063,7 +1085,65 @@ pub(crate) fn signed_in(app: &AppHandle, origin: Url, key: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     use serde_json::Value;
+
+    fn local_wss_handshake(connector: Connector) -> (Result<(), Error>, bool) {
+        let leaf =
+            CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/tls/localhost.pem"))
+                .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(include_bytes!(
+            "../tests/fixtures/tls/localhost-key.pem"
+        ))
+        .unwrap();
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf], key)
+            .unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let tcp = TcpStream::connect(address).unwrap();
+        let timeout = Some(Duration::from_secs(5));
+        tcp.set_read_timeout(timeout).unwrap();
+        tcp.set_write_timeout(timeout).unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(timeout).unwrap();
+            socket.set_write_timeout(timeout).unwrap();
+            let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let stream = rustls::StreamOwned::new(connection, socket);
+            tokio_tungstenite::tungstenite::accept(stream).is_ok()
+        });
+        let url = format!("wss://localhost:{}/computer", address.port());
+        let result = client_tls_with_config(url, tcp, None, Some(connector));
+        let accepted = server.join().unwrap();
+        match result {
+            Ok(_) => (Ok(()), accepted),
+            Err(HandshakeError::Failure(error)) => (Err(error), accepted),
+            Err(HandshakeError::Interrupted(_)) => panic!("Blocking handshake interrupted"),
+        }
+    }
+
+    #[test]
+    fn wss_handshake_trusts_the_configured_roots() {
+        let ca =
+            CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/tls/ca.pem")).unwrap();
+        let connector =
+            tls_connector(|provider| Verifier::new_with_extra_roots([ca], provider)).unwrap();
+        let (result, accepted) = local_wss_handshake(connector);
+        result.unwrap();
+        assert!(accepted);
+    }
+
+    #[test]
+    fn wss_handshake_rejects_an_untrusted_certificate() {
+        let connector = tls_connector(Verifier::new).unwrap();
+        let (result, accepted) = local_wss_handshake(connector);
+        assert!(
+            matches!(result, Err(Error::Io(error)) if error.kind() == io::ErrorKind::InvalidData)
+        );
+        assert!(!accepted);
+    }
 
     #[test]
     fn screen_capture_keeps_its_cancel_sender() {

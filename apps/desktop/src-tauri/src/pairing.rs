@@ -422,6 +422,11 @@ pub(crate) async fn check_connection(http: &dyn HttpClient, endpoint: &Url) -> R
     Ok(single)
 }
 
+async fn watch_feed(run: impl std::future::Future<Output = ()>, revoked: &tokio::sync::Notify) {
+    run.await;
+    revoked.notify_one();
+}
+
 fn stop_feed(feed: &mut Option<JoinHandle<()>>) {
     if let Some(feed) = feed.take() {
         feed.abort();
@@ -495,7 +500,12 @@ async fn run_server(app: &AppHandle, state: &Desktop, endpoint: Url) -> bool {
                                 let endpoint = endpoint.clone();
                                 let key = saved.to_owned();
                                 feed = Some(tokio::spawn(async move {
-                                    crate::events::run(&app, &endpoint, &key).await
+                                    let state = app.state::<Desktop>();
+                                    watch_feed(
+                                        crate::events::run(&app, &endpoint, &key),
+                                        &state.computer_revoked,
+                                    )
+                                    .await
                                 }));
                             }
                         }
@@ -617,6 +627,39 @@ mod tests {
     use super::*;
     use crate::http::Body;
     use std::{collections::VecDeque, future::Future, pin::Pin, sync::Mutex};
+
+    #[tokio::test]
+    async fn rejected_feed_notifies_pairing() {
+        let revoked = tokio::sync::Notify::new();
+        watch_feed(std::future::ready(()), &revoked).await;
+        tokio::select! {
+            biased;
+            _ = revoked.notified() => {}
+            _ = std::future::ready(()) => panic!("missing revocation"),
+        }
+    }
+
+    #[tokio::test]
+    async fn aborting_feed_does_not_notify_pairing() {
+        let revoked = std::sync::Arc::new(tokio::sync::Notify::new());
+        let signal = revoked.clone();
+        let (started, running) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let feed = async {
+                started.send(()).unwrap();
+                std::future::pending().await
+            };
+            watch_feed(feed, &signal).await;
+        });
+        running.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::select! {
+            biased;
+            _ = revoked.notified() => panic!("unexpected revocation"),
+            _ = std::future::ready(()) => {}
+        }
+    }
 
     const FLOW: &str = "22222222-2222-4222-8222-222222222222";
     const OTHER_FLOW: &str = "33333333-3333-4333-8333-333333333333";
