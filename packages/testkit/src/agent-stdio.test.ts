@@ -86,8 +86,8 @@ test("agent stdio survives its initial authority with a renewal, refuses another
         command: process.execPath,
         args: ["-e", "process.stderr.write(String(process.pid)); process.stdin.on('data', data => process.stdout.write(data));"],
       }]]),
-      retire: () => { throw new Error("unexpected retirement"); },
     },
+    retire: () => { throw new Error("unexpected retirement"); },
     strays: () => { cleaned(); return []; },
   });
   server.listen(0, "127.0.0.1");
@@ -159,7 +159,8 @@ test("a renewed session gets a new output allowance", async () => {
       openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
       read: unexpected, write: unexpected, writeRaw: unexpected, list: unexpected, download: unexpected,
     },
-    agent: { catalog: new Map([["fake", { command: process.execPath, args: ["-e", script] }]]), retire: unexpected },
+    agent: { catalog: new Map([["fake", { command: process.execPath, args: ["-e", script] }]]) },
+    retire: unexpected,
     strays: () => [],
   });
   server.listen(0, "127.0.0.1");
@@ -235,8 +236,8 @@ test.each([
         command, args: ["-e", script, "--"],
         env: { HOME: "/opt/ownbot/provider-home", FAKE_FLAG: "on" },
       }]]),
-      retire: () => { throw new Error("unexpected retirement"); },
     },
+    retire: () => { throw new Error("unexpected retirement"); },
     strays: () => [],
   });
   server.listen(0, "127.0.0.1");
