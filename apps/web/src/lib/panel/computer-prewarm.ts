@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { prewarmComputer } from "../../api/sandbox-screen";
 
-/** One request per bot per minute is enough: a started computer stays up for the host's idle window. */
-export const PREWARM_INTERVAL_MS = 60_000;
+/** A started computer stays up for the host's idle window (30 minutes by default), so asking again sooner adds nothing. */
+export const PREWARM_INTERVAL_MS = 10 * 60_000;
 
 /** Returns a function that asks for a warm computer at most once per bot within the interval. */
 export function createComputerPrewarm(request: (botId: string) => Promise<void>, now: () => number = Date.now) {
