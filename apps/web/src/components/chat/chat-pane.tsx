@@ -14,6 +14,7 @@ import { useRunActivity, type RunActivity } from "../../lib/chat/use-run-activit
 import { useOnRunFinished } from "../../lib/chat/use-run-finished";
 import { useApprovalInboxQuery } from "../../lib/governance/queries";
 import { type PanelOpenRequest, availablePanelFaces, useSidePanelState } from "../../lib/panel/side-panel-state";
+import { useComputerPrewarm } from "../../lib/panel/computer-prewarm";
 import { useChatHistory, useDefaultThread } from "../../lib/threads/queries";
 import { useMarkChatUnread } from "../../lib/threads/read-state";
 import { Avatar } from "../bots/bot-avatar";
@@ -94,6 +95,7 @@ export default function ChatPane({
   const mainThread = useDefaultThread(bot);
   const isMainChat = threadId !== undefined && mainThread.data === threadId;
   const remote = bot.runtime.kind === "agui_remote";
+  useComputerPrewarm(bot.id);
   const availableFaces = availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined, remote });
 
   const visiblePanelRequest = remote && (panelRequest?.face === "computer" || panelRequest?.face === "files") ? null : panelRequest;

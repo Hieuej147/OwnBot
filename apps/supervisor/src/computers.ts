@@ -253,6 +253,7 @@ export function createComputerService(options: {
   }
 
   const ensure = async (botId: string, request: EnsureRequest, desktopBoot: DesktopBoot, team?: TeamWorkspace): Promise<EnsureResponse> => {
+    const ensureStart = performance.now();
     const desktop = desktopBoot !== "off";
     const names = resourceNames(config, botId, request.sharedWorkspace ? request.ownerKey : undefined);
     if (request.generation <= (revokedGenerations.get(`${request.ownerKey}:${botId}`) ?? 0)) throw new SupervisorError("conflict");
@@ -363,9 +364,11 @@ export function createComputerService(options: {
       currentProxy.running &&
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
       (staleEgress || currentProxy.labels[LABEL.egress] === proxy.policyHash);
+    let proxyMs = 0;
     if (!proxyKept) {
       // Removing the old proxy closes every tunnel it carried: a revoked host is unreachable from here on.
       if (currentProxy) await engine.removeContainer(names.proxy);
+      const proxyStart = performance.now();
       await engine.createContainer(proxy);
       if (!webAccess) await engine.connectNetwork(names.outbound, names.proxy);
       await engine.startContainer(names.proxy);
@@ -375,6 +378,7 @@ export function createComputerService(options: {
         await engine.removeContainer(names.proxy);
         throw new SupervisorError("unavailable");
       }
+      proxyMs = Math.round(performance.now() - proxyStart);
       logEvent({ event: "supervisor.proxy_started", botId, generation: request.generation, egressRevision: egress.revision, hosts: egress.hosts.length });
     }
 
@@ -413,19 +417,25 @@ export function createComputerService(options: {
     }
     const boot = fresh ? randomUUID() : current?.labels[LABEL.boot];
     const token = computerToken(config, request.ownerKey, botId, request.generation, boot);
+    let volumesMs = 0;
+    let containerMs = 0;
     try {
+      const volumesStart = performance.now();
       if (!protectRuntime && skillPlan && release) await ensureSkillVolumes(engine, config, request.ownerKey, botId, release, skillPlan, names);
       if (!protectRuntime && providerConfig && release) {
         await ensureReadOnlyVolumes(engine, config.image, `${names.container}-provider-config`,
           ownerLabels(config, request.ownerKey, botId, "provider-config"), providerConfig,
           team ? cliStateVolume(names, release.id) : providerVolumeNames(config.deployment, release).home, names.volume).catch(() => { throw new ProviderConfigError(); });
       }
+      volumesMs = Math.round(performance.now() - volumesStart);
       if (fresh) {
         try {
           spec.body.Labels[LABEL.boot] = boot!;
           spec.body.Labels[LABEL.fence] = String(request.fence);
+          const containerStart = performance.now();
           await engine.createContainer(spec);
           await engine.startContainer(names.container, `${token}\n`);
+          containerMs = Math.round(performance.now() - containerStart);
         } catch (error) {
           if (providerConfig) throw new ProviderConfigError();
           throw skillPlan ? new SkillSnapshotError() : error;
@@ -444,7 +454,10 @@ export function createComputerService(options: {
       const target = { container: names.container, origin: `http://${ip}:${COMPUTER_PORT}`, token, botId, ownerKey: request.ownerKey, generation: request.generation };
       return startDesktop(engine, config, target, attach).catch(() => false);
     };
-    if (!started?.running || !started.ip || (fresh && (!(await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, false))
+    const readyStart = performance.now();
+    const healthy = !fresh || (started?.running && started.ip && await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, false));
+    const readyMs = Math.round(performance.now() - readyStart);
+    if (!started?.running || !started.ip || (fresh && (!healthy
         || (desktopBoot === "now" && !(await bootDesktop(started.ip)))))) {
       // It never became ready (guard missing, kernel without openat2, no proxy, ...): nothing is left running.
       await engine.removeContainer(names.container);
@@ -453,7 +466,10 @@ export function createComputerService(options: {
       logEvent({ event: "supervisor.computer_not_ready", botId, generation: request.generation });
       throw new SupervisorError("unavailable");
     }
-    if (fresh) logEvent({ event: "supervisor.computer_started", botId, generation: request.generation });
+    if (fresh) logEvent({
+      event: "supervisor.computer_started", botId, generation: request.generation, fresh,
+      proxyMs, volumesMs, containerMs, readyMs, totalMs: Math.round(performance.now() - ensureStart),
+    });
     const activity = fresh ? await runtimeActivity(botId, request.ownerKey, started) : runningActivity;
     await cleanSnapshotVolumes(request.ownerKey, botId, [...skillPlan?.volumes ?? [], ...providerConfig?.volumes ?? []].map(({ name }) => name));
     return {

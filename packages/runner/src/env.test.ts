@@ -229,3 +229,15 @@ describe("parseComposioSettings", () => {
     expect(message).not.toContain("ak_sentinel_value");
   });
 });
+
+test("sandbox idle time defaults to 30 minutes and accepts both limits", () => {
+  expect(parseSandboxSettings({}).idleMs).toBe(30 * 60_000);
+  for (const minutes of [5, 240]) {
+    expect(parseSandboxSettings({ SANDBOX_IDLE_MINUTES: String(minutes) }).idleMs).toBe(minutes * 60_000);
+  }
+});
+
+test.each(["4", "241", "5.5", "invalid"])("rejects SANDBOX_IDLE_MINUTES=%s", (value) => {
+  expect(() => parseSandboxSettings({ SANDBOX_IDLE_MINUTES: value }))
+    .toThrow("SANDBOX_IDLE_MINUTES must be an integer from 5 to 240");
+});

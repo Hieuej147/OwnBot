@@ -2,7 +2,8 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CliSessionMissingError, ProviderTurnError, SandboxRequestError, type ProviderEvent, type ProviderToolResult } from "@ownbot/adapter-kit";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_CHARS, UI_SHOW_ARGUMENT_MAX_BYTES, messagingMemoryContextBlock, PLAN_ACTIVITY, PROVIDER_ACTIVITY_TOOL, TOOL_RESULT_MAX_BYTES, type AgentStdioOutput } from "@ownbot/contracts";
 import { coalesceDeltas, projectMessages, toMessageContent, type Frame } from "@ownbot/core";
-import { expect, test, vi } from "vitest";
+import { captureLogs } from "../logging/memory-sink.ts";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { createCliRuntime, STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import { openProviderProcess } from "./provider-process.ts";
 import { runtimeMessages } from "./run-input.ts";
@@ -15,12 +16,17 @@ import { SandboxBusyError } from "../sandbox/session-admission.ts";
 import { PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 
 test("reports CLI admission exhaustion as a fixed busy error", async () => {
+  const logs = captureLogs();
+  onTestFinished(logs.restore);
   const frames: BaseEvent[] = [];
   const runtime = createCliRuntime({ provider: "claude", start: async () => { throw new SandboxBusyError(); } });
   await runtime.run({
     threadId: "thread", runId: "run", messages: [],
     cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
   }, async (frame) => { frames.push(frame); });
+  expect(logs.events.filter(({ event }) => event === "run.provider_timings")).toStrictEqual([
+    { event: "run.provider_timings", runId: "run", provider: "claude" },
+  ]);
   expect(frames.at(-1)).toEqual({ type: EventType.RUN_ERROR, code: "sandbox_busy", message: SANDBOX_BUSY_RUN_ERROR_MESSAGE });
 });
 
@@ -661,4 +667,46 @@ test.each([
   expect(frames.at(-1)).toMatchObject(shown
     ? { type: EventType.RUN_ERROR, code: "provider", message: PROVIDER_RUN_ERROR_MESSAGES.other }
     : { type: EventType.RUN_FINISHED });
+});
+
+test("CLI timings skip session metadata and retain only the first model output time", async () => {
+  const logs = captureLogs();
+  onTestFinished(logs.restore);
+  let now = 10;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => { clock.mockRestore(); });
+  const runtime = createCliRuntime({
+    botId: "bot", provider: "claude",
+    start: async ({ launch, signal }) => {
+      await launch([], signal);
+      return {
+        async *turn() {
+          yield { type: "session", sessionId: "private-session" };
+          now = 22.7;
+          yield { type: "reasoning", delta: "private reasoning" };
+          now = 40;
+          yield { type: "text", delta: "private reply" };
+          yield { type: "done" };
+        },
+        answerPermission: vi.fn(), close: async () => {},
+      };
+    },
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    cli: {
+      permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(),
+      async launch(_args, _signal, _relay, timings) {
+        Object.assign(timings!, { ensureMs: 3, warm: true, spawnMs: 5 });
+        return openProviderProcess({
+          events: (async function* (): AsyncGenerator<AgentStdioOutput> { yield { type: "exit", code: 0, clean: true }; })(),
+          writeStdin: vi.fn(), closeStdin: vi.fn(), stop: vi.fn(), answerRelay: vi.fn(),
+        });
+      },
+    },
+  }, async () => {});
+  expect(logs.events.filter(({ event }) => event === "run.provider_timings")).toStrictEqual([
+    { event: "run.provider_timings", runId: "run", botId: "bot", provider: "claude",
+      ensureMs: 3, warm: true, spawnMs: 5, firstOutputMs: 13 },
+  ]);
 });

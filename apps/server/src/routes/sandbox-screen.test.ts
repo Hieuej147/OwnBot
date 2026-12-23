@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { describe, expect, test, vi } from "vitest";
-import { WORKSPACE_PREVIEW_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, SCREEN_CAPABILITY_HEADER, ScreenSessionSchema, SCREEN_TTL_MS, TerminalSessionSchema } from "@ownbot/contracts";
+import { WORKSPACE_PREVIEW_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, SCREEN_CAPABILITY_HEADER, ScreenSessionSchema, SCREEN_TTL_MS, TerminalSessionSchema, type ComputerPanelStatus } from "@ownbot/contracts";
 import { ownerFilePathHash, verifyScreenToken } from "../../../../packages/contracts/src/screen-token.node.ts";
 import { SandboxBusyError, computerOwnerKey } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { mapHttpError } from "../http/errors.ts";
@@ -67,10 +67,12 @@ function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[
   const auditDownload = vi.fn(async () => {});
   const generation = vi.fn<() => Promise<number | null>>(async () => 8);
   const lifecycle = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}), heartbeat: vi.fn(async () => {}), ...recovery };
+  const panelStatus = vi.fn(async (): Promise<ComputerPanelStatus> => ({ state: "running", generation: 8 }));
+  const repliesNeedComputer = vi.fn(async () => true);
   const service = createSandboxScreenService({
     ownsBot: async (scope) => scope.userId === userId && scope.botId === botId,
-    canUseComputer, auditScreenshot, markUploadPending, auditUpload, commandEvents,
-    generation, panelStatus: async () => ({ state: "running", generation: 8 }), audit, auditDownload, fetch: transport, now: () => now,
+    canUseComputer, repliesNeedComputer, auditScreenshot, markUploadPending, auditUpload, commandEvents,
+    generation, panelStatus, audit, auditDownload, fetch: transport, now: () => now,
   }, { key, origin, deployment: "test", supervisorUrl: "http://127.0.0.1:4300" }, lifecycle);
   const app = new Hono();
   app.use("*", async (c, next) => {
@@ -97,7 +99,7 @@ function harness(canUseComputer?: Parameters<typeof createSandboxScreenService>[
   const screenshot = (actor: string, capability: string) => owner(actor, botId, "screen/screenshot", {
     method: "POST", headers: { "x-ownbot-screen-capability": capability },
   });
-  return { get, post, owner, screenshot, claims, generation, audit, auditDownload, auditScreenshot, markUploadPending, auditUpload, commandEvents, lifecycle, service,
+  return { get, post, owner, screenshot, claims, generation, audit, auditDownload, auditScreenshot, markUploadPending, auditUpload, commandEvents, lifecycle, panelStatus, repliesNeedComputer, service,
     setDesktop(value: typeof desktop) { desktop = value; } };
 }
 
@@ -365,7 +367,7 @@ test("a Team grant authorizes only the member's own screen and files, and revoca
 describe("bot screen routes", () => {
   test("masks malformed, missing and foreign bots before issuing capabilities or recording audit", async () => {
     const { post, claims, audit, generation, lifecycle } = harness();
-    for (const action of ["view", "control", "release", "start", "wake", "stop", "heartbeat"]) {
+    for (const action of ["view", "control", "release", "start", "wake", "stop", "heartbeat", "prewarm"]) {
       for (const [actor, bot] of [[other, botId], [userId, other], [userId, "invalid"]] as const) {
         const response = await post(actor, bot, action);
         expect(response.status).toBe(404);
@@ -376,6 +378,47 @@ describe("bot screen routes", () => {
     expect(audit).not.toHaveBeenCalled();
     for (const action of Object.values(lifecycle)) expect(action).not.toHaveBeenCalled();
     expect(claims).toEqual([]);
+  });
+
+  test("prewarm starts a sleeping CLI bot's computer in the background and otherwise changes nothing", async () => {
+    const { post, lifecycle, panelStatus, repliesNeedComputer } = harness();
+    const scope = { userId, botId };
+    const prewarm = async () => {
+      const response = await post(userId, botId, "prewarm");
+      expect(response.status).toBe(202);
+      expect(await response.text()).toBe("");
+    };
+
+    await prewarm();
+    expect(lifecycle.start).not.toHaveBeenCalled();
+
+    panelStatus.mockResolvedValue({ state: "off" });
+    await prewarm();
+    expect(lifecycle.start).toHaveBeenLastCalledWith(scope, "start");
+
+    panelStatus.mockResolvedValue({ state: "suspended" });
+    await prewarm();
+    expect(lifecycle.start).toHaveBeenLastCalledWith(scope, "wake");
+
+    for (const state of ["starting", "suspending", "error", "firewall_required"] as const) {
+      panelStatus.mockResolvedValue({ state });
+      await prewarm();
+    }
+    expect(lifecycle.start).toHaveBeenCalledTimes(2);
+
+    // An API-model or remote bot only uses its computer for tools; warming it would just hold memory.
+    panelStatus.mockResolvedValue({ state: "off" });
+    repliesNeedComputer.mockResolvedValue(false);
+    await prewarm();
+    expect(lifecycle.start).toHaveBeenCalledTimes(2);
+
+    // A refused or failing start stays in the background: the caller still gets 202.
+    repliesNeedComputer.mockResolvedValue(true);
+    lifecycle.start.mockRejectedValueOnce(new SandboxBusyError());
+    await prewarm();
+    lifecycle.start.mockRejectedValueOnce(new Error("supervisor down"));
+    await prewarm();
+    expect(lifecycle.start).toHaveBeenCalledTimes(4);
   });
 
   test("dispatches only the owner scope to management actions and maps stop refusal to busy", async () => {

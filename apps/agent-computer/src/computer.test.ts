@@ -12,7 +12,7 @@ import { AGENT_NAMED_KEY, type ProcessFrame, SANDBOX_BODY_MAX_BYTES, SANDBOX_FRA
 import { readTeamKey } from "./agent-stdio.ts";
 import { createAuthorityCheck } from "./authority.ts";
 import { type Guard, hardenProcess, loadGuard } from "./guard.ts";
-import { createComputerServer } from "./server.ts";
+import { readyFields, createComputerServer } from "./server.ts";
 import { COMMAND_ENV, runCommand } from "./shell.ts";
 import { WorkspaceError, confinedPath, createWorkspace } from "./workspace.ts";
 
@@ -574,4 +574,9 @@ test.each([false, true])("Bash accepts a 200 KiB script (managed %s)", async (ma
     onFrame: (frame) => frames.push(frame),
   });
   expect(frames).toMatchObject([{ type: "stdout", data: "done" }, { type: "exit", code: 0 }]);
+});
+
+test("computer readiness includes only offline status and rounded process uptime in ms", () => {
+  expect(readyFields(true, 1.2346)).toStrictEqual({ offline: true, bootMs: 1235 });
+  expect(readyFields(false, 0)).toStrictEqual({ offline: false, bootMs: 0 });
 });

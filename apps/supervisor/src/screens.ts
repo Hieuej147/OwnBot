@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { isIPv4 } from "node:net";
 import type { Duplex } from "node:stream";
 import { isScreenAsset } from "../../../packages/contracts/src/sandbox-screen.ts";
-import { SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
+import { SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox-settings.ts";
 import { OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, TERMINAL_SESSION_MS, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { desktopKey, openTeachInput, sealTeachInput, verifyDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
@@ -18,6 +18,7 @@ import { COMPUTER_PORT, LABEL, computerToken, labelsMatch, ownerLabels, resource
 
 export function createSupervisorScreens(config: SupervisorConfig, engine: DockerEngine, key: string | undefined, now = Date.now, isClosing: (botId: string, generation: number, ownerKey: string) => boolean = () => false,
   desktop: { probe?: DesktopProbe; attach?: DesktopAttach } = {}) {
+  const idleMs = config.idleMs ?? SANDBOX_IDLE_MS;
   const probe = desktop.probe ?? desktopAttached;
   const attach = desktop.attach ?? attachDesktop;
   const controls = new Map<string, {
@@ -30,9 +31,9 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
   function rememberActivity(ownerKey: string, generation: number) {
     const key = activityKey(ownerKey, generation);
     clearTimeout(recentActivity.get(key)?.timer);
-    const timer = setTimeout(() => recentActivity.delete(key), SANDBOX_IDLE_MS);
+    const timer = setTimeout(() => recentActivity.delete(key), idleMs);
     timer.unref();
-    recentActivity.set(key, { until: now() + SANDBOX_IDLE_MS, timer });
+    recentActivity.set(key, { until: now() + idleMs, timer });
   }
   const operating = new Map<string, { generation: number; instance: string; abort: AbortController }>();
   const takeovers = new Map<string, {
@@ -85,6 +86,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
     const endpoint = await target(claim);
     // A request that fails its own checks never starts a desktop.
     if (!endpoint || !accept(endpoint)) return null;
+    const start = now();
     let pending = starting.get(endpoint.instance);
     if (!pending) {
       // Registered before the first await, so a concurrent caller cannot start a second desktop.
@@ -95,7 +97,7 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
       starting.set(instance, pending);
     }
     if (!await pending) {
-      logEvent({ event: "supervisor.desktop_not_ready", botId: claim.botId, generation: claim.generation });
+      logEvent({ event: "supervisor.desktop_not_ready", desktopMs: Math.max(0, Math.round(now() - start)), botId: claim.botId, generation: claim.generation });
       return null;
     }
     return claimIsCurrent(claim) ? endpoint : null;

@@ -4,7 +4,7 @@ import { SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_WORKSPACE
 import { createAuthorityCheck } from "./authority.ts";
 import { hardenProcess, loadGuard } from "./guard.ts";
 import { agentCatalog, loadAgentCatalog } from "./agent-stdio.ts";
-import { createComputerServer, type ComputerDesktop } from "./server.ts";
+import { readyFields, createComputerServer, type ComputerDesktop } from "./server.ts";
 import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
 import type { ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
 import { createWorkspace } from "./workspace.ts";
@@ -133,7 +133,7 @@ async function main(): Promise<void> {
       agent: { catalog: agentCatalog(loadAgentCatalog("/opt/ownbot/agent-catalog.json"), process.env), retire: () => process.exit(1) },
     } : {}),
   });
-  server.listen(PORT, "0.0.0.0", () => log("computer.ready", { offline: isOffline }));
+  server.listen(PORT, "0.0.0.0", () => log("computer.ready", readyFields(isOffline, process.uptime())));
   const shutdown = () => server.close(() => process.exit(0));
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

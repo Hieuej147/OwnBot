@@ -25,6 +25,7 @@ import { RunLeaseLostError, RunStopRequestedError } from "@ownbot/db";
 import type { createRichUiPreview } from "./rich-ui-preview.ts";
 
 interface CliRuntimeOptions {
+  botId?: string;
   provider: ProviderId;
   start: ProviderSessionFactory;
 }
@@ -38,6 +39,8 @@ function isComputerBusy(error: unknown): boolean {
 }
 
 /** What the executor gives a CLI run: governed permissions, live approvals and its sandboxed CLI. */
+type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
+
 export interface CliRunAccess {
   hostShared?: boolean;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
@@ -59,7 +62,7 @@ export interface CliRunAccess {
   /** Calls the handler whenever steerable messages may have arrived for this run's thread. */
   onSteer?(handler: () => void): void;
   onSteerFailed?(id: string): Promise<void>;
-  launch(args: string[], signal: AbortSignal, relay?: RelayHandler): Promise<ProviderProcess>;
+  launch(args: string[], signal: AbortSignal, relay?: RelayHandler, timings?: LaunchTimings): Promise<ProviderProcess>;
 }
 
 export interface SteerableMessage { id: string; text: string; botMessage?: BotMessageOrigin }
@@ -147,6 +150,26 @@ async function turnText(input: RunInput, sessionId?: string): Promise<string> {
 }
 
 export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
+  return {
+    async run(input, push) {
+      const start = performance.now();
+      const timings: LaunchTimings = {};
+      let firstOutputMs: number | undefined;
+      const output = () => { firstOutputMs ??= Math.round(performance.now() - start); };
+      try {
+        await cliTurn(options, timings, output).run(input, push);
+      } finally {
+        logEvent({
+          event: "run.provider_timings", provider: options.provider, runId: input.runId,
+          botId: options.botId,
+          ...timings, ...(firstOutputMs === undefined ? {} : { firstOutputMs }),
+        });
+      }
+    },
+  };
+}
+
+function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () => void): AgentRuntime {
   return {
     async run(input, push) {
       if (!input.cli) {
@@ -338,6 +361,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
         // Order these calls through their committed results so parallel MCP requests see the same run budget.
         let richUiTail: Promise<void> = Promise.resolve();
         const callTool = (name: string, args: Record<string, unknown> | undefined) => {
+          output();
           const metadata = safeRichUiArguments(name, args ?? {});
           if (metadata === null) return executeTool(name, args, metadata);
           const call = richUiTail.then(() => executeTool(name, args, metadata));
@@ -366,7 +390,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
           launch: (args, _turn, options) => access.launch(args, signal, options?.relay ? (request) => {
             request.headers.set("authorization", `Bearer ${bridge.token}`);
             return bridge.request(request);
-          } : undefined),
+          } : undefined, timings),
           tools: { list: toolList, call: callTool, mcp: { token: bridge.token, request: (request) => bridge.request(request) } },
           ...(input.noTools ? { noTools: true } : {}),
           instructions: [
@@ -430,6 +454,10 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
             session = await start(undefined);
           }
         }
+        const observeOutput = (event: ProviderEvent) => {
+          if (event.type === "text" || event.type === "reasoning" || event.type === "activity" ||
+              event.type === "question" || event.type === "permission" || (event.type === "tool-arguments" && !event.discarded)) output();
+        };
         // A saved session the provider no longer has is replaced once, before anything of it was shown.
         const events = async function* (): AsyncGenerator<ProviderEvent> {
           const held: ProviderEvent[] = [];
@@ -442,6 +470,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
           }
           try {
             for await (const event of session!.turn({ text: await prompt(input, state?.handoff ? undefined : previous), signal: turnSignal })) {
+              observeOutput(event);
               if (!started && event.type === "session") { held.push(event); continue; }
               if (!started) { started = true; yield* held; }
               yield event;
@@ -515,6 +544,7 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
         if (context && previous && !state && validSessionId(previous)) state = newContextState(options.provider, model, previous);
         let completed = false;
         for await (const event of turns()) {
+          observeOutput(event); // Also covers resumed and follow-up turns.
           turnSignal.throwIfAborted();
           await recordSteers();
           // Catch messages queued before this turn registered its notification handler.
@@ -737,6 +767,6 @@ export function createProviderRuntimes(sessions: Partial<Record<ProviderId, Prov
       const message = bot.provider ? PROVIDER_RUN_ERROR_MESSAGES.unsupported : PROVIDER_RUN_ERROR_MESSAGES.missing;
       return { run: async (_input, push) => push(runErrorFrame("provider", message)) };
     }
-    return createCliRuntime({ provider: bot.provider, start });
+    return createCliRuntime({ botId: bot.id, provider: bot.provider, start });
   };
 }

@@ -2,8 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test, vi } from "vitest";
-import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
+import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema } from "../../../packages/contracts/src/sandbox.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -387,7 +388,7 @@ test("owner stop releases screen control, while idle stop waits for control and 
     revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
     screenInUse: (_botId, generation, activity, ownerKey): boolean => screens.inUse(ownerKey, generation, activity),
   });
-  const screens = createSupervisorScreens(config, engine, key, () => now, computers.isClosing, DESKTOP_READY);
+  const screens = createSupervisorScreens({ ...config, idleMs: 45 * 60_000 }, engine, key, () => now, computers.isClosing, DESKTOP_READY);
   await computers.ensure(BOT, ensureOf(1, 1));
   const instance = (await engine.inspectContainer(resourceNames(config, BOT).container))!.instance;
   const claims = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, generation: 1, instance,
@@ -400,7 +401,9 @@ test("owner stop releases screen control, while idle stop waits for control and 
   expect(computers.isClosing(BOT, 1, OWNER)).toBe(false);
   expect(await mode("release")).toBeTruthy();
   expect(screens.inUse(OWNER, 1, "idle")).toBe(true);
-  now += SANDBOX_IDLE_MS;
+  now += 45 * 60_000 - 1;
+  expect(screens.inUse(OWNER, 1, "idle")).toBe(true);
+  now += 1;
   expect(screens.inUse(OWNER, 1, "idle")).toBe(false);
   expect(await screens.mode(BOT, `Bearer ${signScreenToken(key, { ...claims, expiresAt: now + 30_000, action: "control" })}`)).toBeTruthy();
   await computers.stop(BOT, { ...stop, activity: "owner" });
@@ -565,6 +568,37 @@ describe("computer isolation and resource settings", () => {
   });
 });
 
+function captureStartupEvents() {
+  const events: Record<string, unknown>[] = [];
+  onTestFinished(setLogger(createLogger({ sink: { write: ({ entry }) => { events.push({ ...entry }); } } })));
+  return events;
+}
+
+test("startup logs only phase durations and identifiers once across reuse", async () => {
+  const events = captureStartupEvents();
+  let tick = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => tick++);
+  onTestFinished(() => { clock.mockRestore(); });
+  const computers = service(memoryEngine().engine);
+  await computers.ensure(BOT, ensureOf(1, 1), { desktop: true });
+  await computers.ensure(BOT, ensureOf(1, 2), { desktop: true });
+  for (const entry of events) {
+    for (const [key, value] of Object.entries(entry)) {
+      if (key.endsWith("Ms")) {
+        expect(Number.isInteger(value)).toBe(true);
+        expect(value).toBeGreaterThanOrEqual(0);
+      }
+    }
+  }
+  const id = { botId: BOT, generation: 1 };
+  const duration = expect.any(Number);
+  expect(events.filter(({ event }) => event === "supervisor.computer_started" || event === "supervisor.desktop_attached")).toStrictEqual([
+    { event: "supervisor.desktop_attached", ...id, desktopMs: duration },
+    { event: "supervisor.computer_started", ...id, fresh: true, proxyMs: duration, volumesMs: duration,
+      containerMs: duration, readyMs: duration, totalMs: duration },
+  ]);
+});
+
 test("a desktop requested at boot starts once per boot with a distinct key and keeps its scoped profile across stops", async () => {
   const memory = memoryEngine();
   const computers = service(memory.engine);
@@ -692,6 +726,7 @@ test("the first desktop operation starts the desktop once, and a refused operati
 });
 
 test("a desktop operation is refused when the desktop cannot attach", async () => {
+  const events = captureStartupEvents();
   const { engine, calls } = memoryEngine();
   const computers = service(engine);
   const now = 1_800_000_000_000;
@@ -707,6 +742,9 @@ test("a desktop operation is refused when the desktop cannot attach", async () =
   try {
     const envelope = { authority, operation, signature: signDesktopOperation(desktopKey(computer.token), authority, operation) };
     expect(await screens.operation(BOT, envelope, new AbortController().signal)).toBeNull();
+    expect(events.filter(({ event }) => event === "supervisor.desktop_not_ready")).toStrictEqual([
+      { event: "supervisor.desktop_not_ready", botId: BOT, generation: 1, desktopMs: 0 },
+    ]);
     expect(calls).toContain(`startDesktop ${resourceNames(config, BOT).container}`);
     expect(upstream).not.toHaveBeenCalled();
   } finally {
@@ -1712,6 +1750,8 @@ describe("supervisor settings", () => {
   });
 
   test("weak secrets, a moving tag or a limit past its ceiling refuse to start", () => {
+    expect(readSupervisorSettings({ ...base, SANDBOX_IDLE_MINUTES: "45" }).idleMs).toBe(45 * 60_000);
+    expect(() => readSupervisorSettings({ ...base, SANDBOX_IDLE_MINUTES: "4" })).toThrow(/SANDBOX_IDLE_MINUTES/);
     expect(readSupervisorSettings(base)).toMatchObject({ deployment: "dev", port: 4300, limits: DEFAULT_LIMITS });
     expect(readSupervisorSettings({ ...base, SUPERVISOR_IMAGE: `sha256:${"e".repeat(64)}` }).image).toBe(`sha256:${"e".repeat(64)}`);
     expect(() => readSupervisorSettings({ ...base, SUPERVISOR_TOKEN: "short" })).toThrow();
