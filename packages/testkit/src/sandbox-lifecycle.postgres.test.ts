@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { expect, onTestFinished, test } from "vitest";
 import { DockerSandboxProvider } from "@ownbot/adapters";
-import { EnsureRequestSchema, SANDBOX_IDLE_MS, StopRequestSchema, type EnsureRequest, type StopRequest } from "@ownbot/contracts";
+import { EnsureRequestSchema, StopRequestSchema, type EnsureRequest, type StopRequest } from "@ownbot/contracts";
 import {
   beginBotComputerStop, claimBotComputer, claimIdleBotComputers, getBotComputer, listAuditEvents,
   putBotSandboxEgress, putBotWebAccess, releaseBotComputer, updateBot,
@@ -66,7 +66,9 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner lifecycle serializes wak
       return Response.json({ stopped: true });
     },
   });
+  const idleMs = 45 * 60_000;
   const lifecycle = createSandboxLifecycle({
+    idleMs,
     db, provider, deployment: settings.deployment, egressCeiling: new Set(["allowed.example.com"]), now,
     canUseAgentProfile: async () => true,
   });
@@ -99,18 +101,18 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner lifecycle serializes wak
   expect(ensures).toHaveLength(1);
 
   // Simulate the sweep finding an idle row just as the open panel sends its heartbeat.
-  time += SANDBOX_IDLE_MS;
+  time += idleMs;
   const [idle] = await claimIdleBotComputers(db, {
-    owner: randomUUID(), idleBefore: new Date(time - SANDBOX_IDLE_MS), now: now(), leaseMs: 60_000, limit: 1,
+    owner: randomUUID(), idleBefore: new Date(time - idleMs), now: now(), leaseMs: 60_000, limit: 1,
   });
   expect(idle?.row.botId).toBe(botId);
   const idleClaim = { ...scope, owner: idle!.owner, fence: idle!.fence, generation: idle!.row.generation };
   expect(await (await post("heartbeat")).json()).toEqual({ state: "running", generation: 1 });
   expect(await beginBotComputerStop(db, {
-    ...idleClaim, reason: "idle", idleBefore: new Date(time - SANDBOX_IDLE_MS), now: now(), leaseMs: 60_000,
+    ...idleClaim, reason: "idle", idleBefore: new Date(time - idleMs), now: now(), leaseMs: 60_000,
   })).toEqual({ status: "keep" });
   await releaseBotComputer(db, { ...idleClaim, preserveActivity: true, now: now() });
-  time += SANDBOX_IDLE_MS - 1;
+  time += idleMs - 1;
   expect(await reap()).toBe(0);
   const run = await claimBotComputer(db, { ...scope, owner: randomUUID(), now: now(), providerKind: "docker", leaseMs: 60_000 });
   if (typeof run === "string") throw new Error("Expected a run claim");
@@ -121,7 +123,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner lifecycle serializes wak
   expect(await busy.json()).toEqual({ error: "busy" });
   expect(stops).toHaveLength(0);
   await releaseBotComputer(db, { ...scope, owner: run.owner, fence: run.fence, now: now() });
-  time += SANDBOX_IDLE_MS;
+  time += idleMs + 1;
   ownerControl = true;
   expect(await reap()).toBe(0);
   expect(await getBotComputer(db, scope)).toMatchObject({ state: "running", generation: 1, leaseOwner: null });

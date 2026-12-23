@@ -466,7 +466,6 @@ export const SupervisorErrorSchema = z.object({ error: z.enum(SUPERVISOR_ERRORS)
 
 /** The states of a bot's computer row (bot_computers). */
 export const COMPUTER_STATES = ["stopped", "booting", "running", "suspending", "suspended", "error"] as const;
-export const SANDBOX_IDLE_MS = 10 * 60_000;
 export type ComputerState = (typeof COMPUTER_STATES)[number];
 /** The providers a computer row may name ("none" never makes one). */
 export const COMPUTER_PROVIDER_KINDS = ["docker", "fake"] as const;
