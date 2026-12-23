@@ -7,6 +7,11 @@ packages:
 auditConfig:
   ignoreGhsas:
     - GHSA-mrhx-c7xc-m3w5
+    # domutils reaches the app only through react-native-svg's separate `react-native-svg/css` entry
+    # (css-select), which the mobile app never imports. The fix needs css-select 7 (ESM-only, domutils 4),
+    # which react-native-svg 15 does not support.
+    - GHSA-42h4-gpjh-8xhf
+    - GHSA-67qx-9g9r-35qr
 
 overrides:
   '@ag-ui/client': 1.0.5
@@ -24,3 +29,5 @@ overrides:
   cross-spawn: 7.1.2
   lodash-es: 4.18.1
   'undici@7': 7.30.2
+  'simple-plist>plist': 5.0.1
+  'parse5@8': 8.1.1
