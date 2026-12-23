@@ -27,6 +27,12 @@ export async function postComputerAction(botId: string, action: ComputerLifecycl
   return ComputerPanelStatusSchema.parse(await apiJson<unknown>(`${screenPath(botId)}/${action}`, { method: "POST", signal }));
 }
 
+/** Asks the host to start the bot's computer ahead of the first reply. The host decides whether it is needed. */
+export async function prewarmComputer(botId: string): Promise<void> {
+  const response = await apiFetch(`${screenPath(botId)}/prewarm`, { method: "POST" });
+  await response.body?.cancel();
+}
+
 export async function getPendingTakeovers(signal?: AbortSignal) {
   return PendingTakeoversSchema.parse(await apiJson<unknown>("/api/sandbox/takeovers", { signal }));
 }

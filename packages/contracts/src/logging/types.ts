@@ -102,6 +102,7 @@ export type ServerLogEvent =
   | { event: "sandbox.workspace_checkpoint_failed"; botId: string; generation: number }
   | { event: "sandbox.claim_lost"; botId: string; generation: number }
   | { event: "sandbox.inventory_unavailable" }
+  | { event: "sandbox.prewarm_failed"; botId: string; errorName: string }
   | { event: "sandbox.reap_failed"; errorName: string }
   | { event: "sandbox.remove_failed"; botId: string; errorName: string }
   | { event: "connector.tool_dropped"; provider: string; tool: string; reason: "duplicate_name" }

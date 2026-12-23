@@ -304,6 +304,7 @@ const HOST_ONLY = [
   "POST /api/bots/:botId/sandbox/screen/control",
   "POST /api/bots/:botId/sandbox/screen/done",
   "POST /api/bots/:botId/sandbox/screen/heartbeat",
+  "POST /api/bots/:botId/sandbox/screen/prewarm",
   "POST /api/bots/:botId/sandbox/screen/release",
   "POST /api/bots/:botId/sandbox/screen/renew",
   "POST /api/bots/:botId/sandbox/screen/screenshot",

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { WORKSPACE_PREVIEW_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFileListSchema, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, SCREEN_TTL_MS, ScreenModeResultSchema, ScreenSessionSchema, SupervisorTakeoversSchema, TerminalSessionSchema, WorkspaceRevisionsSchema, ownerUploadSize, type ComputerLifecycleAction, type ComputerMaintenance, type ComputerPanelStatus, type ScreenAction } from "@ownbot/contracts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
-import { getBotComputer, getBotForUser, getHostOwnerId, hasActiveBotAccess, insertAuditEvent, listComputerCommandEvents, markTerminalWorkspacePending, type Db } from "@ownbot/db";
+import { getAccessibleBot, getBotComputer, getBotForUser, getHostOwnerId, hasActiveBotAccess, insertAuditEvent, listComputerCommandEvents, markTerminalWorkspacePending, type Db } from "@ownbot/db";
 import { SandboxBusyError, computerOwnerKey, type SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { ownerFilePathHash, signScreenToken, verifyScreenToken, type ScreenClaims, type ScreenTargetClaims } from "../../../../packages/contracts/src/screen-token.node.ts";
 import { fileContentSafetyHeaders, filePreviewResponse } from "./file-preview.ts";
 import { DESKTOP_START_TIMEOUT_MS, CaptureReplySchema, TeachProtectedInputResultSchema, type CaptureCommand, type CaptureReply, type TeachProtectedInputResult } from "@ownbot/contracts";
@@ -30,6 +31,8 @@ export function createSandboxScreenService(
   ports: {
     ownsBot(scope: Scope): Promise<boolean>;
     canUseComputer?(scope: Scope): Promise<boolean>;
+    /** Whether every reply runs inside the bot's computer (a CLI provider), so warming it saves a cold start. */
+    repliesNeedComputer?(scope: Scope): Promise<boolean>;
     canUseTerminal?(scope: Scope): Promise<boolean>;
     uploadLimit?(scope: Scope): Promise<number>;
     generation(scope: Scope): Promise<number | null>;
@@ -356,6 +359,20 @@ export function createSandboxScreenService(
       }
       return ports.panelStatus(scope);
     },
+    /**
+     * Starts the computer in the background when a person opens a chat with a CLI bot, so the first reply
+     * skips the cold start. Best effort: a busy, failing or unneeded start changes nothing for the caller.
+     */
+    async prewarm(scope: Scope) {
+      if (!await canUseComputer(scope)) throw new SandboxScreenError("not_found");
+      if (!settings || !lifecycle || !await ports.repliesNeedComputer?.(scope)) return;
+      const { state } = await ports.panelStatus(scope);
+      if (state !== "off" && state !== "suspended") return;
+      void lifecycle.start(scope, state === "suspended" ? "wake" : "start").catch((error: unknown) => {
+        if (error instanceof SandboxBusyError) return;
+        logEvent({ event: "sandbox.prewarm_failed", botId: scope.botId, errorName: error instanceof Error ? error.name : "unknown" });
+      });
+    },
     async pendingTakeovers(userId: string) {
       if (!settings) return { items: [] };
       const pending = SupervisorTakeoversSchema.safeParse(await supervisor(settings, "/screen-takeovers", {
@@ -414,6 +431,10 @@ export function sandboxScreenForDb(db: Db, mode?: "private" | "team", memberMaxB
   }
   return {
     ownsBot,
+    async repliesNeedComputer(scope: Scope) {
+      const bot = await getAccessibleBot(db, scope);
+      return Boolean(bot && bot.archivedAt === null && bot.runtimeKind === "cli" && bot.provider);
+    },
     ...(memberMaxBytes === undefined ? {} : {
       async uploadLimit(scope: Scope) {
         return (await getHostOwnerId(db)) === scope.userId ? Number.MAX_SAFE_INTEGER : memberMaxBytes;
