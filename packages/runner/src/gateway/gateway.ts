@@ -9,7 +9,7 @@ import type {
   GovernedAction,
   PolicySource,
 } from "@ownbot/adapter-kit";
-import { ProviderToolQualifierSchema, RUN_AGENT_TOOL, type PolicyContext, type PolicyDecision, type PolicyDecisionSource, type RunLease, type ToolPolicyMode, TOOL_NAME_MAX_LENGTH } from "@ownbot/contracts";
+import { ProviderToolQualifierSchema, RUN_AGENT_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_STOP_TOOL, USER_COMPUTER_SCREENSHOT_TOOL, isUserComputerScreenAction, type PolicyContext, type PolicyDecision, type PolicyDecisionSource, type RunLease, type ToolPolicyMode, TOOL_NAME_MAX_LENGTH } from "@ownbot/contracts";
 import { type Reviewer, decideAction } from "@ownbot/core";
 import { type Db, insertAuditEvent, loadPolicy, withRunLease } from "@ownbot/db";
 import { logEvent } from "../logging/logger.ts";
@@ -154,7 +154,14 @@ export function createActionGateway(deps: ActionGatewayDeps): ActionGateway {
       scope: ActionScope,
       action: GovernedAction<TArgs, TResult>,
     ): Promise<GovernOutcome<TResult>> {
-      const decision = await decide(scope, action);
+      const policyDecision = await decide(scope, action);
+      // Desktop commands and screen input have local consent. Stopping has no additional prompt.
+      // A policy that explicitly requires web approval still blocks these tools.
+      const localDesktopTool = action.tool === USER_COMPUTER_COMMAND_TOOL || action.tool === USER_COMPUTER_STOP_TOOL ||
+        action.tool === USER_COMPUTER_SCREENSHOT_TOOL || isUserComputerScreenAction(action.tool);
+      const decision = localDesktopTool && policyDecision.decision === "ask"
+        ? { ...policyDecision, decision: "deny" as const }
+        : policyDecision;
       let target = action.target;
       if (action.prepareTarget && decision.decision !== "deny") {
         try {

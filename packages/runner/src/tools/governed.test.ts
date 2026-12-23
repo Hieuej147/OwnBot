@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import fc from "fast-check";
 import type { AuditRecord, AuditStore } from "@ownbot/adapter-kit";
-import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
+import { ASK_UI_TOOL, ASK_USER_TOOL, AuditTargetSchema, MESSAGING_MEMORY_TOOLS, RECALL_MEMORY_TOOL, REPORT_ROUTINE_OUTCOME_TOOL, SKILL_WRITE_TOOLS, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_TOOLS, type UserComputerFrame, type UserComputerWorkerRequest, type InitiatorKind, type Policy, type PolicyRule, defaultPolicy } from "@ownbot/contracts";
 import type { Db } from "@ownbot/db";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { captureLogs } from "../logging/memory-sink.ts";
@@ -10,6 +10,7 @@ import {
   ApprovalPending,
   QuestionPending,
   cliQuestionToolResult,
+  cliToolResult,
   type EffectLedger,
   ToolCallError,
   createToolRegistry,
@@ -20,7 +21,7 @@ import {
   runTools,
 } from "./governed.ts";
 import { toolRegistry } from "./registry.ts";
-import type { RegisteredTool } from "./types.ts";
+import type { RegisteredTool, ToolCallContext } from "./types.ts";
 import { z } from "zod";
 import { EventType } from "@ag-ui/core";
 import type { ProviderToolResult } from "@ownbot/adapter-kit";
@@ -38,6 +39,25 @@ const scope = {
 
 /** Valid input for every registry tool; a tool added without one fails the coverage test. */
 const SAMPLE_INPUT: Record<string, unknown> = {
+  my_computer_run_command: { command: "printf ok" },
+  my_computer_list_files: { path: "~/Documents" },
+  my_computer_read_file: { path: "~/note.txt", encoding: "text" },
+  my_computer_write_file: { path: "~/note.txt", encoding: "text", mode: "create", data: "hello" },
+  my_computer_edit_file: { path: "~/note.txt", edits: [{ oldString: "old", newString: "new" }] },
+  my_computer_apply_patch: { patch: "*** Begin Patch\n*** Add File: note.txt\n+sample\n*** End Patch" },
+  my_computer_find_files: { pattern: "**/*.txt" },
+  my_computer_search: { pattern: "sample" },
+  my_computer_delete: { path: "~/note.txt" },
+  my_computer_move: { path: "~/note.txt", target: "~/draft.txt" },
+  my_computer_command_output: { processId: "10000000-0000-4000-8000-000000000001" },
+  my_computer_command_stop: { processId: "10000000-0000-4000-8000-000000000001" },
+  my_computer_screenshot: {},
+  my_computer_click: { x: 10, y: 20 },
+  my_computer_type: { text: "sample" },
+  my_computer_key: { keys: ["ctrl+s"] },
+  my_computer_scroll: { x: 10, y: 20, dx: 0, dy: 3 },
+  my_computer_drag: { from: { x: 1, y: 2 }, to: { x: 3, y: 4 } },
+  my_computer_move_pointer: { x: 10, y: 20 },
   get_current_time: { timeZone: "Asia/Ho_Chi_Minh" },
   task_create: { title: "Báo cáo tuần", brief: "Tóm tắt email tuần này." },
   task_update: { summary: "Đã đọc email", note: "Còn hai luồng cần xem." },
@@ -129,7 +149,9 @@ function memoryLedger() {
   return { ledger, effects };
 }
 
-function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false) {
+function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false,
+  desktop: { userComputer?: ToolCallContext["userComputer"]; taskThread?: boolean; mode?: "rules" | "always_allow" } = {},
+) {
   const rows: Array<AuditRecord & { id: string }> = [];
   const audit: AuditStore = {
     async append(record) {
@@ -138,7 +160,7 @@ function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet
       return { id };
     },
   };
-  const gateway = createActionGateway({ audit, policies: { load: async () => policy } });
+  const gateway = createActionGateway({ audit, policies: { load: async () => policy }, mode: desktop.mode });
   // The arguments "the run stored" for each call; by default the input the call is made with.
   const stored = new Map<string, string | Error>();
   const pending: ApprovalPending[] = [];
@@ -147,6 +169,8 @@ function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet
     cli,
     remote,
     messagingTurn,
+    userComputer: desktop.userComputer,
+    taskThread: desktop.taskThread,
     gateway,
     scope: { ...scope, initiator },
     lease: { userId: scope.userId, threadId: scope.threadId, runId: scope.runId, owner: "20000000-0000-4000-8000-000000000001", fence: 1 },
@@ -288,7 +312,8 @@ describe("governedTools", () => {
     const messaging = setup(defaultPolicy(), undefined, undefined, false, true);
     const routine = setup(defaultPolicy(), undefined, undefined, false, false, "routine");
     expect(toolRegistry.map((entry) => entry.name).sort()).toEqual(Object.keys(SAMPLE_INPUT).sort());
-    for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name))) {
+    expect(regular.set.tools.some(({ name }) => USER_COMPUTER_TOOLS.includes(name))).toBe(false);
+    for (const entry of toolRegistry.filter(({ name }) => !inputTools.includes(name) && !USER_COMPUTER_TOOLS.includes(name))) {
       const { tool } = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? routine : MESSAGING_MEMORY_TOOLS.includes(entry.name) ? messaging : regular;
       expect(tool(entry.name)).toMatchObject({ description: entry.description, inputSchema: entry.inputSchema });
     }
@@ -457,7 +482,7 @@ describe("governedTools", () => {
       defaultPolicy({ personalRules: [rule("k", "ask"), rule("d", "deny")] }),
     ];
     await fc.assert(
-      fc.asyncProperty(fc.constantFrom(...toolRegistry), fc.nat(4), async (entry, which) => {
+      fc.asyncProperty(fc.constantFrom(...toolRegistry.filter(({ name }) => !USER_COMPUTER_TOOLS.includes(name))), fc.nat(4), async (entry, which) => {
         const policyIndex = SKILL_WRITE_TOOLS.includes(entry.name) && which < 2 ? which + 2 : which;
         const initiator = entry.name === REPORT_ROUTINE_OUTCOME_TOOL ? "routine" : "person";
         const { rows, tool, spy } = setup(policies(entry.name, entry.intent)[policyIndex]!, spiedRegistry(), undefined, inputTools.includes(entry.name), MESSAGING_MEMORY_TOOLS.includes(entry.name), initiator);
@@ -658,7 +683,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_type", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -671,7 +696,8 @@ describe("governedTools offered", () => {
   test("with no offered set, tools still respect the run context", () => {
     const { set } = setup(defaultPolicy({ personalRules: [rule("a", "allow")] }));
     expect(set.tools.map((entry) => entry.name).sort()).toEqual(toolRegistry.filter(({ name }) =>
-      !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name) && name !== REPORT_ROUTINE_OUTCOME_TOOL).map((entry) => entry.name).sort());
+      !inputTools.includes(name) && !MESSAGING_MEMORY_TOOLS.includes(name) && name !== REPORT_ROUTINE_OUTCOME_TOOL &&
+      !USER_COMPUTER_TOOLS.includes(name)).map((entry) => entry.name).sort());
   });
 });
 
@@ -849,4 +875,169 @@ test("a catalog call names the field that is wrong", async () => {
   await expect(tool("tool_call").execute({ id: "probe", arguments: { when: {} } }, { toolCallId: "missing" }))
     .rejects.toMatchObject({ code: "invalid_arguments", message: "invalid arguments: name: Required; when.hour: Required" });
   expect(execute).not.toHaveBeenCalled();
+});
+
+// The run gateway turns error frames into thrown errors before tools see them.
+type RunFrame = Exclude<UserComputerFrame, { type: "error" }>;
+
+test("only an eligible person run offers desktop tools", () => {
+  const userComputer = { id: crypto.randomUUID(), gateway: {
+    connected: async () => true,
+    async * request(): AsyncGenerator<RunFrame> {},
+  } };
+  const desktopTools = (state: ReturnType<typeof setup>) => state.set.tools.map(({ name }) => name).filter((name) => USER_COMPUTER_TOOLS.includes(name)).sort();
+  const policy = defaultPolicy();
+  expect(desktopTools(setup(policy))).toEqual([]);
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "person", false, { userComputer })))
+    .toEqual(USER_COMPUTER_TOOLS.filter((name) => !["my_computer_send_file", "my_computer_receive_file"].includes(name)).sort());
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "person", false, { userComputer, taskThread: true }))).toEqual([]);
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "routine", false, { userComputer }))).toEqual([]);
+  expect(desktopTools(setup(policy, undefined, undefined, false, false, "person", true, { userComputer }))).toEqual([]);
+});
+
+test("desktop command refusal has a clear result, is audited and cannot run again for the same call", async () => {
+  const request = vi.fn(async function* (): AsyncGenerator<RunFrame> {
+    yield { type: "command.waiting", seq: 0 };
+    yield { type: "denied" };
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const options = { userComputer, mode: "always_allow" as const };
+  const input = { command: "printf sample" };
+  const desktop = setup(defaultPolicy({ preferences: { ...defaultPolicy().preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, options);
+  const command = desktop.tool(USER_COMPUTER_COMMAND_TOOL);
+  await expect(command.execute(input, { toolCallId: "local" })).rejects.toMatchObject({
+    code: "refused", message: "The command was denied or the approval expired on your computer.",
+  });
+  await expect(command.execute(input, { toolCallId: "local" })).rejects.toMatchObject({ code: "refused" });
+  expect(request).toHaveBeenCalledOnce();
+  expect(desktop.pending).toEqual([]);
+  expect(desktop.rows).toContainEqual(expect.objectContaining({ action: USER_COMPUTER_COMMAND_TOOL, intent: "execute", decision: "allow" }));
+
+  const blocked = setup(defaultPolicy({ personalRules: [rule("no-desktop", "deny", { intents: ["execute"] })] }),
+    undefined, undefined, false, false, "person", false, options);
+  await expect(blocked.tool(USER_COMPUTER_COMMAND_TOOL).execute(input, { toolCallId: "blocked" })).rejects.toMatchObject({ code: "refused" });
+  expect(request).toHaveBeenCalledOnce();
+  expect(blocked.rows).toContainEqual(expect.objectContaining({ action: USER_COMPUTER_COMMAND_TOOL, intent: "execute", decision: "deny", ruleId: "no-desktop" }));
+});
+
+test("desktop mutations ask before changes and desktop reads and stopping do not prompt", async () => {
+  const processId = "10000000-0000-4000-8000-000000000001";
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type === "files.search") {
+      yield { type: "files.search", count: 1, nextCursor: null, entries: [{ path: "~/note.txt", line: 1, text: "sample-result-only" }] };
+    } else if (operation.type === "files.find") {
+      yield { type: "files.find", count: 0, nextCursor: null, entries: [] };
+    } else if (operation.type === "command.output") {
+      yield { type: "command.output", processId, running: true, exitCode: null, entries: [], nextSince: 0, truncated: false };
+    } else if (operation.type === "command.stop") {
+      yield { type: "command.stop", processId, stopped: true };
+    } else {
+      throw new Error("Unexpected operation before approval");
+    }
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy({ preferences: { ...defaultPolicy().preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  for (const name of ["my_computer_edit_file", "my_computer_apply_patch", "my_computer_delete", "my_computer_move"]) {
+    expect(await desktop.tool(name).execute(SAMPLE_INPUT[name], { toolCallId: name })).toBeInstanceOf(ApprovalPending);
+  }
+  expect(request).not.toHaveBeenCalled();
+  for (const name of ["my_computer_search", "my_computer_find_files", "my_computer_command_output", "my_computer_command_stop"]) {
+    await desktop.tool(name).execute(SAMPLE_INPUT[name], { toolCallId: name });
+    expect(desktop.rows).toContainEqual(expect.objectContaining({
+      action: name, intent: name === "my_computer_command_stop" ? "write" : "read", decision: "allow",
+    }));
+  }
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(desktop.pending).toHaveLength(4);
+  expect(JSON.stringify(desktop.rows)).not.toContain("sample-result-only");
+  expect(desktop.rows.find((row) => row.action === "my_computer_edit_file")?.target).toMatchObject({ path: "~/note.txt" });
+});
+
+test("screen reads return a PNG to the model and screen input uses local approval through governance", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwSJjwHwAEZAI4x/b4VQAAAABJRU5ErkJggg==";
+  const decision = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type === "screen.capture") {
+      yield { type: "screen.image.chunk", seq: 0, chunk: png };
+      yield { type: "screen.image", width: 1, height: 1, screenWidth: 1, screenHeight: 1, bytes: 70 };
+    } else if (operation.type === "screen.input") {
+      yield { type: "screen.session", state: "waiting" };
+      yield { type: "screen.session", state: "active" };
+      yield { type: "screen.input" };
+    }
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request: decision } };
+  const base = defaultPolicy();
+  const desktop = setup(defaultPolicy({ preferences: { ...base.preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  const screenshot = await desktop.tool("my_computer_screenshot").execute({}, { toolCallId: "capture" });
+  expect(cliToolResult("my_computer_screenshot", screenshot)).toMatchObject({
+    image: { mimeType: "image/png", data: png },
+    providerText: expect.stringContaining("1 × 1"),
+  });
+  const text = "sample private typing";
+  const typing = desktop.tool("my_computer_type");
+  await expect(typing.execute({ text }, { toolCallId: "type" })).resolves.toMatchObject({
+    screenState: "active", screenAction: "type", characterCount: String(text.length),
+  });
+  await expect(typing.execute({ text }, { toolCallId: "type" })).rejects.toMatchObject({ code: "refused" });
+  expect(desktop.pending).toEqual([]);
+  expect(decision).toHaveBeenCalledTimes(2);
+  expect(desktop.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ action: "my_computer_screenshot", intent: "read", decision: "allow" }),
+    expect.objectContaining({
+      action: "my_computer_type", intent: "execute", decision: "allow",
+      target: expect.objectContaining({ screenAction: "type", characterCount: String(text.length) }),
+    }),
+  ]));
+  expect(JSON.stringify(desktop.rows)).not.toContain(text);
+  expect(JSON.stringify(desktop.rows)).not.toContain(png);
+});
+
+test("screenshot validates size and region before sending the capture request", async () => {
+  const request = vi.fn();
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy(), undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  const screenshot = desktop.tool("my_computer_screenshot");
+  const region = { x: 25, y: 50, width: 100, height: 120 };
+  for (const args of [{}, { maxSize: 640 }, { maxSize: 1568, region }]) {
+    expect(screenshot.inputSchema.parse(args)).toEqual(args);
+  }
+  const invalid = [
+    { maxSize: 639 }, { maxSize: 1569 }, { maxSize: 640.5 }, { maxSize: "1280" }, { maxSize: null },
+    { region: { ...region, x: -1 } }, { region: { ...region, y: 0.5 } }, { region: { ...region, width: 0 } },
+    { region: { ...region, y: 1560 } }, { region: { ...region, extra: true } },
+    { region: { x: 1, y: 1, width: 2 } }, { extra: true },
+  ];
+  for (const [i, args] of invalid.entries()) {
+    await expect(screenshot.execute(args, { toolCallId: `invalid-capture-${i}` }))
+      .rejects.toMatchObject({ code: "invalid_arguments" });
+  }
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("region screenshot forwards its bounds and gives the model full-screenshot action coordinates", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAGCAYAAADkOT91AAAAEklEQVR4nGMQME35j4wZaCEAAMg/J8EvAm6+AAAAAElFTkSuQmCC";
+  const region = { x: 100, y: 200, width: 2, height: 3 };
+  const mapping = { bounds: region, fullWidth: 1280, fullHeight: 720 };
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type !== "screen.capture") throw new Error("Expected a screenshot");
+    yield { type: "screen.image.chunk", seq: 0, chunk: png };
+    yield { type: "screen.image", width: 4, height: 6, screenWidth: 2560, screenHeight: 1440, bytes: 75, region: mapping };
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy(), undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  const screenshot = desktop.tool("my_computer_screenshot");
+  const result = await screenshot.execute({ maxSize: 640, region }, { toolCallId: "capture-region" });
+  expect(request.mock.calls[0]?.slice(0, 2)).toEqual([
+    userComputer.id, { type: "screen.capture", maxSize: 640, region },
+  ]);
+  expect(result).toMatchObject({ width: 4, height: 6, region: mapping });
+  const outcome = cliToolResult("my_computer_screenshot", result);
+  expect(outcome.image).toEqual({ mimeType: "image/png", data: png });
+  expect(outcome.providerText).toContain("latest 1280 × 720 full screenshot");
+  expect(outcome.providerText).toContain("x = 100 + floor(u * 2 / 4), y = 200 + floor(v * 3 / 6)");
+  await expect(screenshot.execute({ region: { ...region, x: 101 } }, { toolCallId: "wrong-region" }))
+    .rejects.toMatchObject({ code: "failed", message: "Your computer returned an invalid screenshot." });
 });

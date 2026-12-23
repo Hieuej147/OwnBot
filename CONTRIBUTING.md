@@ -25,10 +25,36 @@ Use a short branch name that describes your change. Examples include `fix/approv
 | TypeScript | `pnpm typecheck`, `pnpm test`, and focused tests for the changed area. |
 | Postgres, API persistence, authorization, or policy | `pnpm test:postgres` as well as the relevant unit tests. Verify schema upgrades on existing data. |
 | Browser flow | `pnpm test:e2e` with fake providers. Add sample-data screenshots to the PR when it changes the UI. |
+| Linux desktop app | [Build the bundled UI and run the Rust checks](#check-the-linux-desktop-app). |
 | Computer image, Docker lifecycle, screen, or network | Use the focused [Docker checks](docs/development.md#docker-tests) and build affected images. |
 | Python agent or MCP example | Run the tests listed in the example’s README. |
 
 For a bug fix, first reproduce the problem with a failing test. Run the same test after the change and report both results. For ordering tests use a controllable barrier. Read persisted events in sequence order. Start with [Development](docs/development.md#test-changes) for test database and browser setup.
+
+### Check the Linux desktop app
+
+Use the workspace Node and pnpm versions from [Development](docs/development.md#prepare-your-tools) and install Rust via rustup. Cargo uses the toolchain pinned in [rust-toolchain.toml](apps/desktop/src-tauri/rust-toolchain.toml) when run from the desktop crate. On Ubuntu 24.04, install the compiler tools, Tauri's Linux libraries, and Tao's D-Bus development library. See [Tauri's Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+
+```sh
+sudo apt-get update
+sudo apt-get install --no-install-recommends \
+  build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev \
+  patchelf file libdbus-1-dev
+```
+
+From the repository root, prepare the bundled UI before running Cargo.
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm --filter @ownbot/web build:desktop
+cd apps/desktop/src-tauri
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+See [Build from source](apps/desktop/README.md#build-from-source) for the bundle command.
 
 ## Update documentation with behavior
 

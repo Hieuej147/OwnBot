@@ -1,6 +1,7 @@
 import { type ArtifactStore, ArtifactTooLargeError, ArtifactSpaceError, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
+import { UserComputerError } from "./user-computer-gateway.ts";
 import { ARTIFACT_MAX_BYTES } from "@ownbot/contracts";
-import { ArtifactError, type Db, artifactNameAndType, getArtifactByOperation, insertArtifactVersions, isArtifactText, validateArtifactSignature, validateArtifactText } from "@ownbot/db";
+import { ArtifactError, type Db, artifactName, artifactNameAndType, getArtifactByOperation, insertArtifactVersions, isArtifactText, validateArtifactSignature, validateArtifactText } from "@ownbot/db";
 
 type VersionInput = Parameters<typeof insertArtifactVersions>[2][number];
 type ArtifactRow = NonNullable<Awaited<ReturnType<typeof getArtifactByOperation>>>;
@@ -8,14 +9,16 @@ export type StagedArtifact = { row: ArtifactRow } | { input: VersionInput };
 
 type ArtifactInput = Omit<VersionInput, "mediaType" | "sizeBytes" | "sha256" | "storageKey"> & {
   sniffImage?: boolean;
+  opaque?: boolean;
   expectedBytes?: number;
   bytes: AsyncIterable<Uint8Array> | (() => Promise<AsyncIterable<Uint8Array>>);
 };
 
 /** Read and validate the file while holding the sender's computer lease. */
 export async function stageArtifactVersion(store: ArtifactStore, input: ArtifactInput, maxBytes = ARTIFACT_MAX_BYTES): Promise<{ input: VersionInput }> {
-  const { userId, bytes, sniffImage, expectedBytes, ...version } = input;
-  const declared = sniffImage ? undefined : artifactNameAndType(input.name);
+  const { userId, bytes, sniffImage, opaque, expectedBytes, ...version } = input;
+  const declared = opaque ? { name: artifactName(input.name), mediaType: "application/octet-stream" as const }
+    : sniffImage ? undefined : artifactNameAndType(input.name);
   let sniffed: ReturnType<typeof artifactNameAndType> | undefined;
   let stored: Awaited<ReturnType<ArtifactStore["put"]>>;
   try {
@@ -31,7 +34,7 @@ export async function stageArtifactVersion(store: ArtifactStore, input: Artifact
     input.signal?.throwIfAborted();
     if (error instanceof ArtifactSpaceError) throw new ArtifactError("insufficient_space");
     if (error instanceof ArtifactTooLargeError) throw new ArtifactError("too_large");
-    if (error instanceof ArtifactError || error instanceof SandboxRequestError || error instanceof SandboxUnavailableError) throw error;
+    if (error instanceof UserComputerError || error instanceof ArtifactError || error instanceof SandboxRequestError || error instanceof SandboxUnavailableError) throw error;
     throw new ArtifactError("storage_unavailable");
   }
   try {

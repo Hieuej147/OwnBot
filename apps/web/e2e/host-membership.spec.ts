@@ -1,3 +1,5 @@
+import { createComputerSockets } from "../../server/src/http/user-computer-socket.ts";
+import { computerSocketFixture } from "../../server/src/http/user-computer.test-helper.ts";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { createBot, createDb, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
 import { asUser, createAgentHarness, signInAs } from "../../../packages/testkit/src/harness.ts";
@@ -14,18 +16,18 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
   const db = createDb(databaseUrl);
   const actor = crypto.randomUUID();
   const email = `member-${actor}@example.test`;
-  const harness = createAgentHarness({
-    database: db,
-    auth: (database) => createAppAuth(database, {
-      mode: "providers",
-      baseUrl: baseURL,
-      trustedOrigins: [baseURL],
-      secret: TEST_AUTH_SECRET,
-      initialAdminEmails: ["dev@ownbot.local"],
-      allowedEmailDomains: [],
-      google: { clientId: "e2e-google-client", clientSecret: "e2e-google-secret" },
-    }),
+  const computerSockets = createComputerSockets(db.db);
+  const auth = createAppAuth(db.db, {
+    mode: "providers",
+    baseUrl: baseURL,
+    trustedOrigins: [baseURL],
+    secret: TEST_AUTH_SECRET,
+    initialAdminEmails: ["dev@ownbot.local"],
+    allowedEmailDomains: [],
+    google: { clientId: "e2e-google-client", clientSecret: "e2e-google-secret" },
   });
+  const harness = createAgentHarness({ database: db, auth: () => auth, computerSockets });
+  const fixture = await computerSocketFixture(db.db, harness.app, computerSockets, auth, baseURL);
   const contexts: BrowserContext[] = [];
 
   // The isolated E2E fixture stands in for the IdP callback and issues a signed database session.
@@ -120,6 +122,22 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
       await expect(member.getByRole("button", { name: "Revoke Test phone" })).toHaveCount(0);
     });
 
+    await test.step("A member connects and removes their desktop computer", async () => {
+      await member.getByLabel("Device name").fill("Test desktop key");
+      await member.getByRole("button", { name: "Create device key" }).click();
+      const issued = member.getByRole("textbox", { name: "New device key" });
+      const live = await fixture.hello(await issued.inputValue(), { name: "Member computer" });
+      if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Computer did not pair");
+      await member.getByRole("button", { name: "Done" }).click();
+      await member.reload();
+      const computer = member.getByRole("list", { name: "Your computers" }).getByRole("listitem").filter({ hasText: "Member computer" });
+      await expect(computer.getByText(/Connected/)).toBeVisible();
+      await computer.getByRole("button", { name: "Remove Member computer" }).click();
+      await member.getByRole("alertdialog").getByRole("button", { name: "Remove computer" }).click();
+      await expect(computer).toHaveCount(0);
+      expect(await live.closed).toEqual({ closed: 4401 });
+    });
+
     await test.step("A member cancels and then confirms sidebar sign-out", async () => {
       await member.goto("/");
       const account = member.getByRole("button", { name: "Account menu" });
@@ -139,7 +157,7 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     });
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
+    await fixture.close();
     await harness.close();
-    await db.close();
   }
 });

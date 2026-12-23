@@ -44,7 +44,7 @@ export function createAppAuth(db: Db, settings: AuthSettings): AppAuth {
 const SINGLE_USER: Actor = { id: DEV_USER_ID, email: DEV_USER_EMAIL, name: null, role: "owner" };
 
 const STATE_CHANGING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const DEVICE_ONLY_PATHS = new Set(["/api/me/devices/current", "/api/me/devices/current/push-token"]);
+const DEVICE_ONLY_PATHS = new Set(["/api/me/devices/current", "/api/me/devices/current/push-token", "/api/me/devices/web-session"]);
 const DEVICE_PUSH_REGISTRATION_PATH = /^\/api\/me\/devices\/current\/push-token\/[^/]+\/(settings|delivery)\/?$/;
 
 export function requestOrigin(headers: Headers): string | undefined {
@@ -80,6 +80,13 @@ export function deviceKeysEnabled(auth: AppAuth, publicUrl?: string): boolean {
   return origin.startsWith("https://") || reachOf(origin) === "loopback";
 }
 
+export async function findAuthorizedDevice(db: Db, authorization: string | undefined) {
+  const key = DEVICE_AUTH.exec(authorization ?? "")?.[1];
+  const device = key ? await findDeviceUser(db, key) : undefined;
+  if (!device || await isEmailRevoked(db, device.email)) return;
+  return device;
+}
+
 /** Resolves the live role on every request for cookie sessions and per-device credentials. */
 export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget, publicUrl?: string): MiddlewareHandler {
   const allowsDeviceKeys = deviceKeysEnabled(auth, publicUrl);
@@ -94,10 +101,10 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
       const browser = credential === "browser"
         ? await auth.auth.api.getSession({ headers: c.req.raw.headers, query: { disableCookieCache: true } })
         : null;
-      const device = allowsDeviceKeys && key ? await findDeviceUser(db, key) : undefined;
+      const device = allowsDeviceKeys ? await findAuthorizedDevice(db, authorization) : undefined;
       const user = credential === "device" ? device : browser?.user;
       c.set("browserSessionId", allowsDeviceKeys ? browser?.session.id : undefined);
-      if (!user || (browser ? !await isCurrentBrowserSession(db, user.id, browser.session.id) : await isEmailRevoked(db, user.email))) {
+      if (!user || (browser && !await isCurrentBrowserSession(db, user.id, browser.session.id))) {
         checkBudget(c);
         throw new AuthRequestError("unauthorized");
       }
@@ -136,7 +143,8 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
 export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckRequestBudget): Hono {
   const app = new Hono();
   app.get("/auth-config", (c) => {
-    if (auth.mode === "single_user") return c.json({ mode: "single_user" } satisfies AuthConfigResponse);
+    const desktop = { webSession: true, computers: true };
+    if (auth.mode === "single_user") return c.json({ mode: "single_user", desktop } satisfies AuthConfigResponse);
     const { settings } = auth;
     const providers: Extract<AuthConfigResponse, { mode: "providers" }>["providers"] = [
       ...(settings.google ? [{ id: "google" as const, name: "Google" }] : []),
@@ -144,7 +152,7 @@ export function publicAuthRoutes(auth: AppAuth, db: Db, checkBudget: CheckReques
       ...(settings.okta ? [{ id: "okta" as const, name: "Okta" }] : []),
       ...(settings.oidc ? [{ id: "oidc" as const, name: settings.oidc.name }] : []),
     ];
-    return c.json({ mode: "providers", providers } satisfies AuthConfigResponse);
+    return c.json({ mode: "providers", providers, desktop } satisfies AuthConfigResponse);
   });
   if (auth.mode === "providers") {
     app.on(["GET", "POST"], "/auth/*", trustedOriginOnly(auth), requestBodyLimit(MAX_AUTH_REQUEST_BYTES),

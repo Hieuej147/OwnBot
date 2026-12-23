@@ -84,7 +84,7 @@ export class AvatarView {
     svg("use", { href: `#${id}-body` }, svg("clipPath", { id: `${id}-clip` }, defs));
 
     this.shadow = svg("ellipse", { cy: FLOOR_Y, ry: R * 0.11, class: "fill-avatar-shadow" }, this.svg);
-    const back = svg("g", {}, this.svg);
+    const back = svg("g", { "data-avatar-effects": "" }, this.svg);
     this.rings = [0, 1].map(() => svg("circle", { fill: "none", "stroke-linecap": "round", pathLength: 1, opacity: 0 }, back));
 
     this.group = svg("g", {}, this.svg);
@@ -94,7 +94,7 @@ export class AvatarView {
     const eyes = svg("g", { "clip-path": `url(#${id}-clip)` }, this.group);
     this.eyes = [0, 1].map(() => svg("path", {}, eyes));
 
-    const front = svg("g", {}, this.svg);
+    const front = svg("g", { "data-avatar-effects": "" }, this.svg);
     this.dots = Array.from({ length: DOTS }, () => svg("circle", { r: 0, opacity: 0 }, front));
     this.glyphs = [0, 1].map(() => {
       const g = svg("g", { opacity: 0 }, front);

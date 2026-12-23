@@ -17,6 +17,7 @@ import {
   type CliInputResult,
   CHANNEL_TOOLS,
   DesktopResultSchema,
+  type UserComputerFrame,
   BOT_MEMORY_TOOLS,
   INTERRUPT_AGENT_TOOL,
   LIST_BOT_PEERS_TOOL,
@@ -32,6 +33,7 @@ import {
   type RunLease,
   type ToolPolicyMode,
   TOOL_RESULT_MAX_BYTES,
+  USER_COMPUTER_TOOLS, USER_COMPUTER_SCREENSHOT_TOOL,
   type ToolCallErrorCode,
   storedCallTarget,
 } from "@ownbot/contracts";
@@ -63,6 +65,7 @@ export { ToolCallError, createComposioToolListing, logComposioFailure, createMcp
 const PRIVATE_MESSAGING_TOOLS = [SEND_BOT_MESSAGE_TOOL, LIST_BOT_PEERS_TOOL, INTERRUPT_AGENT_TOOL];
 type RuntimeToolContext = {
   initiator: InitiatorKind;
+  userComputer?: ToolCallContext["userComputer"];
   hasLease?: boolean;
   channelTask?: boolean;
   taskThread?: boolean;
@@ -74,7 +77,7 @@ type RuntimeToolContext = {
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote, userComputer }: RuntimeToolContext): ToolRegistry {
   const surface: ToolSurface = taskThread ? "task" : channelTask ? "group" : initiator === "routine" ? "routine" : "chat";
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
@@ -100,6 +103,8 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(!cli ? [REQUEST_SECRET_TOOL] : []),
   ];
   return registry.filter(({ name, surfaces }) => {
+    if (USER_COMPUTER_TOOLS.includes(name) && (!userComputer || remote || taskThread ||
+      messagingTurn || initiator !== "person" || !hasLease)) return false;
     if ((!hasLease && leased.includes(name)) || outside.includes(name)) return false;
     // An unspecified channel context preserves the collaboration tools already selected for this run.
     return !surfaces || surfaces.includes(surface) || (!taskThread && channelTask === undefined && surfaces.includes("group"));
@@ -118,6 +123,7 @@ export function runTools(input: {
   policy: Policy;
   initiator: InitiatorKind;
   mode?: ToolPolicyMode;
+  userComputer?: ToolCallContext["userComputer"];
   hasLease?: boolean;
   /** The run answers a channel task (its thread is a channel execution thread). */
   channelTask?: boolean;
@@ -280,6 +286,7 @@ export function createDbEffectLedger(db: Db, scope: RunActionScope, lease?: RunL
 export type RunActionScope = ActionScope & { threadId: string; runId: string };
 
 export interface GovernedToolsOptions {
+  userComputer?: ToolCallContext["userComputer"];
   taskThread?: boolean;
   canRequestSecret?: boolean;
   lease?: RunLease;
@@ -317,7 +324,7 @@ export interface GovernedToolsOptions {
   updateUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["updateUi"]>>;
   closeUi?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["closeUi"]>>;
   renderHtml?(toolCallId: string, input: unknown): ReturnType<NonNullable<ToolCallContext["renderHtml"]>>;
-  reportCommand?(toolCallId: string, options: { secrets: readonly string[] }): Promise<CommandActivity>;
+  reportCommand?(toolCallId: string, options: { secrets: readonly string[]; waiting?: boolean }): Promise<CommandActivity>;
   waitForPerson?: ToolCallContext["waitForPerson"];
   resourceLane?: ToolCallContext["resourceLane"];
 }
@@ -397,6 +404,21 @@ export function cliToolResult(tool: string, result: unknown): ToolOutcome {
       const note = typeof resourceNote === "string" ? `\n${redactCliOutput(resourceNote).slice(0, 1024)}` : "";
       return { content: `Desktop screenshot (${width} × ${height} pixels).${note}`, image: { data, mimeType } };
     }
+  }
+  if (tool === USER_COMPUTER_SCREENSHOT_TOOL && result && typeof result === "object" && "image" in result && typeof result.image === "string") {
+    const { image: data, ...details } = result as { image: string } &
+      Pick<Extract<UserComputerFrame, { type: "screen.image" }>, "width" | "height" | "screenWidth" | "screenHeight" | "region">;
+    const { width, height, screenWidth, screenHeight, region } = details;
+    let providerText = `Screenshot ${width} × ${height} pixels from a ${screenWidth} × ${screenHeight} screen. Use these full-screenshot pixel coordinates for input.`;
+    if (region) {
+      const { bounds, fullWidth, fullHeight } = region;
+      providerText = `Region screenshot ${width} × ${height} pixels. The crop covers ${bounds.width} × ${bounds.height} pixels at (${bounds.x}, ${bounds.y}) in the latest ${fullWidth} × ${fullHeight} full screenshot. For crop pixel (u, v), send full-screenshot coordinates x = ${bounds.x} + floor(u * ${bounds.width} / ${width}), y = ${bounds.y} + floor(v * ${bounds.height} / ${height}).`;
+    }
+    return {
+      ...cliJsonOutcome(details),
+      providerText,
+      image: { data, mimeType: "image/png" },
+    };
   }
   if (isRichUiTool(tool) && result && typeof result === "object" && "retriesLeft" in result) {
     return cliJsonOutcome(result, "invalid_arguments");
@@ -480,6 +502,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     botId: scope.botId,
     runId: scope.runId,
     skills: options.skills,
+    userComputer: options.userComputer,
     ...(options.remote && !options.remoteData?.has("memory") ? { omitSiteMemories: true as const } : {}),
     now: options.now ?? (() => new Date()),
     redeem: gateway.redeem.bind(gateway),
@@ -511,7 +534,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     ...(options.updateUi ? { updateUi: (input: unknown) => options.updateUi!(toolCallId, input) } : {}),
     ...(options.closeUi ? { closeUi: (input: unknown) => options.closeUi!(toolCallId, input) } : {}),
     ...(options.renderHtml ? { renderHtml: (input: unknown) => options.renderHtml!(toolCallId, input) } : {}),
-    ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[] }) => reportCommand(toolCallId, report) } : {}),
+    ...(reportCommand ? { reportCommand: (report: { secrets: readonly string[]; waiting?: boolean }) => reportCommand(toolCallId, report) } : {}),
     waitForPerson: options.waitForPerson,
   });
   const failed =(tool: string): ToolCallError => new ToolCallError("failed", `tool ${tool} failed`);
@@ -668,7 +691,7 @@ export function governedTools(options: GovernedToolsOptions): GovernedToolSet {
     try {
       // A person's approval never outlives what it was about: a connector tool is here only while its
       // server or connection is usable, granted to this bot, allows the tool and answers.
-      if (!entry && (options.remote || isConnectorToolName(call.tool))) throw await noLongerAvailable();
+      if (!entry && (options.remote || isConnectorToolName(call.tool) || USER_COMPUTER_TOOLS.includes(call.tool))) throw await noLongerAvailable();
       if (!entry) throw new ToolCallError("unknown_tool", "unknown tool");
       let text: string;
       if ("offeredTool" in call) {

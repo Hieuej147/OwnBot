@@ -21,6 +21,7 @@ import { channelCreateRoutine, channelDeleteRoutine, channelListRoutines, channe
 import { createChannelAssign, channelCancel, createChannelFetchFile, channelHistory, createChannelReply, createChannelResult, createChannelTransfer, listChannels, createSendToChannel } from "./builtin/channel.ts";
 import { createAttachFiles } from "./builtin/message-attachments.ts";
 import { createSandboxTools } from "./builtin/sandbox.ts";
+import { createUserComputerTools } from "./builtin/user-computer.ts";
 import { createDesktopTools } from "./builtin/desktop.ts";
 import { createScheduleTools } from "./builtin/schedule.ts";
 import { reportRoutineOutcome } from "./builtin/routine-outcome.ts";
@@ -76,6 +77,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
     readSkill,
     readSkillFile,
     ...createSkillWriteTools(sandbox),
+    ...createUserComputerTools(attachments),
     messagingRemember,
     messagingForgetMemory,
     listAgents,

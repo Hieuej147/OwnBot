@@ -24,9 +24,11 @@ export type AuthProviderId = (typeof AUTH_PROVIDER_IDS)[number];
  * GET /api/auth-config (public): how this deployment signs people in. "single_user": no sign-in,
  * every request is the one dev user (OWNBOT_SINGLE_USER); "providers": sign in with one of these.
  */
+const DesktopCapabilitySchema = z.object({ webSession: z.boolean(), computers: z.boolean() }).strict();
+
 export const AuthConfigResponseSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("single_user") }).strict(),
-  z.object({ mode: z.literal("providers"), providers: z.array(z.object({ id: z.enum(AUTH_PROVIDER_IDS), name: z.string() }).strict()) }).strict(),
+  z.object({ mode: z.literal("single_user"), desktop: DesktopCapabilitySchema.optional() }).strict(),
+  z.object({ mode: z.literal("providers"), desktop: DesktopCapabilitySchema.optional(), providers: z.array(z.object({ id: z.enum(AUTH_PROVIDER_IDS), name: z.string() }).strict()) }).strict(),
 ]);
 export type AuthConfigResponse = z.infer<typeof AuthConfigResponseSchema>;
 
@@ -133,3 +135,6 @@ const mobileSignInCode = z.string().regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/)
   .refine((code) => MobileSignInFlowSchema.shape.flowId.safeParse(code.slice(0, 36)).success);
 export const MobileSignInReturnSchema = z.object({ code: mobileSignInCode }).strict();
 export const MobileSignInExchangeSchema = MobileSignInReturnSchema.extend({ verifier: mobileSignInVerifier });
+
+/** POST /api/me/devices/web-session (no body) and GET /api/desktop-session?code=… */
+export const DesktopSessionCodeSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();

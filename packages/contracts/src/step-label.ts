@@ -1,4 +1,5 @@
 import { ProviderToolQualifierSchema, RUN_AGENT_TOOL } from "./policy.ts";
+import { USER_COMPUTER_TOOLS } from "./user-computer.ts";
 import { PROVIDER_NAMES } from "./providers.ts";
 
 /** Reserved display tool sent by the CLI runner and persisted with its tool results. */
@@ -6,25 +7,11 @@ export const PROVIDER_ACTIVITY_TOOL = "ownbot_provider_activity";
 
 export const STEP_LABEL_TOOLS: ReadonlySet<string> = new Set([
   PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, "run_command", "read_file", "list_files", "write_file", "fetch_url", "web_search",
+  ...USER_COMPUTER_TOOLS,
   "ui_show", "ui_update", "ui_close", "html_render", "ask_user", "ask_ui", "task_continue",
 ]);
 
-/**
- * Whether bot-written page text holds something that reads as a real credential: a known token
- * shape, URL credentials, or a secret-named key set to a literal of 8+ characters with no spaces.
- * Code such as `password = input.value` and prose such as `error = 'Password too short'` pass.
- */
-export function holdsCredential(value: string): boolean {
-  return redactKnownShapes(value) !== value
-    || /[\w-]*(?:token|password|secret|api[_-]?key|authorization)["']?\s*[:=]\s*(?:"[^"\s]{8,}"|'[^'\s]{8,}')/i.test(value);
-}
-
-function redactKnownShapes(value: string): string {
-  return value.replace(/\b(?:sk-(?:ant-|proj-)?|gh[opurs]_|github_pat_|xox[baprs]-|ya29\.|AIza)[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[redacted]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/g, "Bearer [redacted]")
-    .replace(/(https?:\/\/)[^\s/"'@:]+:[^\s/"'@]+@/gi, "$1[redacted]@");
-}
+export { holdsCredential } from "./credential-text.ts";
 
 export function redactCliOutput(value: string): string {
   return value.replace(/\b(?:sk-(?:ant-|proj-)?|gh[opurs]_|github_pat_|xox[baprs]-|ya29\.|AIza)[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
@@ -79,6 +66,29 @@ function commandLabel(command: string): string | undefined {
 
 /** The same display label for the live step and its card. */
 export function stepLabel(tool: string, args: unknown): string {
+  switch (tool) {
+    case "my_computer_run_command": return "Run command";
+    case "my_computer_screenshot": return "Take screenshot";
+    case "my_computer_click": return "Click";
+    case "my_computer_type": return "Type text";
+    case "my_computer_key": return "Press keys";
+    case "my_computer_scroll": return "Scroll";
+    case "my_computer_drag": return "Drag";
+    case "my_computer_move_pointer": return "Move pointer";
+    case "my_computer_list_files": return "List files";
+    case "my_computer_read_file": return "Read file";
+    case "my_computer_write_file": return "Write file";
+    case "my_computer_edit_file": return "Edit file";
+    case "my_computer_apply_patch": return "Apply patch";
+    case "my_computer_find_files": return "Find files";
+    case "my_computer_search": return "Search files";
+    case "my_computer_delete": return "Delete file or folder";
+    case "my_computer_move": return "Move file or folder";
+    case "my_computer_command_output": return "Read background command output";
+    case "my_computer_command_stop": return "Stop background command";
+    case "my_computer_send_file": return "Copy file to OwnBot";
+    case "my_computer_receive_file": return "Copy file to your computer";
+  }
   if (tool === "task_continue") return "Schedule task continuation";
   if (tool === RUN_AGENT_TOOL) {
     const qualifier = ProviderToolQualifierSchema.safeParse(args).data;

@@ -1,6 +1,7 @@
-import { ATTACHMENTS_MAX_COUNT, type Attachment } from "@ownbot/contracts";
+import { userComputerForRun, type UserComputerGateway } from "./user-computer-gateway.ts";
+import { ATTACHMENTS_MAX_COUNT, type Attachment, type UserComputerRun } from "@ownbot/contracts";
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
-import { dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
+import { eligibleUserComputerRun, isDirectUserComputerGroupTurn, listUserComputers, dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
@@ -25,7 +26,7 @@ import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
 
-export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; remoteSecrets?: Pick<SecretStore, "load"> }) {
+export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; userComputers?: UserComputerGateway; remoteSecrets?: Pick<SecretStore, "load"> }) {
   const owner = deps.owner ?? crypto.randomUUID();
   const leaseMs = 30_000;
   let backgroundComputers = 0;
@@ -112,9 +113,29 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           writeUsage: (record) => withCompletedRunFence(deps.db, lease, (tx) => insertUsageRecord(tx, record), { accountForCompletedCall: true }),
           writeTitle: (job, title) => withCompletedRunFence(deps.db, lease, (tx) => setGeneratedTitle(tx, { userId: job.userId, threadId: job.threadId, title })),
         });
+        const computerScope = { ...scope, botId: thread.botId };
+        let screenComputerId: string | undefined;
         try {
+          const desktop = deps.userComputers && !intent.taskReports?.notice && await eligibleUserComputerRun(deps.db, computerScope, true)
+            ? await listUserComputers(deps.db, scope.userId) : [];
+          const computer = desktop.find((device) => device.connected) ?? desktop[0];
+          const computerGateway = deps.userComputers;
+          const gateway = computer && computerGateway && userComputerForRun(computerGateway, computerScope, intent,
+            Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope));
+          const userComputer = computer && gateway ? {
+            id: computer.id,
+            connected: computer.connected,
+            systemInfo: computer.systemInfo,
+            gateway: {
+              ...gateway,
+              request: ((id, request, signal, input) => {
+                if (request.type === "screen.input" || request.type === "screen.capture") screenComputerId = id;
+                return gateway.request(id, request, signal, input);
+              }) satisfies typeof gateway.request,
+            },
+          } : undefined;
           await startClaimedRun({
-            ...deps, lease, titleThread, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
+            ...deps, lease, titleThread, userComputer, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
             ...(previews ? { publishPreview: previews.publish } : {}),
             eventPipeline: { checkpointMs: 25, batchMaxBytes: 65_536, batchMaxFrames: 512, ...deps.eventPipeline },
           }, {
@@ -127,7 +148,15 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
             surfaceAction: intent.surfaceAction,
           }, intent.resumed, intent.remote);
         } finally {
-          clearInterval(timer); active.delete(key); await checking;
+          clearInterval(timer); active.delete(key);
+          if (screenComputerId && deps.userComputers) {
+            try {
+              for await (const _ of deps.userComputers.request(computerScope, screenComputerId, { type: "screen.end" }, AbortSignal.timeout(5_000))) {
+                // Drain the desktop cleanup response.
+              }
+            } catch { /* The API also monitors run eligibility. */ }
+          }
+          await checking;
         }
         await retireBackgroundJob(deps.db, receipt);
       } finally {
@@ -202,6 +231,10 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
   };
   return {
     handlers,
+    async userComputerForRun(scope: UserComputerRun) {
+      const intent = await loadExecutionIntent(deps.db, scope);
+      return deps.userComputers && intent ? userComputerForRun(deps.userComputers, scope, intent) : undefined;
+    },
     async start() {
       const revocations = await deps.listen?.(ACTOR_REVOKED_CHANNEL, (userId) => {
         deps.abortMessagingForActor?.(userId);

@@ -1,3 +1,4 @@
+export { USER_COMPUTER_SCREENSHOT_TOOL } from "@ownbot/contracts";
 export * from "./interfaces.ts";
 export type { ApiKeyAuth } from "@ownbot/contracts";
 export * from "./background-jobs.ts";

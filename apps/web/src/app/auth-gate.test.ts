@@ -89,6 +89,20 @@ function statuses(page: HTMLElement) {
   return [...page.querySelectorAll('[role="status"]')].map((node) => node.textContent);
 }
 
+test("desktop requests native session renewal when a protected page returns 401", async () => {
+  Object.defineProperty(window, "__OWNBOT_DESKTOP__", { configurable: true, value: true });
+  try {
+    window.history.replaceState(null, "", "/c/new");
+    answers["/api/me"] = { status: 401, body: { error: "unauthorized" } };
+    const page = await show();
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/sign-in"));
+    expect(statuses(page)).toContain("Restoring your session…");
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/auth-config")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(window, "__OWNBOT_DESKTOP__");
+  }
+});
+
 test("the opening card checks the session with a decorative Hatch avatar", async () => {
   answers["/api/me"] = { status: 200, body: ME };
   const finishSessionCheck = holdRequest("/api/me");

@@ -14,6 +14,10 @@ test("a member creates, copies, dismisses and revokes a device without caching t
   const device = { id: "22222222-2222-4222-8222-222222222222", userId: user.id, kind: "device", name: "Test phone",
     createdAt: "2026-01-01T12:00:00.000Z", lastUsedAt: "2026-01-02T12:00:00.000Z", expiresAt: "2099-12-31T00:00:00.000Z" };
   const fixture = `obd_${"x".repeat(43)}`;
+  const computer = { id: "33333333-3333-4333-8333-333333333333", name: "Test desktop", platform: "linux",
+    appVersion: "0.1.0", lastConnectedAt: "2026-01-02T13:00:00.000Z", connected: true };
+  const offline = { ...computer, id: "44444444-4444-4444-8444-444444444444", name: "Offline desktop", connected: false };
+  let computers = [computer, offline];
   let listed = false;
   let revocations = 0;
   let copied = false;
@@ -29,6 +33,10 @@ test("a member creates, copies, dismisses and revokes a device without caching t
     switch (`${init?.method ?? "GET"} ${url}`) {
       case "GET /api/me": return fake({ user, timezone: "UTC" });
       case "GET /api/auth-config": return fake({ mode: "providers", providers: [{ id: "google", name: "Google" }] });
+      case "GET /api/me/computers": return fake({ computers });
+      case `DELETE /api/me/computers/${computer.id}`:
+        computers = [offline];
+        return fake(null, 204);
       case "GET /api/me/devices": return fake({ sessions: listed ? [device] : [] });
       case "POST /api/me/devices":
         expect(JSON.parse(String(init?.body))).toEqual({ name: device.name });
@@ -57,7 +65,7 @@ test("a member creates, copies, dismisses and revokes a device without caching t
     expect(copied).toBe(true);
     await click(button(page, "Done"));
     expect(page.querySelector('input[aria-label="New device key"]')).toBeNull();
-    expect([...page.querySelectorAll("time")].map(({ dateTime }) => dateTime)).toEqual([device.createdAt, device.lastUsedAt]);
+    expect([...page.querySelectorAll<HTMLTimeElement>('ul[aria-label="Active devices"] time')].map(({ dateTime }) => dateTime)).toEqual([device.createdAt, device.lastUsedAt]);
     await click(button(page, "Revoke Test phone"));
     expect(revocations).toBe(0);
     await click(button(document.body, "Cancel"));
@@ -66,6 +74,13 @@ test("a member creates, copies, dismisses and revokes a device without caching t
     await click(button(document.body, "Revoke device"));
     expect(revocations).toBe(1);
     expect(page.textContent).toContain("No active devices.");
+    const computerList = page.querySelector('ul[aria-label="Your computers"]')!;
+    expect(computerList.textContent).toContain("linux · 0.1.0 · Connected");
+    expect(computerList.textContent).toContain("linux · 0.1.0 · Offline");
+    await click(button(page, "Remove Test desktop"));
+    await click(button(document.body, "Remove computer"));
+    expect(computerList.textContent).not.toContain("Test desktop");
+    expect(computerList.textContent).toContain("Offline desktop");
   } finally {
     mounted.unmount();
     client.clear();

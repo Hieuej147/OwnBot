@@ -10,6 +10,7 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | --- | --- | --- |
 | `DATABASE_URL` | Required. Development template uses `postgres://postgres:postgres@localhost:5432/ownbot_dev`. | Postgres connection URL. Give the API, worker, and migration command the same database. See [development setup](development.md#start-the-stack) for database creation. |
 | `PORT` | `3000` | API listener port. Vite uses the same value to proxy `/api`. |
+| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that holds desktop computer sockets. Production Compose sets `http://api:3000` and maps `api` to loopback for host networking. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
 | `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Artifact bytes live here. The API and worker need the same writable directory. Compose mounts a shared volume. |
 | `ARTIFACT_MAX_BYTES` | Unset | Optional positive byte limit for each artifact upload or bot attachment. Unset leaves the operator cap disabled. |
 | `MEMBER_FILE_MAX_BYTES` | `26214400` | Byte limit per artifact for invited members and runs on their behalf. Use `0` to disable the member limit. The owner uses the operator cap if configured. |

@@ -23,6 +23,24 @@ test("streams answers to two messages in the same thread", async ({ page }) => {
   await expectReady(page);
 });
 
+test("moves a new question to the top and shows its answer below it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const conversation = chat(page);
+  for (const turn of [1, 2, 3, 4, 5, 6]) {
+    await sendMessage(page, `Earlier question ${turn}`);
+    await expect(conversation.getByText(`You said Earlier question ${turn}.`, { exact: true })).toBeVisible();
+    await expectReady(page);
+  }
+  await sendMessage(page, "Anchored question");
+  const answer = conversation.getByText("You said Anchored question.", { exact: true });
+  await expect(answer).toBeVisible();
+  await expectReady(page);
+  const question = conversation.getByText("Anchored question", { exact: true });
+  // Anchored at the top of the chat, not left near the composer at the bottom.
+  await expect.poll(async () => (await question.boundingBox())?.y ?? Infinity).toBeLessThan(720 * 0.35);
+  await expect(answer).toBeInViewport();
+});
+
 async function approveReplyAttachments(page: Page) {
   const approval = chat(page).locator("section").filter({
     has: page.getByRole("heading", { name: "Needs you", exact: true }),

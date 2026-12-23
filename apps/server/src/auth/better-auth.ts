@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { betterAuth } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthEndpoint } from "better-auth/api";
+import { setSessionCookie } from "better-auth/cookies";
 import { type GenericOAuthConfig, genericOAuth, okta } from "better-auth/plugins";
+import { z } from "zod";
 import { HOST_INVITATION_REQUIRED } from "@ownbot/contracts";
-import { DEV_USER_ID, type Db, accounts, canLinkLocalOwner, claimHostOwner, deleteBrowserSession, getHostOwnerId, getSignInIdentity, getUserEmail, getUserRole, hasInvitation, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, rateLimits, recordAuthEvent, sessions, stampSignIn, users, verifications } from "@ownbot/db";
+import { DEV_USER_ID, type Db, accounts, canLinkLocalOwner, claimHostOwner, deleteBrowserSession, getHostOwnerId, getSignInIdentity, getUserEmail, getUserRole, hasInvitation, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, rateLimits, recordAuthEvent, revokeHostSession, sessions, stampSignIn, users, verifications } from "@ownbot/db";
 import { CLIENT_IP_HEADER } from "../http/client-ip.ts";
 import { logEvent } from "../logging/context.ts";
 import { emailDomainAllowed } from "./email-domain.ts";
@@ -178,7 +180,10 @@ export function createAuth(settings: ProviderSettings, db: Db) {
     session: {
       expiresIn: SESSION_EXPIRES_S,
       updateAge: SESSION_UPDATE_AGE_S,
-      additionalFields: { authEpoch: { type: "number", input: false, returned: false, defaultValue: 0 } },
+      additionalFields: {
+        authEpoch: { type: "number", input: false, returned: false, defaultValue: 0 },
+        deviceId: { type: "string", input: false, returned: false, required: false },
+      },
     },
     account: {
       encryptOAuthTokens: true,
@@ -192,7 +197,27 @@ export function createAuth(settings: ProviderSettings, db: Db) {
       ...(settings.google ? { google: { clientId: settings.google.clientId, clientSecret: settings.google.clientSecret } } : {}),
       ...(settings.microsoft ? { microsoft: { clientId: settings.microsoft.clientId, clientSecret: settings.microsoft.clientSecret, tenantId: settings.microsoft.tenantId } } : {}),
     },
-    plugins: generic.length > 0 ? [genericOAuth({ config: generic })] : [],
+    plugins: [
+      ...(generic.length > 0 ? [genericOAuth({ config: generic })] : []),
+      {
+        id: "desktop-session",
+        endpoints: {
+          // Pathless server API. Only the desktop handoff service can supply a consumed binding.
+          createDesktopSession: createAuthEndpoint.serverOnly({
+            method: "POST",
+            body: z.object({ userId: z.string().uuid(), deviceId: z.string().uuid() }),
+          }, async (ctx) => {
+            const { userId, deviceId } = ctx.body;
+            const user = await ctx.context.internalAdapter.findUserById(userId);
+            if (!user || !await getUserRole(db, userId)) throw invitationRequired();
+            const session = await ctx.context.internalAdapter.createSession(userId, false, { deviceId });
+            if (!session) throw invitationRequired();
+            await setSessionCookie(ctx, { session, user }, false);
+            return ctx.json(null);
+          }),
+        },
+      },
+    ],
     databaseHooks: {
       account: {
         create: {
@@ -222,6 +247,15 @@ export function createAuth(settings: ProviderSettings, db: Db) {
         },
       },
       session: {
+        delete: {
+          after: async (session, context) => {
+            if (context?.path === "/sign-out" && typeof session.deviceId === "string") {
+              await revokeHostSession(db, {
+                actorId: session.userId, userId: session.userId, id: session.deviceId, kind: "device",
+              });
+            }
+          },
+        },
         create: {
           before: async (session) => {
             const identity = await getSignInIdentity(db, session.userId);

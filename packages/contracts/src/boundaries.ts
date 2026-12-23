@@ -34,7 +34,7 @@ export interface BoundaryPolicy {
  */
 export const BOUNDARY_FIELDS = [
   { name: "tool.name", about: "The tool the bot calls, e.g. run_command, fetch_url, write_file, run_agent_tool (provider permission)." },
-  { name: "intent", about: "read, write or fetch." },
+  { name: "intent", about: "read, write, fetch or execute." },
   { name: "bot.id", about: "The acting bot." },
   { name: "actor.id", about: "The person whose bot it is." },
   { name: "initiator.kind", about: "person, routine or bot: what started the run." },

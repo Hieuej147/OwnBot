@@ -38,6 +38,7 @@ export type ServerLogEvent =
   | { event: "audit.retention_failed" | "audit.retention_invalid" }
   | { event: "event.delta_compaction_failed" | "event.delta_retention_invalid" }
   | { event: "auth.mobile_sign_in_cleanup_failed" }
+  | { event: "auth.desktop_session_failed"; error: unknown }
   | { event: "schedule.fired"; scheduleId: string; runId: string }
   | { event: "schedule.skipped"; scheduleId: string; reason: string; count?: number }
   | { event: "schedule.run_now"; scheduleId: string; runId?: string; channelId?: string }
@@ -113,7 +114,7 @@ export type ServerLogEvent =
   | { event: "auth.audit_failed"; type: string; errorName: string }
   | { event: `auth.library_${LogLevel}`; message: string }
   | { event: "effects.marked_uncertain" | "runs.settled_orphans"; count: number }
-  | { event: "server.sandbox_terminal_audit_failed" }
+  | { event: "server.sandbox_terminal_audit_failed" | "server.user_computer_socket_failed" | "server.user_computer_revocation_invalid" }
   | { event: "server.listening" | "server.screen_listening"; port: number };
 
 export type ServerLogEventName = ServerLogEvent["event"];

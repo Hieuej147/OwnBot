@@ -34,6 +34,7 @@ import { AuditError } from "../services/audit.ts";
 import { ApprovalError } from "../services/approvals.ts";
 import { BoundaryError } from "../services/boundaries.ts";
 import { SearchError } from "../services/search.ts";
+import { UserComputerNotFoundError } from "../services/user-computers.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 
 const REQUEST_ERROR_STATUS = {
@@ -185,7 +186,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
     return { kind: "json", status, body: { error: error.code } };
   }
   if (error instanceof SearchError) return json(400, { error: "invalid_query" });
-  if (error instanceof AuditError) return json(404, { error: "not_found" });
+  if (error instanceof AuditError || error instanceof UserComputerNotFoundError) return json(404, { error: "not_found" });
   if (error instanceof BoundaryError) return json(error.code === "not_found" ? 404 : error.code === "boundary_limit" ? 409 : 400, { error: error.code, ...(error.reason ? { reason: error.reason } : {}) });
   if (error instanceof ApprovalError) return json(error.code === "not_found" ? 404 : 409, { error: error.code });
   if (error instanceof AuthRequestError) return json(error.code === "unauthorized" ? 401 : 403, { error: error.code });

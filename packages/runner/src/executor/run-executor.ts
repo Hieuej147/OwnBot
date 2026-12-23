@@ -1,3 +1,5 @@
+import type { userComputerForRun } from "../services/user-computer-gateway.ts";
+import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
 import { getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
@@ -45,6 +47,7 @@ import {
   PROVIDER_RUN_ERROR_MESSAGES,
   MESSAGE_ATTACHMENTS_EVENT,
   SHARED_CLI_TOOLS,
+  USER_COMPUTER_TOOLS,
   supportsSharedProvider,
   HTML_RENDER_TOOL,
   HTML_RENDER_ARGUMENT_MAX_BYTES,
@@ -169,7 +172,7 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
   const hostShared = !ownerCli && !!provider && supportsSharedProvider(provider) &&
     !!deps.cliRuntime && await hasSharedCliAccess(deps.db, scope);
   const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
-  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
+  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
   return { ownerCli, hostShared, base };
 }
 
@@ -186,6 +189,7 @@ export interface RunExecutorDeps {
   /** Where CLI bots run their provider (SANDBOX_PROVIDER docker); absent, a CLI run cannot start one. */
   cliSandbox?: SandboxLifecycle;
   attachmentStorage?: AttachmentStorage;
+  userComputer?: { id: string; gateway: ReturnType<typeof userComputerForRun> } & UserComputerTurnState;
   cliOwner?: (actorId: string) => Promise<boolean>;
   /** What one run may write, whatever its runtime sends. Default: env (RUN_MAX_*). */
   frameGate?: FrameGateLimits;
@@ -298,9 +302,9 @@ export async function startRun(deps: RunExecutorDeps & { runs: RunRegistry }, in
 }
 
 /**
- * A runtime without a CLI session gets the memory block in its latest user message.
+ * A runtime without a CLI session gets turn context in its latest user message.
  */
-function withMemoryBlock(messages: RunMessage[], block: string | null): RunMessage[] {
+function withLatestUserContext(messages: RunMessage[], block: string | null): RunMessage[] {
   const last = messages.map((message) => message.role).lastIndexOf("user");
   if (!block || last < 0) return messages;
   return messages.map((message, index) => index === last ? { ...message, text: `${block}\n\n${message.text}` } : message);
@@ -1325,7 +1329,7 @@ function playRun(
         ({ registry, offered, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
           taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
-          fixtureFileWrites, messagingTurn, richUi: remote ? richUi : richUiListed,
+          fixtureFileWrites, messagingTurn, userComputer: deps.userComputer, richUi: remote ? richUi : richUiListed,
         }));
       }
       tools = governedTools({
@@ -1338,6 +1342,7 @@ function playRun(
         remote,
         remoteData,
         fixtureFileWrites,
+        userComputer: deps.userComputer,
         taskThread: Boolean(personalTask),
         messagingTurn,
         canRequestSecret: !taskNotice && cli && !channelTask && !messagingTurn && !input.botMessage,
@@ -1359,11 +1364,11 @@ function playRun(
         },
         // A local call's command output, shown while it runs; the id is the executor's, never a runtime's.
         ...(remote ? {} : {
-          reportCommand: (toolCallId: string, { secrets }: { secrets: readonly string[] }) => {
+          reportCommand: (toolCallId: string, { secrets, waiting }: { secrets: readonly string[]; waiting?: boolean }) => {
             const messageId = crypto.randomUUID();
             activities.set(messageId, { toolCallId, open: false });
             return startCommandActivity({
-              toolCallId, messageId, secrets, sink: push,
+              toolCallId, messageId, secrets, waiting, sink: push, heartbeat: () => pipeline.noteActivity(),
               ...(deps.scheduleActivityFlush ? { scheduleFlush: deps.scheduleActivityFlush } : {}),
             });
           },
@@ -1552,14 +1557,14 @@ function playRun(
           else if (remote && runInput.remoteContext) {
             const block = memoryContextBlock(null, memory.current);
             if (block) runInput.remoteContext.memory = block;
-          } else runInput.messages = withMemoryBlock(runInput.messages, memoryContextBlock(null, memory.current));
+          } else runInput.messages = withLatestUserContext(runInput.messages, memoryContextBlock(null, memory.current));
         }
         if (messagingSource && (!remote || remoteData?.has("memory") || messagingSource.routineIds.length > 0)) {
           // In-flight runs admitted before binding-specific threads can share a transcript.
           const memories = messagingSource.conversationKind === null ? [] : await listMessagingMemories(db, messagingSource);
           const block = messagingMemoryContextBlock(memories);
           if (runInput.cli) runInput.messagingMemoryBlock = block;
-          else runInput.messages = withMemoryBlock(runInput.messages, block);
+          else runInput.messages = withLatestUserContext(runInput.messages, block);
         }
         if (personalTask) {
           const updates = await listTaskUpdates(db, { userId: scope.userId, taskId: personalTask.id }, 12);
@@ -1569,13 +1574,23 @@ function playRun(
             !remote);
           if (runInput.cli || remote) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
-          } else runInput.messages = withMemoryBlock(runInput.messages, block);
+          } else runInput.messages = withLatestUserContext(runInput.messages, block);
         } else if (input.taskReports || (input.webChat && await isOrdinaryChatTurn(db, { ...scope, runId }))) {
           const block = input.taskReports?.context ?? taskReportsContext(await listTaskReports(db, scope, 6));
           if (block && (runInput.cli || remote)) {
             runInput.turnInstruction = [block, runInput.turnInstruction].filter(Boolean).join("\n\n");
           } else if (block && taskNotice) runInput.messages.push({ id: runId, role: "user", text: block });
-          else if (block) runInput.messages = withMemoryBlock(runInput.messages, block);
+          else if (block) runInput.messages = withLatestUserContext(runInput.messages, block);
+        }
+        const computerNote = userComputerTurnNote(deps.userComputer, offered);
+        if (computerNote) {
+          if (runInput.cli) {
+            runInput.turnInstruction = [runInput.turnInstruction, computerNote].filter(Boolean).join("\n\n");
+          } else if (runInput.messages.some(({ role }) => role === "user")) {
+            runInput.messages = withLatestUserContext(runInput.messages, computerNote);
+          } else {
+            runInput.messages.push({ id: runId, role: "user", text: computerNote });
+          }
         }
         await verifyLease?.(actionScope);
         // A run stopped before its runtime starts ends like a runtime that saw the stop. The abort

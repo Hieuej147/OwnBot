@@ -144,7 +144,7 @@ export type ProviderLaunch = (args: string[], signal: AbortSignal, options?: { r
 export interface ProviderToolResult {
   text: string;
   error: boolean;
-  image?: { data: string; mimeType: "image/jpeg" };
+  image?: { data: string; mimeType: "image/jpeg" | "image/png" };
 }
 
 export interface ProviderTools {

@@ -1,0 +1,76 @@
+# OwnBot Desktop for Linux
+
+OwnBot Desktop opens your OwnBot host in a dedicated window. The tray lets you start a chat, check updates, or sign out. The app can show desktop notifications while its window is closed.
+
+## Install and open OwnBot
+
+Choose a Debian package or AppImage for your system architecture. Install the `.deb` with your package manager, then open **OwnBot** from the applications menu. For an AppImage, make the file executable and open it directly from the folder where you plan to keep it. The desktop session needs a Secret Service provider, such as GNOME Keyring or KWallet with Secret Service enabled. See the [download, install, and launch steps](../apps/desktop/README.md#install-on-linux).
+
+## Connect this computer
+
+1. Open OwnBot Desktop and enter your host's HTTPS address. Select **Check connection**, then **Continue** and **Sign in**. Approve the device in your system browser. Local development hosts can use HTTP on loopback. Computer sharing requires a device key from a host with provider sign-in.
+2. Open the tray menu, select **Let bots use this computer**, and approve the local confirmation. The menu shows **Computer: connected** after the host accepts the connection.
+3. Open **Settings → Devices → Your computers** to see your computer's status and last connection time.
+4. For a bot you want to grant access, turn on **Can use my computer** in its settings. Desktop access is available to bots you own.
+
+Sharing starts off on first use. Once enabled, it resumes after sign-in on future launches until you turn it off. Bot grants start off and are saved to your OwnBot account. The desktop app opens the connection to your host, so your computer needs no incoming port.
+
+## What bots can do
+
+| Tool | What it does |
+| --- | --- |
+| `my_computer_list_files` | List a folder and optionally its immediate subfolders. |
+| `my_computer_read_file` | Read numbered UTF-8 lines and page with `nextLine`. Read binary ranges with base64 and `nextOffset`. |
+| `my_computer_write_file` | Create, overwrite, or append a small payload. |
+| `my_computer_edit_file` | Apply exact replacements in order as one edit. Use the read's SHA-256 to detect a stale edit. |
+| `my_computer_apply_patch` | Apply a unified diff or Codex patch. Relative patch paths use the given base folder or the desktop user's home. |
+| `my_computer_find_files` | Find files by glob in newest-first order. |
+| `my_computer_search` | Search by regex and return matching text, files, or per-file counts. |
+| `my_computer_delete` | Delete a file or folder. A non-empty folder requires `recursive`. |
+| `my_computer_move` | Rename or move an item. Pass `overwrite` for an existing destination and `createParents` for missing folders. |
+| `my_computer_send_file` | Copy a whole file from your computer into an OwnBot artifact. |
+| `my_computer_receive_file` | Save an OwnBot artifact or a bot-workspace file to your computer. |
+
+Use an absolute path or a path starting with `~/`. File access uses the desktop account's permissions. An atomic edit or incoming transfer needs permission to create a temporary file in the destination folder. Whole-file transfers stream in chunks, and uploads respect the host's free-disk reserve.
+
+Numbered reads request up to 2,000 lines by default and cut individual lines after 2,000 characters. Globs and searches default to the user's home and skip hidden and ignored files. Use `includeHidden` and `includeIgnored` independently to broaden the scan. Search also skips binary files by default. Use `includeBinary` to include them. Find and search return up to 200 results by default. Pass `nextCursor` as `cursor` to continue. Start a new scan if files have changed between pages.
+
+Desktop access is available in chats and direct group turns you start. Personal tasks, routines, delegated group work, and external AG-UI agents are ineligible. OwnBot asks about file changes and incoming transfers when **Before a bot acts** is set to review changes. The chat labels desktop activity **on your computer** and shows a collapsed diff for edits and patches. Completed changes and transfers show a desktop notification.
+
+## Run commands
+
+An eligible bot can run shell commands on your computer as your desktop account. OwnBot uses your login shell when available, starts in your home directory by default, and expands paths starting with `~/`. Chat shows the command, working directory, live output, and exit code. The default timeout is five minutes, and a bot can request up to an hour within the host's run limits.
+
+By default, each command opens a local OwnBot approval window with the bot name, command, and working directory. Select **Run** to approve it. **Deny**, Escape, closing the window, or letting the 60-second countdown expire refuses the command. If several commands need approval, the desktop shows their dialogs one at a time.
+
+In the bot's **Sandbox** settings, turn on **Can use my computer** to reveal **Run commands and control the screen without asking**. The second switch starts off. Turning it on lets the bot run commands under your desktop account and start screen control without the local OwnBot prompt. OwnBot Desktop shows command notifications, and your OwnBot rules can still block a command. Turning the computer grant off also resets the command setting.
+
+| Tool | What it does |
+| --- | --- |
+| `my_computer_run_command` | Run a foreground command or pass `background: true` to return a process ID after the same local approval. |
+| `my_computer_command_output` | Read stdout, stderr, and process status for a background command. Pass `nextSince` as `since` for subsequent output. |
+| `my_computer_command_stop` | Stop this bot's background command by process ID. |
+
+Background commands can run after the chat turn finishes, for up to 12 hours. Their process IDs and output belong to the person and bot that started them. The tray shows **Running bot commands: N** and **Stop all**. **Stop bots now**, signing out, and quitting the app also stop background process groups.
+
+## Screenshot and screen control
+
+Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals. The target is KDE Plasma 6.8 with xdg-desktop-portal 1.22. Give the bot **Can use my computer**, turn on computer sharing in the tray, and ask in a chat or address the bot directly in a group. A bot can inspect the screenshot and click, double-click, type, press key combinations, scroll, drag, or move the pointer. Pointer moves and drags follow a curved path once the bot has positioned the pointer. The bot pauses briefly between clicks, keystrokes, and scroll increments.
+
+A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit from 640 to 1568 pixels or capture a region at higher detail for small text. Screen input always uses coordinates from the latest full screenshot.
+
+The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. The screenshot becomes a chat artifact so you can open it at full size. Audit records store screen actions, coordinates, key names, and typed character counts.
+
+With multiple monitors, choose one monitor in the KDE sharing dialog. OwnBot crops screenshots to that monitor and directs pointer actions there. Keyboard input follows desktop focus. Disconnecting the selected monitor ends control. KDE can remember your choice for later runs.
+
+Control starts on the first screenshot with multiple monitors or the first input action with one monitor. Unless you enabled control without asking, OwnBot Desktop shows the bot name and a 60-second approval dialog. Choose **Run** to allow control for that run. **Deny**, Escape, closing the dialog, or expiration refuses control. KDE may also show a dialog to allow keyboard and pointer control and share a monitor. OwnBot Desktop keeps the portal restore token in its local configuration so KDE can reuse the permission it granted.
+
+The tray displays **Bot is controlling the screen** while a session is active. Moving the mouse or pressing a key ends control and releases any keys the bot held. Wayland does not say who made an input, so OwnBot ignores activity while its own pointer is moving. If you keep using the computer, control ends about two seconds after the bot’s last input; a brief touch during a bot movement can go unnoticed. Choose **Stop bots now** in the tray to stop immediately and disable sharing. The registered OwnBot shortcut also stops screen control. Control ends when the run finishes, you sign out, or OwnBot Desktop quits. On a compositor without Wayland idle notifications, use the tray or the registered shortcut.
+
+## Stop or remove the connection
+
+- **Stop bots now** cancels active requests, closes the connection, and turns sharing off. Active command process groups are stopped and pending command dialogs close. An interrupted incoming transfer removes its temporary file. Enable it again from the tray when you are ready.
+- **Remove** under **Your computers** closes the connection and revokes the desktop device key. The desktop app will need a new sign-in.
+- **Sign out** from the desktop tray ends the device session and removes the computer from the host.
+
+To remove the app and its local files, follow the [uninstall steps](../apps/desktop/README.md#uninstall).

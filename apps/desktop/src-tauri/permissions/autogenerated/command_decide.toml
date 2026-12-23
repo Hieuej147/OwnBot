@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-command-decide"
+description = "Enables the command_decide command without any pre-configured scope."
+commands.allow = ["command_decide"]
+
+[[permission]]
+identifier = "deny-command-decide"
+description = "Denies the command_decide command without any pre-configured scope."
+commands.deny = ["command_decide"]

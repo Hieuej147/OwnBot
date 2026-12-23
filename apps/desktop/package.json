@@ -1,0 +1,17 @@
+{
+  "name": "@ownbot/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "build:ui": "pnpm --filter @ownbot/web build:desktop",
+    "dev": "tauri dev --no-dev-server",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  }
+}

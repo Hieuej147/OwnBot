@@ -8,10 +8,15 @@ export class ArtifactError extends Error {
 }
 
 type MediaType = Attachment["mediaType"];
-export function artifactNameAndType(input: string, head?: Uint8Array): { name: string; mediaType: MediaType } {
+export function artifactName(input: string): string {
   const cleaned = input.normalize("NFC").replace(/[\p{Cc}/\\]/gu, "").trim();
-  let name = [...cleaned].slice(0, 255).join("");
+  const name = [...cleaned].slice(0, 255).join("");
   if (!name || name === "." || name === "..") throw new ArtifactError("invalid_name");
+  return name;
+}
+
+export function artifactNameAndType(input: string, head?: Uint8Array): { name: string; mediaType: MediaType } {
+  let name = artifactName(input);
   const declared = artifactMediaTypeForName(name);
   const image = head && sniffArtifactImage(head);
   if (image && image !== declared) {
@@ -62,6 +67,7 @@ export function matchesArtifactSignature(mediaType: MediaType, head: Uint8Array)
     case "audio/mpeg": return at("ID3") || (bytes.length >= 4 && bytes[0] === 255 && (bytes[1]! & 0xe6) === 0xe2);
     case "audio/mp4":
     case "video/mp4": return at("ftyp", 4) && bytes.length >= 12 && bytes.readUInt32BE(0) >= 16;
+    case "application/octet-stream": return true;
     case "application/pdf": return at("%PDF-");
     case "application/vnd.ms-excel": return at("d0cf11e0a1b11ae1", 0, "hex");
     default: return at("504b0304", 0, "hex") || (mediaType === "application/zip" && at("504b0506", 0, "hex"));

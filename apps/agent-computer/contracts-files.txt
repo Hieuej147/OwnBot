@@ -9,6 +9,7 @@ builtin-catalog.ts
 composio.ts
 computer-session-policy.ts
 confirm-card.ts
+credential-text.ts
 desktop-apps.json
 events.ts
 interrupts.ts
@@ -33,3 +34,4 @@ step-label.ts
 tasks.ts
 teach-task.ts
 tool-catalog.ts
+user-computer.ts

@@ -13,6 +13,12 @@ export default defineConfig(({ command }) => {
     envDir: command === "serve" ? fileURLToPath(new URL(".", import.meta.url)) : false,
     server: {
       proxy: {
+        "/api/me/computers/connect": {
+          target: `http://127.0.0.1:${serverPort}`,
+          ws: true,
+          changeOrigin: true,
+        },
+        "/health": { target: `http://127.0.0.1:${serverPort}` },
         "/api": {
           target: `http://127.0.0.1:${serverPort}`,
           changeOrigin: true,

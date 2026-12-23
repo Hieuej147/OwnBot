@@ -1,7 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { ZodType } from "zod";
 import {
-  HostAccessBodySchema, HostAccessResponseSchema, HostDeviceBodySchema, HostDeviceCreatedSchema,
+  DesktopSessionCodeSchema, HostAccessBodySchema, HostAccessResponseSchema, HostDeviceBodySchema, HostDeviceCreatedSchema,
   HostInviteBodySchema, HostInviteCreatedSchema, HostInvitesResponseSchema, HostSessionSchema, HostSessionsResponseSchema,
   HostBotAccessBodySchema, HostMemberProvidersSchema, ProviderIdSchema,
   MobilePushBodySchema, MobilePushDeliverySchema, MobilePushRegistrationSchema, MobilePushSettingsPatchSchema, MobilePushSettingsSchema, MobilePushStatusSchema,
@@ -12,6 +12,7 @@ import { AuthRequestError } from "../auth/errors.ts";
 import { limitRequestBody } from "../http/request-body-limit.ts";
 import type { CheckRequestBudget } from "../http/request-limits.ts";
 import { HostMembershipError, type HostMembershipService } from "../services/host-membership.ts";
+import type { DesktopSessionService } from "../services/desktop-session.ts";
 import { requireAdmin } from "./admin-guard.ts";
 import { parseBody, parseBotId } from "./bots.ts";
 
@@ -92,7 +93,7 @@ export function hostMembershipRoutes(service: HostMembershipService): Hono {
   return app;
 }
 
-export function deviceRoutes(service: HostMembershipService): Hono {
+export function deviceRoutes(service: HostMembershipService, desktopSessions: DesktopSessionService): Hono {
   const app = new Hono();
   app.get("/", async (c) => {
     const actor = c.get("actor");
@@ -119,6 +120,11 @@ export function deviceRoutes(service: HostMembershipService): Hono {
     const actor = c.get("actor");
     await service.revokeSession(actor, actor.id, currentDevice(c), "device");
     return c.body(null, 204);
+  });
+  app.post("/web-session", async (c) => {
+    const result = await desktopSessions.issue(c.get("actorId"), currentDevice(c));
+    if (!result) throw new AuthRequestError("unauthorized");
+    return c.json(DesktopSessionCodeSchema.parse(result), 201);
   });
   app.get("/current/push-token", async (c) => {
     c.header("Cache-Control", "no-store");

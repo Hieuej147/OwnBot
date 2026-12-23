@@ -19,7 +19,8 @@ test("web transport and URL interpretation stay at their boundaries", () => {
     if (relative.startsWith("api/")) continue;
     const source = readFileSync(path, "utf8");
     if (/\bfetch\s*\(/.test(source.replace(/async fetch\(threadId\)/g, "async adapterMethod(threadId)"))) failures.push(`${relative}: fetch`);
-    if (relative !== "app/routes.ts") {
+    // The desktop entry picks its bundled local screen from its own URL; it has no app routes.
+    if (relative !== "app/routes.ts" && relative !== "desktop/main.tsx") {
       if (/window\.location/.test(source)) failures.push(`${relative}: window.location`);
       if (/new URLSearchParams|\buseSearchParams\b|\buseParams\b|\.searchParams\.(get|has|set|delete)/.test(source)) failures.push(`${relative}: URL parameters`);
       if (/["`\x27]\/api\//.test(source)) failures.push(`${relative}: API path`);
@@ -35,8 +36,7 @@ function resolveImport(from: string, specifier: string): string | undefined {
   const found = candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
   return found ? relativeTo(found) : undefined;
 }
-function relativeImports(path: string): string[] {
-  const source = readFileSync(path, "utf8");
+function relativeImports(path: string, source = readFileSync(path, "utf8")): string[] {
   const specifiers = [...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.\.?\/[^"']+)["']/g)].map((match) => match[1]!);
   return specifiers.flatMap((specifier) => resolveImport(path, specifier) ?? []);
 }
@@ -100,4 +100,39 @@ test("the folder rule checker flags violations of each import rule", () => {
   expect(folderRuleViolations("components/layout/app-shell.tsx", "app/router.tsx")).toEqual(["components import no pages or router"]);
   expect(folderRuleViolations("pages/usage.tsx", "api/usage.ts")).toEqual(["api is imported only from lib, runtime, app", "pages import no api"]);
   expect(folderRuleViolations("lib/bots/roster.ts", "api/bots.ts")).toEqual([]);
+});
+
+test("the web and desktop entries keep their runtime modules separate", () => {
+  expect(readFileSync(resolve(root, "../index.html"), "utf8")).toContain('src="/src/main.tsx"');
+  expect(readFileSync(resolve(root, "../desktop.html"), "utf8")).toContain('src="/src/desktop/main.tsx"');
+  expect(readFileSync(resolve(root, "../vite.desktop.config.ts"), "utf8")).toMatch(/input:.*desktop\.html/);
+
+  const failures: string[] = [];
+  for (const path of sources(root)) {
+    const importer = relativeTo(path);
+    if (!importer.startsWith("desktop/")) {
+      for (const target of relativeImports(path)) {
+        if (target.startsWith("desktop/")) failures.push(`${importer} -> ${target}`);
+      }
+    }
+  }
+  const visited = new Set<string>();
+  function visit(target: string) {
+    if (visited.has(target)) return;
+    visited.add(target);
+    if (/^(?:api\/|pages\/|components\/chat\/|lib\/chat\/|app\/(?!auth-screen\.tsx$)|main\.tsx$)/.test(target)) {
+      failures.push(`desktop entry -> ${target}`);
+      return;
+    }
+    const path = resolve(root, target);
+    const source = readFileSync(path, "utf8").replace(/^import type\b[^;]*;/gm, "");
+    for (const imported of relativeImports(path, source)) {
+      if (/\.tsx?$/.test(imported)) visit(imported);
+    }
+  }
+
+  visit("desktop/main.tsx");
+  expect(visited).toContain("app/auth-screen.tsx");
+  expect(visited).toContain("desktop/bridge.ts");
+  expect(failures).toEqual([]);
 });

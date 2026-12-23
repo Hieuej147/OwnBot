@@ -77,6 +77,8 @@ Use **Website logins** for saved sign-in details that belong to a particular sit
 
 See [Computers](docs/computers.md) for the host setup, control sessions, and file transfer.
 
+Use [OwnBot Desktop for Linux](docs/desktop.md) for tray notifications and optional bot access to your own computer.
+
 ## Work in groups
 
 Create a group, add bots, and write instructions for that group. Mention a bot to give it a task or make a request to the group. A lead can route unaddressed work. Bots can use group tools to post results and coordinate subtasks.

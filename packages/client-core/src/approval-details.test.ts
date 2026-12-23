@@ -29,3 +29,14 @@ test("identifies the group destination and when it will choose the recipients", 
   ]);
   expect(approvalDetails({ name: SEND_TO_CHANNEL_TOOL, arguments: "{}" })).toEqual([]);
 });
+
+test("shows the desktop destination and mode before a file write", () => {
+  const detail = approvalDetails({
+    name: "my_computer_write_file",
+    arguments: JSON.stringify({ path: "~/draft.txt", mode: "append", data: "Sample content", encoding: "text" }),
+  });
+  expect(detail).toEqual([
+    { label: "Destination", value: "~/draft.txt" },
+    { label: "Write mode", value: "append" },
+  ]);
+});

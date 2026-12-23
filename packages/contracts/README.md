@@ -25,6 +25,30 @@ See the [contract rules](AGENTS.md) for compatibility and test requirements.
 
 The server resolves the key's user and their current role and resource grants on every request. Bearer requests can write without a browser origin. Issuing a key requires an active browser session. If the host receives an Authorization header, it validates that credential directly. Expired or revoked credentials receive 401. Out-of-scope resources return 404.
 
+### Desktop browser session
+
+1. Send `POST /api/me/devices/web-session` with the device's bearer key and an empty body. The host returns `201` with `DesktopSessionCodeSchema`. Browser and single-user credentials get the hidden 404.
+2. Navigate the desktop webview to `GET /api/desktop-session?code=<code>` on the same host. The code is valid for one use within 60 seconds. A successful response sets the standard browser session cookie and redirects to `/` with `303`. An unavailable code redirects to `/api/desktop-session/expired`, a plain sign-in expiry page.
+3. Use the cookie for browser API requests. Retain the device key for native requests and future handoffs. Deleting the device key, including through `DELETE /api/me/devices/current`, revokes its linked browser sessions.
+
+### Desktop computer connection
+
+A native desktop app uses `GET /api/me/computers/connect` to upgrade with the same device bearer key. Send no cookie. Omit `Origin` or send the deployment's public origin. Use `UserComputerToServerSchema` and `UserComputerFromServerSchema` for text frames. Send `hello` first and wait for `hello-ack`. A ping result has `ok: true` and an `at` timestamp in Unix milliseconds. Messages are limited to 1 MiB. A fresh connection replaces an older socket for the same computer.
+
+Linux desktops can include `systemInfo` in `hello` with OS and session labels, home directory, shell, login name, and configured XDG user directories. The server saves these facts on the authenticated device's computer row. When the computer is connected, the owner's eligible bot turns receive these facts and can resolve localized names such as Downloads to the configured path.
+
+- `GET /api/me/computers` returns `UserComputerListSchema` for the current user.
+- `DELETE /api/me/computers/:id` removes a computer and revokes its linked device key (204). Invalid, missing, and unowned IDs use the hidden 404.
+- `GET /api/bots/:id/user-computer-grant` returns `UserComputerGrantSchema` for the current user. `PUT` accepts `{ enabled }` and returns the current grant. The grant defaults to off and is available to bot owners and members with access to an eligible bot.
+- `PUT /api/bots/:id/user-computer-grant/commands` accepts `{ runWithoutAsking }` for the current user's own granted bot and returns the current grant. This preference defaults to false and resets when the grant is removed. Ineligible bots use the hidden 404.
+
+Desktops that support commands send `commands: true` in `hello`. The host sends `command.run` with its confirmation decision and the bot name. Approval state and stdout/stderr share a single sequence and are acknowledged in order. The terminal frame is `exit`, `denied`, `cancelled`, or `error`. The desktop stops foreground commands on `cancel` or disconnect.
+
+Desktop clients advertise `parity: true` for numbered reads, additional file tools, and background commands. Older clients continue to use byte reads and foreground commands. Numbered `files.read` responses carry the whole-file SHA-256 and line paging information. Find and search return bounded pages and continuation cursors. A successful background launch ends with `command.background`. The host adds the owning person and bot to background launch, output, and stop requests. An already launched background process can survive a dropped connection.
+
+
+Both handoff routes use `Cache-Control: no-store` and `Referrer-Policy: no-referrer` and share the device sign-in request budget.
+
 ## Client endpoints and contracts
 
 Use `GET /api/artifacts/uploads/config?limits=2` for the authenticated actor’s upload limit. A return value of `Number.MAX_SAFE_INTEGER` indicates that no configured byte cap applies, and `0` indicates that uploads are unavailable. The original config URL returns a limit compatible with older clients. Attachment sizes remain JSON numbers in the safe integer range. Downloads return a stream, and storage reserve failures for uploads return HTTP 507.
@@ -36,8 +60,11 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 
 | Method and path | Contract |
 | --- | --- |
-| `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode and providers. |
+| `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode, providers, and optional desktop capabilities. Desktop clients check for `desktop.webSession` and `desktop.computers` before sign-in. |
 | `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
+| `POST /api/me/devices/web-session` | Device bearer key and no body. Returns `DesktopSessionCodeSchema` (201). |
+| `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |
+| `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |
 | `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. The overview includes the signed-in person's `unreadChats` count for each bot. |
 | `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
@@ -135,3 +162,13 @@ A run submission can set `forwardedProps.runConfig.voice` to `true`. The flag ap
 ## Desktop app actions
 
 The `computer_act` action `{ "kind": "open_app", "app": "writer", "path": "/workspace/report.docx" }` opens a viewing copy in Writer. The [catalog](src/desktop-apps.json) also provides `browser`, `files`, `editor`, `calc`, and `impress`. Only document apps accept the optional workspace path. The broker transfers that file within the signed action's size, storage, and time limits.
+
+## Paired computer screen access
+
+The desktop screen relay advertises `screen: true` in its hello. The host supplies the authorized run ID for `screen.capture` and `screen.input` and includes local approval metadata with input and capture, so a multi-monitor capture can start control. Captures send acknowledged `screen.image.chunk` frames followed by `screen.image` with the PNG byte count and both screenshot and screen dimensions. Input may send acknowledged `screen.session` waiting and active frames before its terminal result. The run can observe the session ending with `screen.watch` and close it with `screen.end`.
+
+`screen.capture` accepts an optional integer `maxSize` from 640 to 1568 pixels. The desktop defaults to 1280 and preserves the aspect ratio without upscaling. An optional `region` with integer `x`, `y`, `width`, and `height` must fit within the latest full screenshot for the run. The desktop crops the native-resolution capture before resizing it. The `screen.image` reply for a crop adds `region.bounds` with the requested rectangle and `region.fullWidth` and `region.fullHeight` with the reference dimensions.
+
+All input uses integer pixel coordinates in the latest full screenshot. A crop leaves that reference in place. For crop pixel `(u, v)`, use `x = bounds.x + floor(u * bounds.width / width)` and `y = bounds.y + floor(v * bounds.height / height)`, where `width` and `height` are the crop image dimensions. Capture a new full screenshot before cropping again if the display resolution changes.
+
+A session can report `user_takeover_unavailable` when the compositor lacks idle notifications. Portal refusal and unavailability report `portal_denied` and `portal_unavailable`. Pending input reports `user_took_over` when the person takes control.

@@ -1,3 +1,4 @@
+import type { ComputerConnections } from "./user-computers.ts";
 import { mayManageHostRole, type MobilePushSettingsPatch } from "@ownbot/contracts";
 import {
   createHostDeviceKey, createHostInvitation, getUserRole, listHostAccess, listHostInvitations, listHostMemberProviders, listHostSessions,
@@ -24,7 +25,7 @@ function sessionResponse<T extends { expiresAt: Date; createdAt: Date; lastUsedA
   return { ...dated(row), createdAt: row.createdAt.toISOString(), lastUsedAt: row.lastUsedAt?.toISOString() ?? null };
 }
 
-export function createHostMembershipService(db: Db, sandbox?: Pick<SandboxLifecycle, "removeNow">) {
+export function createHostMembershipService(db: Db, sandbox?: Pick<SandboxLifecycle, "removeNow">, computerSockets?: ComputerConnections) {
   async function canManage(actor: Actor, personId: string) {
     const role = await getUserRole(db, personId);
     if (!role) throw new HostMembershipError("not_found");
@@ -74,6 +75,7 @@ export function createHostMembershipService(db: Db, sandbox?: Pick<SandboxLifecy
       if (!await revokeHostSession(db, { actorId: actor.id, userId: personId, id, kind })) {
         throw new HostMembershipError("not_found");
       }
+      if (kind === "device") computerSockets?.revoke(personId, id, "device_revoked");
     },
     async createDeviceKey(actor: Actor, browserSessionId: string, name: string) {
       const device = await createHostDeviceKey(db, actor.id, browserSessionId, name);

@@ -1,3 +1,4 @@
+import { createHttpUserComputerGateway } from "./user-computer-gateway.ts";
 import { pathToFileURL } from "node:url";
 import { openArtifactStore, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createBackgroundJobPool, createMemoryEmbedder, createPostgresReconciliationLeadership, createSecretStore, GraphileJobPublisher, GraphileJobWorkerHost } from "@ownbot/adapters";
 import { createDb, databaseUrl, deferBackgroundJob, isCurrentBackgroundJob, readHostDrain } from "@ownbot/db";
@@ -66,6 +67,11 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     attachmentStorage,
     runtime,
     messagingDeliver: messaging.deliver,
+    ...(env.secretsKey ? {
+      userComputers: createHttpUserComputerGateway(
+        process.env.OWNBOT_COMPUTER_API_URL?.trim() || `http://127.0.0.1:${env.port}`, env.secretsKey,
+      ),
+    } : {}),
     abortMessagingForActor: messaging.abortActor,
     memoryEmbedder,
     host: {

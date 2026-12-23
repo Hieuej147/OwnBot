@@ -1,6 +1,7 @@
 import { TASK_STATES, TASK_SOURCES, TASK_UPDATE_KINDS, TASK_CONTINUATION_LIMIT, TASK_CONTINUE_NEXT_LIMIT, TASK_NO_PROGRESS_LIMIT, type ComputerResource, type ComputerSessionLane, type Task, type MobilePushKind } from "@ownbot/contracts";
 import { ARTIFACT_MEDIA_TYPES, CHAT_QUEUE_REASONS, CHAT_QUEUE_STATUSES, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type ChatQueueReason, type ChatQueueStatus } from "@ownbot/contracts";
 import { type SQL, sql } from "drizzle-orm";
+import type { UserComputerSystemInfo } from "@ownbot/contracts";
 import { DEV_USER_ID } from "./dev-identity.ts";
 import { SKILL_MAX_BYTES, type SkillApprovalPreview, type SkillFiles, type SkillGithubSource, type SkillSource } from "@ownbot/contracts";
 import { DEFAULT_SKILL_LEARNING_MODE, SKILL_LEARNING_MODES, SKILL_QUESTION_STATUSES, type LearnedSkillDraft, type SkillLearningMode, type SkillQuestion } from "@ownbot/contracts";
@@ -72,6 +73,7 @@ import {
   type ComputerProviderKind,
   type ComputerState,
   BOTLESS_AUDIT_EVENT_TYPES,
+  USER_COMPUTER_LIFECYCLE_EVENTS,
   BOUNDARY_EXPRESSION_MAX_LENGTH,
   BOUNDARY_LABEL_MAX_LENGTH,
   BOUNDARY_MODES,
@@ -149,10 +151,11 @@ export const sessions = pgTable(
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
     authEpoch: integer("auth_epoch").notNull().default(0),
+    deviceId: uuid("device_id").references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index("sessions_user_id_idx").on(table.userId)],
+  (table) => [index("sessions_user_id_idx").on(table.userId), index("sessions_device_id_idx").on(table.deviceId)],
 );
 
 /** better-auth's accounts: one per (identity provider, subject) a person signed in with. Never a password. */
@@ -242,6 +245,16 @@ export const hostDeviceKeys = pgTable("host_device_keys", {
   lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [index("host_device_keys_user_idx").on(table.userId)]);
+
+export const desktopSessionCodes = pgTable("desktop_session_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  deviceId: uuid("device_id").notNull().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("desktop_session_codes_expiry_idx").on(table.expiresAt),
+  index("desktop_session_codes_device_idx").on(table.deviceId),
+]);
 
 export const mobileSignInRequests = pgTable("mobile_sign_in_requests", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -387,6 +400,27 @@ export const bots = pgTable(
     check("bots_memory_review_interval_check", sql`${table.memoryReviewInterval} in (${sql.raw(MEMORY_REVIEW_INTERVALS.join(", "))})`),
   ],
 );
+
+export const userComputers = pgTable("user_computers", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  deviceId: uuid("device_id").notNull().unique().references(() => hostDeviceKeys.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  platform: text("platform").notNull(),
+  appVersion: text("app_version").notNull(),
+  systemInfo: jsonb("system_info").$type<UserComputerSystemInfo>(),
+  enabled: boolean("enabled").notNull().default(false),
+  apiInstanceId: uuid("api_instance_id"),
+  connectionId: uuid("connection_id"),
+  lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
+  presenceUntil: timestamp("presence_until", { withTimezone: true }),
+}, (table) => [index("user_computers_user_idx").on(table.userId)]);
+
+export const userComputerGrants = pgTable("user_computer_grants", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  botId: uuid("bot_id").notNull().references(() => bots.id, { onDelete: "cascade" }),
+  runWithoutAsking: boolean("run_without_asking").notNull().default(false),
+}, (table) => [primaryKey({ columns: [table.userId, table.botId] })]);
 
 export const threads = pgTable(
   "threads",
@@ -1262,7 +1296,8 @@ export const auditEvents = pgTable(
         "composio.connection_changed", "audit.exported", "routine.webhook_received", "routine.created", "routine.updated", "routine.paused", "bot.restriction_lifted", "sandbox.egress_changed",
         "sandbox.computer_started", "sandbox.computer_stopped", "sandbox.screen_mode_changed",
         "sandbox.terminal_opened", "sandbox.terminal_closed", "sandbox.file_downloaded",
-        ...AUTH_AUDIT_EVENT_TYPES, "question.answered",
+        ...AUTH_AUDIT_EVENT_TYPES, ...USER_COMPUTER_LIFECYCLE_EVENTS, "user_computer.requested",
+        "user_computer.grant_enabled", "user_computer.grant_disabled", "user_computer.command_preference_changed", "question.answered",
       ])}) = (${table.decidedEventId} is null)`,
     ),
     check("audit_events_bot_check", sql`${table.botId} is not null or ${oneOf(table.eventType, BOTLESS_AUDIT_EVENT_TYPES)}`),

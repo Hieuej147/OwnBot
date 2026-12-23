@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { providerMcpToolSchema } from "@ownbot/adapters";
-import { HTML_RENDER_TOOL, UI_SHOW_TOOL, ProviderIdSchema, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, TOOL_RESULT_MAX_BYTES, WriteFileArgsSchema, defaultPolicy } from "@ownbot/contracts";
+import { HTML_RENDER_TOOL, UI_SHOW_TOOL, ProviderIdSchema, QueueBotMessageSchema, SEND_BOT_MESSAGE_TOOL, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, TOOL_RESULT_MAX_BYTES, USER_COMPUTER_GUIDANCE, USER_COMPUTER_TOOLS, WriteFileArgsSchema, defaultPolicy } from "@ownbot/contracts";
 import { decideAction } from "@ownbot/core";
 import { defineTool } from "./define-tool.ts";
 import { createToolRegistry, runTools } from "./governed.ts";
@@ -21,6 +21,32 @@ test("built-in parameter guidance appears in provider JSON Schema with its exist
     required: ["path", "content"],
     properties: { append: { type: "boolean", description: expect.stringContaining("append") } },
   });
+});
+
+test("every desktop tool parameter has a description in the provider JSON Schema", () => {
+  const sandbox = { providerKind: "docker" } as const;
+  const tools = createToolRegistry({ attachments: { store: {} as never, sandbox: sandbox as never, maxBytes: 1024 } })
+    .filter(({ name }) => USER_COMPUTER_TOOLS.includes(name));
+  expect(tools.map(({ name }) => name).sort()).toEqual([...USER_COMPUTER_TOOLS].sort());
+  type Schema = {
+    description?: string;
+    properties?: Record<string, Schema>;
+    items?: Schema;
+    anyOf?: Schema[];
+  };
+  function check(schema: Schema, location: string) {
+    for (const [field, property] of Object.entries(schema.properties ?? {})) {
+      expect(property.description, `${location}.${field}`).toMatch(/\S/);
+      check(property, `${location}.${field}`);
+    }
+    if (schema.items) check(schema.items, `${location}[]`);
+    schema.anyOf?.forEach((option) => check(option, location));
+  }
+  for (const tool of tools) {
+    const schema = (tool.jsonSchema ?? providerMcpToolSchema(tool.inputSchema)) as Schema;
+    expect(Object.keys(schema.properties ?? {}).length || schema.anyOf?.length, tool.name).toBeGreaterThan(0);
+    check(schema, tool.name);
+  }
 });
 
 const entry = (name: string, exposure: "direct" | "deferred" = "direct") => defineTool({
@@ -222,6 +248,11 @@ test.each([
   expect(instructions).toContain(guidance);
   expect(cliToolInstructions(provider, [])).toBe("");
   expect(cliToolInstructions(provider, [{ name: "browser_snapshot" }])).not.toContain("tool_call");
+});
+
+test("a CLI bot offered the person's computer is told which computer is whose", () => {
+  expect(cliToolInstructions("codex", [{ name: "my_computer_find_files" }])).toContain(USER_COMPUTER_GUIDANCE);
+  expect(cliToolInstructions("codex", [{ name: "browser_snapshot" }])).not.toContain("my_computer_");
 });
 
 test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_show without being asked", (provider) => {

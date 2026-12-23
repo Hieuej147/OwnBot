@@ -1,8 +1,12 @@
 import type { Server } from "node:http";
 import { pathToFileURL } from "node:url";
 import { serve } from "@hono/node-server";
+import { z } from "zod";
 import { createSecretStore, openArtifactStore } from "@ownbot/adapters";
-import { createDb, ensureSingleUser, expireInterruptedTeachSessions, prepareLocalOwnerSignIn } from "@ownbot/db";
+import {
+  clearUserComputerPresence, createDb, ensureSingleUser, expireInterruptedTeachSessions,
+  prepareLocalOwnerSignIn, USER_COMPUTER_REMOVED_CHANNEL,
+} from "@ownbot/db";
 import { createApp, type AppDeps } from "./app.ts";
 import { createAppAuth } from "./auth/app-auth.ts";
 import { parseAuthSettings } from "./auth/settings.ts";
@@ -11,6 +15,7 @@ import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
 import { shutdownServer } from "./shutdown.ts";
+import { computerUpgradeAuth, createComputerSockets } from "./http/user-computer-socket.ts";
 import { createScreenProxy, readScreenListener } from "./http/screen-proxy.ts";
 import { createSandboxScreenService, sandboxScreenForDb } from "./services/sandbox-screen.ts";
 import { sandboxLifecycle } from "@ownbot/runner/sandbox/from-env.ts";
@@ -60,8 +65,23 @@ export async function startServer(hostname?: string, overrides: Pick<AppDeps, "r
         ? sandboxScreen.captureTeaching({ userId, botId }, { leaseId, generation, instance }, { id, action: "discard" })
         : undefined));
   }
+  const auth = createAppAuth(handle.db, authSettings);
+  const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
+  const computerSockets = createComputerSockets(handle.db);
+  await clearUserComputerPresence(handle.db);
+  const revokedComputerSchema = z.object({
+    userId: z.string().uuid(), deviceId: z.string().uuid(), reason: z.enum(["removed", "device_revoked"]),
+  });
+  const deviceRevocations = await handle.listen(USER_COMPUTER_REMOVED_CHANNEL, (payload) => {
+    try {
+      const { userId, deviceId, reason } = revokedComputerSchema.parse(JSON.parse(payload));
+      computerSockets.revoke(userId, deviceId, reason);
+    } catch {
+      logEvent({ event: "server.user_computer_revocation_invalid" });
+    }
+  });
   const app = createApp({
-    db: handle.db, secrets, durable: true, listen: handle.listen, auth: createAppAuth(handle.db, authSettings),
+    db: handle.db, secrets, durable: true, listen: handle.listen, auth, computerSockets,
     artifactStore,
     sandbox,
     ...overrides,
@@ -74,12 +94,15 @@ export async function startServer(hostname?: string, overrides: Pick<AppDeps, "r
     logEvent({ event: "server.listening", port: info.port });
   });
   limitIdleRequestBodies(server as Server);
+  const closeComputerSockets = computerSockets.attach(server as Server,
+    publicUrl ? new URL(publicUrl).origin : undefined, computerUpgradeAuth(handle.db, auth, publicUrl));
 
   let stopping = false;
   const shutdown = (): void => {
     if (stopping) return;
     stopping = true;
-    void Promise.all([screen?.close(), shutdownServer({ server })])
+    closeComputerSockets();
+    void Promise.all([deviceRevocations.unlisten(), screen?.close(), shutdownServer({ server })])
       .then(() => handle.close())
       .finally(() => process.exit(0));
   };

@@ -14,6 +14,7 @@ import Composer from "./composer";
 import EmptyChat from "./empty-chat";
 import ContextTimeline from "./context-dividers";
 import RunErrorNotice from "./run-error-notice";
+import { TurnAnchor } from "./turn-anchor";
 import ThreadActivity from "./thread-activity";
 import BotMailbox from "./bot-mailbox";
 import AwaitingReplies from "./awaiting-replies";
@@ -66,6 +67,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
   const { data, isFetchedAfterMount, isError } = useChatHistory(threadId, false, true);
   const secretRequests = useSecretRequests();
   const pageReply = useRef<SuggestPageReply | null>(null);
+  const viewport = useRef<HTMLDivElement>(null);
   // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
   const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
   const skillLearning = data?.skillLearning;
@@ -75,7 +77,10 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
     <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root data-chat-drop className="flex min-h-0 flex-1 flex-col">
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <ThreadPrimitive.Viewport className="@container/chat-pane min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+          {/* TurnAnchor lifts each question the person sends to the top; the viewport only
+              scrolls to the end when a chat opens. */}
+          <ThreadPrimitive.Viewport ref={viewport} autoScroll={false} scrollToBottomOnRunStart={false}
+            className="@container/chat-pane min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
             <div className={cn(CONTENT_WIDTH, "py-6")}>
               <AuiIf condition={({ thread }) => thread.isLoading && !thread.isRunning && thread.messages.length === 0}>
                 <ChatSkeleton />
@@ -95,6 +100,7 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
               </TurnStepsProvider>
               {!taskThread && <RunErrorNotice />}
               {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
+              <TurnAnchor viewport={viewport} threadId={threadId} />
             </div>
           </ThreadPrimitive.Viewport>
         </div>

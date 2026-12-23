@@ -291,7 +291,10 @@ export function createCliRuntime(options: CliRuntimeOptions): AgentRuntime {
             } else if (Buffer.byteLength(data) > maxBytes || data !== redactCliOutput(data)) {
               return { text: cliToolFailure(new ToolCallError("invalid_arguments", "Tool arguments refused.")).content, error: true };
             }
-            const anchorMessageId = await startInputTool(name, toolCallId, metadata ?? data);
+            const visibleArguments = target.name === "my_computer_type"
+              ? (name === target.name ? "{}" : JSON.stringify({ id: args?.id, arguments: {} }))
+              : metadata ?? data;
+            const anchorMessageId = await startInputTool(name, toolCallId, visibleArguments);
             let outcome: ToolOutcome;
             try {
               const result = await tool.execute(args ?? {}, { toolCallId });
