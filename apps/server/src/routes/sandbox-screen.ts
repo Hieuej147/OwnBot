@@ -26,6 +26,10 @@ export function sandboxScreenRoutes(service: SandboxScreenService): Hono {
     app.post(`/${action}`, async (c) =>
       c.json(ComputerPanelStatusSchema.parse(await service.lifecycle(scope(c), action)), 200, privateHeaders));
   }
+  app.post("/prewarm", async (c) => {
+    await service.prewarm(scope(c));
+    return c.body(null, 202, privateHeaders);
+  });
   app.post("/renew", async (c) => {
     const owner = scope(c);
     const body = ScreenRenewBodySchema.safeParse(await c.req.json().catch(() => null));
