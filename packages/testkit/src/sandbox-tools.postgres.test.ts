@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vit
 import type { BaseEvent } from "@ag-ui/core";
 import { and, asc, eq } from "drizzle-orm";
 import { FakeSandboxProvider } from "@ownbot/adapters";
+import { SANDBOX_IDLE_MS } from "@ownbot/contracts";
 import {
   type DatabaseHandle,
   DEFAULT_POLICY_RULES,
@@ -254,7 +255,7 @@ describe.skipIf(!enabled)("sandbox tools", () => {
     expect(await computerRow(at)).toMatchObject({ state: "stopped", dirty: false, leaseOwner: null, providerRef: null });
   });
 
-  test("the worker reaps abandoned claims at expiry and sleeps clean computers after ten minutes", async () => {
+  test("the worker reaps abandoned claims at expiry and sleeps clean computers after the idle window", async () => {
     const at = await setup([call("list_files", {}), answer]);
     await run(at, { text: "liệt kê" });
     expect(await computerRow(at)).toMatchObject({ state: "running" });
@@ -270,8 +271,8 @@ describe.skipIf(!enabled)("sandbox tools", () => {
     expect(at.provider.calls.filter((entry) => entry.method === "stop").map((entry) => entry.botId)).not.toContain(at.botId);
     expect(await computerRow(orphan)).toMatchObject({ state: "stopped", leaseOwner: null });
 
-    const at11 = createSandboxLifecycle({ db: observer.db, provider: at.provider, deployment: "test", egressCeiling: CEILING, now: () => new Date(Date.now() + 11 * 60_000) });
-    await at11.reapIdle(new AbortController().signal);
+    const afterIdle = createSandboxLifecycle({ db: observer.db, provider: at.provider, deployment: "test", egressCeiling: CEILING, now: () => new Date(Date.now() + SANDBOX_IDLE_MS + 60_000) });
+    await afterIdle.reapIdle(new AbortController().signal);
     expect(at.provider.calls.filter((entry) => entry.method === "stop").map((entry) => entry.botId)).toEqual(expect.arrayContaining([at.botId, orphan.botId]));
     expect(await computerRow(at)).toMatchObject({ state: "suspended", leaseOwner: null });
     expect(await computerRow(orphan)).toMatchObject({ state: "stopped", leaseOwner: null });
