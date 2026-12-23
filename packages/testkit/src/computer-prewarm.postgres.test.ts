@@ -5,10 +5,11 @@ import { sandboxScreenForDb } from "../../../apps/server/src/services/sandbox-sc
 import { createAgentHarness, seededBotId, seedActor } from "./harness.ts";
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("computer prewarm on Postgres", () => {
-  const harness = createAgentHarness();
+  let harness: ReturnType<typeof createAgentHarness> | undefined;
   const users: string[] = [];
 
   afterAll(async () => {
+    if (!harness) return;
     try {
       await deleteUsersByIds(harness.db, users);
     } finally {
@@ -17,6 +18,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("computer prewarm on Postgr
   });
 
   test("only an active CLI bot with a provider needs a warm computer, and only for someone who may use it", async () => {
+    harness = createAgentHarness();
     const { app, db } = harness;
     const userId = await seedActor(db);
     const stranger = await seedActor(db);
