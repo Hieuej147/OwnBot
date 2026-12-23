@@ -95,7 +95,7 @@ export interface SandboxLifecycle {
   commandJob(scope: RunScope, permit: ActionPermit, action: "status" | "cancel", jobId: string): Promise<CommandJobStatus>;
   stop(scope: ComputerScope): Promise<void>;
   heartbeat(scope: ComputerScope): Promise<void>;
-  /** Removes computers idle for SANDBOX_IDLE_MS or left by a worker that died; returns how many. */
+  /** Removes computers idle for the configured window or left by a worker that died; returns how many. */
   reapIdle(signal: AbortSignal): Promise<number>;
   /**
    * Removes the bot's computer now unless an operation holds it (claim → stop → release), e.g. when

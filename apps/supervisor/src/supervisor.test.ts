@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_IDLE_MS } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema } from "../../../packages/contracts/src/sandbox.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -388,7 +388,7 @@ test("owner stop releases screen control, while idle stop waits for control and 
     revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
     screenInUse: (_botId, generation, activity, ownerKey): boolean => screens.inUse(ownerKey, generation, activity),
   });
-  const screens = createSupervisorScreens(config, engine, key, () => now, computers.isClosing, DESKTOP_READY);
+  const screens = createSupervisorScreens({ ...config, idleMs: 45 * 60_000 }, engine, key, () => now, computers.isClosing, DESKTOP_READY);
   await computers.ensure(BOT, ensureOf(1, 1));
   const instance = (await engine.inspectContainer(resourceNames(config, BOT).container))!.instance;
   const claims = { userId: OTHER_BOT, botId: BOT, ownerKey: OWNER, generation: 1, instance,
@@ -401,7 +401,9 @@ test("owner stop releases screen control, while idle stop waits for control and 
   expect(computers.isClosing(BOT, 1, OWNER)).toBe(false);
   expect(await mode("release")).toBeTruthy();
   expect(screens.inUse(OWNER, 1, "idle")).toBe(true);
-  now += SANDBOX_IDLE_MS;
+  now += 45 * 60_000 - 1;
+  expect(screens.inUse(OWNER, 1, "idle")).toBe(true);
+  now += 1;
   expect(screens.inUse(OWNER, 1, "idle")).toBe(false);
   expect(await screens.mode(BOT, `Bearer ${signScreenToken(key, { ...claims, expiresAt: now + 30_000, action: "control" })}`)).toBeTruthy();
   await computers.stop(BOT, { ...stop, activity: "owner" });
@@ -1748,6 +1750,8 @@ describe("supervisor settings", () => {
   });
 
   test("weak secrets, a moving tag or a limit past its ceiling refuse to start", () => {
+    expect(readSupervisorSettings({ ...base, SANDBOX_IDLE_MINUTES: "45" }).idleMs).toBe(45 * 60_000);
+    expect(() => readSupervisorSettings({ ...base, SANDBOX_IDLE_MINUTES: "4" })).toThrow(/SANDBOX_IDLE_MINUTES/);
     expect(readSupervisorSettings(base)).toMatchObject({ deployment: "dev", port: 4300, limits: DEFAULT_LIMITS });
     expect(readSupervisorSettings({ ...base, SUPERVISOR_IMAGE: `sha256:${"e".repeat(64)}` }).image).toBe(`sha256:${"e".repeat(64)}`);
     expect(() => readSupervisorSettings({ ...base, SUPERVISOR_TOKEN: "short" })).toThrow();

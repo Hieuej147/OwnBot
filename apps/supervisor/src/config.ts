@@ -1,6 +1,7 @@
 import { DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, fileByteSetting } from "../../../packages/contracts/src/artifacts.ts";
 import { DEFAULT_EGRESS_PROBE_TIMEOUTS, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { DEFAULT_LIMITS, LIMIT_CEILINGS, type SupervisorConfig } from "./spec.ts";
+import { boundedIntegerSetting as integer, parseSandboxIdleMs } from "../../../packages/contracts/src/sandbox-settings.ts";
 import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
 
 export interface SupervisorSettings extends SupervisorConfig {
@@ -15,13 +16,6 @@ const PINNED = /^(?:[a-z0-9][a-z0-9._\/:-]*@)?sha256:[0-9a-f]{64}$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
 // Leave half of the caller's 60-second ensure deadline for the rest of computer provisioning.
 const MAX_EGRESS_PROBE_TOTAL_MS = 30_000;
-
-const integer = (value: string | undefined, fallback: number, min: number, max: number, name: string): number => {
-  if (value === undefined || value.trim() === "") return fallback;
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(`${name} must be an integer from ${min} to ${max}`);
-  return parsed;
-};
 
 /**
  * The supervisor's settings (.env.example). Missing or weak secrets, an image not pinned by digest
@@ -57,6 +51,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     image,
     proxyImage,
     fileFreeSpaceReserveBytes: fileByteSetting(env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES"),
+    idleMs: parseSandboxIdleMs(env.SANDBOX_IDLE_MINUTES),
     sessionCapacity: parseComputerSessionLimit(env.SANDBOX_MAX_SESSIONS),
     egressDns,
     egressProbeTimeouts: { startMs, resultMs },

@@ -11,6 +11,7 @@ import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./re
  */
 
 export interface SupervisorConfig {
+  idleMs?: number;
   sessionCapacity?: number;
   fileFreeSpaceReserveBytes?: number;
   /** Namespace of this deployment's resources: [a-z0-9-]{1,24}. */
