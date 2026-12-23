@@ -28,7 +28,7 @@ const authHandler = vi.fn(async (request: Request) => new Response(await request
   headers: { "x-seen-ip": request.headers.get("x-ownbot-client-ip") ?? "missing" },
 }));
 
-function setup(listen?: DatabaseHandle["listen"]) {
+function setup(listen?: DatabaseHandle["listen"], sendRequestsPerMinute?: number) {
   const auth = {
     mode: "providers", trustedOrigins: [origin], settings: { baseUrl: origin, initialAdminEmails: [] },
     auth: { handler: authHandler, api: { getSession: async ({ headers }: { headers: Headers }) => {
@@ -36,7 +36,7 @@ function setup(listen?: DatabaseHandle["listen"]) {
       return userId ? { user: { id: userId, email: "member@example.test" }, session: { id: `session-${userId}` } } : null;
     } } },
   } as unknown as AppAuth;
-  return createApp({ db: {} as Db, auth, listen });
+  return createApp({ db: {} as Db, auth, listen, ...(sendRequestsPerMinute ? { sendRequestsPerMinute } : {}) });
 }
 
 function socket(remoteAddress: string) {
@@ -353,4 +353,11 @@ test("an idle change feed rechecks the credential at the heartbeat and disconnec
   } finally {
     await reader.cancel();
   }
+});
+
+test("an isolated test stack may raise the per-user send budget", async () => {
+  vi.useFakeTimers();
+  const app = setup(undefined, 31);
+  for (let i = 0; i < 31; i++) expect((await app.request(`/api/agents/${id}/runs`, post("alice"))).status).toBe(400);
+  expect((await app.request(`/api/agents/${id}/runs`, post("alice"))).status).toBe(429);
 });

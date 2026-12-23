@@ -29,9 +29,9 @@ function requestBudget(max: number, windowMs: number) {
 
 export type CheckRequestBudget = (c: Context, userId?: string) => void;
 
-export function createRequestLimits(): CheckRequestBudget {
+export function createRequestLimits({ sendRequestsPerMinute = 30 }: { sendRequestsPerMinute?: number } = {}): CheckRequestBudget {
   // Allow bursts across tabs and channels, while bounding writes and run admission per actor.
-  const send = requestBudget(30, 60_000);
+  const send = requestBudget(sendRequestsPerMinute, 60_000);
   // Invitation code attempts should be infrequent. An upload often uses two requests: preview and save.
   const invite = requestBudget(10, 15 * 60_000);
   const mobileSignIn = requestBudget(30, 60_000);

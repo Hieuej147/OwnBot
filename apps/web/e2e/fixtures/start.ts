@@ -8,7 +8,8 @@ assertE2eDatabaseUrl(process.env.DATABASE_URL);
 switch (process.argv[2]) {
   case "server": {
     const { startServer } = await import("../../../server/src/index.ts");
-    await startServer(LOOPBACK, { readyTemplateProviders: async () => ["claude", "codex"] });
+    // One E2E user sends many turns back to back, far above a person's pace.
+    await startServer(LOOPBACK, { readyTemplateProviders: async () => ["claude", "codex"], sendRequestsPerMinute: 1_000 });
     break;
   }
   case "worker": {

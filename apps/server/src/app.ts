@@ -153,6 +153,8 @@ export interface AppDeps {
   auth?: AppAuth;
   cliRuntime?: RuntimeFactory;
   readyTemplateProviders?: Parameters<typeof createBotTemplateService>[0]["readyProviders"];
+  /** Runs, queued messages and channel writes one user may send per minute; default 30. Only isolated test stacks raise it. */
+  sendRequestsPerMinute?: number;
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -197,7 +199,7 @@ export function createApp(deps: AppDeps): Hono {
   // Browser writes require a trusted origin; device credentials are authenticated first.
   const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
-  const checkRequestBudget = createRequestLimits();
+  const checkRequestBudget = createRequestLimits(deps.sendRequestsPerMinute ? { sendRequestsPerMinute: deps.sendRequestsPerMinute } : {});
   const hostMembership = createHostMembershipService(deps.db, sandbox, deps.computerSockets);
   const userComputers = createUserComputerService(deps.db, deps.computerSockets);
   app.route("/", internalUserComputerRoutes(userComputers, secretsKey));
