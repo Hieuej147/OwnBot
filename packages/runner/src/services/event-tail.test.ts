@@ -33,6 +33,20 @@ test("concurrent disconnects share a single subscription close", async () => {
   expect(unlisten).toHaveBeenCalledOnce();
 });
 
+test("an applied cursor on a named run starts at the next event", async () => {
+  const load = vi.mocked(loadThreadEventsAfter);
+  const terminal = { type: EventType.RUN_FINISHED, threadId: "thread", runId: "run" };
+  load.mockResolvedValueOnce([{ seq: 20, runId: "run", type: terminal.type, payload: terminal }] as Awaited<ReturnType<typeof loadThreadEventsAfter>>);
+  const tail = await createEventTail({ db: {} as Db, userId: "user", threadId: "thread", runId: "run", after: 19, resumeFromCursor: true });
+  try {
+    expect((await tail.next()).value).toEqual(terminal);
+    expect(load).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ afterSeq: 19 }));
+    expect((await tail.next()).done).toBe(true);
+  } finally {
+    await tail.return?.();
+  }
+});
+
 test("the tail discards a batch fetched across revocation even without a notification", async () => {
   let received!: () => void;
   let release!: () => void;

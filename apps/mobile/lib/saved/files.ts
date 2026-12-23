@@ -13,19 +13,28 @@ export function savedChatsFor(origin: string, userId: string, signal: AbortSigna
   const files: SavedFiles = {
     list: () => folder.exists ? folder.list().flatMap((entry) => {
       if (!(entry instanceof File)) return [];
-      if (entry.name.endsWith(".tmp")) { entry.delete(); return []; }
+      if (entry.name.endsWith(".tmp")) {
+        // A headless task can still be checking its session before moving the file.
+        const modified = entry.lastModified;
+        if (modified !== null && Date.now() - modified > 60 * 60 * 1_000) entry.delete();
+        return [];
+      }
       return [{ name: entry.name, size: entry.size }];
     }) : [],
     read: (name) => file(name).text(),
-    async write(name, bytes, lifetime) {
+    async write(name, bytes, lifetime, canCommit) {
       folder.create({ idempotent: true, intermediates: true });
-      const temporary = file(`${name}.tmp`);
+      const temporaryName = `${name}.${uuid.v4()}.tmp`;
+      const temporary = file(temporaryName);
       try {
         temporary.create();
         await temporary.write(bytes);
-        if (!lifetime.aborted) await temporary.move(file(name));
+        const allowed = !lifetime.aborted && (!canCommit || await canCommit());
+        if (!allowed || lifetime.aborted) return false;
+        await temporary.move(file(name));
+        return true;
       } finally {
-        const leftover = file(`${name}.tmp`);
+        const leftover = file(temporaryName);
         if (leftover.exists) leftover.delete();
       }
     },

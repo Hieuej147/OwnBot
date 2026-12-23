@@ -1,9 +1,11 @@
-import { ChangeEventSchema, type ChangeEvent } from "@ownbot/contracts";
+import { ChangeEventSchema, type ChangeEvent, type ThreadRecord } from "@ownbot/contracts";
+import type { ChatHistorySnapshot } from "../chat/chat-history";
 import type { HostRequest } from "./host";
 import { readSse } from "./sse";
 
 const SAFETY_POLL_MS = 60_000;
-type Change = ChangeEvent | { topic: "ready" | "safety" };
+type Change = ChangeEvent | { topic: "ready" | "safety" | "chat-sync-fallback" }
+  | { topic: "chat-catchup"; thread: ThreadRecord; snapshot?: ChatHistorySnapshot };
 type Listener = (change: Change) => void;
 
 export function createChangeFeed(random = Math.random) {

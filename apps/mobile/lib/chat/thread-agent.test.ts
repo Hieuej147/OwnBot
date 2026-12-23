@@ -7,6 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createHostRequest, foregroundRequest, type HostRequest } from "../api/host";
 import type { ScheduleFrame } from "./run-stream";
 import { ThreadAgent } from "./thread-agent";
+import { createRunTransport } from "./run-transport";
 
 interface Controller {
   __internal_load(): Promise<unknown>;
@@ -58,7 +59,10 @@ function runStream() {
     // Split across UTF-8 bytes, JSON tokens, and SSE boundaries.
     for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
   };
-  return { response, cancelled, drained: drained.promise, write, close: () => controller.close() };
+  function writeAt(seq: number, frame: object) {
+    controller.enqueue(new TextEncoder().encode(`id: ${seq}\ndata: ${JSON.stringify(frame)}\n\n`));
+  }
+  return { response, cancelled, drained: drained.promise, write, writeAt, close: () => controller.close() };
 }
 
 function replayPrefix(stream: ReturnType<typeof runStream>) {
@@ -94,6 +98,57 @@ function controllerFor(agent: ThreadAgent, repository: ExportedMessageRepository
 }
 
 describe("the mobile chat runtime", () => {
+  test("pauses the connection and resumes the same reply after its last applied sequence", async () => {
+    const first = runStream();
+    const next = runStream();
+    const opened = Promise.withResolvers<void>();
+    const foreground = new AbortController();
+    const resumed = new AbortController();
+    const request = vi.fn<HostRequest>().mockResolvedValueOnce(first.response)
+      .mockImplementationOnce(async () => { opened.resolve(); return next.response; });
+    const transport = createRunTransport(request, thread.id);
+    transport.setForeground(foreground.signal);
+    const gate = frameGate();
+    const agent = new ThreadAgent(thread, (path, init) => foregroundRequest(request, transport.current()!)(path, init),
+      () => runId, vi.fn(), gate.schedule, undefined, undefined, undefined, transport);
+    agent.replay = { runId, startSeq: 17 };
+    const controller = controllerFor(agent, history(user));
+    await controller.__internal_load();
+    const running = controller.resume({ parentId: user.id });
+    try {
+      const before = waitForReply(controller, "Part one");
+      first.writeAt(17, { type: "RUN_STARTED", threadId: thread.id, runId });
+      first.writeAt(18, { type: "TEXT_MESSAGE_START", messageId: replyId, role: "assistant" });
+      first.writeAt(19, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Part one" });
+      (await gate.frame)();
+      await before;
+      foreground.abort();
+      expect(first.cancelled).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledOnce();
+      expect(controller.isRunning()).toBe(true);
+
+      transport.setForeground(resumed.signal);
+      await opened.promise;
+      const [path, init] = request.mock.calls[1]!;
+      expect(path).toBe(`/api/threads/${thread.id}/events?runId=${runId}`);
+      expect(new Headers(init?.headers).get("last-event-id")).toBe("19");
+      const after = waitForReply(controller, "Part one and two");
+      next.writeAt(19, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: "Part one" });
+      next.writeAt(20, { type: "TEXT_MESSAGE_CONTENT", messageId: replyId, delta: " and two" });
+      next.writeAt(21, { type: "TEXT_MESSAGE_END", messageId: replyId });
+      next.writeAt(22, { type: "RUN_FINISHED", threadId: thread.id, runId });
+      next.close();
+      await after;
+      await running;
+      expect(agent.completed).toBe(true);
+    } finally {
+      foreground.abort();
+      resumed.abort();
+      agent.abortRun();
+      await running.catch(() => undefined);
+    }
+  });
+
   test("shows a batched reply in assistant-ui before EOF and keeps the stored rows stable", async () => {
     const stream = runStream();
     const gate = frameGate();

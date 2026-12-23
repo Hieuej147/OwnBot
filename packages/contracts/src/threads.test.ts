@@ -1,5 +1,18 @@
 import { describe, expect, test } from "vitest";
-import { THREAD_AUTO_TITLE_MAX_LENGTH, shortThreadTitle } from "./threads.ts";
+import { THREAD_AUTO_TITLE_MAX_LENGTH, shortThreadTitle, ThreadListQuerySchema, ThreadPageSchema } from "./threads.ts";
+
+test("accepts a server sync time and keeps older thread pages compatible", () => {
+  const syncedAt = "2026-12-22T12:01:02.123456Z";
+  expect(ThreadListQuerySchema.parse({ changedSince: syncedAt, limit: "100" })).toEqual({ changedSince: syncedAt, limit: 100 });
+  expect(ThreadListQuerySchema.parse({})).toEqual({ limit: 30 });
+  const page = { threads: [], nextCursor: null };
+  expect(ThreadPageSchema.parse({ ...page, syncedAt })).toEqual({ ...page, syncedAt });
+  expect(ThreadPageSchema.parse(page)).toEqual(page);
+  for (const value of ["yesterday", "2026-12-22", "0000-01-01T00:00:00Z", "2026-12-22T12:01:02"]) {
+    expect(ThreadListQuerySchema.safeParse({ changedSince: value }).success).toBe(false);
+    expect(ThreadPageSchema.safeParse({ ...page, syncedAt: value }).success).toBe(false);
+  }
+});
 
 describe("shortThreadTitle", () => {
   test("keeps a short text as is", () => {

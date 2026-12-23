@@ -58,7 +58,7 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
     queryFn: ({ signal }) => {
       if (!foreground) throw new DOMException("The app is in the background.", "AbortError");
       return getChat(foregroundRequest(request, foreground), id, signal);
-    }, staleTime: 30_000 });
+    }, staleTime: Infinity });
   const { refetch } = chat;
   const denied = chat.error instanceof HostResponseError && (chat.error.status === 404 || chat.error.status === 403);
 
@@ -73,7 +73,7 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
   useEffect(() => {
     if (!focused || !foreground) return;
     return changes.subscribe((change) => {
-      if (change.topic === "ready" || change.topic === "safety" || (change.topic === "thread" && change.id === id)) {
+      if (change.topic === "chat-sync-fallback" || change.topic === "safety" || (change.topic === "thread" && change.id === id)) {
         void refetch({ cancelRefetch: false });
       }
     });
@@ -81,8 +81,13 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
 
   function back() { if (router.canGoBack()) router.back(); else router.replace(task ? "/tasks" : "/"); }
 
-  const listed = client.getQueryData<InfiniteData<ThreadPage>>(mobileChatsKey)?.pages
-    .flatMap(({ threads }) => threads).find((thread) => thread.id === id);
+  const pages = client.getQueryData<InfiniteData<ThreadPage>>(mobileChatsKey)?.pages;
+  const listed = useMemo(() => {
+    for (const page of pages ?? []) {
+      const thread = page.threads.find((row) => row.id === id);
+      if (thread) return thread;
+    }
+  }, [id, pages]);
   const thread = chat.data ?? listed ?? cached?.thread;
   return (
     <SafeArea className="flex-1 bg-background">

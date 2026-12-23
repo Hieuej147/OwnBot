@@ -131,7 +131,8 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       }
       throw new RunRequestError("run_finished", { status: run.status });
     },
-    async connect(actorId: string, rawThreadId: string, rawAfter: string | undefined, rawRunId: string | undefined, reserve: () => boolean) {
+    async connect(actorId: string, rawThreadId: string, rawAfter: string | undefined, rawRunId: string | undefined,
+      reserve: () => boolean, resumeFromCursor = false) {
       const threadId = parseId(rawThreadId);
       if (!threadId) throw new RunRequestError("not_found");
       const scope = { threadId, userId: actorId };
@@ -146,11 +147,12 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       if (rawRunId !== undefined && (!runId || !(await getRunForThreadUser(deps.db, { ...scope, runId })))) {
         throw new RunRequestError("not_found");
       }
-      if (deps.mode === "durable") {
+      if (deps.mode === "durable" || (resumeFromCursor && runId)) {
         const epoch = await getActorAccessEpoch(deps.db, actorId);
         if (epoch === undefined) throw new RunRequestError("not_found");
         if (!reserve()) return null;
-        return createEventTail({ db: deps.db, ...scope, after, runId, listen: deps.listen,
+        return createEventTail({ db: deps.db, ...scope, after, runId, resumeFromCursor,
+          listen: deps.mode === "durable" ? deps.listen : undefined,
           authorize: async () => await getActorAccessEpoch(deps.db, actorId) === epoch });
       }
       if (!reserve()) return null;

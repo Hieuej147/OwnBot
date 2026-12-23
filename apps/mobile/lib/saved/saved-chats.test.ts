@@ -66,6 +66,30 @@ test("caps the total saved UTF-8 bytes at 20 MB, including the inbox", async () 
   expect(files.size).toBe(5);
 });
 
+test("persists empty delta watermarks without replacing the saved inbox", async () => {
+  const { backend, files } = storage();
+  const signal = new AbortController().signal;
+  const cache = createSavedChats(backend, signal);
+  const next = "2026-10-01T00:01:00Z";
+  const later = "2026-10-01T00:02:00Z";
+  const inbox = { bots: [], threads: [thread(1)], syncedAt: at, nextCursor: null };
+  await cache.writeInbox(inbox);
+  const [file] = files.keys();
+  await cache.advanceInboxSync(at, next, signal);
+  await cache.advanceInboxSync(next, later, signal);
+  expect(files.has(file!)).toBe(true);
+  expect(await createSavedChats(backend, signal).readInbox()).toEqual({ ...inbox, syncedAt: later });
+});
+
+test("keeps a newer saved reply when an older history request finishes last", async () => {
+  const { backend } = storage();
+  const signal = new AbortController().signal;
+  const cache = createSavedChats(backend, signal);
+  await cache.writeChat(thread(1), { messages: [message(0, "Newer reply")], headId: "message-0" }, { signal, observedAt: 2 });
+  await cache.writeChat(thread(1), { messages: [message(0, "Older reply")], headId: "message-0" }, { signal, observedAt: 1 });
+  expect((await cache.readChat(thread(1).id))?.history.messages[0]?.content).toBe("Newer reply");
+});
+
 test("replaces the saved copy with server history and drops a broken or mismatched file", async () => {
   const { files, backend, corrupt } = storage();
   const cache = createSavedChats(backend, new AbortController().signal);

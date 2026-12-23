@@ -105,11 +105,19 @@ export async function getThreadForUser(
  * One page of the user's non-archived threads across every non-archived bot of theirs, most recently
  * active first (updated_at, then id, descending). `cursor` is the id of the last thread of the previous
  * page and is resolved within the user's own threads only; nextCursor is null on the last page.
+ * Incremental pages include archived chats still accessible to the actor.
  */
 export async function listThreadsForUser(
   db: Db,
-  input: { userId: string; limit: number; cursor?: string },
-): Promise<{ threads: Thread[]; nextCursor: string | null }> {
+  input: { userId: string; limit: number; cursor?: string; changedSince?: string },
+): Promise<{ threads: Thread[]; nextCursor: string | null; syncedAt: string }> {
+  // Take the watermark before reading rows. Keep database precision in the wire cursor. It trails the
+  // clock so a transaction that started earlier and commits after this read is still returned next time;
+  // the overlap only repeats a few rows, which clients merge by id.
+  const [clock] = await db.execute<{ synced_at: string }>(sql`
+    select to_char((clock_timestamp() - interval '30 seconds') at time zone 'UTC',
+      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as synced_at
+  `);
   const rows = await db
     .select({ thread: threads })
     .from(threads)
@@ -117,7 +125,9 @@ export async function listThreadsForUser(
     .where(
       and(
         eq(threads.userId, input.userId),
-        isNull(threads.archivedAt),
+        input.changedSince === undefined
+          ? isNull(threads.archivedAt)
+          : sql`${threads.updatedAt} > ${input.changedSince}::timestamptz`,
         isNull(bots.archivedAt),
         botAccessCondition(input.userId),
         channelThreadGuard(),
@@ -129,7 +139,7 @@ export async function listThreadsForUser(
     .orderBy(desc(threads.updatedAt), desc(threads.id))
     .limit(input.limit + 1);
   const page = rows.slice(0, input.limit).map((row) => row.thread);
-  return { threads: page, nextCursor: rows.length > input.limit ? page[page.length - 1]!.id : null };
+  return { threads: page, nextCursor: rows.length > input.limit ? page[page.length - 1]!.id : null, syncedAt: clock!.synced_at };
 }
 
 /**

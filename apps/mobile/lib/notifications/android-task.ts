@@ -3,12 +3,11 @@ import { hostTransport } from "../api/transport";
 import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
 import { AppState, Platform } from "react-native";
-import { createHostRequest } from "../api/host";
+import { savedChatsFor } from "../saved/files";
 import { deviceSessionStorage } from "../session/device-session-storage";
-import { parseStoredSession } from "../session/session";
 import { prepareAndroidChannels } from "./android-channels";
 import { readAndroidRegistration } from "./android-registration";
-import { resolveHeadlessContent } from "./content";
+import { resolveAndroidContent } from "./android-content";
 import { parseAndroidHeadlessPush } from "./headless-payload";
 import { syncBadge } from "./set-badge";
 
@@ -49,12 +48,9 @@ if (Platform.OS === "android") {
         await prepareAndroidChannels();
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 4_000);
-        const content = await resolveHeadlessContent(async () => {
-          const saved = await deviceSessionStorage.read();
-          if (!saved) return;
-          const session = parseStoredSession(saved, __DEV__);
-          return createHostRequest(session.origin, session.key, hostTransport);
-        }, data, controller.signal).finally(() => clearTimeout(timer));
+        const content = await resolveAndroidContent(data, controller.signal, {
+          readSession: deviceSessionStorage.read, registered, transport: hostTransport, savedChatsFor, development: __DEV__,
+        }).finally(() => { clearTimeout(timer); controller.abort(); });
         if (!await registered() || !canShow()) return;
         const id = await Notifications.scheduleNotificationAsync({
           identifier: `${ANDROID_TASK_PREFIX}${executionInfo.eventId}`,

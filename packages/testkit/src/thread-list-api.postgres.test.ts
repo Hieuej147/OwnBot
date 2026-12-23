@@ -110,6 +110,32 @@ describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
     expect((await page(owner)).titles).toEqual(["kept chat"]);
   });
 
+  test("returns only the actor's chats newer than changedSince, including newly archived chats", async () => {
+    const owner = await makeActor();
+    const other = await makeActor();
+    const botId = await bot(owner, "Delta");
+    const changedSince = new Date(Date.UTC(2030, 0, 1) - 5 * 60_000).toISOString();
+    await thread(owner, botId, "Old", 10);
+    await thread(owner, botId, "Exactly at the watermark", 5);
+    const changed = await thread(owner, botId, "Newer", 0);
+    const archived = await thread(owner, botId, "Archived", 1);
+    await harness.db.update(threads).set({ archivedAt: new Date() }).where(eq(threads.id, archived));
+    await thread(other, await bot(other, "Foreign"), "Foreign newer", 0);
+
+    const query = `?changedSince=${encodeURIComponent(changedSince)}&limit=1`;
+    const response = await api(owner, "GET", `/api/threads${query}`);
+    expect(response.status).toBe(200);
+    const first = ThreadPageSchema.parse(await response.json());
+    expect(first.syncedAt).toEqual(expect.any(String));
+    expect(first.threads.map(({ id }) => id)).toEqual([changed]);
+    expect(first.nextCursor).toBe(changed);
+    const second = await api(owner, "GET", `/api/threads${query}&cursor=${first.nextCursor}`);
+    expect(second.status).toBe(200);
+    expect(ThreadPageSchema.parse(await second.json())).toMatchObject({
+      threads: [{ id: archived, archivedAt: expect.any(String) }], nextCursor: null,
+    });
+  });
+
   test("another user's cursor gives that user nothing of the owner's", async () => {
     const owner = await makeActor();
     const other = await makeActor();
@@ -123,7 +149,7 @@ describe.skipIf(!enabled)("GET /api/threads and GET /api/threads/:id", () => {
 
   test("rejects unknown or malformed query parameters with 400, including a userId", async () => {
     const owner = await makeActor();
-    for (const query of ["?userId=00000000-0000-4000-8000-000000000000", "?limit=0", "?limit=101", "?limit=abc", "?cursor=not-a-uuid"]) {
+    for (const query of ["?userId=00000000-0000-4000-8000-000000000000", "?limit=0", "?limit=101", "?limit=abc", "?cursor=not-a-uuid", "?changedSince=not-a-date"]) {
       const response = await api(owner, "GET", `/api/threads${query}`);
       expect(response.status, query).toBe(400);
       expect(await response.json()).toEqual({ error: "invalid_query" });

@@ -16,7 +16,11 @@ const inboxBotSchema = BotOverviewSchema.pick({ id: true, name: true, avatar: tr
     runtime: z.object({ kind: z.enum(["cli", "agui_remote"]) }).optional(),
   });
 export const inboxThreadSchema = ThreadRecordSchema.extend({ id: ThreadIdSchema, botId: BotIdSchema });
-export const inboxSchema = z.object({ bots: z.array(inboxBotSchema), threads: z.array(inboxThreadSchema) });
+export const inboxSchema = z.object({
+  bots: z.array(inboxBotSchema), threads: z.array(inboxThreadSchema),
+  syncedAt: ThreadPageSchema.shape.syncedAt,
+  nextCursor: ThreadIdSchema.nullable().optional(),
+});
 export type Inbox = z.infer<typeof inboxSchema>;
 
 export async function listBots(request: HostRequest, signal: AbortSignal): Promise<Inbox["bots"]> {
@@ -24,10 +28,12 @@ export async function listBots(request: HostRequest, signal: AbortSignal): Promi
   return z.array(inboxBotSchema).parse(bots).filter((bot) => !bot.archivedAt);
 }
 
-export function listChats(request: HostRequest, signal: AbortSignal, cursor?: string): Promise<ThreadPage> {
-  const next = cursor ? `?cursor=${ThreadIdSchema.parse(cursor)}` : "";
+export function listChats(request: HostRequest, signal: AbortSignal, cursor?: string, changedSince?: string): Promise<ThreadPage> {
+  const query = new URLSearchParams();
+  if (cursor) query.set("cursor", ThreadIdSchema.parse(cursor));
+  if (changedSince) query.set("changedSince", changedSince);
   const schema = ThreadPageSchema.extend({ threads: z.array(inboxThreadSchema), nextCursor: ThreadIdSchema.nullable() });
-  return hostJson(request, `/api/threads${next}`, schema, { signal });
+  return hostJson(request, `/api/threads${query.size ? `?${query}` : ""}`, schema, { signal });
 }
 
 export async function getChat(request: HostRequest, threadId: string, signal: AbortSignal): Promise<ThreadRecord> {

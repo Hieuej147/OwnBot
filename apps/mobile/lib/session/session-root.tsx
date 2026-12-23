@@ -4,6 +4,7 @@ import { hostTransport } from "../api/transport";
 import * as SecureStore from "expo-secure-store";
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createChangeFeed, type ChangeFeed } from "../api/changes";
+import { startChatCatchup } from "../inbox/chat-catchup";
 import { useForeground } from "../api/use-foreground";
 import { mobileBotsKey, mobileChatsKey } from "../inbox/inbox";
 import { clearSavedChats, savedChatsFor } from "../saved/files";
@@ -76,14 +77,17 @@ export function SessionRoot({ children }: { children: ReactNode }) {
   const request = session?.request;
   const active = session?.foreground;
   useEffect(() => services?.changes.subscribe((change) => {
+    if (change.topic === "chat-catchup") return;
     if (change.topic === "thread" || change.topic === "ready") {
       void client.invalidateQueries({ queryKey: queryKeys.routineCompletions });
     }
-    if (change.topic === "thread" || change.topic === "bots" || change.topic === "ready") {
-      void client.invalidateQueries({ queryKey: mobileChatsKey, refetchType: "none" });
-      void client.invalidateQueries({ queryKey: mobileBotsKey, refetchType: "none" });
+    if (change.topic === "thread" || change.topic === "bots" || change.topic === "safety") {
+      void client.invalidateQueries({ queryKey: mobileChatsKey }, { cancelRefetch: false });
     }
-    if (change.topic === "tasks" || change.topic === "ready" || change.topic === "bots" || change.topic === "safety") {
+    if (change.topic === "bots" || change.topic === "chat-sync-fallback" || change.topic === "safety") {
+      void client.invalidateQueries({ queryKey: mobileBotsKey }, { cancelRefetch: false });
+    }
+    if (change.topic === "tasks" || change.topic === "chat-sync-fallback" || change.topic === "safety") {
       void client.invalidateQueries({ queryKey: taskKeys.all });
     }
     if (change.topic === "channel") {
@@ -96,8 +100,13 @@ export function SessionRoot({ children }: { children: ReactNode }) {
     }
   }), [client, services]);
   useEffect(() => {
-    if (services && request && active) return services.changes.start(request, AbortSignal.any([active, services.lifetime]));
-  }, [active, request, services]);
+    if (!services || !request || !active || active.aborted || services.lifetime.aborted) return;
+    const closing = new AbortController();
+    const signal = AbortSignal.any([active, services.lifetime, closing.signal]);
+    startChatCatchup(client, services.saved, services.changes, request, signal);
+    services.changes.start(request, signal);
+    return () => closing.abort();
+  }, [active, client, request, services]);
 
   return (
     <QueryClientProvider client={client}>

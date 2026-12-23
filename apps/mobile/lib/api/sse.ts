@@ -1,8 +1,9 @@
 const MAX_FRAME_LENGTH = 10 * 1024 * 1024;
 
-interface SseFrame {
+export interface SseFrame {
   event: string;
   data: string;
+  seq?: number;
 }
 
 export async function* readSse(response: Response, signal: AbortSignal): AsyncGenerator<SseFrame> {
@@ -18,6 +19,7 @@ export async function* readSse(response: Response, signal: AbortSignal): AsyncGe
   let event = "message";
   let data: string[] = [];
   let dataLength = 0;
+  let seq: number | undefined;
   try {
     while (!signal.aborted) {
       const chunk = await reader.read();
@@ -28,16 +30,21 @@ export async function* readSse(response: Response, signal: AbortSignal): AsyncGe
         const line = buffer.slice(start, end).replace(/\r$/, "");
         start = end + 1;
         if (!line) {
-          if (data.length) yield { event, data: data.join("\n") };
+          if (data.length) yield { event, data: data.join("\n"), ...(seq === undefined ? {} : { seq }) };
           event = "message";
           data = [];
           dataLength = 0;
+          seq = undefined;
         } else if (line.startsWith("event:")) {
           event = line.slice(6).replace(/^ /, "");
         } else if (line.startsWith("data:")) {
           dataLength += line.length;
           if (dataLength > MAX_FRAME_LENGTH) throw new Error("OwnBot sent an oversized event.");
           data.push(line.slice(5).replace(/^ /, ""));
+        } else if (line.startsWith("id:")) {
+          const id = line.slice(3).trim();
+          const value = Number(id);
+          if (/^\d+$/.test(id) && Number.isSafeInteger(value)) seq = value;
         }
         if (signal.aborted) return;
       }

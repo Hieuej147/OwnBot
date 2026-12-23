@@ -1,6 +1,6 @@
 import { EventType, type BaseEvent, type RunAgentInput } from "@ag-ui/client";
 import { createSnapshotNormalizer } from "@ownbot/client-core";
-import { readSse } from "../api/sse";
+import { readSse, type SseFrame } from "../api/sse";
 import { createContentEventNormalizer } from "../content/surface-events";
 
 export type ScheduleFrame = (flush: () => void) => () => void;
@@ -29,6 +29,8 @@ export function frameRunResponse(
   schedule: ScheduleFrame = animationFrame,
   onTerminal?: () => void,
   observe?: (event?: BaseEvent) => void,
+  frames: (signal: AbortSignal, flush: () => void, completed: () => boolean) => AsyncIterable<SseFrame> =
+    (reading) => readSse(response, reading),
 ): Response {
   if (!response.ok) return response;
   const encoder = new TextEncoder();
@@ -49,7 +51,7 @@ export function frameRunResponse(
         pending = undefined;
       }
       try {
-        for await (const frame of readSse(response, reading)) {
+        for await (const frame of frames(reading, flush, () => terminal)) {
           const raw: unknown = JSON.parse(frame.data);
           if (!raw || typeof raw !== "object" || !("type" in raw) || typeof raw.type !== "string") {
             throw new Error("OwnBot sent an invalid run event.");
