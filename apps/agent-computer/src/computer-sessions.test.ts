@@ -50,7 +50,7 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
       read: () => ({ content: "", truncated: false }), write: () => ({ bytes: 0 }),
       writeRaw: async () => ({ bytes: 0 }),
     },
-    agent: { retire, catalog: new Map([["fixture", {
+    retire, agent: { catalog: new Map([["fixture", {
       command: process.execPath, args: ["-e", fixture], env: { HOME: "/opt/ownbot/provider-home" },
     }]]) },
   });
@@ -138,6 +138,62 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
   await expect(second.output()).resolves.toMatchObject({ type: "stdout", data: Buffer.from("peer still works\n").toString("base64") });
   second.send({ type: "eof" });
   await expect(second.output()).resolves.toMatchObject({ type: "exit", clean: false });
+  await retired;
+  expect(retire).toHaveBeenCalledOnce();
+});
+
+test("a desktop that never attaches retires the computer only after the running CLI session ends", async () => {
+  const botId = crypto.randomUUID();
+  let retirement!: () => void;
+  const retired = new Promise<void>((resolve) => { retirement = resolve; });
+  const retire = vi.fn(retirement);
+  const server = createComputerServer({
+    token, strays: () => [], retire,
+    health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
+    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    workspace: {
+      openDirectory: () => openSync(import.meta.dirname, "r"),
+      download: () => ({ stream: null, size: 0 }),
+      list: () => ({ entries: [], truncated: false }),
+      read: () => ({ content: "", truncated: false }), write: () => ({ bytes: 0 }),
+      writeRaw: async () => ({ bytes: 0 }),
+    },
+    desktop: { screen: () => undefined, attach: async () => false },
+    agent: { catalog: new Map([["echo", { command: process.execPath, args: ["-e", "process.stdin.pipe(process.stdout)"], env: {} }]]) },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => { server.close(); });
+  const port = (server.address() as AddressInfo).port;
+  const authorization = `Bearer ${token}`;
+  const authority: SandboxAuthority = {
+    userId: crypto.randomUUID(), botId, generation: 1, fence: 2, runId: crypto.randomUUID(), sessionId: crypto.randomUUID(),
+    operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 15_000,
+  };
+  const socket = await new Promise<Duplex>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: "/agent/stdio", headers: { authorization, upgrade: AGENT_STDIO_PROTOCOL, connection: "Upgrade" } });
+    req.once("upgrade", (_res, stream) => resolve(stream));
+    req.once("response", (res) => { res.resume(); reject(new Error(`Upgrade refused with ${res.statusCode}`)); });
+    req.once("error", reject);
+    req.end();
+  });
+  onTestFinished(() => { socket.destroy(); });
+  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+  const output = async () => AgentStdioOutputSchema.parse(JSON.parse((await lines.next()).value as string));
+  const send = (frame: object) => socket.write(`${JSON.stringify(frame)}\n`);
+  const echo = async (text: string) => {
+    send({ type: "stdin", data: Buffer.from(text).toString("base64") });
+    await expect(output()).resolves.toEqual({ type: "stdout", data: Buffer.from(text).toString("base64") });
+  };
+  send({ authority, signature: sign(authority), profile: "echo" });
+  await echo("before\n");
+
+  const attach = await fetch(`http://127.0.0.1:${port}/v1/desktop/attach`, { method: "POST", headers: { authorization } });
+  expect(attach.status).toBe(503);
+  await echo("still running\n");
+  expect(retire).not.toHaveBeenCalled();
+
+  send({ type: "eof" });
+  await expect(output()).resolves.toMatchObject({ type: "exit", code: 0 });
   await retired;
   expect(retire).toHaveBeenCalledOnce();
 });

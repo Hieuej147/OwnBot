@@ -81,6 +81,9 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
   };
   // One desktop start per computer instance; concurrent callers wait for the same start.
   const starting = new Map<string, Promise<boolean>>();
+  // Per computer owner, the instance whose one desktop start already ran. A desktop that failed or
+  // exited is not started again there: that computer retires once idle and its replacement starts one.
+  const desktopStarted = new Map<string, string>();
   /** The target, with its desktop started on first use; null when the desktop cannot start. */
   const desktopTarget = async (claim: Parameters<typeof target>[0], accept: (endpoint: NonNullable<Awaited<ReturnType<typeof target>>>) => boolean = () => true) => {
     const endpoint = await target(claim);
@@ -91,7 +94,12 @@ export function createSupervisorScreens(config: SupervisorConfig, engine: Docker
     if (!pending) {
       // Registered before the first await, so a concurrent caller cannot start a second desktop.
       const { instance } = endpoint;
-      pending = (async () => await attached(endpoint) || (claimIsCurrent(claim) && await startDesktop(engine, config, endpoint.desktop, attach)))()
+      pending = (async () => {
+        if (await attached(endpoint)) return true;
+        if (desktopStarted.get(claim.ownerKey) === instance || !claimIsCurrent(claim)) return false;
+        desktopStarted.set(claim.ownerKey, instance);
+        return await startDesktop(engine, config, endpoint.desktop, attach);
+      })()
         .catch(() => false)
         .finally(() => starting.delete(instance));
       starting.set(instance, pending);

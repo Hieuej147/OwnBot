@@ -98,23 +98,23 @@ async function main(): Promise<void> {
   // The supervisor starts the desktop on first use, then asks this process to attach to it.
   let screen: Record<ScreenMode, string> | undefined;
   let attaching: Promise<boolean> | undefined;
+  let lost: (() => void) | undefined;
   const desktop: ComputerDesktop | undefined = managed ? {
     screen: () => screen,
     attach: () => attaching ??= connectDesktop(token, () => {
-      // Flush any diagnostics that arrived just before the broker ended the stream.
-      const exit = () => process.exit(1);
-      setTimeout(exit, 500).unref();
-      log("computer.desktop_exited", {}, exit);
+      // Not restarted in place: later desktop operations fail and the server retires this computer.
+      screen = undefined;
+      attaching = Promise.resolve(false);
+      log("computer.desktop_exited", {});
+      lost?.();
     }, (browserExit) => log("computer.chromium_exited", browserExit)).then((modes) => {
       screen = modes;
       return true;
     }, () => {
-      // A started desktop that never became ready is not retried in place: the computer is replaced.
-      const exit = () => process.exit(1);
-      setTimeout(exit, 500).unref();
-      log("computer.desktop_not_ready", {}, exit);
+      log("computer.desktop_not_ready", {});
       return false;
     }),
+    onLost: (listener) => { lost = listener; },
   } : undefined;
   const server = createComputerServer({
     sessionCapacity: parseComputerSessionLimit(process.env.SANDBOX_MAX_SESSIONS),
@@ -129,8 +129,9 @@ async function main(): Promise<void> {
       ...(team ? { teamWorkspace: true as const, teamIsolation: true as const } : {}),
     }),
     ...(desktop ? { desktop } : {}),
+    retire: () => process.exit(1),
     ...(process.env.OWNBOT_SANDBOX_PROFILE === "agent" ? {
-      agent: { catalog: agentCatalog(loadAgentCatalog("/opt/ownbot/agent-catalog.json"), process.env), retire: () => process.exit(1) },
+      agent: { catalog: agentCatalog(loadAgentCatalog("/opt/ownbot/agent-catalog.json"), process.env) },
     } : {}),
   });
   server.listen(PORT, "0.0.0.0", () => log("computer.ready", readyFields(isOffline, process.uptime())));

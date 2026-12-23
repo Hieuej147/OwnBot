@@ -747,6 +747,11 @@ test("a desktop operation is refused when the desktop cannot attach", async () =
     ]);
     expect(calls).toContain(`startDesktop ${resourceNames(config, BOT).container}`);
     expect(upstream).not.toHaveBeenCalled();
+    // The computer retires once idle; until then a later operation fails without starting another desktop.
+    const retry = { ...authority, operationId: BOT };
+    expect(await screens.operation(BOT, { authority: retry, operation, signature: signDesktopOperation(desktopKey(computer.token), retry, operation) },
+      new AbortController().signal)).toBeNull();
+    expect(calls.filter((call) => call.startsWith("startDesktop "))).toHaveLength(1);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -825,10 +830,11 @@ test("concurrent explicit opens share one start and a legacy view starts an off 
   expect(result).toEqual({ instance: expect.any(String) });
   expect(await second).toEqual(result);
   expect(attach).toHaveBeenCalledOnce();
+  // A desktop that exited is not started again in the same computer: it retires once idle.
   attached = false;
-  expect(await open(BOT)).toEqual(result);
-  expect(attach).toHaveBeenCalledTimes(2);
-  expect(calls.filter((call) => call.startsWith("startDesktop "))).toHaveLength(2);
+  expect(await open(BOT)).toBeNull();
+  expect(attach).toHaveBeenCalledOnce();
+  expect(calls.filter((call) => call.startsWith("startDesktop "))).toHaveLength(1);
 });
 
 test("screen mode and relay enforce purpose, owner, bot, generation, boot and active control", async () => {
