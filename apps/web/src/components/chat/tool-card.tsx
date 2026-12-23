@@ -609,7 +609,7 @@ function screenActionSummary(result: Record<string, unknown> | undefined) {
 function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const now = useNow();
   const activity = useCommandActivity(part.toolCallId);
-  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
+  const { name: target, arguments: inputText } = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
   const screenInput = isUserComputerScreenAction(target);
   const screenCapture = target === USER_COMPUTER_SCREENSHOT_TOOL;
@@ -680,7 +680,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       onOpenChange={setOpen}
       role="group"
       aria-label={`${title}: ${label}`}
-      data-tool={part.toolName}
+      data-tool={target}
       data-state={state}
       className="min-w-0 max-w-full text-sm"
     >
@@ -725,7 +725,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
       {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}
       {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns>{({ message }) => <LegacySubagentRun message={message} />}</SubagentRuns>}
       {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
-      {!desktopCommand && !screenInput && !skillPreview && part.argsText && part.argsText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{part.argsText}</pre></>}
+      {!desktopCommand && !screenInput && !skillPreview && inputText && inputText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{inputText}</pre></>}
       {activity && !desktopFile && !screenInput && !waitingOnComputer && <CommandOutput activity={activity} />}
       {part.result !== undefined && <>
           <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>

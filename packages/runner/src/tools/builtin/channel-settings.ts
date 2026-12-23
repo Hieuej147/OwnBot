@@ -37,6 +37,7 @@ function refusal(error: unknown): never {
 
 export const channelRemember = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_REMEMBER_TOOL,
   description: `Save one durable fact for every group member to keep, up to ${CHANNEL_MEMORY_MAX_CHARACTERS} characters. Save the same text again to keep one copy. A group keeps at most ${CHANNEL_MEMORY_LIMIT} memories. This writes immediately.`,
   inputSchema: ChannelMemoryTextInputSchema,
@@ -60,6 +61,7 @@ export const channelRemember = defineTool({
 
 export const channelForgetMemory = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_FORGET_MEMORY_TOOL,
   description: "Delete one saved group memory when the person asks the group to forget it. Give its text as the group data lists it.",
   inputSchema: ChannelMemoryTextInputSchema,
@@ -76,6 +78,7 @@ export const channelForgetMemory = defineTool({
 
 export const channelAddMember = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_ADD_MEMBER_TOOL,
   description: `Add a bot to your current group and return the roster. Find its agentId with list_agents. ${PERSON_ONLY}`,
   inputSchema: ChannelMemberInputSchema,
@@ -94,6 +97,7 @@ export const channelAddMember = defineTool({
 
 export const channelRemoveMember = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_REMOVE_MEMBER_TOOL,
   description: `Remove another bot from your current group and return the remaining roster. Use the member ID in the task data. Its open group work stops. ${PERSON_ONLY}`,
   inputSchema: ChannelMemberInputSchema,
@@ -119,6 +123,7 @@ export const channelRemoveMember = defineTool({
 
 export const channelSetInstructions = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_SET_INSTRUCTIONS_TOOL,
   description: `Replace the group's entire standing instructions. Include any existing lines that should stay. An empty string clears the instructions. ${PERSON_ONLY}`,
   inputSchema: ChannelSetInstructionsInputSchema,
@@ -144,6 +149,7 @@ async function outsideGroupTask(context: ToolContext): Promise<void> {
 
 export const createChannelTool = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "bots", exposure: "deferred",
   name: CREATE_CHANNEL_TOOL,
   description: "Create a group: a shared chat where member bots take requests and work together. Give the member ids from list_agents, isolated true to keep what members learn in the group, and, optionally, the lead that routes requests that name no member (the first member when omitted is not assumed: without a lead, requests must name members). Returns the group.",
   inputSchema: CreateChannelInputSchema,
@@ -170,6 +176,7 @@ export const createChannelTool = defineTool({
 
 export const updateChannelTool = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "bots", exposure: "deferred",
   name: UPDATE_CHANNEL_TOOL,
   description: "Change or archive a group from list_channels. Pass only the values to change: name, instructions, members to add or remove (their open work there stops), the lead (null for none), isolated (keep what members learn in the group), or archived (true stops its work, false brings it back). Returns the group.",
   inputSchema: UpdateChannelInputSchema,

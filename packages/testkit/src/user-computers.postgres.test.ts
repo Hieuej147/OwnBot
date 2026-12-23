@@ -234,31 +234,36 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
 
     const store = new FakeArtifactStore();
     const registry = createToolRegistry({ attachments: { store, maxBytes: 1 } });
-    const offered = (userComputer?: Parameters<typeof runTools>[0]["userComputer"]) =>
-      runTools({ base: registry, connectors: [], policy: defaultPolicy(), initiator: "person", mode: "always_allow", hasLease: true, userComputer }).offered;
-    expect(offered().has("my_computer_send_file")).toBe(false);
+    const context = (userComputer?: Parameters<typeof runTools>[0]["userComputer"]) =>
+      runTools({ base: registry, connectors: [], policy: defaultPolicy(), initiator: "person", mode: "always_allow", hasLease: true, userComputer });
+    expect(context().visible.has("my_computer_send_file")).toBe(false);
     const live = await fixture.hello(desktop.key, { files: true });
     if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Expected desktop to pair");
     const id = live.result.computerId;
     const userComputer = { id, gateway: userComputerForRun(createHttpUserComputerGateway(fixture.url, key), scope, intent) };
-    expect(offered(userComputer).has("my_computer_send_file")).toBe(true);
+    const tools = context(userComputer);
+    expect(tools.visible.has("my_computer_send_file")).toBe(true);
+    expect(tools.offered.has("my_computer_send_file")).toBe(false);
+    expect(tools.offered.has("my_computer_list_files")).toBe(true);
     await askBeforeChanges(db, member);
 
     const write = { path: "~/note.txt", mode: "append", encoding: "text", data: "sample" };
     const send = { path: "~/sample.bin" };
+    const writeCall = { id: "my_computer_write_file", arguments: write };
+    const sendCall = { id: "my_computer_send_file", arguments: send };
     const governed = governedTools({
-      db, lease, scope, registry, userComputer,
+      db, lease, scope, registry: tools.registry, offered: tools.offered, userComputer,
       gateway: createActionGateway({ audit: createDbAuditStore(db, lease), policies: createDbPolicySource(db), mode: "always_allow" }),
-      storedArguments: async (call) => JSON.stringify(call === "write" ? write : send),
+      storedArguments: async (call) => JSON.stringify(call === "write" ? writeCall : sendCall),
     });
     const outgoing: string[] = [];
     live.ws.on("message", (raw) => outgoing.push(String(raw)));
-    const approval = await governed.tools.find(({ name }) => name === "my_computer_write_file")!.execute(write, { toolCallId: "write" });
+    const approval = await governed.tools.find(({ name }) => name === "tool_call")!.execute(writeCall, { toolCallId: "write" });
     expect(isApprovalPending(approval)).toBe(true);
     expect(outgoing).toEqual([]);
 
     const response = once(live.ws, "message");
-    const pending = governed.tools.find(({ name }) => name === "my_computer_send_file")!.execute(send, { toolCallId: "send" });
+    const pending = governed.tools.find(({ name }) => name === "tool_call")!.execute(sendCall, { toolCallId: "send" });
     const command = JSON.parse(String((await response)[0]));
     expect(command).toMatchObject({ type: "request", request: { type: "files.upload", path: send.path } });
     const payload = Buffer.from([0, 255, 97, 10]);

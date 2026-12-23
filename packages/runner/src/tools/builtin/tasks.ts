@@ -16,6 +16,7 @@ const TASK_OR_REPLY = [
 
 export const taskCreate = defineTool({
   surfaces: ["chat", "routine", "group"],
+  area: "tasks", exposure: "deferred",
   name: "task_create",
   description: "Start large, multi-step work in its own task, for this bot or another bot the person can use. Do not use it for work you can finish in this reply, even with several tool calls. Give each task a complete brief because it cannot see this chat. Set start to false to suggest work for later. During a routine, create a task only for concrete follow-up.",
   guidance: [TASK_OR_REPLY],
@@ -46,6 +47,7 @@ async function recoverProgress(context: Pick<ToolCallContext, "db" | "userId" | 
 
 export const taskUpdate = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "tasks", exposure: "deferred",
   name: "task_update",
   description: "Update the current task's summary, or add a note the person can read in Updates.",
   inputSchema: TaskUpdateInputSchema,
@@ -68,6 +70,7 @@ function continuationResult(at: Date) {
 
 export const taskContinue = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "tasks", exposure: "deferred",
   name: "task_continue",
   description: "Schedule a new turn in this task. Supply the delay in minutes and what to do on waking. You can also record a progress note. Use this when work truly has to wait or cannot fit in the current run.",
   inputSchema: TaskContinueInputSchema,

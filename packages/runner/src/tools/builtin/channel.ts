@@ -32,6 +32,7 @@ async function pauseAtLimit(context: ToolContext, runs: readonly { threadId: str
 
 export const channelHistory = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_HISTORY_TOOL,
   description: "Read shared messages and their tasks in chronological order. Use olderBefore as beforeSequence for earlier messages, or read one message by ID and follow nextOffset for the remaining text.",
   inputSchema: ChannelToolHistoryInputSchema,
@@ -49,6 +50,7 @@ export const channelHistory = defineTool({
 
 export const createChannelFetchFile = (storage: AttachmentStorage) => defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_FETCH_FILE_TOOL,
   description: "Copy a file from a readable group message to your computer. Use the message and artifact IDs from channel_history.",
   inputSchema: ChannelFetchFileInputSchema,
@@ -78,6 +80,7 @@ export const createChannelFetchFile = (storage: AttachmentStorage) => defineTool
 
 export const createChannelAssign = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_ASSIGN_TOOL,
   description: "Give another group member a specific part of your current work while keeping responsibility for the whole request. Include the deliverable and shared source message IDs, with the reply target first. Supply same-tree dependencies if needed. End the turn while the part runs and integrate its result when you resume.",
   guidance: ["Share workspace files with paths. Each member has a separate computer."],
@@ -125,6 +128,7 @@ export const channelAssign = createChannelAssign();
 
 export const createChannelResult = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_RESULT_TOOL,
   description: "Publish your current assignment's final result in the group once. Wait for outstanding parts and replies before posting. Once accepted, close the turn without a second copy.",
   guidance: ["Share workspace files with paths. Each member has a separate computer."],
@@ -157,6 +161,7 @@ export const channelResult = createChannelResult();
 
 export const createChannelReply = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_REPLY_TOOL,
   description: `Ask another member a question tied to their shared message when its answer is needed to finish your task. Use a message ID from channel_history. They get one brief reply turn and you resume with the answer. Each request allows ${CHANNEL_REPLY_LIMIT} such replies.`,
   guidance: ["Share workspace files with paths. Each member has a separate computer."],
@@ -199,6 +204,7 @@ export const channelReply = createChannelReply();
 
 export const createChannelTransfer = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_TRANSFER_TOOL,
   description: "Hand off your entire current assignment to another member. Its task ID and obligations carry over. Supply the full brief, expected result and shared message IDs, with the reply target first. End your turn so the recipient can start.",
   guidance: ["Share workspace files with paths. Each member has a separate computer."],
@@ -247,6 +253,7 @@ export const createChannelTransfer = (storage?: AttachmentStorage) => defineTool
 export const channelTransfer = createChannelTransfer();
 export const channelCancel = defineTool({
   surfaces: ["group"],
+  area: "bots",
   name: CHANNEL_CANCEL_TOOL,
   description: "When the person requests it, stop a separate open group assignment you own and its outstanding parts. Use a shared task ID from channel_history. Messages already posted stay visible.",
   inputSchema: ChannelCancelInputSchema,
@@ -278,6 +285,7 @@ export const channelCancel = defineTool({
 
 export const listChannels = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "bots", exposure: "deferred",
   name: LIST_CHANNELS_TOOL,
   description: "List the host's open groups with their lead, members, and a short instructions excerpt. Set archived to true to list archived groups.",
   inputSchema: ListChannelsInputSchema,
@@ -290,6 +298,7 @@ export const listChannels = defineTool({
 
 export const createSendToChannel = (storage?: AttachmentStorage) => defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "bots", exposure: "deferred",
   name: SEND_TO_CHANNEL_TOOL,
   description: "Post a self-contained request to an open group from list_channels. Use recipientAgentIds to name members, or leave routing to the group lead. Optional paths are relative files in your computer, copied to each recipient. Follow the result in the group. Use channel_assign within a group task.",
   inputSchema: SendToChannelInputSchema,

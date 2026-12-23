@@ -12,6 +12,7 @@ const authIdentity = (auth: ApiKeyAuth) => auth.type === "header" ? [auth.type, 
 
 const requestSecret = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "secrets",
   name: REQUEST_SECRET_TOOL,
   description: "Ask for an API key in a protected card. Never ask for a key in chat text.",
   inputSchema: RequestSecretArgsSchema,
@@ -53,6 +54,7 @@ export function createVaultTools(encryptionKey: string, fetch?: GuardedFetch) {
   const cipher = apiKeyCipher(encryptionKey);
   const secretRequest = defineTool({
     surfaces: ["chat", "task", "routine", "group"],
+    area: "secrets",
     name: SECRET_REQUEST_TOOL,
     description: "Call an API with a saved key at its exact HTTPS origin.",
     inputSchema: SecretRequestArgsSchema,
@@ -92,6 +94,7 @@ export function createVaultTools(encryptionKey: string, fetch?: GuardedFetch) {
 
   const forgetSecret = defineTool({
     surfaces: ["chat", "task", "routine", "group"],
+    area: "secrets",
     name: FORGET_SECRET_TOOL,
     description: "Ask for approval to delete a saved API key.",
     inputSchema: ApiKeyReferenceSchema,
@@ -114,6 +117,7 @@ export function createVaultTools(encryptionKey: string, fetch?: GuardedFetch) {
 
   const listSecrets = defineTool({
     surfaces: ["chat", "task", "routine", "group"],
+    area: "secrets",
     name: LIST_SECRETS_TOOL,
     description: "List available API key references.",
     inputSchema: ApiKeyReferenceSchema.pick({}).strict(),

@@ -8,6 +8,7 @@ interface ToolDefinition<TSchema extends z.ZodTypeAny, TResult> {
   surfaces?: RegisteredTool["surfaces"];
   description: string;
   guidance?: readonly string[];
+  area?: string;
   exposure?: "direct" | "deferred";
   inputSchema: TSchema;
   legacyApprovedInputSchema?: z.ZodType<z.output<TSchema>, z.ZodTypeDef, unknown>;
@@ -28,6 +29,7 @@ interface ToolDefinition<TSchema extends z.ZodTypeAny, TResult> {
 export function defineTool<TSchema extends z.ZodTypeAny, TResult>(definition: ToolDefinition<TSchema, TResult>): RegisteredTool {
   return Object.freeze({
     name: definition.name,
+    ...(definition.area ? { area: definition.area } : {}),
     ...(definition.surfaces ? { surfaces: Object.freeze([...definition.surfaces]) } : {}),
     description: definition.description,
     ...(definition.guidance ? { guidance: Object.freeze([...definition.guidance]) } : {}),

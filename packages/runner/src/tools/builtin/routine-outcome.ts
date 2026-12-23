@@ -5,6 +5,7 @@ import { ToolRefusedError } from "../types.ts";
 
 export const reportRoutineOutcome = defineTool({
   surfaces: ["task", "routine"],
+  area: "schedules",
   name: REPORT_ROUTINE_OUTCOME_TOOL,
   description: "Report the result of this routine. Finish quietly if there is no useful update. The routine's notification preferences still apply.",
   inputSchema: RoutineOutcomeSchema,

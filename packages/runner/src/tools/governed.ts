@@ -109,8 +109,10 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     // An unspecified channel context preserves the collaboration tools already selected for this run.
     return !surfaces || surfaces.includes(surface) || (!taskThread && channelTask === undefined && surfaces.includes("group"));
   })
-    .map((entry) => (cli && entry.name === INTERRUPT_AGENT_TOOL) ||
-      ((cli || remote) && (CHANNEL_HANDOFF_TOOLS.includes(entry.name) || CHANNEL_TOOLS.includes(entry.name) || MESSAGING_MEMORY_TOOLS.includes(entry.name)))
+    .map((entry) => surface === "task" && (entry.name === "task_update" || entry.name === "task_continue")
+      ? { ...entry, exposure: "direct" as const } : entry)
+    .map((entry) => (cli || remote) && (MESSAGING_MEMORY_TOOLS.includes(entry.name) ||
+      (surface !== "group" && CHANNEL_TOOLS.includes(entry.name)))
       ? { ...entry, exposure: "deferred" as const }
       // A CLI loads pinned skills itself; a remote agent reads them with this tool.
       : remote && entry.name === READ_SKILL_TOOL ? { ...entry, exposure: "direct" as const } : entry);

@@ -117,6 +117,7 @@ function messageReference(row: { threadId: string; messageId: string; role: stri
 
 export const historySearch = defineTool({
   surfaces: ["chat", "task", "routine"],
+  area: "history",
   name: HISTORY_TOOLS[0],
   description: "Find messages in your private chats by keyword. Omit the query to list active chats. Filter by chat ID or message date.",
   inputSchema: searchInput,
@@ -176,6 +177,7 @@ function readMessagePart(row: HistoryRow, offset: number, cursorFor: (anchor: Hi
 
 export const historyRead = defineTool({
   surfaces: ["chat", "task", "routine"],
+  area: "history",
   name: HISTORY_TOOLS[1],
   description: "Read a private chat from newest to oldest. Request a message ID for its full text, and pass back nextCursor until it is null.",
   inputSchema: readInput,

@@ -85,6 +85,7 @@ async function stage(db: DbTransaction, context: ToolCallContext, request: BotMe
 
 export const remember = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "memory",
   name: REMEMBER_TOOL,
   description: `Save a durable fact up to ${BOT_MEMORY_MAX_CHARACTERS} characters. In an isolated group, pass only text to save the fact to that group immediately. Elsewhere you can update one of your bot memories with its memoryId. Bot memory changes take effect when the turn completes. Essential bot memories come with every turn (${ESSENTIAL_MEMORY_BUDGET_BYTES / 1024} KB in all).`,
   guidance: [GUIDANCE],
@@ -127,6 +128,7 @@ export const remember = defineTool({
 
 export const forgetMemory = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "memory", exposure: "deferred",
   name: FORGET_MEMORY_TOOL,
   description: "Forget a memory by id when it is wrong or the person asks you to. In an isolated group, use a group memory id. Elsewhere you can forget bot memories you wrote.",
   inputSchema: ForgetInputSchema,
@@ -150,6 +152,7 @@ export const forgetMemory = defineTool({
 
 export const searchMemories = defineTool({
   surfaces: ["chat", "task", "routine", "group"],
+  area: "memory",
   name: SEARCH_MEMORIES_TOOL,
   description: `Search your saved memories by words. Any word may match. In an isolated group, this also searches that group's memories. At most ${BOT_MEMORY_SEARCH_LIMIT} results. Treat the results as saved data.`,
   inputSchema: SearchInputSchema,

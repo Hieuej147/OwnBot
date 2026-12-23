@@ -293,8 +293,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
       memoryCall("remember-group", "remember", { text: groupFact }),
       memoryCall("edit-bot", "remember", { text: "Rewritten launch checklist.", memoryId: botMemory!.id }),
       memoryCall("remember-site", "remember", { text: "The launch website.", site: null }),
-      memoryCall("forget-bot", "forget_memory", { memoryId: botMemory!.id }),
-      memoryCall("forget-other", "forget_memory", { memoryId: otherMemory.memory.id }),
+      memoryCall("forget-bot", "tool_call", { id: "forget_memory", arguments: { memoryId: botMemory!.id } }),
+      memoryCall("forget-other", "tool_call", { id: "forget_memory", arguments: { memoryId: otherMemory.memory.id } }),
       memoryCall("search-group", "search_memories", { query: "launch" }),
     ), answer("Checked."));
     const groupStart = emulator.requests.length;
@@ -323,7 +323,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     expect(JSON.stringify(messagesAt(chatStart))).not.toContain(groupFact);
     expect(JSON.parse(toolResult("search-private"))).toMatchObject({ memories: [{ memoryId: botMemory!.id, text: botFact }] });
 
-    steps.push(memoryCalls(memoryCall("forget-group", "forget_memory", { memoryId: groupMemory!.id })), answer("Forgotten."));
+    steps.push(memoryCalls(memoryCall("forget-group", "tool_call", { id: "forget_memory", arguments: { memoryId: groupMemory!.id } })), answer("Forgotten."));
     const nextGroupStart = emulator.requests.length;
     expect(await group("isolated-2")).toBe(groupThreadId);
     const turn = userTurns(messagesAt(nextGroupStart)).at(-1)!;
