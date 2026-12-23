@@ -27,6 +27,12 @@ export async function startSignIn(provider: AuthProviderId, returnTo: string, na
 
 /** Ends the session (the server deletes it, so it is out at once). */
 export async function signOut(): Promise<void> {
-  const response = await apiFetch("/api/auth/sign-out", { method: "POST" });
+  // Behind the edge proxy a bodiless POST still reaches better-auth with a body stream, which it
+  // refuses (415) unless the request is JSON.
+  const response = await apiFetch("/api/auth/sign-out", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
   if (response.ok) SignOutResponseSchema.parse(await response.json());
 }

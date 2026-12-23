@@ -36,6 +36,15 @@ describe("API response contracts", () => {
     await expect(call()).rejects.toMatchObject({ name: "ZodError" });
   });
 
+  test("sign out sends a JSON body, which better-auth requires once a proxy gives the POST a body stream", async () => {
+    const fetch = vi.fn(async () => Response.json({ success: true }));
+    vi.stubGlobal("fetch", fetch);
+    await signOut();
+    const [, init] = fetch.mock.calls[0] as unknown as [unknown, RequestInit];
+    expect(new Headers(init.headers).get("content-type")).toBe("application/json");
+    expect(init.body).toBe("{}");
+  });
+
   test("public integration URLs use the configured origin and API prefix without a browser global", () => {
     const previous = configureApiClient({ origin: "https://ownbot.example", baseUrl: "/prefix" });
     try {
