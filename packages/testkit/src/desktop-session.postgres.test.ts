@@ -150,12 +150,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("desktop web session", () =
     expect((await app.request("/api/me", { headers: browser(member) })).status).toBe(200);
   });
 
-  test("web sign-out from a desktop session revokes the desktop's device key", async () => {
+  test("a bodiless sign-out from a desktop session, as a proxy forwards it, revokes the desktop's device key", async () => {
     const member = await person("member");
     const { key, id } = await device(member);
     const response = await redeem(await issue(key));
     const cookie = response.headers.getSetCookie().find((value) => value.startsWith("__Secure-ownbot.session_token="))!.split(";")[0]!;
-    const out = await app.request("/api/auth/sign-out", { method: "POST", headers: { cookie, origin } });
+    // Behind the edge proxy a POST without a body reaches the server with `content-length: 0` and an empty body stream.
+    const out = await app.request("/api/auth/sign-out", { method: "POST", headers: { cookie, origin, "content-length": "0" }, body: "" });
     expect(out.status).toBe(200);
     expect(await db.select().from(sessions).where(eq(sessions.deviceId, id))).toHaveLength(0);
     expect((await app.request("/api/me", { headers: deviceHeaders(key) })).status).toBe(401);
