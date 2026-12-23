@@ -30,7 +30,7 @@ export { BOT_NAME_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH } from "@ownbot/contra
 export { SEARCH_QUERY_MAX_LENGTH } from "./routes/search.ts";
 export { USAGE_DEFAULT_RANGE_DAYS, USAGE_MAX_RANGE_DAYS } from "./routes/usage.ts";
 
-export async function startServer(hostname?: string, overrides: Pick<AppDeps, "readyTemplateProviders"> = {}): Promise<void> {
+export async function startServer(hostname?: string, overrides: Pick<AppDeps, "readyTemplateProviders" | "sendRequestsPerMinute"> = {}): Promise<void> {
   const handle = createDb();
   // Before anything else: a key that cannot serve this database stops the start.
   const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
