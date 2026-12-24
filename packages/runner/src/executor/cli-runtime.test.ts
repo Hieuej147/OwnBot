@@ -66,6 +66,44 @@ test.each([
   expect(JSON.stringify(frames)).not.toContain(surface.summary);
 });
 
+test.each([true, false])("keeps typed text out of the log and gives it to the call privately (hook %s)", async (hooked) => {
+  const args = { id: "ownbot.my_computer_type", arguments: { text: "Xin chào, ăâêôơư" } };
+  const rememberPrivateArguments = vi.fn();
+  const execute = vi.fn(async () => ({ typed: true }));
+  const refuseUnknownTool = vi.fn();
+  const frames: BaseEvent[] = [];
+  let result: ProviderToolResult | undefined;
+  const runtime = createCliRuntime({
+    provider: "claude",
+    start: async ({ tools }) => ({
+      async *turn() {
+        result = await tools.call("tool_call", args);
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: { tools: [{ name: "tool_call", description: "Call", inputSchema: z.object({}), execute }],
+      refuseUnknownTool, runApproved: vi.fn() } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(),
+      ...(hooked ? { rememberPrivateArguments } : {}) },
+  }, async (frame) => { frames.push(frame); });
+  expect(JSON.stringify(frames)).not.toContain("ăâêôơư");
+  if (hooked) {
+    expect(rememberPrivateArguments).toHaveBeenCalledExactlyOnceWith(expect.any(String), JSON.stringify(args));
+    expect(execute).toHaveBeenCalledExactlyOnceWith(args, { toolCallId: rememberPrivateArguments.mock.calls[0]?.[0] });
+    expect(frames).toContainEqual(expect.objectContaining({ type: EventType.TOOL_CALL_ARGS,
+      delta: JSON.stringify({ id: args.id, arguments: {} }) }));
+    expect(result).toEqual({ text: JSON.stringify({ typed: true }), error: false });
+  } else {
+    expect(execute).not.toHaveBeenCalled();
+    expect(refuseUnknownTool).toHaveBeenCalledExactlyOnceWith("my_computer_type", expect.any(String));
+    expect(result?.error).toBe(true);
+  }
+});
+
 async function cliResult(execute: () => Promise<unknown>, approve = vi.fn()) {
   let result: ProviderToolResult | undefined;
   const frames: BaseEvent[] = [];

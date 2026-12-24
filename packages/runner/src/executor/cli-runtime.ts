@@ -55,6 +55,8 @@ export interface CliRunAccess {
   newUserMessageIds?: ReadonlySet<string>;
   fixtureFileWrites?: boolean;
   rememberUiArguments?(toolCallId: string, raw: string, maxBytes: number, surfaceId?: string): UiShowFailure | undefined;
+  /** Keeps arguments the log leaves out (text typed on the person's screen) for the governed call to run on. */
+  rememberPrivateArguments?(toolCallId: string, raw: string): void;
   richUiPreview?: Pick<ReturnType<typeof createRichUiPreview>, "ingest" | "claim" | "finish" | "discard">;
   channelTask?: boolean;
   /** The messages this run may take into its turn now (steer), oldest first. */
@@ -314,7 +316,16 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             } else if (Buffer.byteLength(data) > maxBytes || data !== redactCliOutput(data)) {
               return { text: cliToolFailure(new ToolCallError("invalid_arguments", "Tool arguments refused.")).content, error: true };
             }
-            const visibleArguments = target.name === "my_computer_type"
+            const typing = target.name === "my_computer_type";
+            if (typing) {
+              // The log keeps no typed text, so the call runs on arguments held only in memory.
+              if (!access.rememberPrivateArguments) {
+                await input.tools?.refuseUnknownTool(target.name, toolCallId);
+                return { text: cliToolFailure(new ToolCallError("unknown_tool", "Tool unavailable.")).content, error: true };
+              }
+              access.rememberPrivateArguments(toolCallId, data);
+            }
+            const visibleArguments = typing
               ? (name === target.name ? "{}" : JSON.stringify({ id: args?.id, arguments: {} }))
               : metadata ?? data;
             const anchorMessageId = await startInputTool(name, toolCallId, visibleArguments);

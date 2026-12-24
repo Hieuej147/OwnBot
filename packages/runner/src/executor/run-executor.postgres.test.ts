@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createUserComputerTools } from "../tools/builtin/user-computer.ts";
 import { EventType } from "@ag-ui/core";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
-import type { UserComputerWorkerRequest } from "@ownbot/contracts";
+import type { UserComputerFrame, UserComputerWorkerRequest } from "@ownbot/contracts";
 import {
   claimRunLease,
   DEV_USER_ID,
@@ -323,6 +323,60 @@ describe.skipIf(!enabled)("run-executor delivers bot memories", () => {
       expect.objectContaining({ content: expect.stringContaining("Sample Calendar") }),
       expect.objectContaining({ content: expect.stringContaining('"screenAction":"activate_window"') }),
     ]);
+  });
+
+  test("a CLI bot types text on the person's screen through the catalog without storing the text", async () => {
+    const { db } = handle;
+    const bot = await createBot(db, { userId, name: "Typing sample", runtimeKind: "cli", provider: "claude" });
+    const text = "Xin chào, tiếng Việt có dấu: ăâêôơư đ ạả ỹ";
+    const results: unknown[] = [];
+    const cli = createCliRuntime({
+      provider: "claude",
+      async start({ tools }) {
+        return {
+          async *turn(): AsyncGenerator<ProviderEvent> {
+            // Screen input is deferred, so a CLI bot reaches it through the catalog.
+            results.push(await tools.call("tool_call", { id: "ownbot.my_computer_type", arguments: { text } }));
+            yield { type: "done" };
+          },
+          answerPermission: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    const typed: unknown[] = [];
+    const userComputer = {
+      id: crypto.randomUUID(),
+      connected: true,
+      systemInfo: null,
+      gateway: {
+        connected: async () => true,
+        async *request(_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<Exclude<UserComputerFrame, { type: "error" }>> {
+          if (operation.type !== "screen.input") throw new Error(`Unexpected desktop request ${operation.type}`);
+          typed.push(operation.action);
+          yield { type: "screen.session", state: "active" };
+          yield { type: "screen.input" };
+        },
+      },
+    };
+    await insertPolicyRule(db, { userId, botId: bot.id, effect: "allow", match: { tools: ["my_computer_type", "tool_search"] }, label: "Typing sample" });
+    const thread = await createThread(db, { userId, botId: bot.id });
+    const scope = { userId, threadId: thread.id, runId: crypto.randomUUID() };
+    const input = { actorId: userId, bot, thread, runId: scope.runId, userMessages: [{ id: crypto.randomUUID(), text: "Type the sample." }] };
+    await admitRun(db, input);
+    const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 30_000 });
+    if (!lease || typeof lease !== "object") throw new Error("Expected a run lease");
+    const runs = new RunRegistry({ db });
+    await startClaimedRun({
+      db, runs, lease, userComputer, cliOwner: async () => true, toolRegistry: createUserComputerTools(), cliRuntime: () => cli,
+    }, { ...input, admitted: true });
+    await runs.drain();
+
+    expect(results).toEqual([expect.objectContaining({ error: false })]);
+    expect(typed).toEqual([{ kind: "type", text }]);
+    // Only the person's screen receives the text: the thread's events and messages keep none of it.
+    expect(JSON.stringify(await loadThreadEvents(db, scope))).not.toContain("ăâêôơư");
+    expect(JSON.stringify(await loadMessages(db, scope))).not.toContain("ăâêôơư");
   });
 });
 

@@ -1512,6 +1512,7 @@ function playRun(
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),
             fixtureFileWrites,
             ...(preview ? { richUiPreview: preview } : {}),
+            rememberPrivateArguments: (toolCallId: string, raw: string) => { privateArgs.set(toolCallId, raw); },
             ...(richUi ? { rememberUiArguments: (toolCallId: string, raw: string, maxBytes: number, surfaceId?: string) => {
               const failure = ui.begin(toolCallId, raw, maxBytes, surfaceId);
               if (!failure) privateArgs.set(toolCallId, raw);
