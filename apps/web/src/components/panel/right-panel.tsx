@@ -1,5 +1,5 @@
 // Adapted from Rakazo (apps/web/src/pages/shell/bot-panel.tsx), Apache-2.0. Modified by OwnBot contributors.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   IconArrowLeft,
@@ -27,6 +27,7 @@ import { computerStatusKey, useComputerStatus } from "../../lib/panel/computer-q
 import { PANEL_FACES, panelTabId, type PanelFace, type PanelTab, type PanelTabId } from "../../lib/panel/side-panel-state";
 import { cn } from "../../lib/utils";
 import { useLeaveGuard } from "../account/draft-guard";
+import { PANEL_MIN_CHAT_WIDTH, PanelResizeHandle, usePanelWidth } from "./panel-resize-handle";
 import RoutinesSection from "../bots/routines/routines-section";
 import BotSettings from "../bots/settings/bot-settings";
 import { FilePreviewContent } from "../files/file-preview";
@@ -85,6 +86,8 @@ export interface RightPanelProps {
 export function RightPanel(props: RightPanelProps) {
   const isMobile = useIsMobile();
   const leave = useLeaveGuard();
+  const panel = useRef<HTMLElement>(null);
+  const [width, setWidth] = usePanelWidth();
   if (!props.open) return null;
 
   if (isMobile) {
@@ -103,14 +106,17 @@ export function RightPanel(props: RightPanelProps) {
 
   return (
     <aside
+      ref={panel}
       aria-label="Right panel"
+      style={props.expanded ? undefined : { maxWidth: `calc(100% - ${PANEL_MIN_CHAT_WIDTH}px)`, ...(width ? { width } : {}) }}
       className={cn(
         "flex min-h-0 flex-col bg-background",
         props.expanded
           ? "absolute inset-0 z-20"
-          : "relative w-[min(38vw,32rem)] shrink-0 border-l border-border",
+          : "relative w-[min(38vw,32rem)] min-w-80 shrink-0 border-l border-border",
       )}
     >
+      {!props.expanded && <PanelResizeHandle panel={panel} onWidth={setWidth} />}
       <RightPanelContent {...props} isMobile={false} />
     </aside>
   );

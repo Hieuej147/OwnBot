@@ -10,7 +10,7 @@ import type { AppFrame } from "../../app/use-app-frame";
 import { useShellNavigation } from "../../app/use-shell-navigation";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { computerStatusKey } from "../../lib/panel/computer-queries";
-import { availablePanelFaces, panelTabId, useSidePanelState } from "../../lib/panel/side-panel-state";
+import { availablePanelFaces, panelTabId } from "../../lib/panel/side-panel-state";
 import BotPage from "../../pages/bots/bot-page";
 import ChatPage from "../../pages/chat/chat-page";
 import { DraftGuard } from "../account/draft-guard";
@@ -443,4 +443,28 @@ test("the bot settings route opens the right panel on that section instead of a 
   expect(body.querySelector('section[aria-label="Chat"]')).toBeTruthy();
   expect(body.querySelector('aside[aria-label="Right panel"]')?.textContent).toContain("Sandbox");
   expect(body.textContent).toContain("Website logins");
+});
+
+test("the panel edge resizes the panel within the room beside the chat and keeps the width", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return { width: Number.parseFloat(this.style.width) || 480 } as DOMRect;
+  });
+  const router = () => createMemoryRouter([{ path: "*", element: createElement(PanelHarness, {}) }], { initialEntries: ["/"] });
+  let body = await show(createElement(RouterProvider, { router: router() }));
+  const panel = () => body.querySelector<HTMLElement>("aside[aria-label=\"Right panel\"]")!;
+  const press = (key: string) => settled(() => body.querySelector("[aria-label=\"Resize panel\"]")!
+    .dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true })));
+  await press("ArrowLeft");
+  expect(panel().style.width).toBe("512px");
+  await press("End");
+  expect(panel().style.width).toBe("1040px");
+  await press("Home");
+  expect(panel().style.width).toBe("320px");
+  await press("ArrowLeft");
+  mounted?.unmount();
+  body = await show(createElement(RouterProvider, { router: router() }));
+  expect(panel().style.width).toBe("352px");
+  await click(button(body, "Expand panel"));
+  expect(body.querySelector("[aria-label=\"Resize panel\"]")).toBeNull();
 });
