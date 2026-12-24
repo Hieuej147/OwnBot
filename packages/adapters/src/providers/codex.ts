@@ -103,6 +103,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   let sequence = 0;
   let operation: "manual" | "auto" | undefined;
   let runningTurn: string | undefined;
+  // The reasoning part the last reasoning delta belonged to, until other output follows it.
+  let reasoningPart: string | undefined;
   let lastTurnError: ReturnType<typeof turnError> | undefined;
   let interrupt: (() => void) | undefined;
   const compactionItems = new Set<string>();
@@ -223,9 +225,14 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           events.push({ type: "activity", phase: "started", id, ...step });
         }
       } else if (method === "item/agentMessage/delta") {
+        reasoningPart = undefined;
         events.push({ type: "text", delta: String(params.delta ?? "") });
       } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
-        events.push({ type: "reasoning", delta: String(params.delta ?? "") });
+        // Each summary part starts with its own heading. Separate parts so the headings stay apart.
+        const part = `${String(params.itemId ?? "")}:${String(params.summaryIndex ?? params.contentIndex ?? "")}`;
+        const delta = String(params.delta ?? "");
+        events.push({ type: "reasoning", delta: reasoningPart !== undefined && part !== reasoningPart ? `\n\n${delta}` : delta });
+        reasoningPart = part;
       } else if (method === "turn/plan/updated") {
         const plan = providerPlan(params.plan, "step", "status");
         if (plan) events.push(plan);
@@ -334,6 +341,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
     try {
       if (text === undefined) await peer.request("thread/compact/start", { threadId });
       else {
+        reasoningPart = undefined;
         runningTurn = (await peer.request<{ turn: { id: string } }>("turn/start", {
           threadId, input: [{ type: "text", text, text_elements: [] }],
           ...(start.model ? { model: start.model } : {}),
