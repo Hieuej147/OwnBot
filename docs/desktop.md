@@ -6,6 +6,26 @@ OwnBot Desktop opens your OwnBot host in a dedicated window. The tray lets you s
 
 Choose a Debian package or AppImage for your system architecture. Install the `.deb` with your package manager, then open **OwnBot** from the applications menu. For an AppImage, make the file executable and open it directly from the folder where you plan to keep it. The desktop session needs a Secret Service provider, such as GNOME Keyring or KWallet with Secret Service enabled. See the [download, install, and launch steps](../apps/desktop/README.md#install-on-linux).
 
+## Supported systems
+
+OwnBot Desktop runs on Linux. What works depends on your desktop session:
+
+| Feature | Needs | Status |
+| --- | --- | --- |
+| Chats, notifications, tray, file and PDF previews | Linux with WebKitGTK 4.1 | Tested on x86_64. Other architectures are untested. |
+| Staying signed in | A Secret Service provider, such as GNOME Keyring or KWallet | Without one, the app cannot keep its device key. |
+| Files and commands on this computer | Any session the app runs in | Works on Wayland and X11. |
+| Screenshots and screen control | A Wayland session with the Screenshot, ScreenCast, and RemoteDesktop portals | See the next table. |
+
+Screenshots and screen control by desktop:
+
+| Desktop | Status |
+| --- | --- |
+| KDE Plasma 6 on Wayland | Supported and tested on Plasma 6.8 with xdg-desktop-portal 1.22, including several monitors. |
+| GNOME on Wayland | Expected to work, but untested. If GNOME does not send Wayland idle notifications, moving the mouse does not end control. Use the tray or the shortcut. |
+| X11 sessions (Xorg) | Not supported. Screen requests fail with `portal_unavailable`. Files and commands still work. |
+| Other Wayland compositors, such as Sway or Hyprland | Untested. They need the three portals and the xdg-output protocol. |
+
 ## Connect this computer
 
 1. Open OwnBot Desktop and enter your host's HTTPS address. Select **Check connection**, then **Continue** and **Sign in**. Approve the device in your system browser. Local development hosts can use HTTP on loopback. Computer sharing requires a device key from a host with provider sign-in.
@@ -59,11 +79,13 @@ Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals
 
 A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit from 640 to 1568 pixels or capture a region at higher detail for small text. Screen input always uses coordinates from the latest full screenshot.
 
-The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. The screenshot becomes a chat artifact so you can open it at full size. Audit records store screen actions, coordinates, key names, and typed character counts.
+The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. Only the bot sees the screenshot. OwnBot does not show it in the chat or save it as a file. Audit records store screen actions, coordinates, key names, and typed character counts.
 
-With multiple monitors, choose one monitor in the KDE sharing dialog. OwnBot crops screenshots to that monitor and directs pointer actions there. Keyboard input follows desktop focus. Disconnecting the selected monitor ends control. KDE can remember your choice for later runs.
+With multiple monitors, the OwnBot approval dialog lists them by connector name, such as `DP-1`, and you choose the one the bot may use. In the KDE sharing dialog, share your whole screen. OwnBot crops screenshots to the chosen monitor and keeps pointer actions inside it. Keyboard input follows desktop focus. Disconnecting the chosen monitor ends control. OwnBot Desktop remembers the monitor, and KDE can remember the share, for later runs.
 
-Control starts on the first screenshot with multiple monitors or the first input action with one monitor. Unless you enabled control without asking, OwnBot Desktop shows the bot name and a 60-second approval dialog. Choose **Run** to allow control for that run. **Deny**, Escape, closing the dialog, or expiration refuses control. KDE may also show a dialog to allow keyboard and pointer control and share a monitor. OwnBot Desktop keeps the portal restore token in its local configuration so KDE can reuse the permission it granted.
+KDE does not report which monitor a single-monitor share shows. If you share one monitor and OwnBot cannot match it by size, or it is not the monitor you chose, control does not start. OwnBot Desktop then asks you to share your whole screen and forgets the remembered KDE share, so KDE asks again next time.
+
+Control starts on the first screenshot with multiple monitors or the first input action with one monitor. Unless you enabled control without asking, OwnBot Desktop shows the bot name and a 60-second approval dialog. Choose **Allow** to allow control for that run. With multiple monitors, the dialog also appears when no monitor has been chosen yet. **Deny**, Escape, closing the dialog, or expiration refuses control. KDE may also show a dialog to allow keyboard and pointer control and share a monitor. OwnBot Desktop keeps the portal restore token in its local configuration so KDE can reuse the permission it granted.
 
 The tray displays **Bot is controlling the screen** while a session is active. Moving the mouse or pressing a key ends control and releases any keys the bot held. Wayland does not say who made an input, so OwnBot ignores activity while its own pointer is moving. If you keep using the computer, control ends about two seconds after the bot’s last input; a brief touch during a bot movement can go unnoticed. Choose **Stop bots now** in the tray to stop immediately and disable sharing. The registered OwnBot shortcut also stops screen control. Control ends when the run finishes, you sign out, or OwnBot Desktop quits. On a compositor without Wayland idle notifications, use the tray or the registered shortcut.
 
