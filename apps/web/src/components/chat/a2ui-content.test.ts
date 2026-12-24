@@ -529,3 +529,13 @@ test("a comparison shows the bot's row-label header, and a blank one keeps a nam
   expect(named).not.toContain("Option");
   expect(table(rows)).toContain('aria-label="Sort by row name"');
 });
+
+test("a wide visual takes its width from the stylesheet, so it breaks out of the column evenly", async () => {
+  // A w-full utility outranks the component layer: the wide width was lost while its negative margins stayed.
+  const view = await mount(createElement(A2uiSurfacePart, { data: { ...composedSurface([{ id: "root", component: "Text", text: "Wide" }]), width: "full" } }));
+  try {
+    const visual = view.container.querySelector("section")!;
+    expect(visual.dataset.width).toBe("full");
+    expect(visual.classList.contains("w-full")).toBe(false);
+  } finally { view.unmount(); }
+});

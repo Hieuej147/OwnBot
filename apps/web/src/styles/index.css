@@ -3,6 +3,12 @@
 @import "@fontsource-variable/inter";
 
 @layer components {
+  /* Width lives here, not in a w-full utility: utilities outrank this layer and would undo the wide sizes below. */
+  .a2ui-visual,
+  .html-page-slot {
+    width: 100%;
+  }
+
   .a2ui-grid {
     --a2ui-grid-wide: 1;
     --a2ui-grid-narrow: 1;

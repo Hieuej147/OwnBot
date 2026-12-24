@@ -98,7 +98,7 @@ function HtmlPageSlot({ surface, threadId, loading, preview }: {
     const timer = setTimeout(onReady, 8_000);
     return () => clearTimeout(timer);
   }, [onReady, ready, finalSurfaceId]);
-  return <div className="html-page-slot relative my-2 w-full min-w-0" data-width={surface?.htmlPage.width ?? preview?.width}>
+  return <div className="html-page-slot relative my-2 min-w-0" data-width={surface?.htmlPage.width ?? preview?.width}>
     {surface && threadId && <div className={ready ? undefined : "pointer-events-none absolute inset-0 opacity-0"} inert={!ready} aria-hidden={!ready}>
       <Suspense fallback={ready ? <SurfaceSummary summary={surface.summary} /> : null}>
         <HtmlPage surface={surface} threadId={threadId} onReady={onReady} previewHeight={preview ? HTML_PREVIEW_HEIGHT : undefined} />
@@ -150,7 +150,7 @@ function Visual({ surface, body, region, loading, submitAction }: {
   const drawing = body !== undefined && surface === undefined;
   const width = body?.width ?? surface?.width ?? "normal";
   return <section ref={region} aria-label={botName ? `Visual from ${botName}` : undefined} data-width={width}
-    className={width === "normal" ? visualClass : "a2ui-visual my-2 w-full min-w-0"}>
+    className={width === "normal" ? visualClass : "a2ui-visual my-2 min-w-0"}>
     <div className="min-w-0 space-y-3" data-drawing={drawing || undefined}>
       {closed ? <><p className="text-sm font-medium">Visual closed</p>{summary && <SurfaceSummary summary={summary} />}</>
         : <Suspense fallback={fallback}>
