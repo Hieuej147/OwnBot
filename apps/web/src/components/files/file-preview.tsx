@@ -98,13 +98,13 @@ export function FilePreviewContent({ file, inPanel = false }: { file: PreviewFil
         <IconDownload size={16} aria-hidden /> Download
       </a>}
     </header>
-    <div className="min-h-0 overflow-auto p-4">
-      {path ? <PreviewBody name={file.name} preview={preview} /> : <p>Preview unavailable. Use Download to save the file.</p>}
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
+      {path ? <PreviewBody name={file.name} preview={preview} inPanel={inPanel} /> : <p>Preview unavailable. Use Download to save the file.</p>}
     </div>
   </>;
 }
 
-function PreviewBody({ name, preview }: { name: string; preview: Preview }) {
+function PreviewBody({ name, preview, inPanel }: { name: string; preview: Preview; inPanel: boolean }) {
   switch (preview.kind) {
     case "loading": return <p role="status">Loading preview…</p>;
     case "error": return <p role="alert">Could not load the file preview.</p>;
@@ -118,11 +118,11 @@ function PreviewBody({ name, preview }: { name: string; preview: Preview }) {
     case "media": {
       const { type, url } = preview;
       if (type === "application/pdf") {
-        return <iframe title={`PDF preview of ${name}`} src={url} referrerPolicy="no-referrer" className="h-[65dvh] w-full rounded-md border border-border" />;
+        return <iframe title={`PDF preview of ${name}`} src={url} referrerPolicy="no-referrer" className={`w-full rounded-md border border-border ${inPanel ? "min-h-0 flex-1" : "h-[65dvh]"}`} />;
       }
-      if (type.startsWith("image/")) return <img src={url} alt={name} className="mx-auto max-h-[70dvh] max-w-full object-contain" />;
+      if (type.startsWith("image/")) return <img src={url} alt={name} className={`mx-auto max-w-full object-contain ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"}`} />;
       if (type.startsWith("audio/")) return <audio src={url} aria-label={name} controls preload="metadata" className="w-full" />;
-      return <video src={url} aria-label={name} controls playsInline preload="metadata" className="mx-auto max-h-[70dvh] max-w-full" />;
+      return <video src={url} aria-label={name} controls playsInline preload="metadata" className={`mx-auto max-w-full ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"}`} />;
     }
   }
 }

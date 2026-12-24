@@ -33,9 +33,9 @@ function Workbook({ book }: { book: ReturnType<typeof parseWorkbook> }) {
   const [active, setActive] = useState(0);
   const preview = useMemo(() => loadPreview(() => book.sheet(active)), [book, active]);
   const name = book.sheets[active]?.name ?? "Sheet";
-  return <div className="min-w-0 overflow-hidden rounded-md border border-border">
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
     {preview.data ? <SheetGrid key={active} name={name} sheet={preview.data} /> : <p role="alert" className="p-3">{preview.error}</p>}
-    <div role="group" aria-label="Workbook sheets" className="flex gap-1 overflow-auto border-t border-border bg-muted p-1">
+    <div role="group" aria-label="Workbook sheets" className="flex shrink-0 gap-1 overflow-auto border-t border-border bg-muted p-1">
       {book.sheets.map(({ name }, index) => <button key={index} type="button" aria-pressed={active === index}
         onClick={() => setActive(index)} className="shrink-0 rounded px-3 py-1 text-sm hover:bg-background/70 aria-pressed:bg-background aria-pressed:font-semibold">{name}</button>)}
     </div>
@@ -66,13 +66,13 @@ function SheetGrid({ name, sheet }: { name: string; sheet: ReturnType<ReturnType
   }
 
   return <>
-    <div className="flex items-center gap-2 border-b border-border bg-muted/50 px-3 py-2 font-mono text-sm">
+    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/50 px-3 py-2 font-mono text-sm">
       <span className="min-w-10">{label}</span>
       <input aria-label="Formula bar" readOnly value={value?.formula ? `=${value.formula}` : value?.value ?? ""}
         className="w-full min-w-0 rounded border border-border bg-background px-2 py-0.5" />
     </div>
     {sheet.truncated && <p role="status" className="border-b border-border px-3 py-1 text-sm text-muted-foreground">Sheet truncated for preview.</p>}
-    <div className="max-h-[55dvh] overflow-auto">
+    <div className="min-h-0 flex-1 overflow-auto">
       <table ref={grid} aria-label={name} className="min-w-full border-separate border-spacing-0 text-sm">
         <thead><tr>
           <td className="sticky top-0 left-0 z-30 border-r border-b border-border bg-muted" />
@@ -166,13 +166,13 @@ function WordBlocks({ blocks, urls }: { blocks: WordBlock[]; urls?: ImageUrls })
 function WordPage({ blocks, files }: { blocks: WordBlock[]; files: OfficeFiles }) {
   const [zoom, setZoom] = useState(100);
   const urls = useOfficeImageUrls(files);
-  return <div className="min-w-0 overflow-hidden rounded-md border border-border bg-muted">
-    <label className="flex items-center gap-2 border-b border-border bg-background px-3 py-2 text-sm">
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-border bg-muted">
+    <label className="flex shrink-0 items-center gap-2 border-b border-border bg-background px-3 py-2 text-sm">
       Zoom <input type="range" min="50" max="200" step="10" value={zoom}
         onChange={(event) => setZoom(event.currentTarget.valueAsNumber)} aria-valuetext={`${zoom}%`} />
       <output>{zoom}%</output>
     </label>
-    <div className="max-h-[63dvh] overflow-auto p-3 sm:p-5">
+    <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-5">
       <article style={{ zoom: zoom / 100 }} aria-label="Document page"
         className="mx-auto min-h-[65rem] w-[48rem] bg-white px-16 py-14 font-serif leading-relaxed break-words whitespace-pre-wrap text-slate-900 shadow-sm">
         <WordBlocks blocks={blocks} urls={urls} />
