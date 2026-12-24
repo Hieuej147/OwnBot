@@ -35,16 +35,43 @@ class Socket extends EventEmitter {
 
 function peers(clock = Date.now) {
   const sockets = createComputerSockets({} as Db, clock);
-  const open = async (helloId?: string, commands?: true, parity?: true) => {
+  const open = async (helloId?: string, commands?: true, parity?: true, screen?: true, uiTree?: true) => {
     const socket = new Socket();
     sockets.accept(socket as unknown as WebSocket, identity);
     const response = socket.sent();
-    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true, commands, parity });
+    socket.input({ type: "hello", computerId: helloId, name: "Test computer", platform: "linux", appVersion: "0.1.0", enabled: true, files: true, commands, parity, screen, uiTree });
     expect(await response).toEqual({ type: "hello-ack", computerId });
     return socket;
   };
   return { sockets, open };
 }
+
+test("the relay negotiates tree support and pages without opening screen control", async () => {
+  const { sockets, open } = peers();
+  const runId = "44444444-4444-4444-8444-444444444444";
+  const snapshot = "b".repeat(32);
+  const cursor = "c".repeat(32);
+  const request = { type: "screen.ui_tree", runId, cursor } as const;
+  await open(undefined, undefined, undefined, true);
+  const old = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const signal = new AbortController().signal;
+  expect(await old.request(request, signal)[Symbol.asyncIterator]().next()).toEqual({
+    done: false, value: { type: "error", code: "update_desktop" },
+  });
+  const socket = await open(computerId, undefined, undefined, true, true);
+  const connection = sockets.get(computerId, persistence.pairUserComputer.mock.lastCall![1].connectionId)!;
+  const reply = connection.request(request, signal)[Symbol.asyncIterator]();
+  const sent = socket.sent();
+  const pending = reply.next();
+  const message = await sent;
+  if (message.type !== "request") throw new Error("Expected request");
+  expect(message.request).toEqual(request);
+  const page = { type: "screen.ui_tree", snapshot, nextCursor: null, nodes: [], truncated: false };
+  socket.input({ type: "frame", id: message.id, frame: page });
+  expect(await pending).toEqual({ done: false, value: page });
+  expect((await reply.next()).done).toBe(true);
+  socket.terminate();
+});
 
 test("upgrade accepts only a live bearer key with no cookie and the public Origin or no Origin", async () => {
   const live = `Bearer obd_${"a".repeat(43)}`;

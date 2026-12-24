@@ -316,7 +316,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             } else if (Buffer.byteLength(data) > maxBytes || data !== redactCliOutput(data)) {
               return { text: cliToolFailure(new ToolCallError("invalid_arguments", "Tool arguments refused.")).content, error: true };
             }
-            const typing = target.name === "my_computer_type";
+            const typing = target.name === "my_computer_type" || target.name === "my_computer_set_value";
             if (typing) {
               // The log keeps no typed text, so the call runs on arguments held only in memory.
               if (!access.rememberPrivateArguments) {

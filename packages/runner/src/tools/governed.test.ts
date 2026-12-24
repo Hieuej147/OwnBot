@@ -28,6 +28,7 @@ import type { ProviderToolResult } from "@ownbot/adapter-kit";
 import { createCliRuntime } from "../executor/cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { createSandboxTools } from "./builtin/sandbox.ts";
+import { UserComputerError } from "../services/user-computer-gateway.ts";
 
 const scope = {
   userId: "00000000-0000-4000-8000-000000000001",
@@ -53,6 +54,8 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   my_computer_command_stop: { processId: "10000000-0000-4000-8000-000000000001" },
   my_computer_screenshot: {},
   my_computer_windows: {},
+  my_computer_ui_tree: {},
+  my_computer_set_value: { element: "a".repeat(32), snapshot: "b".repeat(32), text: "sample" },
   my_computer_activate_window: { id: "11111111-1111-4111-8111-111111111111" },
   my_computer_click: { x: 10, y: 20 },
   my_computer_type: { text: "sample" },
@@ -685,7 +688,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_activate_window", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_type", "my_computer_windows", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_activate_window", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_set_value", "my_computer_type", "my_computer_ui_tree", "my_computer_windows", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -1034,6 +1037,69 @@ test("reports an ended window control session when the person takes over", async
   await expect(desktop.tool("my_computer_activate_window").execute({ id }, { toolCallId: "taken-over" })).resolves.toEqual({
     error: "The person took over the screen.", screenState: "ended", screenReason: "user_took_over",
   });
+});
+
+test("governs tree reads and routes both element actions through screen approval", async () => {
+  const target = { snapshot: "b".repeat(32), element: "a".repeat(32) };
+  const node = { element: target.element, name: "Sample control", role: "entry", depth: 0, states: [], actions: [], bounds: null };
+  const text = "sample private replacement";
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type === "screen.ui_tree") {
+      yield { type: operation.type, snapshot: target.snapshot, nodes: [node], nextCursor: null, truncated: false };
+    } else if (operation.type === "screen.input") {
+      yield { type: "screen.session", state: "waiting" };
+      yield { type: "screen.session", state: "active" };
+      if (operation.action.kind === "set_value" && operation.action.text === "") {
+        throw new UserComputerError("password_entry");
+      }
+      yield { type: "screen.input" };
+    }
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const base = defaultPolicy();
+  const desktop = setup(defaultPolicy({ preferences: { ...base.preferences, askBeforeChanges: true } }),
+    undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  await expect(desktop.tool("my_computer_ui_tree").execute({}, { toolCallId: "read" })).resolves.toMatchObject({ nodes: [node] });
+  await expect(desktop.tool("my_computer_click").execute(target, { toolCallId: "click" })).resolves.toMatchObject({
+    screenAction: "click_element", screenState: "active",
+  });
+  const set = desktop.tool("my_computer_set_value");
+  await expect(set.execute({ ...target, text }, { toolCallId: "set" })).resolves.toMatchObject({
+    screenAction: "set_value", characterCount: String(text.length), screenState: "active",
+  });
+  await expect(set.execute({ ...target, text }, { toolCallId: "set" })).rejects.toMatchObject({ code: "refused" });
+  await expect(set.execute({ ...target, text: "" }, { toolCallId: "password" })).resolves.toEqual({
+    error: "The person needs to type this password themselves.", screenState: "ended", screenReason: "password_entry",
+  });
+  expect(desktop.pending).toEqual([]);
+  expect(request.mock.calls.map(([, operation]) => operation)).toEqual([
+    { type: "screen.ui_tree" },
+    { type: "screen.input", action: { kind: "click_element", ...target } },
+    { type: "screen.input", action: { kind: "set_value", ...target, text } },
+    { type: "screen.input", action: { kind: "set_value", ...target, text: "" } },
+  ]);
+  expect(desktop.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ action: "my_computer_ui_tree", intent: "read", decision: "allow" }),
+    expect.objectContaining({ action: "my_computer_click", intent: "execute", decision: "allow" }),
+    expect.objectContaining({ action: "my_computer_set_value", intent: "execute", decision: "allow" }),
+  ]));
+  expect(JSON.stringify(desktop.rows)).not.toContain(text);
+  expect(JSON.stringify(desktop.rows)).not.toContain(node.name);
+});
+
+test("app-control tools respect explicit policy denial and screen input uses local approval", async () => {
+  const request = vi.fn();
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const policy = defaultPolicy({ personalRules: [
+    rule("deny-tree", "deny", { tools: ["my_computer_ui_tree"] }),
+    rule("ask-value", "ask", { tools: ["my_computer_set_value"] }),
+  ] });
+  const desktop = setup(policy, undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  await expect(desktop.tool("my_computer_ui_tree").execute({}, { toolCallId: "read" })).rejects.toMatchObject({ code: "refused" });
+  await expect(desktop.tool("my_computer_set_value").execute(SAMPLE_INPUT.my_computer_set_value, { toolCallId: "set" }))
+    .rejects.toMatchObject({ code: "refused" });
+  expect(desktop.pending).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
 });
 
 test("screenshot validates size and region before sending the capture request", async () => {

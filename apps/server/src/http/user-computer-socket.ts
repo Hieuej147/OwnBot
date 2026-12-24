@@ -61,6 +61,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
     let parity = false;
     let screen = false;
     let windows = false;
+    let uiTree = false;
     let operation = Promise.resolve();
     let queued = 0;
     let lastPong = now();
@@ -125,6 +126,8 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
         }
         if (signal.aborted) return;
         if (isUserComputerWindowRequest(request) ? !screen || !windows
+          : request.type === "screen.ui_tree" || (request.type === "screen.input" &&
+            (request.action.kind === "click_element" || request.action.kind === "set_value")) ? !screen || !uiTree
           : request.type.startsWith("screen.") ? !screen : (needsDesktopParity(request) && !parity) ||
             (request.type.startsWith("command.") ? !commands : request.type !== "ping" && !files)) {
           yield { type: "error", code: "update_desktop" };
@@ -344,6 +347,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             parity = message.parity === true;
             screen = message.screen === true;
             windows = message.windows === true;
+            uiTree = message.uiTree === true;
             const prior = connected.get(id);
             connected.set(id, peer);
             prior?.close();

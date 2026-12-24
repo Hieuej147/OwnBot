@@ -66,8 +66,13 @@ test.each([
   expect(JSON.stringify(frames)).not.toContain(surface.summary);
 });
 
-test.each([true, false])("keeps typed text out of the log and gives it to the call privately (hook %s)", async (hooked) => {
-  const args = { id: "ownbot.my_computer_type", arguments: { text: "Xin chào, ăâêôơư" } };
+test.each([
+  ["my_computer_type", true], ["my_computer_type", false],
+  ["my_computer_set_value", true], ["my_computer_set_value", false],
+] as const)("keeps %s text out of the log and gives it to the call privately (hook %s)", async (name, hooked) => {
+  const text = "Xin chào, ăâêôơư";
+  const args = { id: `ownbot.${name}`, arguments: name === "my_computer_type" ? { text }
+    : { element: "a".repeat(32), snapshot: "b".repeat(32), text } };
   const rememberPrivateArguments = vi.fn();
   const execute = vi.fn(async () => ({ typed: true }));
   const refuseUnknownTool = vi.fn();
@@ -99,7 +104,7 @@ test.each([true, false])("keeps typed text out of the log and gives it to the ca
     expect(result).toEqual({ text: JSON.stringify({ typed: true }), error: false });
   } else {
     expect(execute).not.toHaveBeenCalled();
-    expect(refuseUnknownTool).toHaveBeenCalledExactlyOnceWith("my_computer_type", expect.any(String));
+    expect(refuseUnknownTool).toHaveBeenCalledExactlyOnceWith(name, expect.any(String));
     expect(result?.error).toBe(true);
   }
 });

@@ -55,6 +55,8 @@ enum ToServer {
         screen: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         windows: Option<bool>,
+        #[serde(rename = "uiTree", skip_serializing_if = "Option::is_none")]
+        ui_tree: Option<bool>,
         #[serde(rename = "systemInfo", skip_serializing_if = "Option::is_none")]
         system_info: Option<Box<crate::system_info::SystemInfo>>,
     },
@@ -121,6 +123,8 @@ pub(crate) enum Request {
     },
     #[serde(rename = "screen.input")]
     ScreenInput(screen::InputRequest),
+    #[serde(rename = "screen.ui_tree")]
+    UiTree(screen::UiTreeRequest),
     #[serde(rename = "windows.list")]
     WindowsList(screen::Consent),
     #[serde(rename = "windows.activate")]
@@ -229,6 +233,8 @@ pub(crate) enum Frame {
     },
     #[serde(rename = "screen.input")]
     ScreenInput,
+    #[serde(rename = "screen.ui_tree")]
+    UiTree(screen::UiTreePage),
     #[serde(rename = "windows.list")]
     WindowsList {
         windows: Vec<windows::Window>,
@@ -568,6 +574,7 @@ fn cancellable_screen(request: &Request) -> bool {
     matches!(
         request,
         Request::ScreenInput(_)
+            | Request::UiTree(_)
             | Request::ScreenCapture { .. }
             | Request::WindowsList(_)
             | Request::WindowsActivate(_)
@@ -656,6 +663,7 @@ impl Pending {
                         Request::ScreenInput(request) => {
                             screen::input(&app, request_id, request, &mut rx, &tx, cancelled).await
                         }
+                        Request::UiTree(request) => screen::ui_tree(&app, request, cancelled).await,
                         Request::WindowsList(request) => {
                             screen::window_operation(
                                 &app,
@@ -944,6 +952,7 @@ fn connect(
             parity: Some(true),
             screen: Some(true),
             windows: Some(true),
+            ui_tree: Some(true),
             system_info: crate::system_info::collect().map(Box::new),
         },
     )

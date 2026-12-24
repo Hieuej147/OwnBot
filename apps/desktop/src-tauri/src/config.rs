@@ -40,6 +40,7 @@ pub(crate) struct Config {
     pub autostart: bool,
     /// The person allowed bots to use this computer and has not turned it off since.
     pub share_computer: bool,
+    pub read_app_controls: bool,
     pub screen_restore_token: Option<String>,
     /// The connector name, such as `DP-1`, of the monitor the person last let bots use.
     pub screen_monitor: Option<String>,
@@ -54,6 +55,7 @@ impl Default for Config {
             update_checks: true,
             autostart: false,
             share_computer: false,
+            read_app_controls: false,
             screen_restore_token: None,
             screen_monitor: None,
         }
@@ -162,13 +164,19 @@ mod tests {
         assert_eq!(config.get().bounds.width, Bounds::default().width);
         assert_eq!(config.get().shortcut, DEFAULT_SHORTCUT);
         assert!(!config.get().update_checks);
+        assert!(!config.get().read_app_controls);
         config
-            .change(|value| value.server_origin = Some("https://EXAMPLE.test:443/".into()))
+            .change(|value| {
+                value.server_origin = Some("https://EXAMPLE.test:443/".into());
+                value.read_app_controls = true;
+            })
             .unwrap();
+        let restored = ConfigFile::load(path).get();
         assert_eq!(
-            ConfigFile::load(path).get().server_origin.as_deref(),
+            restored.server_origin.as_deref(),
             Some("https://example.test")
         );
+        assert!(restored.read_app_controls);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }

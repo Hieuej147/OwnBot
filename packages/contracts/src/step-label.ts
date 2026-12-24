@@ -72,6 +72,8 @@ export function stepLabel(tool: string, args: unknown): string {
     case "my_computer_windows": return "List windows";
     case "my_computer_activate_window": return "Activate window";
     case "my_computer_click": return "Click";
+    case "my_computer_ui_tree": return "Read app controls";
+    case "my_computer_set_value": return "Set control text";
     case "my_computer_type": return "Type text";
     case "my_computer_key": return "Press keys";
     case "my_computer_scroll": return "Scroll";
