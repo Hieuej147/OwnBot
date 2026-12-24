@@ -55,7 +55,7 @@ test("denying a screen request sends no monitor", async () => {
 });
 
 test("a command request offers no monitors", async () => {
-  const invoke = desktop({ ...request, screen: false, command: "ls", cwd: "/home/sample", monitors: [], monitor: null });
+  const invoke = desktop({ ...request, screen: false, command: "ls", cwd: "/var/home/sample", monitors: [], monitor: null });
   mounted = await mount(createElement(CommandApproval));
   expect(mounted.container.querySelector('input[type="radio"]')).toBeNull();
   await click(button(mounted.container, "Run"));
