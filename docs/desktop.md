@@ -83,10 +83,12 @@ A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit 
 | --- | --- |
 | `my_computer_windows` | List up to 100 top-level windows across all monitors, with their titles, app names, monitor names, and active and minimized states. |
 | `my_computer_activate_window` | Use an ID from the list to restore a minimized window and bring it to the front. |
-| `my_computer_ui_tree` | Read controls from a window by ID, or from the active window. Pass `nextCursor` as `cursor` to keep reading. |
+| `my_computer_ui_tree` | Read controls from a window by ID, or from the active window. Structural containers with no text, value, control role, or specific action are left out, and their children move up. `detail` picks `minimal`, `compact` (default), or `full` fields per control. Pass `nextCursor` as `cursor` to keep reading. |
 | `my_computer_click` | Click using screenshot coordinates or an element and snapshot from the tree. |
 | `my_computer_set_value` | Replace text in an editable control using its element and snapshot. |
 | `my_computer_type` | Type into the focused control. |
+
+Activating a window and every input action accept `observe`: `"screenshot"` returns a full screenshot and `"tree"` returns the active window's controls after the action, in the same call. If that read fails, the result keeps the completed action and adds `observeError`.
 
 Listing and activating windows requires KDE Plasma Wayland and uses the screen control session and approval. A bot can list windows, activate the one it needs, and take a fresh screenshot. The window list includes titles from every monitor and can appear in the chat's tool card.
 

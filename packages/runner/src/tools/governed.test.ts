@@ -1059,7 +1059,10 @@ test("governs tree reads and routes both element actions through screen approval
   const base = defaultPolicy();
   const desktop = setup(defaultPolicy({ preferences: { ...base.preferences, askBeforeChanges: true } }),
     undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
-  await expect(desktop.tool("my_computer_ui_tree").execute({}, { toolCallId: "read" })).resolves.toMatchObject({ nodes: [node] });
+  await expect(desktop.tool("my_computer_ui_tree").execute({ detail: "full" }, { toolCallId: "read" })).resolves.toMatchObject({ nodes: [node] });
+  await expect(desktop.tool("my_computer_ui_tree").execute({}, { toolCallId: "read-compact" })).resolves.toEqual({
+    snapshot: target.snapshot, nextCursor: null, truncated: false, nodes: [{ element: target.element, depth: 0, role: "entry", name: "Sample control" }],
+  });
   await expect(desktop.tool("my_computer_click").execute(target, { toolCallId: "click" })).resolves.toMatchObject({
     screenAction: "click_element", screenState: "active",
   });
@@ -1074,6 +1077,7 @@ test("governs tree reads and routes both element actions through screen approval
   expect(desktop.pending).toEqual([]);
   expect(request.mock.calls.map(([, operation]) => operation)).toEqual([
     { type: "screen.ui_tree" },
+    { type: "screen.ui_tree" },
     { type: "screen.input", action: { kind: "click_element", ...target } },
     { type: "screen.input", action: { kind: "set_value", ...target, text } },
     { type: "screen.input", action: { kind: "set_value", ...target, text: "" } },
@@ -1085,6 +1089,58 @@ test("governs tree reads and routes both element actions through screen approval
   ]));
   expect(JSON.stringify(desktop.rows)).not.toContain(text);
   expect(JSON.stringify(desktop.rows)).not.toContain(node.name);
+});
+
+test("a screen action can return the app controls or a screenshot it caused in the same call", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwSJjwHwAEZAI4x/b4VQAAAABJRU5ErkJggg==";
+  const target = { snapshot: "b".repeat(32), element: "a".repeat(32) };
+  const node = { element: target.element, name: "Sample saved", role: "label", depth: 0, states: ["showing"], actions: [], bounds: null };
+  let treeOff = false;
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    if (operation.type === "screen.ui_tree") {
+      if (treeOff) throw new UserComputerError("ui_tree_off");
+      yield { type: operation.type, snapshot: target.snapshot, nodes: [node], nextCursor: null, truncated: false };
+    } else if (operation.type === "screen.capture") {
+      yield { type: "screen.image.chunk", seq: 0, chunk: png };
+      yield { type: "screen.image", width: 1, height: 1, screenWidth: 1, screenHeight: 1, bytes: 70 };
+    } else if (operation.type === "screen.input" || operation.type === "windows.activate") {
+      yield { type: "screen.session", state: "active" };
+      yield operation.type === "screen.input" ? { type: "screen.input" } : { type: "windows.activate", id: operation.id };
+    }
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const desktop = setup(defaultPolicy(), undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+
+  await expect(desktop.tool("my_computer_click").execute({ ...target, observe: "tree" }, { toolCallId: "click" })).resolves.toMatchObject({
+    screenAction: "click_element", screenState: "active",
+    tree: { snapshot: target.snapshot, nodes: [{ element: target.element, depth: 0, role: "label", name: "Sample saved", states: ["showing"] }] },
+  });
+  const typed = await desktop.tool("my_computer_type").execute({ text: "sample", observe: "screenshot" }, { toolCallId: "type" });
+  expect(typed).toMatchObject({ screenAction: "type", screenState: "active", width: 1, height: 1, image: png });
+  expect(cliToolResult("my_computer_type", typed)).toMatchObject({
+    image: { mimeType: "image/png", data: png }, providerText: expect.stringContaining("1 × 1"),
+  });
+  expect(cliToolResult("my_computer_type", typed).content).not.toContain(png);
+  const id = crypto.randomUUID();
+  await expect(desktop.tool("my_computer_activate_window").execute({ id, observe: "screenshot" }, { toolCallId: "activate" }))
+    .resolves.toMatchObject({ id, screenAction: "activate_window", image: png });
+
+  // The click already happened, so a tree the person keeps off does not turn it into a failure to retry.
+  treeOff = true;
+  const pressed = await desktop.tool("my_computer_key").execute({ keys: ["enter"], observe: "tree" }, { toolCallId: "key" });
+  expect(pressed).toMatchObject({ screenAction: "key", screenState: "active", observeError: expect.any(String) });
+  expect(pressed).not.toHaveProperty("tree");
+
+  expect(request.mock.calls.map(([, operation]) => operation)).toEqual([
+    { type: "screen.input", action: { kind: "click_element", ...target } },
+    { type: "screen.ui_tree" },
+    { type: "screen.input", action: { kind: "type", text: "sample" } },
+    { type: "screen.capture" },
+    { type: "windows.activate", id },
+    { type: "screen.capture" },
+    { type: "screen.input", action: { kind: "key", keys: ["enter"] } },
+    { type: "screen.ui_tree" },
+  ]);
 });
 
 test("app-control tools respect explicit policy denial and screen input uses local approval", async () => {

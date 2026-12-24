@@ -12,6 +12,7 @@ import {
 } from "@ownbot/contracts";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { ArtifactSpaceError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type ArtifactStore } from "@ownbot/adapter-kit";
 import { z } from "zod";
 import {
@@ -25,6 +26,7 @@ import type { AttachmentStorage } from "../../services/attachment-delivery.ts";
 import { createArtifactVersion } from "../../services/artifacts.ts";
 import { UserComputerError } from "../../services/user-computer-gateway.ts";
 import { defineTool } from "../define-tool.ts";
+import { encodeUiTree } from "./ui-tree-encoding.ts";
 import type { CommandActivity, CommandEnd } from "../activity.ts";
 import { ToolCallError, ToolRefusedError, type ToolCallContext, type ToolContext } from "../types.ts";
 
@@ -179,20 +181,96 @@ async function watchScreen(call: ToolCallContext, activity: CommandActivity) {
   finally { await activity.finish({ status: "completed", exitCode: null }).catch(() => undefined); }
 }
 
-const screenInstructions = "Act on the person's real screen. Take a full my_computer_screenshot first. Use pixel coordinates in the latest full screenshot for actions, converting crop coordinates using the screenshot result. Take a new screenshot after acting.";
+const screenInstructions = "Act on the person's real screen. Take a full my_computer_screenshot first. Use pixel coordinates in the latest full screenshot for actions, converting crop coordinates using the screenshot result. Pass observe to get a new screenshot or the app controls in the same call.";
+
+async function capture(call: ToolCallContext, args: z.output<typeof UserComputerScreenCaptureArgsSchema>) {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let size: Extract<UserComputerFrame, { type: "screen.image" }> | undefined;
+  try {
+    for await (const frame of frames(call, { type: "screen.capture", ...args })) {
+      if (frame.type === "screen.image") size = frame;
+      else if (frame.type === "screen.image.chunk" && frame.seq === chunks.length) {
+        const chunk = Buffer.from(frame.chunk, "base64");
+        bytes += chunk.length;
+        if (bytes > USER_COMPUTER_SCREEN_MAX_BYTES) break;
+        chunks.push(chunk);
+      } else break;
+    }
+    call.signal.throwIfAborted();
+    const png = Buffer.concat(chunks);
+    if (!size || size.bytes !== bytes || png.length < 24 || png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+        png.toString("ascii", 12, 16) !== "IHDR" || png.readUInt32BE(16) !== size.width || png.readUInt32BE(20) !== size.height) {
+      throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
+    }
+    const bounds = size.region?.bounds;
+    const region = args.region;
+    if ((args.maxSize !== undefined && Math.max(size.width, size.height) > args.maxSize) ||
+        (region ? !bounds || bounds.x !== region.x || bounds.y !== region.y ||
+          bounds.width !== region.width || bounds.height !== region.height : bounds !== undefined)) {
+      throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
+    }
+    // Only the model sees the screenshot. It is not saved as a file or shown in the chat.
+    const { width, height, screenWidth, screenHeight } = size;
+    return { width, height, screenWidth, screenHeight, region: size.region, image: png.toString("base64") };
+  } catch (error) {
+    if (args.region && error instanceof UserComputerError && error.code === "invalid_data") {
+      throw new ToolCallError("failed", "Take a new full screenshot and choose a region within its bounds.");
+    }
+    clearError(error);
+  }
+}
+
+async function readTree(call: ToolCallContext, { detail, ...args }: z.output<typeof UserComputerUiTreeArgsSchema>) {
+  const { snapshot, nodes, nextCursor, truncated } = await result(call, { type: "screen.ui_tree", ...args }, "screen.ui_tree");
+  const redact = (value: string) => Array.from(redactCliOutput(value)).slice(0, 200).join("");
+  const redacted = nodes.map((node) => ({
+    ...node,
+    name: redact(node.name),
+    value: node.value === undefined ? undefined : redact(node.value),
+    description: node.description === undefined ? undefined : redact(node.description),
+    actions: node.actions.map(redact),
+  }));
+  return { snapshot, nextCursor, truncated, nodes: encodeUiTree(redacted, detail ?? "compact") };
+}
+
+const observeArg = () => z.enum(["screenshot", "tree"]).optional()
+  .describe("After acting, also return a full screenshot or the active window's app controls, saving a separate read.");
+type Observe = z.output<ReturnType<typeof observeArg>>;
+const observed = <T extends z.ZodRawShape>(schema: z.ZodObject<T, "strict">) => schema.extend({ observe: observeArg() });
+type WithoutObserve<T> = T extends unknown ? Omit<T, "observe"> : never;
+// Gives an app a moment to redraw before it is read again.
+const OBSERVE_SETTLE_MS = 300;
+
+/** The action already happened, so a failed read is reported beside it rather than as a failed action. */
+async function observeAfter(call: ToolCallContext, observe: NonNullable<Observe>) {
+  await delay(OBSERVE_SETTLE_MS, undefined, { signal: call.signal });
+  try {
+    return observe === "tree" ? { tree: await readTree(call, {}) } : await capture(call, {});
+  } catch (error) {
+    call.signal.throwIfAborted();
+    return { observeError: error instanceof ToolCallError || error instanceof ToolRefusedError
+      ? error.message : "Your computer could not be read after the action." };
+  }
+}
 
 function screenAction<S extends z.ZodTypeAny>(
   name: string, description: string, inputSchema: S,
-  action: (args: z.output<S>) => UserComputerScreenAction,
+  action: (args: WithoutObserve<z.output<S>>) => UserComputerScreenAction,
   instructions = screenInstructions,
 ) {
+  const split = (args: z.output<S>) => {
+    const { observe, ...rest } = args as z.output<S> & { observe?: Observe };
+    return { observe, input: action(rest as WithoutObserve<z.output<S>>) };
+  };
   return defineTool({
     area: "computer", exposure: "deferred",
     name, description: `${description} ${instructions}`, inputSchema, surfaces, intent: "execute", recordsEffect: true,
-    describe: (args, context) => ({ computerId: context.userComputer?.id, ...userComputerScreenAudit(action(args)) }),
+    describe: (args, context) => ({ computerId: context.userComputer?.id, ...userComputerScreenAudit(split(args).input) }),
     async execute(args, permit, call) {
-      const input = action(args);
-      return screenControl<"screen.input">(call, permit, { type: "screen.input", action: input }, () => userComputerScreenAudit(input));
+      const { observe, input } = split(args);
+      const outcome = await screenControl<"screen.input">(call, permit, { type: "screen.input", action: input }, () => userComputerScreenAudit(input));
+      return observe && !("error" in outcome) ? { ...outcome, ...await observeAfter(call, observe) } : outcome;
     },
   });
 }
@@ -256,41 +334,7 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "capture" }),
       async execute(args, permit, call) {
         access(call, permit);
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        let size: Extract<UserComputerFrame, { type: "screen.image" }> | undefined;
-        try {
-          for await (const frame of frames(call, { type: "screen.capture", ...args })) {
-            if (frame.type === "screen.image") size = frame;
-            else if (frame.type === "screen.image.chunk" && frame.seq === chunks.length) {
-              const chunk = Buffer.from(frame.chunk, "base64");
-              bytes += chunk.length;
-              if (bytes > USER_COMPUTER_SCREEN_MAX_BYTES) break;
-              chunks.push(chunk);
-            } else break;
-          }
-          call.signal.throwIfAborted();
-          const png = Buffer.concat(chunks);
-          if (!size || size.bytes !== bytes || png.length < 24 || png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
-              png.toString("ascii", 12, 16) !== "IHDR" || png.readUInt32BE(16) !== size.width || png.readUInt32BE(20) !== size.height) {
-            throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
-          }
-          const bounds = size.region?.bounds;
-          const region = args.region;
-          if ((args.maxSize !== undefined && Math.max(size.width, size.height) > args.maxSize) ||
-              (region ? !bounds || bounds.x !== region.x || bounds.y !== region.y ||
-                bounds.width !== region.width || bounds.height !== region.height : bounds !== undefined)) {
-            throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
-          }
-          // Only the model sees the screenshot. It is not saved as a file or shown in the chat.
-          const { width, height, screenWidth, screenHeight } = size;
-          return { width, height, screenWidth, screenHeight, region: size.region, image: png.toString("base64") };
-        } catch (error) {
-          if (args.region && error instanceof UserComputerError && error.code === "invalid_data") {
-            throw new ToolCallError("failed", "Take a new full screenshot and choose a region within its bounds.");
-          }
-          clearError(error);
-        }
+        return capture(call, args);
       },
     }),
     defineTool({
@@ -315,11 +359,13 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
     defineTool({
       area: "computer", exposure: "deferred",
       name: USER_COMPUTER_ACTIVATE_WINDOW_TOOL, surfaces, intent: "execute", recordsEffect: true,
-      description: "Un-minimize and bring a window on the person's KDE Plasma Wayland desktop to the front. Get its id from my_computer_windows and take a new full screenshot after activation.",
-      inputSchema: UserComputerActivateWindowArgsSchema,
+      description: "Un-minimize and bring a window on the person's KDE Plasma Wayland desktop to the front. Get its id from my_computer_windows. Pass observe to see the window in the same call.",
+      inputSchema: observed(UserComputerActivateWindowArgsSchema),
       describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "activate_window" }),
-      execute: ({ id }, permit, call) =>
-        screenControl<"windows.activate">(call, permit, { type: "windows.activate", id }, () => ({ id, screenAction: "activate_window" })),
+      async execute({ id, observe }, permit, call) {
+        const outcome = await screenControl<"windows.activate">(call, permit, { type: "windows.activate", id }, () => ({ id, screenAction: "activate_window" }));
+        return observe && !("error" in outcome) ? { ...outcome, ...await observeAfter(call, observe) } : outcome;
+      },
     }),
     defineTool({
       area: "computer", name: USER_COMPUTER_UI_TREE_TOOL, surfaces, intent: "read",
@@ -328,33 +374,25 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "ui_tree" }),
       async execute(args, permit, call) {
         access(call, permit);
-        const { snapshot, nodes, nextCursor, truncated } = await result(call, { type: "screen.ui_tree", ...args }, "screen.ui_tree");
-        const redact = (value: string) => Array.from(redactCliOutput(value)).slice(0, 200).join("");
-        return { snapshot, nextCursor, truncated, nodes: nodes.map((node) => ({
-          ...node,
-          name: redact(node.name),
-          value: node.value === undefined ? undefined : redact(node.value),
-          description: node.description === undefined ? undefined : redact(node.description),
-          actions: node.actions.map(redact),
-        })) };
+        return readTree(call, args);
       },
     }),
     screenAction("my_computer_click", "Click by element from my_computer_ui_tree or by coordinates.",
-      UserComputerScreenClickSchema, (args) => "element" in args ? { kind: "click_element", ...args } : { kind: "click", ...args },
-      "For coordinates, take a full screenshot first and use its pixels. For an element, pass its element and snapshot IDs. Read the tree or take a screenshot again after acting."),
+      z.union([observed(UserComputerScreenClickSchema.options[0]), observed(UserComputerScreenClickSchema.options[1])]), (args) => "element" in args ? { kind: "click_element", ...args } : { kind: "click", ...args },
+      "For coordinates, take a full screenshot first and use its pixels. For an element, pass its element and snapshot IDs. Pass observe to see the result in the same call."),
     screenAction(USER_COMPUTER_SET_VALUE_TOOL, "Replace the text of an editable control.",
-      UserComputerSetValueSchema, (args) => ({ kind: "set_value", ...args }),
-      "Pass the element and snapshot IDs from my_computer_ui_tree. Read the tree again to check the result."),
+      observed(UserComputerSetValueSchema), (args) => ({ kind: "set_value", ...args }),
+      "Pass the element and snapshot IDs from my_computer_ui_tree. Pass observe: \"tree\" to check the result in the same call."),
     screenAction("my_computer_type", "Type text at the focused control.",
-      UserComputerScreenTypeSchema, (args) => ({ kind: "type", ...args })),
+      observed(UserComputerScreenTypeSchema), (args) => ({ kind: "type", ...args })),
     screenAction("my_computer_key", 'Press key combinations in order, for example ["ctrl+s"].',
-      UserComputerScreenKeySchema, (args) => ({ kind: "key", ...args })),
+      observed(UserComputerScreenKeySchema), (args) => ({ kind: "key", ...args })),
     screenAction("my_computer_scroll", "Scroll by dx and dy at (x, y). Positive values scroll right and down.",
-      UserComputerScreenScrollSchema, (args) => ({ kind: "scroll", ...args })),
+      observed(UserComputerScreenScrollSchema), (args) => ({ kind: "scroll", ...args })),
     screenAction("my_computer_drag", "Drag with the left button from one screenshot point to another.",
-      UserComputerScreenDragSchema, (args) => ({ kind: "drag", ...args })),
+      observed(UserComputerScreenDragSchema), (args) => ({ kind: "drag", ...args })),
     screenAction("my_computer_move_pointer", "Move the pointer to (x, y).",
-      UserComputerScreenMoveSchema, (args) => ({ kind: "move_pointer", ...args })),
+      observed(UserComputerScreenMoveSchema), (args) => ({ kind: "move_pointer", ...args })),
     defineTool({
       area: "computer",
       name: USER_COMPUTER_COMMAND_TOOL, surfaces, intent: "execute", recordsEffect: true,

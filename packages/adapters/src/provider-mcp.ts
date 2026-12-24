@@ -3,7 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
-import { USER_COMPUTER_SCREENSHOT_TOOL, A2UI_TOOLS, AGENT_RELAY_REQUEST_MAX_BYTES, AGENT_STDIO_MAX_CHUNK, HTML_RENDER_TOOL, LIST_BOT_PEERS_TOOL, OWNBOT_TOOL_NAMESPACES, SEND_BOT_MESSAGE_TOOL, SKILL_PROVIDER_RESPONSE_MAX_BYTES, SKILL_READ_TOOLS, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, UI_SHOW_TOOL, ownBotToolNamespace, storedCallTarget, type OwnBotToolNamespace, type ProviderProcess, type ProviderToolResult } from "@ownbot/adapter-kit";
+import { USER_COMPUTER_SCREENSHOT_TOOL, isUserComputerScreenAction, A2UI_TOOLS, AGENT_RELAY_REQUEST_MAX_BYTES, AGENT_STDIO_MAX_CHUNK, HTML_RENDER_TOOL, LIST_BOT_PEERS_TOOL, OWNBOT_TOOL_NAMESPACES, SEND_BOT_MESSAGE_TOOL, SKILL_PROVIDER_RESPONSE_MAX_BYTES, SKILL_READ_TOOLS, TOOL_CALL, TOOL_DESCRIBE, TOOL_SEARCH, UI_SHOW_TOOL, ownBotToolNamespace, storedCallTarget, type OwnBotToolNamespace, type ProviderProcess, type ProviderToolResult } from "@ownbot/adapter-kit";
 import type { z } from "zod";
 
 export interface ProviderMcpBridge {
@@ -117,7 +117,7 @@ export async function createProviderMcpBridge(options: {
         const result = providerMcpResult(outcome);
         const body = JSON.stringify({ jsonrpc: "2.0", id: requestId, result });
         const target = storedCallTarget({ name: params.name, arguments: JSON.stringify(params.arguments ?? {}) }).name;
-        const limit = (SKILL_READ_TOOLS.includes(target) || (target === USER_COMPUTER_SCREENSHOT_TOOL && outcome.image?.mimeType === "image/png")) ? SKILL_PROVIDER_RESPONSE_MAX_BYTES - 1024 : AGENT_STDIO_MAX_CHUNK;
+        const limit = (SKILL_READ_TOOLS.includes(target) || ((target === USER_COMPUTER_SCREENSHOT_TOOL || isUserComputerScreenAction(target)) && outcome.image?.mimeType === "image/png")) ? SKILL_PROVIDER_RESPONSE_MAX_BYTES - 1024 : AGENT_STDIO_MAX_CHUNK;
         if (Buffer.byteLength(body) <= limit) return result;
         const marker = outcome.image ? "[Image exceeds the relay limit]" : "[Output truncated]";
         return providerMcpResult({
