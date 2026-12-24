@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { pageShell, readShellMessage, tellPage } from "./page-shell";
 
 const keys = { token: "token-1", media: "media-1", bridge: "bridge-1" };
-const build = (html: string, remoteFiles = false) => pageShell({ html, remoteFiles, themeCss: ":root{}", media: undefined, withCustom: false, keys });
+const build = (html: string, remoteFiles = false) => pageShell({ html, remoteFiles, scheme: "dark", themeCss: ":root{}", media: undefined, withCustom: false, keys });
 
 test("page text cannot end the shell's script or read its message token", () => {
   const shell = build("</script><script>steal()</script>");
@@ -30,4 +30,10 @@ test("accepts only messages that carry the shell's token", () => {
   expect(send({ type: "suggest-reply", text: "Yes" }, "guess")).toBeUndefined();
   expect(readShellMessage(JSON.stringify({ type: "link", url: "https://example.com/" }), keys.token)).toBeUndefined();
   expect(readShellMessage("not json", keys.token)).toBeUndefined();
+});
+
+test("the shell takes the app's color scheme so its page frame gets no opaque backdrop", () => {
+  const shell = build("<p>Page</p>");
+  expect(shell).toContain(":root{color-scheme:dark}");
+  expect(shell).not.toContain("light dark");
 });

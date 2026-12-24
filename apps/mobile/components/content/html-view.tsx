@@ -3,7 +3,7 @@ import type { A2uiActionValue } from "@ownbot/contracts";
 import { useAui } from "@assistant-ui/react-native";
 import { uuid } from "expo";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Text, useColorScheme, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { usePageTheme } from "../../lib/appearance/theme";
 import { useBotRecords } from "../../lib/bots/queries";
@@ -22,6 +22,9 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
 }) {
   const aui = useAui();
   const theme = usePageTheme();
+  const scheme: "light" | "dark" = useColorScheme() === "dark" ? "dark" : "light";
+  const firstScheme = useRef(scheme);
+  firstScheme.current = scheme;
   const themeCss = inline ? `${theme}@layer ownbot-base{:root{background:transparent}}` : theme;
   const remoteFiles = useBotRecords().data?.find(({ id }) => id === botId)?.remoteFilesInPages === true;
   const view = useRef<WebView<object>>(null);
@@ -36,7 +39,7 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
   const page = useMemo(() => {
     if (!ready) return undefined;
     const keys = { token: uuid.v4(), media: uuid.v4(), bridge: uuid.v4() };
-    return { token: keys.token, source: { html: pageShell({ html, remoteFiles, themeCss: firstTheme.current, media, withCustom, keys }), baseUrl: "about:blank" } };
+    return { token: keys.token, source: { html: pageShell({ html, remoteFiles, scheme: firstScheme.current, themeCss: firstTheme.current, media, withCustom, keys }), baseUrl: "about:blank" } };
   }, [html, inline, media, ready, remoteFiles, revision, withCustom]);
 
   useEffect(() => setLink(undefined), [page]);

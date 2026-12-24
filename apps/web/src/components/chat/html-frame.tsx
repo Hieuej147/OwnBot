@@ -10,11 +10,14 @@ import { PageReplyContext } from "./page-reply";
 const tokens = ["background", "foreground", "card", "card-foreground", "muted", "muted-foreground", "border",
   "primary", "primary-foreground", "accent", "accent-foreground", "ring", "radius", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5"];
 
+const appScheme = () => document.documentElement.classList.contains("dark") ? "dark" : "light";
+
+// A browser paints an opaque backdrop behind a frame whose document uses another color scheme than the frame element,
+// so the element, the viewer and the bot's page all take the app's scheme. The important layered value outranks page CSS.
 function themeCss(inline = false) {
-  const root = document.documentElement;
-  const style = getComputedStyle(root);
+  const style = getComputedStyle(document.documentElement);
   const colors = tokens.map((key) => `--${key}:${style.getPropertyValue(`--${key}`)};`).join("");
-  return `@layer ownbot-base{:root{color-scheme:${root.classList.contains("dark") ? "dark" : "light"};${colors}${inline ? "background:transparent;" : ""}}}`;
+  return `@layer ownbot-base{:root{color-scheme:${appScheme()} !important;${colors}${inline ? "background:transparent;" : ""}}}`;
 }
 
 function frameKey() {
@@ -33,6 +36,7 @@ function useRemoteFilesInPages() {
 export function HtmlPreviewFrame({ title, summary, html }: HtmlPagePreview) {
   const remoteFiles = useRemoteFilesInPages();
   const frame = useRef<HTMLIFrameElement>(null);
+  const [scheme] = useState(appScheme);
   const srcDoc = useMemo(() => htmlPagePreviewDocument(html, remoteFiles, themeCss(true)), [html, remoteFiles]);
   const showPage = useCallback(() => {
     frame.current?.contentWindow?.postMessage({ html: srcDoc, preview: true }, "*");
@@ -43,8 +47,8 @@ export function HtmlPreviewFrame({ title, summary, html }: HtmlPagePreview) {
   return <figure>
     <div className="w-full" style={{ height: HTML_PREVIEW_HEIGHT }}>
       <iframe ref={frame} title={title ?? summary ?? "Page preview"} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
-        inert tabIndex={-1} referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html"
-        className="pointer-events-none block size-full border-0" style={{ backgroundColor: "transparent" }} />
+        inert tabIndex={-1} referrerPolicy="no-referrer" {...{ credentialless: "" }} src={`/html-page-viewer.html#${scheme}`}
+        className="pointer-events-none block size-full border-0" style={{ backgroundColor: "transparent", colorScheme: scheme }} />
     </div>
     <HtmlPageCaption title={title} />
   </figure>;
@@ -70,6 +74,7 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
   const remoteFiles = useRemoteFilesInPages();
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number>();
+  const [scheme] = useState(appScheme);
   const [link, setLink] = useState<string>();
   const [channel, setChannel] = useState<{ key: string; port: MessagePort }>();
   const media = usePageMedia(mediaIds, visible);
@@ -174,8 +179,8 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
     <div className={large ? "min-h-0 w-full flex-1" : "w-full"}
       style={large || unavailable ? undefined : { height: height ?? previewHeight ?? initialHeight ?? DEFAULT_PAGE_HEIGHT }}>
       {page ? <iframe ref={frame} title={title} aria-describedby={describedBy} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
-        referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html" className="block size-full border-0"
-        style={inline ? { backgroundColor: "transparent" } : undefined} />
+        referrerPolicy="no-referrer" {...{ credentialless: "" }} src={`/html-page-viewer.html#${scheme}`} className="block size-full border-0"
+        style={inline ? { backgroundColor: "transparent", colorScheme: scheme } : { colorScheme: scheme }} />
         : <p className="whitespace-pre-wrap break-words text-sm">{fallback}</p>}
     </div>
   </>;

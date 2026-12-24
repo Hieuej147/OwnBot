@@ -165,7 +165,7 @@ test("keeps Custom inside the viewer and delivers bound data updates without rel
     expect(view.container.querySelector("iframe, script")).toBeNull();
     await settled(() => setNear(true));
     const frame = view.container.querySelector("iframe")!;
-    expect(frame.getAttribute("src")).toBe("/html-page-viewer.html");
+    expect(frame.getAttribute("src")).toBe("/html-page-viewer.html#light");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("srcdoc")).toBeNull();
     const post = vi.spyOn(frame.contentWindow!, "postMessage");

@@ -200,3 +200,11 @@ test("accepts only strict height and link messages from the exact opaque frame",
     { type: "link", url: "https://username:password@example.test" }]) expect(read(data)).toBeUndefined();
   expect(read({ type: "link", url: "https://example.test/guide" })).toEqual({ type: "link", url: "https://example.test/guide" });
 });
+
+test.each(["dark", "light"])("the viewer takes the %s scheme from its frame URL, not from the system", (scheme) => {
+  expect(viewer).not.toContain("light dark");
+  const dom = new JSDOM(viewer, { url: `http://localhost/html-page-viewer.html#${scheme}`, runScripts: "dangerously" });
+  try {
+    expect(dom.window.document.documentElement.style.getPropertyValue("color-scheme")).toBe(scheme);
+  } finally { dom.window.close(); }
+});

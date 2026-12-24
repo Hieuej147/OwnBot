@@ -12,14 +12,14 @@ const inScript = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003
  * the page has no origin, cannot navigate away and cannot open a connection. `token` marks messages
  * that passed through this document, because the app's message object is also visible to the frame.
  */
-export function pageShell({ html, remoteFiles, themeCss, media, withCustom, keys }: {
-  html: string; remoteFiles: boolean; themeCss: string; media: PageMedia | undefined; withCustom: boolean;
+export function pageShell({ html, remoteFiles, scheme, themeCss, media, withCustom, keys }: {
+  html: string; remoteFiles: boolean; scheme: "light" | "dark"; themeCss: string; media: PageMedia | undefined; withCustom: boolean;
   keys: { token: string; media: string; bridge: string };
 }): string {
   const page = htmlPageDocument(html, remoteFiles, themeCss, media && keys.media, keys.bridge, withCustom);
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(remoteFiles)}">
 <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>:root{color-scheme:light dark}html,body{height:100%;margin:0;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><script>
+<style>:root{color-scheme:${scheme}}html,body{height:100%;margin:0;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><script>
 (() => {
   const token = ${inScript(keys.token)};
   const tell = (message) => window.ReactNativeWebView.postMessage(JSON.stringify({ token, message }));

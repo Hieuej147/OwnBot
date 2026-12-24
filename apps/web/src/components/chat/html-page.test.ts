@@ -99,6 +99,9 @@ test("shows a transparent inline page and opens its controls with the keyboard",
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
   await settled(() => frame.dispatchEvent(new window.Event("load")));
   expect(post.mock.lastCall?.[0].html).toContain("background:transparent");
+  // A frame whose document takes another color scheme gets an opaque backdrop: white behind light text in a dark app.
+  expect(frame.getAttribute("src")).toBe("/html-page-viewer.html#light");
+  expect(post.mock.lastCall?.[0].html).toContain("color-scheme:light !important");
 
   const options = button(section, "Page options");
   await settled(() => options.focus());
@@ -176,7 +179,7 @@ test("fetches a nearby page, responds only to its frame, and keeps the last thre
   const frame = mounted.container.querySelector("iframe")!;
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
   expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
-  expect(frame.getAttribute("src")).toBe("/html-page-viewer.html");
+  expect(frame.getAttribute("src")).toBe("/html-page-viewer.html#light");
   expect(frame.hasAttribute("srcdoc")).toBe(false);
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
   await settled(() => frame.dispatchEvent(new window.Event("load")));
