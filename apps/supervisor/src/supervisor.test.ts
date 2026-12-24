@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST } from "../../../packages/contracts/src/sandbox.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -463,6 +463,34 @@ test("switching runtimes replaces the computer and retains its workspace", async
   expect(volumes.get(names.volume)).toBe(workspace);
 });
 
+// gVisor's network stack cannot reach Docker's embedded DNS on a user-defined network.
+test("a gVisor computer finds its proxy by address and follows a new proxy address", async () => {
+  const { engine, containers } = memoryEngine();
+  const names = resourceNames(config, BOT);
+  let proxyAddress = "172.30.0.2";
+  const inspect = engine.inspectContainer.bind(engine);
+  engine.inspectContainer = async (name) => {
+    const found = await inspect(name);
+    return found && name === names.proxy ? { ...found, networks: { ...found.networks, [names.network]: proxyAddress } } : found;
+  };
+  const computers = createComputerService({ ...DESKTOP_UP, config: { ...config, runtime: "runsc" }, engine, ready: async () => true, proxyReady: async () => true });
+  const hostConfig = () => containers.get(names.container)?.spec.body.HostConfig;
+
+  const first = await computers.ensure(BOT, ensureOf(1, 1));
+  expect(hostConfig()).toHaveProperty("ExtraHosts", [`${SANDBOX_EGRESS_PROXY_HOST}:172.30.0.2`]);
+  expect(await computers.ensure(BOT, ensureOf(1, 1))).toMatchObject({ fresh: false, specHash: first.specHash });
+
+  proxyAddress = "172.30.0.9";
+  const moved = await computers.ensure(BOT, ensureOf(1, 1));
+  expect(moved).toMatchObject({ fresh: true, generation: 1 });
+  expect(moved.specHash).not.toBe(first.specHash);
+  expect(hostConfig()).toHaveProperty("ExtraHosts", [`${SANDBOX_EGRESS_PROXY_HOST}:172.30.0.9`]);
+
+  const runc = memoryEngine();
+  await service(runc.engine).ensure(BOT, ensureOf(1, 1));
+  expect(runc.containers.get(names.container)?.spec.body.HostConfig).not.toHaveProperty("ExtraHosts");
+});
+
 describe("computer isolation and resource settings", () => {
   test("masks the Codex config and saved rules while keeping its home writable", () => {
     const spec = computerSpec(config, { ...specTarget, profile: "agent", release: inspectProviderRelease("codex") });
@@ -582,7 +610,7 @@ describe("computer isolation and resource settings", () => {
     `);
     for (const [target, existing] of [[specTarget, tool], [agentTarget, agent]] as const) {
       const runc = computerSpec({ ...config, runtime: "runc" }, target);
-      const runsc = computerSpec({ ...config, runtime: "runsc" }, target);
+      const runsc = computerSpec({ ...config, runtime: "runsc" }, { ...target, proxyAddress: "172.30.0.2" });
       expect(runc.body.HostConfig.Runtime).toBe("runc");
       expect(runc.specHash).toBe(existing.specHash);
       expect(runsc.body.HostConfig.Runtime).toBe("runsc");

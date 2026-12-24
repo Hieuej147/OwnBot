@@ -365,6 +365,7 @@ export function createComputerService(options: {
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
       (staleEgress || currentProxy.labels[LABEL.egress] === proxy.policyHash);
     let proxyMs = 0;
+    let proxyAddress = proxyKept ? currentProxy.networks[names.network] : undefined;
     if (!proxyKept) {
       // Removing the old proxy closes every tunnel it carried: a revoked host is unreachable from here on.
       if (currentProxy) await engine.removeContainer(names.proxy);
@@ -378,12 +379,13 @@ export function createComputerService(options: {
         await engine.removeContainer(names.proxy);
         throw new SupervisorError("unavailable");
       }
+      proxyAddress = address;
       proxyMs = Math.round(performance.now() - proxyStart);
       logEvent({ event: "supervisor.proxy_started", botId, generation: request.generation, egressRevision: egress.revision, hosts: egress.hosts.length });
     }
 
     const spec = computerSpec(config, { ownerKey: request.ownerKey, botId, generation: request.generation,
-      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop });
+      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop, proxyAddress });
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
     const verifyMounts = async () => {
       if (providerConfig) {

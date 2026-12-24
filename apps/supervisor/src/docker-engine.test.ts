@@ -46,7 +46,7 @@ test("a runsc engine requires runsc for computers and runc for the egress proxy"
     ...proxy, body: { ...proxy.body, HostConfig: { ...(proxy.body.HostConfig as object), Runtime: "runsc" } },
   })).rejects.toBeInstanceOf(EngineUnavailableError);
   expect(createContainer).not.toHaveBeenCalled();
-  await engine.createContainer(computerSpec(selected, target));
+  await engine.createContainer(computerSpec(selected, { ...target, proxyAddress: "172.30.0.2" }));
   await engine.createContainer(proxy);
   expect(createContainer).toHaveBeenCalledTimes(2);
 });

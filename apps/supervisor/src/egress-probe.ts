@@ -76,7 +76,8 @@ export async function verifyWebAccessFirewall(
       SecurityOpt: ["no-new-privileges:true"],
       ReadonlyRootfs: true,
       Memory: 64 * 1024 * 1024,
-      PidsLimit: 32,
+      // gVisor counts its own sentry threads here; 32 failed about half its starts.
+      PidsLimit: 256,
       LogConfig: { Type: "none", Config: {} },
     },
   });

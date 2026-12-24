@@ -55,6 +55,14 @@ test("the firewall probe uses the selected computer runtime", async () => {
   }));
 });
 
+// gVisor counts its own sentry threads against the limit, and Node needs about ten more.
+test("the firewall probe leaves room for gVisor's own threads", async () => {
+  const fake = fakeDocker();
+  await createDockerEngine(fake.docker, undefined, undefined, "runsc").verifyWebAccessFirewall("bot-network", bridge, "image");
+  const body = fake.createContainer.mock.calls[0]![0] as { HostConfig: { PidsLimit: number } };
+  expect(body.HostConfig.PidsLimit).toBeGreaterThanOrEqual(256);
+});
+
 test("a slow Docker start leaves the running firewall probe its own deadline", async () => {
   vi.useFakeTimers();
   try {
