@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { CHAT_UPLOAD_NAME_HEADER, RunIdSchema } from "@ownbot/contracts";
+import { ArtifactListQuerySchema, CHAT_UPLOAD_NAME_HEADER, RunIdSchema } from "@ownbot/contracts";
 import { RequestError } from "../http/errors.ts";
 import type { createArtifactService } from "../services/artifacts.ts";
 
@@ -11,6 +11,11 @@ function artifactId(raw: string): string {
 
 export function artifactRoutes(service: ReturnType<typeof createArtifactService>): Hono {
   return new Hono()
+    .get("/", async (c) => {
+      const query = ArtifactListQuerySchema.safeParse(c.req.query());
+      if (!query.success) throw new RequestError("invalid_query");
+      return c.json(await service.list(c.get("actorId"), query.data));
+    })
     .get("/uploads/config", async (c) => c.json(await service.uploadConfig(c.get("actorId"), c.req.query("limits") !== "2")))
     .put("/uploads/:botId/:uploadId", async (c) => c.json(await service.upload(
       c.get("actorId"), artifactId(c.req.param("botId")), artifactId(c.req.param("uploadId")), {

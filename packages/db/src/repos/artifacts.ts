@@ -1,6 +1,6 @@
 import { botAccessCondition } from "./host-access.ts";
 import { randomUUID } from "node:crypto";
-import { ATTACHMENTS_MAX_COUNT, CHAT_UPLOAD_OPERATION_PREFIX, type Attachment, type RunLease, type RunScope } from "@ownbot/contracts";
+import { ATTACHMENTS_MAX_COUNT, CHAT_UPLOAD_OPERATION_PREFIX, HTML_PAGE_OPERATION_PREFIX, type Attachment, type RunLease, type RunScope } from "@ownbot/contracts";
 import { and, asc, desc, eq, getTableColumns, inArray, like, notLike, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { artifacts, bots, channels, runs, threads } from "../schema.ts";
@@ -41,6 +41,26 @@ export function listThreadArtifacts(db: Db, scope: { userId: string; threadId: s
     .from(artifacts).innerJoin(bots, eq(bots.id, artifacts.botId))
     .where(and(eq(artifacts.userId, scope.userId), eq(artifacts.sourceThreadId, scope.threadId), botAccessCondition(scope.userId)))
     .orderBy(desc(artifacts.createdAt), desc(artifacts.id));
+}
+
+/**
+ * A page of the newest version of each file the user can open, newest first, without HTML pages drawn in chats. `cursor` is the last id of the
+ * previous page; an id the user cannot see starts nothing. One more row than `limit` says another page exists.
+ */
+export function listLibraryArtifacts(db: Db, input: { userId: string; limit: number; cursor?: string; botId?: string; madeByBots: boolean }) {
+  const visible = and(
+    eq(artifacts.userId, input.userId), eq(artifacts.pendingChatUpload, false), botAccessCondition(input.userId),
+    input.botId ? eq(artifacts.botId, input.botId) : undefined,
+    // Pages a bot drew in a chat stay with their message.
+    notLike(artifacts.operationKey, `${HTML_PAGE_OPERATION_PREFIX}%`),
+    input.madeByBots ? notLike(artifacts.operationKey, `${CHAT_UPLOAD_OPERATION_PREFIX}%`) : undefined,
+    sql`not exists (select 1 from artifacts newer where newer.family_id = ${artifacts.familyId} and newer.version > ${artifacts.version})`,
+  );
+  const after = input.cursor ? sql`(${artifacts.createdAt}, ${artifacts.id}) < (
+    select last.created_at, last.id from artifacts last where last.id = ${input.cursor} and last.user_id = ${input.userId}
+  )` : undefined;
+  return db.select({ ...getTableColumns(artifacts) }).from(artifacts).innerJoin(bots, eq(bots.id, artifacts.botId))
+    .where(and(visible, after)).orderBy(desc(artifacts.createdAt), desc(artifacts.id)).limit(input.limit + 1);
 }
 
 export type ArtifactVersionInput = {

@@ -102,3 +102,27 @@ export const ArtifactSummarySchema = z.object({
   source: z.object({ threadId: z.string().uuid(), runId: z.string().uuid() }).nullable(),
   createdAt: z.string().datetime(),
 }).strict();
+
+/** One page of the file library: the newest version of each file, newest first. */
+export const ArtifactListQuerySchema = z.object({
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(60),
+  botId: z.string().uuid().optional(),
+  /** Leaves out the files people attached themselves. */
+  madeByBots: z.enum(["true", "false"]).transform((value) => value === "true").default("false"),
+}).strict();
+export type ArtifactListQuery = z.infer<typeof ArtifactListQuerySchema>;
+
+export const LibraryFileSchema = ArtifactSummarySchema.extend({
+  versionCount: z.number().int().positive(),
+  /** A person attached it in a chat; otherwise a bot made it. */
+  uploaded: z.boolean(),
+}).strict();
+export type LibraryFile = z.infer<typeof LibraryFileSchema>;
+
+export const ArtifactListSchema = z.object({
+  files: z.array(LibraryFileSchema),
+  /** The id to pass as `cursor` for the next page; null on the last page. */
+  nextCursor: z.string().uuid().nullable(),
+}).strict();
+export type ArtifactList = z.infer<typeof ArtifactListSchema>;

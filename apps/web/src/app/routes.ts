@@ -2,7 +2,7 @@
 import { AUDIT_OUTCOMES, AUDIT_VIEWS, INITIATOR_KINDS, MOBILE_SIGN_IN_PAGE, MessageIdSchema, MobileSignInFlowSchema, ProviderIdSchema, type AuditQuery, type ProviderId } from "@ownbot/contracts";
 export const paths = {
   root: "/", botChat: "/b/:botId", newChat: "/c/new", chat: "/c/:threadId", bots: "/bots", bot: "/bots/:botId", botSection: "/bots/:botId/:section",
-  tasks: "/tasks", task: "/tasks/:taskId",
+  tasks: "/tasks", task: "/tasks/:taskId", files: "/files",
   groups: "/groups", group: "/groups/:channelId",
   settings: "/settings", settingsSection: "/settings/:section", adminSection: "/settings/host/:section", missing: "*",
 } as const;
