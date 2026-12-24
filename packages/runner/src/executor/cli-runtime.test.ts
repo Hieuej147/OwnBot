@@ -148,6 +148,36 @@ test.each([
 });
 
 test.each([
+  { args: { actions: [{ kind: "fill_secret", ref: "e3", secret: "demo_login", field: "Password" }] }, runs: true },
+  { args: { actions: [{ kind: "fill_secret", ref: "e3", secret: "demo_login", field: "Password" }, { kind: "fill", ref: "e4", text: "token=abcdef123456" }] }, runs: false },
+  { args: { actions: [{ kind: "fill", ref: "e4", secret: "hunter2" }] }, runs: false },
+])("a CLI browser action names a saved website login without being refused as a credential ($runs)", async ({ args, runs }) => {
+  let result: ProviderToolResult | undefined;
+  const execute = vi.fn(async () => ({ ok: true }));
+  const runtime = createCliRuntime({
+    provider: "codex",
+    start: async ({ tools }) => ({
+      async *turn() {
+        result = await tools.call("browser_act", args);
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: {
+      tools: [{ name: "browser_act", description: "Act", inputSchema: z.object({}).passthrough(), execute }],
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(),
+    } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
+  }, async () => {});
+  expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
+  expect(result!.error).toBe(!runs);
+  if (!runs) expect(result!.text).toContain("Tool arguments refused.");
+});
+
+test.each([
   { answer: "done_by_person", isError: false, message: "The person did this themselves" },
   { answer: null, isError: true, message: "The person chose not to do this" },
 ] as const)("a built-in CLI hand-off reports the person's answer ($answer)", async ({ answer, isError, message }) => {
