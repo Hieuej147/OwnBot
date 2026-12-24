@@ -27,11 +27,8 @@ export function TaskPage({ id }: { id: string }) {
   const wide = useMediaQuery("(min-width: 1024px)");
   const [details, setDetails] = useState(false);
   const panel = useTaskSidePanel(setDetails);
-  const { setFiles, setActive } = panel;
-  useEffect(() => {
-    setFiles([]);
-    setActive(null);
-  }, [id, setFiles, setActive]);
+  const { reset } = panel;
+  useEffect(() => reset(), [id, reset]);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
   const action = useTaskAction();
