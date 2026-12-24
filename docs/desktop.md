@@ -77,14 +77,22 @@ Background commands can run after the chat turn finishes, for up to 12 hours. Th
 
 Screen access uses the Wayland Screenshot, RemoteDesktop, and ScreenCast portals. The target is KDE Plasma 6.8 with xdg-desktop-portal 1.22. Give the bot **Can use my computer**, turn on computer sharing in the tray, and ask in a chat or address the bot directly in a group. A bot can inspect the screenshot and click, double-click, type, press key combinations, scroll, drag, or move the pointer. Pointer moves and drags follow a curved path once the bot has positioned the pointer. The bot pauses briefly between clicks, keystrokes, and scroll increments.
 
-A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit from 640 to 1568 pixels or capture a region at higher detail for small text. Screen input always uses coordinates from the latest full screenshot.
+A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit from 640 to 1568 pixels or capture a region at higher detail for small text. Coordinate input uses the latest full screenshot.
 
 | Tool | What it does |
 | --- | --- |
 | `my_computer_windows` | List up to 100 top-level windows across all monitors, with their titles, app names, monitor names, and active and minimized states. |
 | `my_computer_activate_window` | Use an ID from the list to restore a minimized window and bring it to the front. |
+| `my_computer_ui_tree` | Read controls from a window by ID, or from the active window. Pass `nextCursor` as `cursor` to keep reading. |
+| `my_computer_click` | Click using screenshot coordinates or an element and snapshot from the tree. |
+| `my_computer_set_value` | Replace text in an editable control using its element and snapshot. |
+| `my_computer_type` | Type into the focused control. |
 
-Window tools require KDE Plasma Wayland and use the same screen control session and approval. A bot can list windows, activate the one it needs, and take a fresh screenshot. The window list includes titles from every monitor and can appear in the chat's tool card.
+Listing and activating windows requires KDE Plasma Wayland and uses the screen control session and approval. A bot can list windows, activate the one it needs, and take a fresh screenshot. The window list includes titles from every monitor and can appear in the chat's tool card.
+
+Reading app controls on KDE Plasma Wayland starts off. To enable it, select **Let bots read app controls** in the OwnBot tray and confirm. While this is on, bots with computer access can read text and controls from every open app and window, including messages and accounts, across all monitors. Each call reads one window, and the result becomes part of the chat's tool history. The desktop enables AT-SPI accessibility while this setting is on and restores the previous system setting when you turn it off or quit OwnBot. Apps already open may need a restart. The available controls and bounds depend on what each app exposes through AT-SPI.
+
+Element clicks and text replacements use the same screen approval, control session, and takeover as other input. Clicks use the app's accessibility action when available. A pointer fallback requires a visible target inside the shared monitor. If the snapshot has expired or the target changed, the bot needs to read the tree again. When AT-SPI identifies a password field as the target of a text replacement or the focus of a typing action, OwnBot ends screen control and asks you to enter the password yourself. The tree can still include password fields.
 
 The first capture can show a KDE permission dialog. OwnBot Desktop posts a notification after taking the screenshot. Only the bot sees the screenshot. OwnBot does not show it in the chat or save it as a file. Audit records store screen actions, coordinates, key names, and typed character counts.
 

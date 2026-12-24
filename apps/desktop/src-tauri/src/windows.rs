@@ -42,7 +42,9 @@ pub(crate) enum Operation {
     Activate(String),
 }
 
-fn deserialize_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub(crate) fn deserialize_id<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
     let id = String::deserialize(deserializer)?;
     if id.len() == 36
         && id.bytes().enumerate().all(|(i, byte)| match i {
@@ -75,7 +77,7 @@ pub(crate) fn supported() -> Result<(), FileError> {
     )
 }
 
-fn clean_text(text: &str, max: usize) -> String {
+pub(crate) fn clean_text(text: &str, max: usize) -> String {
     text.chars()
         .filter(|c| {
             !c.is_control()
@@ -90,6 +92,7 @@ fn clean_text(text: &str, max: usize) -> String {
 enum Reply {
     Listed { windows: Vec<Window> },
     Activated,
+    Located { window: WindowLocation },
     Missing,
     Failed,
 }
@@ -111,6 +114,45 @@ fn parse_reply(operation: Operation, json: &str) -> Result<Frame, FileError> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WindowLocation {
+    #[serde(deserialize_with = "deserialize_id")]
+    pub id: String,
+    pub title: String,
+    pub pid: u32,
+    pub active: bool,
+    pub frame: WindowRect,
+    pub client: WindowRect,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WindowRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl WindowRect {
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+pub(super) async fn locate(id: Option<&str>) -> Result<WindowLocation, FileError> {
+    supported()?;
+    let result = timeout(SCRIPT_TIMEOUT, kwin_script(id, true))
+        .await
+        .map_err(|_| FileError::Timeout)??;
+    match serde_json::from_str(&result) {
+        Ok(Reply::Located { window }) if window.pid != 0 => Ok(window),
+        Ok(Reply::Missing) => Err(FileError::WindowNotFound),
+        _ => Err(FileError::WindowsFailed),
+    }
+}
+
 const SCRIPT: &str = r#"
     function windowId(w) {
         const id = String(w.internalId || w.uuid || "").replace(/^\{|\}$/g, "").toLowerCase();
@@ -123,12 +165,24 @@ const SCRIPT: &str = r#"
         const clean = String(value || "").replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/gu, "");
         return Array.from(clean).slice(0, max).join("");
     }
+    function rect(value) {
+        return { x: value.x, y: value.y, width: value.width, height: value.height };
+    }
     function send(reply) {
         callDBus(destination, "/OwnBot/Windows", "org.ownbot.Windows", "Result", JSON.stringify(reply));
     }
     try {
         const all = workspace.windowList();
-        if (target === null) {
+        if (lookup) {
+            const w = target === null ? workspace.activeWindow : all.find(w => windowId(w) === target);
+            if (!w || !topLevel(w) || !windowId(w)) {
+                send({ status: "missing" });
+                return;
+            }
+            send({ status: "located", window: { id: windowId(w), title: text(w.caption, 200),
+                pid: w.pid, active: w === workspace.activeWindow,
+                frame: rect(w.frameGeometry), client: rect(w.clientGeometry || w.frameGeometry) } });
+        } else if (target === null) {
             const windows = [];
             for (let i = 0; i < all.length && windows.length < 100; i++) {
                 const w = all[i];
@@ -237,7 +291,7 @@ impl Drop for LoadedScript {
     }
 }
 
-async fn kwin_script(target: Option<&str>) -> Result<String, FileError> {
+async fn kwin_script(target: Option<&str>, lookup: bool) -> Result<String, FileError> {
     let connection = Connection::session()
         .await
         .map_err(|_| FileError::WindowsFailed)?;
@@ -260,7 +314,7 @@ async fn kwin_script(target: Option<&str>) -> Result<String, FileError> {
             Callback {
                 kwin: kwin.clone(),
                 reply: Mutex::new(Some(sender)),
-                activation: target.is_some(),
+                activation: target.is_some() && !lookup,
             },
         )
         .await
@@ -275,7 +329,7 @@ async fn kwin_script(target: Option<&str>) -> Result<String, FileError> {
     let file = ScriptFile(directory);
     let path = file.0.join("windows.js");
     let source = format!(
-        "(function () {{ const destination = {}; const target = {}; {SCRIPT} }})();",
+        "(function () {{ const destination = {}; const target = {}; const lookup = {lookup}; {SCRIPT} }})();",
         serde_json::to_string(destination.as_str()).map_err(|_| FileError::WindowsFailed)?,
         serde_json::to_string(&target).map_err(|_| FileError::WindowsFailed)?,
     );
@@ -321,7 +375,7 @@ pub(crate) async fn perform(operation: Operation) -> Result<Frame, FileError> {
         Operation::List => None,
         Operation::Activate(id) => Some(id.as_str()),
     };
-    let json = timeout(SCRIPT_TIMEOUT, kwin_script(target))
+    let json = timeout(SCRIPT_TIMEOUT, kwin_script(target, false))
         .await
         .map_err(|_| FileError::Timeout)??;
     parse_reply(operation, &json)

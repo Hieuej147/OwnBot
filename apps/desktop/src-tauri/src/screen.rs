@@ -1,6 +1,11 @@
+mod accessibility;
+mod driver;
 mod idle;
 mod input;
 mod portal;
+mod tree;
+
+pub(crate) use tree::{Page as UiTreePage, Request as UiTreeRequest};
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -10,7 +15,8 @@ use std::{
     },
 };
 
-use input::{Control, IdleSource, InputPortal, RealTime};
+use driver::{ComputerDriver, LinuxDriver};
+use input::{Control, IdleSource, InputPortal};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
@@ -107,6 +113,15 @@ enum Action {
         button: Option<Button>,
         #[serde(skip_serializing_if = "Option::is_none")]
         double: Option<bool>,
+    },
+    ClickElement {
+        element: String,
+        snapshot: String,
+    },
+    SetValue {
+        element: String,
+        snapshot: String,
+        text: String,
     },
     Type {
         text: String,
@@ -324,6 +339,7 @@ pub(crate) struct Screen {
     runs: Mutex<Runs>,
     current: AsyncMutex<Option<Active>>,
     active: AtomicBool,
+    driver: LinuxDriver,
 }
 
 impl Screen {
@@ -381,6 +397,7 @@ fn notice(app: &AppHandle, message: &str) {
 
 pub(crate) fn stop(app: &AppHandle) {
     let state = app.state::<Desktop>();
+    state.screen.driver.accessibility.clear();
     for run in state.screen.runs.lock().unwrap().0.values() {
         run.stop(Reason::Stopped);
     }
@@ -646,7 +663,11 @@ pub(crate) async fn capture(
         if crop.is_some() && *run.image_output.lock().unwrap() != Some(selected) {
             return Err(FileError::InvalidData);
         }
-        let (png, geometry) = portal::capture(layout, selected, max_size, crop).await?;
+        let (png, geometry) = state
+            .screen
+            .driver
+            .capture(layout, selected, max_size, crop)
+            .await?;
         for (seq, bytes) in png.chunks(files::CHUNK).enumerate() {
             progress(
                 rx,
@@ -761,8 +782,82 @@ enum ControlOperation {
 }
 
 enum PreparedControl {
-    Input(Geometry, Vec<input::Step>),
+    Input(driver::Input),
     Window(windows::Operation),
+}
+
+fn prepare_input(action: Action, run: &Run) -> Result<driver::Input, FileError> {
+    let (element, snapshot, text) = match action {
+        Action::ClickElement { element, snapshot } => (element, snapshot, None),
+        Action::SetValue {
+            element,
+            snapshot,
+            text,
+        } => {
+            if !input::valid_text(&text) {
+                return Err(FileError::InvalidData);
+            }
+            (element, snapshot, Some(text))
+        }
+        action => {
+            let geometry = run.geometry.lock().unwrap().ok_or(FileError::InvalidData)?;
+            let typing = matches!(action, Action::Type { .. });
+            return Ok(driver::Input::Portal {
+                geometry,
+                steps: action.steps(geometry)?,
+                typing,
+            });
+        }
+    };
+    let valid = |token: &str| {
+        token.len() == 32
+            && token
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !valid(&element) || !valid(&snapshot) {
+        return Err(FileError::InvalidData);
+    }
+    Ok(driver::Input::Element {
+        element,
+        snapshot,
+        text,
+    })
+}
+
+pub(crate) async fn ui_tree(
+    app: &AppHandle,
+    request: UiTreeRequest,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<Frame, FileError> {
+    let state = app.state::<Desktop>();
+    tokio::select! {
+        biased;
+        _ = cancelled => Err(FileError::Denied),
+        page = state.screen.driver.ui_tree(request) => page.map(Frame::UiTree),
+    }
+}
+
+pub(crate) async fn set_read_app_controls(app: &AppHandle, enabled: bool) -> Result<(), FileError> {
+    let state = app.state::<Desktop>();
+    let accessibility = &state.screen.driver.accessibility;
+    if enabled {
+        accessibility.enable().await
+    } else {
+        if state.screen.active() {
+            stop(app);
+        }
+        accessibility.disable().await
+    }
+}
+
+pub(crate) async fn restore_app_controls_at_exit(app: &AppHandle) {
+    app.state::<Desktop>()
+        .screen
+        .driver
+        .accessibility
+        .shutdown()
+        .await;
 }
 
 async fn with_control(
@@ -799,12 +894,18 @@ async fn with_control(
         let _screen_slot = run.screen_slot.lock().await;
         // Validate all action arguments before asking or emitting any input.
         let prepared = match operation {
-            ControlOperation::Input(action) => {
-                let geometry = run.geometry.lock().unwrap().ok_or(FileError::InvalidData)?;
-                PreparedControl::Input(geometry, action.steps(geometry)?)
-            }
+            ControlOperation::Input(action) => PreparedControl::Input(prepare_input(action, &run)?),
             ControlOperation::Window(operation) => PreparedControl::Window(operation),
         };
+        if let PreparedControl::Input(driver::Input::Element {
+            element, snapshot, ..
+        }) = &prepared
+        {
+            screen
+                .driver
+                .accessibility
+                .check_target(&consent.run_id, snapshot, element)?;
+        }
         let mut seq = 0;
         let opened = current.is_none();
         let mut chosen = None;
@@ -825,7 +926,7 @@ async fn with_control(
         }
         open_control(app, &run, &mut current, &mut opening, chosen).await?;
         let control = &mut current.as_mut().unwrap().control;
-        if let PreparedControl::Input(geometry, _) = &prepared {
+        if let PreparedControl::Input(driver::Input::Portal { geometry, .. }) = &prepared {
             if *run.image_output.lock().unwrap() != Some(control.portal.output)
                 || !geometry.agrees_with(control.portal.area)
             {
@@ -849,14 +950,10 @@ async fn with_control(
         )
         .await?;
         match prepared {
-            PreparedControl::Input(geometry, steps) => {
-                let area = control.portal.area;
-                control
-                    .perform(steps, geometry, area, &mut RealTime)
-                    .await?;
-                Ok(Frame::ScreenInput)
+            PreparedControl::Input(input) => {
+                screen.driver.input(control, &consent.run_id, input).await
             }
-            PreparedControl::Window(operation) => windows::perform(operation).await,
+            PreparedControl::Window(operation) => screen.driver.windows(operation).await,
         }
     };
     let result = tokio::select! {
@@ -869,7 +966,10 @@ async fn with_control(
         portal.close().await;
     }
     if let Err(error) = result.as_ref() {
-        if !matches!(error, FileError::InvalidData | FileError::WindowNotFound) {
+        if !matches!(
+            error,
+            FileError::InvalidData | FileError::WindowNotFound | FileError::UiStale
+        ) {
             run.stop(match error {
                 FileError::PortalDenied => Reason::PortalDenied,
                 FileError::PortalUnavailable => Reason::PortalUnavailable,
@@ -884,7 +984,7 @@ async fn with_control(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use input::{keysym, Step};
+    use input::{keysym, RealTime, Step};
 
     fn geometry() -> Geometry {
         Geometry {
@@ -893,6 +993,28 @@ mod tests {
             screen_width: 2560,
             screen_height: 1440,
         }
+    }
+
+    #[test]
+    fn element_input_requires_snapshot_tokens_and_no_screenshot() {
+        let run = Run::default();
+        assert!(matches!(
+            prepare_input(
+                Action::SetValue { element: "a".repeat(32), snapshot: "b".repeat(32), text: String::new() },
+                &run
+            ),
+            Ok(driver::Input::Element { text: Some(text), .. }) if text.is_empty()
+        ));
+        assert!(matches!(
+            prepare_input(
+                Action::ClickElement {
+                    element: "a".into(),
+                    snapshot: "b".repeat(32)
+                },
+                &run
+            ),
+            Err(FileError::InvalidData)
+        ));
     }
 
     #[test]

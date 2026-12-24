@@ -4,6 +4,7 @@ use tauri::{
     AppHandle, Manager,
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::{computer, window, Desktop};
@@ -15,6 +16,7 @@ struct TrayItems {
     computer_status: MenuItem<tauri::Wry>,
     screen_status: MenuItem<tauri::Wry>,
     computer_enabled: CheckMenuItem<tauri::Wry>,
+    read_app_controls: CheckMenuItem<tauri::Wry>,
     computer_stop: MenuItem<tauri::Wry>,
     background_count: MenuItem<tauri::Wry>,
     background_stop: MenuItem<tauri::Wry>,
@@ -69,6 +71,14 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         None::<&str>,
     )?;
     let screen_status = item(app, "screen-status", "Screen control: inactive", false)?;
+    let read_app_controls = CheckMenuItem::with_id(
+        app,
+        "read-app-controls",
+        "Let bots read app controls",
+        !config.read_app_controls,
+        config.read_app_controls,
+        None::<&str>,
+    )?;
     let computer_stop = item(app, "computer-stop", "Stop bots now", false)?;
     let background_count = item(app, "background-count", "Running bot commands: 0", false)?;
     let background_stop = item(app, "background-stop", "Stop all", false)?;
@@ -86,6 +96,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
             &computer_status,
             &screen_status,
             &computer_enabled,
+            &read_app_controls,
             &computer_stop,
             &background_count,
             &background_stop,
@@ -106,6 +117,7 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
                 app.state::<Desktop>().sign_out.notify_one()
             }
             "computer-enabled" => computer::toggle(app),
+            "read-app-controls" => toggle_app_controls(app),
             "computer-stop" => computer::turn_off(app),
             "background-stop" => app.state::<Desktop>().commands.background.stop_all(),
             "autostart" => toggle_autostart(app),
@@ -131,11 +143,73 @@ pub(crate) fn setup(app: &AppHandle, shortcut_available: bool) -> tauri::Result<
         computer_status,
         screen_status,
         computer_enabled,
+        read_app_controls,
         computer_stop,
         background_count,
         background_stop,
     });
+    if config.read_app_controls {
+        apply_app_controls(app.clone(), true, false);
+    }
     Ok(())
+}
+
+fn toggle_app_controls(app: &AppHandle) {
+    let enabled = app.state::<Desktop>().config.get().read_app_controls;
+    let items = app.state::<TrayItems>();
+    let _ = items.read_app_controls.set_checked(enabled);
+    let _ = items.read_app_controls.set_enabled(false);
+    if enabled {
+        apply_app_controls(app.clone(), false, true);
+        return;
+    }
+    let mut confirmation = app.dialog()
+        .message("While this is on, bots with access to this computer can read the text and controls of every open app and window, including messages and accounts. Apps you already have open may need to be restarted to expose their controls.")
+        .title("Let bots read app controls?")
+        .buttons(MessageDialogButtons::OkCancelCustom("Allow".into(), "Cancel".into()));
+    if let Some(parent) = window::main(app) {
+        confirmation = confirmation.parent(&parent);
+    }
+    let app = app.clone();
+    confirmation.show(move |allowed| {
+        if allowed {
+            apply_app_controls(app, true, true);
+        } else {
+            let _ = app.state::<TrayItems>().read_app_controls.set_enabled(true);
+        }
+    });
+}
+
+fn apply_app_controls(app: AppHandle, enabled: bool, save: bool) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<Desktop>();
+        let result = crate::screen::set_read_app_controls(&app, enabled).await;
+        let mut checked = state.config.get().read_app_controls;
+        let saved = !save
+            || ((result.is_ok() || !enabled)
+                && state
+                    .config
+                    .change(|config| config.read_app_controls = enabled)
+                    .is_ok());
+        if result.is_ok() && saved {
+            checked = enabled;
+        } else {
+            if enabled {
+                let _ = crate::screen::set_read_app_controls(&app, false).await;
+            }
+            if !enabled && saved {
+                checked = false;
+            }
+            app.dialog()
+                .message("OwnBot could not change the app controls setting.")
+                .show(|_| {});
+        }
+        let _ = app
+            .state::<TrayItems>()
+            .read_app_controls
+            .set_checked(checked);
+        let _ = app.state::<TrayItems>().read_app_controls.set_enabled(true);
+    });
 }
 
 fn item(

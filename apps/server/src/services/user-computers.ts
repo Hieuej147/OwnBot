@@ -142,7 +142,7 @@ export function createUserComputerService(db: Db, sockets?: ComputerConnections)
           const desktopRequest = request.type === "command.output" || request.type === "command.stop"
             ? { ...request, owner }
             : usesUserComputerScreenControl(request) || request.type === "screen.capture" ? { ...request, ...screenGrant!, runId: scope.runId }
-            : request;
+            : request.type === "screen.ui_tree" ? { ...request, runId: scope.runId } : request;
           for await (const frame of connection.request(desktopRequest, signal, tracked)) {
             if (frame.type === "data") {
               bytes += Buffer.from(frame.chunk, "base64").length;

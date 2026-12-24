@@ -1,4 +1,4 @@
-import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_WINDOWS_TOOL, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
+import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_WINDOWS_TOOL, USER_COMPUTER_UI_TREE_TOOL, UserComputerUiNodesSchema, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { isPlacedVisual } from "./placed-visual";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -100,7 +100,7 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL ||
     target === USER_COMPUTER_COMMAND_TOOL || target === USER_COMPUTER_SCREENSHOT_TOOL ||
-    target === USER_COMPUTER_WINDOWS_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
+    target === USER_COMPUTER_WINDOWS_TOOL || target === USER_COMPUTER_UI_TREE_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
     || part.messages?.some((message) => message.status?.type === "requires-action" ||
       (message.role === "assistant" && message.content.some((child) =>
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
@@ -590,6 +590,8 @@ const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = 
 function screenActionSummary(result: Record<string, unknown> | undefined) {
   const coordinates = textArg(result, "screenCoordinates");
   switch (result?.screenAction) {
+    case "click_element": return "Clicked an app control";
+    case "set_value": return "Set control text";
     case "click": return `Clicked at ${coordinates}`;
     case "type": {
       const count = textArg(result, "characterCount");
@@ -651,7 +653,9 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const destination = target === "my_computer_move" ? textArg(commandArgs, "target") : undefined;
   const fileResult = USER_COMPUTER_TOOLS.includes(target) ? computerResult(result) : undefined;
   const windows = target === USER_COMPUTER_WINDOWS_TOOL ? UserComputerWindowsSchema.safeParse(fileResult?.windows).data : undefined;
-  const screenSummary = screenInput ? screenActionSummary(fileResult) : undefined;
+  const controls = target === USER_COMPUTER_UI_TREE_TOOL ? UserComputerUiNodesSchema.safeParse(fileResult?.nodes).data : undefined;
+  const screenSummary = controls ? `Read ${controls.length} app ${controls.length === 1 ? "control" : "controls"}`
+    : screenInput ? screenActionSummary(fileResult) : undefined;
   const message = useAuiState((state) => state.message);
   const turn = useContext(TurnStepsContext)?.byMessage.get(message.id)?.turn;
   const screenRunActive = turn ? turn.running || turn.waiting : message.status?.type === "running";
@@ -748,6 +752,12 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
               </li>)}
             </ul>
             </>
+          ) : controls ? (
+            <ul className="mt-1 max-h-40 space-y-1 overflow-auto break-words text-xs">
+              {controls.map(({ element, name, role }) => <li key={element}>
+                {name ? <>{name} <span className="text-muted-foreground">({role})</span></> : role}
+              </li>)}
+            </ul>
           ) : <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">
             {toolResultText(part.result)}
           </pre>}
@@ -765,7 +775,7 @@ function computerResult(value: unknown) {
     bytes?: number; sizeBytes?: number; count?: number; diff?: string; processId?: string; background?: boolean; running?: boolean;
     artifact?: unknown; screenAction?: string; screenCoordinates?: string; screenKeys?: string;
     characterCount?: string; screenState?: string; screenReason?: string; screenOpened?: boolean;
-    windows?: unknown;
+    windows?: unknown; nodes?: unknown;
   } : undefined;
 }
 
@@ -864,6 +874,8 @@ export const toolCards = {
     my_computer_activate_window: StepCard,
     my_computer_click: StepCard,
     my_computer_type: StepCard,
+    my_computer_ui_tree: StepCard,
+    my_computer_set_value: StepCard,
     my_computer_key: StepCard,
     my_computer_scroll: StepCard,
     my_computer_drag: StepCard,

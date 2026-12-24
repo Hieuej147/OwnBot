@@ -447,12 +447,12 @@ test.each(["api", "cli", "remote"])("%s keeps eligible deferred tools callable t
   expect([...group.offered]).toEqual(expect.arrayContaining(["channel_history", "channel_assign", "channel_reply"]));
 });
 
-test("a computer grant exposes five direct tools and indexes all actions together", async () => {
+test("a computer grant exposes six direct tools and indexes all actions together", async () => {
   const base = createToolRegistry({ attachments: { store: {}, sandbox: {} } as never });
   const at = runTools({ base, connectors: [], policy: allow, initiator: "person", hasLease: true,
     channelTask: false, userComputer: { id: "computer", gateway: {} as never } });
   expect([...at.offered].filter((name) => name.startsWith("my_computer_")).sort()).toEqual([
-    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_windows",
+    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_ui_tree", "my_computer_windows",
   ]);
   expect(await browse(at, TOOL_SEARCH, { group: "computer" })).toEqual({
     group: "computer", names: [...USER_COMPUTER_TOOLS].sort(),
