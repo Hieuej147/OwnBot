@@ -272,6 +272,7 @@ test.each(ProviderIdSchema.options)("%s is told to draw explanations with html_r
   const both = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
   expect(both).toContain("Data to read or compare goes in ui_show");
   expect(both).toContain("Ideas to understand or play with go in html_render");
+  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("A follow_up action carries the person's next question in context.question");
   expect(instructions).not.toContain("Pick the visual by its job");
 });
 

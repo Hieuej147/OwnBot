@@ -136,6 +136,48 @@ export const uiShowHelp = {
       },
     ] satisfies A2uiComposition[],
   },
+  patterns: {
+    guidance: "Lead with the conclusion in an Alert or h3 Text, then the detail. Pick the recipe that fits the intent and adapt it to the real data. When natural next questions exist, end with up to three borderless Buttons whose label is the question, with action name follow_up and context {question}. The label becomes the person's message.",
+    decision: "Alert with the verdict, Table of the options, Badge on the pick, follow-up Buttons.",
+    howTo: "Steps for the order, a Collapsible per step for detail, Code for commands.",
+    research: "Alert with the answer, Stats for key figures, Table of evidence (claim, source, date), Links to the sources.",
+    status: "Stats grid, Progress, and an Alert for each problem.",
+    progress: "For long work, show Steps and Progress once, then ui_update the same surface as steps finish instead of sending new messages.",
+    media: "Grid of Image, Video, or AudioPlayer blocks, each with a caption Text.",
+    practice: "A ChoicePicker per question and a Check answers Button; explain the results in your reply.",
+    examples: [
+      {
+        components: [
+          { id: "root", component: "Column", children: ["verdict", "options", "pick", "next"] },
+          { id: "verdict", component: "Alert", tone: "success", title: "Pick the Library", text: "It is open latest and has quiet rooms." },
+          { id: "options", component: "Table", data: { path: "/options" } },
+          { id: "pick", component: "Badge", label: "Best for evening study: Library" },
+          { id: "next", component: "Row", wrap: true, children: ["askRooms", "askWeekend"] },
+          { id: "askRooms", component: "Button", variant: "borderless", child: "askRoomsLabel",
+            action: { event: { name: "follow_up", context: { question: "How do I book a quiet room?" } } } },
+          { id: "askRoomsLabel", component: "Text", text: "How do I book a quiet room?" },
+          { id: "askWeekend", component: "Button", variant: "borderless", child: "askWeekendLabel",
+            action: { event: { name: "follow_up", context: { question: "Which one is open on Sunday?" } } } },
+          { id: "askWeekendLabel", component: "Text", text: "Which one is open on Sunday?" },
+        ],
+        data: { options: { title: "Study places", columns: ["Closes", "Quiet rooms"], items: [
+          { label: "Library", values: ["21:00", "Yes"] }, { label: "Café", values: ["18:00", "No"] },
+        ] } },
+        summary: "The library closes at 21:00 and has quiet rooms, so it is the best place for evening study.",
+      },
+      {
+        components: [
+          { id: "root", component: "Column", children: ["overall", "steps"] },
+          { id: "overall", component: "Progress", label: "Moving files", value: { path: "/percent" } },
+          { id: "steps", component: "Steps", items: { path: "/steps" } },
+        ],
+        data: { percent: 50, steps: [
+          { label: "Copy files", status: "done" }, { label: "Check copies", status: "current" }, { label: "Remove originals", status: "todo" },
+        ] },
+        summary: "Files are copied; checking the copies now.",
+      },
+    ] satisfies A2uiComposition[],
+  },
   htmlRender: {
     guidance: "HTML pages and Custom blocks inherit the live chat theme. Your CSS takes precedence. In a click handler, ownbot.suggestReply(text) can fill and focus an empty composer (1–2000 characters, once per second). The person sends the draft. To replace a page in this thread, add replace: {surfaceId, expectedRevision} to html_render using its latest receipt.",
     example: { title: "Next step", summary: "You can ask for a breakdown.",

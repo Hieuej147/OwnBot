@@ -293,6 +293,17 @@ test("stages a composed surface with independent v0.9 component and model operat
   }
 });
 
+test("every documented pattern example is a valid composition and follow-up Buttons carry their question", () => {
+  for (const example of uiShowHelp.patterns.examples) {
+    expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(example))).not.toBeNull();
+  }
+  const nodes: { component: string; action?: { event?: unknown } }[] = [];
+  for (const example of uiShowHelp.patterns.examples) nodes.push(...example.components);
+  const followUps = nodes.flatMap((node) => node.component === "Button" && node.action?.event ? [node.action.event] : []);
+  expect(followUps.length).toBeGreaterThan(0);
+  for (const event of followUps) expect(event).toMatchObject({ name: "follow_up", context: { question: expect.any(String) } });
+});
+
 test("checks revision and ownership and validates the resulting surface before staging an update", async () => {
   const ui = run();
   const showCall = crypto.randomUUID();
