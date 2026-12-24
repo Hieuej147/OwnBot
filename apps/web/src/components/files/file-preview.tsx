@@ -1,10 +1,15 @@
 import { TextMessagePartProvider } from "@assistant-ui/react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { isFilePreviewOfficeType, type FilePreviewOfficeType } from "@ownbot/contracts";
 import { IconDownload } from "@tabler/icons-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { fileCodeLanguage } from "../../lib/files/code-preview";
 import { delimitedPreview, fetchFilePreview, fileSize } from "../../lib/files/preview";
 import MarkdownText from "../chat/markdown-text";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
+import { CodePreview } from "./code-preview";
+
+const OfficePreview = lazy(() => import("./office-preview"));
 
 interface PreviewFile {
   name: string;
@@ -15,7 +20,9 @@ interface PreviewFile {
 
 type LoadedPreview = Awaited<ReturnType<typeof fetchFilePreview>>;
 type MediaPreview = Omit<Extract<LoadedPreview, { kind: "media" }>, "bytes"> & { url: string };
-type Preview = Exclude<LoadedPreview, { kind: "media" }> | MediaPreview | { kind: "loading" | "error" | "pdf_unavailable"; sizeBytes?: number };
+type Preview = Exclude<LoadedPreview, { kind: "media" }> | MediaPreview
+  | { kind: "office"; type: FilePreviewOfficeType; bytes: Uint8Array; sizeBytes: number }
+  | { kind: "loading" | "error" | "pdf_unavailable"; sizeBytes?: number };
 
 // The focus-return and download-in-header pattern follows Rakazo's ArtifactFileCard.tsx (MIT).
 export function FilePreview({ file, children, className, label, portalContainer }: {
@@ -54,7 +61,9 @@ function PreviewContent({ file }: { file: PreviewFile }) {
         return;
       }
       const { bytes, type, sizeBytes } = result;
-      if (type === "application/pdf") {
+      if (isFilePreviewOfficeType(type)) {
+        setPreview({ kind: "office", type, bytes, sizeBytes });
+      } else if (type === "application/pdf") {
         setPreview(navigator.pdfViewerEnabled === false
           ? { kind: "pdf_unavailable", sizeBytes }
           : { kind: "media", type, url: pdfDataUrl(bytes), sizeBytes });
@@ -96,7 +105,10 @@ function PreviewBody({ name, preview }: { name: string; preview: Preview }) {
     case "unsupported": return <p>This file type cannot be previewed.</p>;
     case "too_large": return <p>This file is too large to preview.</p>;
     case "pdf_unavailable": return <p>This browser does not have an inline PDF viewer.</p>;
-    case "text": return <TextPreview preview={preview} />;
+    case "text": return <TextPreview name={name} preview={preview} />;
+    case "office": return <Suspense fallback={<p role="status">Loading Office preview…</p>}>
+      <OfficePreview type={preview.type} bytes={preview.bytes} />
+    </Suspense>;
     case "media": {
       const { type, url } = preview;
       if (type === "application/pdf") {
@@ -109,8 +121,9 @@ function PreviewBody({ name, preview }: { name: string; preview: Preview }) {
   }
 }
 
-function TextPreview({ preview }: { preview: Extract<LoadedPreview, { kind: "text" }> }) {
+function TextPreview({ name, preview }: { name: string; preview: Extract<LoadedPreview, { kind: "text" }> }) {
   const { type, text, partial } = preview;
+  const language = type === "text/plain" ? fileCodeLanguage(name) : undefined;
   const table = type === "text/csv" || type === "text/tab-separated-values"
     ? delimitedPreview(text, type === "text/csv" ? "," : "\t", partial) : undefined;
 
@@ -124,7 +137,8 @@ function TextPreview({ preview }: { preview: Extract<LoadedPreview, { kind: "tex
       <article className="break-words">
         <TextMessagePartProvider text={text}><MarkdownText smooth={false} images="link" /></TextMessagePartProvider>
       </article>
-    ) : <pre className="font-mono break-all whitespace-pre-wrap">{text}</pre>}
+    ) : language ? <CodePreview name={name} text={text} language={language} partial={partial} />
+      : <pre className="font-mono break-all whitespace-pre-wrap">{text}</pre>}
   </>;
 }
 

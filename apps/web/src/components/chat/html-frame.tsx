@@ -35,6 +35,10 @@ function useRemoteFilesInPages() {
 
 export function HtmlPreviewFrame({ title, summary, html }: HtmlPagePreview) {
   const remoteFiles = useRemoteFilesInPages();
+  return <StaticHtmlPreviewFrame title={title} summary={summary} html={html} remoteFiles={remoteFiles} />;
+}
+
+export function StaticHtmlPreviewFrame({ title, summary, html, remoteFiles = false }: HtmlPagePreview & { remoteFiles?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [scheme] = useState(appScheme);
   const srcDoc = useMemo(() => htmlPagePreviewDocument(html, remoteFiles, themeCss(true)), [html, remoteFiles]);
