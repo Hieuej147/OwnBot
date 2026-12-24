@@ -154,7 +154,7 @@ test("relaunches after an unexpected exit and the next tool call uses the new CD
   const { browser, launches, ready, crash } = fixture(context);
   const running = browser.run();
   const cdp = await ready();
-  const operate = createDesktopOperations(browser.getCdp, "test-key", "/nonexistent/ownbot-test-marker");
+  const operate = createDesktopOperations(browser.getCdp, "test-key");
   const snapshot = () => operate({ command: "snapshot" }, new AbortController().signal);
   await expect(snapshot()).resolves.toMatchObject({ error: "unavailable", message: expect.stringContaining("No browser tab") });
   const interrupted = expect(cdp.call("Test.pending")).rejects.toThrow("Browser connection closed");

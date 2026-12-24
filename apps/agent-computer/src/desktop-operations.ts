@@ -1,6 +1,6 @@
 // Adapted from Rakazo (packages/adapters/src/browser/page-browser-session.ts), Apache-2.0. Modified by OwnBot contributors.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -98,7 +98,6 @@ type AxNode = { ignored?: boolean; role?: { value?: string }; name?: { value?: s
 type Action = Extract<DesktopOperation, { command: "act" }>["actions"][number];
 type ElementAction = Exclude<Action, { kind: "fill_secret" | "upload" }> | ({ kind: "fill_secret" } & WebsiteLoginFill) |
   { kind: "upload"; count: number };
-const LOGIN_USED = "/var/lib/ownbot-desktop/website-login-used";
 
 const interactiveRoles = new Set(["button", "checkbox", "combobox", "link", "menuitem", "option", "radio", "searchbox", "switch", "tab", "textbox", "FileUpload"]);
 const sensitiveField = `function (field) {
@@ -1005,17 +1004,17 @@ async function desktopAct(operation: DesktopActions, signal: AbortSignal, openAp
   }
 }
 
-export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | Promise<Cdp>, key: string, marker = LOGIN_USED, staging = "/opt/ownbot/desktop-run/session",
+export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | Promise<Cdp>, key: string, staging = "/opt/ownbot/desktop-run/session",
   documentViews = "/var/lib/ownbot-desktop/document-views", launchApp = launchDesktopApp,
 ) {
-  let protectedProfile = existsSync(marker);
-  let suppressNames = protectedProfile;
+  // Filled values are masked on the page and redacted from what the bot reads, as Rakazo does. The
+  // screen stays readable because password fields are drawn as dots. Browser diagnostics stop for
+  // the rest of this boot once a value is filled.
+  let secretsUsed = false;
+  let suppressNames = false;
   const secrets = new Set<string>();
   const protect = (value: string) => {
-    if (!protectedProfile) {
-      writeFileSync(marker, "", { mode: 0o600 });
-      protectedProfile = true;
-    }
+    secretsUsed = true;
     if (secrets.size > 4096) {
       suppressNames = true;
       secrets.clear();
@@ -1045,8 +1044,6 @@ export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | P
   };
   const operate = async (operation: DesktopOperation, signal: AbortSignal, workspace?: BrowserWorkspace): Promise<DesktopResult> => {
     if (operation.command === "takeover") return { ok: true };
-    if (protectedProfile && (operation.command === "observe" ||
-        (operation.command === "actions" && operation.actions.some((action) => action.kind !== "open_app" || action.app !== "browser")))) return { error: "action_refused" };
     if (operation.command === "actions") {
       await desktopAct(operation, signal, async ({ app, path }, index) => {
         if (app === "browser") return (await getBrowser(signal)).openBrowser(signal);
@@ -1080,7 +1077,7 @@ export function createDesktopOperations(getCdp: (signal: AbortSignal) => Cdp | P
   };
   return Object.assign(operate, {
     redact,
-    isProfileProtected: () => protectedProfile,
+    secretsUsed: () => secretsUsed,
     protectedInput: async (value: string, signal: AbortSignal) => (await getBrowser(signal)).protectedInput(value, signal),
   });
 }
