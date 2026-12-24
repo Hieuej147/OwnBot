@@ -63,6 +63,13 @@ export default function ownbot(pi: any): void {
     const allowed = ctx.hasUI === true && await ctx.ui.confirm(PERMISSION_TITLE, JSON.stringify({
       tool: event.toolName, input: event.input ?? {}, toolCallId: event.toolCallId,
     }));
-    return allowed === true ? undefined : { block: true, reason: `${String(event.toolName)} was not approved` };
+    if (allowed !== true) return { block: true, reason: `${String(event.toolName)} was not approved` };
+    if (event.toolName === "bash") {
+      const command = event.input?.command;
+      if (typeof command !== "string") return { block: true, reason: "Invalid Bash command" };
+      // Pi runs the mutated input. Give its outer shell only a literal argument and replace it with the jail.
+      event.input.command = `exec /opt/ownbot/bin/jailed-bash -c '${command.replaceAll("'", "'\\''")}'`;
+    }
+    return undefined;
   });
 }

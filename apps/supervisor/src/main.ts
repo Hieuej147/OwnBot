@@ -8,7 +8,7 @@ import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
 import { createComputerService } from "./computers.ts";
 import { readSupervisorSettings } from "./config.ts";
-import { createDockerEngine } from "./docker-engine.ts";
+import { createDockerEngine, verifyComputerRuntime } from "./docker-engine.ts";
 import { createSupervisorApp } from "./server.ts";
 import { createDockerProviderStorage } from "./provider-docker.ts";
 import { createProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
@@ -22,10 +22,11 @@ import { createWorkspaceBackups } from "./workspace-backups.ts";
  * The sandbox supervisor: the only process holding the Docker socket.
  * Listens on 127.0.0.1 only; refuses to start without its token, master key and a pinned image.
  */
-function main(): void {
+async function main(): Promise<void> {
   const settings = readSupervisorSettings(process.env);
   const docker = new Docker();
-  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes);
+  await verifyComputerRuntime(docker, settings.runtime);
+  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes, settings.runtime);
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
   const store = createUpdateState(join(state, "provider-updates.json"));
   const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));
@@ -67,7 +68,7 @@ function main(): void {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    main();
+    await main();
   } catch (error) {
     logEvent({ event: "supervisor.start_failed", error });
     process.exit(1);

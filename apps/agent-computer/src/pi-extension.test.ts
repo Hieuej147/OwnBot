@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { afterEach, expect, test } from "vitest";
 import ownbot, { PERMISSION_TITLE, literalKey } from "./pi-extension.ts";
 
@@ -49,4 +50,38 @@ test("each tool but OwnBot's own is asked for, and blocked unless confirmed", as
     [PERMISSION_TITLE, JSON.stringify({ tool: "write", input: { path: "a.txt" } })],
   ]);
   expect(pi.handlers.has("project_trust")).toBe(false);
+});
+
+test("Pi forwards approved Bash input to the wrapper as one literal argument", async () => {
+  const pi = fakePi();
+  ownbot(pi);
+  const toolCall = pi.handlers.get("tool_call")!;
+  const command = "printf '%s' \"$(pwd)\"\n# second line";
+  const event = { toolName: "bash", input: { command, timeout: 10 } };
+  const ctx = { hasUI: true, ui: { confirm: async () => true } };
+  expect(await toolCall(event, ctx)).toBeUndefined();
+  expect(event.input.timeout).toBe(10);
+  expect(event.input.command).toMatch(/^exec \/opt\/ownbot\/bin\/jailed-bash -c /);
+  // Inspect the argv seen by a stand-in for the wrapper, using the same outer-shell quoting.
+  const script = event.input.command.replace("/opt/ownbot/bin/jailed-bash", "/usr/bin/printf '%s\\n'");
+  const result = spawnSync("/bin/bash", ["-c", script], { encoding: "utf8", env: {} });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe(`-c\n${command}\n`);
+});
+
+test("a denied Bash tool call retains its original input", async () => {
+  const pi = fakePi();
+  ownbot(pi);
+  const event = { toolName: "bash", input: { command: "ls" } };
+  expect(await pi.handlers.get("tool_call")!(event, { hasUI: false })).toMatchObject({ block: true });
+  expect(event.input.command).toBe("ls");
+});
+
+test("an approved Bash tool call still requires a string command", async () => {
+  const pi = fakePi();
+  ownbot(pi);
+  const ctx = { hasUI: true, ui: { confirm: async () => true } };
+  expect(await pi.handlers.get("tool_call")!({ toolName: "bash", input: {} }, ctx)).toEqual({
+    block: true, reason: "Invalid Bash command",
+  });
 });

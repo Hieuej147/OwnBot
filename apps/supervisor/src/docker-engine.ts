@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { verifyWebAccessFirewall, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch } from "./spec.ts";
+import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch, type ComputerRuntime } from "./spec.ts";
 import { CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks } from "./read-only-volumes.ts";
 import { WORKSPACE_PREVIEW_MAX_BYTES, OwnerFileListSchema } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { WorkspaceBackupError } from "./workspace-backups.ts";
@@ -106,9 +106,10 @@ async function engineCall<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** Defense in depth for the specs created by the computer and proxy services. */
-function checkManagedContainer(options: Docker.ContainerCreateOptions): void {
+function checkManagedContainer(options: Docker.ContainerCreateOptions, runtime: ComputerRuntime): void {
   const host = options.HostConfig;
   if (!host || (options.User !== COMPUTER_UID && options.User !== PROXY_UID) ||
+    host.Runtime !== (options.User === COMPUTER_UID ? runtime : "runc") ||
     host.Privileged !== false || host.ReadonlyRootfs !== true || !host.CapDrop?.includes("ALL") || host.CapAdd?.length ||
     host.SecurityOpt?.length !== 1 || host.SecurityOpt[0] !== "no-new-privileges:true" ||
     host.Binds?.length || host.VolumesFrom?.length || host.Devices?.length || host.DeviceRequests?.length ||
@@ -212,11 +213,27 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
   }
 }
 
+export async function verifyComputerRuntime(docker: Pick<Docker, "info">, runtime: ComputerRuntime): Promise<void> {
+  if (runtime === "runc") return;
+  let info: { Runtimes?: Record<string, unknown> } | undefined;
+  try {
+    info = await docker.info();
+  } catch {
+    throw new Error("SUPERVISOR_RUNTIME=runsc requires Docker runtime verification, but docker info failed");
+  }
+  if (!Object.hasOwn(info?.Runtimes ?? {}, runtime)) {
+    throw new Error("SUPERVISOR_RUNTIME=runsc requires the Docker daemon to register the runsc runtime");
+  }
+}
+
 /**
  * The DockerEngine over the local Docker socket. Only the supervisor holds the socket.
  * Images are never pulled or built here, and removing a container keeps its volumes.
  */
-export function createDockerEngine(docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>, reserveBytes?: number): DockerEngine {
+export function createDockerEngine(
+  docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>, reserveBytes?: number,
+  runtime: ComputerRuntime = "runc",
+): DockerEngine {
   return {
     ping: () => engineCall(async () => void (await docker.ping())),
     imageExists: async (reference) => (await orNull(() => docker.getImage(reference).inspect())) !== null,
@@ -334,7 +351,7 @@ export function createDockerEngine(docker: Docker = new Docker(), egressProbeTim
           },
         })),
       ),
-    verifyWebAccessFirewall: (network, bridgeName, image) => verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts),
+    verifyWebAccessFirewall: (network, bridgeName, image) => verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts, runtime),
     removeNetwork: async (name) => void (await orNull(() => docker.getNetwork(name).remove())),
     connectNetwork: (network, container) => engineCall(async () => void (await docker.getNetwork(network).connect({ Container: container }))),
     async inspectContainer(name) {
@@ -348,7 +365,7 @@ export function createDockerEngine(docker: Docker = new Docker(), egressProbeTim
     },
     createContainer: (spec) => engineCall(async () => {
       const options = { name: spec.name, ...spec.body } as Docker.ContainerCreateOptions;
-      checkManagedContainer(options);
+      checkManagedContainer(options, runtime);
       await docker.createContainer(options);
     }),
     startContainer: (name, stdin) =>

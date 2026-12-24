@@ -10,7 +10,11 @@ import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./re
  * request (no Docker option, image, mount, env or name comes from a caller).
  */
 
+export type ComputerRuntime = "runc" | "runsc";
+
 export interface SupervisorConfig {
+  runtime?: ComputerRuntime;
+  shellIsolation?: "best-effort" | "required";
   idleMs?: number;
   sessionCapacity?: number;
   fileFreeSpaceReserveBytes?: number;
@@ -138,6 +142,7 @@ export interface ComputerSpec {
     Labels: Record<string, string>;
     ExposedPorts: Record<string, Record<string, never>>;
     HostConfig: {
+      Runtime: ComputerRuntime;
       NetworkMode: string;
       Dns?: string[];
       Mounts: Array<{ Type: "volume"; Source: string; Target: string; ReadOnly: boolean; VolumeOptions?: { NoCopy: true } } | ReadOnlyMount>;
@@ -257,7 +262,15 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity, ...(storageEnv.length ? { storageEnv } : {}) })).digest("hex");
+  const runtime = config.runtime ?? "runc";
+  const shellIsolation = config.shellIsolation ?? "best-effort";
+  // The original hash already represents runc. Hash other runtimes explicitly.
+  const specHash = createHash("sha256").update(JSON.stringify({
+    ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
+    ...(storageEnv.length ? { storageEnv } : {}),
+    ...(runtime === "runc" ? {} : { runtime }),
+    ...(shellIsolation === "best-effort" ? {} : { shellIsolation }),
+  })).digest("hex");
   return {
     name: names.container,
     specHash,
@@ -265,8 +278,10 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     credentialMount,
     body: {
       ...base,
+      HostConfig: { ...base.HostConfig, Runtime: runtime },
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
+        `SANDBOX_SHELL_ISOLATION=${shellIsolation}`,
         ...storageEnv, ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
         ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
         `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),
@@ -336,6 +351,7 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
         [LABEL.egress]: policyHash,
       },
       HostConfig: {
+        Runtime: "runc",
         NetworkMode: names.network,
         ReadonlyRootfs: true,
         CapDrop: ["ALL"],

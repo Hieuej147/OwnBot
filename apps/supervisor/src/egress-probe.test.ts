@@ -41,9 +41,18 @@ test.each([0, 1])("the probe's exit %i decides verification and the disposable c
   await expect(verifyWebAccessFirewall(fake.docker, "bot-network", bridge, "image")).resolves.toBe(exit === 0);
   expect(fake.createContainer).toHaveBeenCalledWith(expect.objectContaining({
     Image: "image", User: "1000:1000", Entrypoint: ["node", "-e", expect.any(String), "172.31.0.1"],
-    HostConfig: expect.objectContaining({ NetworkMode: "bot-network", CapDrop: ["ALL"], ReadonlyRootfs: true }),
+    HostConfig: expect.objectContaining({ Runtime: "runc", NetworkMode: "bot-network", CapDrop: ["ALL"], ReadonlyRootfs: true }),
   }));
   expect(fake.probe.remove).toHaveBeenCalledWith({ force: true });
+});
+
+test("the firewall probe uses the selected computer runtime", async () => {
+  const fake = fakeDocker();
+  const engine = createDockerEngine(fake.docker, undefined, undefined, "runsc");
+  await expect(engine.verifyWebAccessFirewall("bot-network", bridge, "image")).resolves.toBe(true);
+  expect(fake.createContainer).toHaveBeenCalledWith(expect.objectContaining({
+    HostConfig: expect.objectContaining({ Runtime: "runsc" }),
+  }));
 });
 
 test("a slow Docker start leaves the running firewall probe its own deadline", async () => {

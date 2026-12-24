@@ -449,6 +449,20 @@ test("an updated computer image replaces the managed container while retaining b
   expect(calls.filter((call) => call === `createVolume ${names.volume}` || call === `createVolume ${names.browserProfile}`)).toHaveLength(2);
 });
 
+test("switching runtimes replaces the computer and retains its workspace", async () => {
+  const { engine, volumes, containers } = memoryEngine();
+  const names = resourceNames(config, BOT);
+  const original = await service(engine).ensure(BOT, ensureOf(1, 1));
+  const workspace = volumes.get(names.volume);
+  const selected = { ...config, runtime: "runsc" } as const;
+  const computers = createComputerService({ ...DESKTOP_UP, config: selected, engine, ready: async () => true, proxyReady: async () => true });
+  const replacement = await computers.ensure(BOT, ensureOf(1, 2));
+  expect(replacement).toMatchObject({ fresh: true, generation: original.generation });
+  expect(replacement.specHash).not.toBe(original.specHash);
+  expect(containers.get(names.container)?.spec.body.HostConfig).toHaveProperty("Runtime", "runsc");
+  expect(volumes.get(names.volume)).toBe(workspace);
+});
+
 describe("computer isolation and resource settings", () => {
   test("masks the Codex config and saved rules while keeping its home writable", () => {
     const spec = computerSpec(config, { ...specTarget, profile: "agent", release: inspectProviderRelease("codex") });
@@ -538,7 +552,7 @@ describe("computer isolation and resource settings", () => {
     expect(JSON.stringify(spec)).not.toContain("docker.sock");
     // No secret in the environment at all: the token goes on stdin at start (no environ, no inspect).
     expect(spec.body.Env).toEqual([
-      "SANDBOX_MAX_SESSIONS=3", "OWNBOT_MANAGED_DESKTOP=1", "HTTPS_PROXY=http://egress-proxy:4750", "HTTP_PROXY=http://egress-proxy:4750", "NO_PROXY=",
+      "SANDBOX_MAX_SESSIONS=3", "SANDBOX_SHELL_ISOLATION=best-effort", "OWNBOT_MANAGED_DESKTOP=1", "HTTPS_PROXY=http://egress-proxy:4750", "HTTP_PROXY=http://egress-proxy:4750", "NO_PROXY=",
       `OWNBOT_BOT_ID=${BOT}`, "OWNBOT_GENERATION=3",
     ]);
     expect(host.Tmpfs["/tmp"]).toContain("size=256m");
@@ -558,13 +572,22 @@ describe("computer isolation and resource settings", () => {
   test("the computer spec hashes are stable for existing tool and agent computers", () => {
     const tool = computerSpec(config, specTarget);
     const release = inspectProviderRelease("codex");
-    const agent = computerSpec(config, { ...specTarget, profile: "agent", release, webAccess: true, desktop: false });
+    const agentTarget = { ...specTarget, profile: "agent", release, webAccess: true, desktop: false } as const;
+    const agent = computerSpec(config, agentTarget);
     expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
       {
         "agent": "3d92866db394623c0d3f3bfae007302f8555155989868146abe9bd901e392bc2",
         "tool": "165a6e4ee845374eda3112967db147aa2ee3ef3ad5c16046011d771251dad8bd",
       }
     `);
+    for (const [target, existing] of [[specTarget, tool], [agentTarget, agent]] as const) {
+      const runc = computerSpec({ ...config, runtime: "runc" }, target);
+      const runsc = computerSpec({ ...config, runtime: "runsc" }, target);
+      expect(runc.body.HostConfig.Runtime).toBe("runc");
+      expect(runc.specHash).toBe(existing.specHash);
+      expect(runsc.body.HostConfig.Runtime).toBe("runsc");
+      expect(runsc.specHash).not.toBe(existing.specHash);
+    }
   });
 });
 
@@ -573,6 +596,22 @@ function captureStartupEvents() {
   onTestFinished(setLogger(createLogger({ sink: { write: ({ entry }) => { events.push({ ...entry }); } } })));
   return events;
 }
+
+test.each(["none", "namespace", "landlock", undefined] as const)("warns once for a fresh computer only when health reports none (%s)", async (shellIsolation) => {
+  const warnings: Record<string, unknown>[] = [];
+  onTestFinished(setLogger(createLogger({ sink: { write: ({ level, entry }) => {
+    if (level === "warn") warnings.push(entry);
+  } } })));
+  const request = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/health")
+    ? Response.json({ ready: true, guard: true, offline: true, proxy: true, workspace: true, shellIsolation })
+    : Response.json({ active: false }));
+  const computers = createComputerService({ config, engine: memoryEngine().engine, fetch: request, proxyReady: async () => true });
+  expect((await computers.ensure(BOT, ensureOf(1, 1))).fresh).toBe(true);
+  expect((await computers.ensure(BOT, ensureOf(1, 2))).fresh).toBe(false);
+  expect(warnings).toEqual(shellIsolation === "none" ? [
+    { event: "supervisor.shell_isolation_unavailable", botId: BOT, generation: 1 },
+  ] : []);
+});
 
 test("startup logs only phase durations and identifiers once across reuse", async () => {
   const events = captureStartupEvents();
@@ -1746,6 +1785,31 @@ describe("supervisor settings", () => {
     SUPERVISOR_IMAGE: `ownbot-agent-computer@sha256:${"e".repeat(64)}`,
     SUPERVISOR_PROXY_IMAGE: `sha256:${"9".repeat(64)}`,
   };
+  test("defaults to runc and accepts either supported runtime explicitly", () => {
+    expect(readSupervisorSettings(base).runtime).toBe("runc");
+    expect(readSupervisorSettings({ ...base, SUPERVISOR_RUNTIME: "runc" }).runtime).toBe("runc");
+    expect(readSupervisorSettings({ ...base, SUPERVISOR_RUNTIME: "runsc" }).runtime).toBe("runsc");
+  });
+
+  test.each(["", "kata", "RUNSC"])("rejects unsupported runtime %j", (runtime) => {
+    expect(() => readSupervisorSettings({ ...base, SUPERVISOR_RUNTIME: runtime })).toThrow(/SUPERVISOR_RUNTIME/);
+  });
+
+  test("passes the configured shell isolation policy into the computer and hashes changes", () => {
+    const defaults = readSupervisorSettings(base);
+    const bestEffort = readSupervisorSettings({ ...base, SANDBOX_SHELL_ISOLATION: "best-effort" });
+    const required = readSupervisorSettings({ ...base, SANDBOX_SHELL_ISOLATION: "required" });
+    expect(defaults.shellIsolation).toBe("best-effort");
+    expect(computerSpec(defaults, specTarget).specHash).toBe(computerSpec(bestEffort, specTarget).specHash);
+    const spec = computerSpec(required, specTarget);
+    expect(spec.body.Env).toContain("SANDBOX_SHELL_ISOLATION=required");
+    expect(spec.specHash).not.toBe(computerSpec(defaults, specTarget).specHash);
+  });
+
+  test.each(["", "off", "REQUIRED"])("rejects unsupported shell isolation policy %j", (policy) => {
+    expect(() => readSupervisorSettings({ ...base, SANDBOX_SHELL_ISOLATION: policy })).toThrow(/SANDBOX_SHELL_ISOLATION/);
+  });
+
   test("a proxy image not pinned, or a resolver that is not IPv4, refuses to start", () => {
     expect(readSupervisorSettings({ ...base, SUPERVISOR_EGRESS_DNS: "192.0.2.53, 198.51.100.53" })).toMatchObject({ proxyImage: base.SUPERVISOR_PROXY_IMAGE, egressDns: ["192.0.2.53", "198.51.100.53"] });
     expect(readSupervisorSettings(base).egressDns).toEqual([]);

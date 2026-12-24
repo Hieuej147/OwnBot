@@ -140,6 +140,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `fake` is for tests and startup rejects it in production. |
 | `SANDBOX_IDLE_MINUTES` | `30` | Integer from `5` to `240`. Sets how long an idle bot computer stays running after use, including screen activity. Set the same value on the worker and supervisor. |
 | `SANDBOX_MAX_SESSIONS` | `3` | Integer from `1` to `8`. Sets the number of concurrent provider CLI sessions on each computer. Set the same value on the API, worker, and supervisor. The container picks it up on its next boot. |
+| `SANDBOX_SHELL_ISOLATION` | `best-effort` | Set on the supervisor. `best-effort` allows shell commands when neither Landlock nor namespace isolation is available. `required` returns exit status `126` in that case. See [Shell command isolation](computers.md#shell-command-isolation). |
 | `SANDBOX_SUPERVISOR_URL` | `http://127.0.0.1:4300` | Loopback HTTP URL for the Docker supervisor. |
 | `SANDBOX_SUPERVISOR_TOKEN` | Unset | At least 32 characters for `docker`. Must match the supervisor’s `SUPERVISOR_TOKEN`. |
 | `SANDBOX_DEPLOYMENT` | `dev` | `[a-z0-9-]{1,24}`. Stable namespace matching `SUPERVISOR_DEPLOYMENT`. The Compose overlay sets `production`. |

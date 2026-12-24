@@ -99,6 +99,7 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "supervisor.proxy_started": "info",
   "supervisor.computer_replaced": "info",
   "supervisor.computer_not_ready": "warn",
+  "supervisor.shell_isolation_unavailable": "warn",
   "supervisor.desktop_attached": "info",
   "supervisor.desktop_not_ready": "warn",
   "supervisor.computer_started": "info",

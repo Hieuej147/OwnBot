@@ -1,16 +1,17 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import { type CommandJobStatus, type ProcessFrame, SANDBOX_EGRESS_PROXY_URL, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
+import { type CommandJobStatus, type ProcessFrame, SANDBOX_EGRESS_PROXY_URL, SANDBOX_FRAME_MAX_BYTES, SANDBOX_OUTPUT_MAX_BYTES, SANDBOX_WORKSPACE, ShellIsolationModeSchema, type ShellIsolationMode, TEAM_COMPUTER_SHARED } from "../../../packages/contracts/src/sandbox.ts";
 
 /** Python bridge process ids of open owner terminals; their PTY sessions are not strays. */
 export const terminalBridges = new Set<number>();
 
 export const SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin";
 export const COMMAND_PATH = `${SYSTEM_PATH}:${SANDBOX_WORKSPACE}/.local/bin`;
+const SHELL_JAIL = "/opt/ownbot/bin/ownbot-jail";
 
 /**
  * Commands receive an explicit environment so host credentials and runtime hooks cannot leak.
@@ -40,7 +41,18 @@ export const COMMAND_ENV: Readonly<Record<string, string>> = Object.freeze({
   https_proxy: SANDBOX_EGRESS_PROXY_URL,
   NO_PROXY: "",
   no_proxy: "",
+  SANDBOX_SHELL_ISOLATION: process.env.SANDBOX_SHELL_ISOLATION ?? "best-effort",
 });
+
+export function probeShellIsolation(): ShellIsolationMode {
+  const result = spawnSync(SHELL_JAIL, ["--probe"], {
+    cwd: SANDBOX_WORKSPACE, env: COMMAND_ENV, encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"], timeout: 2_000, killSignal: "SIGKILL",
+  });
+  if (result.status !== 0) return "none";
+  const parsed = ShellIsolationModeSchema.safeParse(result.stdout.trim());
+  return parsed.success ? parsed.data : "none";
+}
 
 /** How long a command gets after SIGTERM before SIGKILL, on timeout, abort or after it exits. */
 export const KILL_GRACE_MS = 2_000;
@@ -229,7 +241,7 @@ export function ensureCommandTemp(): void {
 }
 
 /**
- * Runs Bash in its own process group with COMMAND_ENV.
+ * Runs jailed Bash in its own process group with COMMAND_ENV.
  * stdout and stderr go out as frames of at most SANDBOX_FRAME_MAX_BYTES, at most
  * SANDBOX_OUTPUT_MAX_BYTES in all (the rest is read and dropped: truncated). On timeout or abort
  * the group gets SIGTERM, then SIGKILL after KILL_GRACE_MS; once the command exits its group is
@@ -252,11 +264,19 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
     }
   }
   const command = scriptFd === undefined ? ["-c", options.command] : ["/proc/self/fd/3"];
+  const program = managed ? "/usr/bin/python3" : "/bin/bash";
+  const args = managed
+    ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), COMMAND_PATH, ...command]
+    : ["--noprofile", "--norc", ...command];
+  // Host tests exercise process management without an image. The installed runtime always jails.
+  const jailed = process.env.NODE_ENV !== "test" || import.meta.url.startsWith("file:///opt/ownbot/");
+  const jailArgs = [
+    ...(scriptFd === undefined ? [] : ["--script-fd"]),
+    ...(process.env.OWNBOT_TEAM_SHARED === "1" ? ["--write", TEAM_COMPUTER_SHARED] : []),
+  ];
   const child = (() => {
     try {
-      return spawn(managed ? "/usr/bin/python3" : "/bin/bash", managed
-        ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), COMMAND_PATH, ...command]
-        : ["--noprofile", "--norc", ...command], {
+      return spawn(jailed ? SHELL_JAIL : program, jailed ? [...jailArgs, "--", program, ...args] : args, {
         cwd: options.cwd,
         env: managed ? { ...COMMAND_ENV, PATH: SYSTEM_PATH } : { ...COMMAND_ENV },
         detached: true,
@@ -326,6 +346,10 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
       });
     };
     child.on("error", () => {
+      if (jailed && child.pid === undefined) {
+        exitCode = 126;
+        emit("stderr", "ownbot-jail: could not start\n");
+      }
       exited = true;
       closed = 2;
       finish();

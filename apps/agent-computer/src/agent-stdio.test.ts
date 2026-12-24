@@ -1,8 +1,62 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, test, vi } from "vitest";
-import { authorityPayload, type SandboxAuthority } from "../../../packages/contracts/src/sandbox.ts";
-import { agentAuthorityDeadline } from "./agent-stdio.ts";
+import { agentKeyEnvironment, authorityPayload, OPENCODE_GO_KEY, type SandboxAuthority } from "../../../packages/contracts/src/sandbox.ts";
+import { agentAuthorityDeadline, agentCatalog, agentLaunchEnvironment } from "./agent-stdio.ts";
 import { createAuthorityCheck } from "./authority.ts";
+
+const providerHome = "/opt/ownbot/provider-home";
+
+function managedProfile(provider: string, settings: string[] = []) {
+  return agentCatalog(new Map(), {
+    OWNBOT_AGENT_PROVIDER: provider,
+    OWNBOT_AGENT_ENTRY: `/opt/ownbot/provider-runtime/${provider}`,
+    OWNBOT_AGENT_ENV: JSON.stringify([`HOME=${providerHome}`, ...settings]),
+  }).get(provider)!;
+}
+
+test.each([
+  ["claude", "CLAUDE_CODE_SHELL"], ["cline", "SHELL"], ["mistral", "SHELL"],
+])("%s receives its shell override and retains its login home", (provider, setting) => {
+  expect(managedProfile(provider, ["DO_NOT_TRACK=1"])).toMatchObject({
+    command: `/opt/ownbot/provider-runtime/${provider}`,
+    args: [],
+    env: { HOME: providerHome, DO_NOT_TRACK: "1", [setting]: "/opt/ownbot/bin/jailed-bash" },
+  });
+});
+
+test.each(["codex", "antigravity", "cursor", "kimi", "devin", "copilot", "hermes", "grok", "muse"])(
+  "%s gets the shell shim path ahead of the normal command path",
+  (provider) => {
+    const path = "/usr/local/bin:/usr/bin:/bin:/workspace/.local/bin";
+    expect(managedProfile(provider).env?.PATH).toBe(`/opt/ownbot/shell-shims:${path}`);
+    expect(managedProfile(provider, ["PATH=/usr/bin:/bin"]).env?.PATH).toBe("/opt/ownbot/shell-shims:/usr/bin:/bin");
+    expect(managedProfile(provider).env?.HOME).toBe(providerHome);
+  },
+);
+
+test.each(["pi", "inception", "deepseek", "openrouter"])("%s preserves Pi's configuration directory", (provider) => {
+  const piDir = `${providerHome}/.pi/agent`;
+  expect(managedProfile(provider, [`PI_CODING_AGENT_DIR=${piDir}`]).env).toEqual({
+    HOME: providerHome, PI_CODING_AGENT_DIR: piDir,
+  });
+});
+
+test.each([undefined, "fixture-key"])("OpenCode keeps its configured shell and permissions with key %s", (key) => {
+  const permissions = [{ action: "shell", resource: "*", effect: "ask" }];
+  const profile = managedProfile("opencode", [`${OPENCODE_GO_KEY}=${JSON.stringify({ permissions })}`]);
+  const env = agentLaunchEnvironment(profile, key ? agentKeyEnvironment(OPENCODE_GO_KEY, key) : {});
+  expect(env.HOME).toBe(providerHome);
+  expect(JSON.parse(env[OPENCODE_GO_KEY]!)).toEqual({
+    shell: "/opt/ownbot/bin/jailed-bash",
+    permissions,
+    ...(key ? { provider: { "opencode-go": { options: { apiKey: key } } } } : {}),
+  });
+});
+
+test("the built-in catalog keeps its own launch environment", () => {
+  const catalog = new Map([["fixture", { command: "/bin/true", args: [] }]]);
+  expect(agentCatalog(catalog, {})).toBe(catalog);
+});
 
 const token = "a".repeat(64);
 const sign = (authority: SandboxAuthority) => createHmac("sha256", token).update(authorityPayload(authority)).digest("hex");
