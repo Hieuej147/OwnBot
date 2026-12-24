@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
 import { agentKeyEnvironment, authorityPayload, OPENCODE_GO_KEY, type SandboxAuthority } from "../../../packages/contracts/src/sandbox.ts";
 import { agentAuthorityDeadline, agentCatalog, agentLaunchEnvironment } from "./agent-stdio.ts";
@@ -25,14 +26,21 @@ test.each([
 });
 
 test.each(["codex", "antigravity", "cursor", "kimi", "devin", "copilot", "hermes", "grok", "muse"])(
-  "%s gets the shell shim path ahead of the normal command path",
+  "%s gets the shell shim as its shell and ahead of the normal command path",
   (provider) => {
     const path = "/usr/local/bin:/usr/bin:/bin:/workspace/.local/bin";
     expect(managedProfile(provider).env?.PATH).toBe(`/opt/ownbot/shell-shims:${path}`);
     expect(managedProfile(provider, ["PATH=/usr/bin:/bin"]).env?.PATH).toBe("/opt/ownbot/shell-shims:/usr/bin:/bin");
+    expect(managedProfile(provider, ["SHELL=/bin/bash"]).env?.SHELL).toBe("/opt/ownbot/shell-shims/bash");
     expect(managedProfile(provider).env?.HOME).toBe(providerHome);
   },
 );
+
+test("the CLI user's login shell is the jailed shell shim", () => {
+  // Codex runs commands with the passwd login shell by absolute path, so a PATH shim alone misses it.
+  const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  expect(dockerfile).toMatch(/useradd --uid 1000 [^\n]*--shell \/opt\/ownbot\/shell-shims\/bash ownbot /);
+});
 
 test.each(["pi", "inception", "deepseek", "openrouter"])("%s preserves Pi's configuration directory", (provider) => {
   const piDir = `${providerHome}/.pi/agent`;

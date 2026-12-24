@@ -88,8 +88,12 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
   if (provider === "opencode") {
     settings[OPENCODE_GO_KEY] = JSON.stringify({ ...JSON.parse(settings[OPENCODE_GO_KEY] ?? "{}"), shell: JAILED_BASH });
   }
-  // The launcher is absolute. Its children find these shims when they resolve bash or sh via PATH.
-  if (SHELL_SHIM_PROVIDERS.has(provider)) settings.PATH = `${SHELL_SHIM_DIR}:${settings.PATH ?? COMMAND_PATH}`;
+  // The launcher is absolute. Its children reach these shims through PATH, SHELL, or the
+  // passwd login shell, which Codex runs by absolute path.
+  if (SHELL_SHIM_PROVIDERS.has(provider)) {
+    settings.PATH = `${SHELL_SHIM_DIR}:${settings.PATH ?? COMMAND_PATH}`;
+    settings.SHELL = `${SHELL_SHIM_DIR}/bash`;
+  }
   return new Map<string, AgentProfile>([...base, [provider, { command: entry, args: [], env: settings, keyEnv, signedInFile, ...(teamKey ? { teamKey: true } : {}) }]]);
 }
 

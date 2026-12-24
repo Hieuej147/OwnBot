@@ -64,7 +64,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
     && ln -s "$(dpkg -L libnss-wrapper | grep '/libnss_wrapper.so$')" /usr/local/lib/libnss_wrapper.so \
     && sed -i 's/^# zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/' /etc/locale.gen && locale-gen \
     && groupadd --gid 1000 ownbot \
-    && useradd --uid 1000 --gid 1000 --home-dir /workspace --no-create-home --shell /bin/bash ownbot \
+    && useradd --uid 1000 --gid 1000 --home-dir /workspace --no-create-home --shell /opt/ownbot/shell-shims/bash ownbot \
     && groupadd --gid 1001 ownbot-desktop \
     && useradd --uid 1001 --gid 1001 --home-dir /var/lib/ownbot-desktop/home --no-create-home --shell /bin/bash ownbot-desktop \
     && printf '%s\n' '#!/bin/sh' 'exec xsetroot -solid "#111113" "$@"' > /usr/bin/fbsetbg \
