@@ -9,11 +9,22 @@ interface CommandDetails {
   cwd: string;
   env: Record<string, string>;
   remainingMs: number;
+  /** Offered only when the computer has several monitors. */
+  monitors: MonitorChoice[];
+  monitor: number | null;
+}
+
+interface MonitorChoice {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
 }
 
 export function CommandApproval() {
   const screen = useRef<HTMLDivElement>(null);
   const [details, setDetails] = useState<CommandDetails>();
+  const [monitor, setMonitor] = useState<number>();
   const [seconds, setSeconds] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState(false);
@@ -28,6 +39,7 @@ export function CommandApproval() {
       const tick = () => setSeconds(Math.max(0, Math.ceil((deadline - performance.now()) / 1000)));
       tick();
       setDetails(value);
+      setMonitor(value.monitor ?? value.monitors[0]?.id);
       timer = window.setInterval(tick, 200);
     }).catch(() => { if (!disposed) setError(true); });
     return () => {
@@ -40,7 +52,7 @@ export function CommandApproval() {
     if (pending) return;
     setPending(true);
     try {
-      await window.__TAURI__.core.invoke("command_decide", { allow });
+      await window.__TAURI__.core.invoke("command_decide", { allow, monitor: allow ? monitor ?? null : null });
     } catch {
       setError(true);
       setPending(false);
@@ -66,6 +78,16 @@ export function CommandApproval() {
               </pre>
             </details>}
           </>}
+          {details.screen && details.monitors.length > 1 && <fieldset className="space-y-1.5">
+            <legend className="mb-1 text-sm font-medium">Screen the bot may use</legend>
+            {details.monitors.map((choice) => <label key={choice.id}
+              className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm has-[:checked]:border-primary">
+              <input type="radio" name="monitor" value={choice.id} checked={monitor === choice.id}
+                onChange={() => setMonitor(choice.id)} />
+              <span className="font-medium">{choice.name}</span>
+              <span className="ml-auto text-xs text-muted-foreground tabular-nums">{choice.width} × {choice.height}</span>
+            </label>)}
+          </fieldset>}
           <div className="flex items-center gap-2">
             <span className="grid size-10 place-items-center rounded-full"
               style={{ background: `conic-gradient(var(--primary) ${seconds * 6}deg, var(--muted) 0deg)` }}
@@ -74,7 +96,8 @@ export function CommandApproval() {
             </span>
             <div className="ml-auto flex gap-2">
               <Button type="button" variant="outline" disabled={pending} onClick={() => void decide(false)}>Deny</Button>
-              <Button type="button" disabled={pending || seconds === 0} onClick={() => void decide(true)}>Run</Button>
+              <Button type="button" disabled={pending || seconds === 0 || (details.monitors.length > 1 && monitor === undefined)}
+                onClick={() => void decide(true)}>{details.screen ? "Allow" : "Run"}</Button>
             </div>
           </div>
         </div>}

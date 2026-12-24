@@ -12,7 +12,7 @@ use ashpd::{
 use image::{imageops::FilterType, ImageFormat, ImageReader, Limits};
 use reqwest::Url;
 
-use super::{idle, Event, Geometry, Held, InputPortal, RegionMapping, MAX_PNG_BYTES};
+use super::{idle, Area, Event, Geometry, Held, InputPortal, RegionMapping, MAX_PNG_BYTES};
 use crate::files::FileError;
 
 const PORTAL_STEP: Duration = Duration::from_secs(90);
@@ -33,9 +33,8 @@ pub(super) struct Portal {
     session: Session<RemoteDesktop>,
     connection: Connection,
     stream: u32,
-    pub(super) position: Option<(i32, i32)>,
     pub(super) output: u32,
-    pub(super) size: (i32, i32),
+    pub(super) area: Area,
 }
 
 impl Portal {
@@ -62,15 +61,16 @@ impl Portal {
             connection,
             stream: 0,
             output: 0,
-            position: None,
-            size: (0, 0),
+            area: Area::whole((0, 0)),
         })
     }
 
+    /// Starts control of the shared stream. With several monitors, `chosen` is the one the person picked in OwnBot.
     pub(super) async fn start(
         &mut self,
         restore: Option<&str>,
-    ) -> Result<Option<String>, FileError> {
+        chosen: Option<u32>,
+    ) -> Result<Option<String>, StartError> {
         let before = idle::layout().await?;
         let (stream, size, position, restore_token) = tokio::time::timeout(PORTAL_STEP, async {
             let devices = DeviceType::KEYBOARD | DeviceType::POINTER;
@@ -114,27 +114,127 @@ impl Portal {
         .await
         .map_err(|_| FileError::PortalUnavailable)??;
         self.stream = stream;
-        self.size = size;
-        self.position = position;
         let layout = idle::layout().await?;
         // Never infer the selected output from a different desktop after the picker closes.
         if before != layout {
-            return Err(FileError::PortalUnavailable);
+            return Err(FileError::PortalUnavailable.into());
         }
-        self.output = if layout.len() == 1 {
-            *layout.keys().next().ok_or(FileError::PortalUnavailable)?
-        } else {
-            let mut matches = layout
-                .iter()
-                .filter(|(_, m)| m.position == self.position && m.size == self.size);
-            let (&name, _) = matches.next().ok_or(FileError::PortalUnavailable)?;
-            if matches.next().is_some() {
-                return Err(FileError::PortalUnavailable);
-            }
-            name
-        };
+        (self.output, self.area) =
+            share(&layout, size, position, chosen).map_err(StartError::Share)?;
         Ok(restore_token)
     }
+}
+
+pub(super) enum StartError {
+    File(FileError),
+    Share(ShareError),
+}
+
+impl From<FileError> for StartError {
+    fn from(error: FileError) -> Self {
+        Self::File(error)
+    }
+}
+
+/// Why the shared stream cannot be tied to the monitor the bot may use.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ShareError {
+    /// Several monitors match the shared one, and the portal reports no position (KDE does not).
+    Ambiguous,
+    /// The portal shared a monitor other than the one chosen in OwnBot.
+    NotChosen,
+    /// The stream matches no monitor, or the whole desktop was shared without a chosen monitor.
+    Unmatched,
+}
+
+impl ShareError {
+    pub(super) fn notice(&self) -> &'static str {
+        match self {
+            Self::Ambiguous => {
+                "OwnBot cannot tell which monitor you shared. Share your whole screen when the system asks, then \
+                 choose a monitor in OwnBot."
+            }
+            Self::NotChosen => {
+                "You shared a different monitor from the one you chose in OwnBot. Share your whole screen or the \
+                 same monitor."
+            }
+            Self::Unmatched => {
+                "OwnBot could not match the shared screen to a monitor. Share your whole screen when the system \
+                 asks."
+            }
+        }
+    }
+}
+
+/// Ties the portal stream to the monitor the bot may use and finds that monitor's area inside the stream.
+///
+/// GNOME reports each stream's position, so the shared monitor is matched exactly. KDE reports only the size, and
+/// can share the whole desktop as one stream; then the chosen monitor's part of the stream is used.
+pub(super) fn share(
+    layout: &idle::Layout,
+    size: (i32, i32),
+    position: Option<(i32, i32)>,
+    chosen: Option<u32>,
+) -> Result<(u32, Area), ShareError> {
+    if size.0 <= 0 || size.1 <= 0 {
+        return Err(ShareError::Unmatched);
+    }
+    if let [only] = layout.keys().collect::<Vec<_>>().as_slice() {
+        return Ok((**only, Area::whole(size)));
+    }
+    let unique = |mut matches: Vec<u32>| match matches.len() {
+        0 => Err(ShareError::Unmatched),
+        1 => Ok(matches.remove(0)),
+        _ => Err(ShareError::Ambiguous),
+    };
+    let matching = |keep: &dyn Fn(&idle::Monitor) -> bool| {
+        layout
+            .iter()
+            .filter(|(_, monitor)| keep(monitor))
+            .map(|(&name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    let output = match position {
+        Some(position) => unique(matching(&|m| {
+            m.position == Some(position) && m.size == size
+        }))?,
+        None if covers_desktop(layout, size) => {
+            let chosen = chosen
+                .filter(|name| layout.contains_key(name))
+                .ok_or(ShareError::Unmatched)?;
+            let part = monitor_crop(layout, chosen, size.0 as u32, size.1 as u32)
+                .ok()
+                .flatten()
+                .ok_or(ShareError::Unmatched)?;
+            let area = Area {
+                x: f64::from(part.x),
+                y: f64::from(part.y),
+                width: f64::from(part.width),
+                height: f64::from(part.height),
+            };
+            return Ok((chosen, area));
+        }
+        None => unique(matching(&|m| m.size == size))?,
+    };
+    if chosen.is_some_and(|name| name != output) {
+        return Err(ShareError::NotChosen);
+    }
+    Ok((output, Area::whole(size)))
+}
+
+/// Whether a stream is the whole desktop: the box around every monitor, allowing a pixel of rounding.
+fn covers_desktop(layout: &idle::Layout, (width, height): (i32, i32)) -> bool {
+    let mut edges = layout.values().map(|m| {
+        let (x, y) = m.position.unwrap_or_default();
+        (x, y, x + m.size.0, y + m.size.1)
+    });
+    let Some(first) = edges.next() else {
+        return false;
+    };
+    let (left, top, right, bottom) = edges.fold(first, |a, b| {
+        (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
+    });
+    (right - left - width).abs() <= 1 && (bottom - top - height).abs() <= 1
 }
 
 impl From<ashpd::Error> for FileError {
@@ -420,6 +520,7 @@ mod monitor_tests {
         Monitor {
             position: Some((x, y)),
             size: (w, h),
+            name: None,
         }
     }
 
@@ -500,7 +601,8 @@ mod monitor_tests {
             (960, 540, 800, 450)
         );
         assert_eq!(
-            g.point(Point { x: 400, y: 225 }, (640, 360)).unwrap(),
+            g.point(Point { x: 400, y: 225 }, Area::whole((640, 360)))
+                .unwrap(),
             (320., 180.)
         );
     }
@@ -515,6 +617,111 @@ mod monitor_tests {
         assert_eq!(
             (g.screen_width, g.screen_height, g.width, g.height),
             (1280, 800, 640, 400)
+        );
+    }
+
+    fn area(x: f64, y: f64, width: f64, height: f64) -> Area {
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// Two 1920x1080 monitors side by side, as on a laptop with one external display.
+    fn twin_layout() -> Layout {
+        Layout::from([
+            (1, monitor(0, 0, 1920, 1080)),
+            (2, monitor(1920, 0, 1920, 1080)),
+        ])
+    }
+
+    #[test]
+    fn kde_whole_desktop_stream_uses_the_chosen_monitor() {
+        // KDE shares the whole desktop as one stream and reports only its size.
+        let layout = twin_layout();
+        assert_eq!(
+            share(&layout, (3840, 1080), None, Some(2)),
+            Ok((2, area(1920.0, 0.0, 1920.0, 1080.0)))
+        );
+        assert_eq!(
+            share(&layout, (3840, 1080), None, Some(1)),
+            Ok((1, area(0.0, 0.0, 1920.0, 1080.0)))
+        );
+        assert_eq!(
+            share(&layout, (3840, 1080), None, None),
+            Err(ShareError::Unmatched)
+        );
+        assert_eq!(
+            share(&layout, (3840, 1080), None, Some(3)),
+            Err(ShareError::Unmatched)
+        );
+    }
+
+    #[test]
+    fn whole_desktop_area_follows_offsets_and_mixed_sizes() {
+        let layout = Layout::from([
+            (1, monitor(0, 0, 1920, 1080)),
+            (2, monitor(1920, 240, 1280, 720)),
+        ]);
+        assert_eq!(
+            share(&layout, (3200, 1080), None, Some(2)),
+            Ok((2, area(1920.0, 240.0, 1280.0, 720.0)))
+        );
+    }
+
+    #[test]
+    fn a_single_monitor_stream_without_position_matches_by_unique_size() {
+        let layout = Layout::from([
+            (1, monitor(0, 0, 1920, 1080)),
+            (2, monitor(1920, 0, 2560, 1440)),
+        ]);
+        assert_eq!(
+            share(&layout, (2560, 1440), None, None),
+            Ok((2, area(0.0, 0.0, 2560.0, 1440.0)))
+        );
+        assert_eq!(
+            share(&layout, (2560, 1440), None, Some(1)),
+            Err(ShareError::NotChosen)
+        );
+        assert_eq!(
+            share(&twin_layout(), (1920, 1080), None, Some(1)),
+            Err(ShareError::Ambiguous)
+        );
+        assert_eq!(
+            share(&twin_layout(), (1280, 720), None, Some(1)),
+            Err(ShareError::Unmatched)
+        );
+    }
+
+    #[test]
+    fn a_positioned_stream_matches_exactly_and_must_be_the_chosen_monitor() {
+        let layout = twin_layout();
+        assert_eq!(
+            share(&layout, (1920, 1080), Some((1920, 0)), Some(2)),
+            Ok((2, area(0.0, 0.0, 1920.0, 1080.0)))
+        );
+        assert_eq!(
+            share(&layout, (1920, 1080), Some((1920, 0)), Some(1)),
+            Err(ShareError::NotChosen)
+        );
+        assert_eq!(
+            share(&layout, (1920, 1080), Some((5, 5)), Some(1)),
+            Err(ShareError::Unmatched)
+        );
+    }
+
+    #[test]
+    fn one_monitor_uses_the_whole_stream() {
+        let layout = Layout::from([(7, Monitor::default())]);
+        assert_eq!(
+            share(&layout, (1366, 768), None, None),
+            Ok((7, area(0.0, 0.0, 1366.0, 768.0)))
+        );
+        assert_eq!(
+            share(&layout, (0, 768), None, None),
+            Err(ShareError::Unmatched)
         );
     }
 }

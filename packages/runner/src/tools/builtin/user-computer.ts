@@ -240,7 +240,6 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
       description: "Take a screenshot of the person's real screen. maxSize limits the long edge to 640–1568 pixels and defaults to 1280. Prefer region {x, y, width, height} in the latest full screenshot to read small text. Use full-screenshot coordinates for actions. Take a new screenshot after acting.",
       inputSchema: UserComputerScreenCaptureArgsSchema,
       describe: (_, context) => ({ computerId: context.userComputer?.id, screenAction: "capture" }),
-      recordsEffect: store !== undefined,
       async execute(args, permit, call) {
         access(call, permit);
         const chunks: Buffer[] = [];
@@ -269,14 +268,9 @@ export function createUserComputerTools(storage?: AttachmentStorage) {
                 bounds.width !== region.width || bounds.height !== region.height : bounds !== undefined)) {
             throw new ToolCallError("failed", "Your computer returned an invalid screenshot.");
           }
-          const { db, userId, botId, threadId, runId, toolCallId, effect, signal } = call;
-          const artifact = store && effect?.lease ? attachment(await createArtifactVersion(db, store, {
-            userId, botId, channelId: null, operationKey: `screen-capture:${effect.id}`, name: "Desktop screenshot.png",
-            source: { threadId, runId, toolCallId }, lease: effect.lease, signal,
-            bytes: (async function* () { yield png; })(),
-          })) : undefined;
+          // Only the model sees the screenshot. It is not saved as a file or shown in the chat.
           const { width, height, screenWidth, screenHeight } = size;
-          return { width, height, screenWidth, screenHeight, region: size.region, artifact, image: png.toString("base64") };
+          return { width, height, screenWidth, screenHeight, region: size.region, image: png.toString("base64") };
         } catch (error) {
           if (args.region && error instanceof UserComputerError && error.code === "invalid_data") {
             throw new ToolCallError("failed", "Take a new full screenshot and choose a region within its bounds.");

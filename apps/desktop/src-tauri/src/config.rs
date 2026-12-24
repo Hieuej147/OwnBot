@@ -41,6 +41,8 @@ pub(crate) struct Config {
     /// The person allowed bots to use this computer and has not turned it off since.
     pub share_computer: bool,
     pub screen_restore_token: Option<String>,
+    /// The connector name, such as `DP-1`, of the monitor the person last let bots use.
+    pub screen_monitor: Option<String>,
 }
 
 impl Default for Config {
@@ -53,6 +55,7 @@ impl Default for Config {
             autostart: false,
             share_computer: false,
             screen_restore_token: None,
+            screen_monitor: None,
         }
     }
 }

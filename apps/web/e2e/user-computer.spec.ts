@@ -120,7 +120,7 @@ test("desktop edits show a collapsed diff and search reports the match count", a
   }
 });
 
-test("a fake desktop screenshot opens a preview and a click shows its coordinates", async ({ context, page, baseURL }) => {
+test("a fake desktop screenshot stays out of the chat and a click shows its coordinates", async ({ context, page, baseURL }) => {
   const databaseUrl = process.env.DATABASE_URL;
   assertE2eDatabaseUrl(databaseUrl);
   if (!baseURL) throw new Error("Missing browser origin");
@@ -140,12 +140,11 @@ test("a fake desktop screenshot opens a preview and a click shows its coordinate
     await sendMessage(page, "Take a screenshot and click the sample point.");
     const conversation = chat(page);
     const screenshot = conversation.locator('[data-tool="my_computer_screenshot"]');
-    await expect(screenshot.getByRole("img", { name: "Desktop screenshot.png" })).toBeVisible();
-    await screenshot.getByRole("button", { name: "Enlarge Desktop screenshot.png" }).click();
-    const preview = page.getByRole("dialog", { name: "Desktop screenshot.png" });
-    await expect(preview.getByRole("img", { name: "Desktop screenshot.png" })).toBeVisible();
-    await page.keyboard.press("Escape");
     await expect(conversation.locator('[data-tool="my_computer_click"]').getByText("Clicked at 0, 0")).toBeVisible();
+    // Only the model sees the screen: the chat shows no image and the host keeps no copy.
+    await expect(screenshot).toBeVisible();
+    await expect(screenshot.getByRole("img")).toHaveCount(0);
+    expect(await fixture.storedFiles()).toEqual([]);
     await expect(conversation.getByText("Screen control ended", { exact: true })).toBeVisible();
     expect(fixture.requests.filter((type) => type !== "screen.watch")).toEqual(["screen.capture", "screen.input", "screen.end"]);
   } finally {

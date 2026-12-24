@@ -150,13 +150,30 @@ pub(crate) struct DialogDetails {
     cwd: String,
     env: BTreeMap<String, String>,
     remaining_ms: u64,
+    /// The monitors a screen request can use, offered only when there are several.
+    monitors: Vec<MonitorChoice>,
+    /// The monitor selected when the dialog opens.
+    monitor: Option<u32>,
 }
+
+/// A monitor the person can let a bot use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MonitorChoice {
+    pub id: u32,
+    pub name: String,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// The person's answer: `None` denies; `Some` allows, with the chosen monitor when one was offered.
+type Decision = Option<Option<u32>>;
 
 struct Dialog {
     label: String,
     details: DialogDetails,
     deadline: Instant,
-    answer: Option<oneshot::Sender<bool>>,
+    answer: Option<oneshot::Sender<Decision>>,
 }
 
 fn local(view: &WebviewWindow) -> bool {
@@ -183,20 +200,31 @@ pub(crate) fn command_details(
     Some(details)
 }
 
-fn answer(app: &AppHandle, label: &str, allow: bool) {
+fn answer(app: &AppHandle, label: &str, decision: Decision) {
     let state = app.state::<Desktop>();
     let mut dialog = state.commands.dialog.lock().unwrap();
     if let Some(dialog) = dialog.as_mut().filter(|dialog| dialog.label == label) {
         if let Some(answer) = dialog.answer.take() {
-            let _ = answer.send(allow && Instant::now() < dialog.deadline);
+            let decision = decision
+                .filter(|monitor| offered(&dialog.details.monitors, *monitor))
+                .filter(|_| Instant::now() < dialog.deadline);
+            let _ = answer.send(decision);
         }
     }
 }
 
+/// An allowed screen request must name one of the offered monitors, and only when some were offered.
+fn offered(monitors: &[MonitorChoice], monitor: Option<u32>) -> bool {
+    match monitor {
+        Some(id) => monitors.iter().any(|choice| choice.id == id),
+        None => monitors.is_empty(),
+    }
+}
+
 #[tauri::command]
-pub(crate) fn command_decide(view: WebviewWindow, allow: bool) {
+pub(crate) fn command_decide(view: WebviewWindow, allow: bool, monitor: Option<u32>) {
     if local(&view) {
-        answer(view.app_handle(), view.label(), allow);
+        answer(view.app_handle(), view.label(), allow.then_some(monitor));
     }
 }
 
@@ -220,9 +248,13 @@ impl Drop for CloseDialog<'_> {
 }
 
 async fn approval(app: &AppHandle, id: String, details: DialogDetails) -> bool {
+    decision(app, id, details).await.is_some()
+}
+
+async fn decision(app: &AppHandle, id: String, details: DialogDetails) -> Decision {
     let state = app.state::<Desktop>();
     let Ok(_turn) = state.commands.queue.acquire().await else {
-        return false;
+        return None;
     };
     let label = format!("{LABEL_PREFIX}{id}");
     let _close = CloseDialog {
@@ -274,7 +306,7 @@ async fn approval(app: &AppHandle, id: String, details: DialogDetails) -> bool {
                         event,
                         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                     ) {
-                        answer(window.app_handle(), window.label(), false);
+                        answer(window.app_handle(), window.label(), None);
                     }
                 });
                 let _ = view.set_focus();
@@ -283,16 +315,29 @@ async fn approval(app: &AppHandle, id: String, details: DialogDetails) -> bool {
         })
         .is_err()
     {
-        return false;
+        return None;
     }
     let Ok(deadline) = visible.await else {
-        return false;
+        return None;
     };
-    matches!(timeout_at(deadline, receive_answer).await, Ok(Ok(true)))
+    timeout_at(deadline, receive_answer)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
 }
 
-pub(crate) async fn screen_approval(app: &AppHandle, id: String, bot_name: String) -> bool {
-    approval(
+/// Asks before a bot controls the screen. With several monitors the person also picks the one the bot may use,
+/// starting from `monitor`; the answer carries that pick.
+pub(crate) async fn screen_approval(
+    app: &AppHandle,
+    id: String,
+    bot_name: String,
+    monitors: Vec<MonitorChoice>,
+    monitor: Option<u32>,
+) -> Decision {
+    let monitor = monitor.filter(|id| monitors.iter().any(|choice| choice.id == *id));
+    decision(
         app,
         id,
         DialogDetails {
@@ -302,6 +347,8 @@ pub(crate) async fn screen_approval(app: &AppHandle, id: String, bot_name: Strin
             cwd: String::new(),
             env: BTreeMap::new(),
             remaining_ms: 0,
+            monitors,
+            monitor,
         },
     )
     .await
@@ -645,6 +692,8 @@ pub(crate) async fn handle(
         cwd: cwd.display().to_string(),
         env: request.env.clone().unwrap_or_default(),
         remaining_ms: 0,
+        monitors: Vec::new(),
+        monitor: None,
     };
     let mut slot = Some(slot);
     let background = request

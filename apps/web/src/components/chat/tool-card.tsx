@@ -1,4 +1,4 @@
-import { AttachmentSchema, isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
+import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -34,7 +34,6 @@ import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import type { BotRecord } from "../../lib/bots/types";
 import { Avatar } from "../bots/bot-avatar";
 import MarkdownText from "./markdown-text";
-import FileChips from "./file-chips";
 import { Reasoning, reasoningTitle, TurnStepsDisclosure } from "./reasoning";
 import { SkillPackageDetails } from "../skills/skill-package-details";
 
@@ -612,7 +611,6 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const { name: target, arguments: inputText } = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
   const screenInput = isUserComputerScreenAction(target);
-  const screenCapture = target === USER_COMPUTER_SCREENSHOT_TOOL;
   const outputRunning = activity?.status === "running" && !screenInput && !USER_COMPUTER_FILE_TOOLS.includes(target);
   const waitingOnComputer = (desktopCommand || screenInput) && activity?.status === "waiting" && part.result === undefined;
   const liveError = useLiveToolError(part);
@@ -649,7 +647,6 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const desktopPath = desktopFile ? textArg(commandArgs, "path") ?? (desktopQuery ? "~" : undefined) : undefined;
   const destination = target === "my_computer_move" ? textArg(commandArgs, "target") : undefined;
   const fileResult = USER_COMPUTER_TOOLS.includes(target) ? computerResult(result) : undefined;
-  const screenImage = screenCapture ? AttachmentSchema.safeParse(fileResult?.artifact) : undefined;
   const screenSummary = screenInput ? screenActionSummary(fileResult) : undefined;
   const message = useAuiState((state) => state.message);
   const turn = useContext(TurnStepsContext)?.byMessage.get(message.id)?.turn;
@@ -698,7 +695,6 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         {waitingOnComputer && <p role="status" className="mt-1 text-xs text-muted-foreground">{COMMAND_STATUS_LABELS.waiting}</p>}
         {!open && activity?.exitCode != null && <p className="mt-1 text-xs text-muted-foreground">Exit code {activity.exitCode}</p>}
       </div>}
-      {screenImage?.success && <div className="ml-6 max-w-60"><FileChips attachments={[screenImage.data]} inlineImages /></div>}
       {screenSummary && <p className="ml-6 text-xs text-muted-foreground">{screenSummary}</p>}
       {screenInput && screenState && <p role="status" className="ml-6 text-xs text-muted-foreground">
         {screenState}{screenState === "Screen control active" && fileResult?.screenReason === "user_takeover_unavailable" && " · Automatic takeover detection unavailable"}

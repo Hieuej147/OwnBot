@@ -3,7 +3,7 @@ import { cliToolResult } from "@ownbot/runner/tools/governed.ts";
 import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { backgroundJobKey, HostDeviceCreatedSchema, USER_COMPUTER_COMMAND_TOOL, UserComputerFromServerSchema, type UserComputerFrame } from "@ownbot/contracts";
-import { createBot, jobOutbox } from "@ownbot/db";
+import { artifacts, createBot, jobOutbox } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { parseRunInput } from "@ownbot/runner/agui/run-input.ts";
@@ -222,6 +222,8 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
     };
     return {
       bot, requests, cookie: asUser(userId).cookie!, url: socket.url,
+      /** The files the run stored for this person. */
+      storedFiles: async () => (await db.select({ name: artifacts.name }).from(artifacts).where(eq(artifacts.userId, userId))).map(({ name }) => name),
       approve: approve.release, finish: finish.release, request: browserRequest,
       async close() {
         approve.release();
