@@ -259,7 +259,7 @@ test("a pending provider approval stays visible outside the closed steps row", a
   await click(button(activity, "Reading the file notes.md…"));
   expect(activity.textContent).toContain("notes");
 });
-test.each([["html_render", "page"], ["ui_show", "visual"]])("the %s tool and surface stay inline", async (name, noun) => {
+test.each([["html_render", "page"], ["ui_show", "visual"]])("a shown %s stays inline without its tool step, and a failed call keeps its step", async (name, noun) => {
   const parts: ThreadAssistantMessagePart[] = [
     tool({ result: "notes" }),
     tool({ toolCallId: "visual", toolName: name, result: "ready" }),
@@ -271,7 +271,9 @@ test.each([["html_render", "page"], ["ui_show", "visual"]])("the %s tool and sur
   expect(visual).toBeDefined();
   expect(visual?.closest("[hidden]")).toBeNull();
   expect(panel.querySelector(`[data-tool="${name}"]`)).toBeNull();
-  expect(container.querySelector(`[data-tool="${name}"]`)).not.toBeNull();
+  expect(container.querySelector(`[data-tool="${name}"]`)).toBeNull();
+  const failed = await render({ parts: [tool({ toolCallId: "visual", toolName: name, result: "invalid", isError: true })], running: false, status: "complete", renderMessages: true });
+  expect(failed.querySelector(`[data-tool="${name}"]`)).not.toBeNull();
 });
 test("shows message actions only after the final assistant text when steps are open", async () => {
   const container = await render({

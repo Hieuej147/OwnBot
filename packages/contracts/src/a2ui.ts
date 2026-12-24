@@ -949,7 +949,7 @@ export const HtmlRenderInputSchema = z.object({
 export type A2uiImage = z.infer<typeof image>;
 
 /** Tells the model the surface is already on screen, so it answers instead of drawing it again. */
-export const UI_SHOWN_NOTE = "The person sees this now. Do not call the tool again unless they ask for a change; answer in text." as const;
+export const UI_SHOWN_NOTE = "The person sees this now, at this point in your answer. Continue the answer in text. Do not show this content again unless they ask for a change; a later part of the answer may get its own visual." as const;
 export const UiShowResultSchema = z.object({
   surfaceId: uuid,
   revision: z.number().int().positive().safe(),

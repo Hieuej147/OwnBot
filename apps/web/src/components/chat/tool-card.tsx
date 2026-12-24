@@ -829,6 +829,8 @@ const FallbackCard: ToolCallMessagePartComponent = (part) => {
   });
   const mcp = mcpToolLabel(target.name);
   const args = argsSummary(target.arguments);
+  // A visual that worked speaks for itself, as part of the answer; running and failed calls keep their step.
+  if (isRichUiTool(target.name) && part.result !== undefined && !part.isError) return null;
   if (target.name === SECRET_REQUEST_TOOL) return <ToolCard part={part} title="Call an API with a saved key"
     summary={<span className="block max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere">{secretRequestSummary(target.arguments)}</span>} showState />;
   if (STEP_LABEL_TOOLS.has(target.name)) return <ToolCard part={part} title={stepLabel(target.name, target.name === part.toolName ? part.args : part.args.arguments)} showState />;
