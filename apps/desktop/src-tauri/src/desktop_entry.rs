@@ -1,8 +1,9 @@
 //! Shows the OwnBot icon in the taskbar when the app runs without a system install.
 //!
 //! On Wayland the compositor finds a window's icon through the desktop entry named after the window's app ID. The
-//! `.deb` package installs one; development builds and AppImages do not, so the app writes a hidden entry and its
-//! icon into the user's data directory.
+//! `.deb` package installs one; development builds and AppImages do not, so the app writes an entry and its icon
+//! into the user's data directory. The entry shows in the app menu, so the launcher a user pins is the one the
+//! running window matches.
 
 use std::{
     fs, io,
@@ -44,8 +45,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 fn entry(exe: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=OwnBot\nIcon={APP_ID}\nExec={} %u\nTerminal=false\n\
-         NoDisplay=true\nStartupWMClass={APP_ID}\n",
+        "[Desktop Entry]\nType=Application\nName=OwnBot\n\
+         Comment=Chat with your OwnBot bots and let them use this computer\nIcon={APP_ID}\nExec={} %u\n\
+         Terminal=false\nCategories=Network;Chat;\nStartupWMClass={APP_ID}\n",
         quote(&exe.to_string_lossy())
     )
 }
@@ -86,6 +88,9 @@ mod tests {
         assert!(entry.contains("Icon=ownbot-desktop\n"));
         assert!(entry.contains("Exec=\"/opt/My Apps/ownbot\" %u\n"));
         assert!(entry.contains("StartupWMClass=ownbot-desktop\n"));
+        // The menu entry a user pins must be the one the window matches, or the taskbar shows two OwnBot icons.
+        assert!(!entry.contains("NoDisplay"));
+        assert!(entry.contains("Categories=Network;Chat;\n"));
         let icon = fs::read(home.join("icons/hicolor/128x128/apps/ownbot-desktop.png")).unwrap();
         assert_eq!(icon, ICON);
         fs::remove_dir_all(home).unwrap();

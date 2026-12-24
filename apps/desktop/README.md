@@ -91,9 +91,9 @@ The tray displays **Bot is controlling the screen** while a session is active. M
 | `~/.config/run.ownbot.desktop/` | Settings, including the host, shortcut, and screen portal restore token. |
 | `~/.cache/run.ownbot.desktop/` | Notification icon and temporary downloads. |
 | `~/.local/share/run.ownbot.desktop/` | WebKit browsing data. |
-| `~/.local/share/applications/ownbot-desktop.desktop` | Hidden taskbar entry for AppImages and checkout builds. |
+| `~/.local/share/applications/ownbot-desktop.desktop` | App menu and taskbar entry for AppImages and checkout builds. Pin OwnBot from this entry. |
 | `~/.local/share/applications/ownbot-desktop-handler.desktop` | Hidden browser link handler for AppImages and debug builds. |
-| `~/.local/share/icons/hicolor/128x128/apps/ownbot-desktop.png` | Icon for the per-user taskbar entry. |
+| `~/.local/share/icons/hicolor/128x128/apps/ownbot-desktop.png` | Icon for the per-user app menu entry. |
 | `~/.config/autostart/OwnBot.desktop` | Login entry, if still present. |
 
 If the removed link handler is still in your desktop's MIME associations, remove its `x-scheme-handler/ownbot` entry from the applicable `mimeapps.list`. If your keyring still has an OwnBot device key after sign-out, remove the matching `run.ownbot.desktop` credential in your Secret Service manager.
