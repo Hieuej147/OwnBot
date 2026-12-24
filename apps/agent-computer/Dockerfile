@@ -13,10 +13,13 @@ RUN for image in "$NODE_IMAGE" "$BUILD_IMAGE"; do \
       printf '%s\n' "$image" | grep -Eq '@sha256:[0-9a-f]{64}$' || exit 1; \
     done
 COPY apps/agent-computer/guard/ownbot_guard.c /src/ownbot_guard.c
+COPY apps/agent-computer/guard/ownbot_jail.c /src/ownbot_jail.c
 RUN mkdir -p /out && gcc -O2 -fPIC -shared -Wall -Wextra -Werror \
       -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wl,-z,relro,-z,now \
       -DNODE_GYP_MODULE_NAME=ownbot_guard -I/usr/local/include/node \
-      -o /out/ownbot_guard.node /src/ownbot_guard.c
+      -o /out/ownbot_guard.node /src/ownbot_guard.c \
+    && gcc -O2 -static -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+      -o /out/ownbot-jail /src/ownbot_jail.c
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS debian-base
 COPY apps/agent-computer/desktop/apt-security.sh /tmp/apt-security.sh
@@ -131,8 +134,9 @@ COPY apps/agent-computer/desktop/fluxbox.keys /etc/ownbot/fluxbox/keys
 COPY apps/agent-computer/desktop/embed.html apps/agent-computer/desktop/clipboard-bridge.js apps/agent-computer/desktop/mobile-keyboard.js /usr/share/novnc/
 COPY apps/supervisor/NOTICE apps/supervisor/scripts/LICENSE.rakazo /usr/share/doc/ownbot/
 
-# Code, the guard and zod are root-owned and read-only (the rootfs is read-only at run time too).
+# Code, the guard, the jail and zod are root-owned (the rootfs is read-only at run time).
 COPY --from=guard --chown=root:root /out/ownbot_guard.node /opt/ownbot/guard/ownbot_guard.node
+COPY --from=guard --chown=root:root /out/ownbot-jail /opt/ownbot/bin/ownbot-jail
 COPY --chown=root:root --chmod=0555 apps/agent-computer/jailed-shell /opt/ownbot/bin/jailed-bash
 RUN ln -s jailed-bash /opt/ownbot/bin/jailed-sh \
  && mkdir -p /opt/ownbot/shell-shims \
@@ -151,6 +155,7 @@ RUN chmod 0755 /usr/local/bin/ownbot-* /usr/local/lib/ownbot/open-live-browser.p
       /usr/share/novnc/clipboard-bridge.js /usr/share/novnc/mobile-keyboard.js \
       /usr/share/doc/ownbot/NOTICE /usr/share/doc/ownbot/LICENSE.rakazo \
  && chmod -R a-w,a+rX /opt/ownbot \
+ && chmod 0755 /opt/ownbot/bin/ownbot-jail \
  && mkdir -p /workspace && chown 1000:1000 /workspace && chmod 0750 /workspace \
  && install -d -m 0755 /team/bots && install -d -m 1777 /team/shared \
  && install -d -m 0700 -o 1001 -g 1001 /var/lib/ownbot-desktop /var/lib/ownbot-desktop/home /var/lib/ownbot-desktop/chromium \

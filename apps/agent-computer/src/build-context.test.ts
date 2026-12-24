@@ -35,3 +35,12 @@ test("the staged image includes the Python lock and generates the menu from the 
   expect(dockerfile).toContain("COPY packages/contracts/src/desktop-apps.json /opt/ownbot/packages/contracts/src/desktop-apps.json");
   expect(dockerfile).toContain("ownbot-open-app --menu > /etc/ownbot/fluxbox/menu");
 });
+
+test("the staged image builds and installs the shell jail", () => {
+  const script = readFileSync(new URL("../build-image.sh", import.meta.url), "utf8");
+  const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  expect(script).toContain("cp apps/agent-computer/guard/{ownbot_guard,ownbot_jail}.c");
+  expect(dockerfile).toContain("-o /out/ownbot-jail /src/ownbot_jail.c");
+  expect(dockerfile).toContain("COPY --from=guard --chown=root:root /out/ownbot-jail /opt/ownbot/bin/ownbot-jail");
+  expect(dockerfile).toContain("chmod 0755 /opt/ownbot/bin/ownbot-jail");
+});

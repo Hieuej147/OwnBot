@@ -23,7 +23,7 @@ mkdir -p "$context/apps/agent-computer/guard" "$context/apps/agent-computer/src"
 mkdir -p "$context/apps/supervisor/scripts"
 cp apps/supervisor/NOTICE "$context/apps/supervisor/"
 cp apps/supervisor/scripts/LICENSE.rakazo "$context/apps/supervisor/scripts/"
-cp apps/agent-computer/guard/ownbot_guard.c "$context/apps/agent-computer/guard/"
+cp apps/agent-computer/guard/{ownbot_guard,ownbot_jail}.c "$context/apps/agent-computer/guard/"
 cp apps/agent-computer/{package.json,python-packages.txt} "$context/apps/agent-computer/"
 find apps/agent-computer/src -maxdepth 1 -name '*.ts' ! -name '*.test.ts' -exec cp {} "$context/apps/agent-computer/src/" \;
 cp apps/agent-computer/src/{terminal-pty,shell-job,workspace-archive}.py "$context/apps/agent-computer/src/"
