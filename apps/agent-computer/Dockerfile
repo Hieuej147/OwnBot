@@ -49,7 +49,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
       xvfb xauth x11vnc fluxbox xdotool wmctrl x11-utils x11-xserver-utils \
       novnc websockify dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk xdg-utils xclip xsel imagemagick \
       libxdamage1 libxfixes3 libxtst6 libpng16-16 libgcc-s1 libstdc++6 \
-      curl git jq openssh-client unzip ripgrep fd-find file sqlite3 poppler-utils pandoc \
+      curl git jq openssh-client unzip ripgrep fd-find file sqlite3 tmux poppler-utils pandoc \
       python3 python3-pip python3-venv python3-dev python3-openpyxl build-essential pkg-config procps bash ca-certificates libnss-wrapper locales tzdata \
       fonts-liberation fonts-dejavu-core fonts-noto-cjk fonts-noto-color-emoji \
       fonts-crosextra-carlito fonts-crosextra-caladea \

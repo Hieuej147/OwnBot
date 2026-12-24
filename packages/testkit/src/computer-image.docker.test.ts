@@ -97,7 +97,8 @@ describe.skipIf(process.env.VERIFY_COMPUTER_IMAGE !== "1")("bot computer image o
 
   test("includes the Chromium desktop and document tools", () => {
     const versions = docker(["exec", spec.name, "bash", "-ec", [
-      "command -v Xvfb x11vnc websockify fluxbox wmctrl xdotool xclip xsel curl git rg fd ssh jq sqlite3 pdftotext pdfinfo pandoc convert agent-browser uv uvx gh pip npm npx corepack gcc pkg-config soffice mousepad ffmpeg",
+      // command -v with several names succeeds when only some exist: check each one.
+      "for tool in Xvfb x11vnc websockify fluxbox wmctrl xdotool xclip xsel curl git rg fd ssh jq sqlite3 tmux pdftotext pdfinfo pandoc convert agent-browser uv uvx gh pip npm npx corepack gcc pkg-config soffice mousepad ffmpeg; do command -v \"$tool\" >/dev/null || { echo \"missing $tool\" >&2; exit 1; }; done",
       "chromium --version",
       "agent-browser --version",
       "pip --version && npm --version && npx --version && corepack --version",
