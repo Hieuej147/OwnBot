@@ -136,6 +136,8 @@ In the document, `window.ownbot.getData()` and `getValue()` return the latest va
 
 `html_render` pages and Custom blocks inherit the live chat theme, and their own CSS can override the defaults. Call `window.ownbot.suggestReply(text)` inside a click handler to offer 1 to 2000 characters of plain text once per second. An empty composer receives focus and the draft. The person can edit and send it. To replace your `html_render` page in the same thread, pass `replace: { surfaceId, expectedRevision }` from the latest receipt along with the new page content.
 
+Providers that stream tool arguments can send transient `ownbot.surface-preview` building snapshots with a `page` containing partial `html` and optional `title` and `summary`. Web previews use the bot's Remote files in pages setting and display the HTML with scripts disabled. The saved page takes over the same chat slot when it loads.
+
 ## Plans
 
 A bot's step plan travels as an AG-UI `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`. The [plan contract](src/plan.ts) validates `{ steps: [{ title, status }] }`. Each snapshot replaces the last one with the same `messageId`. Codex, ACP, and Muse plan updates and Claude's `TodoWrite` list become this activity. Thread history returns the latest plan of a run as `plan` on its first assistant message. Clients render it from the `agui-activity/PLAN` data part.

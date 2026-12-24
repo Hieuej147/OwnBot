@@ -11,6 +11,7 @@ import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
 import { EarlierChatHistoryContext, useChatSurface } from "../../lib/threads/queries";
 import { Skeleton } from "../ui/skeleton";
+import { HtmlPreviewFrame } from "./html-frame";
 
 const SurfaceContent = lazy(() => import("./a2ui-content"));
 const HtmlPage = lazy(() => import("./html-page"));
@@ -41,11 +42,13 @@ function SurfaceSlot({ surface, preview, threadId, running = false }: {
   // Carry the last status into Suspense while the final renderer loads.
   const lastStatus = useRef<Preview | undefined>(undefined);
   if (preview) lastStatus.current = preview;
-  const loading = lastStatus.current ? <PreviewStatus preview={lastStatus.current} /> : undefined;
-  if (surface && "htmlPage" in surface) return threadId && <Suspense fallback={loading ?? <SurfaceSummary summary={surface.summary} />}>
-    <HtmlPageHandoff surface={surface} threadId={threadId} loading={loading} />
-  </Suspense>;
-  if (preview?.tool === HTML_RENDER_TOOL) return <div className={visualClass}>{loading}</div>;
+  const status = lastStatus.current;
+  const loading = status ? <PreviewStatus preview={status} /> : undefined;
+  if ((surface && "htmlPage" in surface) || preview?.tool === HTML_RENDER_TOOL) {
+    const page = status?.status === "building" ? status.page : undefined;
+    return <HtmlPageSlot surface={surface && "htmlPage" in surface ? surface : undefined} threadId={threadId}
+      loading={page ? <HtmlPreviewFrame {...page} /> : loading && <div className={visualClass}>{loading}</div>} />;
+  }
   if (surface?.closed) return <Visual surface={surface} body={undefined} loading={undefined} />;
   const live = surface && "a2ui_operations" in surface ? surface : undefined;
   const partial = preview?.status === "building" ? preview.surface : undefined;
@@ -82,20 +85,25 @@ function Sketch({ tokens }: { tokens: number }) {
   </div>;
 }
 
-/** Keep the final iframe mounted during the loader hand-off. A missing load event has a fallback. */
-function HtmlPageHandoff({ surface, threadId, loading }: { surface: HtmlPageSurface; threadId: string; loading: ReactNode }) {
+/** Keep the preview in the slot until the final iframe is ready. */
+function HtmlPageSlot({ surface, threadId, loading }: {
+  surface: HtmlPageSurface | undefined; threadId: string | undefined; loading: ReactNode;
+}) {
   const [ready, setReady] = useState(!loading);
   const onReady = useCallback(() => setReady(true), []);
+  const finalSurfaceId = surface?.surfaceId;
   useEffect(() => {
-    if (ready) return;
+    if (ready || !finalSurfaceId) return;
     const timer = setTimeout(onReady, 8_000);
     return () => clearTimeout(timer);
-  }, [onReady, ready]);
+  }, [onReady, ready, finalSurfaceId]);
   return <div className="relative w-full min-w-0">
-    <div className={ready ? undefined : "pointer-events-none absolute inset-0 opacity-0"} inert={!ready} aria-hidden={!ready}>
-      <HtmlPage surface={surface} threadId={threadId} onReady={onReady} />
-    </div>
-    {!ready && <div className={visualClass}>{loading}</div>}
+    {surface && threadId && <div className={ready ? undefined : "pointer-events-none absolute inset-0 opacity-0"} inert={!ready} aria-hidden={!ready}>
+      <Suspense fallback={ready ? <SurfaceSummary summary={surface.summary} /> : null}>
+        <HtmlPage surface={surface} threadId={threadId} onReady={onReady} />
+      </Suspense>
+    </div>}
+    {!ready && loading}
   </div>;
 }
 

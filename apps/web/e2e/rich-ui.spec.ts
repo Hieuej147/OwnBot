@@ -3,7 +3,7 @@ import { A2uiActionRequestSchema } from "@ownbot/contracts";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
 import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
 import { CUSTOM_PROMPT, CUSTOM_REPLY_TEXT, DASHBOARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
-import { HTML_PAGE_CDN } from "./fixtures/html-page.ts";
+import { HTML_PAGE_CDN, HTML_PAGE_REPLY, STREAM_HTML_PAGE, STREAM_HTML_PAGE_IMAGE, STREAM_HTML_PAGE_PROMPT } from "./fixtures/html-page.ts";
 
 test("a Custom block's suggested reply stays in the chat composer until sent", async ({ page }) => {
   await page.route(HTML_PAGE_CDN, (route) => route.fulfill({ contentType: "application/javascript", body: "" }));
@@ -127,6 +127,43 @@ test("draws a visual while its arguments stream, across reconnect, and hands it 
   await expect(headings).toHaveCount(1);
   await expect(visuals.getByRole("status")).toHaveCount(0);
   await expect(part).toHaveCSS("animation-name", "none");
+});
+
+test("streams a sandboxed page across reconnect and hands it over to the final page", async ({ page }) => {
+  const bot = await openSeededBot(page);
+  const settings = await page.request.patch(`/api/bots/${bot.id}`, {
+    headers: { origin: new URL(page.url()).origin }, data: { remoteFilesInPages: false },
+  });
+  expect(settings.ok()).toBe(true);
+  await page.reload();
+  let imageRequests = 0;
+  await page.route(STREAM_HTML_PAGE_IMAGE, (route) => { imageRequests++; return route.abort(); });
+
+  const conversation = chat(page);
+  const outer = conversation.frameLocator(`iframe[title="${STREAM_HTML_PAGE.title}"]`);
+  const preview = outer.frameLocator("iframe");
+  await sendMessage(page, STREAM_HTML_PAGE_PROMPT);
+  await expect(preview.locator("h1")).toHaveText("First section");
+  await expect(outer.locator("iframe")).toHaveAttribute("sandbox", "");
+  await expect(preview.locator("#bridge")).toHaveText("Waiting for scripts");
+  await expect(preview.locator("section")).toHaveCount(0);
+  expect(imageRequests).toBe(0);
+
+  await page.reload();
+  await expect(preview.locator("h1")).toHaveText("First section");
+  await expect(conversation.getByText("Building page…", { exact: true })).toHaveCount(0);
+  const composer = conversation.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill(RELEASE_CHAT_QUEUE_TURN);
+  await composer.press("Enter");
+  const final = conversation.getByRole("region", { name: `Page made by ${bot.name}`, exact: true });
+  const viewer = final.frameLocator("iframe");
+  await expect(viewer.locator("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(viewer.frameLocator("iframe").getByRole("heading", { name: "Second section" })).toBeVisible();
+  await expect(viewer.frameLocator("iframe").locator("#bridge")).toHaveText("function");
+  await expect(conversation.getByText(HTML_PAGE_REPLY, { exact: true })).toBeVisible();
+  await expectReady(page);
+  await expect(conversation.locator(`iframe[title="${STREAM_HTML_PAGE.title}"]`)).toHaveCount(1);
+  expect(imageRequests).toBe(0);
 });
 
 test("keeps a draft and table controls when the bot patches the open visual", async ({ page }) => {

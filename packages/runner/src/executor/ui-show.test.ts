@@ -105,7 +105,7 @@ test.each([
   preview.close();
 });
 
-test("throttles snapshots across calls and keeps HTML source off the stream", async () => {
+test("throttles snapshots across calls and keeps script source off the stream", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const frames: RichUiPreview[] = [];
   const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish: (event) => frames.push(event) });
@@ -126,7 +126,7 @@ test("throttles snapshots across calls and keeps HTML source off the stream", as
   }
 });
 
-test("a streamed HTML replacement releases its placeholder and keeps the HTML private", () => {
+test("a streamed HTML replacement releases its placeholder and keeps its script private", () => {
   const publish = vi.fn();
   const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish });
   const replacement = { title: "Calculator", summary: "Updated results.", html: "<script>render()</script>",

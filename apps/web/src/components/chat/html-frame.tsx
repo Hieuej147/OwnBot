@@ -1,9 +1,9 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, type A2uiActionValue } from "@ownbot/contracts";
+import { HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, type A2uiActionValue, type HtmlPagePreview } from "@ownbot/contracts";
 import { useBotList } from "../../lib/bots/queries";
 import { useChatBotId } from "../../lib/chat/chat-bot";
 import { usePageMedia } from "../../lib/chat/use-page-media";
-import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, readCustomPageValue } from "@ownbot/client-core";
+import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, htmlPagePreviewDocument, readCustomPageValue } from "@ownbot/client-core";
 import { readHtmlPageMessage } from "./html-page-document";
 import { PageReplyContext } from "./page-reply";
 
@@ -22,6 +22,30 @@ function frameKey() {
   return Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+const DEFAULT_PAGE_HEIGHT = 320;
+
+function useRemoteFilesInPages() {
+  const botId = useChatBotId();
+  return useBotList().data?.find(({ id }) => id === botId)?.remoteFilesInPages === true;
+}
+
+export function HtmlPreviewFrame({ title, summary, html }: HtmlPagePreview) {
+  const remoteFiles = useRemoteFilesInPages();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const srcDoc = useMemo(() => htmlPagePreviewDocument(html, remoteFiles, themeCss()), [html, remoteFiles]);
+  const showPage = useCallback(() => {
+    frame.current?.contentWindow?.postMessage({ html: srcDoc, preview: true }, "*");
+  }, [srcDoc]);
+  useEffect(showPage, [showPage]);
+
+  // The sandboxed preview provides no height messages. Keep its space fixed until the final page loads.
+  return <div className="my-2 w-full" style={{ height: DEFAULT_PAGE_HEIGHT }}>
+    <iframe ref={frame} title={title ?? summary ?? "Page preview"} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
+      inert tabIndex={-1} referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html"
+      className="pointer-events-none block size-full border-0" />
+  </div>;
+}
+
 type CustomFrame = {
   data: unknown;
   value: A2uiActionValue | undefined;
@@ -33,8 +57,7 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
   mediaIds?: string[] | undefined; unavailable?: boolean; large?: boolean; onReady?: (() => void) | undefined;
   revision?: number; custom?: CustomFrame; onReplySuggested?: () => void;
 }) {
-  const botId = useChatBotId();
-  const remoteFilesSetting = useBotList().data?.find(({ id }) => id === botId)?.remoteFilesInPages;
+  const remoteFiles = useRemoteFilesInPages();
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number>();
   const [link, setLink] = useState<string>();
@@ -47,11 +70,11 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
     const key = media && frameKey();
     const bridgeKey = frameKey();
     return {
-      html: htmlPageDocument(html, remoteFilesSetting === true, themeCss(), key, bridgeKey, withCustom),
+      html: htmlPageDocument(html, remoteFiles, themeCss(), key, bridgeKey, withCustom),
       ...(key && media ? { media: { key, files: media } } : {}),
       bridgeKey,
     };
-  }, [html, revision, remoteFilesSetting, visible, mediaIds, media, withCustom]);
+  }, [html, revision, remoteFiles, visible, mediaIds, media, withCustom]);
 
   useEffect(() => setLink(undefined), [page]);
   // An unloaded page keeps its measured height, so the chat around it does not move.
@@ -138,7 +161,7 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
         onClick={() => setLink(undefined)}>Open {new URL(link).hostname}</a>
       <button type="button" className="underline" onClick={() => setLink(undefined)}>Dismiss link</button>
     </div>}
-    <div className={large ? "min-h-0 w-full flex-1" : "w-full"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? 320 }}>
+    <div className={large ? "min-h-0 w-full flex-1" : "w-full"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? DEFAULT_PAGE_HEIGHT }}>
       {page ? <iframe ref={frame} title={title} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
         referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html" className="block size-full border-0" />
         : <p className="whitespace-pre-wrap break-words text-sm">{fallback}</p>}

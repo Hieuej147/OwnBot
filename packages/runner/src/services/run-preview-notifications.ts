@@ -1,4 +1,4 @@
-import { A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, readRichUiPreview, type RichUiPreview } from "@ownbot/contracts";
+import { A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_ARGUMENT_MAX_BYTES, readRichUiPreview, type RichUiPreview } from "@ownbot/contracts";
 import { notifyRunPreview, type DatabaseHandle, type Db } from "@ownbot/db";
 import { z } from "zod";
 import { richUiPreviewFrame } from "../executor/rich-ui-preview.ts";
@@ -7,11 +7,13 @@ const updates = "ownbot_ui_previews";
 const requests = "ownbot_ui_preview_requests";
 // Postgres limits a notification to fewer than 8,000 bytes. Base64 keeps packet boundaries ASCII.
 const CHUNK_SIZE = 7_000;
-const MAX_BYTES = A2UI_MAX_BYTES + 4_096;
+const MAX_A2UI_PREVIEW_BYTES = A2UI_MAX_BYTES + 4_096;
+const MAX_BYTES = HTML_RENDER_ARGUMENT_MAX_BYTES;
 const MAX_CHUNKS = Math.ceil(Math.ceil(MAX_BYTES / 3) * 4 / CHUNK_SIZE);
 const scopeSchema = z.object({ userId: z.string().uuid(), threadId: z.string().uuid(), runId: z.string().uuid() }).strict();
 type Scope = z.infer<typeof scopeSchema>;
 type Listen = DatabaseHandle["listen"];
+const byteLimit = (snapshot: RichUiPreview) => snapshot.status === "building" && snapshot.page ? MAX_BYTES : MAX_A2UI_PREVIEW_BYTES;
 const packetSchema = z.tuple([
   scopeSchema, z.string().uuid(), z.number().int().positive(),
   z.number().int().min(0).max(MAX_CHUNKS - 1), z.number().int().min(1).max(MAX_CHUNKS),
@@ -44,7 +46,7 @@ export function createRunPreviewPublisher(db: Db) {
         const [id, next] = pending.entries().next().value!;
         pending.delete(id);
         const body = Buffer.from(JSON.stringify(next));
-        if (body.length > MAX_BYTES) continue;
+        if (body.length > byteLimit(next)) continue;
         const encoded = body.toString("base64");
         const total = Math.ceil(encoded.length / CHUNK_SIZE);
         const packets = Array.from({ length: total }, (_, index) =>
@@ -95,7 +97,7 @@ export async function listenForRunPreviews(db: Db, listen: Listen, scope: Scope,
     let content: unknown;
     try { content = JSON.parse(bytes.toString("utf8")); } catch { return; }
     const preview = readRichUiPreview({ type: "ACTIVITY_SNAPSHOT", activityType: A2UI_PREVIEW_ACTIVITY, messageId: id, replace: true, content });
-    if (!preview || preview.runId !== scope.runId) return;
+    if (!preview || preview.runId !== scope.runId || bytes.length > byteLimit(preview)) return;
     versions.set(id, version);
     if (preview.status === "removed") visible.delete(id);
     else visible.add(id);

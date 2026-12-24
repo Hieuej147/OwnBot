@@ -897,15 +897,17 @@ const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallI
 export type A2uiPreviewSurface = z.infer<typeof previewSurface>;
 const previewHeader = z.object({ surfaceId: uuid, runId: uuid });
 const previewTool = z.enum([UI_SHOW_TOOL, HTML_RENDER_TOOL]);
+export const HtmlPagePreviewSchema = z.object({ title: title.optional(), summary: summary.optional(), html: pageSource }).strict();
+export type HtmlPagePreview = z.infer<typeof HtmlPagePreviewSchema>;
 export const RichUiPreviewSchema = z.discriminatedUnion("status", [
   previewHeader.extend({
     status: z.literal("building"), tool: previewTool, progressTokens: z.number().int().nonnegative(),
-    surface: previewSurface.optional(),
+    surface: previewSurface.optional(), page: HtmlPagePreviewSchema.optional(),
   }).strict(),
   previewHeader.extend({ status: z.literal("retrying"), tool: previewTool }).strict(),
   previewHeader.extend({ status: z.literal("failed"), tool: previewTool }).strict(),
   previewHeader.extend({ status: z.literal("removed") }).strict(),
-]);
+]).refine((preview) => preview.status !== "building" || preview.page === undefined || preview.tool === HTML_RENDER_TOOL);
 export type RichUiPreview = z.infer<typeof RichUiPreviewSchema>;
 export const HtmlPageSurfaceSchema = surfaceHeader.extend({
   htmlPage: z.object({ ...pageFields, artifactId: uuid.optional() }).strict(),

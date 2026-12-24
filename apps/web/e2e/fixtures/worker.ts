@@ -9,7 +9,8 @@ import { fakeCodexAppServer } from "../../../../packages/testkit/src/fixtures/pr
 import { memoryProviderProcess } from "../../../../packages/testkit/src/provider-fakes.ts";
 import { createSandboxLifecycle } from "../../../../packages/runner/src/sandbox/lifecycle.ts";
 import { CLAUDE_SKILLS_PATH } from "@ownbot/contracts";
-import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT, UPDATED_HTML_REPLY, replyPage } from "./html-page.ts";
+import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT,
+  STREAM_HTML_PAGE, STREAM_HTML_PAGE_CUT, STREAM_HTML_PAGE_PROMPT, UPDATED_HTML_REPLY, replyPage } from "./html-page.ts";
 import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM, UPDATE_FORM_PROMPT } from "./a2ui-blocks.ts";
 import {
   APPROVAL_PROMPT, ASK_PROMPT, ATTACH_FILES_PROMPT, ATTACHMENT_NOTES, ATTACHMENT_PNG, CONFIRM_PROMPT, FAIL_AFTER_ATTACH_PROMPT, FAIL_WELCOME_DESCRIPTION,
@@ -79,6 +80,9 @@ export async function startFakeWorker() {
           if (text.endsWith(VAULT_PROMPT)) return { reply: VAULT_REPLY,
             vault: { name: "inventory", origin: VAULT_ORIGIN, url: `${VAULT_ORIGIN}${VAULT_PATH}` } };
           if (text.endsWith(HTML_PAGE_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: HTML_PAGE, holdAfterUi: true };
+          if (text.endsWith(STREAM_HTML_PAGE_PROMPT)) return {
+            reply: HTML_PAGE_REPLY, htmlPage: STREAM_HTML_PAGE, pauseArgsAfter: STREAM_HTML_PAGE_CUT,
+          };
           if (text.endsWith(HTML_REPLY_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: replyPage("Reply page", HTML_REPLY_TEXT) };
           if (text.endsWith(DASHBOARD_PROMPT)) return { reply: "The dashboard is ready.", richUi: [DASHBOARD] };
           if (text.endsWith(CUSTOM_PROMPT)) return { reply: "The seat map is ready.", richUi: [CUSTOM] };

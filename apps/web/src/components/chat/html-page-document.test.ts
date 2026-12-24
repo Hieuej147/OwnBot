@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { expect, test, vi } from "vitest";
-import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readCustomPageValue } from "@ownbot/client-core";
+import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, htmlPagePreviewDocument, readCustomPageValue } from "@ownbot/client-core";
 import { readHtmlPageMessage } from "./html-page-document";
 
 const viewer = readFileSync(new URL("../../../public/html-page-viewer.html", import.meta.url), "utf8");
@@ -37,6 +37,49 @@ test("the HTTP viewer bounds inherited CSP and keeps bot HTML in an isolated chi
   expect(viewer).toContain("page.srcdoc = data.html");
   expect(viewer).toContain("data.key === media.key && event.ports.length === 1");
   expect(viewer).toContain("event.ports[0].postMessage(media.files)");
+});
+
+test.each([false, true])("the viewer uses a scriptless sandbox for previews with remote files = %s", (remote) => {
+  const origin = "https://ownbot.example.test";
+  const parent = { postMessage: vi.fn() };
+  const { window } = new JSDOM(viewer, { runScripts: "outside-only", url: origin + "/html-page-viewer.html" });
+  try {
+    Object.defineProperty(window, "parent", { value: parent });
+    window.eval(window.document.querySelector("script")!.textContent!);
+    const send = (data: { html: string; preview?: boolean }) => {
+      const event = new window.MessageEvent("message", { data, origin });
+      Object.defineProperty(event, "source", { value: parent });
+      window.dispatchEvent(event);
+    };
+    const html = htmlPagePreviewDocument("<h1>Preview</h1>", remote, ":root{color-scheme:dark}");
+    send({ html, preview: true });
+    const frame = window.document.querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toBe(html);
+    expect(html).toContain("script-src 'none'");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain(":root{color-scheme:dark}");
+    for (const directive of ["style-src 'unsafe-inline'", "font-src data: blob:", "img-src data: blob:", "media-src data: blob:"]) {
+      expect(html).toContain(directive + (remote ? " https:;" : ";"));
+    }
+
+    const update = htmlPagePreviewDocument("<h1>Preview</h1><p>New</p>", remote, "");
+    send({ html: update, preview: true });
+    expect(window.document.querySelector("iframe")).toBe(frame);
+    expect(frame.srcdoc).toBe(update);
+    const setSrcdoc = vi.spyOn(frame, "srcdoc", "set");
+    send({ html: update, preview: true });
+    expect(setSrcdoc).not.toHaveBeenCalled();
+
+    const final = htmlPageDocument("<h1>Final</h1>", remote, "", undefined, "page-key");
+    send({ html: final });
+    const finalFrame = window.document.querySelector("iframe")!;
+    expect(finalFrame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(finalFrame.srcdoc).toContain("suggestReply");
+    expect(frame.isConnected).toBe(false);
+  } finally {
+    window.close();
+  }
 });
 
 test("binds approved media from the document's own message port", () => {

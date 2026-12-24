@@ -10,25 +10,38 @@
   </head>
   <body>
     <script>
-      let page, media, bridgeKey, height, link, pending = false;
+      let page, preview = false, media, bridgeKey, height, link, pending = false;
       window.addEventListener("message", (event) => {
         const data = event.data;
         if (!data || typeof data !== "object") return;
         if (parent !== window && event.source === parent && event.origin === location.origin && typeof data.html === "string") {
-          if (page?.srcdoc === data.html) return;
+          const isPreview = data.preview === true;
+          if (page && preview === isPreview && page.srcdoc === data.html) return;
+          if (page && preview && isPreview) {
+            page.srcdoc = data.html;
+            return;
+          }
+          preview = isPreview;
           height = link = undefined;
-          media = data.media;
-          bridgeKey = data.bridgeKey;
+          media = preview ? undefined : data.media;
+          bridgeKey = preview ? undefined : data.bridgeKey;
           page = document.createElement("iframe");
           page.title = "Page content";
-          page.setAttribute("sandbox", "allow-scripts");
+          if (preview) {
+            page.setAttribute("sandbox", "");
+            page.inert = true;
+            page.tabIndex = -1;
+            page.style.pointerEvents = "none";
+          } else {
+            page.setAttribute("sandbox", "allow-scripts");
+            page.addEventListener("load", () => parent.postMessage({ type: "ready" }, "*"));
+          }
           page.referrerPolicy = "no-referrer";
           page.srcdoc = data.html;
-          page.addEventListener("load", () => parent.postMessage({ type: "ready" }, "*"));
           document.body.replaceChildren(page);
           return;
         }
-        if (!page || event.source !== page.contentWindow || event.origin !== "null" || Object.keys(data).length !== 2) return;
+        if (preview || !page || event.source !== page.contentWindow || event.origin !== "null" || Object.keys(data).length !== 2) return;
         if (data.type === "custom-port") {
           if (bridgeKey && data.key === bridgeKey && event.ports.length === 1) {
             parent.postMessage(data, "*", [event.ports[0]]);

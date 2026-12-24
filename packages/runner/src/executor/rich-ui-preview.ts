@@ -2,16 +2,18 @@ import { isDeepStrictEqual } from "node:util";
 import { EventType, type ActivityDeltaEvent, type ActivitySnapshotEvent } from "@ag-ui/core";
 import { assembleOps, updateDataModel } from "@ag-ui/a2ui-toolkit";
 import {
-  A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_ARGUMENT_MAX_BYTES,
-  HTML_RENDER_TOOL, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, UiShowHelpSchema, UiShowPreviewInputSchema,
-  a2uiBytes, a2uiCatalog, buildA2uiCompositionPreview, ownBotCatalogId, redactCliOutput,
-  type RichUiPreview, type UiShowInput,
+  A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_MAX_SURFACES, A2UI_PREVIEW_ACTIVITY, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_MAX_BYTES, HTML_RENDER_MAX_CHARS,
+  HTML_RENDER_TOOL, HtmlPagePreviewSchema, TOOL_CALL, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, UiShowHelpSchema, UiShowPreviewInputSchema,
+  a2uiBytes, a2uiCatalog, buildA2uiCompositionPreview, holdsCredential, ownBotCatalogId, redactCliOutput,
+  type HtmlPagePreview, type RichUiPreview, type UiShowInput,
 } from "@ownbot/contracts";
 import { PartialToolJson } from "./partial-tool-json.ts";
 
 const MAX_OPEN_CALLS = 4;
 const MAX_CALL_KEYS = 64;
 const SNAPSHOT_INTERVAL_MS = 100;
+// A live page is resent whole at every snapshot, so its preview stops growing past this size.
+export const HTML_PREVIEW_MAX_CHARS = 64_000;
 const TOKEN_STEP = 20;
 // URLs are the longest display strings the template schemas accept.
 const MAX_DISPLAY_STRING = 2_048;
@@ -25,6 +27,7 @@ type Call = {
   surfaceId?: string;
   pending: boolean;
   lastContent?: string;
+  htmlLength?: number;
   tokens: number;
 };
 
@@ -53,6 +56,47 @@ export function richUiPreviewFrame(content: RichUiPreview): ActivitySnapshotEven
   const fields = { activityType: A2UI_PREVIEW_ACTIVITY, messageId: content.surfaceId };
   return content.status === "building" ? { ...fields, type: EventType.ACTIVITY_SNAPSHOT, content, replace: true }
     : { ...fields, type: EventType.ACTIVITY_DELTA, patch: [{ op: "replace", path: "", value: content }] };
+}
+
+function completeHtmlPrefix(html: string): string {
+  let cursor = 0;
+  while ((cursor = html.indexOf("<", cursor)) !== -1) {
+    const start = cursor++;
+    if (cursor < html.length && !/[a-z!?/]/i.test(html[cursor]!)) continue;
+    if (html.startsWith("<!--", start)) {
+      const end = html.indexOf("-->", start + 4);
+      if (end === -1) { html = html.slice(0, start); break; }
+      cursor = end + 3;
+      continue;
+    }
+    let quote: string | undefined;
+    while (cursor < html.length) {
+      const char = html[cursor++]!;
+      if (quote) {
+        if (char === quote) quote = undefined;
+      } else if (char === '"' || char === "'") quote = char;
+      else if (char === ">") break;
+    }
+    if (quote || html[cursor - 1] !== ">") { html = html.slice(0, start); break; }
+  }
+  const amp = html.lastIndexOf("&");
+  return amp !== -1 && /^&(?:[a-z][a-z0-9]*|#(?:\d*|x[\da-f]*))?$/i.test(html.slice(amp)) ? html.slice(0, amp) : html;
+}
+
+function previewPage(call: Call): HtmlPagePreview | undefined {
+  const prefix = call.offered === TOOL_CALL ? ["arguments"] : [];
+  const source = call.args.string([...prefix, "html"]);
+  if (!source) return;
+  if (source.length > HTML_RENDER_MAX_CHARS || Buffer.byteLength(source) > HTML_RENDER_MAX_BYTES) throw new RangeError("Preview too large");
+  const title = call.args.string([...prefix, "title"])?.trim() || undefined;
+  const summary = call.args.string([...prefix, "summary"])?.trim() || undefined;
+  if ([source, title, summary].some((value) => value !== undefined && holdsCredential(value))) throw new Error("Sensitive preview input");
+  if ((call.htmlLength ?? 0) >= HTML_PREVIEW_MAX_CHARS) return;
+  // Preview pages run no scripts, so their source stays off the stream.
+  const html = completeHtmlPrefix(source.slice(0, HTML_PREVIEW_MAX_CHARS).replace(/[\uD800-\uDBFF]$/u, ""))
+    .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, "");
+  if (html.length <= (call.htmlLength ?? 0)) return;
+  return HtmlPagePreviewSchema.parse({ title, summary, html });
 }
 
 function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | undefined {
@@ -174,7 +218,7 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
       call.pending = false;
       const tokens = Math.floor(call.bytes / (4 * TOKEN_STEP)) * TOKEN_STEP;
       try {
-        // Always show a building snapshot before handing the slot to the visual renderer.
+        // A2UI displays its building status before the first partial surface.
         const input = call.target === UI_SHOW_TOOL && call.lastContent !== undefined
           ? previewInput(call.args, call.offered === TOOL_CALL) : undefined;
         const surface = input ? {
@@ -184,13 +228,17 @@ export function createRichUiPreview({ runId, botName, allowed, publish, now = ()
           a2ui_operations: makeA2uiOperations(call.surfaceId, input),
         } : undefined;
         if (surface && a2uiBytes(surface) > A2UI_MAX_BYTES) throw new RangeError("Preview too large");
+        const page = call.target === HTML_RENDER_TOOL ? previewPage(call) : undefined;
+        if (!page && call.htmlLength !== undefined) continue;
         const serialized = JSON.stringify(surface ?? null);
-        if (serialized === call.lastContent && tokens === call.tokens) continue;
+        if (!page && serialized === call.lastContent && tokens === call.tokens) continue;
         const first = call.lastContent === undefined;
         call.lastContent = serialized;
+        if (page) call.htmlLength = page.html.length;
         call.tokens = tokens;
         lastSnapshot = now();
-        send({ status: "building", surfaceId: call.surfaceId, runId, tool: call.target, progressTokens: tokens, ...(surface ? { surface } : {}) });
+        send({ status: "building", surfaceId: call.surfaceId, runId, tool: call.target, progressTokens: tokens,
+          ...(surface ? { surface } : {}), ...(page ? { page } : {}) });
         if (first && call.target === UI_SHOW_TOOL && call.bytes > 0) call.pending = true;
         // Rotate after a send so another open call can publish at the next interval.
         calls.delete(key);

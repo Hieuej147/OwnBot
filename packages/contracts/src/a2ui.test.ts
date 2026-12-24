@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 import {
-  A2UI_CATALOG, A2UI_MAX_BYTES, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, UiShowCompositionInputSchema,
+  A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, RichUiPreviewSchema, UiShowCompositionInputSchema,
   CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, HtmlPageSurfaceSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
   applyA2uiDataUpdates, buildA2uiCompositionPreview, canReplaceA2uiSurface,
-  readA2uiTemplate, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
+  readA2uiTemplate, readRichUiPreview, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
   type A2uiActionRequest,
 } from "./a2ui.ts";
 
@@ -15,6 +15,23 @@ const comparison = {
   data: { title: "Plans", columns: ["Cost"], items: [{ label: "B", values: ["$12"] }] },
 };
 const updateTarget = { surfaceId: crypto.randomUUID(), expectedRevision: 1 };
+
+test("reads an optional partial HTML page from a building snapshot", () => {
+  const placeholder = { status: "building", tool: "html_render", surfaceId: crypto.randomUUID(),
+    runId: crypto.randomUUID(), progressTokens: 20 };
+  const content = { ...placeholder, page: { title: "Plans", summary: "A comparison", html: "<p>First" } };
+  expect(RichUiPreviewSchema.parse(placeholder)).toEqual(placeholder);
+  expect(readRichUiPreview({ type: "ACTIVITY_SNAPSHOT", activityType: A2UI_PREVIEW_ACTIVITY,
+    messageId: content.surfaceId, replace: true, content })).toEqual(content);
+  expect(RichUiPreviewSchema.safeParse({ ...content, page: { html: "x".repeat(HTML_RENDER_MAX_CHARS) } }).success).toBe(true);
+  expect(RichUiPreviewSchema.safeParse({ ...content, tool: "ui_show" }).success).toBe(false);
+  expect(RichUiPreviewSchema.safeParse({ ...content, status: "retrying", progressTokens: undefined }).success).toBe(false);
+  for (const page of [
+    {}, { html: "" }, { html: "x".repeat(HTML_RENDER_MAX_CHARS + 1) }, { html: "invalid\0" },
+    { html: "<p>", title: "x".repeat(161) }, { html: "<p>", summary: "x".repeat(1001) },
+    { html: "<p>", height: 240 }, { html: "<p>", bridgeKey: "key" },
+  ]) expect(RichUiPreviewSchema.safeParse({ ...placeholder, page }).success).toBe(false);
+});
 
 test("applies ordered data edits to a copy and accepts legacy sets", () => {
   const model = { "x/y~": ["A", "B"], meta: { extra: true } };

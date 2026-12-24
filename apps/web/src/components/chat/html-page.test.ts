@@ -4,8 +4,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { queryKeys } from "@ownbot/client-core";
 import { configureApiClient } from "../../api/client";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
+import { clearActiveRun, setActiveRun } from "../../lib/chat/active-run";
 import { mount, settled, type Mounted } from "../bots/connectors/test-dom";
 import { useRecentPage } from "../../lib/chat/use-recent-page";
+import { A2uiSurfacePart } from "./a2ui-surface";
 import HtmlPage from "./html-page";
 import { PageReplyContext } from "./page-reply";
 
@@ -15,6 +17,59 @@ afterEach(() => {
   mounted?.unmount();
   if (restore) configureApiClient(restore);
   vi.unstubAllGlobals();
+});
+
+test("keeps the streaming page at a fixed height until the final frame is ready", async () => {
+  const botId = crypto.randomUUID();
+  const threadId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const surfaceId = crypto.randomUUID();
+  const surface = { surfaceId, anchorMessageId: crypto.randomUUID(), toolCallId: crypto.randomUUID(),
+    botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Plans" } };
+  const preview = { surfaceId, runId, status: "building", tool: "html_render", progressTokens: 20 };
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.bots, [{ id: botId }]);
+  client.setQueryData(queryKeys.threadSurface(threadId, surfaceId), { ...surface, html: "<p>Final page</p>" });
+  vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
+  const view = (data: unknown) => createElement(QueryClientProvider, { client },
+    createElement(ChatBotProvider, { botId, children: createElement(A2uiSurfacePart, { threadId, data }) }));
+  setActiveRun(threadId, runId);
+  try {
+    mounted = await mount(view(preview));
+    const slot = mounted.container.firstElementChild;
+    expect(slot?.textContent).toContain("Building page…");
+    await mounted.rerender(view({ ...preview, page: { title: "Plans", html: "<p>First</p>" } }));
+    const frame = mounted.container.querySelector("iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    await settled(() => frame.dispatchEvent(new window.Event("load")));
+    const first = post.mock.lastCall![0].html as string;
+    expect(first).toContain("script-src 'none'");
+    expect(first).toContain("img-src data: blob:;");
+    expect(first).not.toContain("<script>");
+    expect(post).toHaveBeenLastCalledWith({ html: first, preview: true }, "*");
+    expect(frame.parentElement?.style.height).toBe("320px");
+    post.mockClear();
+    await mounted.rerender(view({ ...preview, page: { title: "Plans", html: "<p>First</p><p>Second</p>" } }));
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.lastCall![0].html).toContain("<p>Second</p>");
+    expect(frame.parentElement?.style.height).toBe("320px");
+
+    await mounted.rerender(view(surface));
+    await vi.waitFor(() => expect(mounted!.container.querySelectorAll("iframe")).toHaveLength(2));
+    const finalFrame = mounted.container.querySelector<HTMLIFrameElement>("section iframe")!;
+    expect(mounted.container.firstElementChild).toBe(slot);
+    expect(frame.isConnected).toBe(true);
+    expect(slot?.textContent).not.toContain("Building page…");
+    await settled(() => window.dispatchEvent(new window.MessageEvent("message", {
+      source: finalFrame.contentWindow!, origin: "null", data: { type: "ready" },
+    })));
+    expect(mounted.container.querySelector("iframe")).toBe(finalFrame);
+    expect(frame.isConnected).toBe(false);
+    expect(finalFrame.closest("[inert]")).toBeNull();
+  } finally {
+    await settled(() => clearActiveRun(threadId, runId));
+    client.clear();
+  }
 });
 
 test("fetches a nearby page, responds only to its frame, and keeps the last three pages loaded", async () => {
