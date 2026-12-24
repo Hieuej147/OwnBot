@@ -284,7 +284,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
       "python3 -I -c 'import errno, socket; s=socket.socket(); s.settimeout(1); assert s.connect_ex((\"127.0.0.1\", 9222)) == errno.ECONNREFUSED'",
       'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
-      `test "$(curl -sS --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" = 401`,
+      // The shell jail hides the broker socket (000). Without Landlock the broker still refuses (401).
+      `case "$(curl -s --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" in 000|401) ;; *) exit 1 ;; esac`,
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/tmp/.X11-unix/X1\")' 2>&1 | grep -q PermissionError",
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/opt/ownbot/desktop-run/session/control.rfb\")' 2>&1 | grep -q PermissionError",
     ].map((check) => `(${check})`).join(" && ");
@@ -629,8 +630,11 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
   // Needs the sandbox host firewall. The fixture is the only DNS here, so public hosts are checked live, not in this test.
   test.skipIf(process.env.VERIFY_SCREEN_OPEN_EGRESS !== "1")("Web access ON has a routed bridge, and still refuses a private host", async () => {
     generation += 1;
-    await ensure("open");
+    computer = await ensure("open");
     expect(await engine.inspectNetwork(names.network)).toMatchObject({ internal: false });
+    // The replaced computer starts its desktop on first use.
+    await operate({ command: "observe" });
+    await desktop("ownbot-desktop-ready");
     // The fixture lives on a private Docker address: the open proxy must refuse it like any LAN host.
     // Refused by the proxy: either a network error or its error page, never the fixture (counts prove no HTTP reached it).
     await navigate(`http://${outside}/screen`, outside);
