@@ -56,6 +56,19 @@ pub(crate) fn navigation(origin: Option<&Url>, target: &Url) -> Navigation {
     }
 }
 
+/// A frame document the host page creates itself: an empty frame, an `srcdoc` page, a blob
+/// from the host origin, or a base64 PDF. WebKitGTK asks the navigation policy for every frame, so these would
+/// otherwise be blocked and HTML pages and PDF previews would stay blank.
+pub(crate) fn frame_document(origin: Option<&Url>, target: &Url) -> bool {
+    match target.scheme() {
+        "about" => matches!(target.as_str(), "about:blank" | "about:srcdoc"),
+        "blob" => origin.is_some_and(|origin| origin.origin() == target.origin()),
+        // The file preview embeds PDFs as base64 data URLs; WebKitGTK renders them with its PDF viewer.
+        "data" => target.path().starts_with("application/pdf;base64,"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +120,40 @@ mod tests {
                 decision
             );
         }
+    }
+
+    #[test]
+    fn allows_only_frame_documents_the_host_page_creates() {
+        let origin = normalize("https://example.test").unwrap();
+        for (target, allowed) in [
+            ("about:srcdoc", true),
+            ("about:blank", true),
+            (
+                "blob:https://example.test/0b3c6f1e-7d2a-4c55-9a1e-2f4b8c9d0e11",
+                true,
+            ),
+            (
+                "blob:https://external.test/0b3c6f1e-7d2a-4c55-9a1e-2f4b8c9d0e11",
+                false,
+            ),
+            ("blob:null/0b3c6f1e-7d2a-4c55-9a1e-2f4b8c9d0e11", false),
+            ("about:blank?x=1", false),
+            ("about:config", false),
+            ("data:application/pdf;base64,JVBERi0xLjQK", true),
+            ("data:application/pdf,%25PDF-1.4", false),
+            ("data:text/html,test", false),
+            ("data:text/html;base64,PHNjcmlwdD4=", false),
+            ("https://example.test/", false),
+        ] {
+            assert_eq!(
+                frame_document(Some(&origin), &Url::parse(target).unwrap()),
+                allowed,
+                "{target}"
+            );
+        }
+        assert!(!frame_document(
+            None,
+            &Url::parse("blob:https://example.test/x").unwrap()
+        ));
     }
 }

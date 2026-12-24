@@ -52,6 +52,9 @@ fn decide(app: &AppHandle, target: &Url, popup: bool) -> bool {
         return state.local_navigation.swap(false, Ordering::AcqRel)
             || main(app).is_some_and(|view| is_local_window(&view));
     }
+    if !popup && origin::frame_document(state.server().as_ref(), target) {
+        return state.phase() == Phase::Open;
+    }
     if let Some(server) = state.server() {
         if origin::same_origin(&server, target) {
             match target.path() {
