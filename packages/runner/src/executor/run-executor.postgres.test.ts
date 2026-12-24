@@ -282,7 +282,8 @@ describe.skipIf(!enabled)("run-executor delivers bot memories", () => {
     } };
     await insertPolicyRule(db, {
       userId, botId: bot.id, effect: "allow",
-      match: { tools: ["my_computer_windows", "my_computer_activate_window"] },
+      // The catalog that reaches deferred tools needs tool_search under rules.
+      match: { tools: ["my_computer_windows", "my_computer_activate_window", "tool_search"] },
     });
     const cli = createCliRuntime({
       provider: "claude",
