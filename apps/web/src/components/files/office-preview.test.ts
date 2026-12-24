@@ -134,3 +134,18 @@ test("an over-limit Office entry shows the size error", async () => {
   mounted = await mount(createElement(OfficePreview, { type: FILE_PREVIEW_OFFICE_TYPES.docx, bytes }));
   expect(mounted.container.querySelector('[role="alert"]')?.textContent).toBe("This file is too large to preview.");
 });
+
+test("formats dates and times that use custom number formats", async () => {
+  const bytes = zip({
+    "xl/workbook.xml": `<workbook ${relation}><sheets><sheet name="Dates" r:id="rId1"/></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+    "xl/styles.xml": `<styleSheet><numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm"/>
+      <numFmt numFmtId="166" formatCode="[$-409]d mmm yyyy;@"/><numFmt numFmtId="167" formatCode="&quot;d&quot;0"/></numFmts>
+      <cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="166"/><xf numFmtId="167"/></cellXfs></styleSheet>`,
+    "xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1">
+      <c r="A1" s="1"><v>46024</v></c><c r="B1" s="2"><v>46024.5625</v></c><c r="C1" s="3"><v>46024</v></c><c r="D1" s="4"><v>7</v></c>
+      </row></sheetData></worksheet>`,
+  });
+  mounted = await mount(createElement(OfficePreview, { type: FILE_PREVIEW_OFFICE_TYPES.xlsx, bytes }));
+  for (const label of ["A1 02/01/2026", "B1 2026-01-02 13:30", "C1 2 Jan 2026", "D1 7"]) expect(button(mounted.container, label)).toBeTruthy();
+});

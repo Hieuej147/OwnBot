@@ -67,12 +67,74 @@ function dateFormat(value: number, id: number, date1904: boolean): string | unde
   }
 }
 
+/** Splits the serial of a date into calendar parts; undefined when it falls outside the JS date range. */
+function dateParts(value: number, date1904: boolean) {
+  const day = Math.floor(value);
+  const date = new Date(Date.UTC(date1904 ? 1904 : 1899, date1904 ? 0 : 11, date1904 ? 1 : 31)
+    + (day - (!date1904 && day >= 60 ? 1 : 0)) * 86_400_000);
+  if (Number.isNaN(date.getTime())) return;
+  const seconds = Math.round((value - day) * 86_400);
+  return { date, leapDay: !date1904 && day === 60, hour: Math.floor(seconds / 3_600), minute: Math.floor(seconds / 60) % 60, second: seconds % 60 };
+}
+
+const longMonthName = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
+const shortDayName = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
+const longDayName = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" });
+const DATE_TOKEN = /"[^"]*"|\\.|\[[^\]]*\]|am\/pm|a\/p|y+|m+|d+|h+|s+|./gi;
+
+/** Formats a serial with a custom date code such as dd/mm/yyyy; undefined when the code is not a date. */
+function customDate(value: number, code: string, date1904: boolean): string | undefined {
+  const section = code.split(";", 1)[0] ?? "";
+  const tokens = section.match(DATE_TOKEN) ?? [];
+  if (!tokens.some((token) => /^[ymdhs]/i.test(token))) return;
+  const parts = dateParts(value, date1904);
+  if (!parts) return;
+  const { date, leapDay, minute, second } = parts;
+  const twelveHour = tokens.some((token) => /^a/i.test(token) && token.includes("/"));
+  const hour = twelveHour ? parts.hour % 12 || 12 : parts.hour;
+  const two = (number: number) => String(number).padStart(2, "0");
+  const month = date.getUTCMonth() + 1;
+  const dayOfMonth = leapDay ? 29 : date.getUTCDate();
+  // "m" means minutes right after an hour or right before seconds.
+  const isMinute = (index: number) => {
+    const previous = tokens.slice(0, index).reverse().find((token) => /^[ymdhs]/i.test(token));
+    const next = tokens.slice(index + 1).find((token) => /^[ymdhs]/i.test(token));
+    return /^h/i.test(previous ?? "") || /^s/i.test(next ?? "");
+  };
+  return tokens.map((token, index) => {
+    const lower = token.toLowerCase();
+    if (token.startsWith('"')) return token.slice(1, -1);
+    if (token.startsWith("\\")) return token.slice(1);
+    if (/^\[h+\]$/i.test(token)) return String(Math.floor(value * 24));
+    if (token.startsWith("[")) return "";
+    if (lower === "am/pm") return parts.hour < 12 ? "AM" : "PM";
+    if (lower === "a/p") return parts.hour < 12 ? "A" : "P";
+    if (lower.startsWith("y")) return lower.length <= 2 ? two(date.getUTCFullYear() % 100) : String(date.getUTCFullYear());
+    if (lower.startsWith("d")) {
+      if (lower.length >= 4) return longDayName.format(date);
+      if (lower.length === 3) return shortDayName.format(date);
+      return lower.length === 2 ? two(dayOfMonth) : String(dayOfMonth);
+    }
+    if (lower.startsWith("h")) return lower.length >= 2 ? two(hour) : String(hour);
+    if (lower.startsWith("s")) return lower.length >= 2 ? two(second) : String(second);
+    if (lower.startsWith("m")) {
+      if (lower.length <= 2 && isMinute(index)) return lower.length === 2 ? two(minute) : String(minute);
+      if (lower.length >= 4) return longMonthName.format(date);
+      if (lower.length === 3) return shortMonthName.format(date);
+      return lower.length === 2 ? two(month) : String(month);
+    }
+    return token;
+  }).join("");
+}
+
 function formattedNumber(raw: string, id: number, custom?: string, date1904 = false): string {
   const number = Number(raw);
   if (!raw || !Number.isFinite(number)) return raw;
   if ((id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58)) {
     return dateFormat(number, id, date1904) ?? raw;
   }
+  const customDated = custom === undefined ? undefined : customDate(number, custom, date1904);
+  if (customDated !== undefined) return customDated;
   const pattern = custom?.split(";", 1)[0] ?? numberPatterns[id];
   const match = /^(0|#,##0)(?:\.(0{1,10}))?(%)?$/.exec(pattern ?? "");
   if (!match) return raw;
