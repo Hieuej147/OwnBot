@@ -73,7 +73,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `GET /api/channels/:id/read-state`, `POST /api/channels/:id/read-state` | Parse `ChannelReadPositionSchema`. POST uses `ReadThroughBodySchema` and advances through the latest message sequence the client displayed. A persisted change emits the existing `channel` hint to the owner. |
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
-| `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Resolved and archived each return at most 50 tasks. |
+| `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Each task can include `fileSummary` with up to three `files` in newest-first order and `total`, the number of distinct visible files produced by that task. Each file uses `AttachmentSchema` for its newest version from that task. Resolved and archived each return at most 50 tasks. |
 | `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in response to a person in a private chat. |
 | `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
@@ -109,6 +109,7 @@ A scheduled task continuation shows `working` while idle unless a pending reques
 
 | Method and path | Contract |
 | --- | --- |
+| `GET /api/artifacts` | `ArtifactListQuerySchema` accepts `limit` (1–100, default 60), `cursor` (UUID), `botId` (UUID), and `madeByBots` (`true` to exclude chat uploads, default `false`). Parse `ArtifactListSchema` and pass `nextCursor` as `cursor` for the next page. A null cursor marks the last page. Results contain the newest version of each file, newest first, and exclude chat HTML pages and pending uploads. Members see their own files for bots they can access. |
 | `GET /api/artifacts/uploads/config` | `ChatUploadConfigSchema` gives the allowed bytes per file. Zero means upload storage is unavailable. |
 | `PUT /api/artifacts/uploads/:botId/:uploadId` | Send one raw file with its supported `Content-Type` and a percent-encoded name in `X-OwnBot-File-Name`. Parse the response with `AttachmentSchema`. Choose a UUID for each upload and reuse it for retries. |
 | `DELETE /api/artifacts/uploads/:botId/:uploadId` | Remove an upload that is still unused. A successful removal returns 204. |

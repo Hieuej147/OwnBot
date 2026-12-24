@@ -1,5 +1,6 @@
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { filterTasks, groupTasks, taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
 import type { Task } from "@ownbot/contracts";
 import { button, click, mount, settled } from "../../components/bots/connectors/test-dom";
@@ -12,6 +13,11 @@ vi.mock("../../components/ui/toast", () => ({
   useToastManager: () => ({ add: mocks.toast, close: mocks.closeToast }),
 }));
 vi.mock("../../components/bots/bot-avatar", () => ({ Avatar: () => null }));
+vi.mock("../../components/chat/chat-workspace", () => ({ default: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("../../components/files/file-preview", () => ({
+  FilePreviewContent: ({ file }: { file: { name: string } }) => createElement("p", null, `Viewing ${file.name}`),
+}));
+vi.mock("./task-details", () => ({ TaskDetails: () => null }));
 vi.mock("./task-page", () => ({ TaskPage: () => null }));
 vi.mock("../../lib/tasks/queries", () => ({
   useTasks: (scope: string) => ({ data: { tasks: scope === "active" ? [fixture] : scope === "up_next" ? mocks.upNext : [] } }),
@@ -26,7 +32,7 @@ const { TaskRow } = await import("./task-row");
 const { ChatTaskCard, ChatTaskReports } = await import("../../components/tasks/chat-task-card");
 const { default: TasksPage } = await import("./tasks-page");
 const { ApiError } = await import("../../api/client");
-const { MemoryRouter } = await import("react-router-dom");
+const { MemoryRouter, Route, Routes, useLocation } = await import("react-router-dom");
 // Popup positioning can finish after a test has restored its stubs.
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 globalThis.requestAnimationFrame ??= ((callback: FrameRequestCallback) => setTimeout(() => callback(0), 0)) as unknown as typeof requestAnimationFrame;
@@ -64,6 +70,58 @@ test("a waiting row shows the note and sends Continue now and Stop actions", asy
     await click(button(view.container, "Continue now"));
     await click(button(view.container, "Stop"));
     expect(onAction.mock.calls).toEqual([[{ action: "continue" }], [{ action: "stop" }]]);
+  } finally { view.unmount(); }
+});
+
+test("task file chips preview outputs and open the selected file in a task tab", async () => {
+  const { TaskPage } = await vi.importActual<typeof import("./task-page")>("./task-page");
+  const resources = [
+    { artifactId: crypto.randomUUID(), name: "chart.png", mediaType: "image/png", sizeBytes: 128 },
+    { artifactId: crypto.randomUUID(), name: "draft.pdf", mediaType: "application/pdf", sizeBytes: 128 },
+    { artifactId: crypto.randomUUID(), name: "notes.txt", mediaType: "text/plain", sizeBytes: 128 },
+  ] as const;
+  const task = { ...fixture, state: "saved" as const, seenAt: now, fileSummary: { files: [...resources], total: 5 } };
+  const base = `/tasks/${task.id}`;
+  const [chart, draft] = resources;
+  const client = new QueryClient();
+  client.setQueryData(["file-thumbnail", chart.artifactId], { kind: "image", blob: new Blob([], { type: "image/png" }) });
+  mocks.useTask.mockReturnValue({ data: { task, updates: [], resources } });
+  mocks.bots = [{ id: task.botId, name: "Writer" }];
+  function Location() { return createElement("output", { "data-testid": "location" }, useLocation().search); }
+  const view = await mount(createElement(QueryClientProvider, { client }, createElement(MemoryRouter, { initialEntries: ["/tasks"] },
+    createElement(Routes, null,
+      createElement(Route, { path: "/tasks", element: createElement(TaskRow, {
+        task, bots: [], checking: false, busy: false, reduced: true, onAction: vi.fn(), onCheck: vi.fn(),
+      }) }),
+      createElement(Route, { path: base, element: createElement(TaskPage, { id: task.id }) }),
+    ), createElement(Location))));
+  try {
+    const chips = [...view.container.querySelectorAll<HTMLAnchorElement>('[aria-label="Task files"] a')];
+    expect(chips.map((chip) => chip.textContent)).toEqual(resources.map(({ name }) => name));
+    expect(chips[0]?.querySelector("img")).not.toBeNull();
+    expect(chips[1]?.querySelector("svg.text-red-500")).not.toBeNull();
+    expect(view.container.querySelector('[aria-label="2 more files"]')?.textContent).toBe("+2");
+    expect(chips[1]?.getAttribute("href")).toBe(`${base}?file=${draft.artifactId}`);
+    await click(chips[1]!);
+    expect(view.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(draft.name);
+    expect(view.container.textContent).toContain(`Viewing ${draft.name}`);
+    expect(view.container.querySelector('[data-testid="location"]')?.textContent).toBe("");
+    await click(button(view.container, `Close ${draft.name}`));
+    expect(view.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Task details");
+  } finally {
+    view.unmount();
+    client.clear();
+    mocks.bots = [];
+  }
+});
+
+test("ignores a file link for an artifact absent from the task's resources", async () => {
+  const { TaskPage } = await vi.importActual<typeof import("./task-page")>("./task-page");
+  mocks.useTask.mockReturnValue({ data: { task: { ...fixture, seenAt: now }, updates: [], resources: [] } });
+  const view = await mount(createElement(MemoryRouter, { initialEntries: [`/tasks/${fixture.id}?file=${crypto.randomUUID()}`] },
+    createElement(TaskPage, { id: fixture.id })));
+  try {
+    expect(button(view.container, "Task details").getAttribute("aria-expanded")).toBe("false");
   } finally { view.unmount(); }
 });
 

@@ -1,7 +1,7 @@
 import { botAccessCondition } from "./host-access.ts";
 import { randomUUID } from "node:crypto";
-import { ATTACHMENTS_MAX_COUNT, CHAT_UPLOAD_OPERATION_PREFIX, HTML_PAGE_OPERATION_PREFIX, type Attachment, type RunLease, type RunScope } from "@ownbot/contracts";
-import { and, asc, desc, eq, getTableColumns, inArray, like, notLike, sql } from "drizzle-orm";
+import { ATTACHMENTS_MAX_COUNT, CHAT_UPLOAD_OPERATION_PREFIX, HTML_PAGE_OPERATION_PREFIX, TASK_LIST_FILE_LIMIT, type Attachment, type RunLease, type RunScope } from "@ownbot/contracts";
+import { and, asc, desc, eq, getTableColumns, inArray, like, lte, notLike, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { artifacts, bots, channels, runs, threads } from "../schema.ts";
 import { ArtifactError } from "./artifact-media.ts";
@@ -36,11 +36,45 @@ export function listReplyAttachments(db: Db | DbTransaction, scope: RunScope, ef
     .orderBy(asc(artifacts.createdAt), asc(artifacts.operationKey));
 }
 
+const attachmentColumns = { artifactId: artifacts.id, name: artifacts.name, mediaType: artifacts.mediaType, sizeBytes: artifacts.sizeBytes };
+
 export function listThreadArtifacts(db: Db, scope: { userId: string; threadId: string }): Promise<Attachment[]> {
-  return db.select({ artifactId: artifacts.id, name: artifacts.name, mediaType: artifacts.mediaType, sizeBytes: artifacts.sizeBytes })
+  return db.select(attachmentColumns)
     .from(artifacts).innerJoin(bots, eq(bots.id, artifacts.botId))
     .where(and(eq(artifacts.userId, scope.userId), eq(artifacts.sourceThreadId, scope.threadId), botAccessCondition(scope.userId)))
     .orderBy(desc(artifacts.createdAt), desc(artifacts.id));
+}
+
+/** Latest version produced in each task, with the count computed before limiting its preview. */
+export async function listTaskFileSummaries(db: Db, userId: string, threadIds: string[]) {
+  const summaries = new Map<string, { files: Attachment[]; total: number }>();
+  if (!threadIds.length) return summaries;
+
+  const latest = db.selectDistinctOn([artifacts.sourceThreadId, artifacts.familyId], {
+    ...attachmentColumns, threadId: artifacts.sourceThreadId, createdAt: artifacts.createdAt,
+  }).from(artifacts).innerJoin(bots, eq(bots.id, artifacts.botId)).where(and(
+    eq(artifacts.userId, userId), inArray(artifacts.sourceThreadId, threadIds), botAccessCondition(userId),
+    notLike(artifacts.operationKey, `${CHAT_UPLOAD_OPERATION_PREFIX}%`),
+  )).orderBy(artifacts.sourceThreadId, artifacts.familyId, desc(artifacts.version)).as("latest_task_files");
+
+  const { artifactId, name, mediaType, sizeBytes, threadId, createdAt } = latest;
+  const ranked = db.select({
+    artifactId, name, mediaType, sizeBytes, threadId,
+    total: sql<number>`count(*) over (partition by ${threadId})::int`.as("file_count"),
+    rank: sql<number>`row_number() over (partition by ${threadId} order by ${createdAt} desc, ${artifactId} desc)`.as("file_rank"),
+  }).from(latest).as("ranked_task_files");
+  const rows = await db.select({
+    artifactId: ranked.artifactId, name: ranked.name, mediaType: ranked.mediaType, sizeBytes: ranked.sizeBytes,
+    threadId: ranked.threadId, total: ranked.total,
+  }).from(ranked).where(lte(ranked.rank, TASK_LIST_FILE_LIMIT)).orderBy(ranked.rank);
+
+  for (const { threadId, total, ...file } of rows) {
+    if (!threadId) continue;
+    const summary = summaries.get(threadId) ?? { files: [], total };
+    summary.files.push(file);
+    summaries.set(threadId, summary);
+  }
+  return summaries;
 }
 
 /**

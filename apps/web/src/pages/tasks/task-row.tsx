@@ -7,6 +7,7 @@ import type { Task, TaskActionInput } from "@ownbot/contracts";
 import type { BotRecord } from "../../lib/bots/types";
 import { taskPath } from "../../app/routes";
 import { Avatar } from "../../components/bots/bot-avatar";
+import { FileThumbnail, FileTypeIcon } from "../../components/files/file-thumbnail";
 import { Button } from "../../components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
 import { TaskStatus } from "../../components/tasks/task-status";
@@ -28,6 +29,8 @@ export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck
   const continuation = taskContinuation(task);
   const waiting = !checking && mayCheck ? continuation.waiting : undefined;
   const statusId = useId();
+  const files = task.fileSummary?.files ?? [];
+  const extraFiles = (task.fileSummary?.total ?? 0) - files.length;
   const context = [task.routineName, task.state === "saved" && task.source !== "person"
     ? "Suggested by " + (suggestedBy?.name ?? "a bot") : null].filter(Boolean).join(" · ");
   return <motion.li layout={reduced ? false : "position"} layoutId={reduced ? undefined : task.id}
@@ -38,18 +41,32 @@ export function TaskRow({ task, bots, checking, busy, reduced, onAction, onCheck
         {checking && <IconCheck className="size-4" />}
       </span>
     </Button>}
-    <Link to={taskPath(task.id)} className="grid min-w-0 flex-1 gap-0.5 py-3" aria-label={task.title} aria-describedby={statusId}>
-      <span className="truncate text-sm font-semibold sm:text-base">{task.title}</span>
-      <span id={statusId} className="truncate text-sm text-muted-foreground">
-        {(!waiting || task.status === "needs_input") && <>
-          <TaskStatus status={checking ? "resolved" : task.status} />{task.next && !checking && " · " + task.next}
-        </>}
-        {waiting && task.status !== "needs_input" && waiting}
-      </span>
-      {waiting && task.status === "needs_input" && <span className="truncate text-sm text-muted-foreground">{waiting}</span>}
-      {waiting && <span className="truncate text-sm text-muted-foreground">{continuation.note}</span>}
-      {context && <span className="truncate text-xs text-muted-foreground">{context}</span>}
-    </Link>
+    <div className="min-w-0 flex-1 py-3">
+      <Link to={taskPath(task.id)} className="grid gap-0.5" aria-label={task.title} aria-describedby={statusId}>
+        <span className="truncate text-sm font-semibold sm:text-base">{task.title}</span>
+        <span id={statusId} className="truncate text-sm text-muted-foreground">
+          {(!waiting || task.status === "needs_input") && <>
+            <TaskStatus status={checking ? "resolved" : task.status} />{task.next && !checking && " · " + task.next}
+          </>}
+          {waiting && task.status !== "needs_input" && waiting}
+        </span>
+        {waiting && task.status === "needs_input" && <span className="truncate text-sm text-muted-foreground">{waiting}</span>}
+        {waiting && <span className="truncate text-sm text-muted-foreground">{continuation.note}</span>}
+        {context && <span className="truncate text-xs text-muted-foreground">{context}</span>}
+      </Link>
+      {files.length > 0 && <ul aria-label="Task files" className="mt-1.5 flex flex-wrap items-center gap-1">
+        {files.map((file) => <li key={file.artifactId} className="min-w-0 max-w-full">
+          <Link to={taskPath(task.id, file.artifactId)} title={file.name}
+            className="flex max-w-36 items-center gap-1.5 rounded-md border border-border bg-background px-1.5 py-1 text-xs hover:bg-muted">
+            {file.mediaType.startsWith("image/") || /\.svg$/i.test(file.name)
+              ? <span className="size-4 shrink-0 overflow-hidden rounded-sm"><FileThumbnail file={{ ...file, id: file.artifactId }} compact /></span>
+              : <FileTypeIcon file={file} className="size-4 shrink-0" />}
+            <span className="truncate">{file.name}</span>
+          </Link>
+        </li>)}
+        {extraFiles > 0 && <li className="px-1 text-xs text-muted-foreground" aria-label={`${extraFiles} more files`}>+{extraFiles}</li>}
+      </ul>}
+    </div>
     {bot && <span title={bot.name} aria-label={bot.name}><Avatar bot={bot} size="sm" className="size-8" /></span>}
     <span aria-label={unread ? "Unread activity" : undefined} role={unread ? "img" : undefined}
       className={"size-1.5 shrink-0 rounded-full " + (unread ? "bg-primary" : "")} />

@@ -120,7 +120,8 @@ function PreviewBody({ name, preview, inPanel }: { name: string; preview: Previe
       if (type === "application/pdf") {
         return <iframe title={`PDF preview of ${name}`} src={url} referrerPolicy="no-referrer" className={`w-full rounded-md border border-border ${inPanel ? "min-h-0 flex-1" : "h-[65dvh]"}`} />;
       }
-      if (type.startsWith("image/")) return <img src={url} alt={name} className={`mx-auto max-w-full object-contain ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"}`} />;
+      if (type.startsWith("image/")) return <img src={url} alt={name} className={`mx-auto max-w-full object-contain ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"} ${
+        type === "image/svg+xml" ? "bg-[repeating-conic-gradient(#e5e5e5_0_25%,#fff_0_50%)] bg-[length:16px_16px]" : ""}`} />;
       if (type.startsWith("audio/")) return <audio src={url} aria-label={name} controls preload="metadata" className="w-full" />;
       return <video src={url} aria-label={name} controls playsInline preload="metadata" className={`mx-auto max-w-full ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"}`} />;
     }

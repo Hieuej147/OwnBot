@@ -19,6 +19,7 @@ export const TASK_CONTINUE_MAX_MINUTES = 10_080;
 export const TASK_CONTINUE_NEXT_LIMIT = 2_000;
 export const TASK_CONTINUATION_LIMIT = 50;
 export const TASK_NO_PROGRESS_LIMIT = 3;
+export const TASK_LIST_FILE_LIMIT = 3;
 export const TASK_TOOLS = ["task_create", "task_update", "task_continue"] as const;
 export const TaskDisplayStatusSchema = z.enum(["saved", "resolved", "needs_input", "working", "failed", "stopped", "ready_for_review"]);
 export type TaskDisplayStatus = z.infer<typeof TaskDisplayStatusSchema>;
@@ -68,6 +69,10 @@ export const TaskSchema = z.object({
   threadId: id, scheduleId: id.nullable(), routineName: z.string().nullable(), suggestedByBotId: id.nullable(), summary: z.string().nullable(),
   originThreadId: id.nullable().optional(),
   activeRunId: id.nullable(), latestRunId: id.nullable(), seenAt: date.nullable(), lastActivityAt: date, createdAt: date, updatedAt: date, archivedAt: date.nullable(),
+  /** Included in task lists. Total counts distinct files produced in this task, including those outside the preview. */
+  fileSummary: z.object({
+    files: z.array(AttachmentSchema).max(TASK_LIST_FILE_LIMIT), total: z.number().int().nonnegative(),
+  }).optional(),
 });
 export type Task = z.infer<typeof TaskSchema>;
 export const TaskUpdateSchema = z.object({ id, taskId: id, kind: z.enum(TASK_UPDATE_KINDS), text: z.string(), runId: id.nullable(), createdAt: date });

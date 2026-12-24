@@ -40,7 +40,7 @@ function typeIcon(file: Pick<LibraryFile, "name" | "mediaType">): [Icon, string]
 }
 
 /** A card-sized look at a file's content, loaded once the card is on screen; the type icon stands in until then. */
-export function FileThumbnail({ file }: { file: ThumbnailFile }) {
+export function FileThumbnail({ file, compact = false }: { file: ThumbnailFile; compact?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const visible = useOnScreen(box);
   const wanted = hasThumbnail(file);
@@ -54,7 +54,8 @@ export function FileThumbnail({ file }: { file: ThumbnailFile }) {
     retry: false,
   });
   return <div ref={box} data-testid="file-thumbnail" className="relative size-full overflow-hidden">
-    {data && data.kind !== "none" ? <Content thumbnail={data} file={file} /> : <TypeCover file={file} />}
+    {compact ? (data?.kind === "image" ? <ImageThumbnail blob={data.blob} file={file} compact /> : <FileTypeIcon file={file} className="size-full" />)
+      : data && data.kind !== "none" ? <Content thumbnail={data} file={file} /> : <TypeCover file={file} />}
   </div>;
 }
 
@@ -84,7 +85,7 @@ function Content({ thumbnail, file }: { thumbnail: Exclude<Thumbnail, { kind: "n
   </div>;
 }
 
-function ImageThumbnail({ blob, file }: { blob: Blob; file: ThumbnailFile }) {
+function ImageThumbnail({ blob, file, compact = false }: { blob: Blob; file: ThumbnailFile; compact?: boolean }) {
   const [url, setUrl] = useState<string>();
   const [broken, setBroken] = useState(false);
   useEffect(() => {
@@ -92,11 +93,12 @@ function ImageThumbnail({ blob, file }: { blob: Blob; file: ThumbnailFile }) {
     setUrl(next);
     return () => URL.revokeObjectURL(next);
   }, [blob]);
-  if (broken) return <TypeCover file={file} />;
+  if (broken) return compact ? <FileTypeIcon file={file} className="size-full" /> : <TypeCover file={file} />;
   // Drawings sit on a checkerboard so transparent and dark artwork stays readable on the dark card.
   const drawing = blob.type === "image/svg+xml";
   return url ? <img src={url} alt="" onError={() => setBroken(true)} className={cn("size-full", drawing
-    ? "bg-[repeating-conic-gradient(#e5e5e5_0_25%,#fff_0_50%)] bg-[length:16px_16px] object-contain p-2" : "object-cover")} /> : null;
+    ? "bg-[repeating-conic-gradient(#e5e5e5_0_25%,#fff_0_50%)] bg-[length:16px_16px] object-contain" : "object-cover",
+  drawing && !compact && "p-2")} /> : null;
 }
 
 function useOnScreen(element: RefObject<HTMLElement | null>): boolean {

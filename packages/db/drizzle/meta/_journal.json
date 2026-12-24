@@ -1443,6 +1443,13 @@
       "when": 1798020789944,
       "tag": "0205_threads_sync_index",
       "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "7",
+      "when": 1798117566900,
+      "tag": "0206_artifacts_source_thread_idx",
+      "breakpoints": true
     }
   ]
 }

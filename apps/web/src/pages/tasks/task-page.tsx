@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { IconArrowLeft, IconDots, IconLayoutSidebarRight } from "@tabler/icons-react";
 import { taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
 import { TASK_TITLE_LIMIT, type TaskActionInput } from "@ownbot/contracts";
-import { taskPath } from "../../app/routes";
+import { readTaskFile, taskPath, withoutTaskFile } from "../../app/routes";
 import { useAppFrame } from "../../app/use-app-frame";
 import Chat from "../../components/chat/chat";
 import ChatWorkspace from "../../components/chat/chat-workspace";
@@ -14,6 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { IconButton } from "../../components/ui/icon-button";
 import { Sheet, SheetContent } from "../../components/ui/sheet";
 import { useMediaQuery } from "../../hooks/use-media-query";
+import { artifactContentUrl, artifactPreviewPath } from "../../lib/chat/artifacts";
 import { actOnTask, useTask, useTaskAction } from "../../lib/tasks/queries";
 import { TaskSidePanel, useTaskSidePanel } from "./task-side-panel";
 import { TaskFailedNotice } from "./task-failed-notice";
@@ -27,8 +28,17 @@ export function TaskPage({ id }: { id: string }) {
   const wide = useMediaQuery("(min-width: 1024px)");
   const [details, setDetails] = useState(false);
   const panel = useTaskSidePanel(setDetails);
-  const { reset } = panel;
+  const { openFile, reset } = panel;
+  const { pathname, search, hash } = useLocation();
   useEffect(() => reset(), [id, reset]);
+  useEffect(() => {
+    const fileId = readTaskFile(search);
+    if (fileId === null || detail.data?.task.id !== id) return;
+    const file = detail.data.resources.find(({ artifactId }) => artifactId === fileId);
+    if (!file && detail.isFetching) return;
+    if (file) openFile({ ...file, previewPath: artifactPreviewPath(file.artifactId), downloadHref: artifactContentUrl(file.artifactId) });
+    navigate({ pathname, search: withoutTaskFile(search), hash }, { replace: true });
+  }, [detail.data, detail.isFetching, hash, id, navigate, openFile, pathname, search]);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
   const action = useTaskAction();

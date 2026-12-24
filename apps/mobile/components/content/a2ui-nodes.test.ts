@@ -1,0 +1,43 @@
+import type { A2uiRenderNode } from "@ownbot/contracts";
+import { expect, test, vi } from "vitest";
+import { A2uiNode } from "./a2ui-nodes";
+import { WebLink } from "./primitives";
+
+const state = vi.hoisted(() => ({ failed: false }));
+vi.mock("react", async (load) => ({
+  ...await load<typeof import("react")>(),
+  useState: () => [state.failed, (failed: boolean) => { state.failed = failed; }],
+}));
+vi.mock("react-native", () => ({ Image: "Image", Pressable: "Pressable", ScrollView: "ScrollView", Text: "Text", View: "View" }));
+vi.mock("../shared/icon", () => ({ Icon: () => null }));
+vi.mock("./a2ui-blocks", () => ({ ArtifactImage: () => null, CatalogBlock: () => null }));
+vi.mock("./a2ui-form", () => ({}));
+vi.mock("./html-view", () => ({}));
+vi.mock("./primitives", () => ({ WebLink: () => null }));
+
+const webUrl = "https://example.test/chat";
+function render(component: A2uiRenderNode["component"]) {
+  return A2uiNode({ node: { component, children: [] }, webUrl });
+}
+
+test.each(["https", "http"])("renders a linked %s image and offers its link if loading fails", (scheme) => {
+  state.failed = false;
+  const url = `${scheme}://example.test/chart.png`;
+  const view = render({ id: "image", component: "Image", alt: "Sales chart", url });
+  const linkedImage = view!.type;
+  const image = linkedImage(view!.props);
+  expect(image.type).toBe("Image");
+  expect(image.props).toMatchObject({ source: { uri: url }, accessibilityLabel: "Sales chart", resizeMode: "contain" });
+  image.props.onError();
+  expect(linkedImage(view!.props)).toMatchObject({ type: WebLink, props: { label: "Sales chart", url } });
+});
+
+test("ignores non-HTTP image sources", () => {
+  expect(render({ id: "image", component: "Image", alt: "Local chart", url: "file:///chart.png" })).toBeNull();
+});
+
+test.each(["https://www.youtube.com/watch?v=example", "https://vimeo.com/12345"])("keeps video as a link to %s", (url) => {
+  expect(render({ id: "video", component: "Video", url })?.props.children[1]).toMatchObject({
+    type: WebLink, props: { label: "Open video", url },
+  });
+});
