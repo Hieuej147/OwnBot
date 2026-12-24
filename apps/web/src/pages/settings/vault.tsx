@@ -71,7 +71,7 @@ function VaultItem({ name, destination, metadata, canSave, remove, confirmation,
   </li>;
 }
 
-function ApiKeyForm({ item, bots, close, saved }: { item: VaultApiKey; bots?: Bots; close(): void; saved(): Promise<unknown> }) {
+export function ApiKeyForm({ item, bots, close, saved }: { item: VaultApiKey; bots?: Bots; close(): void; saved(): Promise<unknown> }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -111,7 +111,7 @@ function ApiKeyForm({ item, bots, close, saved }: { item: VaultApiKey; bots?: Bo
       <Input name="value" type="password" autoComplete="off" spellCheck={false} maxLength={4096} disabled={busy} required />
     </label>}
     {failed && <p role="alert" className="text-sm">Could not save changes. Check the input and try again.</p>}
-    <div className="flex gap-2"><Button size="sm" disabled={busy}>Save</Button>
+    <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy}>Save</Button>
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={close}>Cancel</Button></div>
   </form>;
 }
