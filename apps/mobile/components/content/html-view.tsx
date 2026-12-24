@@ -9,8 +9,7 @@ import { usePageTheme } from "../../lib/appearance/theme";
 import { useBotRecords } from "../../lib/bots/queries";
 import { usePageMedia } from "../../lib/content/page-media";
 import { pageShell, readShellMessage, tellPage } from "../../lib/content/page-shell";
-import { Button } from "../shared/button";
-import { openHttp } from "./primitives";
+import { askToOpenPageLink } from "./page-link";
 
 const onlyTheShell = ({ url }: { url: string }) => url === "about:blank" || url === "about:srcdoc";
 
@@ -30,7 +29,6 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
   const view = useRef<WebView<object>>(null);
   const media = usePageMedia(mediaIds, visible);
   const [height, setHeight] = useState<number>();
-  const [link, setLink] = useState<string>();
   const lastReply = useRef(0);
   const firstTheme = useRef(themeCss);
   firstTheme.current = themeCss;
@@ -42,7 +40,6 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
     return { token: keys.token, source: { html: pageShell({ html, remoteFiles, scheme: firstScheme.current, themeCss: firstTheme.current, media, withCustom, keys }), baseUrl: "about:blank" } };
   }, [html, inline, media, ready, remoteFiles, revision, withCustom]);
 
-  useEffect(() => setLink(undefined), [page]);
   useEffect(() => setHeight(undefined), [revision]);
   useEffect(() => { view.current?.injectJavaScript(tellPage({ type: "theme", css: themeCss })); }, [themeCss]);
   const state = custom && JSON.stringify({ data: custom.data, value: custom.value, editable: !!custom.onValue });
@@ -53,7 +50,7 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
     const message = page && readShellMessage(nativeEvent.data, page.token);
     if (!message) return;
     if (message.type === "height") setHeight(message.height);
-    else if (message.type === "link") setLink(message.url);
+    else if (message.type === "link") askToOpenPageLink(message.url);
     else if (message.type === "value") {
       const value = readCustomPageValue(message.json);
       if (value !== undefined) custom?.onValue?.(value);
@@ -66,13 +63,6 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
   }
 
   return <View className={large ? "flex-1" : undefined}>
-    {link && <View className="gap-2 py-2">
-      <Text selectable numberOfLines={3} className="text-sm text-muted-foreground">{link}</Text>
-      <View className="flex-row gap-2">
-        <Button label="Open link" onPress={() => { openHttp(link); setLink(undefined); }} />
-        <Button label="Dismiss" secondary onPress={() => setLink(undefined)} />
-      </View>
-    </View>}
     <View className={large ? "flex-1" : "overflow-hidden"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? 320 }}>
       {page ? <WebView<object> ref={view} key={page.token} source={page.source} accessibilityLabel={title} testID="html-page"
         accessibilityHint={inline ? fallback : undefined}

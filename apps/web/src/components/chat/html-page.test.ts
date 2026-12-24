@@ -115,6 +115,31 @@ test("shows a transparent inline page and opens its controls with the keyboard",
   client.clear();
 });
 
+test("brings the link a page asks to open into view, since it shows above a page that may be scrolled past", async () => {
+  const threadId = crypto.randomUUID();
+  const surface = { surfaceId: crypto.randomUUID(), anchorMessageId: "answer", toolCallId: "page",
+    botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Sample page" } };
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.threadSurface(threadId, surface.surfaceId), { ...surface, html: "<p>Page</p>" });
+  vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
+  const scrolled: Element[] = [];
+  const scrollIntoView = window.Element.prototype.scrollIntoView;
+  window.Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  try {
+    mounted = await mount(createElement(QueryClientProvider, { client }, createElement(ChatBotProvider, { botId: crypto.randomUUID(), children: createElement(HtmlPage, { surface, threadId }) })));
+    const frame = mounted.container.querySelector("iframe")!;
+    await settled(() => window.dispatchEvent(new window.MessageEvent("message", {
+      source: frame.contentWindow!, origin: "null", data: { type: "link", url: "https://example.com/docs" },
+    })));
+    const open = [...mounted.container.querySelectorAll("a")].find((anchor) => anchor.textContent === "Open example.com");
+    expect(open?.getAttribute("href")).toBe("https://example.com/docs");
+    expect(scrolled).toContain(open?.parentElement);
+  } finally {
+    window.Element.prototype.scrollIntoView = scrollIntoView;
+    client.clear();
+  }
+});
+
 test("keeps a visible border and the summary when a page is unavailable", async () => {
   const threadId = crypto.randomUUID();
   const surface = { surfaceId: crypto.randomUUID(), anchorMessageId: "answer", toolCallId: "page",

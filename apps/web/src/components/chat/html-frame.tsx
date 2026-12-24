@@ -80,6 +80,9 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
   const [height, setHeight] = useState<number>();
   const [scheme] = useState(appScheme);
   const [link, setLink] = useState<string>();
+  // The bar shows above the page, which a tall page may have scrolled out of view.
+  const linkBar = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (link) linkBar.current?.scrollIntoView({ block: "nearest" }); }, [link]);
   const [channel, setChannel] = useState<{ key: string; port: MessagePort }>();
   const media = usePageMedia(mediaIds, visible);
   const pageReply = useContext(PageReplyContext);
@@ -175,7 +178,7 @@ export function HtmlFrame({ title, initialHeight, previewHeight, html, revision,
   useEffect(showPage, [showPage]);
 
   return <>
-    {link && <div className="flex flex-wrap items-center gap-3 py-2 pr-10 text-sm">
+    {link && <div ref={linkBar} className="flex flex-wrap items-center gap-3 py-2 pr-10 text-sm">
       <a href={link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="break-all underline"
         onClick={() => setLink(undefined)}>Open {new URL(link).hostname}</a>
       <button type="button" className="underline" onClick={() => setLink(undefined)}>Dismiss link</button>
