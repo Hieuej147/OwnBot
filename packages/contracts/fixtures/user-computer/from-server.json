@@ -27,6 +27,8 @@
   {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.capture", "botName": "Screen bot", "confirm": true, "runId": "44444444-4444-4444-8444-444444444444"}},
   {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.capture", "botName": "Screen bot", "confirm": true, "runId": "44444444-4444-4444-8444-444444444444", "maxSize": 640, "region": {"x": 120, "y": 40, "width": 640, "height": 320}}},
   {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.input", "runId": "44444444-4444-4444-8444-444444444444", "botName": "Sample bot", "confirm": true, "action": {"kind": "click", "x": 0, "y": 0}}},
+  {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "windows.list", "runId": "44444444-4444-4444-8444-444444444444", "botName": "Sample bot", "confirm": true}},
+  {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "windows.activate", "runId": "44444444-4444-4444-8444-444444444444", "botName": "Sample bot", "confirm": true, "id": "11111111-1111-4111-8111-111111111111"}},
   {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.watch", "runId": "44444444-4444-4444-8444-444444444444"}},
   {"type": "request", "id": "55555555-5555-4555-8555-555555555555", "request": {"type": "screen.end", "runId": "44444444-4444-4444-8444-444444444444"}}
 ]

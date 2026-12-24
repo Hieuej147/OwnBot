@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { desktopFileChatFixture, SAMPLE_COMMAND, SAMPLE_OUTPUT, SAMPLE_PATH, SAMPLE_TEXT } from "../../../packages/testkit/src/user-computer.e2e-fixture.ts";
+import { desktopFileChatFixture, SAMPLE_COMMAND, SAMPLE_OUTPUT, SAMPLE_PATH, SAMPLE_TEXT, SAMPLE_WINDOWS } from "../../../packages/testkit/src/user-computer.e2e-fixture.ts";
 import { assertE2eDatabaseUrl } from "./environment.ts";
 import { chat, sendMessage } from "./helpers.ts";
 
@@ -147,6 +147,38 @@ test("a fake desktop screenshot stays out of the chat and a click shows its coor
     expect(await fixture.storedFiles()).toEqual([]);
     await expect(conversation.getByText("Screen control ended", { exact: true })).toBeVisible();
     expect(fixture.requests.filter((type) => type !== "screen.watch")).toEqual(["screen.capture", "screen.input", "screen.end"]);
+  } finally {
+    await context.unrouteAll({ behavior: "ignoreErrors" });
+    await fixture.close();
+  }
+});
+
+test("a bot lists windows across monitors before activating one and taking a screenshot", async ({ context, page, baseURL }) => {
+  const databaseUrl = process.env.DATABASE_URL;
+  assertE2eDatabaseUrl(databaseUrl);
+  if (!baseURL) throw new Error("Missing browser origin");
+  const fixture = await desktopFileChatFixture(databaseUrl, baseURL, false, false, "windows");
+  try {
+    await context.addCookies([{
+      name: "ownbot.session_token", value: fixture.cookie.slice("ownbot.session_token=".length), url: baseURL, httpOnly: true,
+    }]);
+    await context.route(/^https?:\/\/[^/]+\/api\//, async (route) => {
+      const request = route.request();
+      const response = await fixture.request(new Request(request.url(), {
+        method: request.method(), headers: await request.allHeaders(), body: request.postData(),
+      }));
+      await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+    });
+    await page.goto(`/b/${fixture.bot.id}`);
+    await sendMessage(page, "List my windows, activate the calendar, and take a screenshot.");
+    const conversation = chat(page);
+    const list = conversation.locator('[data-tool="my_computer_windows"]');
+    for (const { title } of SAMPLE_WINDOWS) await expect(list.getByText(title, { exact: true })).toBeVisible();
+    const activate = conversation.locator('[data-tool="my_computer_activate_window"]');
+    await expect(activate.getByText("Brought the window to the front")).toBeVisible();
+    await expect(list.getByText("Screen control ended", { exact: true })).toBeVisible();
+    expect(fixture.requests.filter((type) => type !== "screen.watch"))
+      .toEqual(["windows.list", "windows.activate", "screen.capture", "screen.end"]);
   } finally {
     await context.unrouteAll({ behavior: "ignoreErrors" });
     await fixture.close();

@@ -1,4 +1,4 @@
-import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
+import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_WINDOWS_TOOL, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
@@ -98,7 +98,8 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
   if (part.type !== "tool-call") return true;
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL ||
-    target === USER_COMPUTER_COMMAND_TOOL || target === USER_COMPUTER_SCREENSHOT_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
+    target === USER_COMPUTER_COMMAND_TOOL || target === USER_COMPUTER_SCREENSHOT_TOOL ||
+    target === USER_COMPUTER_WINDOWS_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
     || part.messages?.some((message) => message.status?.type === "requires-action" ||
       (message.role === "assistant" && message.content.some((child) =>
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
@@ -597,6 +598,7 @@ function screenActionSummary(result: Record<string, unknown> | undefined) {
     case "scroll": return `Scrolled at ${coordinates}`;
     case "drag": return `Dragged from ${coordinates?.replace(" → ", " to ")}`;
     case "move_pointer": return `Moved pointer to ${coordinates}`;
+    case "activate_window": return "Brought the window to the front";
     default: return undefined;
   }
 }
@@ -610,7 +612,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const activity = useCommandActivity(part.toolCallId);
   const { name: target, arguments: inputText } = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
-  const screenInput = isUserComputerScreenAction(target);
+  const screenInput = target === USER_COMPUTER_WINDOWS_TOOL || isUserComputerScreenAction(target);
   const outputRunning = activity?.status === "running" && !screenInput && !USER_COMPUTER_FILE_TOOLS.includes(target);
   const waitingOnComputer = (desktopCommand || screenInput) && activity?.status === "waiting" && part.result === undefined;
   const liveError = useLiveToolError(part);
@@ -647,6 +649,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const desktopPath = desktopFile ? textArg(commandArgs, "path") ?? (desktopQuery ? "~" : undefined) : undefined;
   const destination = target === "my_computer_move" ? textArg(commandArgs, "target") : undefined;
   const fileResult = USER_COMPUTER_TOOLS.includes(target) ? computerResult(result) : undefined;
+  const windows = target === USER_COMPUTER_WINDOWS_TOOL ? UserComputerWindowsSchema.safeParse(fileResult?.windows).data : undefined;
   const screenSummary = screenInput ? screenActionSummary(fileResult) : undefined;
   const message = useAuiState((state) => state.message);
   const turn = useContext(TurnStepsContext)?.byMessage.get(message.id)?.turn;
@@ -696,6 +699,12 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         {!open && activity?.exitCode != null && <p className="mt-1 text-xs text-muted-foreground">Exit code {activity.exitCode}</p>}
       </div>}
       {screenSummary && <p className="ml-6 text-xs text-muted-foreground">{screenSummary}</p>}
+      {windows && (windows.length === 0
+        ? <p className="ml-6 text-xs text-muted-foreground">No open windows</p>
+        : <ul className="ml-6 list-inside list-disc break-words text-xs text-muted-foreground">
+          {windows.slice(0, 5).map(({ id, title, app }) => <li key={id}><bdi>{title || app || "Untitled window"}</bdi></li>)}
+          {windows.length > 5 && <li>{windows.length - 5} more</li>}
+        </ul>)}
       {screenInput && screenState && <p role="status" className="ml-6 text-xs text-muted-foreground">
         {screenState}{screenState === "Screen control active" && fileResult?.screenReason === "user_takeover_unavailable" && " · Automatic takeover detection unavailable"}
       </p>}
@@ -755,6 +764,7 @@ function computerResult(value: unknown) {
     bytes?: number; sizeBytes?: number; count?: number; diff?: string; processId?: string; background?: boolean; running?: boolean;
     artifact?: unknown; screenAction?: string; screenCoordinates?: string; screenKeys?: string;
     characterCount?: string; screenState?: string; screenReason?: string; screenOpened?: boolean;
+    windows?: unknown;
   } : undefined;
 }
 
@@ -847,6 +857,8 @@ export const toolCards = {
     web_search: StepCard,
     run_command: StepCard,
     my_computer_screenshot: StepCard,
+    my_computer_windows: StepCard,
+    my_computer_activate_window: StepCard,
     my_computer_click: StepCard,
     my_computer_type: StepCard,
     my_computer_key: StepCard,

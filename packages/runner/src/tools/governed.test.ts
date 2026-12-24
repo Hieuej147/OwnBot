@@ -52,6 +52,8 @@ const SAMPLE_INPUT: Record<string, unknown> = {
   my_computer_command_output: { processId: "10000000-0000-4000-8000-000000000001" },
   my_computer_command_stop: { processId: "10000000-0000-4000-8000-000000000001" },
   my_computer_screenshot: {},
+  my_computer_windows: {},
+  my_computer_activate_window: { id: "11111111-1111-4111-8111-111111111111" },
   my_computer_click: { x: 10, y: 20 },
   my_computer_type: { text: "sample" },
   my_computer_key: { keys: ["ctrl+s"] },
@@ -683,7 +685,7 @@ describe("permittedToolNames", () => {
 
   test("a denied tool is left out while the others stay", () => {
     const policy = defaultPolicy({ personalRules: [rule("a", "allow"), rule("d", "deny", { tools: ["rename_thread"] })] });
-    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_type", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
+    expect(names(policy)).toEqual(["ask_ui", "ask_user", "channel_add_member", "channel_assign", "channel_cancel", "channel_create_routine", "channel_delete_routine", "channel_forget_memory", "channel_history", "channel_list_routines", "channel_remember", "channel_remove_member", "channel_reply", "channel_result", "channel_set_instructions", "channel_transfer", "channel_update_routine", "create_channel", "create_skill", "forget_memory", "get_current_time", "history_read", "history_search", "interrupt_agent", "list_agents", "list_channels", "list_skills", "my_computer_activate_window", "my_computer_apply_patch", "my_computer_click", "my_computer_command_output", "my_computer_command_stop", "my_computer_delete", "my_computer_drag", "my_computer_edit_file", "my_computer_find_files", "my_computer_key", "my_computer_list_files", "my_computer_move", "my_computer_move_pointer", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_scroll", "my_computer_search", "my_computer_type", "my_computer_windows", "my_computer_write_file", "read_skill", "read_skill_file", "remember", "search_memories", "send_message", "send_to_channel", "task_continue", "task_create", "task_update", "update_channel", "update_skill"]);
   });
 });
 
@@ -991,6 +993,47 @@ test("screen reads return a PNG to the model and screen input uses local approva
   ]));
   expect(JSON.stringify(desktop.rows)).not.toContain(text);
   expect(JSON.stringify(desktop.rows)).not.toContain(png);
+});
+
+test("governs listing and activating windows and deduplicates the activation effect", async () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const windows = [{ id, title: "Sample Calendar", app: "org.kde.kalendar", monitor: "DP-1", active: false, minimized: true }];
+  const request = vi.fn(async function* (_id: string, operation: UserComputerWorkerRequest): AsyncGenerator<RunFrame> {
+    yield { type: "screen.session", state: "waiting" };
+    yield { type: "screen.session", state: "active" };
+    if (operation.type === "windows.list") yield { type: operation.type, windows };
+    if (operation.type === "windows.activate") yield { type: operation.type, id: operation.id };
+  });
+  const userComputer = { id: crypto.randomUUID(), gateway: { connected: async () => true, request } };
+  const base = defaultPolicy();
+  const policy = defaultPolicy({ preferences: { ...base.preferences, askBeforeChanges: true } });
+  const desktop = setup(policy, undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  await expect(desktop.tool("my_computer_windows").execute({}, { toolCallId: "list" })).resolves.toMatchObject({ windows });
+  const activate = desktop.tool("my_computer_activate_window");
+  await expect(activate.execute({ id: "unknown" }, { toolCallId: "invalid" })).rejects.toMatchObject({ code: "invalid_arguments" });
+  await expect(activate.execute({ id }, { toolCallId: "activate" })).resolves.toMatchObject({ id, screenState: "active" });
+  await expect(activate.execute({ id }, { toolCallId: "activate" })).rejects.toMatchObject({ code: "refused" });
+  expect(request.mock.calls.map(([, operation]) => operation)).toEqual([{ type: "windows.list" }, { type: "windows.activate", id }]);
+  expect(desktop.pending).toEqual([]);
+  expect(desktop.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ action: "my_computer_windows", intent: "read", decision: "allow" }),
+    expect.objectContaining({ action: "my_computer_activate_window", intent: "execute", decision: "allow" }),
+  ]));
+  expect(JSON.stringify(desktop.rows)).not.toContain(windows[0]!.title);
+});
+
+test("reports an ended window control session when the person takes over", async () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const userComputer = { id: crypto.randomUUID(), gateway: {
+    connected: async () => true,
+    async *request(): AsyncGenerator<RunFrame> {
+      yield { type: "screen.session", state: "ended", reason: "user_took_over" };
+    },
+  } };
+  const desktop = setup(defaultPolicy(), undefined, undefined, false, false, "person", false, { userComputer, mode: "always_allow" });
+  await expect(desktop.tool("my_computer_activate_window").execute({ id }, { toolCallId: "taken-over" })).resolves.toEqual({
+    error: "The person took over the screen.", screenState: "ended", screenReason: "user_took_over",
+  });
 });
 
 test("screenshot validates size and region before sending the capture request", async () => {

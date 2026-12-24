@@ -69,6 +69,8 @@ export function stepLabel(tool: string, args: unknown): string {
   switch (tool) {
     case "my_computer_run_command": return "Run command";
     case "my_computer_screenshot": return "Take screenshot";
+    case "my_computer_windows": return "List windows";
+    case "my_computer_activate_window": return "Activate window";
     case "my_computer_click": return "Click";
     case "my_computer_type": return "Type text";
     case "my_computer_key": return "Press keys";

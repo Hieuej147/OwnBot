@@ -3,7 +3,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   needsDesktopParity, USER_COMPUTER_SCREEN_MAX_BYTES, USER_COMPUTER_CONNECT_PATH, USER_COMPUTER_COMMAND_OUTPUT_BYTES, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerToServerSchema,
-  type UserComputerFrame, type UserComputerFromServer,
+  isUserComputerWindowRequest, usesUserComputerScreenControl, type UserComputerFrame, type UserComputerFromServer,
 } from "@ownbot/contracts";
 import {
   clearUserComputerPresence, pairUserComputer, refreshUserComputerPresence, setUserComputerState,
@@ -60,6 +60,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
     let commands = false;
     let parity = false;
     let screen = false;
+    let windows = false;
     let operation = Promise.resolve();
     let queued = 0;
     let lastPong = now();
@@ -123,7 +124,8 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           return;
         }
         if (signal.aborted) return;
-        if (request.type.startsWith("screen.") ? !screen : (needsDesktopParity(request) && !parity) ||
+        if (isUserComputerWindowRequest(request) ? !screen || !windows
+          : request.type.startsWith("screen.") ? !screen : (needsDesktopParity(request) && !parity) ||
             (request.type.startsWith("command.") ? !commands : request.type !== "ping" && !files)) {
           yield { type: "error", code: "update_desktop" };
           return;
@@ -228,7 +230,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
               yield frame;
               return;
             }
-          } else if (request.type === "screen.input") {
+          } else if (usesUserComputerScreenControl(request)) {
             let seq = 0;
             let state: "waiting" | "active" | undefined;
             while (frame?.type === "screen.session" && !lifetime.aborted) {
@@ -244,7 +246,10 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
               yield frame;
               frame = await exchange({ type: "ack", id: requestId, seq: seq++ });
             }
-            if (frame?.type === "screen.input" && state !== "active") frame = undefined;
+            if (frame?.type === request.type && (state !== "active" ||
+              (frame.type === "windows.activate" && request.type === "windows.activate" && frame.id !== request.id))) {
+              frame = undefined;
+            }
           } else if (request.type === "files.upload") {
             let seq = 0;
             while (frame?.type === "data" && !lifetime.aborted) {
@@ -338,6 +343,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             commands = message.commands === true;
             parity = message.parity === true;
             screen = message.screen === true;
+            windows = message.windows === true;
             const prior = connected.get(id);
             connected.set(id, peer);
             prior?.close();

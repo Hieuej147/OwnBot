@@ -19,7 +19,7 @@ use crate::{
     commands,
     computer::Frame,
     files::{self, FileError, Input},
-    notify, tray, Desktop,
+    notify, tray, windows, Desktop,
 };
 
 const MIN_SIDE: u32 = 640;
@@ -53,6 +53,14 @@ fn session(state: SessionState, reason: Option<Reason>) -> Frame {
         reason,
         opened: None,
     }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Consent {
+    pub run_id: String,
+    pub bot_name: String,
+    pub confirm: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -707,14 +715,71 @@ pub(crate) async fn input(
     request: InputRequest,
     rx: &mut mpsc::Receiver<Input>,
     tx: &mpsc::Sender<Frame>,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<Frame, FileError> {
+    with_control(
+        app,
+        id,
+        Consent {
+            run_id: request.run_id,
+            bot_name: request.bot_name,
+            confirm: request.confirm,
+        },
+        ControlOperation::Input(request.action),
+        rx,
+        tx,
+        cancelled,
+    )
+    .await
+}
+
+pub(crate) async fn window_operation(
+    app: &AppHandle,
+    id: String,
+    consent: Consent,
+    operation: windows::Operation,
+    rx: &mut mpsc::Receiver<Input>,
+    tx: &mpsc::Sender<Frame>,
+    cancelled: oneshot::Receiver<()>,
+) -> Result<Frame, FileError> {
+    windows::supported()?;
+    with_control(
+        app,
+        id,
+        consent,
+        ControlOperation::Window(operation),
+        rx,
+        tx,
+        cancelled,
+    )
+    .await
+}
+
+enum ControlOperation {
+    Input(Action),
+    Window(windows::Operation),
+}
+
+enum PreparedControl {
+    Input(Geometry, Vec<input::Step>),
+    Window(windows::Operation),
+}
+
+async fn with_control(
+    app: &AppHandle,
+    id: String,
+    consent: Consent,
+    operation: ControlOperation,
+    rx: &mut mpsc::Receiver<Input>,
+    tx: &mpsc::Sender<Frame>,
     mut cancelled: oneshot::Receiver<()>,
 ) -> Result<Frame, FileError> {
-    if request.bot_name.trim().is_empty() || request.bot_name.encode_utf16().count() > 80 {
+    if consent.bot_name.trim().is_empty() || consent.bot_name.encode_utf16().count() > 80 {
         return Err(FileError::InvalidData);
     }
     let desktop = app.state::<Desktop>();
     let screen = &desktop.screen;
-    let run = screen.run(&request.run_id)?;
+    let run = screen.run(&consent.run_id)?;
     let mut stopped = run.stopped.subscribe();
     let mut current = tokio::select! {
         biased;
@@ -732,20 +797,25 @@ pub(crate) async fn input(
         }
         // A full capture can change the coordinate space by choosing a different maxSize.
         let _screen_slot = run.screen_slot.lock().await;
-        let geometry = run.geometry.lock().unwrap().ok_or(FileError::InvalidData)?;
         // Validate all action arguments before asking or emitting any input.
-        let steps = request.action.steps(geometry)?;
+        let prepared = match operation {
+            ControlOperation::Input(action) => {
+                let geometry = run.geometry.lock().unwrap().ok_or(FileError::InvalidData)?;
+                PreparedControl::Input(geometry, action.steps(geometry)?)
+            }
+            ControlOperation::Window(operation) => PreparedControl::Window(operation),
+        };
         let mut seq = 0;
         let opened = current.is_none();
         let mut chosen = None;
         if opened {
             let layout = idle::layout().await?;
-            chosen = match choice(app, &run, request.confirm, &layout) {
+            chosen = match choice(app, &run, consent.confirm, &layout) {
                 Choice::Known(monitor) => monitor,
                 Choice::Ask(saved) => {
                     progress(rx, tx, session(SessionState::Waiting, None), seq).await?;
                     seq += 1;
-                    let Some(monitor) = ask(app, &run, id, request.bot_name, &layout, saved).await
+                    let Some(monitor) = ask(app, &run, id, consent.bot_name, &layout, saved).await
                     else {
                         return Ok(session(SessionState::Ended, Some(Reason::Denied)));
                     };
@@ -755,10 +825,12 @@ pub(crate) async fn input(
         }
         open_control(app, &run, &mut current, &mut opening, chosen).await?;
         let control = &mut current.as_mut().unwrap().control;
-        if *run.image_output.lock().unwrap() != Some(control.portal.output)
-            || !geometry.agrees_with(control.portal.area)
-        {
-            return Err(FileError::PortalUnavailable);
+        if let PreparedControl::Input(geometry, _) = &prepared {
+            if *run.image_output.lock().unwrap() != Some(control.portal.output)
+                || !geometry.agrees_with(control.portal.area)
+            {
+                return Err(FileError::PortalUnavailable);
+            }
         }
         let reason = (!control
             .idle
@@ -776,11 +848,16 @@ pub(crate) async fn input(
             seq,
         )
         .await?;
-        let area = control.portal.area;
-        control
-            .perform(steps, geometry, area, &mut RealTime)
-            .await?;
-        Ok(Frame::ScreenInput)
+        match prepared {
+            PreparedControl::Input(geometry, steps) => {
+                let area = control.portal.area;
+                control
+                    .perform(steps, geometry, area, &mut RealTime)
+                    .await?;
+                Ok(Frame::ScreenInput)
+            }
+            PreparedControl::Window(operation) => windows::perform(operation).await,
+        }
     };
     let result = tokio::select! {
         biased;
@@ -792,7 +869,7 @@ pub(crate) async fn input(
         portal.close().await;
     }
     if let Err(error) = result.as_ref() {
-        if !matches!(error, FileError::InvalidData) {
+        if !matches!(error, FileError::InvalidData | FileError::WindowNotFound) {
             run.stop(match error {
                 FileError::PortalDenied => Reason::PortalDenied,
                 FileError::PortalUnavailable => Reason::PortalUnavailable,

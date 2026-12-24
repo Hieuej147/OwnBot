@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createUserComputerTools } from "../tools/builtin/user-computer.ts";
 import { EventType } from "@ag-ui/core";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
+import type { UserComputerWorkerRequest } from "@ownbot/contracts";
 import {
   claimRunLease,
   DEV_USER_ID,
@@ -254,6 +255,74 @@ describe.skipIf(!enabled)("run-executor delivers bot memories", () => {
       expect(system).toContain(bot.instructions);
       expect(system).not.toContain("<user_computer>");
     }
+  });
+
+  test("a CLI bot lists windows and activates a minimized window through the catalog", async () => {
+    const { db } = handle;
+    const bot = await createBot(db, { userId, name: "Desktop sample", runtimeKind: "cli", provider: "claude" });
+    const thread = await createThread(db, { userId, botId: bot.id });
+    const scope = { userId, threadId: thread.id, runId: crypto.randomUUID() };
+    const id = "11111111-1111-4111-8111-111111111111";
+    const windows = [{ id, title: "Sample Calendar", app: "org.kde.kalendar", monitor: "DP-1", active: false, minimized: true }];
+    const requests: UserComputerWorkerRequest[] = [];
+    const userComputer = { id: crypto.randomUUID(), connected: true, systemInfo: null, gateway: {
+      connected: async () => true,
+      async *request(_computerId: string, request: UserComputerWorkerRequest) {
+        if (request.type === "screen.watch") return;
+        requests.push(request);
+        if (request.type === "windows.list") {
+          yield { type: "screen.session", state: "waiting" } as const;
+          yield { type: "screen.session", state: "active", opened: true } as const;
+          yield { type: "windows.list", windows } as const;
+        } else if (request.type === "windows.activate") {
+          yield { type: "screen.session", state: "active" } as const;
+          yield { type: "windows.activate", id: request.id } as const;
+        }
+      },
+    } };
+    await insertPolicyRule(db, {
+      userId, botId: bot.id, effect: "allow",
+      match: { tools: ["my_computer_windows", "my_computer_activate_window"] },
+    });
+    const cli = createCliRuntime({
+      provider: "claude",
+      async start({ tools }) {
+        return {
+          async *turn(): AsyncGenerator<ProviderEvent> {
+            const listed = await tools.call("my_computer_windows", {});
+            expect(listed.error).toBe(false);
+            expect(JSON.parse(listed.text)).toMatchObject({ windows });
+            const activated = await tools.call("tool_call", { id: "my_computer_activate_window", arguments: { id } });
+            expect(activated.error).toBe(false);
+            expect(JSON.parse(activated.text)).toMatchObject({ id, screenAction: "activate_window" });
+            yield { type: "done" };
+          },
+          answerPermission: async () => {},
+          close: async () => {},
+        };
+      },
+    });
+    const input = {
+      actorId: userId, bot, thread, runId: scope.runId,
+      userMessages: [{ id: crypto.randomUUID(), text: "Open the sample calendar." }],
+    };
+    await admitRun(db, input);
+    const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 30_000 });
+    if (!lease || typeof lease !== "object") throw new Error("Expected a run lease");
+    const runs = new RunRegistry({ db });
+    await startClaimedRun({
+      db, runs, lease, userComputer, cliOwner: async () => true,
+      toolRegistry: createUserComputerTools(), cliRuntime: () => cli,
+    }, { ...input, admitted: true });
+    await runs.drain();
+    expect((await getRunForThreadUser(db, scope))?.status).toBe("completed");
+    expect(requests).toEqual([{ type: "windows.list" }, { type: "windows.activate", id }]);
+    const results = (await loadThreadEvents(db, scope))
+      .filter(({ type }) => type === EventType.TOOL_CALL_RESULT).map(({ payload }) => payload);
+    expect(results).toEqual([
+      expect.objectContaining({ content: expect.stringContaining("Sample Calendar") }),
+      expect.objectContaining({ content: expect.stringContaining('"screenAction":"activate_window"') }),
+    ]);
   });
 });
 

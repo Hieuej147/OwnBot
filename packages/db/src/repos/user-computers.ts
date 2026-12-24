@@ -1,7 +1,7 @@
 import type {
   UserComputerFrame, UserComputerHello, UserComputerWorkerRequest, UserComputerRun, USER_COMPUTER_LIFECYCLE_EVENTS,
 } from "@ownbot/contracts";
-import { redactCliOutput, userComputerScreenAudit } from "@ownbot/contracts";
+import { isUserComputerWindowRequest, redactCliOutput, userComputerScreenAudit } from "@ownbot/contracts";
 import { and, desc, eq, gt, isNotNull, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { hostDeviceKeys, runs, threads, userComputerGrants, userComputers, userRoles } from "../schema.ts";
@@ -224,7 +224,7 @@ export async function auditUserComputerRequest(
   outcome: "started" | "completed" | "failed" | "denied" | "cancelled", bytes: number, frame?: UserComputerFrame,
 ) {
   const ping = request.type === "ping";
-  const screen = request.type.startsWith("screen.");
+  const screen = request.type.startsWith("screen.") || isUserComputerWindowRequest(request);
   const write = ["files.write", "files.download", "files.edit", "files.apply_patch", "files.delete", "files.move", "command.stop"].includes(request.type);
   const paths = frame?.type === "files.apply_patch" ? frame.files.flatMap((file) => [file.path, ...(file.target ? [file.target] : [])]) : [];
   const page = frame?.type === "files.search" || frame?.type === "files.find" ? frame : undefined;
@@ -233,11 +233,13 @@ export async function auditUserComputerRequest(
   if (frame?.type === "command.output") bytes = frame.entries.reduce((total, entry) => total + Buffer.byteLength(entry.chunk), 0);
   await insertAuditEvent(db, {
     ...scope, eventType: "user_computer.requested", action: `user_computer.${request.type}`,
-    initiatorKind: "person", intent: request.type === "screen.input" ? "execute" : write ? "write" : "read",
+    initiatorKind: "person", intent: request.type === "screen.input" || request.type === "windows.activate" ? "execute" : write ? "write" : "read",
     target: {
       computerId,
       ...(!ping && (screen ? { outcome } : { fileBytes: String(bytes), outcome })),
       ...(request.type === "screen.input" && userComputerScreenAudit(request.action)),
+      ...(request.type === "windows.list" && { screenAction: "list_windows" }),
+      ...(request.type === "windows.activate" && { screenAction: "activate_window" }),
       ...(("path" in request || request.type === "files.apply_patch" || "pattern" in request) &&
         { path: redactCliOutput("path" in request ? (request.path ?? "~") : "~") }),
       ...("pattern" in request && { query: redactCliOutput(request.pattern) }),

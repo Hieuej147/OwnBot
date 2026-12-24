@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::{
 use crate::{
     commands, file_tools,
     files::{self, Encoding, Entry, FileError, Input, Mode},
-    patch, screen, tray, window, Desktop,
+    patch, screen, tray, window, windows, Desktop,
 };
 
 const MAX_MESSAGE: usize = 4 * files::CHUNK.div_ceil(3) + 4096;
@@ -53,6 +53,8 @@ enum ToServer {
         parity: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         screen: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        windows: Option<bool>,
         #[serde(rename = "systemInfo", skip_serializing_if = "Option::is_none")]
         system_info: Option<Box<crate::system_info::SystemInfo>>,
     },
@@ -119,6 +121,10 @@ pub(crate) enum Request {
     },
     #[serde(rename = "screen.input")]
     ScreenInput(screen::InputRequest),
+    #[serde(rename = "windows.list")]
+    WindowsList(screen::Consent),
+    #[serde(rename = "windows.activate")]
+    WindowsActivate(windows::ActivateRequest),
     #[serde(rename = "screen.watch", rename_all = "camelCase")]
     ScreenWatch {
         run_id: String,
@@ -223,6 +229,14 @@ pub(crate) enum Frame {
     },
     #[serde(rename = "screen.input")]
     ScreenInput,
+    #[serde(rename = "windows.list")]
+    WindowsList {
+        windows: Vec<windows::Window>,
+    },
+    #[serde(rename = "windows.activate")]
+    WindowsActivate {
+        id: String,
+    },
     Ping {
         ok: bool,
         at: u64,
@@ -553,7 +567,10 @@ impl Drop for Operation {
 fn cancellable_screen(request: &Request) -> bool {
     matches!(
         request,
-        Request::ScreenInput(_) | Request::ScreenCapture { .. }
+        Request::ScreenInput(_)
+            | Request::ScreenCapture { .. }
+            | Request::WindowsList(_)
+            | Request::WindowsActivate(_)
     )
 }
 
@@ -638,6 +655,35 @@ impl Pending {
                         }
                         Request::ScreenInput(request) => {
                             screen::input(&app, request_id, request, &mut rx, &tx, cancelled).await
+                        }
+                        Request::WindowsList(request) => {
+                            screen::window_operation(
+                                &app,
+                                request_id,
+                                request,
+                                windows::Operation::List,
+                                &mut rx,
+                                &tx,
+                                cancelled,
+                            )
+                            .await
+                        }
+                        Request::WindowsActivate(request) => {
+                            let consent = screen::Consent {
+                                run_id: request.run_id,
+                                bot_name: request.bot_name,
+                                confirm: request.confirm,
+                            };
+                            screen::window_operation(
+                                &app,
+                                request_id,
+                                consent,
+                                windows::Operation::Activate(request.id),
+                                &mut rx,
+                                &tx,
+                                cancelled,
+                            )
+                            .await
                         }
                         Request::ScreenEnd { run_id } => screen::end(&app, &run_id).await,
                         Request::ScreenWatch { run_id } => screen::watch(&app, &run_id).await,
@@ -897,6 +943,7 @@ fn connect(
             commands: Some(true),
             parity: Some(true),
             screen: Some(true),
+            windows: Some(true),
             system_info: crate::system_info::collect().map(Box::new),
         },
     )
@@ -1155,6 +1202,29 @@ mod tests {
         .unwrap();
         assert!(cancellable_screen(&capture));
         assert!(!cancellable_screen(&Request::Ping));
+    }
+
+    #[test]
+    fn window_requests_require_consent_and_reject_extra_fields() {
+        let consent = serde_json::json!({
+            "runId": "44444444-4444-4444-8444-444444444444",
+            "botName": "Sample bot",
+            "confirm": true,
+        });
+        let mut request = consent;
+        request["type"] = "windows.list".into();
+        let list = serde_json::from_value::<Request>(request.clone()).unwrap();
+        assert!(matches!(list, Request::WindowsList(_)));
+        assert!(cancellable_screen(&list));
+        request["id"] = "11111111-1111-4111-8111-111111111111".into();
+        assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+        request["type"] = "windows.activate".into();
+        let activate = serde_json::from_value::<Request>(request.clone()).unwrap();
+        assert!(matches!(activate, Request::WindowsActivate(_)));
+        assert!(cancellable_screen(&activate));
+        request["id"] = "wrong".into();
+        assert!(serde_json::from_value::<Request>(request).is_err());
+        assert!(serde_json::from_str::<Request>(r#"{"type":"windows.list"}"#).is_err());
     }
 
     #[test]

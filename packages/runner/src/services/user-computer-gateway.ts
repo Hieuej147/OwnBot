@@ -36,6 +36,9 @@ export class UserComputerError extends Error {
       portal_denied: "The desktop portal declined screen access.",
       portal_unavailable:
         "Screen access requires a supported Wayland session. Choose a monitor when OwnBot asks.",
+      windows_unsupported: "Window tools are unsupported on this desktop. They require KDE Plasma Wayland.",
+      window_not_found: "That window is no longer open. List windows again and choose a current window id.",
+      windows_failed: "Your computer could not complete the KWin window operation.",
       timeout: "Your computer did not answer.",
       unavailable: "The computer connection service is unavailable.",
     }[code]);

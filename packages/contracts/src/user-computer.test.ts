@@ -173,3 +173,25 @@ test("bounds screenshot frames and accepts only known session reasons", () => {
     { type: "screen.session", state: "ended", text: "sample" },
   ]) expect(UserComputerFrameSchema.safeParse(frame).success).toBe(false);
 });
+
+test("validates window requests, approval metadata, and bounded text in window frames", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const grant = { runId: crypto.randomUUID(), botName: "Sample bot", confirm: true };
+  for (const request of [{ type: "windows.list" }, { type: "windows.activate", id }]) {
+    expect(UserComputerWorkerRequestSchema.parse(request)).toEqual(request);
+    expect(UserComputerWorkerRequestSchema.safeParse({ ...request, ...grant }).success).toBe(false);
+    expect(UserComputerRequestSchema.safeParse(request).success).toBe(false);
+    expect(UserComputerRequestSchema.parse({ ...request, ...grant })).toEqual({ ...request, ...grant });
+    expect(UserComputerRequestSchema.safeParse({ ...request, ...grant, extra: true }).success).toBe(false);
+  }
+  expect(UserComputerWorkerRequestSchema.safeParse({ type: "windows.list", monitor: "DP-1" }).success).toBe(false);
+  expect(UserComputerWorkerRequestSchema.safeParse({ type: "windows.activate", id: "bad" }).success).toBe(false);
+  expect(UserComputerFrameSchema.safeParse({ type: "windows.activate", id }).success).toBe(true);
+  const sample = { id, title: "📖".repeat(200), app: "org.kde.kate", monitor: "eDP-1", active: false, minimized: true };
+  expect(UserComputerFrameSchema.safeParse({ type: "windows.list", windows: [sample] }).success).toBe(true);
+  for (const windows of [
+    Array(101).fill(sample), [{ ...sample, title: "📖".repeat(201) }],
+    [{ ...sample, title: "sample\u202e" }], [{ ...sample, title: "sample\u0007" }],
+    [{ ...sample, unknown: true }],
+  ]) expect(UserComputerFrameSchema.safeParse({ type: "windows.list", windows }).success).toBe(false);
+});

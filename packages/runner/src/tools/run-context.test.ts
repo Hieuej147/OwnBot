@@ -44,7 +44,8 @@ test("every desktop tool parameter has a description in the provider JSON Schema
   }
   for (const tool of tools) {
     const schema = (tool.jsonSchema ?? providerMcpToolSchema(tool.inputSchema)) as Schema;
-    expect(Object.keys(schema.properties ?? {}).length || schema.anyOf?.length, tool.name).toBeGreaterThan(0);
+    // Listing windows takes no input; every other desktop tool needs described parameters.
+    if (tool.name !== "my_computer_windows") expect(Object.keys(schema.properties ?? {}).length || schema.anyOf?.length, tool.name).toBeGreaterThan(0);
     check(schema, tool.name);
   }
 });
@@ -446,12 +447,12 @@ test.each(["api", "cli", "remote"])("%s keeps eligible deferred tools callable t
   expect([...group.offered]).toEqual(expect.arrayContaining(["channel_history", "channel_assign", "channel_reply"]));
 });
 
-test("a computer grant exposes four direct tools and indexes all actions together", async () => {
+test("a computer grant exposes five direct tools and indexes all actions together", async () => {
   const base = createToolRegistry({ attachments: { store: {}, sandbox: {} } as never });
   const at = runTools({ base, connectors: [], policy: allow, initiator: "person", hasLease: true,
     channelTask: false, userComputer: { id: "computer", gateway: {} as never } });
   expect([...at.offered].filter((name) => name.startsWith("my_computer_")).sort()).toEqual([
-    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot",
+    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_windows",
   ]);
   expect(await browse(at, TOOL_SEARCH, { group: "computer" })).toEqual({
     group: "computer", names: [...USER_COMPUTER_TOOLS].sort(),

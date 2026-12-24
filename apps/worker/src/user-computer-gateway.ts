@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   fileTransferIdle, USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFrameSchema,
   UserComputerInternalRequestSchema, type UserComputerDownloadFrame, type UserComputerFrame, type UserComputerWorkerRequest,
-  type UserComputerRun,
+  type UserComputerRun, isUserComputerWindowRequest,
 } from "@ownbot/contracts";
 import {
   signUserComputerRequest, userComputerLines, USER_COMPUTER_SIGNATURE_HEADER,
@@ -27,7 +27,8 @@ export function createHttpUserComputerGateway(apiUrl: string, key: string, send 
     }));
     if (Buffer.byteLength(header) > USER_COMPUTER_MAX_MESSAGE_BYTES) throw new UserComputerError("invalid_data");
     const close = new AbortController();
-    const streaming = command?.type === "files.upload" || command?.type === "files.download" || command?.type === "command.run" || command?.type.startsWith("screen.");
+    const streaming = command && (command.type === "files.upload" || command.type === "files.download" ||
+      command.type === "command.run" || command.type.startsWith("screen.") || isUserComputerWindowRequest(command));
     const idle = fileTransferIdle(AbortSignal.any([signal, close.signal]), streaming ? undefined : 20_000);
     async function* outgoing() {
       const encode = new TextEncoder();
