@@ -29,6 +29,10 @@ Set `SANDBOX_COMPUTER_MODE` on both API and worker. Keep the deployment namespac
 
 The workspace and browser profile use separate volumes. Provider binaries and provider home state also live in their own volumes. Files can survive a container replacement. Keep credentials out of the workspace.
 
+## Shell command isolation
+
+OwnBot's `run_command` and managed shell jobs use Linux Landlock inside the computer container. They can read system tools and write to the workspace, the bot's home, `/tmp`, and configured Team shared storage. Provider login files, Team provider credentials, and private desktop state are outside this access. With Landlock ABI 6 or later, the jail also blocks signals and abstract Unix socket connections to processes outside the jail. Processes can read `/proc`, but Landlock denies them the environment, memory, open files and root of processes outside the jail. If the jail cannot start or Landlock cannot be applied, the command fails with exit status `126`.
+
 ## Set Web access
 
 | Setting | Network path |
