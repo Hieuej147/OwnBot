@@ -1,10 +1,11 @@
 import { DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, fileByteSetting } from "../../../packages/contracts/src/artifacts.ts";
 import { DEFAULT_EGRESS_PROBE_TIMEOUTS, type EgressProbeTimeouts } from "./egress-probe.ts";
-import { DEFAULT_LIMITS, LIMIT_CEILINGS, type SupervisorConfig } from "./spec.ts";
+import { DEFAULT_LIMITS, LIMIT_CEILINGS, type ComputerRuntime, type SupervisorConfig } from "./spec.ts";
 import { boundedIntegerSetting as integer, parseSandboxIdleMs } from "../../../packages/contracts/src/sandbox-settings.ts";
 import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
 
 export interface SupervisorSettings extends SupervisorConfig {
+  runtime: ComputerRuntime;
   token: string;
   port: number;
   egressProbeTimeouts: EgressProbeTimeouts;
@@ -28,6 +29,8 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
   const deployment = env.SUPERVISOR_DEPLOYMENT ?? "dev";
   const image = env.SUPERVISOR_IMAGE ?? "";
   const proxyImage = env.SUPERVISOR_PROXY_IMAGE ?? "";
+  const runtime = env.SUPERVISOR_RUNTIME ?? "runc";
+  if (runtime !== "runc" && runtime !== "runsc") throw new Error("SUPERVISOR_RUNTIME must be runc or runsc");
   const egressDns = (env.SUPERVISOR_EGRESS_DNS ?? "").split(/[\s,]+/).filter((address) => address !== "");
   if (token.length < 32) throw new Error("SUPERVISOR_TOKEN must be at least 32 characters");
   if (masterKey.length < 32 || masterKey === token) throw new Error("SUPERVISOR_MASTER_KEY must be at least 32 characters and differ from SUPERVISOR_TOKEN");
@@ -50,6 +53,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     deployment,
     image,
     proxyImage,
+    runtime,
     fileFreeSpaceReserveBytes: fileByteSetting(env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES"),
     idleMs: parseSandboxIdleMs(env.SANDBOX_IDLE_MINUTES),
     sessionCapacity: parseComputerSessionLimit(env.SANDBOX_MAX_SESSIONS),
