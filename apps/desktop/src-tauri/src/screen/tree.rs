@@ -238,8 +238,68 @@ pub(super) fn default_action<'a>(names: impl Iterator<Item = &'a str>) -> Option
         .map(|(_, index)| index)
 }
 
-pub(super) fn check_password(role: atspi::Role) -> Result<(), FileError> {
+/// Characters toolkits draw in place of hidden text (GTK, Qt, Chromium and plain asterisks).
+const MASK_CHARS: &[char] = &['•', '●', '∗', '*', '⦁'];
+/// Labels that name a secret field, matched case-insensitively anywhere in the control's name.
+const SECRET_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "passcode",
+    "mật khẩu",
+    "mat khau",
+    "mã pin",
+    "contraseña",
+    "mot de passe",
+    "passwort",
+    "senha",
+    "пароль",
+    "密码",
+    "密碼",
+    "パスワード",
+    "비밀번호",
+    "kata sandi",
+    "wachtwoord",
+    "hasło",
+    "heslo",
+    "lösenord",
+    "salasana",
+    "adgangskode",
+    "jelszó",
+    "รหัสผ่าน",
+    "şifre",
+];
+
+/// Whether text is entirely hidden-character masking.
+pub(super) fn is_masked(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text.chars().all(|c| MASK_CHARS.contains(&c))
+}
+
+/// Whether an editable control holds a secret. GTK 4 reports password entries as plain text
+/// boxes, so the role alone misses them: the label and masked content count too.
+pub(super) fn is_secret_field(role: atspi::Role, editable: bool, name: &str, text: &str) -> bool {
     if role == atspi::Role::PasswordText {
+        return true;
+    }
+    if !editable {
+        return false;
+    }
+    let name = name.to_lowercase();
+    SECRET_WORDS.iter().any(|word| name.contains(word))
+        || name
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "pin")
+        || is_masked(text)
+}
+
+pub(super) fn check_password(
+    role: atspi::Role,
+    editable: bool,
+    name: &str,
+    text: &str,
+) -> Result<(), FileError> {
+    if is_secret_field(role, editable, name, text) {
         Err(FileError::PasswordEntry)
     } else {
         Ok(())
@@ -378,9 +438,50 @@ mod tests {
         );
         assert_eq!(default_action(["delete", "show menu"].into_iter()), None);
         assert_eq!(
-            check_password(atspi::Role::PasswordText),
+            check_password(atspi::Role::PasswordText, false, "", ""),
             Err(FileError::PasswordEntry)
         );
-        assert_eq!(check_password(atspi::Role::Text), Ok(()));
+        assert_eq!(
+            check_password(atspi::Role::Text, true, "Họ tên", "Nguyễn Văn A"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn recognises_password_fields_that_report_a_plain_text_role() {
+        // GTK 4 reports password entries as text boxes; only the masked content tells them apart.
+        assert!(is_secret_field(atspi::Role::Entry, true, "", "••••••••••"));
+        assert!(is_secret_field(atspi::Role::Text, true, "", "●●●●"));
+        assert!(is_secret_field(atspi::Role::Text, true, "Mật khẩu", ""));
+        assert!(is_secret_field(
+            atspi::Role::Entry,
+            true,
+            "Confirm Password",
+            ""
+        ));
+        assert!(is_secret_field(atspi::Role::Entry, true, "PIN", ""));
+        assert!(is_secret_field(atspi::Role::Entry, true, "Contraseña", ""));
+        assert!(is_secret_field(atspi::Role::Entry, true, "パスワード", ""));
+        assert!(!is_secret_field(
+            atspi::Role::Entry,
+            true,
+            "Họ tên",
+            "Nguyễn Văn A"
+        ));
+        assert!(!is_secret_field(
+            atspi::Role::Entry,
+            true,
+            "Shopping list",
+            "a * b"
+        ));
+        assert!(!is_secret_field(atspi::Role::Entry, true, "Spinner", ""));
+        // A non-editable control is never treated as a secret field by name or content alone.
+        assert!(!is_secret_field(
+            atspi::Role::Button,
+            false,
+            "Reset password",
+            ""
+        ));
+        assert!(is_masked("••••") && !is_masked("") && !is_masked("a•"));
     }
 }

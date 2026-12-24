@@ -16,7 +16,7 @@ use atspi::{
         proxy_ext::{Proxies, ProxyExt},
     },
     zbus::{fdo::DBusProxy, proxy::CacheProperties, Connection},
-    CoordType, MatchType, ObjectMatchRule, Role, SortOrder, State,
+    CoordType, MatchType, ObjectMatchRule, SortOrder, State,
 };
 use atspi_connection::AccessibilityConnection;
 use tokio::{
@@ -397,20 +397,27 @@ impl Target {
         let (role, states, proxies) =
             tokio::join!(proxy.get_role(), proxy.get_state(), proxy.proxies());
         let role = role.map_err(|_| FileError::UiStale)?;
-        if text.is_some() {
-            tree::check_password(role)?;
-        }
         let states = states.map_err(|_| FileError::UiStale)?;
         if role.name() != self.role || states.contains(State::Defunct) {
             return Err(FileError::UiStale);
         }
         let proxies = proxies.map_err(|_| FileError::UiStale)?;
         if let Some(text) = text {
+            let name = proxy.name().await.unwrap_or_default();
+            let current = value(&proxies).await.unwrap_or_default();
+            tree::check_password(role, states.contains(State::Editable), &name, &current)?;
             let editable = proxies
                 .editable_text()
                 .await
                 .map_err(|_| FileError::UiActionFailed)?;
-            return completed(editable.set_text_contents(text).await);
+            completed(editable.set_text_contents(text).await)?;
+            // An empty, unlabeled password entry only shows itself once it holds masked text.
+            let written = value(&proxies).await.unwrap_or_default();
+            if written != text && tree::is_masked(&written) {
+                let _ = editable.set_text_contents("").await;
+                return Err(FileError::PasswordEntry);
+            }
+            return Ok(None);
         }
         if let Ok(action) = proxies.action().await {
             let names = timeout(QUERY_TIMEOUT, action_names(&action))
@@ -491,9 +498,34 @@ pub(super) async fn check_focused_password() -> Result<(), FileError> {
     .await
     .unwrap_or(false);
     if password {
-        tree::check_password(Role::PasswordText)?;
+        return Err(FileError::PasswordEntry);
     }
     Ok(())
+}
+
+/// Whether the focused control holds a secret, by role, label or masked content.
+async fn secret_focus(bus: &Connection, key: &ObjectRefOwned) -> bool {
+    let inspect = async {
+        let proxy = key.as_accessible_proxy(bus).await.ok()?;
+        let (role, states, name, proxies) = tokio::join!(
+            proxy.get_role(),
+            proxy.get_state(),
+            proxy.name(),
+            proxy.proxies()
+        );
+        let text = match &proxies {
+            Ok(proxies) => value(proxies).await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        let editable = states.is_ok_and(|states| states.contains(State::Editable));
+        Some(tree::is_secret_field(
+            role.ok()?,
+            editable,
+            &name.unwrap_or_default(),
+            &text,
+        ))
+    };
+    timeout(Duration::from_millis(200), inspect).await == Ok(Some(true))
 }
 
 async fn focused_password(bus: &Connection, roots: Vec<ObjectRefOwned>) -> bool {
@@ -504,18 +536,21 @@ async fn focused_password(bus: &Connection, roots: Vec<ObjectRefOwned>) -> bool 
             let collection = proxy.proxies().await.ok()?.collection().await.ok()?;
             let rule = ObjectMatchRule::builder()
                 .states([State::Focused], MatchType::All)
-                .roles(&[Role::PasswordText], MatchType::All)
                 .build();
             let items = collection
                 .get_matches(rule, SortOrder::Canonical, 1, true)
                 .await
                 .ok()?;
-            Some(!items.is_empty())
+            items.into_iter().next()
         };
-        if timeout(Duration::from_millis(80), matches).await == Ok(Some(true)) {
-            return true;
+        match timeout(Duration::from_millis(80), matches).await {
+            Ok(Some(focused)) => {
+                if secret_focus(bus, &focused).await {
+                    return true;
+                }
+            }
+            _ => queue.push_back((root, 0)),
         }
-        queue.push_back((root, 0));
     }
     let mut seen = HashSet::new();
     while let Some((key, depth)) = queue.pop_front() {
@@ -527,19 +562,21 @@ async fn focused_password(bus: &Connection, roots: Vec<ObjectRefOwned>) -> bool 
         }
         let inspect = async {
             let proxy = key.as_accessible_proxy(bus).await.ok()?;
-            let (role, states) = tokio::join!(proxy.get_role(), proxy.get_state());
-            let password = role.ok() == Some(Role::PasswordText)
-                && states.is_ok_and(|states| states.contains(State::Focused));
-            let children = if !password && depth < tree::MAX_DEPTH {
+            let focused = proxy
+                .get_state()
+                .await
+                .is_ok_and(|states| states.contains(State::Focused));
+            let children = if !focused && depth < tree::MAX_DEPTH {
                 proxy.get_children().await.unwrap_or_default()
             } else {
                 Vec::new()
             };
-            Some((password, children))
+            Some((focused, children))
         };
-        if let Ok(Some((password, children))) = timeout(Duration::from_millis(80), inspect).await {
-            if password {
-                return true;
+        if let Ok(Some((focused, children))) = timeout(Duration::from_millis(80), inspect).await {
+            if focused {
+                // Only one control holds keyboard focus.
+                return secret_focus(bus, &key).await;
             }
             let room = tree::MAX_NODES.saturating_sub(queue.len() + seen.len());
             queue.extend(
