@@ -551,7 +551,7 @@ test("enforces the open-call and run surface limits", () => {
   for (let index = 0; index < 6; index++) preview.ingest(String(index), "ui_show", "");
   expect(frames.filter(({ status }) => status === "building")).toHaveLength(4);
   for (let index = 0; index < 4; index++) preview.discard(String(index));
-  for (let index = 6; index < 14; index++) {
+  for (let index = 6; index < 6 + A2UI_MAX_SURFACES; index++) {
     preview.ingest(String(index), "ui_show", "");
     preview.discard(String(index));
   }
@@ -565,7 +565,7 @@ function surfaceIds(receipt: object) {
   return ids;
 }
 
-test("fixes catalog, revision and anchor on the server and stops after eight surfaces", async () => {
+test("fixes catalog, revision and anchor on the server and stops at the visual limit", async () => {
   const ui = run();
   const anchor = crypto.randomUUID();
   for (let i = 0; i < A2UI_MAX_SURFACES; i++) {

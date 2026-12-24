@@ -115,6 +115,8 @@ function uiArgumentIssues(issues: ZodIssue[]) {
   });
 }
 
+const SURFACE_LIMIT_MESSAGE = `This run already shows ${A2UI_MAX_SURFACES} visuals. Update an open visual with ui_update, or answer in text.`;
+
 export function createUiShowRun({ db, userId, threadId, botName, pages }: {
   db: Db; userId: string; threadId: string; botName: string;
   pages?: { store: ArtifactStore; botId: string; threadId: string; runId: string; signal: AbortSignal; maxBytes: number };
@@ -160,7 +162,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
 
   function unavailable(toolCallId: string) {
     if (!active.has(toolCallId)) return failure("run_unavailable", 0, "Rich UI is unavailable in this run.");
-    if (opened >= A2UI_MAX_SURFACES) return failure("surface_limit", 0, "Answer in text. This run already has eight surfaces.");
+    if (opened >= A2UI_MAX_SURFACES) return failure("surface_limit", 0, SURFACE_LIMIT_MESSAGE);
   }
 
   async function show(toolCallId: string, anchorMessageId: string, input: unknown) {
@@ -293,7 +295,7 @@ export function createUiShowRun({ db, userId, threadId, botName, pages }: {
     const parsed = HtmlRenderInputSchema.safeParse(input);
     if (!parsed.success) return invalid(parsed.error);
     const { html, summary, replace, ...htmlPage } = parsed.data;
-    if (!replace && opened >= A2UI_MAX_SURFACES) return failure("surface_limit", 0, "Answer in text. This run already has eight surfaces.");
+    if (!replace && opened >= A2UI_MAX_SURFACES) return failure("surface_limit", 0, SURFACE_LIMIT_MESSAGE);
     if (holdsCredential(html) || holdsCredential(summary) || holdsCredential(htmlPage.title)) {
       const line = html.split("\n").findIndex(holdsCredential) + 1;
       return failure("invalid_arguments", retriesLeft(), line

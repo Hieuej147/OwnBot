@@ -32,7 +32,8 @@ export const CUSTOM_VALUE_MAX_BYTES = 8 * 1024;
 const CUSTOM_MAX_HTML_BYTES = 64 * 1024;
 const CUSTOM_MAX_INSTANCES = 8;
 export const A2UI_MAX_ATTEMPTS = 3;
-export const A2UI_MAX_SURFACES = 8;
+// A safety net against tool loops; real answers need a few visuals.
+export const A2UI_MAX_SURFACES = 24;
 const MAX_ROWS = 1000;
 const MAX_POINTS = 5000;
 const MAX_SERIES = 12;
