@@ -1,6 +1,8 @@
+import { useAuiState } from "@assistant-ui/react";
 import { MarkdownTextPrimitive, type MarkdownTextPrimitiveProps } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChatCodeBlock } from "./code-block";
+import { InteractiveTables, MarkdownTable } from "./markdown-table";
 
 // react-markdown passes the hast `node` to every override; it must not reach the DOM element.
 // Raw HTML in model output is not parsed (no rehype-raw): react-markdown renders it as text, and
@@ -29,13 +31,9 @@ const components: NonNullable<MarkdownTextPrimitiveProps["components"]> = {
   blockquote: ({ node, ...props }) => (
     <blockquote {...props} className="my-2 border-l-4 border-bubble-bot-line pl-3 opacity-80" />
   ),
-  table: ({ node, ...props }) => (
-    <div className="my-2 overflow-x-auto">
-      <table {...props} className="border-collapse text-sm" />
-    </div>
-  ),
-  th: ({ node, ...props }) => (
-    <th {...props} className="border border-bubble-bot-line bg-bubble-bot-muted px-2 py-1 text-left font-semibold" />
+  table: MarkdownTable,
+  th: ({ node, className, ...props }) => (
+    <th {...props} className={className ?? "border border-bubble-bot-line bg-bubble-bot-muted px-2 py-1 text-left font-semibold"} />
   ),
   td: ({ node, ...props }) => <td {...props} className="border border-bubble-bot-line px-2 py-1" />,
   // A fenced block; it draws its own <pre> and <code>, so the rule below is for inline code only.
@@ -66,6 +64,11 @@ const REMARK_PLUGINS = [remarkGfm];
  * The text part of an assistant message, rendered as GitHub-flavoured markdown. `images: "link"`
  * shows images as links instead of loading them.
  */
-export default function MarkdownText({ smooth = true, images = "inline" }: { smooth?: boolean; images?: "inline" | "link" } = {}) {
-  return <MarkdownTextPrimitive smooth={smooth} remarkPlugins={REMARK_PLUGINS} components={images === "link" ? linkedImages : components} />;
+export default function MarkdownText({ smooth = true, images = "inline", interactiveTables = false, streaming = false }: {
+  smooth?: boolean; images?: "inline" | "link"; interactiveTables?: boolean; streaming?: boolean;
+} = {}) {
+  const tablesReady = useAuiState((state) => interactiveTables && !streaming && state.part.status.type !== "running");
+  return <InteractiveTables.Provider value={tablesReady}>
+    <MarkdownTextPrimitive smooth={smooth && !tablesReady} remarkPlugins={REMARK_PLUGINS} components={images === "link" ? linkedImages : components} />
+  </InteractiveTables.Provider>;
 }

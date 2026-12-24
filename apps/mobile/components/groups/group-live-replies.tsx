@@ -21,7 +21,7 @@ function LiveReply({ target, name }: { target: LiveDraftTarget; name: string }) 
       <Text testID="group-live-step" className="text-working"> · {stepText(draft)}…</Text>
     </Text>
     {draft.plan ? <PlanCard plan={draft.plan} /> : null}
-    {draft.text ? <BotMarkdown text={draft.text} copyMessage={() => copyText(draft.text)} /> : null}
+    {draft.text ? <BotMarkdown text={draft.text} copyMessage={() => copyText(draft.text)} streaming /> : null}
   </View>;
 }
 

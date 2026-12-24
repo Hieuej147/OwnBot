@@ -37,14 +37,15 @@ function ReadAloudButton() {
 }
 
 const TEXT = "min-w-0 text-sm leading-relaxed break-words";
-const BotSenderText = () => <MarkdownText smooth={false} images="link" />;
+const BotSenderText = () => <MarkdownText smooth={false} images="link" interactiveTables />;
 
 /** A text part of the bot, rendered as markdown without a bubble. */
 const BotText: TextMessagePartComponent = ({ text }) => {
+  const streaming = useAuiState((state) => state.message.role === "assistant" && state.message.status.type === "running");
   if (text.trim() === "") return null;
   return (
     <div className={cn(TEXT, "w-full text-bubble-bot-foreground")}>
-      <MarkdownText />
+      <MarkdownText interactiveTables streaming={streaming} />
     </div>
   );
 };

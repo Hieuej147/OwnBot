@@ -41,7 +41,7 @@ function LiveReply({ target, bot, name }: { target: LiveDraftTarget; bot: Bot | 
           <span className="animate-pulse text-xs text-muted-foreground" data-live-step>{stepText(draft)}</span>
         </p>
         {draft.plan ? <PlanCard plan={draft.plan} running /> : null}
-        {draft.text ? <BotMessageText text={draft.text} /> : null}
+        {draft.text ? <BotMessageText text={draft.text} streaming /> : null}
       </div>
     </li>
   );

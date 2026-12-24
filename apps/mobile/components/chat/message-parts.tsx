@@ -76,7 +76,7 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
   const showMenu = useCallback(() => openMenu(message.id, paragraphs.join("\n\n")), [message.id, openMenu, paragraphs]);
   if (message.role === "system" || (!plan && !paragraphs.length && !steps.length && !surfaces.length && !attachments.length && !tasks.length)) return null;
   const user = message.role === "user";
-  const animate = !reduceMotion && message.role === "assistant" && message.status.type === "running";
+  const streaming = message.role === "assistant" && message.status.type === "running";
   return <View testID={`message-${message.id}`} className={user ? "my-1.5 max-w-[82%] gap-2 self-end rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5" : "gap-2 py-2"}>
     {plan && <PlanCard plan={plan} />}
     {tasks.map(({ callId, id }) => <ChatTaskCard key={callId} id={id} historical={historical} />)}
@@ -88,7 +88,7 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
     {user ? paragraphs.map((text, index) => <Text key={index} onLongPress={showMenu} accessibilityActions={menuActions}
       onAccessibilityAction={showMenu} className="text-base text-foreground">{text}</Text>)
       : paragraphs.map((text, index) => <Pressable key={index} accessible={false} onLongPress={showMenu}>
-        <BotMarkdown text={text} copyMessage={showMenu} menuLabel="Message options" animate={animate} />
+        <BotMarkdown text={text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
       </Pressable>)}
     {!historical && surfaces.length > 0 && <MessageSurfaces surfaces={surfaces} forms={forms} viewport={viewport} threadId={threadId}
       messageId={message.id} />}
