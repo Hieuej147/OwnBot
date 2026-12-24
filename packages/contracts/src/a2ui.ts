@@ -949,7 +949,7 @@ export const HtmlRenderInputSchema = z.object({
 export type A2uiImage = z.infer<typeof image>;
 
 /** Tells the model the surface is already on screen, so it answers instead of drawing it again. */
-export const UI_SHOWN_NOTE = "The person sees this now, at this point in your answer. Continue the answer in text. Do not show this content again unless they ask for a change; a later part of the answer may get its own visual." as const;
+export const UI_SHOWN_NOTE = "The person sees this now. To place it at a point in your answer, write [[visual:<surfaceId>]] on its own line there; otherwise it stays above your text. Do not show this content again unless they ask for a change; a later part of the answer may get its own visual." as const;
 export const UiShowResultSchema = z.object({
   surfaceId: uuid,
   revision: z.number().int().positive().safe(),
@@ -958,6 +958,58 @@ export const UiShowResultSchema = z.object({
   note: z.literal(UI_SHOWN_NOTE).optional(),
 }).strict();
 export type UiShowResult = z.infer<typeof UiShowResultSchema>;
+
+// A bot places a visual it showed with a line of its own in the answer. Lines in fenced code stay text.
+const VISUAL_MARKER = /^[ \t]*\[\[visual:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\][ \t]*$/i;
+const PARTIAL_MARKER = /^[ \t]*\[\[(?:v(?:i(?:s(?:u(?:a(?:l(?::[0-9a-f-]*\]?)?)?)?)?)?)?)?$/i;
+const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+export type AnswerPiece = { kind: "text"; text: string } | { kind: "visual"; surfaceId: string };
+
+/**
+ * The answer as text and the visuals placed in it, in reading order. While the answer streams, a marker that
+ * is still arriving is left out so it never shows as text. A visual placed twice keeps its first place.
+ */
+export function splitVisualMarkers(text: string, { streaming = false }: { streaming?: boolean } = {}): AnswerPiece[] {
+  if (!text.includes("[[")) return [{ kind: "text", text }];
+  const pieces: AnswerPiece[] = [];
+  const placed = new Set<string>();
+  const lines = text.split("\n");
+  let buffer: string[] = [];
+  let fence: string | undefined;
+  const flush = () => {
+    if (buffer.join("\n").trim()) pieces.push({ kind: "text", text: buffer.join("\n") });
+    buffer = [];
+  };
+  for (const [index, line] of lines.entries()) {
+    const open = FENCE.exec(line)?.[1];
+    if (open && (!fence || (open[0] === fence[0] && open.length >= fence.length))) fence = fence ? undefined : open;
+    const id = fence ? undefined : VISUAL_MARKER.exec(line)?.[1]?.toLowerCase();
+    if (id) {
+      if (!placed.has(id)) {
+        placed.add(id);
+        flush();
+        pieces.push({ kind: "visual", surfaceId: id });
+      }
+      continue;
+    }
+    if (streaming && !fence && index === lines.length - 1 && PARTIAL_MARKER.test(line)) continue;
+    buffer.push(line);
+  }
+  flush();
+  return pieces.length ? pieces : [{ kind: "text", text: "" }];
+}
+
+/** The IDs of the visuals an answer places, in order. */
+export function placedVisualIds(text: string): string[] {
+  return splitVisualMarkers(text).flatMap((piece) => piece.kind === "visual" ? [piece.surfaceId] : []);
+}
+
+/** The answer without its visual markers, for places that show only text: exports, search, messaging channels. */
+export function stripVisualMarkers(text: string): string {
+  if (!text.includes("[[visual:")) return text;
+  return splitVisualMarkers(text).flatMap((piece) => piece.kind === "text" ? [piece.text] : []).join("\n").replace(/\n{3,}/g, "\n\n");
+}
 export type UiShowFailure = {
   code: "invalid_arguments" | "surface_limit" | "attempt_limit" | "run_unavailable" | "storage_unavailable" | "not_found" | "revision_conflict";
   issues: Array<{ path: Array<string | number>; code: string; message: string }>;

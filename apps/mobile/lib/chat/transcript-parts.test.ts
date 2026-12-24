@@ -1,6 +1,6 @@
 import type { ThreadMessage } from "@assistant-ui/react-native";
 import { rowToThreadMessage } from "@ownbot/client-core";
-import { PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
+import { A2UI_PART_NAME, PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
 import { expect, test } from "vitest";
 import { awaitingOutput, projectTranscript } from "./transcript-parts";
 
@@ -42,4 +42,16 @@ test("a successful task creation is displayed inline on mobile and pending appro
   ])]);
   expect(row?.tasks).toEqual([{ id: ids.taskId, callId: "done" }]);
   expect(row?.steps.map(({ toolCallId }) => toolCallId)).toEqual(["pending"]);
+});
+
+test("a visual placed by a marker moves to the answer that places it", () => {
+  const placedId = crypto.randomUUID();
+  const looseId = crypto.randomUUID();
+  const preview = (surfaceId: string) => ({ type: "data" as const, name: A2UI_PART_NAME, data: { surfaceId, runId: crypto.randomUUID(), tool: "html_render", status: "building", progressTokens: 20 } });
+  const rows = projectTranscript([
+    reply("tools", [step("call", "html_render"), preview(placedId), preview(looseId)]),
+    reply("answer", [{ type: "text", text: `Intro\n[[visual:${placedId}]]\nNext` }]),
+  ]);
+  expect(rows[0]!.surfaces.map(({ id }) => id)).toEqual([looseId]);
+  expect(rows[1]!.surfaces).toEqual([expect.objectContaining({ id: placedId, placed: true })]);
 });

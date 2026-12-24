@@ -1,6 +1,6 @@
 /** Thread transcripts as downloadable JSON or Markdown. Pure functions; the route is in threads.ts. */
 
-import type { ExportFormat } from "@ownbot/contracts";
+import { stripVisualMarkers, type ExportFormat } from "@ownbot/contracts";
 
 export interface Transcript {
   exportedAt: Date;
@@ -73,7 +73,7 @@ export function transcriptMarkdown(transcript: Transcript): string {
   ];
   for (const message of messages) {
     const label = ROLE_LABELS[message.role] ?? escapeInline(message.role);
-    lines.push("", `## ${label} · ${message.createdAt.toISOString()}`, "", fenced(message.text));
+    lines.push("", `## ${label} · ${message.createdAt.toISOString()}`, "", fenced(message.role === "assistant" ? stripVisualMarkers(message.text) : message.text));
   }
   return `${lines.join("\n")}\n`;
 }

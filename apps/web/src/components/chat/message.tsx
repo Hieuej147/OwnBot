@@ -1,12 +1,13 @@
-import { ActionBarPrimitive, MessagePrimitive, useAuiState, type TextMessagePartComponent } from "@assistant-ui/react";
+import { ActionBarPrimitive, MessagePrimitive, TextMessagePartProvider, useAuiState, type TextMessagePartComponent } from "@assistant-ui/react";
 import { IconCheck, IconClick, IconCopy, IconMicrophone, IconPlayerStop, IconVolume } from "@tabler/icons-react";
-import { readA2uiActionLabel, type Attachment, type BotMessageView, type TeachDraftCard } from "@ownbot/contracts";
+import { readA2uiActionLabel, splitVisualMarkers, type Attachment, type BotMessageView, type TeachDraftCard } from "@ownbot/contracts";
 import { Button } from "../ui/button";
 import { cn } from "../../lib/utils";
 import ReactionPicker from "../reactions/reaction-picker";
 import ReactionPills from "../reactions/reaction-pills";
 import BotMessageMarker from "./bot-message-marker";
 import MarkdownText from "./markdown-text";
+import { PlacedVisual } from "./placed-visual";
 import { ToolParts, useMessageActions, useStepOnlyMessage } from "./tool-card";
 import { readChannelTaskPacket } from "../../lib/channels/channel-packet";
 import FileChips from "./file-chips";
@@ -43,11 +44,20 @@ const BotSenderText = () => <MarkdownText smooth={false} images="link" interacti
 const BotText: TextMessagePartComponent = ({ text }) => {
   const streaming = useAuiState((state) => state.message.role === "assistant" && state.message.status.type === "running");
   if (text.trim() === "") return null;
-  return (
+  const pieces = splitVisualMarkers(text, { streaming });
+  if (pieces.length === 1 && pieces[0]!.kind === "text" && pieces[0]!.text === text) return (
     <div className={cn(TEXT, "w-full text-bubble-bot-foreground")}>
       <MarkdownText interactiveTables streaming={streaming} />
     </div>
   );
+  // Visuals the bot placed in its answer sit between the parts of the text, as the bot wrote them.
+  return <>{pieces.map((piece, index) => piece.kind === "visual"
+    ? <PlacedVisual key={piece.surfaceId} surfaceId={piece.surfaceId} />
+    : <div key={`text-${index}`} className={cn(TEXT, "w-full text-bubble-bot-foreground")}>
+      <TextMessagePartProvider text={piece.text} isRunning={streaming && index === pieces.length - 1}>
+        <MarkdownText interactiveTables streaming={streaming} />
+      </TextMessagePartProvider>
+    </div>)}</>;
 };
 
 /**

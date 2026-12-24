@@ -1,5 +1,6 @@
 import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_WINDOWS_TOOL, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
+import { isPlacedVisual } from "./placed-visual";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import {
@@ -880,7 +881,9 @@ export const toolCards = {
 
 function ThreadVisual({ data }: { data: unknown }) {
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
-  return <A2uiSurfacePart data={data} threadId={threadId} />;
+  // A visual the answer places at a marker shows there instead.
+  const placed = useAuiState((state) => isPlacedVisual(state.thread.messages, data));
+  return placed ? null : <A2uiSurfacePart data={data} threadId={threadId} />;
 }
 
 function ThreadPlan({ data }: { data: unknown }) {
