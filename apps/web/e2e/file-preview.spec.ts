@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { ATTACH_FILES_PROMPT, ATTACHMENT_NOTES } from "./environment.ts";
 import { chat, createBot, sendMessage } from "./helpers.ts";
 
-test("previews a reply attachment and opens the same dialog from Computer Files at phone width", async ({ page }) => {
+test("previews a reply attachment in the right panel and in Computer Files at phone width", async ({ page }) => {
   await page.goto("/");
   const { name } = await createBot(page);
   const conversation = chat(page);
@@ -12,13 +12,14 @@ test("previews a reply attachment and opens the same dialog from Computer Files 
   await approval.getByRole("button", { name: "Allow once", exact: true }).click();
   const chip = conversation.getByRole("button", { name: "Preview notes.txt" });
   await chip.click();
-  const attachment = page.getByRole("dialog", { name: "notes.txt" });
+  // A chat file opens as a tab in the right panel.
+  const attachment = page.getByRole("complementary", { name: "Right panel", exact: true });
   await expect(attachment.locator("pre")).toHaveText(ATTACHMENT_NOTES.trim());
   await expect(attachment.getByText(`${Buffer.byteLength(ATTACHMENT_NOTES)} B`)).toBeVisible();
   await expect(attachment.getByRole("link", { name: "Download notes.txt" })).toHaveAttribute("download", "");
-  await page.keyboard.press("Escape");
+  // Closing the last file tab closes the panel.
+  await attachment.getByRole("button", { name: "Close notes.txt", exact: true }).click();
   await expect(attachment).toBeHidden();
-  await expect(chip).toBeFocused();
 
   const source = '<svg onload="window.previewRan = true"></svg>';
   await page.route("**/sandbox/screen/*", async (route) => {

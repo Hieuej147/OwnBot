@@ -65,7 +65,7 @@ test("attaches a workspace image and file to a reply and restores them after rel
   await expect(preview.getByRole("img", { name: "screenshot.png" })).toBeVisible();
   await preview.getByRole("button", { name: "Close", exact: true }).click();
   await file.click();
-  const downloadLink = page.getByRole("dialog", { name: "notes.txt" }).getByRole("link", { name: "Download notes.txt" });
+  const downloadLink = page.getByRole("complementary", { name: "Right panel", exact: true }).getByRole("link", { name: "Download notes.txt" });
   await expect(downloadLink).toHaveAttribute("download", "");
   const download = await page.request.get((await downloadLink.getAttribute("href"))!);
   expect(download.status()).toBe(200);
