@@ -25,8 +25,8 @@ export const uiShowHelp = {
     close: { surfaceId: "<surfaceId>", expectedRevision: 2 },
   },
   comparison: {
-    when: "Compare options across shared criteria. People can sort, filter larger tables, and download the matching rows as CSV.",
-    example: { template: "comparison", data: { title: "Opening hours", columns: ["Closes"], items: [{ label: "Library", values: ["18:00"] }] }, summary: "The library closes at 18:00." },
+    when: "Compare options across shared criteria. Name the row-label column with labelColumn in the person's language. People can sort, filter larger tables, and download the matching rows as CSV.",
+    example: { template: "comparison", data: { title: "Opening hours", labelColumn: "Place", columns: ["Closes"], items: [{ label: "Library", values: ["18:00"] }] }, summary: "The library closes at 18:00." },
   },
   stats: {
     when: "Highlight a few standalone metrics.",

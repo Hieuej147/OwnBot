@@ -8,7 +8,7 @@ import {
 } from "@tabler/icons-react";
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
-  a2uiCatalog, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
+  a2uiCatalog, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
   type A2uiImage, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
 import { artifactContentUrl } from "../../lib/chat/artifacts";
@@ -49,7 +49,7 @@ function SurfaceLink({ label, url, className }: { label: string; url: string; cl
 }
 
 function ComparisonView({ data }: { data: Comparison }) {
-  return <DataTable title={data.title} columns={["Option", ...data.columns]} rows={data.items} renderRow={(index, position) => {
+  return <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items} renderRow={(index, position) => {
     const item = data.items[index]!;
     return <tr key={index} data-row={index} aria-rowindex={position + 2}>
       <th scope="row" className="border-t border-border px-3 py-2 align-top font-medium wrap-anywhere">{item.label}<Media {...item} /></th>

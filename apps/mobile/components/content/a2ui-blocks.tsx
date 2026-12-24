@@ -1,4 +1,4 @@
-import { ARTIFACT_INLINE_MAX_BYTES, isArtifactImage, type A2uiImage, type a2uiCatalog } from "@ownbot/contracts";
+import { ARTIFACT_INLINE_MAX_BYTES, comparisonColumns, isArtifactImage, type A2uiImage, type a2uiCatalog } from "@ownbot/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Image, Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
@@ -53,7 +53,7 @@ export function CatalogBlock({ block }: { block: Block }) {
   const { template, data } = block;
   return <View className="gap-2">
     <Title title={data.title} />
-    {template === "comparison" ? <DataTable title={data.title} columns={["Option", ...data.columns]} rows={data.items}
+    {template === "comparison" ? <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items}
       renderDetail={(index) => <Media {...data.items[index]!} />} />
       : template === "chart" ? <ChartView chart={data} />
       : template === "stats" ? <>

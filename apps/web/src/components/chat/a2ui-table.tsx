@@ -115,7 +115,7 @@ export default function DataTable({ title, columns, rows, renderRow }: {
               const Icon = direction === "ascending" ? IconArrowUp : direction === "descending" ? IconArrowDown : IconArrowsSort;
               return <th key={index} scope="col" aria-sort={direction} className="font-medium wrap-anywhere">
                 <button type="button" className="flex w-full items-center justify-between gap-1 px-3 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                  onClick={() => sortBy(index)}>{label}<Icon aria-hidden="true" className="size-3.5 shrink-0" /></button>
+                  aria-label={label ? undefined : "Sort by row name"} onClick={() => sortBy(index)}>{label}<Icon aria-hidden="true" className="size-3.5 shrink-0" /></button>
               </th>;
             })}
           </tr>

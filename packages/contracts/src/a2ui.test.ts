@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import {
   A2UI_CATALOG, A2UI_MAX_BYTES, A2UI_PREVIEW_ACTIVITY, A2uiActionRequestSchema, HTML_RENDER_MAX_CHARS, HtmlRenderInputSchema, RichUiPreviewSchema, UiShowCompositionInputSchema,
   CustomValueSchema, HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, HtmlPageSurfaceSchema, UiShowHelpSchema, UiShowInputSchema, UiShowPreviewInputSchema, UiUpdateInputSchema,
-  applyA2uiDataUpdates, buildA2uiCompositionPreview, canReplaceA2uiSurface,
+  applyA2uiDataUpdates, buildA2uiCompositionPreview, canReplaceA2uiSurface, comparisonColumns,
   readA2uiTemplate, readRichUiPreview, resolveA2uiAction, resolveA2uiComposition, safeRichUiArguments,
   type A2uiActionRequest,
 } from "./a2ui.ts";
@@ -430,3 +430,10 @@ test.each(["v0.9", "v0.9.1"] as const)("reads the %s wire profile with updateDat
   }, surface.a2ui_operations[2]] })).toBeNull();
 });
 
+
+test("a comparison names its row-label column or leaves that header blank", () => {
+  const data = { title: "Laptops", labelColumn: "Laptop", columns: ["Price"], items: [{ label: "C", values: ["22 triệu"] }] };
+  expect(UiShowInputSchema.safeParse({ template: "comparison", summary: "C lasts longest.", data }).success).toBe(true);
+  expect(comparisonColumns(data)).toEqual(["Laptop", "Price"]);
+  expect(comparisonColumns({ columns: ["Price"] })).toEqual(["", "Price"]);
+});

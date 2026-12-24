@@ -87,9 +87,16 @@ const image = z.union([
 const media = { image: image.optional(), link: link.optional() };
 const comparison = z.object({
   title,
+  // Header of the row-label column, such as "Laptop" or "Item".
+  labelColumn: title.optional(),
   columns: z.array(title).min(1).max(MAX_COLUMNS),
   items: z.array(z.object({ label: title, values: z.array(tableCell).min(1).max(MAX_COLUMNS), ...media }).strict()).min(1).max(MAX_ROWS),
 }).strict();
+/** Table headers for a comparison: the row-label header, which may be blank, then the value columns. */
+export function comparisonColumns({ labelColumn, columns }: { labelColumn?: string; columns: string[] }) {
+  return [labelColumn ?? "", ...columns];
+}
+
 const number = z.number().finite();
 const chartPoints = z.array(z.object({ label: title, values: z.array(number).min(1).max(MAX_SERIES) }).strict()).min(1).max(MAX_POINTS);
 const chart = z.discriminatedUnion("kind", [

@@ -520,3 +520,12 @@ test("renders a bound composed visual consistently from live, resumed, and store
   const reversed = { ...surface, a2ui_operations: [...surface.a2ui_operations].reverse() };
   expect(renderToStaticMarkup(createElement(SurfaceContent, { surface: reversed }))).toContain(surface.summary);
 });
+
+test("a comparison shows the bot's row-label header, and a blank one keeps a named sort button", () => {
+  const table = (data: object) => renderToStaticMarkup(createElement(a2uiRenderers.Table, { component: { data } } as never));
+  const rows = { title: "Ngân sách", columns: ["Dự trù"], items: [{ label: "Ăn trưa", values: ["220.000đ"] }] };
+  const named = table({ ...rows, labelColumn: "Hạng mục" });
+  expect(named).toContain(">Hạng mục<");
+  expect(named).not.toContain("Option");
+  expect(table(rows)).toContain('aria-label="Sort by row name"');
+});
