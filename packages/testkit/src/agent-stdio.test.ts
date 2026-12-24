@@ -200,11 +200,11 @@ test("a renewed session gets a new output allowance", async () => {
   }
 });
 
-test("a provider computer starts its locked CLI with the adapter's arguments and the provider's settings only", () => {
+test("a provider computer starts its locked CLI with the adapter's arguments, the provider's settings and the jailed shell only", () => {
   const base = new Map([["ownbot-test-agent", { command: "/bin/cat", args: [] }]]);
   expect(agentCatalog(base, {})).toBe(base);
   const settings = { OWNBOT_AGENT_PROVIDER: "claude", OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/claude", OWNBOT_AGENT_ENV: JSON.stringify(["HOME=/opt/ownbot/provider-home", "DISABLE_TELEMETRY=1"]), OWNBOT_AGENT_KEY_ENV: "ANTHROPIC_API_KEY" };
-  expect(agentCatalog(base, settings).get("claude")).toEqual({ command: "/opt/ownbot/provider-runtime/claude", args: [], env: { HOME: "/opt/ownbot/provider-home", DISABLE_TELEMETRY: "1" }, keyEnv: "ANTHROPIC_API_KEY" });
+  expect(agentCatalog(base, settings).get("claude")).toEqual({ command: "/opt/ownbot/provider-runtime/claude", args: [], env: { HOME: "/opt/ownbot/provider-home", DISABLE_TELEMETRY: "1", CLAUDE_CODE_SHELL: "/opt/ownbot/bin/jailed-bash" }, keyEnv: "ANTHROPIC_API_KEY" });
   for (const broken of [{ OWNBOT_AGENT_ENTRY: "/workspace/claude" }, { OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/../bin/sh" }, { OWNBOT_AGENT_ENV: JSON.stringify(["lower=1"]) }, { OWNBOT_AGENT_KEY_ENV: "BAD KEY" }]) {
     expect(() => agentCatalog(base, { ...settings, ...broken })).toThrow(/invalid agent provider settings/);
   }
