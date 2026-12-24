@@ -10,7 +10,10 @@ import { readOnlyMount, type ReadOnlyMount, type ReadOnlyVolumePlan } from "./re
  * request (no Docker option, image, mount, env or name comes from a caller).
  */
 
+export type ComputerRuntime = "runc" | "runsc";
+
 export interface SupervisorConfig {
+  runtime?: ComputerRuntime;
   idleMs?: number;
   sessionCapacity?: number;
   fileFreeSpaceReserveBytes?: number;
@@ -138,6 +141,7 @@ export interface ComputerSpec {
     Labels: Record<string, string>;
     ExposedPorts: Record<string, Record<string, never>>;
     HostConfig: {
+      Runtime: ComputerRuntime;
       NetworkMode: string;
       Dns?: string[];
       Mounts: Array<{ Type: "volume"; Source: string; Target: string; ReadOnly: boolean; VolumeOptions?: { NoCopy: true } } | ReadOnlyMount>;
@@ -257,7 +261,13 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const specHash = createHash("sha256").update(JSON.stringify({ ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity, ...(storageEnv.length ? { storageEnv } : {}) })).digest("hex");
+  const runtime = config.runtime ?? "runc";
+  // The original hash already represents runc. Hash other runtimes explicitly.
+  const specHash = createHash("sha256").update(JSON.stringify({
+    ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
+    ...(storageEnv.length ? { storageEnv } : {}),
+    ...(runtime === "runc" ? {} : { runtime }),
+  })).digest("hex");
   return {
     name: names.container,
     specHash,
@@ -265,6 +275,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     credentialMount,
     body: {
       ...base,
+      HostConfig: { ...base.HostConfig, Runtime: runtime },
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
         ...storageEnv, ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
@@ -336,6 +347,7 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
         [LABEL.egress]: policyHash,
       },
       HostConfig: {
+        Runtime: "runc",
         NetworkMode: names.network,
         ReadonlyRootfs: true,
         CapDrop: ["ALL"],

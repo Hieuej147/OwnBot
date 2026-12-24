@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isIPv4 } from "node:net";
 import type Docker from "dockerode";
+import type { ComputerRuntime } from "./spec.ts";
 
 export interface EgressProbeTimeouts {
   startMs: number;
@@ -55,6 +56,7 @@ async function withProbeTimeout<T>(timeoutMs: number, run: (signal: AbortSignal)
 export async function verifyWebAccessFirewall(
   docker: Docker, network: string, bridgeName: string, image: string,
   timeouts: Readonly<EgressProbeTimeouts> = DEFAULT_EGRESS_PROBE_TIMEOUTS,
+  runtime: ComputerRuntime = "runc",
 ): Promise<boolean> {
   const info = await docker.getNetwork(network).inspect();
   const gateway = info.IPAM?.Config?.find((entry) => isIPv4(entry.Gateway ?? ""))?.Gateway;
@@ -68,6 +70,7 @@ export async function verifyWebAccessFirewall(
     Entrypoint: ["node", "-e", PROBE_SCRIPT, gateway],
     Cmd: [],
     HostConfig: {
+      Runtime: runtime,
       NetworkMode: network,
       CapDrop: ["ALL"],
       SecurityOpt: ["no-new-privileges:true"],

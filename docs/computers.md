@@ -18,6 +18,17 @@ Give a local bot a Docker workspace, shell, browser, and desktop. Use the live s
 
 Only the supervisor needs the Docker socket. Computers have constrained resources, a read-only root filesystem, and writable volumes. Stopping or replacing a container can preserve the volumes. Use the host’s backup workflow to preserve files and provider login state. Workspace archives stream between the computer volume and backup storage.
 
+## gVisor runtime
+
+Bot computers use Docker's `runc` runtime by default. To opt into gVisor on the Linux Docker host:
+
+1. Install gVisor from its official APT repository or download and verify a release for your host architecture. Follow the [gVisor installation guide](https://gvisor.dev/docs/user_guide/install/).
+2. Register the runtime as `runsc` with `sudo runsc install`. If the package already registered it, proceed to the Docker restart. See the [gVisor Docker quick start](https://gvisor.dev/docs/user_guide/quick_start/docker/).
+3. Restart Docker with `sudo systemctl restart docker` on a systemd host. Confirm that `docker info --format '{{json .Runtimes}}'` lists `runsc`.
+4. Set `SUPERVISOR_RUNTIME=runsc` in the deployment environment and recreate the Compose supervisor service, or restart the local supervisor with the setting in its environment.
+
+The supervisor refuses to start if Docker cannot confirm that `runsc` is registered. Computers are replaced as they are next prepared under the new runtime, with workspace volumes preserved. The egress proxy uses `runc`, and Web access still requires the host firewall. Verify shell commands, browser and screen operations, and both network modes on your installed gVisor release before relying on it for bot workloads.
+
 ## Choose who uses the computer
 
 | Mode | What it means |

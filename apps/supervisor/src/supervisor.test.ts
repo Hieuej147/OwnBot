@@ -449,6 +449,20 @@ test("an updated computer image replaces the managed container while retaining b
   expect(calls.filter((call) => call === `createVolume ${names.volume}` || call === `createVolume ${names.browserProfile}`)).toHaveLength(2);
 });
 
+test("switching runtimes replaces the computer and retains its workspace", async () => {
+  const { engine, volumes, containers } = memoryEngine();
+  const names = resourceNames(config, BOT);
+  const original = await service(engine).ensure(BOT, ensureOf(1, 1));
+  const workspace = volumes.get(names.volume);
+  const selected = { ...config, runtime: "runsc" } as const;
+  const computers = createComputerService({ ...DESKTOP_UP, config: selected, engine, ready: async () => true, proxyReady: async () => true });
+  const replacement = await computers.ensure(BOT, ensureOf(1, 2));
+  expect(replacement).toMatchObject({ fresh: true, generation: original.generation });
+  expect(replacement.specHash).not.toBe(original.specHash);
+  expect(containers.get(names.container)?.spec.body.HostConfig).toHaveProperty("Runtime", "runsc");
+  expect(volumes.get(names.volume)).toBe(workspace);
+});
+
 describe("computer isolation and resource settings", () => {
   test("masks the Codex config and saved rules while keeping its home writable", () => {
     const spec = computerSpec(config, { ...specTarget, profile: "agent", release: inspectProviderRelease("codex") });
@@ -558,13 +572,22 @@ describe("computer isolation and resource settings", () => {
   test("the computer spec hashes are stable for existing tool and agent computers", () => {
     const tool = computerSpec(config, specTarget);
     const release = inspectProviderRelease("codex");
-    const agent = computerSpec(config, { ...specTarget, profile: "agent", release, webAccess: true, desktop: false });
+    const agentTarget = { ...specTarget, profile: "agent", release, webAccess: true, desktop: false } as const;
+    const agent = computerSpec(config, agentTarget);
     expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
       {
         "agent": "3d92866db394623c0d3f3bfae007302f8555155989868146abe9bd901e392bc2",
         "tool": "165a6e4ee845374eda3112967db147aa2ee3ef3ad5c16046011d771251dad8bd",
       }
     `);
+    for (const [target, existing] of [[specTarget, tool], [agentTarget, agent]] as const) {
+      const runc = computerSpec({ ...config, runtime: "runc" }, target);
+      const runsc = computerSpec({ ...config, runtime: "runsc" }, target);
+      expect(runc.body.HostConfig.Runtime).toBe("runc");
+      expect(runc.specHash).toBe(existing.specHash);
+      expect(runsc.body.HostConfig.Runtime).toBe("runsc");
+      expect(runsc.specHash).not.toBe(existing.specHash);
+    }
   });
 });
 
@@ -1746,6 +1769,16 @@ describe("supervisor settings", () => {
     SUPERVISOR_IMAGE: `ownbot-agent-computer@sha256:${"e".repeat(64)}`,
     SUPERVISOR_PROXY_IMAGE: `sha256:${"9".repeat(64)}`,
   };
+  test("defaults to runc and accepts either supported runtime explicitly", () => {
+    expect(readSupervisorSettings(base).runtime).toBe("runc");
+    expect(readSupervisorSettings({ ...base, SUPERVISOR_RUNTIME: "runc" }).runtime).toBe("runc");
+    expect(readSupervisorSettings({ ...base, SUPERVISOR_RUNTIME: "runsc" }).runtime).toBe("runsc");
+  });
+
+  test.each(["", "kata", "RUNSC"])("rejects unsupported runtime %j", (runtime) => {
+    expect(() => readSupervisorSettings({ ...base, SUPERVISOR_RUNTIME: runtime })).toThrow(/SUPERVISOR_RUNTIME/);
+  });
+
   test("a proxy image not pinned, or a resolver that is not IPv4, refuses to start", () => {
     expect(readSupervisorSettings({ ...base, SUPERVISOR_EGRESS_DNS: "192.0.2.53, 198.51.100.53" })).toMatchObject({ proxyImage: base.SUPERVISOR_PROXY_IMAGE, egressDns: ["192.0.2.53", "198.51.100.53"] });
     expect(readSupervisorSettings(base).egressDns).toEqual([]);
