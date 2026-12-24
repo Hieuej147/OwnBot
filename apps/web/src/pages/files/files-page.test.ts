@@ -87,7 +87,8 @@ test("server filters reload the list, and Load more fetches the next page", asyn
   await type(container.querySelector<HTMLSelectElement>("[aria-label=\"Bot\"]")!, botId);
   await click(field(container, "Made by bots"));
   expect(mocks.list).toHaveBeenLastCalledWith({ botId, madeByBots: true, cursor: undefined });
-  expect(container.textContent).toContain("No files match.");
+  // The filtered reload can still be loading on a slow machine.
+  await vi.waitFor(() => expect(container.textContent).toContain("No files match."));
 });
 
 test("a failed first load offers Retry", async () => {
