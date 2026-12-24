@@ -2,11 +2,12 @@
 // server pages filtered by bot and maker, with search and type filters over the loaded pages.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { IconFile, IconLayoutGrid, IconList, IconMenu2, IconSearch } from "@tabler/icons-react";
-import { ARTIFACT_INLINE_MAX_BYTES, isArtifactImage, type LibraryFile } from "@ownbot/contracts";
+import { IconLayoutGrid, IconList, IconMenu2, IconSearch } from "@tabler/icons-react";
+import type { LibraryFile } from "@ownbot/contracts";
 import { chatPath, groupPath } from "../../app/routes";
 import { useAppFrame } from "../../app/use-app-frame";
 import { FileTabsPanel, useFileTabs } from "../../components/files/file-tabs-panel";
+import { FileThumbnail, FileTypeIcon } from "../../components/files/file-thumbnail";
 import { Button } from "../../components/ui/button";
 import { IconButton } from "../../components/ui/icon-button";
 import { Sheet, SheetContent } from "../../components/ui/sheet";
@@ -125,15 +126,10 @@ export default function FilesPage() {
 function FileItem({ file, view, botName, selected, onOpen }: {
   file: LibraryFile; view: ViewMode; botName: string | undefined; selected: boolean; onOpen(file: PanelFileTab): void;
 }) {
-  const preview = file.sizeBytes <= ARTIFACT_INLINE_MAX_BYTES;
-  const image = preview && isArtifactImage(file.mediaType);
   const chat = file.source ? file.channelId ? groupPath(file.channelId) : chatPath(file.source.threadId) : undefined;
   const details = [botName ?? (file.uploaded ? "You" : undefined), fileSize(file.sizeBytes), formatRelativeTime(file.createdAt),
     file.versionCount > 1 ? `${file.versionCount} versions` : undefined].filter(Boolean).join(" · ");
-  const [broken, setBroken] = useState(false);
-  const thumbnail = image && !broken
-    ? <img src={artifactContentUrl(file.id, true)} alt="" loading="lazy" className="size-full object-cover" onError={() => setBroken(true)} />
-    : <IconFile className={view === "grid" ? "size-10 text-muted-foreground" : "size-5 text-muted-foreground"} aria-hidden />;
+  const thumbnail = view === "grid" ? <FileThumbnail file={file} /> : <FileTypeIcon file={file} className="size-5" />;
   const open = () => onOpen({ artifactId: file.id, name: file.name, mediaType: file.mediaType, sizeBytes: file.sizeBytes,
     // An oversized file still opens: the preview says it is too large and offers Download.
     previewPath: artifactPreviewPath(file.id), downloadHref: artifactContentUrl(file.id) });
