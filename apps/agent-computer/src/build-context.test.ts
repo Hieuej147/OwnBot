@@ -44,3 +44,16 @@ test("the staged image builds and installs the shell jail", () => {
   expect(dockerfile).toContain("COPY --from=guard --chown=root:root /out/ownbot-jail /opt/ownbot/bin/ownbot-jail");
   expect(dockerfile).toContain("chmod 0755 /opt/ownbot/bin/ownbot-jail");
 });
+
+test("every file the Dockerfile copies from the context is staged by the build script", () => {
+  const script = readFileSync(new URL("../build-image.sh", import.meta.url), "utf8");
+  const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  const staged = script.replace(/(\S*)\{([^}]+)\}(\S*)/g, (_, head: string, items: string, tail: string) => items.split(",").map((item) => head + item + tail).join(" "));
+  const stagedDirectories = ["apps/agent-computer/desktop/", "apps/agent-computer/src/", "packages/contracts/src/", "node_modules/"];
+  const sources = [...dockerfile.matchAll(/^COPY (?!.*--from)(.+)$/gm)].flatMap(([, line]) => line!.split(/\s+/).filter((word) => !word.startsWith("--")).slice(0, -1));
+  expect(sources.length).toBeGreaterThan(10);
+  for (const source of sources) {
+    if (stagedDirectories.some((directory) => source.startsWith(directory))) continue;
+    expect(staged, source).toContain(source);
+  }
+});

@@ -25,6 +25,7 @@ cp apps/supervisor/NOTICE "$context/apps/supervisor/"
 cp apps/supervisor/scripts/LICENSE.rakazo "$context/apps/supervisor/scripts/"
 cp apps/agent-computer/guard/{ownbot_guard,ownbot_jail}.c "$context/apps/agent-computer/guard/"
 cp apps/agent-computer/{package.json,python-packages.txt} "$context/apps/agent-computer/"
+cp apps/agent-computer/jailed-shell "$context/apps/agent-computer/"
 find apps/agent-computer/src -maxdepth 1 -name '*.ts' ! -name '*.test.ts' -exec cp {} "$context/apps/agent-computer/src/" \;
 cp apps/agent-computer/src/{terminal-pty,shell-job,workspace-archive}.py "$context/apps/agent-computer/src/"
 find apps/agent-computer/desktop -maxdepth 1 -type f ! -name 'test_*' -exec cp {} "$context/apps/agent-computer/desktop/" \;
