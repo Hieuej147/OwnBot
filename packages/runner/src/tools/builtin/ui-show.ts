@@ -30,7 +30,7 @@ export const htmlRender = {
     surfaces: ["chat", "routine", "group"],
     area: "ui",
     name: HTML_RENDER_TOOL,
-    description: 'Show an HTML page with a title and plain-text summary. Pages inherit the live chat theme. In a click handler, ownbot.suggestReply(text) fills an empty composer with up to 2000 characters for the person to review and send. Use replace: {surfaceId, expectedRevision} to replace a page in this thread. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for available files attached to this thread (10 files, 25 MiB total). Remote files in pages enables HTTPS images, media, fonts, styles and scripts. Iframe embeds and network fetches are blocked.',
+    description: 'Show an HTML page with a title and plain-text summary. Use it to explain systems, flows, and algorithms with an SVG diagram or a small simulation instead of ASCII art. Pages inherit the live chat theme. In a click handler, ownbot.suggestReply(text) fills an empty composer with up to 2000 characters for the person to review and send. Use replace: {surfaceId, expectedRevision} to replace a page in this thread. Use artifact:<artifactId> in image, video, audio or source src attributes, or video posters, for available files attached to this thread (10 files, 25 MiB total). Remote files in pages enables HTTPS images, media, fonts, styles and scripts. Iframe embeds and network fetches are blocked.',
     inputSchema: z.unknown(),
     intent: "read",
     describe: () => ({}),

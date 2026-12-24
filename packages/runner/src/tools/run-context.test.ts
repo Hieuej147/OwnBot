@@ -263,6 +263,13 @@ test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_
   expect(instructions).toContain("standalone text answer");
 });
 
+test.each(ProviderIdSchema.options)("%s is told to draw explanations with html_render instead of ASCII art", (provider) => {
+  const instructions = cliToolInstructions(provider, [{ name: HTML_RENDER_TOOL }]);
+  expect(instructions).toContain("When you explain how a system, architecture, protocol, flow, or algorithm works, draw it with html_render");
+  expect(instructions).toContain("Never draw diagrams as ASCII art");
+  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).not.toContain("ASCII art");
+});
+
 test.each(ProviderIdSchema.options)("%s gets discovery guidance when both catalog tools are offered", (provider) => {
   expect(cliToolInstructions(provider, [{ name: TOOL_SEARCH }, { name: TOOL_CALL }])).toContain("run tool_search");
   expect(cliToolInstructions(provider, [{ name: TOOL_SEARCH }])).not.toContain("tool_call");
