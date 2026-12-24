@@ -51,9 +51,9 @@ export function DraftGuard({ children, blockNavigation = false }: { children: Re
     setTimeout(() => { confirmed.current = false; }, 0);
   };
   return <Context.Provider value={{ register, leave }}>
-    {blockNavigation && <RouteBlocker hasDraft={hasDraft} onBlocked={ask} />}
     {blocked && <p role="status" className="fixed bottom-4 left-1/2 z-[60] -translate-x-1/2 rounded-xl border border-border bg-popover shadow-floating p-3 text-sm">Wait for the current save to finish, then try again.</p>}
     {children}
+    {blockNavigation && <RouteBlocker hasDraft={hasDraft} onBlocked={ask} />}
     <Dialog open={pending !== null} onOpenChange={(open) => { if (!open) { pending?.cancel?.(); setPending(null); } }}>
       <DialogContent>
         <DialogTitle>Discard unsaved changes?</DialogTitle>

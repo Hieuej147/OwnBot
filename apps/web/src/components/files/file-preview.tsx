@@ -34,12 +34,12 @@ export function FilePreview({ file, children, className, label, portalContainer 
     </DialogPrimitive.Trigger>
     <DialogContent portalContainer={portalContainer} finalFocus={trigger}
       className="max-h-[90dvh] max-w-4xl gap-0 overflow-hidden p-0">
-      {open && <PreviewContent key={file.previewPath} file={file} />}
+      {open && <FilePreviewContent key={file.previewPath} file={file} />}
     </DialogContent>
   </Dialog>;
 }
 
-function PreviewContent({ file }: { file: PreviewFile }) {
+export function FilePreviewContent({ file, inPanel = false }: { file: PreviewFile; inPanel?: boolean }) {
   const [preview, setPreview] = useState<Preview>({ kind: "loading" });
   const path = file.previewPath;
 
@@ -72,11 +72,17 @@ function PreviewContent({ file }: { file: PreviewFile }) {
   }, [path]);
 
   const size = preview.sizeBytes ?? file.sizeBytes;
+  const sizeLabel = size === undefined ? "Size unavailable" : fileSize(size);
   return <>
-    <header className="flex shrink-0 items-center gap-3 border-b border-border py-3 pr-14 pl-4">
+    <header className={`flex shrink-0 items-center gap-3 border-b border-border py-3 pl-4 ${inPanel ? "pr-4" : "pr-14"}`}>
       <div className="min-w-0 flex-1">
-        <DialogTitle className="truncate" title={file.name}>{file.name}</DialogTitle>
-        <DialogDescription>{size === undefined ? "Size unavailable" : fileSize(size)}</DialogDescription>
+        {inPanel ? <>
+          <h2 className="truncate font-medium" title={file.name}>{file.name}</h2>
+          <p className="text-sm text-muted-foreground">{sizeLabel}</p>
+        </> : <>
+          <DialogTitle className="truncate" title={file.name}>{file.name}</DialogTitle>
+          <DialogDescription>{sizeLabel}</DialogDescription>
+        </>}
       </div>
       {file.downloadHref && <a href={file.downloadHref} download aria-label={`Download ${file.name}`}
         className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-muted">

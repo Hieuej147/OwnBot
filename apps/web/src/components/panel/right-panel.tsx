@@ -1,15 +1,21 @@
 // Adapted from Rakazo (apps/web/src/pages/shell/bot-panel.tsx), Apache-2.0. Modified by OwnBot contributors.
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   IconArrowLeft,
   IconClock,
   IconDeviceDesktop,
+  IconFile,
+  IconFileSpreadsheet,
+  IconFileText,
+  IconFileTypePdf,
   IconFolder,
+  IconHeadphones,
   IconMaximize,
   IconMinimize,
   IconPlus,
   IconSettings,
+  IconVideo,
   IconX,
 } from "@tabler/icons-react";
 import type { AccountSection, BotSection } from "../../app/routes";
@@ -18,11 +24,12 @@ import type { AppearancePatch } from "../../lib/avatar/avatar";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import type { Bot, BotPatch } from "../../lib/bots/types";
 import { computerStatusKey, useComputerStatus } from "../../lib/panel/computer-queries";
-import { PANEL_FACES, type PanelFace } from "../../lib/panel/side-panel-state";
+import { PANEL_FACES, panelTabId, type PanelFace, type PanelTab, type PanelTabId } from "../../lib/panel/side-panel-state";
 import { cn } from "../../lib/utils";
-import { DraftGuard, useLeaveGuard } from "../account/draft-guard";
+import { useLeaveGuard } from "../account/draft-guard";
 import RoutinesSection from "../bots/routines/routines-section";
 import BotSettings from "../bots/settings/bot-settings";
+import { FilePreviewContent } from "../files/file-preview";
 import { Button } from "../ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { IconButton } from "../ui/icon-button";
@@ -37,18 +44,30 @@ const FACE_META: Record<PanelFace, { label: string; icon: ReactNode }> = {
   settings: { label: "Agent settings", icon: <IconSettings className="size-4" aria-hidden /> },
 };
 
+function tabMeta(tab: PanelTab) {
+  if (typeof tab === "string") return FACE_META[tab];
+  const { mediaType, name } = tab;
+  const Icon = mediaType === "application/pdf" ? IconFileTypePdf
+    : mediaType === "text/csv" || mediaType === "application/vnd.ms-excel" || mediaType.endsWith("spreadsheetml.sheet") || /\.tsv$/i.test(name) ? IconFileSpreadsheet
+    : mediaType.startsWith("text/") || mediaType.endsWith("wordprocessingml.document") ? IconFileText
+    : mediaType.startsWith("audio/") ? IconHeadphones
+    : mediaType.startsWith("video/") ? IconVideo
+    : IconFile;
+  return { label: name, icon: <Icon className="size-4 shrink-0" aria-hidden /> };
+}
+
 export interface RightPanelProps {
   bot: Bot;
   motion: AvatarMotionId;
   availableFaces: readonly PanelFace[];
   open: boolean;
-  tabs: readonly PanelFace[];
-  active: PanelFace | null;
+  tabs: readonly PanelTab[];
+  active: PanelTabId | null;
   expanded: boolean;
   onToggleExpanded: () => void;
-  onSelectFace: (face: PanelFace) => void;
+  onSelectTab: (id: PanelTabId) => void;
   onOpenFace: (face: PanelFace) => void;
-  onCloseFace: (face: PanelFace) => void;
+  onCloseTab: (id: PanelTabId) => void;
   onClosePanel: () => void;
   settingsSection: BotSection | null;
   onSettingsSection: (section: BotSection | null) => void;
@@ -64,17 +83,9 @@ export interface RightPanelProps {
  * DraftGuard protects unsaved edits when switching faces, sub-pages, closing, or navigating away.
  */
 export function RightPanel(props: RightPanelProps) {
-  if (!props.open) return null;
-  return (
-    <DraftGuard blockNavigation>
-      <RightPanelShell {...props} />
-    </DraftGuard>
-  );
-}
-
-function RightPanelShell(props: RightPanelProps) {
   const isMobile = useIsMobile();
   const leave = useLeaveGuard();
+  if (!props.open) return null;
 
   if (isMobile) {
     return (
@@ -113,9 +124,9 @@ function RightPanelContent({
   active,
   expanded,
   onToggleExpanded,
-  onSelectFace,
+  onSelectTab,
   onOpenFace,
-  onCloseFace,
+  onCloseTab,
   onClosePanel,
   settingsSection,
   onSettingsSection,
@@ -127,14 +138,21 @@ function RightPanelContent({
 }: RightPanelProps & { isMobile: boolean }) {
   const leave = useLeaveGuard();
   const availableSet = new Set(availableFaces);
-  const visibleTabs = tabs.filter((face) => availableSet.has(face));
-  const activeFace = active && visibleTabs.includes(active) ? active : (visibleTabs[0] ?? null);
+  const visibleTabs = tabs.filter((tab) => typeof tab !== "string" || availableSet.has(tab));
+  const activeTab = visibleTabs.find((tab) => panelTabId(tab) === active) ?? visibleTabs[0] ?? null;
+  const tabPrefix = `right-panel-tab-${bot.id}-`;
+  const activeTabElementId = activeTab ? `${tabPrefix}${panelTabId(activeTab)}` : undefined;
+  const activeFile = typeof activeTab === "object" ? activeTab : null;
   const unopenedAvailable = PANEL_FACES.filter(
     (face) => availableSet.has(face) && !visibleTabs.includes(face),
   );
 
-  const tabId = (face: PanelFace) => `right-panel-tab-${bot.id}-${face}`;
   const panelId = `right-panel-body-${bot.id}`;
+  useEffect(() => {
+    if (activeFile && activeTabElementId) {
+      document.getElementById(activeTabElementId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [activeFile, activeTabElementId]);
 
   return (
     <>
@@ -153,12 +171,14 @@ function RightPanelContent({
         )}
 
         <div role="tablist" aria-label="Right panel tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-          {visibleTabs.map((face, index) => {
-            const meta = FACE_META[face];
-            const selected = activeFace === face;
+          {visibleTabs.map((tab, index) => {
+            const id = panelTabId(tab);
+            const isFile = typeof tab !== "string";
+            const meta = tabMeta(tab);
+            const selected = activeTab === tab;
             return (
               <div
-                key={face}
+                key={id}
                 className={cn(
                   "flex shrink-0 items-center rounded-md text-sm",
                   selected ? "bg-accent text-accent-foreground font-medium" : "text-muted-foreground hover:bg-muted",
@@ -167,13 +187,14 @@ function RightPanelContent({
                 <button
                   type="button"
                   role="tab"
-                  id={tabId(face)}
+                  id={`${tabPrefix}${id}`}
                   aria-selected={selected}
                   aria-controls={panelId}
+                  title={isFile ? meta.label : undefined}
                   tabIndex={selected ? 0 : -1}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 outline-none"
+                  className={cn("inline-flex items-center gap-1.5 px-2.5 py-1.5 outline-none", isFile && "max-w-48 min-w-0")}
                   onClick={() => {
-                    if (face !== activeFace) leave(() => onSelectFace(face));
+                    if (!selected) leave(() => onSelectTab(id));
                   }}
                   onKeyDown={(event) => {
                     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -181,8 +202,9 @@ function RightPanelContent({
                     const next = visibleTabs[(index + (event.key === "ArrowLeft" ? visibleTabs.length - 1 : 1)) % visibleTabs.length];
                     if (next) {
                       leave(() => {
-                        onSelectFace(next);
-                        document.getElementById(tabId(next))?.focus();
+                        const nextId = panelTabId(next);
+                        onSelectTab(nextId);
+                        document.getElementById(`${tabPrefix}${nextId}`)?.focus();
                       });
                     }
                   }}
@@ -194,7 +216,7 @@ function RightPanelContent({
                   type="button"
                   aria-label={`Close ${meta.label}`}
                   className="mr-1 grid size-5 place-items-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-                  onClick={() => leave(() => onCloseFace(face))}
+                  onClick={() => leave(() => onCloseTab(id))}
                 >
                   <IconX className="size-3.5" aria-hidden />
                 </button>
@@ -246,10 +268,12 @@ function RightPanelContent({
       <div
         role="tabpanel"
         id={panelId}
-        aria-labelledby={activeFace ? tabId(activeFace) : undefined}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4"
+        aria-labelledby={activeTabElementId}
+        className={cn("flex min-h-0 flex-1 flex-col", activeFile ? "overflow-hidden" : "overflow-y-auto p-4")}
       >
-        {activeFace === null ? (
+        {activeFile ? (
+          <FilePreviewContent key={activeTabElementId} file={activeFile} inPanel />
+        ) : activeTab === null ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
             <p className="text-sm text-muted-foreground">Choose a panel for {bot.name}</p>
             <div className="grid w-full max-w-xs gap-2">
@@ -267,7 +291,7 @@ function RightPanelContent({
               ))}
             </div>
           </div>
-        ) : activeFace === "computer" ? (
+        ) : activeTab === "computer" ? (
           <ComputerPanel
             key={bot.id}
             botId={bot.id}
@@ -277,9 +301,9 @@ function RightPanelContent({
               onSettingsSection("sandbox");
             }}
           />
-        ) : activeFace === "files" ? (
+        ) : activeTab === "files" ? (
           <FilesFace key={bot.id} botId={bot.id} />
-        ) : activeFace === "routines" ? (
+        ) : activeTab === "routines" ? (
           <RoutinesSection key={bot.id} bot={bot} initialRoutine={initialRoutine} />
         ) : (
           <BotSettings
