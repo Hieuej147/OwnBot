@@ -173,24 +173,61 @@ impl Geometry {
         point.x < self.width && point.y < self.height
     }
 
-    fn point(self, point: Point, stream: (i32, i32)) -> Result<(f64, f64), FileError> {
-        if !self.contains(point) || stream.0 <= 0 || stream.1 <= 0 {
+    fn point(self, point: Point, area: Area) -> Result<(f64, f64), FileError> {
+        if !self.contains(point) || !area.is_valid() {
             return Err(FileError::InvalidData);
         }
         // Portal sizes are logical coordinates and can differ from screenshot device pixels.
-        let x = f64::from(point.x) * f64::from(stream.0) / f64::from(self.width);
-        let y = f64::from(point.y) * f64::from(stream.1) / f64::from(self.height);
+        let x = area.x + f64::from(point.x) * area.width / f64::from(self.width);
+        let y = area.y + f64::from(point.y) * area.height / f64::from(self.height);
         Ok((x, y))
     }
 
-    fn agrees_with(self, (width, height): (i32, i32)) -> bool {
-        if width <= 0 || height <= 0 {
+    fn agrees_with(self, area: Area) -> bool {
+        if !area.is_valid() {
             return false;
         }
-        let cross_x = i64::from(width) * i64::from(self.screen_height);
-        let cross_y = i64::from(height) * i64::from(self.screen_width);
+        let cross_x = area.width * f64::from(self.screen_height);
+        let cross_y = area.height * f64::from(self.screen_width);
         // Allow a logical pixel of rounding at fractional compositor scale.
-        (cross_x - cross_y).abs() <= i64::from(self.screen_width.max(self.screen_height))
+        (cross_x - cross_y).abs() <= f64::from(self.screen_width.max(self.screen_height))
+    }
+}
+
+/// The selected monitor inside the portal stream, in the stream's logical coordinates. A stream of one monitor
+/// covers all of it; a stream of the whole desktop covers every monitor, and the area is the chosen one's part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Area {
+    pub(super) fn whole((width, height): (i32, i32)) -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(width),
+            height: f64::from(height),
+        }
+    }
+
+    fn is_valid(self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|value| value.is_finite())
+            && self.width > 0.0
+            && self.height > 0.0
+    }
+
+    /// Keeps a point on this monitor, so pointer paths never cross onto another one.
+    fn clamp(self, (x, y): (f64, f64)) -> (f64, f64) {
+        (
+            x.clamp(self.x, self.x + (self.width - 1.0).max(0.0)),
+            y.clamp(self.y, self.y + (self.height - 1.0).max(0.0)),
+        )
     }
 }
 
@@ -412,11 +449,88 @@ async fn wait_for_stop(receiver: &mut watch::Receiver<Option<Reason>>) -> Reason
     }
 }
 
+/// Whether opening control can go ahead with a known monitor, or must ask the person first.
+enum Choice {
+    Known(Option<u32>),
+    /// Ask, starting from the monitor saved last time.
+    Ask(Option<u32>),
+}
+
+/// With several monitors the bot may use only the one the person picked. The pick is remembered by connector name,
+/// so a run that needs no approval reuses it, and the person is asked when there is none yet.
+fn choice(app: &AppHandle, run: &Run, confirm: bool, layout: &idle::Layout) -> Choice {
+    let saved = (layout.len() > 1)
+        .then(|| saved_monitor(app, layout))
+        .flatten();
+    if run.needs_approval(confirm) || (layout.len() > 1 && saved.is_none()) {
+        Choice::Ask(saved)
+    } else {
+        Choice::Known(saved)
+    }
+}
+
+fn saved_monitor(app: &AppHandle, layout: &idle::Layout) -> Option<u32> {
+    let name = app.state::<Desktop>().config.get().screen_monitor?;
+    layout
+        .iter()
+        .find(|(_, monitor)| monitor.name.as_deref() == Some(name.as_str()))
+        .map(|(&id, _)| id)
+}
+
+fn monitor_choices(layout: &idle::Layout) -> Vec<commands::MonitorChoice> {
+    if layout.len() < 2 {
+        return Vec::new();
+    }
+    layout
+        .iter()
+        .enumerate()
+        .map(|(index, (&id, monitor))| commands::MonitorChoice {
+            id,
+            name: monitor
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Screen {}", index + 1)),
+            width: monitor.size.0,
+            height: monitor.size.1,
+        })
+        .collect()
+}
+
+/// Asks the person to allow screen control and, with several monitors, which one. `None` means denied, and the run
+/// stops.
+async fn ask(
+    app: &AppHandle,
+    run: &Run,
+    id: String,
+    bot_name: String,
+    layout: &idle::Layout,
+    saved: Option<u32>,
+) -> Option<Option<u32>> {
+    let Some(monitor) =
+        commands::screen_approval(app, id, bot_name, monitor_choices(layout), saved).await
+    else {
+        run.stop(Reason::Denied);
+        return None;
+    };
+    run.approved.store(true, Ordering::Release);
+    if let Some(name) = monitor
+        .and_then(|id| layout.get(&id))
+        .and_then(|picked| picked.name.clone())
+    {
+        let _ = app
+            .state::<Desktop>()
+            .config
+            .change(|config| config.screen_monitor = Some(name));
+    }
+    Some(monitor)
+}
+
 async fn open_control(
     app: &AppHandle,
     run: &Arc<Run>,
     current: &mut Option<Active>,
     opening: &mut Option<portal::Portal>,
+    chosen: Option<u32>,
 ) -> Result<(), FileError> {
     if current.is_none() {
         let desktop = app.state::<Desktop>();
@@ -424,7 +538,18 @@ async fn open_control(
         *opening = Some(portal::Portal::create().await?);
         let portal = opening.as_mut().unwrap();
         let saved = desktop.config.get().screen_restore_token;
-        let token = portal.start(saved.as_deref()).await?;
+        let token = match portal.start(saved.as_deref(), chosen).await {
+            Ok(token) => token,
+            Err(portal::StartError::File(error)) => return Err(error),
+            Err(portal::StartError::Share(error)) => {
+                // Forget the remembered share so the system asks again, and say what to pick.
+                let _ = desktop
+                    .config
+                    .change(|config| config.screen_restore_token = None);
+                notice(app, error.notice());
+                return Err(FileError::PortalUnavailable);
+            }
+        };
         if let Some(token) = token {
             let _ = desktop
                 .config
@@ -493,14 +618,13 @@ pub(crate) async fn capture(
             let name = bot_name
                 .filter(|n| !n.trim().is_empty() && n.encode_utf16().count() <= 80)
                 .ok_or(FileError::Denied)?;
-            if run.needs_approval(confirm.unwrap_or(true)) {
-                if !commands::screen_approval(app, id, name).await {
-                    run.stop(Reason::Denied);
-                    return Err(FileError::Denied);
-                }
-                run.approved.store(true, Ordering::Release);
-            }
-            open_control(app, &run, active, &mut opening).await?;
+            let chosen = match choice(app, &run, confirm.unwrap_or(true), &layout) {
+                Choice::Known(monitor) => monitor,
+                Choice::Ask(saved) => ask(app, &run, id, name, &layout, saved)
+                    .await
+                    .ok_or(FileError::Denied)?,
+            };
+            open_control(app, &run, active, &mut opening, chosen).await?;
             layout = idle::layout().await?;
         }
         let selected = match active.as_ref() {
@@ -613,19 +737,26 @@ pub(crate) async fn input(
         let steps = request.action.steps(geometry)?;
         let mut seq = 0;
         let opened = current.is_none();
-        if opened && run.needs_approval(request.confirm) {
-            progress(rx, tx, session(SessionState::Waiting, None), seq).await?;
-            seq += 1;
-            if !commands::screen_approval(app, id, request.bot_name).await {
-                run.stop(Reason::Denied);
-                return Ok(session(SessionState::Ended, Some(Reason::Denied)));
-            }
-            run.approved.store(true, Ordering::Release);
+        let mut chosen = None;
+        if opened {
+            let layout = idle::layout().await?;
+            chosen = match choice(app, &run, request.confirm, &layout) {
+                Choice::Known(monitor) => monitor,
+                Choice::Ask(saved) => {
+                    progress(rx, tx, session(SessionState::Waiting, None), seq).await?;
+                    seq += 1;
+                    let Some(monitor) = ask(app, &run, id, request.bot_name, &layout, saved).await
+                    else {
+                        return Ok(session(SessionState::Ended, Some(Reason::Denied)));
+                    };
+                    monitor
+                }
+            };
         }
-        open_control(app, &run, &mut current, &mut opening).await?;
+        open_control(app, &run, &mut current, &mut opening, chosen).await?;
         let control = &mut current.as_mut().unwrap().control;
         if *run.image_output.lock().unwrap() != Some(control.portal.output)
-            || !geometry.agrees_with(control.portal.size)
+            || !geometry.agrees_with(control.portal.area)
         {
             return Err(FileError::PortalUnavailable);
         }
@@ -645,9 +776,9 @@ pub(crate) async fn input(
             seq,
         )
         .await?;
-        let stream = control.portal.size;
+        let area = control.portal.area;
         control
-            .perform(steps, geometry, stream, &mut RealTime)
+            .perform(steps, geometry, area, &mut RealTime)
             .await?;
         Ok(Frame::ScreenInput)
     };
@@ -690,9 +821,9 @@ mod tests {
     #[test]
     fn maps_scaled_pixels_to_logical_stream_coordinates() {
         let geometry = geometry();
-        let stream = (1280, 720);
+        let stream = Area::whole((1280, 720));
         assert!(geometry.agrees_with(stream));
-        assert!(!geometry.agrees_with((1280, 800)));
+        assert!(!geometry.agrees_with(Area::whole((1280, 800))));
         assert_eq!(
             geometry.point(Point { x: 784, y: 441 }, stream),
             Ok((640.0, 360.0))
@@ -707,9 +838,37 @@ mod tests {
             Err(FileError::InvalidData)
         );
         assert_eq!(
-            geometry.point(Point { x: 0, y: 0 }, (0, 720)),
+            geometry.point(Point { x: 0, y: 0 }, Area::whole((0, 720))),
             Err(FileError::InvalidData)
         );
+    }
+
+    #[test]
+    fn maps_points_into_the_chosen_monitor_of_a_whole_desktop_stream() {
+        // A 1920x1080 monitor at the right of a 3840x1080 stream, captured and scaled to 1280x720.
+        let geometry = Geometry {
+            width: 1280,
+            height: 720,
+            screen_width: 1920,
+            screen_height: 1080,
+        };
+        let right = Area {
+            x: 1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        assert!(geometry.agrees_with(right));
+        assert_eq!(
+            geometry.point(Point { x: 0, y: 0 }, right),
+            Ok((1920.0, 0.0))
+        );
+        assert_eq!(
+            geometry.point(Point { x: 640, y: 360 }, right),
+            Ok((2880.0, 540.0))
+        );
+        assert_eq!(right.clamp((100.0, 2000.0)), (1920.0, 1079.0));
+        assert_eq!(right.clamp((5000.0, -4.0)), (3839.0, 0.0));
     }
 
     #[test]
@@ -836,7 +995,7 @@ mod tests {
                     x: region.x,
                     y: region.y
                 },
-                (1500, 750)
+                Area::whole((1500, 750))
             ),
             Ok((750.0, 375.0))
         );
@@ -944,7 +1103,7 @@ mod tests {
             };
             tokio::select! {
                 _ = signal_end => unreachable!(),
-                result = control.perform(vec![Step::Emit(Event::Set(held, true))], geometry(), (1280, 720), &mut clock) => panic!("unexpected action result {result:?}"),
+                result = control.perform(vec![Step::Emit(Event::Set(held, true))], geometry(), Area::whole((1280, 720)), &mut clock) => panic!("unexpected action result {result:?}"),
                 observed = wait_for_stop(&mut stopped) => assert_eq!(observed, reason),
             }
             assert!(control

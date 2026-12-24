@@ -85,10 +85,12 @@ fn globals() -> Result<(GlobalList, EventQueue<Events>), FileError> {
 delegate_noop!(Events: ignore WlOutput);
 delegate_noop!(Events: ignore ZxdgOutputManagerV1);
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Monitor {
     pub position: Option<(i32, i32)>,
     pub size: (i32, i32),
+    /// The compositor's connector name, such as `DP-1`, when it reports one.
+    pub name: Option<String>,
 }
 
 pub(super) type Layout = std::collections::BTreeMap<u32, Monitor>;
@@ -106,6 +108,7 @@ impl Dispatch<output::ZxdgOutputV1, u32> for Events {
         match event {
             output::Event::LogicalPosition { x, y } => monitor.position = Some((x, y)),
             output::Event::LogicalSize { width, height } => monitor.size = (width, height),
+            output::Event::Name { name } => monitor.name = Some(name),
             _ => {}
         }
     }

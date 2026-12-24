@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Action, Button, Event, Geometry, Held, Point};
+use super::{Action, Area, Button, Event, Geometry, Held, Point};
 use crate::files::FileError;
 
 pub(super) fn keysym(c: char) -> i32 {
@@ -183,7 +183,7 @@ struct Motion {
 }
 
 impl Motion {
-    fn new(from: (f64, f64), to: (f64, f64), stream: (i32, i32), bend: f64) -> Self {
+    fn new(from: (f64, f64), to: (f64, f64), area: Area, bend: f64) -> Self {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let distance = dx.hypot(dy);
         let offset = if distance > 0.0 {
@@ -191,10 +191,11 @@ impl Motion {
         } else {
             0.0
         };
-        let control = (
-            ((from.0 + to.0) / 2.0 - dy * offset).clamp(0.0, f64::from(stream.0 - 1)),
-            ((from.1 + to.1) / 2.0 + dx * offset).clamp(0.0, f64::from(stream.1 - 1)),
-        );
+        // Both ends lie on the selected monitor, so a curve kept inside it never visits another one.
+        let control = area.clamp((
+            (from.0 + to.0) / 2.0 - dy * offset,
+            (from.1 + to.1) / 2.0 + dx * offset,
+        ));
         let millis = 200 + (distance * 0.4).round().min(400.0) as u64;
         Self {
             from,
@@ -309,12 +310,12 @@ impl<P: InputPortal, I: IdleSource> Control<P, I> {
     async fn move_pointer(
         &mut self,
         target: (f64, f64),
-        stream: (i32, i32),
+        area: Area,
         clock: &mut impl Timing,
     ) -> Result<(), FileError> {
         // RemoteDesktop does not report the position before our first absolute move.
         if let Some(from) = self.pointer.filter(|from| *from != target) {
-            let motion = Motion::new(from, target, stream, clock.bend());
+            let motion = Motion::new(from, target, area, clock.bend());
             let _animation = self.idle.as_ref().map(IdleSource::animation);
             let start = clock.now();
             for frame in 1..=motion.frames {
@@ -337,13 +338,13 @@ impl<P: InputPortal, I: IdleSource> Control<P, I> {
         &mut self,
         steps: Vec<Step>,
         geometry: Geometry,
-        stream: (i32, i32),
+        area: Area,
         clock: &mut impl Timing,
     ) -> Result<(), FileError> {
         for step in steps {
             match step {
                 Step::Move(point) => {
-                    self.move_pointer(geometry.point(point, stream)?, stream, clock)
+                    self.move_pointer(geometry.point(point, area)?, area, clock)
                         .await?
                 }
                 Step::Emit(event) => self.inject(event).await?,
@@ -378,7 +379,12 @@ mod tests {
     use super::*;
     use crate::screen::{wait_for_stop, Reason, Run};
 
-    const STREAM: (i32, i32) = (1280, 720);
+    const STREAM: Area = Area {
+        x: 0.0,
+        y: 0.0,
+        width: 1280.0,
+        height: 720.0,
+    };
     const GEOMETRY: Geometry = Geometry {
         width: 1280,
         height: 720,
