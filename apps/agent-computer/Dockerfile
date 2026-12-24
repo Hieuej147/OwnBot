@@ -133,6 +133,11 @@ COPY apps/supervisor/NOTICE apps/supervisor/scripts/LICENSE.rakazo /usr/share/do
 
 # Code, the guard and zod are root-owned and read-only (the rootfs is read-only at run time too).
 COPY --from=guard --chown=root:root /out/ownbot_guard.node /opt/ownbot/guard/ownbot_guard.node
+COPY --chown=root:root --chmod=0555 apps/agent-computer/jailed-shell /opt/ownbot/bin/jailed-bash
+RUN ln -s jailed-bash /opt/ownbot/bin/jailed-sh \
+ && mkdir -p /opt/ownbot/shell-shims \
+ && ln -s ../bin/jailed-bash /opt/ownbot/shell-shims/bash \
+ && ln -s ../bin/jailed-sh /opt/ownbot/shell-shims/sh
 COPY --chown=root:root packages/contracts/src/ /opt/ownbot/packages/contracts/src/
 COPY --chown=root:root apps/agent-computer/src/ /opt/ownbot/apps/agent-computer/src/
 COPY --chown=root:root apps/agent-computer/package.json /opt/ownbot/apps/agent-computer/package.json

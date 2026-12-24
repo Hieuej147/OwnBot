@@ -10,6 +10,7 @@ import {
   AgentStdioInputSchema,
   AgentStdioRequestSchema,
   agentKeyEnvironment,
+  OPENCODE_GO_KEY,
   readAgentStdioLines,
   AGENT_STDIO_INPUT_MAX_LINE,
   AGENT_STDIO_MAX_LINE,
@@ -19,12 +20,15 @@ import {
 } from "../../../packages/contracts/src/sandbox.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
-import { COMMAND_ENV, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
+import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** Where the provider's sign-in lives (the home volume) and the file its pasted API key is in. */
 const PROVIDER_HOME = "/opt/ownbot/provider-home";
 const PROVIDER_KEY_FILE = `${PROVIDER_HOME}/.ownbot-api-key`;
+const JAILED_BASH = "/opt/ownbot/bin/jailed-bash";
+const SHELL_SHIM_DIR = "/opt/ownbot/shell-shims";
+const SHELL_SHIM_PROVIDERS = new Set(["codex", "antigravity", "cursor", "kimi", "devin", "copilot", "hermes", "grok", "muse"]);
 
 export interface AgentProfile {
   command: string;
@@ -79,6 +83,13 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
     throw new Error("invalid agent provider settings");
   }
   const settings = Object.fromEntries((pairs as string[]).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+  if (provider === "claude") settings.CLAUDE_CODE_SHELL = JAILED_BASH;
+  if (provider === "cline" || provider === "mistral") settings.SHELL = JAILED_BASH;
+  if (provider === "opencode") {
+    settings[OPENCODE_GO_KEY] = JSON.stringify({ ...JSON.parse(settings[OPENCODE_GO_KEY] ?? "{}"), shell: JAILED_BASH });
+  }
+  // The launcher is absolute. Its children find these shims when they resolve bash or sh via PATH.
+  if (SHELL_SHIM_PROVIDERS.has(provider)) settings.PATH = `${SHELL_SHIM_DIR}:${settings.PATH ?? COMMAND_PATH}`;
   return new Map<string, AgentProfile>([...base, [provider, { command: entry, args: [], env: settings, keyEnv, signedInFile, ...(teamKey ? { teamKey: true } : {}) }]]);
 }
 
@@ -95,12 +106,24 @@ export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-ap
   }
 }
 
-function profileEnv(profile: AgentProfile): Record<string, string> {
-  ensureCommandTemp();
-  const env: Record<string, string> = { ...COMMAND_ENV, ...profile.env };
-  if (profile.keyEnv && profile.teamKey) Object.assign(env, readTeamKey(profile.keyEnv));
-  else if (profile.keyEnv && existsSync(PROVIDER_KEY_FILE)) Object.assign(env, agentKeyEnvironment(profile.keyEnv, readFileSync(PROVIDER_KEY_FILE, "utf8")));
+export function agentLaunchEnvironment(profile: AgentProfile, credentials: Record<string, string>): Record<string, string> {
+  const env = { ...COMMAND_ENV, ...profile.env, ...credentials };
+  const config = profile.env?.[OPENCODE_GO_KEY];
+  const keyConfig = credentials[OPENCODE_GO_KEY];
+  if (config && keyConfig) {
+    // The OpenCode Go key adds a provider to the same config variable as the shell and permissions.
+    const managed = JSON.parse(config);
+    const { provider } = JSON.parse(keyConfig);
+    env[OPENCODE_GO_KEY] = JSON.stringify({ ...managed, provider: { ...managed.provider, ...provider } });
+  }
   return env;
+}
+
+function profileKey(profile: AgentProfile): Record<string, string> {
+  if (!profile.keyEnv) return {};
+  if (profile.teamKey) return readTeamKey(profile.keyEnv);
+  if (!existsSync(PROVIDER_KEY_FILE)) return {};
+  return agentKeyEnvironment(profile.keyEnv, readFileSync(PROVIDER_KEY_FILE, "utf8"));
 }
 
 export interface AgentStdioOptions {
@@ -172,7 +195,9 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   try {
     if (relay) await write(socket, frame({ type: "relay", port: relay.port, token: relay.token }));
     // The CLI also finds the relay in its environment (Pi reads it in OwnBot's extension, pi-extension.ts).
-    const env = relay ? { ...profileEnv(executable), OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token } : profileEnv(executable);
+    ensureCommandTemp();
+    const env = agentLaunchEnvironment(executable, profileKey(executable));
+    if (relay) Object.assign(env, { OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token });
     child = spawn(executable.command, executable.args, { cwd, env, stdio: "pipe", detached: true });
     options.onProcessSession?.(child.pid);
   } catch {
