@@ -33,7 +33,7 @@ import {
   type RunLease,
   type ToolPolicyMode,
   TOOL_RESULT_MAX_BYTES,
-  USER_COMPUTER_TOOLS, USER_COMPUTER_SCREENSHOT_TOOL,
+  USER_COMPUTER_TOOLS, USER_COMPUTER_SCREENSHOT_TOOL, isUserComputerScreenAction,
   type ToolCallErrorCode,
   storedCallTarget,
 } from "@ownbot/contracts";
@@ -407,7 +407,8 @@ export function cliToolResult(tool: string, result: unknown): ToolOutcome {
       return { content: `Desktop screenshot (${width} × ${height} pixels).${note}`, image: { data, mimeType } };
     }
   }
-  if (tool === USER_COMPUTER_SCREENSHOT_TOOL && result && typeof result === "object" && "image" in result && typeof result.image === "string") {
+  // A screen action called with observe: "screenshot" returns the same image after its own fields.
+  if ((tool === USER_COMPUTER_SCREENSHOT_TOOL || isUserComputerScreenAction(tool)) && result && typeof result === "object" && "image" in result && typeof result.image === "string") {
     const { image: data, ...details } = result as { image: string } &
       Pick<Extract<UserComputerFrame, { type: "screen.image" }>, "width" | "height" | "screenWidth" | "screenHeight" | "region">;
     const { width, height, screenWidth, screenHeight, region } = details;

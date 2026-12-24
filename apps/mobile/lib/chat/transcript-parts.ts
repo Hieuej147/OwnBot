@@ -1,12 +1,13 @@
 import type { DataMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
 import {
-  A2UI_PART_NAME, AttachmentsSchema, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
+  A2UI_PART_NAME, AttachmentsSchema, placedVisualIds, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
   type Attachment, type PlanActivity,
 } from "@ownbot/contracts";
 import { PLAN_PART_NAME, readTaskCreateResult } from "@ownbot/client-core";
 import { ATTACHMENTS_PART_NAME } from "../content/surface-events";
 
-export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number };
+/** `placed`: the answer of its row places it at a marker, between the parts of its text. */
+export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number; placed?: boolean };
 export type TranscriptRow = {
   message: ThreadMessage;
   steps: readonly ToolCallMessagePart[];
@@ -90,6 +91,17 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
           || !("attachments" in value) || !ids.has(value.messageId)) continue;
         const files = AttachmentsSchema.safeParse(value.attachments);
         if (files.success) attachments.set(value.messageId, files.data);
+      }
+    }
+  }
+  // A visual the bot placed in a later answer moves to that answer's row.
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.content) {
+      if (part.type !== "text" || !part.text.includes("[[visual:")) continue;
+      for (const id of placedVisualIds(part.text)) {
+        const entry = [...picked.entries()].find(([surfaceId]) => surfaceId.toLowerCase() === id);
+        if (entry) picked.set(entry[0], { messageId: message.id, part: { ...entry[1].part, placed: true } });
       }
     }
   }

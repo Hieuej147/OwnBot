@@ -1,25 +1,65 @@
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, type A2uiActionValue } from "@ownbot/contracts";
+import { HTML_PAGE_REPLY_MAX_CHARS, HtmlPageMessageSchema, type A2uiActionValue, type HtmlPagePreview } from "@ownbot/contracts";
 import { useBotList } from "../../lib/bots/queries";
 import { useChatBotId } from "../../lib/chat/chat-bot";
 import { usePageMedia } from "../../lib/chat/use-page-media";
-import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, readCustomPageValue } from "@ownbot/client-core";
+import { HTML_PAGE_REPLY_INTERVAL_MS, HTML_PAGE_SANDBOX, htmlPageDocument, htmlPagePreviewDocument, readCustomPageValue } from "@ownbot/client-core";
 import { readHtmlPageMessage } from "./html-page-document";
 import { PageReplyContext } from "./page-reply";
 
 const tokens = ["background", "foreground", "card", "card-foreground", "muted", "muted-foreground", "border",
   "primary", "primary-foreground", "accent", "accent-foreground", "ring", "radius", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5"];
 
-function themeCss() {
-  const root = document.documentElement;
-  const style = getComputedStyle(root);
+const appScheme = () => document.documentElement.classList.contains("dark") ? "dark" : "light";
+
+// A browser paints an opaque backdrop behind a frame whose document uses another color scheme than the frame element,
+// so the element, the viewer and the bot's page all take the app's scheme. The important layered value outranks page CSS.
+function themeCss(inline = false) {
+  const style = getComputedStyle(document.documentElement);
   const colors = tokens.map((key) => `--${key}:${style.getPropertyValue(`--${key}`)};`).join("");
-  return `@layer ownbot-base{:root{color-scheme:${root.classList.contains("dark") ? "dark" : "light"};${colors}}}`;
+  return `@layer ownbot-base{:root{color-scheme:${appScheme()} !important;${colors}${inline ? "background:transparent;" : ""}}}`;
 }
 
 function frameKey() {
   const random = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const DEFAULT_PAGE_HEIGHT = 320;
+export const HTML_PREVIEW_HEIGHT = DEFAULT_PAGE_HEIGHT;
+
+function useRemoteFilesInPages() {
+  const botId = useChatBotId();
+  return useBotList().data?.find(({ id }) => id === botId)?.remoteFilesInPages === true;
+}
+
+export function HtmlPreviewFrame({ title, summary, html }: HtmlPagePreview) {
+  const remoteFiles = useRemoteFilesInPages();
+  return <StaticHtmlPreviewFrame title={title} summary={summary} html={html} remoteFiles={remoteFiles} />;
+}
+
+export function StaticHtmlPreviewFrame({ title, summary, html, remoteFiles = false }: HtmlPagePreview & { remoteFiles?: boolean }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [scheme] = useState(appScheme);
+  const srcDoc = useMemo(() => htmlPagePreviewDocument(html, remoteFiles, themeCss(true)), [html, remoteFiles]);
+  const showPage = useCallback(() => {
+    frame.current?.contentWindow?.postMessage({ html: srcDoc, preview: true }, "*");
+  }, [srcDoc]);
+  useEffect(showPage, [showPage]);
+
+  // The script-free preview occupies a fixed height until the final frame can measure its content.
+  return <figure>
+    <div className="w-full" style={{ height: HTML_PREVIEW_HEIGHT }}>
+      <iframe ref={frame} title={title ?? summary ?? "Page preview"} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
+        inert tabIndex={-1} referrerPolicy="no-referrer" {...{ credentialless: "" }} src={`/html-page-viewer.html#${scheme}`}
+        className="pointer-events-none block size-full border-0" style={{ backgroundColor: "transparent", colorScheme: scheme }} />
+    </div>
+    <HtmlPageCaption title={title} />
+  </figure>;
+}
+
+export function HtmlPageCaption({ title }: { title: string | undefined }) {
+  return title ? <figcaption className="mt-1 truncate text-xs text-muted-foreground" title={title}>{title}</figcaption> : null;
 }
 
 type CustomFrame = {
@@ -28,16 +68,21 @@ type CustomFrame = {
   onValue: ((value: A2uiActionValue) => void) | undefined;
 };
 
-export function HtmlFrame({ title, initialHeight, html, revision, visible, fallback, mediaIds, unavailable, large, onReady, custom, onReplySuggested }: {
+export function HtmlFrame({ title, initialHeight, previewHeight, html, revision, visible, fallback, mediaIds, unavailable, inline, describedBy,
+  large, onReady, custom, onReplySuggested }: {
   title: string; initialHeight?: number | undefined; html: string | undefined; visible: boolean; fallback: string;
   mediaIds?: string[] | undefined; unavailable?: boolean; large?: boolean; onReady?: (() => void) | undefined;
+  previewHeight?: number | undefined; inline?: boolean; describedBy?: string;
   revision?: number; custom?: CustomFrame; onReplySuggested?: () => void;
 }) {
-  const botId = useChatBotId();
-  const remoteFilesSetting = useBotList().data?.find(({ id }) => id === botId)?.remoteFilesInPages;
+  const remoteFiles = useRemoteFilesInPages();
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number>();
+  const [scheme] = useState(appScheme);
   const [link, setLink] = useState<string>();
+  // The bar shows above the page, which a tall page may have scrolled out of view.
+  const linkBar = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (link) linkBar.current?.scrollIntoView({ block: "nearest" }); }, [link]);
   const [channel, setChannel] = useState<{ key: string; port: MessagePort }>();
   const media = usePageMedia(mediaIds, visible);
   const pageReply = useContext(PageReplyContext);
@@ -47,11 +92,11 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
     const key = media && frameKey();
     const bridgeKey = frameKey();
     return {
-      html: htmlPageDocument(html, remoteFilesSetting === true, themeCss(), key, bridgeKey, withCustom),
+      html: htmlPageDocument(html, remoteFiles, themeCss(inline), key, bridgeKey, withCustom),
       ...(key && media ? { media: { key, files: media } } : {}),
       bridgeKey,
     };
-  }, [html, revision, remoteFilesSetting, visible, mediaIds, media, withCustom]);
+  }, [html, revision, remoteFiles, visible, mediaIds, media, withCustom, inline]);
 
   useEffect(() => setLink(undefined), [page]);
   // An unloaded page keeps its measured height, so the chat around it does not move.
@@ -88,7 +133,7 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
   const handleReply = useEffectEvent((text: string) => pageReply?.current?.(text, onReplySuggested));
   useLayoutEffect(() => {
     if (!port) return;
-    const updateTheme = () => port.postMessage({ type: "theme", css: themeCss() });
+    const updateTheme = () => port.postMessage({ type: "theme", css: themeCss(inline) });
     const observer = new MutationObserver(updateTheme);
     observer.observe(document.documentElement, { attributeFilter: ["class"] });
     updateTheme();
@@ -121,7 +166,7 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
       port.close();
       cancelAnimationFrame(pending);
     };
-  }, [port]);
+  }, [port, inline]);
   const stateJson = custom && JSON.stringify({ data: custom.data, value: custom.value, editable });
   useEffect(() => {
     if (port && stateJson) port.postMessage(stateJson);
@@ -133,14 +178,16 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
   useEffect(showPage, [showPage]);
 
   return <>
-    {link && <div className="flex flex-wrap items-center gap-3 py-2 pr-10 text-sm">
+    {link && <div ref={linkBar} className="flex flex-wrap items-center gap-3 py-2 pr-10 text-sm">
       <a href={link} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer" className="break-all underline"
         onClick={() => setLink(undefined)}>Open {new URL(link).hostname}</a>
       <button type="button" className="underline" onClick={() => setLink(undefined)}>Dismiss link</button>
     </div>}
-    <div className={large ? "min-h-0 w-full flex-1" : "w-full"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? 320 }}>
-      {page ? <iframe ref={frame} title={title} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
-        referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html" className="block size-full border-0" />
+    <div className={large ? "min-h-0 w-full flex-1" : "w-full"}
+      style={large || unavailable ? undefined : { height: height ?? previewHeight ?? initialHeight ?? DEFAULT_PAGE_HEIGHT }}>
+      {page ? <iframe ref={frame} title={title} aria-describedby={describedBy} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
+        referrerPolicy="no-referrer" {...{ credentialless: "" }} src={`/html-page-viewer.html#${scheme}`} className="block size-full border-0"
+        style={inline ? { backgroundColor: "transparent", colorScheme: scheme } : { colorScheme: scheme }} />
         : <p className="whitespace-pre-wrap break-words text-sm">{fallback}</p>}
     </div>
   </>;

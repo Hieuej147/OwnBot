@@ -28,11 +28,11 @@ function MessageText({ text }: { text: string }) {
  * Bot replies use the chat Markdown renderer and display mentions as @Name. Model-supplied
  * images render as links.
  */
-export function BotMessageText({ text }: { text: string }) {
+export function BotMessageText({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return (
     <div data-message-text className="text-sm break-words">
-      <TextMessagePartProvider text={plainMentionText(text)}>
-        <MarkdownText smooth={false} images="link" />
+      <TextMessagePartProvider text={plainMentionText(text)} isRunning={streaming}>
+        <MarkdownText smooth={false} images="link" interactiveTables />
       </TextMessagePartProvider>
     </div>
   );

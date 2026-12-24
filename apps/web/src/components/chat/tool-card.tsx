@@ -1,5 +1,6 @@
-import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
+import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_WINDOWS_TOOL, USER_COMPUTER_UI_TREE_TOOL, UserComputerUiNodesSchema, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
+import { isPlacedVisual } from "./placed-visual";
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import {
@@ -98,7 +99,8 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
   if (part.type !== "tool-call") return true;
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText }).name;
   return !!(readTaskCreateResult(part) || part.approval || part.interrupt || part.mcp?.app || target === ASK_USER_TOOL ||
-    target === USER_COMPUTER_COMMAND_TOOL || target === USER_COMPUTER_SCREENSHOT_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
+    target === USER_COMPUTER_COMMAND_TOOL || target === USER_COMPUTER_SCREENSHOT_TOOL ||
+    target === USER_COMPUTER_WINDOWS_TOOL || target === USER_COMPUTER_UI_TREE_TOOL || isUserComputerScreenAction(target) || isRichUiTool(target)
     || part.messages?.some((message) => message.status?.type === "requires-action" ||
       (message.role === "assistant" && message.content.some((child) =>
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
@@ -588,6 +590,8 @@ const COMMAND_STATUS_LABELS: Record<SandboxCommandActivity["status"], string> = 
 function screenActionSummary(result: Record<string, unknown> | undefined) {
   const coordinates = textArg(result, "screenCoordinates");
   switch (result?.screenAction) {
+    case "click_element": return "Clicked an app control";
+    case "set_value": return "Set control text";
     case "click": return `Clicked at ${coordinates}`;
     case "type": {
       const count = textArg(result, "characterCount");
@@ -597,6 +601,7 @@ function screenActionSummary(result: Record<string, unknown> | undefined) {
     case "scroll": return `Scrolled at ${coordinates}`;
     case "drag": return `Dragged from ${coordinates?.replace(" → ", " to ")}`;
     case "move_pointer": return `Moved pointer to ${coordinates}`;
+    case "activate_window": return "Brought the window to the front";
     default: return undefined;
   }
 }
@@ -610,7 +615,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const activity = useCommandActivity(part.toolCallId);
   const { name: target, arguments: inputText } = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
-  const screenInput = isUserComputerScreenAction(target);
+  const screenInput = target === USER_COMPUTER_WINDOWS_TOOL || isUserComputerScreenAction(target);
   const outputRunning = activity?.status === "running" && !screenInput && !USER_COMPUTER_FILE_TOOLS.includes(target);
   const waitingOnComputer = (desktopCommand || screenInput) && activity?.status === "waiting" && part.result === undefined;
   const liveError = useLiveToolError(part);
@@ -647,7 +652,10 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const desktopPath = desktopFile ? textArg(commandArgs, "path") ?? (desktopQuery ? "~" : undefined) : undefined;
   const destination = target === "my_computer_move" ? textArg(commandArgs, "target") : undefined;
   const fileResult = USER_COMPUTER_TOOLS.includes(target) ? computerResult(result) : undefined;
-  const screenSummary = screenInput ? screenActionSummary(fileResult) : undefined;
+  const windows = target === USER_COMPUTER_WINDOWS_TOOL ? UserComputerWindowsSchema.safeParse(fileResult?.windows).data : undefined;
+  const controls = target === USER_COMPUTER_UI_TREE_TOOL ? UserComputerUiNodesSchema.safeParse(fileResult?.nodes).data : undefined;
+  const screenSummary = controls ? `Read ${controls.length} app ${controls.length === 1 ? "control" : "controls"}`
+    : screenInput ? screenActionSummary(fileResult) : undefined;
   const message = useAuiState((state) => state.message);
   const turn = useContext(TurnStepsContext)?.byMessage.get(message.id)?.turn;
   const screenRunActive = turn ? turn.running || turn.waiting : message.status?.type === "running";
@@ -696,6 +704,12 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
         {!open && activity?.exitCode != null && <p className="mt-1 text-xs text-muted-foreground">Exit code {activity.exitCode}</p>}
       </div>}
       {screenSummary && <p className="ml-6 text-xs text-muted-foreground">{screenSummary}</p>}
+      {windows && (windows.length === 0
+        ? <p className="ml-6 text-xs text-muted-foreground">No open windows</p>
+        : <ul className="ml-6 list-inside list-disc break-words text-xs text-muted-foreground">
+          {windows.slice(0, 5).map(({ id, title, app }) => <li key={id}><bdi>{title || app || "Untitled window"}</bdi></li>)}
+          {windows.length > 5 && <li>{windows.length - 5} more</li>}
+        </ul>)}
       {screenInput && screenState && <p role="status" className="ml-6 text-xs text-muted-foreground">
         {screenState}{screenState === "Screen control active" && fileResult?.screenReason === "user_takeover_unavailable" && " · Automatic takeover detection unavailable"}
       </p>}
@@ -738,6 +752,12 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
               </li>)}
             </ul>
             </>
+          ) : controls ? (
+            <ul className="mt-1 max-h-40 space-y-1 overflow-auto break-words text-xs">
+              {controls.map(({ element, name, role }) => <li key={element}>
+                {name ? <>{name} <span className="text-muted-foreground">({role})</span></> : role}
+              </li>)}
+            </ul>
           ) : <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">
             {toolResultText(part.result)}
           </pre>}
@@ -755,6 +775,7 @@ function computerResult(value: unknown) {
     bytes?: number; sizeBytes?: number; count?: number; diff?: string; processId?: string; background?: boolean; running?: boolean;
     artifact?: unknown; screenAction?: string; screenCoordinates?: string; screenKeys?: string;
     characterCount?: string; screenState?: string; screenReason?: string; screenOpened?: boolean;
+    windows?: unknown; nodes?: unknown;
   } : undefined;
 }
 
@@ -819,6 +840,8 @@ const FallbackCard: ToolCallMessagePartComponent = (part) => {
   });
   const mcp = mcpToolLabel(target.name);
   const args = argsSummary(target.arguments);
+  // A visual that worked speaks for itself, as part of the answer; running and failed calls keep their step.
+  if (isRichUiTool(target.name) && part.result !== undefined && !part.isError) return null;
   if (target.name === SECRET_REQUEST_TOOL) return <ToolCard part={part} title="Call an API with a saved key"
     summary={<span className="block max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere">{secretRequestSummary(target.arguments)}</span>} showState />;
   if (STEP_LABEL_TOOLS.has(target.name)) return <ToolCard part={part} title={stepLabel(target.name, target.name === part.toolName ? part.args : part.args.arguments)} showState />;
@@ -847,8 +870,12 @@ export const toolCards = {
     web_search: StepCard,
     run_command: StepCard,
     my_computer_screenshot: StepCard,
+    my_computer_windows: StepCard,
+    my_computer_activate_window: StepCard,
     my_computer_click: StepCard,
     my_computer_type: StepCard,
+    my_computer_ui_tree: StepCard,
+    my_computer_set_value: StepCard,
     my_computer_key: StepCard,
     my_computer_scroll: StepCard,
     my_computer_drag: StepCard,
@@ -866,7 +893,9 @@ export const toolCards = {
 
 function ThreadVisual({ data }: { data: unknown }) {
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
-  return <A2uiSurfacePart data={data} threadId={threadId} />;
+  // A visual the answer places at a marker shows there instead.
+  const placed = useAuiState((state) => isPlacedVisual(state.thread.messages, data));
+  return placed ? null : <A2uiSurfacePart data={data} threadId={threadId} />;
 }
 
 function ThreadPlan({ data }: { data: unknown }) {

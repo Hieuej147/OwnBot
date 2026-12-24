@@ -17,6 +17,7 @@ import { type PanelOpenRequest, availablePanelFaces, useSidePanelState } from ".
 import { useComputerPrewarm } from "../../lib/panel/computer-prewarm";
 import { useChatHistory, useDefaultThread } from "../../lib/threads/queries";
 import { useMarkChatUnread } from "../../lib/threads/read-state";
+import { DraftGuard } from "../account/draft-guard";
 import { Avatar } from "../bots/bot-avatar";
 import ExportMenu from "../export/export-menu";
 import { RightPanel } from "../panel/right-panel";
@@ -26,6 +27,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import Chat from "./chat";
 import ChatTabs from "./chat-tabs";
 import ClearContextButton from "./clear-context-button";
+import { OpenFileTabContext } from "./file-tabs-context";
 import VoiceCall from "./voice-call";
 import { useVoiceStatus } from "../../lib/voice/queries";
 
@@ -96,10 +98,12 @@ export default function ChatPane({
   const isMainChat = threadId !== undefined && mainThread.data === threadId;
   const remote = bot.runtime.kind === "agui_remote";
   useComputerPrewarm(bot.id);
-  const availableFaces = availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined, remote });
+  const availableFaces = manager ? availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined, remote }) : [];
 
-  const visiblePanelRequest = remote && (panelRequest?.face === "computer" || panelRequest?.face === "files") ? null : panelRequest;
-  const panel = useSidePanelState(me.data?.id, bot.id, openComputerFromLink && !remote, visiblePanelRequest);
+  const visiblePanelRequest = !manager || (remote && (panelRequest?.face === "computer" || panelRequest?.face === "files")) ? null : panelRequest;
+  const panel = useSidePanelState(me.data?.id, bot.id, manager && openComputerFromLink && !remote, visiblePanelRequest);
+  const hasFileTabs = panel.tabs.some((tab) => typeof tab !== "string");
+  const panelOpen = panel.open && (manager || hasFileTabs);
   const [settingsState, setSettingsState] = useState<{ botId: string; section: BotSection | null; routine?: string | undefined }>({
     botId: bot.id,
     section: panelRequest?.botId === bot.id ? (panelRequest.section ?? null) : null,
@@ -139,69 +143,75 @@ export default function ChatPane({
 
   const profileMotion = motion === "thinking" || motion === "working" ? "idle" : motion;
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <section aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
-          {onOpenSidebar && <IconButton label="Open chats" icon={<IconMenu2 />} onClick={onOpenSidebar} />}
-          <Avatar bot={bot} size="sm" className="size-7" motion={profileMotion} />
-          <div className="min-w-0 grow">
-            <h1 className="truncate text-sm font-medium">{bot.name}</h1>
-            <p className="truncate text-xs text-muted-foreground">{chatTitle ?? "New chat"}</p>
-          </div>
-          {manager && voice.data?.enabled === false && <Link to={settingsPath("voice")} className="shrink-0 text-xs text-muted-foreground underline">Set up voice</Link>}
-          {/* ClearContextButton below is keyed by the same ID; sibling keys must differ. */}
-          <VoiceCall key={"voice-" + threadKey} bot={bot} enabled={voice.data?.enabled === true} />
-          <ExportMenu />
-          {threadId && isMainChat && <ClearContextButton
-            key={threadId} threadId={threadId} disabled={!canClearChatContext(isMainChat, phase !== "idle" || waitingApproval)}
-          />}
-          {threadId && <ChatReadMenu key={`read-${threadId}`} id={threadId} />}
-          {manager && <>
-            <IconButton
-              label={panel.open ? "Close panel" : "Open panel"}
-              icon={<IconLayoutSidebarRight />}
-              aria-expanded={panel.open}
-              onClick={panel.toggleOpen}
-            />
-            <IconButton
-              label="Bot settings"
-              icon={<IconSettings />}
-              onClick={() => {
-                setSettingsState((prev) => ({ ...prev, section: null }));
-                panel.openFace("settings");
-              }}
-            />
-          </>}
-        </header>
-        <ChatTabs bot={bot} activeThreadId={threadId} activeTitle={group?.channelName ? `# ${group.channelName}` : chatTitle} now={now} />
-        {group ? (
-          <div role="note" className="flex items-center gap-2 border-b border-border bg-muted/50 px-4 py-1.5 text-xs">
-            <span className="flex-1">This chat is {bot.name}'s work for the group <span className="font-medium">{group.channelName}</span>. Answers are posted there.</span>
-            <Link to={groupPath(group.channelId)} className="font-medium underline">Open group</Link>
-          </div>
-        ) : null}
-        <Chat bot={bot} motion={profileMotion} threadId={threadId} waitingApproval={waitingApproval} groupChat={!!group} />
-      </section>
-      {manager && <RightPanel
-        bot={bot}
-        motion={motion}
-        availableFaces={availableFaces}
-        open={panel.open}
-        tabs={panel.tabs}
-        active={panel.active}
-        expanded={panel.expanded}
-        onToggleExpanded={panel.toggleExpanded}
-        onSelectFace={panel.selectFace}
-        onOpenFace={panel.openFace}
-        onCloseFace={panel.closeFace}
-        onClosePanel={panel.closePanel}
-        settingsSection={settingsState.section}
-        onSettingsSection={(section) => setSettingsState((prev) => ({ ...prev, section }))}
-        initialRoutine={settingsState.routine}
-        onSaveBot={onSaveBot}
-        onAppearanceChange={onAppearanceChange}
-        onAccountSettings={onAccountSettings}
-      />}
-    </div>
+    <DraftGuard blockNavigation={manager && panelOpen}>
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <section aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
+            {onOpenSidebar && <IconButton label="Open chats" icon={<IconMenu2 />} onClick={onOpenSidebar} />}
+            <Avatar bot={bot} size="sm" className="size-7" motion={profileMotion} />
+            <div className="min-w-0 grow">
+              <h1 className="truncate text-sm font-medium">{bot.name}</h1>
+              <p className="truncate text-xs text-muted-foreground">{chatTitle ?? "New chat"}</p>
+            </div>
+            {manager && voice.data?.enabled === false && <Link to={settingsPath("voice")} className="shrink-0 text-xs text-muted-foreground underline">Set up voice</Link>}
+            {/* ClearContextButton below is keyed by the same ID; sibling keys must differ. */}
+            <VoiceCall key={"voice-" + threadKey} bot={bot} enabled={voice.data?.enabled === true} />
+            <ExportMenu />
+            {threadId && isMainChat && <ClearContextButton
+              key={threadId} threadId={threadId} disabled={!canClearChatContext(isMainChat, phase !== "idle" || waitingApproval)}
+            />}
+            {threadId && <ChatReadMenu key={`read-${threadId}`} id={threadId} />}
+            {(manager || hasFileTabs) && (
+              <IconButton
+                label={panelOpen ? "Close panel" : "Open panel"}
+                icon={<IconLayoutSidebarRight />}
+                aria-expanded={panelOpen}
+                onClick={panel.toggleOpen}
+              />
+            )}
+            {manager && (
+              <IconButton
+                label="Bot settings"
+                icon={<IconSettings />}
+                onClick={() => {
+                  setSettingsState((prev) => ({ ...prev, section: null }));
+                  panel.openFace("settings");
+                }}
+              />
+            )}
+          </header>
+          <ChatTabs bot={bot} activeThreadId={threadId} activeTitle={group?.channelName ? `# ${group.channelName}` : chatTitle} now={now} />
+          {group ? (
+            <div role="note" className="flex items-center gap-2 border-b border-border bg-muted/50 px-4 py-1.5 text-xs">
+              <span className="flex-1">This chat is {bot.name}'s work for the group <span className="font-medium">{group.channelName}</span>. Answers are posted there.</span>
+              <Link to={groupPath(group.channelId)} className="font-medium underline">Open group</Link>
+            </div>
+          ) : null}
+          <OpenFileTabContext.Provider value={panel.openFile}>
+            <Chat bot={bot} motion={profileMotion} threadId={threadId} waitingApproval={waitingApproval} groupChat={!!group} />
+          </OpenFileTabContext.Provider>
+        </section>
+        <RightPanel
+          bot={bot}
+          motion={motion}
+          availableFaces={availableFaces}
+          open={panelOpen}
+          tabs={panel.tabs}
+          active={panel.active}
+          expanded={panel.expanded}
+          onToggleExpanded={panel.toggleExpanded}
+          onSelectTab={panel.selectTab}
+          onOpenFace={panel.openFace}
+          onCloseTab={(id) => panel.closeTab(id, availableFaces)}
+          onClosePanel={panel.closePanel}
+          settingsSection={settingsState.section}
+          onSettingsSection={(section) => setSettingsState((prev) => ({ ...prev, section }))}
+          initialRoutine={settingsState.routine}
+          onSaveBot={onSaveBot}
+          onAppearanceChange={onAppearanceChange}
+          onAccountSettings={onAccountSettings}
+        />
+      </div>
+    </DraftGuard>
   );
 }

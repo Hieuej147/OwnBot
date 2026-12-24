@@ -41,7 +41,7 @@ export function DataTable({ title, columns, rows, renderDetail }: {
             {pinned && renderDetail?.(index)}
           </View>;
           return <Pressable key={column} accessibilityRole="button"
-            accessibilityLabel={`Sort by ${value}${direction ? `, ${direction}` : ""}`}
+            accessibilityLabel={`Sort by ${value || "row name"}${direction ? `, ${direction}` : ""}`}
             className="min-h-12 flex-row items-center justify-between gap-1 border-r border-border p-2 active:opacity-70" style={{ width }} onPress={() => {
               setPage(0);
               setSort(sort?.column !== column ? { column, direction: "ascending" }

@@ -1,0 +1,21 @@
+#!/bin/sh -p
+case "${0##*/}" in
+  bash|jailed-bash) shell=/bin/bash ;;
+  sh|jailed-sh) shell=/bin/sh ;;
+  *) printf '%s\n' 'Unknown jailed shell name' >&2; exit 126 ;;
+esac
+
+# The provider's API keys, config and MCP token belong to the CLI process.
+exec /usr/bin/env -i \
+  HOME=/workspace SHELL="$shell" PATH=/usr/local/bin:/usr/bin:/bin:/workspace/.local/bin \
+  LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}" \
+  TMPDIR=/workspace/.cache/tmp XDG_CACHE_HOME=/workspace/.cache \
+  PYTHONUSERBASE=/workspace/.local PIP_BREAK_SYSTEM_PACKAGES=1 \
+  npm_config_prefix=/workspace/.local npm_config_cache=/workspace/.cache/npm \
+  COREPACK_HOME=/workspace/.cache/corepack UV_CACHE_DIR=/workspace/.cache/uv \
+  SANDBOX_SHELL_ISOLATION="${SANDBOX_SHELL_ISOLATION-best-effort}" \
+  UV_TOOL_DIR=/workspace/.local/share/uv/tools UV_TOOL_BIN_DIR=/workspace/.local/bin \
+  UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python \
+  HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
+  http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" NO_PROXY= no_proxy= \
+  /opt/ownbot/bin/ownbot-jail --write /workspace --write /tmp -- "$shell" "$@"

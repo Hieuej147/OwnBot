@@ -165,7 +165,7 @@ test("keeps Custom inside the viewer and delivers bound data updates without rel
     expect(view.container.querySelector("iframe, script")).toBeNull();
     await settled(() => setNear(true));
     const frame = view.container.querySelector("iframe")!;
-    expect(frame.getAttribute("src")).toBe("/html-page-viewer.html");
+    expect(frame.getAttribute("src")).toBe("/html-page-viewer.html#light");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("srcdoc")).toBeNull();
     const post = vi.spyOn(frame.contentWindow!, "postMessage");
@@ -315,6 +315,53 @@ test("renders all form controls, sends only declared edits, and resets on a new 
     await view.rerender(createElement(SurfaceContent, { surface: { ...surface, revision: 2 }, submitAction }));
     expect(view.container.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("Sculpture");
   } finally { view.unmount(); }
+});
+
+test("updates a computed visual on range input and local Button clicks without requests", async () => {
+  const components = [
+    { id: "root", component: "Column", children: ["rate", "total", "toggle", "items"] },
+    { id: "rate", component: "Slider", label: "Percent", value: { path: "/rate" }, max: 30 },
+    { id: "total", component: "Text", text: { call: "concat", args: { values: ["Total: ", {
+      call: "multiply", args: { a: { path: "/rate" }, b: 2 },
+    }] } } },
+    { id: "toggle", component: "Button", child: "label", action: { functionCall: {
+      call: "setValue", args: { path: "/visible", value: { path: "/all" } },
+    } } },
+    { id: "label", component: "Text", text: "Show all" },
+    { id: "items", component: "List", children: { componentId: "item", path: "/visible" } },
+    { id: "item", component: "Text", text: { path: "" } },
+  ];
+  const data = { rate: 10, visible: ["First item"], all: ["First item", "Second item"] };
+  const initial = composedSurface(components, data);
+  const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(SurfaceContent, { surface: initial, submitAction }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const contents = () => view.container.textContent;
+    expect(contents()).toContain("Total: 20");
+    await type(view.container.querySelector<HTMLInputElement>('input[type="range"]')!, "13");
+    expect(contents()).toContain("Total: 26");
+
+    await view.rerender(createElement(SurfaceContent, { surface: composedSurface(components, data, initial.surfaceId), submitAction }));
+    expect(contents()).toContain("Total: 26");
+    expect(contents()).not.toContain("Second item");
+    act(() => button(view.container, "Show all").click());
+    expect(contents()).toContain("Second item");
+    expect(submitAction).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+
+    const revised = { ...composedSurface(components, { ...data, rate: 5 }, initial.surfaceId), revision: 2 };
+    await view.rerender(createElement(SurfaceContent, { surface: revised }));
+    expect(contents()).toContain("Total: 10");
+    expect(contents()).not.toContain("Second item");
+    act(() => button(view.container, "Show all").click());
+    expect(contents()).toContain("Second item");
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
 });
 
 test("keeps unsent fields that are still valid and uses changed bot values", async () => {
@@ -472,4 +519,23 @@ test("renders a bound composed visual consistently from live, resumed, and store
 
   const reversed = { ...surface, a2ui_operations: [...surface.a2ui_operations].reverse() };
   expect(renderToStaticMarkup(createElement(SurfaceContent, { surface: reversed }))).toContain(surface.summary);
+});
+
+test("a comparison shows the bot's row-label header, and a blank one keeps a named sort button", () => {
+  const table = (data: object) => renderToStaticMarkup(createElement(a2uiRenderers.Table, { component: { data } } as never));
+  const rows = { title: "Ngân sách", columns: ["Dự trù"], items: [{ label: "Ăn trưa", values: ["220.000đ"] }] };
+  const named = table({ ...rows, labelColumn: "Hạng mục" });
+  expect(named).toContain(">Hạng mục<");
+  expect(named).not.toContain("Option");
+  expect(table(rows)).toContain('aria-label="Sort by row name"');
+});
+
+test("a wide visual takes its width from the stylesheet, so it breaks out of the column evenly", async () => {
+  // A w-full utility outranks the component layer: the wide width was lost while its negative margins stayed.
+  const view = await mount(createElement(A2uiSurfacePart, { data: { ...composedSurface([{ id: "root", component: "Text", text: "Wide" }]), width: "full" } }));
+  try {
+    const visual = view.container.querySelector("section")!;
+    expect(visual.dataset.width).toBe("full");
+    expect(visual.classList.contains("w-full")).toBe(false);
+  } finally { view.unmount(); }
 });

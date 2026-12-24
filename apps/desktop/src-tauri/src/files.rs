@@ -45,6 +45,14 @@ pub(crate) enum FileError {
     UserTookOver,
     PortalDenied,
     PortalUnavailable,
+    WindowsUnsupported,
+    WindowNotFound,
+    WindowsFailed,
+    UiTreeOff,
+    UiUnavailable,
+    UiStale,
+    UiActionFailed,
+    PasswordEntry,
 }
 
 impl From<io::Error> for FileError {
@@ -432,6 +440,9 @@ pub(crate) async fn run(
         | Request::Move(_)
         | Request::ScreenCapture { .. }
         | Request::ScreenInput(_)
+        | Request::UiTree(_)
+        | Request::WindowsList(_)
+        | Request::WindowsActivate(_)
         | Request::ScreenWatch { .. }
         | Request::ScreenEnd { .. } => Err(FileError::InvalidData),
         Request::List {

@@ -3,7 +3,8 @@ import { expect, test } from "vitest";
 import {
   USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerHelloSchema, UserComputerToServerSchema,
   UserComputerCommandArgsSchema, UserComputerWorkerRequestSchema, UserComputerRequestSchema, UserComputerFrameSchema,
-  UserComputerSystemInfoSchema,
+  UserComputerSystemInfoSchema, UserComputerScreenClickSchema, UserComputerSetValueSchema,
+  UserComputerUiTreeArgsSchema, usesUserComputerScreenControl,
 } from "./user-computer.ts";
 
 const fixtures = (file: string): unknown => JSON.parse(readFileSync(new URL(`../fixtures/user-computer/${file}.json`, import.meta.url), "utf8"));
@@ -172,4 +173,70 @@ test("bounds screenshot frames and accepts only known session reasons", () => {
     { type: "screen.session", state: "active", reason: "unknown" },
     { type: "screen.session", state: "ended", text: "sample" },
   ]) expect(UserComputerFrameSchema.safeParse(frame).success).toBe(false);
+});
+
+test("validates window requests, approval metadata, and bounded text in window frames", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const grant = { runId: crypto.randomUUID(), botName: "Sample bot", confirm: true };
+  for (const request of [{ type: "windows.list" }, { type: "windows.activate", id }]) {
+    expect(UserComputerWorkerRequestSchema.parse(request)).toEqual(request);
+    expect(UserComputerWorkerRequestSchema.safeParse({ ...request, ...grant }).success).toBe(false);
+    expect(UserComputerRequestSchema.safeParse(request).success).toBe(false);
+    expect(UserComputerRequestSchema.parse({ ...request, ...grant })).toEqual({ ...request, ...grant });
+    expect(UserComputerRequestSchema.safeParse({ ...request, ...grant, extra: true }).success).toBe(false);
+  }
+  expect(UserComputerWorkerRequestSchema.safeParse({ type: "windows.list", monitor: "DP-1" }).success).toBe(false);
+  expect(UserComputerWorkerRequestSchema.safeParse({ type: "windows.activate", id: "bad" }).success).toBe(false);
+  expect(UserComputerFrameSchema.safeParse({ type: "windows.activate", id }).success).toBe(true);
+  const sample = { id, title: "📖".repeat(200), app: "org.kde.kate", monitor: "eDP-1", active: false, minimized: true };
+  expect(UserComputerFrameSchema.safeParse({ type: "windows.list", windows: [sample] }).success).toBe(true);
+  for (const windows of [
+    Array(101).fill(sample), [{ ...sample, title: "📖".repeat(201) }],
+    [{ ...sample, title: "sample\u202e" }], [{ ...sample, title: "sample\u0007" }],
+    [{ ...sample, unknown: true }],
+  ]) expect(UserComputerFrameSchema.safeParse({ type: "windows.list", windows }).success).toBe(false);
+});
+
+test("tree reads take a window or a cursor and only the host can supply the run", () => {
+  const id = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const cursor = "a".repeat(32);
+  for (const args of [{}, { id }, { cursor }]) {
+    expect(UserComputerUiTreeArgsSchema.parse(args)).toEqual(args);
+    const request = { type: "screen.ui_tree", ...args };
+    expect(UserComputerWorkerRequestSchema.parse(request)).toEqual(request);
+    expect(UserComputerWorkerRequestSchema.safeParse({ ...request, runId }).success).toBe(false);
+    expect(UserComputerRequestSchema.parse({ ...request, runId })).toEqual({ ...request, runId });
+    expect(usesUserComputerScreenControl(request)).toBe(false);
+  }
+  expect(UserComputerUiTreeArgsSchema.safeParse({ id, cursor }).success).toBe(false);
+  expect(UserComputerUiTreeArgsSchema.safeParse({ cursor: "0" }).success).toBe(false);
+});
+
+test("element input is distinct from coordinate input and uses the screen control grant", () => {
+  const target = { element: "a".repeat(32), snapshot: "b".repeat(32) };
+  expect(UserComputerScreenClickSchema.parse(target)).toEqual(target);
+  for (const invalid of [{ ...target, x: 0, y: 0 }, { element: target.element }, { ...target, double: true }]) {
+    expect(UserComputerScreenClickSchema.safeParse(invalid).success).toBe(false);
+  }
+  expect(UserComputerSetValueSchema.safeParse({ ...target, text: "\0" }).success).toBe(false);
+  for (const action of [{ kind: "click_element", ...target }, { kind: "set_value", ...target, text: "" }]) {
+    const request = { type: "screen.input", action };
+    expect(usesUserComputerScreenControl(request)).toBe(true);
+    expect(UserComputerWorkerRequestSchema.parse(request)).toEqual(request);
+    expect(UserComputerRequestSchema.safeParse(request).success).toBe(false);
+  }
+});
+
+test("tree frames bound each page and reject non-sanitized data", () => {
+  const node = { element: "a".repeat(32), role: "password text", name: "📖".repeat(200), depth: 32,
+    bounds: { x: -1, y: 0, width: 10, height: 15 }, states: ["focused"], actions: [] };
+  const frame = { type: "screen.ui_tree", snapshot: "b".repeat(32), nextCursor: "c".repeat(32), truncated: false, nodes: [node] };
+  expect(UserComputerFrameSchema.parse(frame)).toEqual(frame);
+  expect(UserComputerFrameSchema.safeParse({ ...frame, nodes: Array(201).fill(node) }).success).toBe(false);
+  for (const bad of [
+    { ...node, depth: 33 }, { ...node, name: "📖".repeat(201) },
+    { ...node, value: "sample\u202e" }, { ...node, description: "sample\u0007" },
+    { ...node, actions: ["click\u2066"] },
+  ]) expect(UserComputerFrameSchema.safeParse({ ...frame, nodes: [bad] }).success).toBe(false);
 });

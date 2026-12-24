@@ -1,11 +1,14 @@
-import type { A2uiRenderNode } from "@ownbot/contracts";
+import Constants from "expo-constants";
+import { videoEmbedUrl } from "@ownbot/client-core";
+import { RichUiLinkUrlSchema, type A2uiRenderNode } from "@ownbot/contracts";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { Icon, type IconName } from "../shared/icon";
 import { ArtifactImage, CatalogBlock } from "./a2ui-blocks";
 import { ActionButton, FormField, useBoundText, useCustomValue } from "./a2ui-form";
 import { HtmlView } from "./html-view";
 import { CodeBlock, Disclosure, WebLink } from "./primitives";
+import { VideoPlayer } from "./video-player";
 import { useVisualScope } from "./visual-scope";
 
 // Tailwind finds only complete class names.
@@ -87,6 +90,16 @@ function CustomBlock({ component, path }: { component: Extract<A2uiRenderNode["c
   </View>;
 }
 
+// Image hosts such as Wikimedia refuse the HTTP client's default user agent.
+const IMAGE_HEADERS = { "User-Agent": `OwnBot/${Constants.expoConfig?.version ?? "unknown"}` };
+
+function LinkedImage({ url, alt }: { url: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <WebLink label={alt || "Open image"} url={url} />;
+  return <Image source={{ uri: url, headers: IMAGE_HEADERS }} accessibilityLabel={alt} accessible accessibilityRole="image"
+    resizeMode="contain" style={{ width: "100%", aspectRatio: 16 / 9, maxHeight: 280 }} onError={() => setFailed(true)} />;
+}
+
 export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: string }) {
   const { component, children } = node;
   const contents = <Children children={children} webUrl={webUrl} />;
@@ -106,11 +119,15 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
       return <BoundText node={{ ...node, component }} />;
     case "Divider":
       return <View className={component.axis === "vertical" ? "min-h-4 w-px bg-border" : "h-px self-stretch bg-border"} />;
-    case "Image":
-      return component.artifactId ? <ArtifactImage id={component.artifactId} alt={component.alt} />
-        : component.url ? <WebLink label={component.alt} url={component.url} /> : null;
+    case "Image": {
+      if (component.artifactId) return <ArtifactImage id={component.artifactId} alt={component.alt} />;
+      const url = RichUiLinkUrlSchema.safeParse(component.url);
+      return url.success ? <LinkedImage key={url.data} url={url.data} alt={component.alt} /> : null;
+    }
     case "Video":
     case "AudioPlayer": {
+      const embed = component.component === "Video" && !component.artifactId && component.url ? videoEmbedUrl(component.url) : undefined;
+      if (embed) return <VideoPlayer embed={embed} url={component.url!} />;
       const label = component.component === "Video" ? "Open video" : "Open audio";
       return <View>
         {component.component === "AudioPlayer" && component.description && <Text className="text-foreground">{component.description}</Text>}

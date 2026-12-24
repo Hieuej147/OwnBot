@@ -25,8 +25,8 @@ export const uiShowHelp = {
     close: { surfaceId: "<surfaceId>", expectedRevision: 2 },
   },
   comparison: {
-    when: "Compare options across shared criteria. People can sort, filter larger tables, and download the matching rows as CSV.",
-    example: { template: "comparison", data: { title: "Opening hours", columns: ["Closes"], items: [{ label: "Library", values: ["18:00"] }] }, summary: "The library closes at 18:00." },
+    when: "Compare options across shared criteria. Name the row-label column with labelColumn in the person's language. People can sort, filter larger tables, and download the matching rows as CSV.",
+    example: { template: "comparison", data: { title: "Opening hours", labelColumn: "Place", columns: ["Closes"], items: [{ label: "Library", values: ["18:00"] }] }, summary: "The library closes at 18:00." },
   },
   stats: {
     when: "Highlight a few standalone metrics.",
@@ -54,11 +54,37 @@ export const uiShowHelp = {
       xLabel: "Visitors", yLabel: "Orders", series: [{ label: "Online", points: [{ x: 80, y: 12 }, { x: 110, y: 18 }] }],
     }),
   },
+  local: {
+    guidance: "Calculated display values use {call, args}. A local Button uses action: {functionCall: {call, args}} and updates the viewer's model on their device. Use literal arguments, {path} bindings, or nested value calls. Write paths are absolute. Use at most six function levels and 200 calls per surface. A bot revision replaces local action edits.",
+    actions: "setValue(path, value), toggle(path), increment(path, by, min?, max?), appendValue(path, value), removeIndex(path, index).",
+    values: "add/subtract/multiply/divide/min/max/equals/greaterThan/lessThan/and/or(a, b), round(value, digits), formatNumber(value, digits?), formatCurrency(value, currency), concat(values), if(condition, then, else), not(value), length(path), sum(path, field?). Use named args and uppercase currency codes.",
+    example: {
+      components: [
+        { id: "root", component: "Column", children: ["rate", "tip", "filter", "items"] },
+        { id: "rate", component: "Slider", label: "Tip percent", value: { path: "/rate" }, max: 30 },
+        { id: "tip", component: "Text", text: { call: "formatCurrency", args: { currency: "USD", value: {
+          call: "divide", args: { a: { call: "multiply", args: { a: { path: "/rate" }, b: { path: "/bill" } } }, b: 100 },
+        } } } },
+        { id: "filter", component: "Button", child: "filter-label", action: { functionCall: {
+          call: "setValue", args: { path: "/visible", value: { call: "if", args: {
+            condition: { call: "equals", args: { a: { call: "length", args: { path: "/visible" } },
+              b: { call: "length", args: { path: "/all" } } } },
+            then: { path: "/included" }, else: { path: "/all" },
+          } } },
+        } } },
+        { id: "filter-label", component: "Text", text: "Toggle items without service" },
+        { id: "items", component: "List", children: { componentId: "item", path: "/visible" } },
+        { id: "item", component: "Text", text: { path: "" } },
+      ],
+      data: { rate: 15, bill: 40, visible: ["Dinner"], included: ["Dinner"], all: ["Dinner", "Takeout"] },
+      summary: "Calculate the tip and filter the bill items.",
+    } satisfies A2uiComposition,
+  },
   composition: {
     guidance: "Send a flat components array with ID root, a data object, and a plain-text summary. Reference children by ID. Use {path: '/key'} to bind data or a relative path such as 'name' within a collection item. Mix catalog and Custom blocks freely. Prefer catalog tables and charts for ordinary data and design Custom blocks when they serve the answer better.",
     layout: "Row children can set weight from 1 to 12 (relative share, default 1). Gap and padding use none, small, medium or large. Rows and grids collapse to the space available.",
     custom: "Use up to 8 Custom instances with title, inline HTML/CSS/JS (64 KiB), optional height (80–2000), and optional literal or bound JSON data. Repeat one Custom via {componentId, path} with a relative data binding for different instances. In the sandbox, window.ownbot.getData() and getValue() read the latest values. Call window.ownbot.onChange((data, value, editable) => render(data)) for initial data and updates, including ui_update, without reloading. For forms, bind value to an existing absolute path and call window.ownbot.setValue(json) with up to 8 KiB of safe JSON. A separate catalog Button must use that path in its action context to submit. The iframe uses the same Remote files in pages setting as html_render.",
-    forms: "Use absolute value bindings to existing data model fields. Place controls outside repeated collections. A Button sends a new structured user message with type a2ui_action, the action name, surface ID, and resolved context. You can answer that message like any chat turn. Include only the fields the action needs. Never request credentials or payment details. Use the dedicated tools for questions that pause a run or for approvals.",
+    forms: "Use absolute value bindings to existing data model fields. Place controls outside repeated collections. A Button with action.event sends a new structured user message with type a2ui_action, the action name, surface ID, and resolved context. You can answer that message like any chat turn. Include only the fields the action needs. Never request credentials or payment details. Use the dedicated tools for questions that pause a run or for approvals.",
     catalog: {
       Column: "children; optional align, justify, gap, wrap and padding",
       Row: "children; optional align, justify, gap and wrap",
@@ -68,7 +94,7 @@ export const uiShowHelp = {
       Text: "text; optional variant (h1–h5, body, caption)",
       Divider: "optional axis (horizontal or vertical)",
       Image: "alt and either an HTTP(S) url or an authorized artifactId",
-      Video: "Either an HTTP(S) url or an authorized video artifactId from this thread",
+      Video: "Either an HTTP(S) url (a video file, or a YouTube or Vimeo link, which plays in their embedded player) or an authorized video artifactId from this thread",
       AudioPlayer: "Either an HTTP(S) url or an authorized audio artifactId from this thread, with optional description",
       Icon: "name (info, star, calendar, chart, map, clock, check, warning, error, user, users, mail, phone, home, search, settings, money, cart, package, truck, file, folder, link, lock, bell, heart)",
       Tabs: "tabs array of {title, child}",
@@ -133,6 +159,48 @@ export const uiShowHelp = {
         ],
         data: { topic: "" },
         summary: "Enter a topic for book suggestions.",
+      },
+    ] satisfies A2uiComposition[],
+  },
+  patterns: {
+    guidance: "Lead with the conclusion in an Alert or h3 Text, then the detail. Pick the recipe that fits the intent and adapt it to the real data. When natural next questions exist, end with up to three borderless Buttons whose label is the question, with action name follow_up and context {question}. The label becomes the person's message.",
+    decision: "Alert with the verdict, Table of the options, Badge on the pick, follow-up Buttons.",
+    howTo: "Steps for the order, a Collapsible per step for detail, Code for commands.",
+    research: "Alert with the answer, Stats for key figures, Table of evidence (claim, source, date), Links to the sources.",
+    status: "Stats grid, Progress, and an Alert for each problem.",
+    progress: "For long work, show Steps and Progress once, then ui_update the same surface as steps finish instead of sending new messages.",
+    media: "Grid of Image, Video, or AudioPlayer blocks, each with a caption Text.",
+    practice: "A ChoicePicker per question and a Check answers Button; explain the results in your reply.",
+    examples: [
+      {
+        components: [
+          { id: "root", component: "Column", children: ["verdict", "options", "pick", "next"] },
+          { id: "verdict", component: "Alert", tone: "success", title: "Pick the Library", text: "It is open latest and has quiet rooms." },
+          { id: "options", component: "Table", data: { path: "/options" } },
+          { id: "pick", component: "Badge", label: "Best for evening study: Library" },
+          { id: "next", component: "Row", wrap: true, children: ["askRooms", "askWeekend"] },
+          { id: "askRooms", component: "Button", variant: "borderless", child: "askRoomsLabel",
+            action: { event: { name: "follow_up", context: { question: "How do I book a quiet room?" } } } },
+          { id: "askRoomsLabel", component: "Text", text: "How do I book a quiet room?" },
+          { id: "askWeekend", component: "Button", variant: "borderless", child: "askWeekendLabel",
+            action: { event: { name: "follow_up", context: { question: "Which one is open on Sunday?" } } } },
+          { id: "askWeekendLabel", component: "Text", text: "Which one is open on Sunday?" },
+        ],
+        data: { options: { title: "Study places", columns: ["Closes", "Quiet rooms"], items: [
+          { label: "Library", values: ["21:00", "Yes"] }, { label: "Café", values: ["18:00", "No"] },
+        ] } },
+        summary: "The library closes at 21:00 and has quiet rooms, so it is the best place for evening study.",
+      },
+      {
+        components: [
+          { id: "root", component: "Column", children: ["overall", "steps"] },
+          { id: "overall", component: "Progress", label: "Moving files", value: { path: "/percent" } },
+          { id: "steps", component: "Steps", items: { path: "/steps" } },
+        ],
+        data: { percent: 50, steps: [
+          { label: "Copy files", status: "done" }, { label: "Check copies", status: "current" }, { label: "Remove originals", status: "todo" },
+        ] },
+        summary: "Files are copied; checking the copies now.",
       },
     ] satisfies A2uiComposition[],
   },

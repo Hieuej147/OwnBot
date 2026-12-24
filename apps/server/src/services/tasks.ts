@@ -1,5 +1,5 @@
 import type { CreateTaskInput, RunScope, TaskActionInput, TaskScope } from "@ownbot/contracts";
-import { applyTaskAction, createTask, getTask, listTasks, listTaskUpdates, listThreadArtifacts, type Db } from "@ownbot/db";
+import { applyTaskAction, createTask, getTask, listTaskFileSummaries, listTasks, listTaskUpdates, listThreadArtifacts, type Db } from "@ownbot/db";
 
 export class TaskError extends Error {
   constructor(readonly code: "not_found" | "task_conflict") {
@@ -16,7 +16,11 @@ export function createTaskService(db: Db, stopLocal?: (scope: RunScope) => void)
 
   return {
     requireTask,
-    list: (userId: string, scope: TaskScope) => listTasks(db, userId, scope),
+    async list(userId: string, scope: TaskScope) {
+      const { tasks } = await listTasks(db, userId, scope);
+      const summaries = await listTaskFileSummaries(db, userId, tasks.map(({ threadId }) => threadId));
+      return { tasks: tasks.map((task) => ({ ...task, fileSummary: summaries.get(task.threadId) ?? { files: [], total: 0 } })) };
+    },
     async create(userId: string, input: CreateTaskInput) {
       const task = await createTask(db, { userId, ...input, botId: input.botId.toLowerCase() });
       if (!task) throw new TaskError("not_found");

@@ -1,7 +1,8 @@
 import { createContext, useContext, useId, useRef, useState, type ReactNode } from "react";
 import {
-  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType, retainA2uiFormEdits,
-  type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiRenderComponent, type A2uiRenderNode,
+  A2uiActionRequestSchema, a2uiActionBindings, a2uiDateInputType, a2uiModelWithEdits, applyA2uiLocalAction,
+  hasA2uiLocalFunctions, readA2uiLocalFormEdits, resolveA2uiLocalComposition, retainA2uiFormEdits,
+  type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiLocalAction, type A2uiRenderComponent, type A2uiRenderNode,
 } from "@ownbot/contracts";
 import { ApiError } from "../../lib/chat/surface-actions";
 
@@ -11,8 +12,9 @@ type Props<Name extends A2uiRenderComponent["component"]> = Omit<A2uiRenderNode,
 export type SubmitSurfaceAction = (request: A2uiActionRequest) => Promise<void>;
 
 const SurfaceFormContext = createContext({
-  values: new Map<string, A2uiActionValue>(), disabled: true,
+  values: new Map<string, A2uiActionValue>(), disabled: true, localDisabled: true, eventDisabled: true,
   update: (_path: string, _value: A2uiActionValue) => {},
+  invoke: (_action: A2uiLocalAction) => {},
   dispatch: (_componentId: string, _actionId: string) => {},
 });
 const fieldClass = "block min-w-0 space-y-1 text-sm wrap-anywhere";
@@ -36,7 +38,7 @@ export function useA2uiCustomValue(path: string | undefined, initialValue: A2uiA
   const form = useContext(SurfaceFormContext);
   return {
     value: path !== undefined && form.values.has(path) ? form.values.get(path) : initialValue,
-    onValue: path === undefined || form.disabled ? undefined : (value: A2uiActionValue) => form.update(path, value),
+    onValue: path === undefined || form.eventDisabled ? undefined : (value: A2uiActionValue) => form.update(path, value),
   };
 }
 
@@ -97,13 +99,18 @@ export const a2uiFormRenderers = {
     </label>;
   },
   Button: ({ component, children }: Props<"Button">) => {
-    const { disabled, dispatch } = useContext(SurfaceFormContext);
+    const { localDisabled, eventDisabled, invoke, dispatch } = useContext(SurfaceFormContext);
+    const { action } = component;
+    const disabled = "functionCall" in action ? localDisabled : eventDisabled;
     const label = children[0]?.component;
     if (label?.component !== "Text") return null;
     const appearance = component.variant === "primary" ? "bg-primary text-primary-foreground"
       : component.variant === "borderless" ? "hover:bg-muted" : "border border-border hover:bg-muted";
     return <button type="button" disabled={disabled} className={`rounded-md px-3 py-1.5 text-sm wrap-anywhere disabled:opacity-50 ${appearance}`}
-      onClick={(event) => { if (event.detail <= 1) dispatch(component.id, component.action.event.name); }}>{label.text}</button>;
+      onClick={(event) => {
+        if ("functionCall" in action) invoke(action.functionCall);
+        else if (event.detail <= 1) dispatch(component.id, action.event.name);
+      }}>{label.text}</button>;
   },
 };
 
@@ -120,19 +127,27 @@ function actionError(error: unknown) {
   }
 }
 
-export function SurfaceComposition({ input, root, children, revision, submitAction }: {
-  input: A2uiComposition; root: A2uiRenderNode; children: ReactNode; revision: number; submitAction: SubmitSurfaceAction | undefined;
+export function SurfaceComposition({ input, root, children, revision, preview, submitAction }: {
+  input: A2uiComposition; root: A2uiRenderNode; children: (root: A2uiRenderNode) => ReactNode;
+  revision: number; preview: boolean; submitAction: SubmitSurfaceAction | undefined;
 }) {
-  const [edits, setEdits] = useState(() => ({ revision, root, values: new Map<string, A2uiActionValue>(), sent: new Set<string>() }));
+  const [edits, setEdits] = useState(() => ({
+    revision, root, values: new Map<string, A2uiActionValue>(), sent: new Set<string>(),
+    localData: undefined as A2uiComposition["data"] | undefined,
+  }));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   let values = edits.values;
   if (edits.revision !== revision) {
     // A sent value stays on screen until the bot's next update, then the bot's data shows.
     values = retainA2uiFormEdits(edits.root, root, new Map([...values].filter(([path]) => !edits.sent.has(path))));
-    setEdits({ revision, root, values, sent: new Set() });
+    setEdits({ revision, root, values, sent: new Set(), localData: undefined });
     setError(undefined);
   }
+  const localData = edits.revision === revision ? edits.localData : undefined;
+  const local = !preview && hasA2uiLocalFunctions(input);
+  const rendered = local ? resolveA2uiLocalComposition(input, localData ?? a2uiModelWithEdits(input.data, values)) ?? root : root;
+  if (localData) values = readA2uiLocalFormEdits(root, rendered, values);
   const inFlight = useRef(false);
   const attempt = useRef<{ payload: string; key: string } | undefined>(undefined);
 
@@ -162,12 +177,21 @@ export function SurfaceComposition({ input, root, children, revision, submitActi
     }
   }
 
-  return <SurfaceFormContext.Provider value={{ values, disabled: !submitAction || pending,
-    update: (path, value) => setEdits((previous) => ({ ...previous, values: new Map(previous.values).set(path, value),
-      sent: new Set([...previous.sent].filter((entry) => entry !== path)) })),
+  return <SurfaceFormContext.Provider value={{
+    values, disabled: (!submitAction && !local) || pending, localDisabled: !local || pending, eventDisabled: !submitAction || pending,
+    update: (path, value) => setEdits((previous) => ({
+      ...previous, values: new Map(previous.values).set(path, value),
+      localData: previous.localData ? a2uiModelWithEdits(previous.localData, new Map([[path, value]])) : undefined,
+      sent: new Set([...previous.sent].filter((entry) => entry !== path)),
+    })),
+    invoke: (action) => setEdits((previous) => {
+      const model = previous.localData ?? a2uiModelWithEdits(input.data, previous.values);
+      const next = applyA2uiLocalAction(action, model);
+      return next === model ? previous : { ...previous, localData: next };
+    }),
     dispatch: (componentId, actionId) => { void dispatch(componentId, actionId); },
   }}>
-    {children}
+    {children(rendered)}
     {pending && <p role="status" className="mt-2 text-sm">Sending to the bot…</p>}
     {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
   </SurfaceFormContext.Provider>;

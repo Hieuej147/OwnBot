@@ -3,6 +3,12 @@
 @import "@fontsource-variable/inter";
 
 @layer components {
+  /* Width lives here, not in a w-full utility: utilities outrank this layer and would undo the wide sizes below. */
+  .a2ui-visual,
+  .html-page-slot {
+    width: 100%;
+  }
+
   .a2ui-grid {
     --a2ui-grid-wide: 1;
     --a2ui-grid-narrow: 1;
@@ -23,6 +29,16 @@
     .a2ui-visual[data-width="full"] {
       width: calc(100cqw - 3rem);
       margin-inline: calc((100% - 100cqw + 3rem) / 2);
+    }
+
+    .html-page-slot:is([data-width="wide"], [data-width="full"]) {
+      --html-page-width: calc(100cqw - 3rem);
+      width: var(--html-page-width);
+      margin-inline: calc((100% - var(--html-page-width)) / 2);
+    }
+
+    .html-page-slot[data-width="wide"] {
+      --html-page-width: min(56rem, 100cqw - 3rem);
     }
   }
 }

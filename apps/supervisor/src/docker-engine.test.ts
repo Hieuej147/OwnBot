@@ -1,6 +1,6 @@
 import type Docker from "dockerode";
 import { expect, test, vi } from "vitest";
-import { createDockerEngine } from "./docker-engine.ts";
+import { createDockerEngine, verifyComputerRuntime } from "./docker-engine.ts";
 import { EngineUnavailableError } from "./engine.ts";
 import { computerSpec, DEFAULT_LIMITS, proxySpec } from "./spec.ts";
 
@@ -13,6 +13,9 @@ test.each([
   { CapAdd: ["SYS_ADMIN"] },
   { Mounts: [{ Type: "bind", Source: "/tmp", Target: "/test" }] },
   { NetworkMode: "host" },
+  { Runtime: undefined },
+  { Runtime: "runsc" },
+  { Runtime: "kata" },
   { SecurityOpt: ["no-new-privileges:true", "seccomp=unconfined"] },
 ])("the managed create path rejects an unsafe runtime configuration (%j)", async (override) => {
   const createContainer = vi.fn();
@@ -29,4 +32,36 @@ test("the managed create path accepts the generated computer and proxy configura
   await engine.createContainer(computerSpec(config, { ownerKey, botId, generation: 1 }));
   await engine.createContainer(proxySpec(config, ownerKey, botId, 1, { revision: 1, hosts: [] }));
   expect(createContainer).toHaveBeenCalledTimes(2);
+});
+
+test("a runsc engine requires runsc for computers and runc for the egress proxy", async () => {
+  const createContainer = vi.fn();
+  const engine = createDockerEngine({ createContainer } as unknown as Docker, undefined, undefined, "runsc");
+  const target = { ownerKey, botId, generation: 1 };
+  const selected = { ...config, runtime: "runsc" } as const;
+  const proxy = proxySpec(selected, ownerKey, botId, 1, { revision: 1, hosts: [] });
+  expect(proxy.body.HostConfig).toHaveProperty("Runtime", "runc");
+  await expect(engine.createContainer(computerSpec(config, target))).rejects.toBeInstanceOf(EngineUnavailableError);
+  await expect(engine.createContainer({
+    ...proxy, body: { ...proxy.body, HostConfig: { ...(proxy.body.HostConfig as object), Runtime: "runsc" } },
+  })).rejects.toBeInstanceOf(EngineUnavailableError);
+  expect(createContainer).not.toHaveBeenCalled();
+  await engine.createContainer(computerSpec(selected, { ...target, proxyAddress: "172.30.0.2" }));
+  await engine.createContainer(proxy);
+  expect(createContainer).toHaveBeenCalledTimes(2);
+});
+
+test("startup queries Docker for runsc only when selected", async () => {
+  const info = vi.fn().mockResolvedValue({ Runtimes: { runsc: { path: "runsc" } } });
+  await expect(verifyComputerRuntime({ info }, "runc")).resolves.toBeUndefined();
+  expect(info).not.toHaveBeenCalled();
+  await expect(verifyComputerRuntime({ info }, "runsc")).resolves.toBeUndefined();
+  expect(info).toHaveBeenCalledTimes(1);
+});
+
+test("startup rejects runsc if Docker has no runtime entry or cannot return info", async () => {
+  const info = vi.fn().mockResolvedValueOnce({ Runtimes: { runc: {} }, DefaultRuntime: "runsc" })
+    .mockRejectedValueOnce(new Error("Docker unavailable"));
+  await expect(verifyComputerRuntime({ info }, "runsc")).rejects.toThrow(/SUPERVISOR_RUNTIME=runsc.*register/);
+  await expect(verifyComputerRuntime({ info }, "runsc")).rejects.toThrow(/SUPERVISOR_RUNTIME=runsc.*docker info failed/);
 });

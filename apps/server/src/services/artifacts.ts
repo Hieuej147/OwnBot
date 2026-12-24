@@ -1,6 +1,6 @@
 import type { ArtifactStore } from "@ownbot/adapter-kit";
-import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactSummarySchema, AttachmentSchema, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, isInlineArtifactMedia } from "@ownbot/contracts";
-import { ArtifactError, type Db, artifactNameAndType, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, getHostOwnerId, isArtifactText, removePendingChatUpload } from "@ownbot/db";
+import { ARTIFACT_INLINE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileTransferIdle, ArtifactMediaTypeSchema, ArtifactNameSchema, ArtifactListSchema, type ArtifactListQuery, ArtifactSummarySchema, AttachmentSchema, CHAT_UPLOAD_OPERATION_PREFIX, ChatUploadConfigSchema, HTML_PAGE_OPERATION_PREFIX, HTML_RENDER_MAX_BYTES, isInlineArtifactMedia } from "@ownbot/contracts";
+import { ArtifactError, type Db, artifactNameAndType, attachmentFromArtifact, chatUploadOperationKey, getAccessibleBot, getArtifact, getHostOwnerId, listLibraryArtifacts, isArtifactText, removePendingChatUpload } from "@ownbot/db";
 import { createArtifactVersion } from "@ownbot/runner/services/artifacts.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { fileContentSafetyHeaders, filePreviewResponse } from "./file-preview.ts";
@@ -35,6 +35,17 @@ const MAX_UPLOADS_IN_FLIGHT = 4;
 
 export class ChatUploadError extends Error {
   constructor(readonly code: "bot_archived" | "invalid_body" | "rate_limit") { super(code); }
+}
+
+type ArtifactRow = NonNullable<Awaited<ReturnType<typeof getArtifact>>>;
+
+function summaryOf(row: ArtifactRow) {
+  const { id, familyId, version, name, mediaType, sizeBytes, sha256, botId, channelId, sourceThreadId, sourceRunId, createdAt } = row;
+  return {
+    id, familyId, version, name, mediaType, sizeBytes, sha256, botId, channelId,
+    source: sourceThreadId && sourceRunId ? { threadId: sourceThreadId, runId: sourceRunId } : null,
+    createdAt: createdAt.toISOString(),
+  };
 }
 
 export function createArtifactService(db: Db, store?: ArtifactStore, operatorMaxBytes = 0, memberMaxBytes = operatorMaxBytes) {
@@ -143,11 +154,16 @@ export function createArtifactService(db: Db, store?: ArtifactStore, operatorMax
     async summary(userId: string, id: string) {
       const { row, blob } = await open(userId, id);
       await blob.stream.cancel();
-      const { id: artifactId, familyId, version, name, mediaType, sizeBytes, sha256, botId, channelId, sourceThreadId, sourceRunId, createdAt } = row;
-      return ArtifactSummarySchema.parse({
-        id: artifactId, familyId, version, name, mediaType, sizeBytes, sha256, botId, channelId,
-        source: sourceThreadId && sourceRunId ? { threadId: sourceThreadId, runId: sourceRunId } : null,
-        createdAt: createdAt.toISOString(),
+      return ArtifactSummarySchema.parse(summaryOf(row));
+    },
+    async list(userId: string, query: ArtifactListQuery) {
+      const rows = await listLibraryArtifacts(db, { userId, ...query });
+      const page = rows.slice(0, query.limit);
+      return ArtifactListSchema.parse({
+        files: page.map((row) => ({
+          ...summaryOf(row), versionCount: row.version, uploaded: row.operationKey.startsWith(CHAT_UPLOAD_OPERATION_PREFIX),
+        })),
+        nextCursor: rows.length > query.limit ? page.at(-1)!.id : null,
       });
     },
     async content(userId: string, id: string, mode: "download" | "inline" | "preview") {

@@ -69,6 +69,13 @@ pub(super) enum Step {
     Pause(u64, u64),
 }
 
+pub(super) fn valid_text(text: &str) -> bool {
+    text.encode_utf16().count() <= 4096
+        && !text
+            .chars()
+            .any(|c| c.is_ascii_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 impl Action {
     pub(super) fn steps(self, geometry: Geometry) -> Result<Vec<Step>, FileError> {
         use Step::{Emit, Move, Pause};
@@ -83,6 +90,9 @@ impl Action {
         let set = |held, pressed| Emit(Event::Set(held, pressed));
         let mut steps = Vec::new();
         match self {
+            Self::ClickElement { .. } | Self::SetValue { .. } => {
+                return Err(FileError::InvalidData)
+            }
             Self::Click {
                 x,
                 y,
@@ -134,12 +144,7 @@ impl Action {
                 ]);
             }
             Self::Type { text } => {
-                if text.is_empty()
-                    || text.encode_utf16().count() > 4096
-                    || text
-                        .chars()
-                        .any(|c| c.is_ascii_control() && !matches!(c, '\n' | '\r' | '\t'))
-                {
+                if text.is_empty() || !valid_text(&text) {
                     return Err(FileError::InvalidData);
                 }
                 for (index, c) in text.chars().enumerate() {

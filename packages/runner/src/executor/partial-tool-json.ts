@@ -60,6 +60,24 @@ export class PartialToolJson {
     return value;
   }
 
+  /** Decodes a string prefix through the last complete escape, including in an open object. */
+  string(path: readonly string[]): string | undefined {
+    const value = this.field(path);
+    if (value !== undefined) return typeof value === "string" ? value : undefined;
+    const parent = this.stack.at(-1);
+    if (!this.token?.string || parent?.state !== "value" || parent.key !== path.at(-1) ||
+      parent.value !== this.field(path.slice(0, -1), true)) return;
+
+    let raw = this.token.chunks.join("");
+    const end = /u[\da-f]{0,3}$/i.exec(raw)?.index ?? raw.length;
+    let start = end;
+    while (raw[start - 1] === "\\") start--;
+    if ((end - start) % 2 === 1) raw = raw.slice(0, end - 1);
+    const decoded: string = JSON.parse(raw + '"');
+    // A Unicode escape or a provider delta can end between the two UTF-16 code units.
+    return decoded.replace(/[\uD800-\uDBFF]$/u, "");
+  }
+
   /** Includes closed values along the open branch without exposing an unfinished token. */
   partial(path: readonly (string | number)[]): unknown {
     const value = this.field(path, true);

@@ -95,3 +95,20 @@ test("Codex gets connector tools without its reserved mcp__ prefix, and a call r
   expect(call).toHaveBeenCalledExactlyOnceWith("mcp__docs__search", { q: "tea" });
   expect(sent.find(({ id, method }) => id === "call-1" && !method)?.result).toMatchObject({ success: true });
 });
+
+test("Codex separates reasoning summary parts so their headings do not run together", async () => {
+  const { run, events } = await openCodex((send) => {
+    const summary = (itemId: string, summaryIndex: number, delta: string) => send({ method: "item/reasoning/summaryTextDelta",
+      params: { threadId: "thread", turnId: "turn", itemId, summaryIndex, delta } });
+    summary("r1", 0, "**Setting up workbook**");
+    summary("r1", 0, " now");
+    summary("r1", 1, "**Preparing data**");
+    summary("r2", 0, "**Checking totals**");
+    send({ method: "turn/completed", params: { threadId: "thread", turn: { id: "turn", status: "completed" } } });
+  });
+  await run();
+  expect(events.filter(({ type }) => type === "reasoning")).toEqual([
+    { type: "reasoning", delta: "**Setting up workbook**" }, { type: "reasoning", delta: " now" },
+    { type: "reasoning", delta: "\n\n**Preparing data**" }, { type: "reasoning", delta: "\n\n**Checking totals**" },
+  ]);
+});

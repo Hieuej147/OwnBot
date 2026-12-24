@@ -20,6 +20,7 @@ mod tray;
 mod ui;
 mod updates;
 mod window;
+mod windows;
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},

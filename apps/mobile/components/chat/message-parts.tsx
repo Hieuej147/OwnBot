@@ -1,6 +1,6 @@
 import type { ToolCallMessagePart } from "@assistant-ui/react-native";
 import { readTaskCreateResult } from "@ownbot/client-core";
-import { readA2uiActionLabel, stepLabel } from "@ownbot/contracts";
+import { readA2uiActionLabel, splitVisualMarkers, stepLabel, stripVisualMarkers } from "@ownbot/contracts";
 import { lazy, memo, Suspense, useCallback, useMemo, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TranscriptViewport } from "../../lib/chat/viewport";
@@ -73,10 +73,12 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
     return [message.role === "user" ? readA2uiActionLabel(part.text) ?? part.text : part.text];
   }), [message.content, message.role]);
   const openMenu = useMessageMenu();
-  const showMenu = useCallback(() => openMenu(message.id, paragraphs.join("\n\n")), [message.id, openMenu, paragraphs]);
+  const showMenu = useCallback(() => openMenu(message.id, stripVisualMarkers(paragraphs.join("\n\n"))), [message.id, openMenu, paragraphs]);
   if (message.role === "system" || (!plan && !paragraphs.length && !steps.length && !surfaces.length && !attachments.length && !tasks.length)) return null;
   const user = message.role === "user";
-  const animate = !reduceMotion && message.role === "assistant" && message.status.type === "running";
+  const streaming = message.role === "assistant" && message.status.type === "running";
+  const placed = new Map(surfaces.filter((surface) => surface.placed).map((surface) => [surface.id.toLowerCase(), surface]));
+  const loose = placed.size ? surfaces.filter((surface) => !surface.placed) : surfaces;
   return <View testID={`message-${message.id}`} className={user ? "my-1.5 max-w-[82%] gap-2 self-end rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5" : "gap-2 py-2"}>
     {plan && <PlanCard plan={plan} />}
     {tasks.map(({ callId, id }) => <ChatTaskCard key={callId} id={id} historical={historical} />)}
@@ -87,10 +89,18 @@ export const MessageRow = memo(function MessageRow({ row, forms, viewport, threa
     </Disclosure>}
     {user ? paragraphs.map((text, index) => <Text key={index} onLongPress={showMenu} accessibilityActions={menuActions}
       onAccessibilityAction={showMenu} className="text-base text-foreground">{text}</Text>)
-      : paragraphs.map((text, index) => <Pressable key={index} accessible={false} onLongPress={showMenu}>
-        <BotMarkdown text={text} copyMessage={showMenu} menuLabel="Message options" animate={animate} />
-      </Pressable>)}
-    {!historical && surfaces.length > 0 && <MessageSurfaces surfaces={surfaces} forms={forms} viewport={viewport} threadId={threadId}
+      : paragraphs.flatMap((text, index) => splitVisualMarkers(text, { streaming }).map((piece, at) => {
+        // A visual the bot placed sits between the parts of its answer.
+        if (piece.kind === "visual") {
+          const surface = placed.get(piece.surfaceId);
+          return surface && !historical ? <MessageSurfaces key={`${index}-${piece.surfaceId}`} surfaces={[surface]} forms={forms}
+            viewport={viewport} threadId={threadId} messageId={message.id} /> : null;
+        }
+        return <Pressable key={`${index}-${at}`} accessible={false} onLongPress={showMenu}>
+          <BotMarkdown text={piece.text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
+        </Pressable>;
+      }))}
+    {!historical && loose.length > 0 && <MessageSurfaces surfaces={loose} forms={forms} viewport={viewport} threadId={threadId}
       messageId={message.id} />}
     {attachments.length > 0 && <Attachments files={attachments} />}
     <ReactionPills messageId={message.id} />

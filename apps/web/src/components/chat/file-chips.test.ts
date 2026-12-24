@@ -3,6 +3,7 @@ import { FILE_PREVIEW_SIZE_HEADER, FILE_PREVIEW_TEXT_BYTES, FILE_PREVIEW_TYPE_HE
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { button, click, mount, settled, type Mounted } from "../bots/connectors/test-dom.ts";
 import FileChips from "./file-chips.tsx";
+import { OpenFileTabContext } from "./file-tabs-context.ts";
 
 let view: Mounted | undefined;
 beforeEach(() => {
@@ -74,10 +75,13 @@ test("releases the image Blob URL when the preview close button is used", async 
   vi.stubGlobal("fetch", vi.fn(async () => previewResponse("image/png", bytes)));
   const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
   const revoke = vi.spyOn(URL, "revokeObjectURL");
-  view = await mount(createElement(FileChips, { inlineImages: true, attachments: [
-    { artifactId: id, name: "Photo.png", mediaType: "image/png", sizeBytes: bytes.length },
-  ] }));
+  const openFile = vi.fn();
+  view = await mount(createElement(OpenFileTabContext.Provider, { value: openFile },
+    createElement(FileChips, { inlineImages: true, attachments: [
+      { artifactId: id, name: "Photo.png", mediaType: "image/png", sizeBytes: bytes.length },
+    ] })));
   await click(button(view.container, "Enlarge Photo.png"));
+  expect(openFile).not.toHaveBeenCalled();
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog.querySelector("img")?.getAttribute("src")).toBe("blob:preview");
   expect(create).toHaveBeenCalledOnce();

@@ -1,4 +1,4 @@
-import { taskPath } from "../../app/routes";
+import { paths, taskPath } from "../../app/routes";
 import { useState, type ReactNode } from "react";
 import { Link, NavLink } from "react-router-dom";
 import { IconPlus, IconRobot, IconUsersGroup, IconX } from "@tabler/icons-react";
@@ -84,6 +84,7 @@ export default function AppSidebar(props: AppSidebarProps) {
           <nav aria-label="Workspace" className="flex gap-2 px-2 pb-3 text-sm font-medium">
             <Link to={props.homeHref} onClick={onNavigate} className="rounded-md px-2 py-1 hover:bg-foreground/5">Chats</Link>
             <NavLink to={taskPath()} onClick={onNavigate} className="rounded-md px-2 py-1 hover:bg-foreground/5 aria-[current=page]:bg-foreground/5">Tasks</NavLink>
+            <NavLink to={paths.files} onClick={onNavigate} className="rounded-md px-2 py-1 hover:bg-foreground/5 aria-[current=page]:bg-foreground/5">Files</NavLink>
           </nav>
           <nav aria-label="Bots" className="flex flex-col gap-px pb-2">
             <h2 className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">Bots</h2>

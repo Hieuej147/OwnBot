@@ -3,15 +3,19 @@ import { createElement, useState } from "react";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
 import { createMemoryRouter, Outlet, Route, RouterProvider, createRoutesFromElements } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ComputerPanelStatus } from "@ownbot/contracts";
+import { FILE_PREVIEW_SIZE_HEADER, FILE_PREVIEW_TYPE_HEADER, type Attachment, type ComputerPanelStatus } from "@ownbot/contracts";
 import type { Bot } from "../../api/bots";
 import { paths, readShellUrl } from "../../app/routes";
 import type { AppFrame } from "../../app/use-app-frame";
 import { useShellNavigation } from "../../app/use-shell-navigation";
+import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { computerStatusKey } from "../../lib/panel/computer-queries";
-import { availablePanelFaces } from "../../lib/panel/side-panel-state";
+import { availablePanelFaces, panelTabId } from "../../lib/panel/side-panel-state";
 import BotPage from "../../pages/bots/bot-page";
 import ChatPage from "../../pages/chat/chat-page";
+import { DraftGuard } from "../account/draft-guard";
+import ChatPane from "../chat/chat-pane";
+import FileChips from "../chat/file-chips";
 import { TooltipProvider } from "../ui/tooltip";
 import { RightPanel, type RightPanelProps } from "./right-panel";
 
@@ -20,55 +24,29 @@ vi.mock("../bots/avatar-studio", () => ({ default: () => createElement("p", null
 vi.mock("../chat/chat-workspace", () => ({
   default: ({ children }: { children: React.ReactNode }) => createElement("div", { "data-testid": "chat-workspace" }, children),
 }));
-vi.mock("../chat/chat-pane", async () => {
-  const { useSidePanelState } = await import("../../lib/panel/side-panel-state");
-  return {
-    default: ({
-      bot,
-      panelRequest,
-      onSaveBot,
-      onAppearanceChange,
-      onAccountSettings,
-    }: {
-      bot: Bot;
-      panelRequest?: import("../../lib/panel/side-panel-state").PanelOpenRequest | null;
-      onSaveBot: AppFrame["saveBot"] extends (id: string, patch: infer P) => Promise<void> ? (patch: P) => Promise<void> : never;
-      onAppearanceChange: AppFrame["changeBotAppearance"] extends (id: string, patch: infer P) => Promise<void> ? (patch: P) => Promise<void> : never;
-      onAccountSettings: (section: "general" | "connections" | "secrets") => void;
-    }) => {
-      const panel = useSidePanelState("user-1", bot.id, false, panelRequest);
-      const [section, setSection] = useState(panelRequest?.botId === bot.id ? (panelRequest.section ?? null) : null);
-      return createElement(
-        "div",
-        { "data-testid": "chat-pane" },
-        createElement("span", null, `Chat:${bot.name}`),
-        createElement(RightPanel, {
-          bot,
-          motion: "idle",
-          availableFaces: ["computer", "files", "routines", "settings"],
-          open: panel.open,
-          tabs: panel.tabs,
-          active: panel.active,
-          expanded: panel.expanded,
-          onToggleExpanded: panel.toggleExpanded,
-          onSelectFace: panel.selectFace,
-          onOpenFace: panel.openFace,
-          onCloseFace: panel.closeFace,
-          onClosePanel: panel.closePanel,
-          settingsSection: section,
-          onSettingsSection: setSection,
-          initialRoutine: panelRequest?.routine,
-          onSaveBot,
-          onAppearanceChange,
-          onAccountSettings,
-        }),
-      );
-    },
-  };
-});
+vi.mock("@assistant-ui/react", async (original) => ({
+  ...await original<typeof import("@assistant-ui/react")>(),
+  useAuiState: (select: (state: { threadListItem: { title: string; id: string }; thread: { isRunning: boolean; messages: [] } }) => unknown) =>
+    select({ threadListItem: { title: "Main", id: "chat" }, thread: { isRunning: false, messages: [] } }),
+}));
+vi.mock("../chat/chat", () => ({
+  default: () => createElement(FileChips, { attachments: [report, notes] }),
+}));
+vi.mock("../chat/chat-tabs", () => ({ default: () => null }));
+vi.mock("../chat/voice-call", () => ({ default: () => null }));
+vi.mock("../export/export-menu", () => ({ default: () => null }));
+vi.mock("../../lib/panel/computer-prewarm", () => ({ useComputerPrewarm: () => {} }));
 
 notifyManager.setScheduler(queueMicrotask);
 const botId = "33333333-3333-4333-8333-333333333333";
+const threadId = "44444444-4444-4444-8444-444444444444";
+const userId = "55555555-5555-4555-8555-555555555555";
+const report: Attachment = {
+  artifactId: "11111111-1111-4111-8111-111111111111", name: "Report.txt", mediaType: "text/plain", sizeBytes: 12,
+};
+const notes: Attachment = {
+  artifactId: "22222222-2222-4222-8222-222222222222", name: "Notes.txt", mediaType: "text/plain", sizeBytes: 12,
+};
 const bot: Bot = {
   id: botId,
   name: "Assistant",
@@ -89,6 +67,8 @@ const bot: Bot = {
 };
 
 let mobileMatches = false;
+let role: "owner" | "member";
+let groupChat: boolean;
 let computerStatus: ComputerPanelStatus;
 let mounted: Mounted | undefined;
 let client: QueryClient;
@@ -96,6 +76,8 @@ let client: QueryClient;
 beforeEach(() => {
   window.localStorage.clear();
   mobileMatches = false;
+  role = "owner";
+  groupChat = false;
   computerStatus = { state: "off" };
   for (const key of ["Node", "NodeFilter", "Element", "Event", "CustomEvent", "MutationObserver", "HTMLInputElement"] as const) {
     vi.stubGlobal(key, window[key]);
@@ -113,12 +95,17 @@ beforeEach(() => {
       removeEventListener() {},
     }),
   });
-  const threadId = "44444444-4444-4444-8444-444444444444";
   const thread = { id: threadId, botId, title: "Main", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", archivedAt: null };
   vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
     const text = String(url);
+    if (text.endsWith("/content?preview=1")) return new Response("Preview text", { headers: {
+      [FILE_PREVIEW_TYPE_HEADER]: "text/plain", [FILE_PREVIEW_SIZE_HEADER]: "12", "content-length": "12",
+    } });
     if (text.endsWith("/api/me")) return {
-      ok: true, status: 200, json: async () => ({ user: { id: "11111111-1111-4111-8111-111111111111", email: "owner@example.com", name: null, role: "owner" } }),
+      ok: true, status: 200, json: async () => ({ user: { id: userId, email: "user@example.com", name: null, role }, timezone: "UTC" }),
+    } as Response;
+    if (text.endsWith(`/channels/execution-threads/${threadId}`)) return {
+      ok: true, status: 200, json: async () => groupChat ? { channelId: threadId, channelName: "Project", botId } : null,
     } as Response;
     if (text.endsWith(`/bots/${botId}/threads/inbox`)) return { ok: true, status: 200, json: async () => ({ thread }) } as Response;
     if (text.endsWith(`/threads/${threadId}`)) return { ok: true, status: 200, json: async () => ({ thread }) } as Response;
@@ -161,7 +148,8 @@ afterEach(async () => {
 async function show(element: ReturnType<typeof createElement>, cachedStatus?: ComputerPanelStatus) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (cachedStatus) client.setQueryData(computerStatusKey(botId), cachedStatus);
-  mounted = await mount(createElement(QueryClientProvider, { client }, createElement(TooltipProvider, null, element)));
+  mounted = await mount(createElement(QueryClientProvider, { client }, createElement(TooltipProvider, null,
+    createElement(RunErrorProvider, { store: createRunErrorStore(), children: element }))));
   return document.body;
 }
 
@@ -172,7 +160,7 @@ function PanelHarness(props: Partial<RightPanelProps>) {
   const [expanded, setExpanded] = useState(false);
   const [section, setSection] = useState<RightPanelProps["settingsSection"]>(props.settingsSection ?? null);
 
-  return createElement(RightPanel, {
+  return createElement(DraftGuard, { blockNavigation: open, children: createElement(RightPanel, {
     ...props,
     bot: props.bot ?? bot,
     motion: "idle",
@@ -182,16 +170,16 @@ function PanelHarness(props: Partial<RightPanelProps>) {
     active,
     expanded,
     onToggleExpanded: () => setExpanded((value) => !value),
-    onSelectFace: (face) => setActive(face),
+    onSelectTab: setActive,
     onOpenFace: (face) => {
       setTabs((prev) => (prev.includes(face) ? prev : [...prev, face]));
       setActive(face);
       setOpen(true);
     },
-    onCloseFace: (face) => {
+    onCloseTab: (id) => {
       setTabs((prev) => {
-        const next = prev.filter((item) => item !== face);
-        if (active === face) setActive(next[0] ?? null);
+        const next = prev.filter((item) => panelTabId(item) !== id);
+        if (active === id) setActive(next[0] ? panelTabId(next[0]) : null);
         return next;
       });
     },
@@ -201,8 +189,94 @@ function PanelHarness(props: Partial<RightPanelProps>) {
     onSaveBot: async () => {},
     onAppearanceChange: async () => {},
     onAccountSettings: () => {},
-  });
+  }) });
 }
+
+function chatPane(currentBot = bot) {
+  const router = createMemoryRouter([{
+    path: "*",
+    element: createElement(ChatPane, {
+      bot: currentBot, threadId, now: 0, openComputerFromLink: false, motion: "idle",
+      onSaveBot: async () => {}, onAppearanceChange: async () => {}, onAccountSettings: () => {},
+      onRunActivity: () => {}, onApprovalAnswered: () => {}, onRunCompleted: () => {}, onRunFinished: () => {},
+    }),
+  }]);
+  return createElement(RouterProvider, { router });
+}
+
+test("chips open and refocus distinct file tabs beside fixed faces, with keyboard selection and download", async () => {
+  window.localStorage.setItem(`ownbot.side-panel.v1:${userId}:${botId}`, JSON.stringify({
+    open: true, tabs: ["settings"], active: "settings",
+  }));
+  const body = await show(chatPane());
+  await click(button(body, "Preview Report.txt"));
+  const preview = body.querySelector('[role="tabpanel"]')!;
+  expect(body.querySelector('[role="dialog"]')).toBeNull();
+  expect(preview.querySelector("h2")?.textContent).toBe(report.name);
+  expect(preview.querySelector("pre")?.textContent).toBe("Preview text");
+  expect(preview.textContent).toContain("12 B");
+  expect(preview.querySelector("a[download]")?.getAttribute("href")).toBe(`/api/artifacts/${report.artifactId}/content`);
+  expect(button(body, report.name).title).toBe(report.name);
+  expect(button(body, report.name).getAttribute("aria-selected")).toBe("true");
+
+  await click(button(body, "Preview Notes.txt"));
+  expect(button(body, notes.name).getAttribute("aria-selected")).toBe("true");
+  await click(button(body, "Preview Report.txt"));
+  expect(body.querySelectorAll('[role="tab"]')).toHaveLength(3);
+  expect(button(body, report.name).getAttribute("aria-selected")).toBe("true");
+
+  await settled(() => button(body, report.name).dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+  expect(button(body, "Agent settings").getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(button(body, "Agent settings"));
+  await click(button(body, "Close Notes.txt"));
+  await click(button(body, "Close Report.txt"));
+  expect(body.querySelectorAll('[role="tab"]')).toHaveLength(1);
+  expect(button(body, "Agent settings").getAttribute("aria-selected")).toBe("true");
+});
+
+test("a chip opens the mobile sheet with no fixed faces, and closing the last tab dismisses it", async () => {
+  mobileMatches = true;
+  role = "member";
+  const body = await show(chatPane());
+  await click(button(body, "Preview Report.txt"));
+  const sheet = body.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+  expect(sheet.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(report.name);
+  expect(sheet.querySelector('[role="tabpanel"] pre')?.textContent).toBe("Preview text");
+  expect(sheet.querySelector('button[aria-label="Add panel"]')).toBeNull();
+  await click(button(sheet, "Close Report.txt"));
+  expect(body.querySelector('[data-slot="sheet-content"]')).toBeNull();
+});
+
+test("opening a file from the chat respects unsaved settings", async () => {
+  const body = await show(chatPane());
+  await click(button(body, "Bot settings"));
+  const general = body.querySelector<HTMLElement>('aside[aria-label="Right panel"]')!;
+  const item = [...general.querySelectorAll("button")].find((candidate) => candidate.textContent?.startsWith("General"))!;
+  await click(item);
+  await type(field(body, "Name"), "Unsaved name");
+
+  await click(button(body, "Preview Report.txt"));
+  expect(body.textContent).toContain("Discard unsaved changes?");
+  await click(button(body, "Keep editing"));
+  expect(field<HTMLInputElement>(body, "Name").value).toBe("Unsaved name");
+
+  await click(button(body, "Preview Report.txt"));
+  await click(button(body, "Discard changes"));
+  expect(button(body, report.name).getAttribute("aria-selected")).toBe("true");
+});
+
+test.each(["group", "remote"])("a %s chat opens a file with the computer faces unavailable", async (kind) => {
+  groupChat = kind === "group";
+  const currentBot: Bot = groupChat ? bot : { ...bot, runtime: { kind: "agui_remote", endpointUrl: "https://agent.example" } };
+  const body = await show(chatPane(currentBot));
+  if (groupChat) expect(body.querySelector('[role="note"]')?.textContent).toContain("Project");
+  await click(button(body, "Preview Report.txt"));
+  expect(body.querySelector('[role="tabpanel"] pre')?.textContent).toBe("Preview text");
+  await click(button(body, "Add panel"));
+  const menu = body.querySelector('[data-slot="dropdown-menu-content"]')!;
+  expect(menu.textContent).toContain("Agent settings");
+  expect(menu.textContent).not.toMatch(/Computer|Files/);
+});
 
 test("+ menu only lists available unopened faces and hides when all are open", async () => {
   const router = createMemoryRouter(
@@ -366,7 +440,31 @@ test("the bot settings route opens the right panel on that section instead of a 
   const body = await show(createElement(RouterProvider, { router }));
   await settled(() => {});
   await settled(() => {});
-  expect(body.querySelector('[data-testid="chat-pane"]')).toBeTruthy();
+  expect(body.querySelector('section[aria-label="Chat"]')).toBeTruthy();
   expect(body.querySelector('aside[aria-label="Right panel"]')?.textContent).toContain("Sandbox");
   expect(body.textContent).toContain("Website logins");
+});
+
+test("the panel edge resizes the panel within the room beside the chat and keeps the width", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1400);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return { width: Number.parseFloat(this.style.width) || 480 } as DOMRect;
+  });
+  const router = () => createMemoryRouter([{ path: "*", element: createElement(PanelHarness, {}) }], { initialEntries: ["/"] });
+  let body = await show(createElement(RouterProvider, { router: router() }));
+  const panel = () => body.querySelector<HTMLElement>("aside[aria-label=\"Right panel\"]")!;
+  const press = (key: string) => settled(() => body.querySelector("[aria-label=\"Resize panel\"]")!
+    .dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true })));
+  await press("ArrowLeft");
+  expect(panel().style.width).toBe("512px");
+  await press("End");
+  expect(panel().style.width).toBe("1040px");
+  await press("Home");
+  expect(panel().style.width).toBe("320px");
+  await press("ArrowLeft");
+  mounted?.unmount();
+  body = await show(createElement(RouterProvider, { router: router() }));
+  expect(panel().style.width).toBe("352px");
+  await click(button(body, "Expand panel"));
+  expect(body.querySelector("[aria-label=\"Resize panel\"]")).toBeNull();
 });

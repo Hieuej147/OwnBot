@@ -1,0 +1,1 @@
+CREATE INDEX "artifacts_source_thread_idx" ON "artifacts" USING btree ("user_id","source_thread_id");

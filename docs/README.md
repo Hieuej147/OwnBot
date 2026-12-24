@@ -11,6 +11,7 @@
 | [Memory and skills](memory-and-skills.md) | Save facts, import skills, and choose revisions. |
 | [Groups](groups.md) | Assign work and keep context in a group. |
 | [Tasks](tasks.md) | Start work with its own chat, follow progress, and review results. |
+| [Files](files.md) | Find, preview, and download files from bots and chats. |
 | [Routines](routines.md) | Schedule work and run bots on verified events. |
 | [Approvals and boundaries](approvals-and-boundaries.md) | Control actions and inspect decisions in the audit trail. |
 | [Integrations](integrations.md) | Connect MCP and Composio and grant tools. |

@@ -1,5 +1,5 @@
-import { isInlineArtifactMedia } from "@ownbot/contracts";
-import { apiFetch, getApiClientConfig, resolveUrl } from "./client";
+import { ArtifactListSchema, isInlineArtifactMedia } from "@ownbot/contracts";
+import { apiFetch, apiJson, getApiClientConfig, resolveUrl } from "./client";
 
 const contentPath = (id: string) => `/api/artifacts/${encodeURIComponent(id)}/content`;
 
@@ -23,4 +23,12 @@ export async function loadPageMedia(ids: readonly string[], signal: AbortSignal)
     return [];
   }));
   return Object.fromEntries(entries.flat());
+}
+
+/** One page of the file library, newest first. */
+export async function listLibraryFiles(input: { cursor?: string; botId?: string; madeByBots: boolean }) {
+  const query = new URLSearchParams({ madeByBots: String(input.madeByBots) });
+  if (input.cursor) query.set("cursor", input.cursor);
+  if (input.botId) query.set("botId", input.botId);
+  return ArtifactListSchema.parse(await apiJson<unknown>(`/api/artifacts?${query}`));
 }

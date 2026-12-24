@@ -1,6 +1,6 @@
 [package]
 name = "ownbot-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "OwnBot desktop client"
 license = "MIT"
 edition = "2021"
@@ -27,6 +27,9 @@ tauri-plugin-dialog = "=2.9.0"
 keyring-core = "=1.1.0"
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["rt-tokio-crypto-rust"] }
 ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "screenshot", "screencast", "remote_desktop"] }
+# AT-SPI accessibility tree for bots that read app controls (K4). Apache-2.0 OR MIT, released 2026-05-06.
+atspi = { version = "=0.30.0", default-features = false, features = ["proxies", "wrappers", "tokio"] }
+atspi-connection = { version = "=0.14.0", default-features = false, features = ["wrappers"] }
 wayland-client = "=0.31.15"
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }

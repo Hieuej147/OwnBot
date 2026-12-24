@@ -1,4 +1,5 @@
 import TasksPage, { TaskPage } from "./pages/tasks/tasks-page";
+import FilesPage from "./pages/files/files-page";
 import { lazy, Suspense } from "react";
 import { createBrowserRouter, Navigate, Outlet, Route, RouterProvider, createRoutesFromElements, useLocation } from "react-router-dom";
 import { legacyRedirect, paths, readTaskId } from "./app/routes";
@@ -88,6 +89,7 @@ const router = createBrowserRouter(createRoutesFromElements(
         <Route path={paths.botSection} element={null} />
       </Route>
       <Route path={paths.tasks} element={<TasksPage />} />
+      <Route path={paths.files} element={<FilesPage />} />
       <Route path={paths.task} element={<TaskRoute />} />
       <Route element={<GroupsRoute />}>
         <Route path={paths.groups} element={null} />

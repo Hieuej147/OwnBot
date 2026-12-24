@@ -73,7 +73,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `GET /api/channels/:id/read-state`, `POST /api/channels/:id/read-state` | Parse `ChannelReadPositionSchema`. POST uses `ReadThroughBodySchema` and advances through the latest message sequence the client displayed. A persisted change emits the existing `channel` hint to the owner. |
 | `GET /api/channels/unread-count` | `UnreadChannelCountSchema` counts active groups with bot messages beyond their read position. |
 | `GET /api/channels/:id/messages/:messageId` | `ChannelMessageSchema` for one message scoped to the signed-in person's group. |
-| `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Resolved and archived each return at most 50 tasks. |
+| `GET /api/tasks?scope=active\|up_next\|resolved\|archived` | `TaskListSchema` includes the server-derived status, next step preview, and routine name when available. Each task can include `fileSummary` with up to three `files` in newest-first order and `total`, the number of distinct visible files produced by that task. Each file uses `AttachmentSchema` for its newest version from that task. Resolved and archived each return at most 50 tasks. |
 | `POST /api/tasks`, `GET /api/tasks/:id` | Create with `{ text, botId, start }` from `CreateTaskInputSchema`. Set `start` to false to save the task for later. Both endpoints return `TaskDetailSchema`, including the execution thread ID and `originThreadId` when a bot delegated in response to a person in a private chat. |
 | `POST /api/tasks/:id/actions` | Send `TaskActionInputSchema`. A successful action returns 204 and a conflicting action returns `409 task_conflict`. Pass the displayed `latestRunId` as `runId` on retry to target the failed run. The seen action records the latest activity timestamp the client displayed. |
 | `POST /api/agents/:botId/runs` | `RunSubmissionSchema`. The response is AG-UI SSE. |
@@ -109,10 +109,12 @@ A scheduled task continuation shows `working` while idle unless a pending reques
 
 | Method and path | Contract |
 | --- | --- |
+| `GET /api/artifacts` | `ArtifactListQuerySchema` accepts `limit` (1–100, default 60), `cursor` (UUID), `botId` (UUID), and `madeByBots` (`true` to exclude chat uploads, default `false`). Parse `ArtifactListSchema` and pass `nextCursor` as `cursor` for the next page. A null cursor marks the last page. Results contain the newest version of each file, newest first, and exclude chat HTML pages and pending uploads. Members see their own files for bots they can access. |
 | `GET /api/artifacts/uploads/config` | `ChatUploadConfigSchema` gives the allowed bytes per file. Zero means upload storage is unavailable. |
 | `PUT /api/artifacts/uploads/:botId/:uploadId` | Send one raw file with its supported `Content-Type` and a percent-encoded name in `X-OwnBot-File-Name`. Parse the response with `AttachmentSchema`. Choose a UUID for each upload and reuse it for retries. |
 | `DELETE /api/artifacts/uploads/:botId/:uploadId` | Remove an upload that is still unused. A successful removal returns 204. |
 | `GET /api/artifacts/:id/content` | Download an owned file. Use `?inline=1` to display supported media inline. |
+| `GET /api/artifacts/:id/content?preview=1` | Read a bounded preview stream with metadata validated by `FilePreviewHeadersSchema`. ZIP-based `.xlsx`, `.xlsm`, `.docx`, and `.pptx` files have a 16 MiB cap and use their Office MIME types. Recognized `.svg` images stream as `image/svg+xml` with the media cap. HTML source uses `text/plain`. |
 
 Send up to ten artifact IDs in `forwardedProps.runConfig.artifactIds` on a run submission. They apply to the latest user message, which may have empty text. Submit the same list in `artifactIds` with `EnqueueChatMessageSchema` when queueing a follow-up. The host checks that the files belong to the sender and are scoped to the bot. History returns the name, media type, and size recorded at upload. Queued messages carrying files start a fresh turn.
 
@@ -128,6 +130,32 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 
 The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the desktop chat pane.
 
+### Device-local interactivity
+
+Set a Button's action to `{"functionCall":{"call":"toggle","args":{"path":"/showDetails"}}}` to update the visual on the viewer's device. Use `action.event` for an explicit submission to the bot. Event context takes the committed defaults and any selected, valid form values shown at submission.
+
+Pass a function call directly as a display value. For example, set Text's `text` to `{"call":"formatNumber","args":{"value":{"path":"/total"},"digits":2}}`. The viewer's locale controls formatting. Computed values are supported on Text and Code text, Progress labels and values, Badge labels, Alert titles and text, Collapsible titles, Code language, Image alt text, Link labels, and AudioPlayer descriptions.
+
+| Functions | Named arguments |
+| --- | --- |
+| `setValue`, `appendValue` | `path`, `value` |
+| `toggle` | `path` to a boolean |
+| `increment` | `path` to a number, `by`, optional `min` and `max` |
+| `removeIndex` | `path` to an array, zero-based `index` |
+| `add`, `subtract`, `multiply`, `divide`, `min`, `max`, `equals`, `greaterThan`, `lessThan`, `and`, `or` | `a`, `b` |
+| `round`, `formatNumber` | `value`, `digits` (optional for `formatNumber`, 0–20) |
+| `formatCurrency` | `value`, three-letter uppercase ISO currency code in `currency` |
+| `concat` | `values` array of scalar inputs |
+| `if` | `condition` boolean, `then`, `else` |
+| `not` | `value` boolean |
+| `length`, `sum` | `path` to an array, optional `field` key for summing array records |
+
+Use JSON literals, `{"path":"/field"}` bindings, or nested value calls as inputs. Model paths use safe JSON Pointers, with absolute action targets and relative read bindings available in repeated items. A call may include the v0.9 `returnType` metadata. A surface accepts up to six function levels and 200 calls. Invalid or missing inputs and division by zero yield empty output. Numeric functions accept numeric TextField drafts.
+
+Local actions only change the device's model. Display-only repeated lists can read that model for filtering and revealing more items. Launched links, media sources, and Custom block data use the committed model. The next bot revision replaces local action changes and applies the regular rules for retaining unsent form edits. See `ui_show` help under `local` for a tip calculator and filter example.
+
+### Update a visual
+
 Use `ui_update` with the latest `surfaceId` and `expectedRevision`. In a composition, `componentUpdates` applies `{ "op": "set", "component": { … } }` or `{ "op": "remove", "id": "…" }` in order. `dataUpdates` takes an absolute JSON Pointer in `path` and an optional `op`. Set is the default and takes a `value`. Append takes an array of items in `value` and targets an existing array. Remove takes just `path` and `op` and deletes an existing key or array item. Template paths start with `/data`. Full `components` or `data` replacements apply before their patches. The host validates the complete result before publishing a revision.
 
 A `Custom` component takes a `title` and up to 64 KiB of `html` with inline CSS and scripts. Up to eight instances can appear in a surface. The page runs in the `html_render` sandbox with the same Remote files in pages setting. Give repeated instances different `data` using a relative binding such as `{"path":"label"}` inside a collection.
@@ -135,6 +163,8 @@ A `Custom` component takes a `title` and up to 64 KiB of `html` with inline CSS 
 In the document, `window.ownbot.getData()` and `getValue()` return the latest values. Subscribe with `window.ownbot.onChange((data, value, editable) => { … })` to receive the initial state and subsequent updates. It returns an unsubscribe function. With `editable` true, call `window.ownbot.setValue(value)` to propose up to 8 KiB of safe JSON for the optional absolute `value` binding. The helper returns whether it posted the edit. The subscription receives the value once the host accepts it. Place a catalog Button outside the frame and reference that binding in its action context to submit the value.
 
 `html_render` pages and Custom blocks inherit the live chat theme, and their own CSS can override the defaults. Call `window.ownbot.suggestReply(text)` inside a click handler to offer 1 to 2000 characters of plain text once per second. An empty composer receives focus and the draft. The person can edit and send it. To replace your `html_render` page in the same thread, pass `replace: { surfaceId, expectedRevision }` from the latest receipt along with the new page content.
+
+Providers that stream tool arguments can send transient `ownbot.surface-preview` building snapshots with a `page` containing partial `html` and optional `title` and `summary`. Web previews use the bot's Remote files in pages setting and display the HTML with scripts disabled. The saved page takes over the same chat slot when it loads.
 
 ## Plans
 
@@ -169,8 +199,14 @@ The `computer_act` action `{ "kind": "open_app", "app": "writer", "path": "/work
 
 The desktop screen relay advertises `screen: true` in its hello. The host supplies the authorized run ID for `screen.capture` and `screen.input` and includes local approval metadata with input and capture, so a multi-monitor capture can start control. Captures send acknowledged `screen.image.chunk` frames followed by `screen.image` with the PNG byte count and both screenshot and screen dimensions. Input may send acknowledged `screen.session` waiting and active frames before its terminal result. The run can observe the session ending with `screen.watch` and close it with `screen.end`.
 
+Desktops that implement the window protocol also advertise `windows: true`. The host sends `windows.list` or `windows.activate` with the same run ID and approval metadata as screen input. Both use the acknowledged `screen.session` handshake. The terminal `windows.list` frame contains up to 100 windows, and `windows.activate` echoes the activated window ID.
+
 `screen.capture` accepts an optional integer `maxSize` from 640 to 1568 pixels. The desktop defaults to 1280 and preserves the aspect ratio without upscaling. An optional `region` with integer `x`, `y`, `width`, and `height` must fit within the latest full screenshot for the run. The desktop crops the native-resolution capture before resizing it. The `screen.image` reply for a crop adds `region.bounds` with the requested rectangle and `region.fullWidth` and `region.fullHeight` with the reference dimensions.
 
-All input uses integer pixel coordinates in the latest full screenshot. A crop leaves that reference in place. For crop pixel `(u, v)`, use `x = bounds.x + floor(u * bounds.width / width)` and `y = bounds.y + floor(v * bounds.height / height)`, where `width` and `height` are the crop image dimensions. Capture a new full screenshot before cropping again if the display resolution changes.
+Coordinate input uses integer pixels in the latest full screenshot. A crop leaves that reference in place. For crop pixel `(u, v)`, use `x = bounds.x + floor(u * bounds.width / width)` and `y = bounds.y + floor(v * bounds.height / height)`, where `width` and `height` are the crop image dimensions. Capture a new full screenshot before cropping again if the display resolution changes.
+
+Desktops that implement app controls advertise `uiTree: true`. The host supplies the authorized run ID with `screen.ui_tree`. The request takes an optional window `id` or an opaque `cursor`. With both omitted the desktop reads the active window. The terminal frame carries `snapshot`, up to 200 `nodes`, `nextCursor` (null at the end), and `truncated` when the desktop reached a traversal limit. Bounds are in desktop screen coordinates and may be null. The request requires the desktop's local opt-in and can return `ui_tree_off`.
+
+The `screen.input` kinds `click_element` and `set_value` take opaque `element` and `snapshot` IDs. The latter also takes `text`. Both use the screen grant and acknowledged session handshake. A `ui_stale` error calls for a fresh tree. A `password_entry` error ends control when a text action targets an exposed password field.
 
 A session can report `user_takeover_unavailable` when the compositor lacks idle notifications. Portal refusal and unavailability report `portal_denied` and `portal_unavailable`. Pending input reports `user_took_over` when the person takes control.

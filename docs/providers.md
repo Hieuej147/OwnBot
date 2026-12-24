@@ -43,6 +43,8 @@ The model list in bot settings comes from the provider CLI. The supervisor keeps
 
 Provider sessions run in the sandbox. The supervisor gives them a scoped workspace, provider configuration, and the destinations required for their provider. OwnBot configures the pinned CLIs to disable telemetry and automatic updates where they expose supported controls. The host manages runtime updates.
 
+The bot computer routes supported provider shell calls through a filesystem jail and starts those commands with the workspace as `HOME`. Coverage depends on how the provider starts the command. Shell lookup through `PATH` can use the jail's wrappers, while a provider that launches an absolute shell path directly needs its own integration. Built-in file readers and editors run with the provider process's permissions.
+
 Team use has a narrower credential path. The host currently exposes shared Claude access to members. The owner enables member access and confirms the provider terms in **People**. Shared Claude uses an API key and disables native tools while keeping the governed OwnBot tool bridge. Personal account login and shared API-key access have separate rules and state.
 
 ## Change versions

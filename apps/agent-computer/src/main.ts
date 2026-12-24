@@ -10,6 +10,7 @@ import type { ScreenMode } from "../../../packages/contracts/src/sandbox-screen.
 import { createWorkspace } from "./workspace.ts";
 import { readBootstrapKey } from "./bootstrap-key.ts";
 import { connectDesktop } from "./desktop.ts";
+import { probeShellIsolation } from "./shell.ts";
 
 const PORT = 4100;
 
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
     if (process.env.OWNBOT_TEAM_SHARED === "1") accessSync(TEAM_COMPUTER_SHARED, constants.R_OK | constants.W_OK | constants.X_OK);
   }
   const workspace = createWorkspace(guard, rootFd);
+  const shellIsolation = probeShellIsolation();
   const isOffline = process.env.OWNBOT_WEB_ACCESS !== "true" && await offline();
   // The supervisor starts the desktop on first use, then asks this process to attach to it.
   let screen: Record<ScreenMode, string> | undefined;
@@ -123,7 +125,7 @@ async function main(): Promise<void> {
     checkAuthority: createAuthorityCheck({ token, botId, generation }),
     // The proxy is checked on every call: a computer whose proxy is gone is offline, and refused.
     health: async () => ({
-      ready: true, guard: guard.isDumpable() === 0, offline: isOffline,
+      ready: true, guard: guard.isDumpable() === 0, offline: isOffline, shellIsolation,
       proxy: await reachable(SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT), workspace: true,
       ...(screen ? { desktop: true } : {}),
       ...(team ? { teamWorkspace: true as const, teamIsolation: true as const } : {}),
@@ -134,7 +136,7 @@ async function main(): Promise<void> {
       agent: { catalog: agentCatalog(loadAgentCatalog("/opt/ownbot/agent-catalog.json"), process.env) },
     } : {}),
   });
-  server.listen(PORT, "0.0.0.0", () => log("computer.ready", readyFields(isOffline, process.uptime())));
+  server.listen(PORT, "0.0.0.0", () => log("computer.ready", { ...readyFields(isOffline, process.uptime()), shellIsolation }));
   const shutdown = () => server.close(() => process.exit(0));
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

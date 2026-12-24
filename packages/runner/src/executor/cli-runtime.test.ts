@@ -66,6 +66,49 @@ test.each([
   expect(JSON.stringify(frames)).not.toContain(surface.summary);
 });
 
+test.each([
+  ["my_computer_type", true], ["my_computer_type", false],
+  ["my_computer_set_value", true], ["my_computer_set_value", false],
+] as const)("keeps %s text out of the log and gives it to the call privately (hook %s)", async (name, hooked) => {
+  const text = "Xin chào, ăâêôơư";
+  const args = { id: `ownbot.${name}`, arguments: name === "my_computer_type" ? { text }
+    : { element: "a".repeat(32), snapshot: "b".repeat(32), text } };
+  const rememberPrivateArguments = vi.fn();
+  const execute = vi.fn(async () => ({ typed: true }));
+  const refuseUnknownTool = vi.fn();
+  const frames: BaseEvent[] = [];
+  let result: ProviderToolResult | undefined;
+  const runtime = createCliRuntime({
+    provider: "claude",
+    start: async ({ tools }) => ({
+      async *turn() {
+        result = await tools.call("tool_call", args);
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: { tools: [{ name: "tool_call", description: "Call", inputSchema: z.object({}), execute }],
+      refuseUnknownTool, runApproved: vi.fn() } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(),
+      ...(hooked ? { rememberPrivateArguments } : {}) },
+  }, async (frame) => { frames.push(frame); });
+  expect(JSON.stringify(frames)).not.toContain("ăâêôơư");
+  if (hooked) {
+    expect(rememberPrivateArguments).toHaveBeenCalledExactlyOnceWith(expect.any(String), JSON.stringify(args));
+    expect(execute).toHaveBeenCalledExactlyOnceWith(args, { toolCallId: rememberPrivateArguments.mock.calls[0]?.[0] });
+    expect(frames).toContainEqual(expect.objectContaining({ type: EventType.TOOL_CALL_ARGS,
+      delta: JSON.stringify({ id: args.id, arguments: {} }) }));
+    expect(result).toEqual({ text: JSON.stringify({ typed: true }), error: false });
+  } else {
+    expect(execute).not.toHaveBeenCalled();
+    expect(refuseUnknownTool).toHaveBeenCalledExactlyOnceWith(name, expect.any(String));
+    expect(result?.error).toBe(true);
+  }
+});
+
 async function cliResult(execute: () => Promise<unknown>, approve = vi.fn()) {
   let result: ProviderToolResult | undefined;
   const frames: BaseEvent[] = [];
@@ -102,6 +145,77 @@ test.each([
   expect(result.error).toBe(true);
   expect(JSON.parse(result.text)).toEqual({ error: message });
   expect(frame).toMatchObject({ content: result.text, metadata: { ownbot: { error: code } } });
+});
+
+test.each([
+  { args: { actions: [{ kind: "fill_secret", ref: "e3", secret: "demo_login", field: "Password" }] }, runs: true },
+  { args: { actions: [{ kind: "fill_secret", ref: "e3", secret: "demo_login", field: "Password" }, { kind: "fill", ref: "e4", text: "token=abcdef123456" }] }, runs: false },
+  { args: { actions: [{ kind: "fill", ref: "e4", secret: "hunter2" }] }, runs: false },
+])("a CLI browser action names a saved website login without being refused as a credential ($runs)", async ({ args, runs }) => {
+  let result: ProviderToolResult | undefined;
+  const execute = vi.fn(async () => ({ ok: true }));
+  const runtime = createCliRuntime({
+    provider: "codex",
+    start: async ({ tools }) => ({
+      async *turn() {
+        result = await tools.call("browser_act", args);
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: {
+      tools: [{ name: "browser_act", description: "Act", inputSchema: z.object({}).passthrough(), execute }],
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(),
+    } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
+  }, async () => {});
+  expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
+  expect(result!.error).toBe(!runs);
+  if (!runs) expect(result!.text).toContain("Tool arguments refused.");
+});
+
+test("a tool call that arrives while text is being written keeps the text in order", async () => {
+  let started!: () => void;
+  const textStarted = new Promise<void>((resolve) => { started = resolve; });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const frames: BaseEvent[] = [];
+  const runtime = createCliRuntime({
+    provider: "codex",
+    start: async ({ tools }) => ({
+      async *turn() {
+        const call = (async () => {
+          await textStarted;
+          const result = tools.call("get_current_time", {});
+          release();
+          return result;
+        })();
+        yield { type: "text", delta: "Tôi sẽ" };
+        await call;
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: {
+      tools: [{ name: "get_current_time", description: "Time", inputSchema: z.object({}), execute: async () => ({ ok: true }) }],
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(),
+    } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
+  }, async (frame) => {
+    frames.push(frame);
+    if (frame.type === EventType.TEXT_MESSAGE_START && frames.filter((entry) => entry.type === frame.type).length === 1) {
+      started();
+      await released;
+    }
+  });
+  const text = frames.flatMap((frame) => frame.type === EventType.TEXT_MESSAGE_CONTENT ? [(frame as BaseEvent & { delta: string }).delta] : []).join("");
+  expect(text).toBe("Tôi sẽ");
 });
 
 test.each([

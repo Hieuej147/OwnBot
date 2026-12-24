@@ -1,4 +1,7 @@
-import { resolveA2uiComposition, type A2uiComposition } from "@ownbot/contracts";
+import {
+  readA2uiLocalFormEdits, resolveA2uiComposition, resolveA2uiLocalComposition,
+  type A2uiComposition,
+} from "@ownbot/contracts";
 import { expect, test, vi } from "vitest";
 import { createSurfaceForm } from "./form-state";
 
@@ -66,4 +69,25 @@ test("keeps previews editable without sending actions", async () => {
   const send = vi.fn();
   await form.submit(input, version, "save", "save", () => idempotencyKey, send, () => {});
   expect(send).not.toHaveBeenCalled();
+});
+
+test("uses shown local form values only when the person submits a bound event", async () => {
+  const form = createSurfaceForm();
+  const { input, version } = fixture(1, "Initial", "Other");
+  form.reconcile(version);
+  const edits = form.edit("/second", "Private draft");
+  expect(form.invokeLocal(input, version, { call: "setValue", args: { path: "/first", value: "Local edit" } })).toBe(true);
+  const rerendered = { ...version };
+  form.reconcile(rerendered);
+  const rendered = resolveA2uiLocalComposition(input, form.localData(1)!)!;
+  const values = readA2uiLocalFormEdits(version.root, rendered, edits);
+  const send = vi.fn(async () => {});
+
+  expect(values.get("/first")).toBe("Local edit");
+  await form.submit(input, rerendered, "save", "save", () => idempotencyKey, send, () => {}, values);
+  expect(send).toHaveBeenCalledExactlyOnceWith({
+    componentId: "save", actionId: "save", revision: 1, idempotencyKey, values: { first: "Local edit" },
+  });
+  expect(form.reconcile(fixture(2, "Bot update", "Other").version)).toEqual(new Map([["/second", "Private draft"]]));
+  expect(form.localData(2)).toBeUndefined();
 });

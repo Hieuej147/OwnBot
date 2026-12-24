@@ -259,7 +259,7 @@ test("a pending provider approval stays visible outside the closed steps row", a
   await click(button(activity, "Reading the file notes.md…"));
   expect(activity.textContent).toContain("notes");
 });
-test.each([["html_render", "page"], ["ui_show", "visual"]])("the %s tool and surface stay inline", async (name, noun) => {
+test.each([["html_render", "page"], ["ui_show", "visual"]])("a shown %s stays inline without its tool step, and a failed call keeps its step", async (name, noun) => {
   const parts: ThreadAssistantMessagePart[] = [
     tool({ result: "notes" }),
     tool({ toolCallId: "visual", toolName: name, result: "ready" }),
@@ -271,7 +271,30 @@ test.each([["html_render", "page"], ["ui_show", "visual"]])("the %s tool and sur
   expect(visual).toBeDefined();
   expect(visual?.closest("[hidden]")).toBeNull();
   expect(panel.querySelector(`[data-tool="${name}"]`)).toBeNull();
-  expect(container.querySelector(`[data-tool="${name}"]`)).not.toBeNull();
+  expect(container.querySelector(`[data-tool="${name}"]`)).toBeNull();
+  const failed = await render({ parts: [tool({ toolCallId: "visual", toolName: name, result: "invalid", isError: true })], running: false, status: "complete", renderMessages: true });
+  expect(failed.querySelector(`[data-tool="${name}"]`)).not.toBeNull();
+});
+test("a visual placed by a marker shows between the parts of the answer, not where its tool ran", async () => {
+  const surfaceId = crypto.randomUUID();
+  const visual = { type: "data" as const, name: A2UI_PART_NAME, data: { surfaceId, runId: crypto.randomUUID(), tool: "html_render", status: "building", progressTokens: 20 } };
+  const container = await render({
+    parts: [tool({ toolCallId: "visual", toolName: "html_render", result: "ready" }), visual],
+    finalParts: [text(`Intro part.\n[[visual:${surfaceId}]]\nNext part.`)],
+    running: false, status: "complete", renderMessages: true,
+  });
+  const statuses = Array.from(container.querySelectorAll('[role="status"]')).filter((node) => node.textContent === "Building page…");
+  expect(statuses).toHaveLength(1);
+  const order = (a: Node, b: Node) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+  const find = (value: string) => Array.from(container.querySelectorAll("p")).find((node) => node.textContent === value)!;
+  expect(order(find("Intro part."), statuses[0]!)).toBeTruthy();
+  expect(order(statuses[0]!, find("Next part."))).toBeTruthy();
+  expect(container.textContent).not.toContain("[[visual:");
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const copies = container.querySelectorAll<HTMLButtonElement>('[aria-label="Copy message"]');
+  await click(copies[copies.length - 1]!);
+  expect(writeText).toHaveBeenCalledWith("Intro part.\nNext part.");
 });
 test("shows message actions only after the final assistant text when steps are open", async () => {
   const container = await render({

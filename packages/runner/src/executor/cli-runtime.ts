@@ -6,7 +6,7 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CLI_HAND_OFF_DONE, PROVIDER_PERMISSION_REFUSALS, type ProviderPermissionRefusal, ProviderTurnError, SandboxRequestError, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import type { RelayHandler } from "./provider-process.ts";
 import { SANDBOX_BODY_MAX_BYTES, ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
-import { HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
+import { WebsiteLoginNameSchema, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
 import { createAgUiMapper, runErrorFrame, toolResultFrame } from "../agui/mapper.ts";
 import { cliToolFailure, cliToolResult, cliQuestionToolResult, isApprovalPending, isQuestionPending, QuestionPending, safeCliJson, ToolCallError, truncateUtf8, type ApprovalPending, type ToolOutcome } from "../tools/governed.ts";
 import { createProviderMcpBridge, portableToolSchema, providerMcpToolSchema, type ProviderMcpBridge } from "@ownbot/adapters";
@@ -55,6 +55,8 @@ export interface CliRunAccess {
   newUserMessageIds?: ReadonlySet<string>;
   fixtureFileWrites?: boolean;
   rememberUiArguments?(toolCallId: string, raw: string, maxBytes: number, surfaceId?: string): UiShowFailure | undefined;
+  /** Keeps arguments the log leaves out (text typed on the person's screen) for the governed call to run on. */
+  rememberPrivateArguments?(toolCallId: string, raw: string): void;
   richUiPreview?: Pick<ReturnType<typeof createRichUiPreview>, "ingest" | "claim" | "finish" | "discard">;
   channelTask?: boolean;
   /** The messages this run may take into its turn now (steer), oldest first. */
@@ -82,6 +84,20 @@ export function cliToolArgs(args: Record<string, unknown>): string {
     .filter(([, value]) => typeof value === "string")
     .map(([key, value]) => [key, truncateUtf8(redactCliOutput(value as string), 200)]));
   return safeCliJson({ ...boundedLabel, input: truncateUtf8(details, 3_000), truncated: true });
+}
+
+// Refuses arguments that look like they carry a credential. A fill_secret action names a saved
+// website login in its "secret" key; a valid login name is not a credential, so it is set aside.
+function credentialLike(args: unknown): boolean {
+  const actions = args !== null && typeof args === "object" ? (args as { actions?: unknown }).actions : undefined;
+  const checked = JSON.stringify(Array.isArray(actions) ? {
+    ...(args as object),
+    actions: actions.map((action: unknown) => {
+      const fill = action as { kind?: unknown; secret?: unknown } | null;
+      return fill?.kind === "fill_secret" && WebsiteLoginNameSchema.safeParse(fill.secret).success ? { ...fill, secret: undefined } : action;
+    }),
+  } : args ?? {});
+  return checked !== redactCliOutput(checked);
 }
 
 function cliToolOutput(output: unknown): string {
@@ -210,8 +226,15 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
       const steps = new Map<string, { tool: string; toolCallId: string }>();
       const finishedSteps = new Set<string>();
       let planMessageId: string | undefined;
-      const emit = async (frames: BaseEvent[]) => {
-        for (const frame of frames) await push(frame);
+      // A provider tool call can close the output while the turn loop is still writing text.
+      // Each batch of frames waits for the earlier ones, so text keeps the order it was mapped in.
+      let emitting = Promise.resolve();
+      const emit = (frames: BaseEvent[]) => {
+        const written = emitting.then(async () => {
+          for (const frame of frames) await push(frame);
+        });
+        emitting = written.catch(() => {});
+        return written;
       };
       const flush = async (end = streamBuffer.length) => {
         if (!end) return;
@@ -311,10 +334,19 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
               }
               const failure = access.rememberUiArguments(toolCallId, data, maxBytes, surfaceId);
               if (failure) return { text: cliToolResult(target.name, failure).content, error: true };
-            } else if (Buffer.byteLength(data) > maxBytes || data !== redactCliOutput(data)) {
+            } else if (Buffer.byteLength(data) > maxBytes || credentialLike(args)) {
               return { text: cliToolFailure(new ToolCallError("invalid_arguments", "Tool arguments refused.")).content, error: true };
             }
-            const visibleArguments = target.name === "my_computer_type"
+            const typing = target.name === "my_computer_type" || target.name === "my_computer_set_value";
+            if (typing) {
+              // The log keeps no typed text, so the call runs on arguments held only in memory.
+              if (!access.rememberPrivateArguments) {
+                await input.tools?.refuseUnknownTool(target.name, toolCallId);
+                return { text: cliToolFailure(new ToolCallError("unknown_tool", "Tool unavailable.")).content, error: true };
+              }
+              access.rememberPrivateArguments(toolCallId, data);
+            }
+            const visibleArguments = typing
               ? (name === target.name ? "{}" : JSON.stringify({ id: args?.id, arguments: {} }))
               : metadata ?? data;
             const anchorMessageId = await startInputTool(name, toolCallId, visibleArguments);

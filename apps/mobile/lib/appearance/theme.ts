@@ -28,6 +28,6 @@ export function usePageTheme(): string {
       "primary-foreground": theme.onPrimary, accent: theme.muted, "accent-foreground": theme.text, ring: theme.secondary, radius: "0.55rem",
       "chart-1": "oklch(0.87 0 0)", "chart-2": "oklch(0.556 0 0)", "chart-3": "oklch(0.439 0 0)", "chart-4": "oklch(0.371 0 0)", "chart-5": "oklch(0.269 0 0)",
     };
-    return `@layer ownbot-base{:root{color-scheme:${scheme};${Object.entries(colors).map(([name, value]) => `--${name}:${value};`).join("")}}}`;
+    return `@layer ownbot-base{:root{color-scheme:${scheme} !important;${Object.entries(colors).map(([name, value]) => `--${name}:${value};`).join("")}}}`;
   }, [scheme, theme]);
 }

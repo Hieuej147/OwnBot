@@ -86,9 +86,11 @@ export function SurfaceSlot({ data, threadId, near, form }: {
     : preview?.status === "failed" ? `Could not build ${noun}.` : undefined;
   return <View testID={`visual-${id}`} className="gap-2 py-2">
     {closed && <Text className="font-semibold text-muted-foreground">Visual closed</Text>}
-    {!closed && input && "components" in input && root ? <SurfaceComposition input={input} root={root}
+    {!closed && input && "components" in input && root ? <SurfaceComposition key={id} input={input} root={root}
       revision={committed?.revision ?? 1} preview={!committed} editable={editable} form={form} submit={submit}>
-      <VisualScope value={{ near, botId, revision: committed?.revision ?? 1 }}><A2uiNode node={root} webUrl={webUrl} /></VisualScope>
+      {(rendered) => <VisualScope value={{ near, botId, revision: committed?.revision ?? 1 }}>
+        <A2uiNode node={rendered} webUrl={webUrl} />
+      </VisualScope>}
     </SurfaceComposition> : !closed && input && "template" in input ? <CatalogBlock block={input} />
       : summary && <Text selectable className="text-foreground">{summary}</Text>}
     {status && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{status}</Text>}

@@ -1,10 +1,15 @@
 import { TextMessagePartProvider } from "@assistant-ui/react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { isFilePreviewOfficeType, type FilePreviewOfficeType } from "@ownbot/contracts";
 import { IconDownload } from "@tabler/icons-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { fileCodeLanguage } from "../../lib/files/code-preview";
 import { delimitedPreview, fetchFilePreview, fileSize } from "../../lib/files/preview";
 import MarkdownText from "../chat/markdown-text";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
+import { CodePreview } from "./code-preview";
+
+const OfficePreview = lazy(() => import("./office-preview"));
 
 interface PreviewFile {
   name: string;
@@ -15,7 +20,9 @@ interface PreviewFile {
 
 type LoadedPreview = Awaited<ReturnType<typeof fetchFilePreview>>;
 type MediaPreview = Omit<Extract<LoadedPreview, { kind: "media" }>, "bytes"> & { url: string };
-type Preview = Exclude<LoadedPreview, { kind: "media" }> | MediaPreview | { kind: "loading" | "error" | "pdf_unavailable"; sizeBytes?: number };
+type Preview = Exclude<LoadedPreview, { kind: "media" }> | MediaPreview
+  | { kind: "office"; type: FilePreviewOfficeType; bytes: Uint8Array; sizeBytes: number }
+  | { kind: "loading" | "error" | "pdf_unavailable"; sizeBytes?: number };
 
 // The focus-return and download-in-header pattern follows Rakazo's ArtifactFileCard.tsx (MIT).
 export function FilePreview({ file, children, className, label, portalContainer }: {
@@ -34,12 +41,12 @@ export function FilePreview({ file, children, className, label, portalContainer 
     </DialogPrimitive.Trigger>
     <DialogContent portalContainer={portalContainer} finalFocus={trigger}
       className="max-h-[90dvh] max-w-4xl gap-0 overflow-hidden p-0">
-      {open && <PreviewContent key={file.previewPath} file={file} />}
+      {open && <FilePreviewContent key={file.previewPath} file={file} />}
     </DialogContent>
   </Dialog>;
 }
 
-function PreviewContent({ file }: { file: PreviewFile }) {
+export function FilePreviewContent({ file, inPanel = false }: { file: PreviewFile; inPanel?: boolean }) {
   const [preview, setPreview] = useState<Preview>({ kind: "loading" });
   const path = file.previewPath;
 
@@ -54,7 +61,9 @@ function PreviewContent({ file }: { file: PreviewFile }) {
         return;
       }
       const { bytes, type, sizeBytes } = result;
-      if (type === "application/pdf") {
+      if (isFilePreviewOfficeType(type)) {
+        setPreview({ kind: "office", type, bytes, sizeBytes });
+      } else if (type === "application/pdf") {
         setPreview(navigator.pdfViewerEnabled === false
           ? { kind: "pdf_unavailable", sizeBytes }
           : { kind: "media", type, url: pdfDataUrl(bytes), sizeBytes });
@@ -72,45 +81,56 @@ function PreviewContent({ file }: { file: PreviewFile }) {
   }, [path]);
 
   const size = preview.sizeBytes ?? file.sizeBytes;
+  const sizeLabel = size === undefined ? "Size unavailable" : fileSize(size);
   return <>
-    <header className="flex shrink-0 items-center gap-3 border-b border-border py-3 pr-14 pl-4">
+    <header className={`flex shrink-0 items-center gap-3 border-b border-border py-3 pl-4 ${inPanel ? "pr-4" : "pr-14"}`}>
       <div className="min-w-0 flex-1">
-        <DialogTitle className="truncate" title={file.name}>{file.name}</DialogTitle>
-        <DialogDescription>{size === undefined ? "Size unavailable" : fileSize(size)}</DialogDescription>
+        {inPanel ? <>
+          <h2 className="truncate font-medium" title={file.name}>{file.name}</h2>
+          <p className="text-sm text-muted-foreground">{sizeLabel}</p>
+        </> : <>
+          <DialogTitle className="truncate" title={file.name}>{file.name}</DialogTitle>
+          <DialogDescription>{sizeLabel}</DialogDescription>
+        </>}
       </div>
       {file.downloadHref && <a href={file.downloadHref} download aria-label={`Download ${file.name}`}
         className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-muted">
         <IconDownload size={16} aria-hidden /> Download
       </a>}
     </header>
-    <div className="min-h-0 overflow-auto p-4">
-      {path ? <PreviewBody name={file.name} preview={preview} /> : <p>Preview unavailable. Use Download to save the file.</p>}
+    <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
+      {path ? <PreviewBody name={file.name} preview={preview} inPanel={inPanel} /> : <p>Preview unavailable. Use Download to save the file.</p>}
     </div>
   </>;
 }
 
-function PreviewBody({ name, preview }: { name: string; preview: Preview }) {
+function PreviewBody({ name, preview, inPanel }: { name: string; preview: Preview; inPanel: boolean }) {
   switch (preview.kind) {
     case "loading": return <p role="status">Loading preview…</p>;
     case "error": return <p role="alert">Could not load the file preview.</p>;
     case "unsupported": return <p>This file type cannot be previewed.</p>;
     case "too_large": return <p>This file is too large to preview.</p>;
     case "pdf_unavailable": return <p>This browser does not have an inline PDF viewer.</p>;
-    case "text": return <TextPreview preview={preview} />;
+    case "text": return <TextPreview name={name} preview={preview} />;
+    case "office": return <Suspense fallback={<p role="status">Loading Office preview…</p>}>
+      <OfficePreview type={preview.type} bytes={preview.bytes} />
+    </Suspense>;
     case "media": {
       const { type, url } = preview;
       if (type === "application/pdf") {
-        return <iframe title={`PDF preview of ${name}`} src={url} referrerPolicy="no-referrer" className="h-[65dvh] w-full rounded-md border border-border" />;
+        return <iframe title={`PDF preview of ${name}`} src={url} referrerPolicy="no-referrer" className={`w-full rounded-md border border-border ${inPanel ? "min-h-0 flex-1" : "h-[65dvh]"}`} />;
       }
-      if (type.startsWith("image/")) return <img src={url} alt={name} className="mx-auto max-h-[70dvh] max-w-full object-contain" />;
+      if (type.startsWith("image/")) return <img src={url} alt={name} className={`mx-auto max-w-full object-contain ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"} ${
+        type === "image/svg+xml" ? "bg-[repeating-conic-gradient(#e5e5e5_0_25%,#fff_0_50%)] bg-[length:16px_16px]" : ""}`} />;
       if (type.startsWith("audio/")) return <audio src={url} aria-label={name} controls preload="metadata" className="w-full" />;
-      return <video src={url} aria-label={name} controls playsInline preload="metadata" className="mx-auto max-h-[70dvh] max-w-full" />;
+      return <video src={url} aria-label={name} controls playsInline preload="metadata" className={`mx-auto max-w-full ${inPanel ? "min-h-0 flex-1" : "max-h-[70dvh]"}`} />;
     }
   }
 }
 
-function TextPreview({ preview }: { preview: Extract<LoadedPreview, { kind: "text" }> }) {
+function TextPreview({ name, preview }: { name: string; preview: Extract<LoadedPreview, { kind: "text" }> }) {
   const { type, text, partial } = preview;
+  const language = type === "text/plain" ? fileCodeLanguage(name) : undefined;
   const table = type === "text/csv" || type === "text/tab-separated-values"
     ? delimitedPreview(text, type === "text/csv" ? "," : "\t", partial) : undefined;
 
@@ -124,7 +144,8 @@ function TextPreview({ preview }: { preview: Extract<LoadedPreview, { kind: "tex
       <article className="break-words">
         <TextMessagePartProvider text={text}><MarkdownText smooth={false} images="link" /></TextMessagePartProvider>
       </article>
-    ) : <pre className="font-mono break-all whitespace-pre-wrap">{text}</pre>}
+    ) : language ? <CodePreview name={name} text={text} language={language} partial={partial} />
+      : <pre className="font-mono break-all whitespace-pre-wrap">{text}</pre>}
   </>;
 }
 

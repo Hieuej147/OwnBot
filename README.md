@@ -93,6 +93,8 @@ See [Groups](docs/groups.md) and [Members](docs/members.md).
 
 Use **New task** in **Tasks** or ask a bot in chat to take on work you want to come back to. See [Tasks](docs/tasks.md) for saving work for later, checking progress, and reviewing results.
 
+Open **Files** to find and preview bot outputs and chat attachments. See [Files](docs/files.md).
+
 ## Put work on a schedule
 
 Create a routine from a bot’s **Routines** settings. Enter a task and choose a preset or cron expression. Pick a timezone, test it with **Run now**, and review its history. You can also schedule work in a group or use signed webhook, GitHub, or messaging triggers where configured.

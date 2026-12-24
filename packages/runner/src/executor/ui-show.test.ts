@@ -105,7 +105,7 @@ test.each([
   preview.close();
 });
 
-test("throttles snapshots across calls and keeps HTML source off the stream", async () => {
+test("throttles snapshots across calls and keeps script source off the stream", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const frames: RichUiPreview[] = [];
   const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish: (event) => frames.push(event) });
@@ -126,7 +126,7 @@ test("throttles snapshots across calls and keeps HTML source off the stream", as
   }
 });
 
-test("a streamed HTML replacement releases its placeholder and keeps the HTML private", () => {
+test("a streamed HTML replacement releases its placeholder and keeps its script private", () => {
   const publish = vi.fn();
   const preview = createRichUiPreview({ runId: crypto.randomUUID(), botName: "Scout", allowed: () => true, publish });
   const replacement = { title: "Calculator", summary: "Updated results.", html: "<script>render()</script>",
@@ -293,6 +293,17 @@ test("stages a composed surface with independent v0.9 component and model operat
   }
 });
 
+test("every documented pattern example is a valid composition and follow-up Buttons carry their question", () => {
+  for (const example of uiShowHelp.patterns.examples) {
+    expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(example))).not.toBeNull();
+  }
+  const nodes: { component: string; action?: { event?: unknown } }[] = [];
+  for (const example of uiShowHelp.patterns.examples) nodes.push(...example.components);
+  const followUps = nodes.flatMap((node) => node.component === "Button" && node.action?.event ? [node.action.event] : []);
+  expect(followUps.length).toBeGreaterThan(0);
+  for (const event of followUps) expect(event).toMatchObject({ name: "follow_up", context: { question: expect.any(String) } });
+});
+
 test("checks revision and ownership and validates the resulting surface before staging an update", async () => {
   const ui = run();
   const showCall = crypto.randomUUID();
@@ -421,6 +432,25 @@ test("stages the documented bound form and Button action through ui_show", async
   expect(readA2uiSurfaceInput(ui.take(toolCallId, true)!.frame.content as A2uiSurface)).toEqual(example);
 });
 
+test("stages local functions and reports unknown calls at their field", async () => {
+  const ui = run();
+  const { example } = uiShowHelp.local;
+  const anchorMessageId = crypto.randomUUID();
+  const showCall = crypto.randomUUID();
+  const surfaceId = crypto.randomUUID();
+  ui.begin(showCall, JSON.stringify(example), UI_SHOW_ARGUMENT_MAX_BYTES, surfaceId);
+  expect(await ui.show(showCall, anchorMessageId, example)).toMatchObject({ surfaceId, status: "shown" });
+  expect(readA2uiSurfaceInput(ui.take(showCall, true)!.frame.content as A2uiSurface)).toEqual(example);
+
+  const invalidCall = crypto.randomUUID();
+  const invalid = { ...example, components: [{ id: "root", component: "Text", text: { call: "fetch", args: {} } }] };
+  ui.begin(invalidCall, JSON.stringify(invalid));
+  expect(await ui.show(invalidCall, anchorMessageId, invalid)).toMatchObject({
+    code: "invalid_arguments",
+    issues: [{ path: ["components", 0, "text", "call"], code: "custom", message: expect.stringContaining("help.local") }],
+  });
+});
+
 test("a native snapshot can replace a composition with a template on the same anchor", async () => {
   const ui = run();
   const showCall = crypto.randomUUID();
@@ -521,7 +551,7 @@ test("enforces the open-call and run surface limits", () => {
   for (let index = 0; index < 6; index++) preview.ingest(String(index), "ui_show", "");
   expect(frames.filter(({ status }) => status === "building")).toHaveLength(4);
   for (let index = 0; index < 4; index++) preview.discard(String(index));
-  for (let index = 6; index < 14; index++) {
+  for (let index = 6; index < 6 + A2UI_MAX_SURFACES; index++) {
     preview.ingest(String(index), "ui_show", "");
     preview.discard(String(index));
   }
@@ -535,7 +565,7 @@ function surfaceIds(receipt: object) {
   return ids;
 }
 
-test("fixes catalog, revision and anchor on the server and stops after eight surfaces", async () => {
+test("fixes catalog, revision and anchor on the server and stops at the visual limit", async () => {
   const ui = run();
   const anchor = crypto.randomUUID();
   for (let i = 0; i < A2UI_MAX_SURFACES; i++) {
@@ -613,11 +643,11 @@ test("stages only an owned page reference and refuses secrets before storing the
   const ui = run(store);
   const id = crypto.randomUUID();
   const anchor = crypto.randomUUID();
-  const page = { title: "Calculator", summary: "Adds two values.", html: "界".repeat(HTML_RENDER_MAX_CHARS) };
+  const page = { title: "Calculator", width: "full", summary: "Adds two values.", html: "界".repeat(HTML_RENDER_MAX_CHARS) };
   expect(ui.begin(id, JSON.stringify(page), HTML_RENDER_ARGUMENT_MAX_BYTES)).toBeUndefined();
   const receipt = await ui.renderHtml(id, anchor, page);
   const staged = ui.take(id, true)!;
-  expect(staged.frame.content).toMatchObject({ ...surfaceIds(receipt), htmlPage: { title: page.title }, anchorMessageId: anchor, summary: page.summary });
+  expect(staged.frame.content).toMatchObject({ ...surfaceIds(receipt), htmlPage: { title: page.title, width: "full" }, anchorMessageId: anchor, summary: page.summary });
   expect(staged.frame.content).not.toHaveProperty("html");
   expect(staged.artifact).toMatchObject({ mediaType: "text/html", sizeBytes: 3 * HTML_RENDER_MAX_CHARS });
   const { userId, storageKey } = staged.artifact!;

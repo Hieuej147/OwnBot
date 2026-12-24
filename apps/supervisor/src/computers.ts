@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { authorityPayload, COMPUTER_SESSIONS_HEADER, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
+import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
@@ -79,7 +79,7 @@ export function createComputerService(options: {
   resolveProviderRuntime?: ProviderRuntimeCatalog["resolveInstalled"];
   prepareTeamLogin?: (release: NonNullable<ReturnType<typeof inspectProviderRelease>>) => Promise<boolean>;
   /** Whether the computer at host:port answers ready (its /health, proxy included); tests replace it. */
-  ready?: (host: string, port: number, signal: AbortSignal, team: boolean, desktop: boolean) => Promise<boolean>;
+  ready?: (host: string, port: number, signal: AbortSignal, team: boolean, desktop: boolean) => Promise<boolean | ComputerHealth>;
   /** Whether the proxy at host:port accepts connections; tests replace it. */
   proxyReady?: Probe;
   /** Attaches a desktop started with the computer; tests replace it. */
@@ -90,7 +90,7 @@ export function createComputerService(options: {
   screenInUse?: (botId: string, generation: number, activity: NonNullable<StopRequest["activity"]> | "maintenance", ownerKey: string) => boolean;
 }): ComputerService & { isClosing(botId: string, generation: number, ownerKey: string): boolean } {
   const { config, engine, backups } = options;
-  const ready = options.ready ?? waitReady;
+  const ready = options.ready ?? ((...args) => waitReady(options.fetch ?? fetch, ...args));
   const proxyReady = options.proxyReady ?? waitListening;
   const attach = options.attachDesktop ?? attachDesktop;
   const attached = options.desktopAttached ?? desktopAttached;
@@ -365,6 +365,7 @@ export function createComputerService(options: {
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
       (staleEgress || currentProxy.labels[LABEL.egress] === proxy.policyHash);
     let proxyMs = 0;
+    let proxyAddress = proxyKept ? currentProxy.networks[names.network] : undefined;
     if (!proxyKept) {
       // Removing the old proxy closes every tunnel it carried: a revoked host is unreachable from here on.
       if (currentProxy) await engine.removeContainer(names.proxy);
@@ -378,12 +379,13 @@ export function createComputerService(options: {
         await engine.removeContainer(names.proxy);
         throw new SupervisorError("unavailable");
       }
+      proxyAddress = address;
       proxyMs = Math.round(performance.now() - proxyStart);
       logEvent({ event: "supervisor.proxy_started", botId, generation: request.generation, egressRevision: egress.revision, hosts: egress.hosts.length });
     }
 
     const spec = computerSpec(config, { ownerKey: request.ownerKey, botId, generation: request.generation,
-      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop });
+      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop, proxyAddress });
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
     const verifyMounts = async () => {
       if (providerConfig) {
@@ -455,9 +457,14 @@ export function createComputerService(options: {
       return startDesktop(engine, config, target, attach).catch(() => false);
     };
     const readyStart = performance.now();
-    const healthy = !fresh || (started?.running && started.ip && await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, false));
+    const health = fresh && started?.running && started.ip
+      ? await ready(started.ip, COMPUTER_PORT, AbortSignal.timeout(READY_TIMEOUT_MS), team !== undefined, false)
+      : false;
+    if (typeof health === "object" && health.shellIsolation === "none") {
+      logEvent({ event: "supervisor.shell_isolation_unavailable", botId, generation: request.generation });
+    }
     const readyMs = Math.round(performance.now() - readyStart);
-    if (!started?.running || !started.ip || (fresh && (!healthy
+    if (!started?.running || !started.ip || (fresh && (!health
         || (desktopBoot === "now" && !(await bootDesktop(started.ip)))))) {
       // It never became ready (guard missing, kernel without openat2, no proxy, ...): nothing is left running.
       await engine.removeContainer(names.container);
@@ -728,14 +735,14 @@ async function waitForBrowserClose(signal: AbortSignal, run: () => Promise<boole
 }
 
 /** Polls computer readiness, including managed desktop readiness when requested. */
-async function waitReady(host: string, port: number, signal: AbortSignal, team: boolean, requireDesktop: boolean): Promise<boolean> {
+async function waitReady(request: typeof fetch, host: string, port: number, signal: AbortSignal, team: boolean, requireDesktop: boolean): Promise<false | ComputerHealth> {
   while (!signal.aborted) {
     try {
-      const response = await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]) });
+      const response = await request(`http://${host}:${port}/health`, { signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]) });
       const parsed = ComputerHealthSchema.safeParse(await response.json());
       if (response.ok && parsed.success) {
         const { ready, guard, proxy, workspace, desktop, teamWorkspace, teamIsolation } = parsed.data;
-        if (ready && guard && proxy && workspace && (!requireDesktop || desktop) && (!team || (teamWorkspace && teamIsolation))) return true;
+        if (ready && guard && proxy && workspace && (!requireDesktop || desktop) && (!team || (teamWorkspace && teamIsolation))) return parsed.data;
       }
     } catch {
       // Not listening yet.

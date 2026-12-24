@@ -4,13 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
 import {
   HTML_RENDER_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema, RichUiSurfaceSchema,
-  type A2uiActionRequest, type A2uiPreviewSurface, type A2uiSurface, type A2uiSurfaceHeader, type HtmlPageSurface, type RichUiPreview,
+  type A2uiActionRequest, type A2uiPreviewSurface, type A2uiSurface, type A2uiSurfaceHeader, type HtmlPagePreview, type HtmlPageSurface, type RichUiPreview,
 } from "@ownbot/contracts";
 import { submitThreadSurfaceAction } from "../../lib/chat/surface-actions";
 import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
 import { EarlierChatHistoryContext, useChatSurface } from "../../lib/threads/queries";
 import { Skeleton } from "../ui/skeleton";
+import { HTML_PREVIEW_HEIGHT, HtmlPreviewFrame } from "./html-frame";
 
 const SurfaceContent = lazy(() => import("./a2ui-content"));
 const HtmlPage = lazy(() => import("./html-page"));
@@ -41,11 +42,14 @@ function SurfaceSlot({ surface, preview, threadId, running = false }: {
   // Carry the last status into Suspense while the final renderer loads.
   const lastStatus = useRef<Preview | undefined>(undefined);
   if (preview) lastStatus.current = preview;
-  const loading = lastStatus.current ? <PreviewStatus preview={lastStatus.current} /> : undefined;
-  if (surface && "htmlPage" in surface) return threadId && <Suspense fallback={loading ?? <SurfaceSummary summary={surface.summary} />}>
-    <HtmlPageHandoff surface={surface} threadId={threadId} loading={loading} />
-  </Suspense>;
-  if (preview?.tool === HTML_RENDER_TOOL) return <div className={visualClass}>{loading}</div>;
+  const status = lastStatus.current;
+  const loading = status ? <PreviewStatus preview={status} /> : undefined;
+  if ((surface && "htmlPage" in surface) || preview?.tool === HTML_RENDER_TOOL) {
+    const page = status?.status === "building" ? status.page : undefined;
+    return <HtmlPageSlot surface={surface && "htmlPage" in surface ? surface : undefined} threadId={threadId}
+      preview={page} loading={status?.status === "failed"
+        ? <div className="rounded-md border border-border px-3">{loading}</div> : loading} />;
+  }
   if (surface?.closed) return <Visual surface={surface} body={undefined} loading={undefined} />;
   const live = surface && "a2ui_operations" in surface ? surface : undefined;
   const partial = preview?.status === "building" ? preview.surface : undefined;
@@ -82,20 +86,25 @@ function Sketch({ tokens }: { tokens: number }) {
   </div>;
 }
 
-/** Keep the final iframe mounted during the loader hand-off. A missing load event has a fallback. */
-function HtmlPageHandoff({ surface, threadId, loading }: { surface: HtmlPageSurface; threadId: string; loading: ReactNode }) {
+/** Keep the preview in the slot until the final iframe is ready. */
+function HtmlPageSlot({ surface, threadId, loading, preview }: {
+  surface: HtmlPageSurface | undefined; threadId: string | undefined; loading: ReactNode; preview: HtmlPagePreview | undefined;
+}) {
   const [ready, setReady] = useState(!loading);
   const onReady = useCallback(() => setReady(true), []);
+  const finalSurfaceId = surface?.surfaceId;
   useEffect(() => {
-    if (ready) return;
+    if (ready || !finalSurfaceId) return;
     const timer = setTimeout(onReady, 8_000);
     return () => clearTimeout(timer);
-  }, [onReady, ready]);
-  return <div className="relative w-full min-w-0">
-    <div className={ready ? undefined : "pointer-events-none absolute inset-0 opacity-0"} inert={!ready} aria-hidden={!ready}>
-      <HtmlPage surface={surface} threadId={threadId} onReady={onReady} />
-    </div>
-    {!ready && <div className={visualClass}>{loading}</div>}
+  }, [onReady, ready, finalSurfaceId]);
+  return <div className="html-page-slot relative my-2 min-w-0" data-width={surface?.htmlPage.width ?? preview?.width}>
+    {surface && threadId && <div className={ready ? undefined : "pointer-events-none absolute inset-0 opacity-0"} inert={!ready} aria-hidden={!ready}>
+      <Suspense fallback={ready ? <SurfaceSummary summary={surface.summary} /> : null}>
+        <HtmlPage surface={surface} threadId={threadId} onReady={onReady} previewHeight={preview ? HTML_PREVIEW_HEIGHT : undefined} />
+      </Suspense>
+    </div>}
+    {!ready && (preview ? <HtmlPreviewFrame {...preview} /> : loading)}
   </div>;
 }
 
@@ -141,7 +150,7 @@ function Visual({ surface, body, region, loading, submitAction }: {
   const drawing = body !== undefined && surface === undefined;
   const width = body?.width ?? surface?.width ?? "normal";
   return <section ref={region} aria-label={botName ? `Visual from ${botName}` : undefined} data-width={width}
-    className={width === "normal" ? visualClass : "a2ui-visual my-2 w-full min-w-0"}>
+    className={width === "normal" ? visualClass : "a2ui-visual my-2 min-w-0"}>
     <div className="min-w-0 space-y-3" data-drawing={drawing || undefined}>
       {closed ? <><p className="text-sm font-medium">Visual closed</p>{summary && <SurfaceSummary summary={summary} />}</>
         : <Suspense fallback={fallback}>

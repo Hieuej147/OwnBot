@@ -74,6 +74,20 @@ describe("ToolCard Trace", () => {
     expect(mounted.container.querySelector("img")).toBeNull();
   });
 
+  it("shows the app controls read on the person's computer as plain text", async () => {
+    const Tree = toolCards.by_name.my_computer_ui_tree;
+    const name = "<img src=x>";
+    const result = { nodes: [{ element: "a".repeat(32), role: "button", name, depth: 0,
+      value: "Sample value", bounds: null, states: [], actions: ["click"] }] };
+    mounted = await mount(<Tree {...part({ toolName: "my_computer_ui_tree", args: {}, argsText: "{}", result })} />);
+    const card = mounted.container.querySelector('[data-tool="my_computer_ui_tree"]')!;
+    expect(card.textContent).toContain("Read 1 app control");
+    await click(button(mounted.container, "Read app controls"));
+    expect(card.querySelector("li")?.textContent).toBe(`${name} (button)`);
+    expect(card.querySelector("img")).toBeNull();
+    expect(card.textContent).not.toContain("Sample value");
+  });
+
   it("keeps visual validation details inside the failed step", async () => {
     const result = { code: "invalid_arguments", retriesLeft: 2, issues: [{ message: "Use a documented template." }] };
     mounted = await mount(<Card {...part({ toolName: "ui_show", result: JSON.stringify(result), artifact: { error: result.code }, isError: true })} />);

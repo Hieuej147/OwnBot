@@ -1,6 +1,6 @@
 import {
-  FILE_PREVIEW_MEDIA_BYTES, FILE_PREVIEW_MEDIA_TYPES, FILE_PREVIEW_PDF_BYTES, FILE_PREVIEW_SIZE_HEADER,
-  FILE_PREVIEW_TEXT_BYTES, FILE_PREVIEW_TYPE_HEADER, type FilePreviewTextType,
+  FILE_PREVIEW_MEDIA_TYPES, FILE_PREVIEW_OFFICE_TYPES, FILE_PREVIEW_SIZE_HEADER,
+  FILE_PREVIEW_TEXT_BYTES, FILE_PREVIEW_TYPE_HEADER, filePreviewMediaLimit, isFilePreviewTextType,
 } from "@ownbot/contracts";
 import { matchesArtifactSignature } from "@ownbot/db";
 
@@ -19,7 +19,13 @@ function sniffMedia(prefix: Uint8Array) {
   });
 }
 
-function sniffText(prefix: Uint8Array, partial: boolean, name: string): FilePreviewTextType | "unsupported" {
+function sniffOffice(prefix: Uint8Array, name: string) {
+  if (prefix[0] !== 0x50 || prefix[1] !== 0x4b || prefix[2] !== 0x03 || prefix[3] !== 0x04) return;
+  const extension = /\.(xlsx|xlsm|docx|pptx)$/i.exec(name)?.[1]?.toLowerCase();
+  if (extension) return FILE_PREVIEW_OFFICE_TYPES[extension as keyof typeof FILE_PREVIEW_OFFICE_TYPES];
+}
+
+function sniffText(prefix: Uint8Array, partial: boolean, name: string) {
   let text: string;
   try {
     // A byte limit can cut a multibyte character. Validate the complete characters we have.
@@ -30,6 +36,7 @@ function sniffText(prefix: Uint8Array, partial: boolean, name: string): FilePrev
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u.test(text)) return "unsupported";
 
   const start = text.trimStart().replace(/^(?:<!--[\s\S]*?-->\s*)+/u, "");
+  if (/\.svg$/i.test(name) && /^(?:<\?xml\s[^?]*\?>\s*(?:<!--[\s\S]*?-->\s*)*)?<svg[\s/>]/.test(start)) return "image/svg+xml";
   if (/^<(?:\?xml\b|!doctype\s+(?:html|svg)\b|(?:html|head|body|svg)[\s/>])/i.test(start)) return "text/plain";
   if (/\.(?:md|markdown)$/i.test(name)) return "text/markdown";
   if (/\.csv$/i.test(name)) return "text/csv";
@@ -67,18 +74,16 @@ export async function filePreviewResponse(
       if (count < value.byteLength) remainder = value.subarray(count);
     }
 
-    const media = sniffMedia(prefix);
-    if (media) {
-      if (sizeBytes <= (media === "application/pdf" ? FILE_PREVIEW_PDF_BYTES : FILE_PREVIEW_MEDIA_BYTES)) {
-        return respond(media, replayMedia(reader, prefix, remainder, sizeBytes), sizeBytes, media);
-      }
+    const type = sniffMedia(prefix) ?? sniffOffice(prefix, name) ?? sniffText(prefix, sizeBytes > prefix.length, name);
+    if (type === "unsupported" || isFilePreviewTextType(type)) {
       await reader.cancel();
-      return respond("too_large", null, 0);
+      return type === "unsupported" ? respond(type, null, 0) : respond(type, prefix, prefix.length, "text/plain; charset=utf-8");
     }
-
-    const type = sniffText(prefix, sizeBytes > prefix.length, name);
+    if (sizeBytes <= filePreviewMediaLimit(type)) {
+      return respond(type, replayMedia(reader, prefix, remainder, sizeBytes), sizeBytes, type);
+    }
     await reader.cancel();
-    return type === "unsupported" ? respond(type, null, 0) : respond(type, prefix, prefix.length, "text/plain; charset=utf-8");
+    return respond("too_large", null, 0);
   } catch (error) {
     await reader.cancel().catch(() => {});
     throw error;

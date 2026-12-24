@@ -44,7 +44,8 @@ test("every desktop tool parameter has a description in the provider JSON Schema
   }
   for (const tool of tools) {
     const schema = (tool.jsonSchema ?? providerMcpToolSchema(tool.inputSchema)) as Schema;
-    expect(Object.keys(schema.properties ?? {}).length || schema.anyOf?.length, tool.name).toBeGreaterThan(0);
+    // Listing windows takes no input; every other desktop tool needs described parameters.
+    if (tool.name !== "my_computer_windows") expect(Object.keys(schema.properties ?? {}).length || schema.anyOf?.length, tool.name).toBeGreaterThan(0);
     check(schema, tool.name);
   }
 });
@@ -85,7 +86,8 @@ test("only eligible CLI runs list ui_show directly and in discovery", async () =
   expect(enabled.offered.has("html_render")).toBe(true);
   // ui_update and html_render (same "ui" area) also match the query; ui_show must rank first.
   expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.ui_show" })).toMatchObject({ tools: [{ id: "ui_show" }, { id: "ui_update" }, { id: "html_render" }] });
-  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.html_render" })).toMatchObject({ tools: [{ id: "html_render" }] });
+  // ui_show names html_render as its alternative, so it matches too; the exact id must rank first.
+  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.html_render" })).toMatchObject({ tools: [{ id: "html_render" }, { id: "ui_show" }] });
   for (const overrides of [{ richUi: false }, { cli: false }, { channelTask: true }, { messagingTurn: true }] as const) {
     const disabled = run(overrides);
     expect(disabled.registry.some(({ name }) => name === "ui_show")).toBe(false);
@@ -259,8 +261,20 @@ test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_
   const instructions = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
   expect(instructions).not.toContain("Use text by default");
   expect(instructions).toContain("even when the person did not ask for a visual");
-  expect(instructions).toContain("Prefer ui_show over html_render");
+  expect(instructions).toContain("Pick the visual by its job");
   expect(instructions).toContain("standalone text answer");
+});
+
+test.each(ProviderIdSchema.options)("%s is told to draw explanations with html_render instead of ASCII art", (provider) => {
+  const instructions = cliToolInstructions(provider, [{ name: HTML_RENDER_TOOL }]);
+  expect(instructions).toContain("When you explain how a system, architecture, protocol, flow, or algorithm works, draw it with html_render");
+  expect(instructions).toContain("Never draw diagrams as ASCII art");
+  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).not.toContain("ASCII art");
+  const both = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
+  expect(both).toContain("Data to read or compare goes in ui_show");
+  expect(both).toContain("Ideas to understand or play with go in html_render");
+  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("A follow_up action carries the person's next question in context.question");
+  expect(instructions).not.toContain("Pick the visual by its job");
 });
 
 test.each(ProviderIdSchema.options)("%s gets discovery guidance when both catalog tools are offered", (provider) => {
@@ -433,12 +447,12 @@ test.each(["api", "cli", "remote"])("%s keeps eligible deferred tools callable t
   expect([...group.offered]).toEqual(expect.arrayContaining(["channel_history", "channel_assign", "channel_reply"]));
 });
 
-test("a computer grant exposes four direct tools and indexes all actions together", async () => {
+test("a computer grant exposes six direct tools and indexes all actions together", async () => {
   const base = createToolRegistry({ attachments: { store: {}, sandbox: {} } as never });
   const at = runTools({ base, connectors: [], policy: allow, initiator: "person", hasLease: true,
     channelTask: false, userComputer: { id: "computer", gateway: {} as never } });
   expect([...at.offered].filter((name) => name.startsWith("my_computer_")).sort()).toEqual([
-    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot",
+    "my_computer_list_files", "my_computer_read_file", "my_computer_run_command", "my_computer_screenshot", "my_computer_ui_tree", "my_computer_windows",
   ]);
   expect(await browse(at, TOOL_SEARCH, { group: "computer" })).toEqual({
     group: "computer", names: [...USER_COMPUTER_TOOLS].sort(),

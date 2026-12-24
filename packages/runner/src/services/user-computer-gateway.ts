@@ -36,6 +36,14 @@ export class UserComputerError extends Error {
       portal_denied: "The desktop portal declined screen access.",
       portal_unavailable:
         "Screen access requires a supported Wayland session. Choose a monitor when OwnBot asks.",
+      windows_unsupported: "Window tools are unsupported on this desktop. They require KDE Plasma Wayland.",
+      window_not_found: "That window is no longer open. List windows again and choose a current window id.",
+      windows_failed: "Your computer could not complete the KWin window operation.",
+      ui_tree_off: "The person must turn on Let bots read app controls in the OwnBot Desktop tray.",
+      ui_unavailable: "Your computer could not read the controls for that window. Open it again after enabling app controls and try again.",
+      ui_stale: "That app-control snapshot is stale. Read the tree again with my_computer_ui_tree.",
+      ui_action_failed: "Your computer could not act on that control. Read the tree or take a screenshot to check the current state.",
+      password_entry: "The person needs to type this password themselves.",
       timeout: "Your computer did not answer.",
       unavailable: "The computer connection service is unavailable.",
     }[code]);

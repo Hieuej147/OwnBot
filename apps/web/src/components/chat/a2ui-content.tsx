@@ -8,9 +8,10 @@ import {
 } from "@tabler/icons-react";
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
-  a2uiCatalog, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
+  a2uiCatalog, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
   type A2uiImage, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
+import { videoEmbedUrl } from "@ownbot/client-core";
 import { artifactContentUrl } from "../../lib/chat/artifacts";
 import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
@@ -49,7 +50,7 @@ function SurfaceLink({ label, url, className }: { label: string; url: string; cl
 }
 
 function ComparisonView({ data }: { data: Comparison }) {
-  return <DataTable title={data.title} columns={["Option", ...data.columns]} rows={data.items} renderRow={(index, position) => {
+  return <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items} renderRow={(index, position) => {
     const item = data.items[index]!;
     return <tr key={index} data-row={index} aria-rowindex={position + 2}>
       <th scope="row" className="border-t border-border px-3 py-2 align-top font-medium wrap-anywhere">{item.label}<Media {...item} /></th>
@@ -260,8 +261,16 @@ export const a2uiRenderers: CatalogRenderers = {
     : <hr className="w-full border-border" />,
   Image: ({ component: { alt, artifactId, url } }) => artifactId
     ? <Media image={{ alt, artifactId }} /> : url ? <Media image={{ alt, url }} /> : null,
-  Video: ({ component: { url, artifactId } }) => <video src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
-    aria-label="Video" className="aspect-video max-h-80 w-full rounded-md object-contain" />,
+  Video: ({ component: { url, artifactId } }) => {
+    const embed = !artifactId && url ? videoEmbedUrl(url) : undefined;
+    // The player keeps its own origin; the sandbox only adds what YouTube and Vimeo need to play and go full screen.
+    return embed
+      ? <iframe src={embed} title="Video" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
+        allow="encrypted-media; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+        className="aspect-video w-full max-w-2xl rounded-md border-0 bg-black" />
+      : <video src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
+        aria-label="Video" className="aspect-video max-h-80 w-full rounded-md object-contain" />;
+  },
   AudioPlayer: ({ component: { url, artifactId, description } }) => <div className="min-w-0 space-y-1">
     {description && <p className="wrap-anywhere text-sm">{description}</p>}
     <audio src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
@@ -336,9 +345,9 @@ export default function SurfaceContent({ surface, submitAction }: {
   if (!input) return fallback;
   if ("components" in input) {
     const root = resolveA2uiComposition(input);
-    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision}
+    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
       submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
-      <A2uiNodeView {...root} />
+      {(rendered) => <A2uiNodeView {...rendered} />}
     </SurfaceComposition> : fallback;
   }
   const { state, warnings } = applyA2uiOperations(new Map(), surface.a2ui_operations);

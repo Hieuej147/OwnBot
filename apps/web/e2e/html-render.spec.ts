@@ -54,7 +54,9 @@ test("contains bot pages and keeps them across reconnect, reload and clear conte
   const outer = card.locator("iframe");
   const content = card.frameLocator("iframe").frameLocator("iframe");
   await sendMessage(page, HTML_PAGE_PROMPT);
-  await expect(card.getByTitle(HTML_PAGE.title, { exact: true })).toBeVisible();
+  // The caption repeats the title, so check the frame itself.
+  await expect(outer).toBeVisible();
+  await expect(outer).toHaveAttribute("title", HTML_PAGE.title);
   await expect(card.getByRole("heading")).toHaveCount(0);
   await expect(outer).toHaveAttribute("sandbox", "allow-scripts");
   await expect(outer).toHaveAttribute("referrerpolicy", "no-referrer");

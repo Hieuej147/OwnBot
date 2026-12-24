@@ -2,7 +2,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
-  BOT_TASK_OPEN_LIMIT, ChangeNotificationSchema, PLAN_ACTIVITY, RoutineRunNowResponseSchema, ScheduleResponseSchema, TASK_NO_PROGRESS_LIMIT, TASK_CONTINUATION_LIMIT, TASK_REPORT_EVENT, TaskDetailSchema, TaskListSchema, ThreadHistoryResponseSchema,
+  BOT_TASK_OPEN_LIMIT, CHAT_UPLOAD_OPERATION_PREFIX, ChangeNotificationSchema, PLAN_ACTIVITY, RoutineRunNowResponseSchema, ScheduleResponseSchema, TASK_NO_PROGRESS_LIMIT, TASK_CONTINUATION_LIMIT, TASK_REPORT_EVENT, TaskDetailSchema, TaskListSchema, ThreadHistoryResponseSchema,
   backgroundJobKey, type BackgroundJob, type JobReceipt, type Task, type TaskActionInput,
   PROVIDER_RUN_ERROR_MESSAGES,
 } from "@ownbot/contracts";
@@ -10,7 +10,7 @@ import {
   CHANGE_CHANNEL, appendMessages, openBotWait, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
   archiveBot, dispatchTaskContinuation, finishRun, getTaskContinuationReceipt, requestTaskContinuation, settleRunningRuns,
   enqueueChatMessage, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
-  recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError, updateBot,
+  hostBotGrants, recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, setUserRole, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError, updateBot,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
@@ -129,6 +129,61 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     expect(TaskListSchema.parse(await (await call("GET", "/api/tasks", undefined, stranger)).json()).tasks).toEqual([]);
   });
 
+
+  test("lists the three newest distinct outputs per task and counts only visible files", async () => {
+    const at = await setup();
+    const { db, bot, userId: owner } = at;
+    const member = await seedActor(db);
+    await setUserRole(db, owner, "owner");
+    onTestFinished(() => setUserRole(db, owner, "member"));
+    await db.insert(hostBotGrants).values({ userId: member, botId: bot.id });
+    const hiddenBot = await createBot(db, { userId: owner, name: "Unshared" });
+    async function addTask(actor: string) {
+      const response = await at.call("POST", "/api/tasks", { botId: bot.id, text: "Prepare files.", start: true }, actor);
+      expect(response.status).toBe(201);
+      return TaskDetailSchema.parse(await response.json()).task;
+    }
+    const first = await addTask(member);
+    const second = await addTask(member);
+    const empty = await addTask(member);
+    const privateTask = await addTask(owner);
+    const source = async (task: Task) => {
+      const runId = crypto.randomUUID();
+      await db.insert(runs).values({ id: runId, threadId: task.threadId, status: "completed" });
+      return { sourceThreadId: task.threadId, sourceRunId: runId };
+    };
+    const firstSource = await source(first);
+    const secondSource = await source(second);
+    const privateSource = await source(privateTask);
+    let time = Date.UTC(2026, 11, 1);
+    async function file(name: string, overrides: Partial<typeof artifacts.$inferInsert> = {}) {
+      const id = crypto.randomUUID();
+      await db.insert(artifacts).values({
+        id, userId: member, botId: bot.id, familyId: id, version: 1, name, mediaType: "text/plain", sizeBytes: 10,
+        sha256: "0".repeat(64), storageKey: id, operationKey: id, createdAt: new Date(time += 1000), ...firstSource, ...overrides,
+      });
+      return { artifactId: id, name, mediaType: "text/plain", sizeBytes: 10 };
+    }
+    const original = await file("report.txt");
+    await file("old.txt");
+    const notes = await file("notes.txt");
+    const revised = await file("report.txt", { familyId: original.artifactId, version: 2 });
+    const summary = await file("summary.txt");
+    const later = await file("report.txt", { ...secondSource, familyId: original.artifactId, version: 3 });
+    await file("private-task.txt", { ...privateSource, userId: owner });
+    await file("foreign-file.txt", { userId: owner });
+    await file("unshared-bot.txt", { botId: hiddenBot.id });
+    await file("input.txt", { operationKey: CHAT_UPLOAD_OPERATION_PREFIX + crypto.randomUUID() });
+
+    const response = await at.call("GET", "/api/tasks", undefined, member);
+    expect(response.status).toBe(200);
+    const list = TaskListSchema.parse(await response.json());
+    expect(Object.fromEntries(list.tasks.map(({ id, fileSummary }) => [id, fileSummary]))).toEqual({
+      [first.id]: { files: [summary, revised, notes], total: 4 },
+      [second.id]: { files: [later], total: 1 },
+      [empty.id]: { files: [], total: 0 },
+    });
+  });
 
   test("a normal reply makes the task ready and stages one review alert for the run", async () => {
     const at = await setup([{ response: { kind: "stream", chunks: ["Draft complete. More details follow."] } }]);

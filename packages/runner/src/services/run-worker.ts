@@ -1,5 +1,5 @@
 import { userComputerForRun, type UserComputerGateway } from "./user-computer-gateway.ts";
-import { ATTACHMENTS_MAX_COUNT, type Attachment, type UserComputerRun } from "@ownbot/contracts";
+import { ATTACHMENTS_MAX_COUNT, usesUserComputerScreenControl, type Attachment, type UserComputerRun } from "@ownbot/contracts";
 import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
 import { eligibleUserComputerRun, isDirectUserComputerGroupTurn, listUserComputers, dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
@@ -129,7 +129,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
             gateway: {
               ...gateway,
               request: ((id, request, signal, input) => {
-                if (request.type === "screen.input" || request.type === "screen.capture") screenComputerId = id;
+                if (usesUserComputerScreenControl(request) || request.type === "screen.capture") screenComputerId = id;
                 return gateway.request(id, request, signal, input);
               }) satisfies typeof gateway.request,
             },

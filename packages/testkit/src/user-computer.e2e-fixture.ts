@@ -21,6 +21,10 @@ export const SAMPLE_COMMAND = "printf 'Desktop command output'";
 export const SAMPLE_DIFF = "--- ~/sample.txt\n+++ ~/sample.txt\n@@ -1 +1 @@\n-Sample text from the paired computer.\n+Updated sample text.";
 export const SAMPLE_OUTPUT = "Desktop command output";
 export const SAMPLE_SCREEN_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPwSJjwHwAEZAI4x/b4VQAAAABJRU5ErkJggg==";
+export const SAMPLE_WINDOWS = [
+  { id: "11111111-1111-4111-8111-111111111111", title: "Sample Notes", app: "org.kde.kate", monitor: "eDP-1", active: true, minimized: false },
+  { id: "22222222-2222-4222-8222-222222222222", title: "Sample Calendar", app: "org.kde.kalendar", monitor: "DP-1", active: false, minimized: true },
+];
 
 function barrier() {
   let release!: () => void;
@@ -28,7 +32,7 @@ function barrier() {
   return { release, promise };
 }
 
-export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false, fileParity = false, screenChat = false) {
+export async function desktopFileChatFixture(databaseUrl: string, origin: string, commandChat = false, fileParity = false, screenChat: boolean | "windows" = false) {
   // A separate database keeps the harness's main worker from claiming this scripted run.
   const scratch = await createScratchDatabase(databaseUrl);
   const { db } = scratch.handle;
@@ -77,7 +81,11 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       headers.delete("content-encoding");
       return new Response(web.body, { status: web.status, headers });
     } : undefined);
-    const desktop = await socket.hello(device.key, { files: true, commands: true, parity: true, ...(screenChat && { screen: true as const }) });
+    const desktop = await socket.hello(device.key, {
+      files: true, commands: true, parity: true,
+      ...(screenChat && { screen: true as const }),
+      ...(screenChat === "windows" && { windows: true as const }),
+    });
     if (!("type" in desktop.result) || desktop.result.type !== "hello-ack") throw new Error("Desktop did not pair");
     const requests: string[] = [];
     const approve = barrier();
@@ -85,6 +93,8 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
     let commandId: string | undefined;
     let captureId: string | undefined;
     let controlId: string | undefined;
+    let controlResult: UserComputerFrame;
+    let controlOpened = false;
     let watchId: string | undefined;
     const send = (id: string, frame: UserComputerFrame) => {
       if (desktop.ws.readyState === 1) desktop.ws.send(JSON.stringify({ type: "frame", id, frame }));
@@ -97,8 +107,12 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
         return;
       }
       if (command.type === "ack" && command.id === controlId) {
-        if (command.seq === 0) send(command.id, { type: "screen.session", state: "active", opened: true });
-        if (command.seq === 1) send(command.id, { type: "screen.input" });
+        if (controlOpened || command.seq === 1) {
+          controlOpened = true;
+          send(command.id, controlResult);
+        } else {
+          send(command.id, { type: "screen.session", state: "active", opened: true });
+        }
         return;
       }
       if (command.type === "ack" && command.id === commandId) {
@@ -110,16 +124,21 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
         return;
       }
       if (command.type !== "request") return;
-      const type = command.request.type;
+      const { request } = command;
+      const { type } = request;
       requests.push(type);
       if (type === "screen.capture") {
         captureId = command.id;
         send(command.id, { type: "screen.image.chunk", seq: 0, chunk: SAMPLE_SCREEN_PNG });
         return;
       }
-      if (type === "screen.input") {
+      if (type === "screen.input" || type === "windows.list" || type === "windows.activate") {
         controlId = command.id;
-        send(command.id, { type: "screen.session", state: "waiting" });
+        controlResult = type === "screen.input" ? { type }
+          : type === "windows.list" ? { type, windows: SAMPLE_WINDOWS }
+          : SAMPLE_WINDOWS.some((window) => window.id === request.id)
+            ? { type, id: request.id } : { type: "error", code: "window_not_found" };
+        send(command.id, { type: "screen.session", state: controlOpened ? "active" : "waiting" });
         return;
       }
       if (type === "screen.watch") {
@@ -171,7 +190,11 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       const messageId = crypto.randomUUID();
       await emit({ type: "run.started", payload: scope });
       await emit({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } });
-      const calls = screenChat ? [
+      const calls = screenChat === "windows" ? [
+        ["my_computer_windows", {}],
+        ["tool_call", { id: "my_computer_activate_window", arguments: { id: SAMPLE_WINDOWS[1]!.id } }],
+        ["my_computer_screenshot", {}],
+      ] as const : screenChat ? [
         ["my_computer_screenshot", {}],
         ["tool_call", { id: "my_computer_click", arguments: { x: 0, y: 0 } }],
       ] as const : commandChat ? [[USER_COMPUTER_COMMAND_TOOL, { command: SAMPLE_COMMAND, cwd: "~" }]] as const : fileParity ? [

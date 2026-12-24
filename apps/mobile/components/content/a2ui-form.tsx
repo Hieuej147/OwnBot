@@ -1,6 +1,9 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
 import Slider from "@react-native-community/slider";
-import { a2uiDateInputType, type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiRenderNode } from "@ownbot/contracts";
+import {
+  a2uiDateInputType, a2uiModelWithEdits, hasA2uiLocalFunctions, readA2uiLocalFormEdits, resolveA2uiLocalComposition,
+  type A2uiActionRequest, type A2uiActionValue, type A2uiComposition, type A2uiLocalAction, type A2uiRenderNode,
+} from "@ownbot/contracts";
 import { uuid } from "expo";
 import { createContext, useContext, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
@@ -13,38 +16,45 @@ const input = "min-h-12 rounded-xl border border-border bg-card px-2.5 py-2 text
 const chips = "flex-row flex-wrap gap-2";
 
 const FormContext = createContext({
-  values: new Map<string, A2uiActionValue>(), editable: false, canSubmit: false,
+  values: new Map<string, A2uiActionValue>(), editable: false, customEditable: false, canSubmit: false, canInvoke: false,
   update: (_path: string, _value: A2uiActionValue) => {},
+  invoke: (_action: A2uiLocalAction) => {},
   submit: (_componentId: string, _actionId: string) => {},
 });
 
 export function SurfaceComposition({ input, root, revision, preview, form, editable, submit, children }: {
   input: A2uiComposition; root: A2uiRenderNode; revision: number; preview: boolean; editable: boolean;
-  form: SurfaceForm; submit: ((request: A2uiActionRequest) => Promise<void>) | undefined; children: ReactNode;
+  form: SurfaceForm; submit: ((request: A2uiActionRequest) => Promise<void>) | undefined; children: (root: A2uiRenderNode) => ReactNode;
 }) {
   const version = useMemo(() => ({ root, revision, preview }), [preview, revision, root]);
   const [values, setValues] = useState(() => new Map<string, A2uiActionValue>());
   const [error, setError] = useState<string>();
-  const [, updatePending] = useReducer((n: number) => n + 1, 0);
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
     setValues(form.reconcile(version));
   }, [form, version]);
   useLayoutEffect(() => setError(undefined), [revision]);
   const pending = form.isPending();
   const enabled = editable && !pending;
+  const canInvoke = !preview && hasA2uiLocalFunctions(input);
+  const localData = form.localData(revision);
+  const rendered = canInvoke ? resolveA2uiLocalComposition(input, localData ?? a2uiModelWithEdits(input.data, values)) ?? root : root;
+  const formValues = localData ? readA2uiLocalFormEdits(root, rendered, values) : values;
 
   return <FormContext.Provider value={{
-    values, editable: enabled, canSubmit: enabled && !!submit,
+    values: formValues, editable: (editable || canInvoke) && !pending, customEditable: enabled,
+    canSubmit: enabled && !!submit, canInvoke: canInvoke && !pending,
     update: (path, value) => { if (!form.isPending()) setValues(form.edit(path, value)); },
+    invoke: (action) => { if (form.invokeLocal(input, version, action)) refresh(); },
     submit: (id, action) => {
       if (!enabled || !submit) return;
       setError(undefined);
-      void form.submit(input, version, id, action, uuid.v4, submit, updatePending).catch((cause: unknown) => {
+      void form.submit(input, version, id, action, uuid.v4, submit, refresh, formValues).catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : "Could not send the action. Try again.");
       });
     },
   }}>
-    {children}
+    {children(rendered)}
     {pending && <Text accessibilityLiveRegion="polite" className="text-muted-foreground">Sending to the bot…</Text>}
     {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
   </FormContext.Provider>;
@@ -63,7 +73,7 @@ export function useCustomValue(path: string | undefined, fallback: A2uiActionVal
   const form = useContext(FormContext);
   return {
     value: path !== undefined && form.values.has(path) ? form.values.get(path) : fallback,
-    onValue: path === undefined || !form.editable ? undefined : (value: A2uiActionValue) => form.update(path, value),
+    onValue: path === undefined || !form.customEditable ? undefined : (value: A2uiActionValue) => form.update(path, value),
   };
 }
 
@@ -181,8 +191,13 @@ export function ActionButton({ component, children }: Pick<A2uiRenderNode, "chil
   const label = children[0]?.component;
   if (label?.component !== "Text") return null;
   const primary = component.variant === "primary";
-  return <Pressable accessibilityRole="button" accessibilityState={{ disabled: !form.canSubmit }} disabled={!form.canSubmit}
-    testID={`a2ui-action-${component.id}`} onPress={() => form.submit(component.id, component.action.event.name)}
+  const { action } = component;
+  const disabled = "functionCall" in action ? !form.canInvoke : !form.canSubmit;
+  return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
+    testID={`a2ui-action-${component.id}`} onPress={() => {
+      if ("functionCall" in action) form.invoke(action.functionCall);
+      else form.submit(component.id, action.event.name);
+    }}
     className={`min-h-12 min-w-12 items-center justify-center rounded-lg p-2.5 active:opacity-80 disabled:opacity-50 ${
       component.variant === "borderless" ? "" : "border border-border"} ${primary ? "bg-primary" : "bg-card"}`}>
     <Text className={`font-semibold ${primary ? "text-primary-foreground" : "text-foreground"}`}>{label.text}</Text>

@@ -20,6 +20,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "DELETE /api/threads/:id/messages/:messageId/reactions/:emoji",
   "GET /api/approvals",
   "GET /api/approvals/inbox",
+  "GET /api/artifacts",
   "GET /api/artifacts/:id",
   "GET /api/artifacts/:id/content",
   "GET /api/artifacts/uploads/config",

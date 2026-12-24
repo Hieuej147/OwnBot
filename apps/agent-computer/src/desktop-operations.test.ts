@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { copyFile, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +60,7 @@ test("dispatches many CDP replies and events from one chunk and retains a partia
 });
 
 function script(reply: (request: Request, event: (method: string, params: unknown, sessionId?: string) => void) => unknown,
-  marker = "/nonexistent/ownbot-test-marker", staging?: string) {
+  staging?: string) {
   const input = new PassThrough();
   const output = new PassThrough();
   const calls: Request[] = [];
@@ -73,13 +73,10 @@ function script(reply: (request: Request, event: (method: string, params: unknow
     });
     output.write(JSON.stringify({ id: request.id, result }) + "\0");
   });
-  return { calls, cdp, operate: createDesktopOperations(() => cdp, "test-key", marker, staging) };
+  return { calls, cdp, operate: createDesktopOperations(() => cdp, "test-key", staging) };
 }
 
-test("protected input reaches only the focused HTTPS secret field and enables screenshot protection", async ({ onTestFinished }) => {
-  const directory = await mkdtemp(join(tmpdir(), "ownbot-teach-"));
-  onTestFinished(() => rm(directory, { force: true, recursive: true }));
-  const marker = join(directory, "login-used");
+test("protected input reaches only the focused HTTPS secret field and keeps the screen readable", async () => {
   const secret = "input-sentinel-524883";
   class HTMLInputElement {
     readonly isConnected = true;
@@ -115,7 +112,6 @@ test("protected input reaches only the focused HTTPS secret field and enables sc
       }
       case "Runtime.callFunctionOn": {
         expect(params.objectId).toBe("focused-field");
-        expect(existsSync(marker)).toBe(true);
         expect(params.functionDeclaration).not.toContain(secret);
         if (moveFocus) document.activeElement = otp;
         const fill = runInNewContext(`(${params.functionDeclaration})`, context) as (...args: string[]) => boolean;
@@ -123,10 +119,9 @@ test("protected input reaches only the focused HTTPS secret field and enables sc
       }
       default: return {};
     }
-  }, marker);
+  });
   const signal = AbortSignal.timeout(5_000);
   expect(await operate.protectedInput(secret, signal)).toBe(false);
-  expect(existsSync(marker)).toBe(false);
   expect(JSON.stringify(calls)).not.toContain(secret);
   document.activeElement = password;
   moveFocus = true;
@@ -137,7 +132,27 @@ test("protected input reaches only the focused HTTPS secret field and enables sc
   expect(await operate.protectedInput(secret, signal)).toBe(true);
   expect(values.get(otp)).toBe(secret);
   expect(operate.redact(`Echo ${secret}`)).toBe("Echo [redacted]");
-  expect(await operate({ command: "observe" }, signal)).toEqual({ error: "action_refused" });
+  // Password fields stay drawn as dots, so the screen can still be read. The test host has no display.
+  expect(await operate({ command: "observe" }, signal).catch(() => "screen read attempted")).toBe("screen read attempted");
+});
+
+// A login filled before a restart used to leave every page name blank on later boots.
+test("a computer that filled a login on an earlier boot still reads page names", async () => {
+  const { operate } = script(({ method, params }) => {
+    switch (method) {
+      case "Target.getTargets": return { targetInfos: [{ targetId: "tab", type: "page" }] };
+      case "Target.attachToTarget": return { sessionId: "tab" };
+      case "Page.getFrameTree": return { frameTree: { frame: { id: "frame", loaderId: "document", url } } };
+      case "Page.createIsolatedWorld": return { executionContextId: 1 };
+      case "Runtime.evaluate": return { result: { value: String(params.expression).includes("innerText")
+        ? { text: "Welcome to the fixture", masked: [] }
+        : { visible: true, focused: true, timeOrigin: 1, readyState: "complete", title: "Fixture", url } } };
+      case "Accessibility.getFullAXTree": return { nodes: [control(1, "Sign in")] };
+      default: return {};
+    }
+  });
+  const result = await operate({ command: "snapshot" }, AbortSignal.timeout(5_000));
+  expect(result).toMatchObject({ ok: true, url, title: "Fixture", tree: expect.stringContaining("Sign in") });
 });
 
 test("navigates the visible tab and returns the new page", async () => {
@@ -254,7 +269,7 @@ test.for(["fixture.txt", "report.pdf", "interrupted.zip"])("tracks Chromium down
         return { isDownload: true, errorText: "net::ERR_ABORTED" };
       default: return {};
     }
-  }, undefined, directory);
+  }, directory);
   const result = await operate({ command: "navigate", url: `${url}${name}` }, AbortSignal.timeout(5_000), {
     upload: async () => { throw new Error("Unexpected upload"); },
     download: async (source, filename) => { received.push(readFileSync(source, "utf8")); return filename; },
@@ -291,7 +306,7 @@ test.for([false, true])("stages a workspace upload and cleans up incomplete copi
         return {};
       default: return {};
     }
-  }, undefined, directory);
+  }, directory);
   const signal = AbortSignal.timeout(5_000);
   await operate({ command: "snapshot" }, signal);
   const result = await operate({ command: "act", actions: [{ kind: "upload", ref: "e1", paths: ["fixture.txt"] }] }, signal, {
@@ -352,7 +367,7 @@ test("opens catalog apps and stages a private document before launching its view
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const launches: [string, string | undefined][] = [];
   const operate = createDesktopOperations(() => { throw new Error("Unexpected browser launch"); }, "test-key",
-    join(directory, "marker"), directory, directory, async (app, document) => {
+    directory, directory, async (app, document) => {
       launches.push([app, document]);
       if (document) {
         expect(readFileSync(document, "utf8")).toBe("sample document");

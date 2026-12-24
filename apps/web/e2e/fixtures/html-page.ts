@@ -4,6 +4,18 @@ export const HTML_PAGE_CDN = "https://cdn.example.test/fixture.js";
 export const HTML_REPLY_PROMPT = "Show the suggested reply fixture.";
 export const HTML_REPLY_TEXT = "Show <details> as text.";
 export const UPDATED_HTML_REPLY = "Explain the updated page.";
+export const STREAM_HTML_PAGE_PROMPT = "Show the streaming page fixture.";
+export const STREAM_HTML_PAGE_IMAGE = "https://cdn.example.test/streaming-page.png";
+export const STREAM_HTML_PAGE_CUT = "<section data-phase=";
+export const STREAM_HTML_PAGE = {
+  title: "Streaming page fixture",
+  summary: "Shows a page while it is being written.",
+  html: `<h1>First section</h1>
+    <p id="bridge">Waiting for scripts</p>
+    <script>document.querySelector('#bridge').textContent = typeof window.ownbot?.suggestReply;</script>
+    <img src="${STREAM_HTML_PAGE_IMAGE}" alt="">
+    ${STREAM_HTML_PAGE_CUT}"complete"><h2>Second section</h2></section>`,
+};
 
 export function replyPage(title: string, suggestion: string) {
   return { title, summary: "Offers a draft for the next turn.", html: `

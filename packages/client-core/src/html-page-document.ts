@@ -23,10 +23,10 @@ const baseCss = `@layer ownbot-base {
   th { background: var(--muted); }
 }`;
 
-export function htmlPageCsp(remoteFiles: boolean): string {
+export function htmlPageCsp(remoteFiles: boolean, scripts = true): string {
   const remote = remoteFiles ? " https:" : "";
   return [
-    "default-src 'none'", `script-src 'unsafe-inline'${remote}`, `style-src 'unsafe-inline'${remote}`,
+    "default-src 'none'", scripts ? `script-src 'unsafe-inline'${remote}` : "script-src 'none'", `style-src 'unsafe-inline'${remote}`,
     `font-src data: blob:${remote}`, `img-src data: blob:${remote}`, `media-src data: blob:${remote}`,
     "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-src 'none'", "object-src 'none'", "worker-src 'none'", "webrtc 'block'",
   ].join("; ");
@@ -148,9 +148,14 @@ function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefin
   (() => {
     ${mediaKey ? pageMediaBootstrap(mediaKey) : ""}
     ${bridgeKey ? bridgeBootstrap(bridgeKey, withCustom) : ""}
+    // The page ends below the body's margin and the root's padding and border, which body sizes leave out.
     const report = () => {
       const body = document.body;
-      parent.postMessage({ type: 'height', height: Math.max(body.scrollHeight, body.getBoundingClientRect().height) }, '*');
+      const box = body.getBoundingClientRect();
+      const root = getComputedStyle(document.documentElement);
+      const below = parseFloat(getComputedStyle(body).marginBottom) + parseFloat(root.paddingBottom) + parseFloat(root.borderBottomWidth);
+      const top = box.top + window.scrollY;
+      parent.postMessage({ type: 'height', height: Math.max(top + body.scrollHeight, top + box.height) + (below || 0) }, '*');
     };
     document.addEventListener('DOMContentLoaded', () => {
       new ResizeObserver(report).observe(document.body);
@@ -173,7 +178,15 @@ function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefin
   })();`;
 }
 
+function pageDocument(html: string, remoteFiles: boolean, themeCss: string, bootstrap?: string): string {
+  const head = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(remoteFiles, bootstrap !== undefined)}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">`;
+  return `${head}<style>${baseCss}</style><style>${themeCss}</style>${bootstrap ? `<script>${bootstrap}</script>` : ""}${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
+}
+
 export function htmlPageDocument(html: string, remoteFiles: boolean, themeCss: string, mediaKey?: string, bridgeKey?: string, withCustom = false): string {
-  const head = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(remoteFiles)}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">`;
-  return `${head}<style>${baseCss}</style><style>${themeCss}</style><script>${pageBootstrap(mediaKey, bridgeKey, withCustom)}</script>${html.replace(/^\s*(?:<|&lt;)!doctype\s+html\s*(?:>|&gt;)/i, "")}`;
+  return pageDocument(html, remoteFiles, themeCss, pageBootstrap(mediaKey, bridgeKey, withCustom));
+}
+
+export function htmlPagePreviewDocument(html: string, remoteFiles: boolean, themeCss: string): string {
+  return pageDocument(html, remoteFiles, themeCss);
 }

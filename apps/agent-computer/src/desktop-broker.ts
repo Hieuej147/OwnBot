@@ -58,7 +58,7 @@ async function main(): Promise<void> {
       stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
     }),
     logPath: join(session, "browser.log"),
-    diagnosticsAllowed: () => !operate.isProfileProtected(),
+    diagnosticsAllowed: () => !operate.secretsUsed(),
     // The desktop runs in a Docker exec. The computer API owns the container log.
     reportExit: (browserExit) => monitor?.write(`${JSON.stringify({ browserExit })}\n`),
   });

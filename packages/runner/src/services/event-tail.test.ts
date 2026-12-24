@@ -168,7 +168,7 @@ test("cursor reconnect reads bounded history pages up to the snapshot boundary",
   }
 });
 
-test("the durable tail requests the owner's latest complete preview once and accepts the canonical replacement", async () => {
+test.each(["ui_show", "html_render"] as const)("the durable tail requests the owner's latest %s preview once and accepts the canonical replacement", async (tool) => {
   const scope = { userId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID() };
   const db = {} as Db;
   const listeners = new Map<string, Set<(payload: string) => void>>();
@@ -183,7 +183,7 @@ test("the durable tail requests the owner's latest complete preview once and acc
     for (const packet of packets) for (const onMessage of listeners.get(channel) ?? []) onMessage(packet);
   });
   const surfaceId = crypto.randomUUID();
-  const snapshot: RichUiPreview = {
+  const visual: Extract<RichUiPreview, { status: "building" }> = {
     status: "building", surfaceId, runId: scope.runId, tool: "ui_show", progressTokens: 2800,
     surface: { surfaceId, botName: "Scout", summary: "Orders", catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
       a2ui_operations: [
@@ -193,6 +193,10 @@ test("the durable tail requests the owner's latest complete preview once and acc
           title: "Orders", columns: ["Notes"], items: Array.from({ length: 16 }, (_, n) => ({ label: String(n), values: ["x".repeat(900)] })),
         } } } },
       ] },
+  };
+  const snapshot: RichUiPreview = tool === "ui_show" ? visual : {
+    status: "building", surfaceId, runId: scope.runId, tool, progressTokens: 90_000,
+    page: { title: "Orders", html: "<p>" + "x".repeat(300_000) + "</p>" },
   };
   const worker = createRunPreviewPublisher(db);
   const request = await worker.receiveRequests(listen, (incoming) =>
@@ -214,7 +218,8 @@ test("the durable tail requests the owner's latest complete preview once and acc
     worker.publish(scope, snapshot);
     worker.publish({ ...scope, userId: crypto.randomUUID() }, { ...snapshot, progressTokens: 3 });
     const final = { type: EventType.ACTIVITY_SNAPSHOT, activityType: A2UI_ACTIVITY, messageId: surfaceId, replace: true,
-      content: { ...snapshot.surface, anchorMessageId: crypto.randomUUID(), toolCallId: crypto.randomUUID() } } as BaseEvent;
+      content: { ...(tool === "ui_show" ? visual.surface : { surfaceId, botName: "Scout", summary: "Orders", revision: 1,
+        htmlPage: { title: "Orders" } }), anchorMessageId: crypto.randomUUID(), toolCallId: crypto.randomUUID() } } as BaseEvent;
     write(final);
     write({ type: EventType.RUN_FINISHED, ...scope } as BaseEvent);
     expect((await tail.next()).value).toEqual(final);

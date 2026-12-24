@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { expect, test, vi } from "vitest";
-import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, readCustomPageValue } from "@ownbot/client-core";
+import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, htmlPagePreviewDocument, readCustomPageValue } from "@ownbot/client-core";
 import { readHtmlPageMessage } from "./html-page-document";
 
 const viewer = readFileSync(new URL("../../../public/html-page-viewer.html", import.meta.url), "utf8");
@@ -37,6 +37,49 @@ test("the HTTP viewer bounds inherited CSP and keeps bot HTML in an isolated chi
   expect(viewer).toContain("page.srcdoc = data.html");
   expect(viewer).toContain("data.key === media.key && event.ports.length === 1");
   expect(viewer).toContain("event.ports[0].postMessage(media.files)");
+});
+
+test.each([false, true])("the viewer uses a scriptless sandbox for previews with remote files = %s", (remote) => {
+  const origin = "https://ownbot.example.test";
+  const parent = { postMessage: vi.fn() };
+  const { window } = new JSDOM(viewer, { runScripts: "outside-only", url: origin + "/html-page-viewer.html" });
+  try {
+    Object.defineProperty(window, "parent", { value: parent });
+    window.eval(window.document.querySelector("script")!.textContent!);
+    const send = (data: { html: string; preview?: boolean }) => {
+      const event = new window.MessageEvent("message", { data, origin });
+      Object.defineProperty(event, "source", { value: parent });
+      window.dispatchEvent(event);
+    };
+    const html = htmlPagePreviewDocument("<h1>Preview</h1>", remote, ":root{color-scheme:dark}");
+    send({ html, preview: true });
+    const frame = window.document.querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toBe(html);
+    expect(html).toContain("script-src 'none'");
+    expect(html).not.toContain("<script>");
+    expect(html).toContain(":root{color-scheme:dark}");
+    for (const directive of ["style-src 'unsafe-inline'", "font-src data: blob:", "img-src data: blob:", "media-src data: blob:"]) {
+      expect(html).toContain(directive + (remote ? " https:;" : ";"));
+    }
+
+    const update = htmlPagePreviewDocument("<h1>Preview</h1><p>New</p>", remote, "");
+    send({ html: update, preview: true });
+    expect(window.document.querySelector("iframe")).toBe(frame);
+    expect(frame.srcdoc).toBe(update);
+    const setSrcdoc = vi.spyOn(frame, "srcdoc", "set");
+    send({ html: update, preview: true });
+    expect(setSrcdoc).not.toHaveBeenCalled();
+
+    const final = htmlPageDocument("<h1>Final</h1>", remote, "", undefined, "page-key");
+    send({ html: final });
+    const finalFrame = window.document.querySelector("iframe")!;
+    expect(finalFrame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(finalFrame.srcdoc).toContain("suggestReply");
+    expect(frame.isConnected).toBe(false);
+  } finally {
+    window.close();
+  }
 });
 
 test("binds approved media from the document's own message port", () => {
@@ -156,4 +199,26 @@ test("accepts only strict height and link messages from the exact opaque frame",
     { type: "height", height: 180, url: "https://example.test" }, { type: "link", url: "javascript:alert(1)" },
     { type: "link", url: "https://username:password@example.test" }]) expect(read(data)).toBeUndefined();
   expect(read({ type: "link", url: "https://example.test/guide" })).toEqual({ type: "link", url: "https://example.test/guide" });
+});
+
+test.each(["dark", "light"])("the viewer takes the %s scheme from its frame URL, not from the system", (scheme) => {
+  expect(viewer).not.toContain("light dark");
+  const dom = new JSDOM(viewer, { url: `http://localhost/html-page-viewer.html#${scheme}`, runScripts: "dangerously" });
+  try {
+    expect(dom.window.document.documentElement.style.getPropertyValue("color-scheme")).toBe(scheme);
+  } finally { dom.window.close(); }
+});
+
+test("the page reports its height with the body margin, so it does not scroll inside its frame", async () => {
+  const markup = `<style>body{margin:16px}</style><p>Page</p><script>
+    window.heights = [];
+    window.ResizeObserver = class { observe() {} };
+    document.body.getBoundingClientRect = () => ({ top: 16, bottom: 956, height: 940 });
+    Object.defineProperty(document.body, "scrollHeight", { value: 940 });
+    window.parent.postMessage = (message) => window.heights.push(message);
+  </script>`;
+  const dom = new JSDOM(htmlPageDocument(markup, false, ""), { runScripts: "dangerously" });
+  try {
+    await vi.waitFor(() => expect(dom.window.heights).toContainEqual({ type: "height", height: 972 }));
+  } finally { dom.window.close(); }
 });

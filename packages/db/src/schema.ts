@@ -1534,6 +1534,7 @@ export const artifacts = pgTable("artifacts", {
   index("artifacts_bot_list_idx").on(table.userId, table.botId, table.createdAt.desc(), table.id.desc()),
   index("artifacts_family_idx").on(table.familyId, table.version.desc()),
   index("artifacts_channel_idx").on(table.userId, table.channelId),
+  index("artifacts_source_thread_idx").on(table.userId, table.sourceThreadId),
   index("artifacts_pending_chat_upload_idx").on(table.createdAt, table.id).where(sql`${table.pendingChatUpload}`),
   check("artifacts_version_check", sql`${table.version} >= 1`),
   check("artifacts_root_check", sql`(${table.version} = 1) = (${table.familyId} = ${table.id})`),

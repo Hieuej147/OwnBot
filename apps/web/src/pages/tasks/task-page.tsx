@@ -1,20 +1,22 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { IconArrowLeft, IconDots, IconLayoutSidebarRight, IconX } from "@tabler/icons-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { IconArrowLeft, IconDots, IconLayoutSidebarRight } from "@tabler/icons-react";
 import { taskHasNewActivity, taskWaitingLabel } from "@ownbot/client-core";
 import { TASK_TITLE_LIMIT, type TaskActionInput } from "@ownbot/contracts";
-import { taskPath } from "../../app/routes";
+import { readTaskFile, taskPath, withoutTaskFile } from "../../app/routes";
 import { useAppFrame } from "../../app/use-app-frame";
 import Chat from "../../components/chat/chat";
 import ChatWorkspace from "../../components/chat/chat-workspace";
+import { OpenFileTabContext } from "../../components/chat/file-tabs-context";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../../components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
 import { IconButton } from "../../components/ui/icon-button";
 import { Sheet, SheetContent } from "../../components/ui/sheet";
 import { useMediaQuery } from "../../hooks/use-media-query";
+import { artifactContentUrl, artifactPreviewPath } from "../../lib/chat/artifacts";
 import { actOnTask, useTask, useTaskAction } from "../../lib/tasks/queries";
-import { TaskDetails } from "./task-details";
+import { TaskSidePanel, useTaskSidePanel } from "./task-side-panel";
 import { TaskFailedNotice } from "./task-failed-notice";
 import { TaskStatus } from "../../components/tasks/task-status";
 import { useDoneToast } from "../../components/tasks/use-done-toast";
@@ -25,6 +27,18 @@ export function TaskPage({ id }: { id: string }) {
   const navigate = useNavigate();
   const wide = useMediaQuery("(min-width: 1024px)");
   const [details, setDetails] = useState(false);
+  const panel = useTaskSidePanel(setDetails);
+  const { openFile, reset } = panel;
+  const { pathname, search, hash } = useLocation();
+  useEffect(() => reset(), [id, reset]);
+  useEffect(() => {
+    const fileId = readTaskFile(search);
+    if (fileId === null || detail.data?.task.id !== id) return;
+    const file = detail.data.resources.find(({ artifactId }) => artifactId === fileId);
+    if (!file && detail.isFetching) return;
+    if (file) openFile({ ...file, previewPath: artifactPreviewPath(file.artifactId), downloadHref: artifactContentUrl(file.artifactId) });
+    navigate({ pathname, search: withoutTaskFile(search), hash }, { replace: true });
+  }, [detail.data, detail.isFetching, hash, id, navigate, openFile, pathname, search]);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState("");
   const action = useTaskAction();
@@ -80,25 +94,19 @@ export function TaskPage({ id }: { id: string }) {
     {action.isError && <p role="alert" className="p-3 text-sm text-destructive">Could not update the task.</p>}
     {detail.isError ? <p role="alert" className="p-4">Could not open this task. <Button size="sm" onClick={() => void detail.refetch()}>Retry</Button></p>
       : task && bot && detail.data ? <ChatWorkspace key={task.threadId} botId={bot.id} draftKey={task.threadId} initialThreadId={task.threadId}>
-        <div className="flex min-h-0 flex-1">
+        <OpenFileTabContext.Provider value={panel.openFile}><div className="flex min-h-0 flex-1">
           {task.state === "saved" ? <div className="min-w-0 flex-1 overflow-y-auto p-5">
             <p className="mx-auto max-w-2xl whitespace-pre-wrap break-words text-sm">{task.brief}</p>
           </div> : <Chat bot={bot} motion={motionFor(bot, now)} threadId={task.threadId} taskThread readOnly={!!task.archivedAt}
             beforeComposer={canEdit && task.status === "failed" && task.latestRunId && <TaskFailedNotice reason={task.next} busy={busy}
               onRetry={() => apply({ action: "retry", runId: task.latestRunId! })} />} />}
-          {details && wide && <aside aria-label="Task details" className="task-panel w-88 shrink-0 overflow-y-auto border-l border-border p-4">
-            <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">Task details</h2>
-              <IconButton label="Close details" icon={<IconX />} onClick={() => setDetails(false)} /></div>
-            <TaskDetails {...detail.data} />
-          </aside>}
+          {details && wide && <TaskSidePanel detail={detail.data} panel={panel} wide onClose={() => setDetails(false)} />}
           {!wide && <Sheet open={details} onOpenChange={setDetails}>
-            <SheetContent side="right" title="Task details" className="task-overlay overflow-y-auto p-4">
-              <div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">Task details</h2>
-                <IconButton label="Close details" icon={<IconX />} onClick={() => setDetails(false)} /></div>
-              <TaskDetails {...detail.data} />
+            <SheetContent side="right" title="Task details" className="task-overlay p-0">
+              <TaskSidePanel detail={detail.data} panel={panel} wide={false} onClose={() => setDetails(false)} />
             </SheetContent>
           </Sheet>}
-        </div>
+        </div></OpenFileTabContext.Provider>
       </ChatWorkspace> : <p role="status" className="p-4">Opening task…</p>}
     <Dialog open={renaming} onOpenChange={setRenaming}>
       <DialogContent className="task-overlay">
