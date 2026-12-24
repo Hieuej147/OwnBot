@@ -148,6 +148,20 @@ const numeric = (value: unknown) => {
 };
 const scalar = (value: unknown) => typeof value === "string" || typeof value === "number" || typeof value === "boolean";
 
+// Building a formatter costs far more than using one, and visuals recompute on every input change.
+const formats = new Map<string, Intl.NumberFormat>();
+function numberFormat(locale: string | undefined, currency: string | undefined, places: number | undefined) {
+  const key = `${locale ?? ""}|${currency ?? ""}|${places ?? ""}`;
+  let format = formats.get(key);
+  if (!format) {
+    if (formats.size >= 64) formats.clear();
+    format = new Intl.NumberFormat(locale, currency ? { style: "currency", currency }
+      : places === undefined ? undefined : { minimumFractionDigits: places, maximumFractionDigits: places });
+    formats.set(key, format);
+  }
+  return format;
+}
+
 function argument(value: unknown, state: Evaluation): unknown {
   if (isA2uiCall(value)) return evaluate(value, state);
   if (hasPath(value)) return typeof value.path === "string" ? readPointer(value.path, state.model, state.scope, state.nested) : undefined;
@@ -213,14 +227,12 @@ function evaluate({ call, args }: z.infer<typeof callShape>, state: Evaluation):
       if (call === "formatCurrency") {
         const currency = arg("currency");
         return typeof currency === "string" && /^[A-Z]{3}$/.test(currency)
-          ? new Intl.NumberFormat(state.locale, { style: "currency", currency }).format(value) : undefined;
+          ? numberFormat(state.locale, currency, undefined).format(value) : undefined;
       }
       const places = numeric(arg("digits"));
       if (args.digits !== undefined && !digits.safeParse(places).success) return undefined;
       if (call === "round") return places === undefined ? undefined : Number(value.toFixed(places));
-      return new Intl.NumberFormat(state.locale, places === undefined ? undefined : {
-        minimumFractionDigits: places, maximumFractionDigits: places,
-      }).format(value);
+      return numberFormat(state.locale, undefined, places).format(value);
     }
   }
   const a = numeric(arg("a"));
