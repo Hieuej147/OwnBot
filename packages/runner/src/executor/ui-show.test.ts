@@ -432,6 +432,25 @@ test("stages the documented bound form and Button action through ui_show", async
   expect(readA2uiSurfaceInput(ui.take(toolCallId, true)!.frame.content as A2uiSurface)).toEqual(example);
 });
 
+test("stages local functions and reports unknown calls at their field", async () => {
+  const ui = run();
+  const { example } = uiShowHelp.local;
+  const anchorMessageId = crypto.randomUUID();
+  const showCall = crypto.randomUUID();
+  const surfaceId = crypto.randomUUID();
+  ui.begin(showCall, JSON.stringify(example), UI_SHOW_ARGUMENT_MAX_BYTES, surfaceId);
+  expect(await ui.show(showCall, anchorMessageId, example)).toMatchObject({ surfaceId, status: "shown" });
+  expect(readA2uiSurfaceInput(ui.take(showCall, true)!.frame.content as A2uiSurface)).toEqual(example);
+
+  const invalidCall = crypto.randomUUID();
+  const invalid = { ...example, components: [{ id: "root", component: "Text", text: { call: "fetch", args: {} } }] };
+  ui.begin(invalidCall, JSON.stringify(invalid));
+  expect(await ui.show(invalidCall, anchorMessageId, invalid)).toMatchObject({
+    code: "invalid_arguments",
+    issues: [{ path: ["components", 0, "text", "call"], code: "custom", message: expect.stringContaining("help.local") }],
+  });
+});
+
 test("a native snapshot can replace a composition with a template on the same anchor", async () => {
   const ui = run();
   const showCall = crypto.randomUUID();

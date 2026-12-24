@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
 import { ownBotCatalogId, TOOL_CALL } from "./tool-catalog.ts";
+import {
+  A2UI_MAX_BYTES, A2UI_MAX_FUNCTIONS, a2uiLocalAction, a2uiValueCall, binding, countA2uiCalls, evaluateA2uiValue, hasDataKey,
+  invalidA2uiText as invalidText, invalidIdentifier, isA2uiCall, pointer, pointerSegments, readPointer, safeModelValue,
+  setA2uiModelValue, unsafeKey,
+} from "./a2ui-functions.ts";
 import { holdsCredential, redactCliOutput } from "./step-label.ts";
+
+export { A2UI_MAX_BYTES, A2UI_MAX_FUNCTION_DEPTH, A2UI_MAX_FUNCTIONS, applyA2uiLocalAction, evaluateA2uiValue, type A2uiLocalAction } from "./a2ui-functions.ts";
 
 export const UI_SHOW_TOOL = "ui_show";
 export const UI_UPDATE_TOOL = "ui_update";
@@ -12,7 +19,6 @@ export const A2UI_PREVIEW_ACTIVITY = "ownbot.surface-preview";
 export const A2UI_DISPLAY_ACTIVITY = "ownbot.surface";
 export const A2UI_PART_NAME = `agui-activity/${A2UI_DISPLAY_ACTIVITY}`;
 export const A2UI_CATALOG = "urn:ownbot:a2ui:chat";
-export const A2UI_MAX_BYTES = 256 * 1024;
 export const UI_SHOW_ARGUMENT_MAX_BYTES = A2UI_MAX_BYTES + 8 * 1024;
 export const HTML_RENDER_MAX_CHARS = 512_000;
 export const HTML_RENDER_MAX_BYTES = 3 * HTML_RENDER_MAX_CHARS;
@@ -32,7 +38,6 @@ const MAX_POINTS = 5000;
 const MAX_SERIES = 12;
 const MAX_COLUMNS = 12;
 
-const invalidText = /[\u0000\p{Surrogate}]/u;
 const text = (max: number) => z.string().trim().min(1).max(max)
   .refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
 const title = text(160);
@@ -180,14 +185,6 @@ export type UiShowTemplateInput = z.infer<typeof UiShowTemplateInputSchema>;
 
 const MAX_COMPONENTS = 300;
 const MAX_DEPTH = 12;
-const unsafeKey = (key: string) => key === "__proto__" || key === "constructor" || key === "prototype";
-const pointerSegments = (path: string) => path.replace(/^\//, "").split("/").map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"));
-const invalidIdentifier = /[\p{Cc}\p{Surrogate}]/u;
-const pointer = z.string().max(512).refine(
-  (path) => !invalidIdentifier.test(path) && !/~(?![01])/.test(path) && !pointerSegments(path).some(unsafeKey),
-  "Use a safe JSON Pointer.",
-);
-const binding = z.object({ path: pointer }).strict();
 const componentId = z.string().min(1).refine((value) => !invalidIdentifier.test(value), "Use a component ID without control characters.");
 const childList = z.union([
   z.array(componentId).max(MAX_COMPONENTS),
@@ -205,9 +202,11 @@ const layout = {
 const tab = z.object({ title, child: componentId }).strict();
 const tabs = z.array(tab).min(1).max(MAX_COMPONENTS);
 const dynamic = <Schema extends z.ZodTypeAny>(schema: Schema) => z.union([schema, binding]);
+const computed = <Schema extends z.ZodTypeAny>(schema: Schema) => z.union([schema, binding, a2uiValueCall]);
 const tableData = comparison.superRefine(checkComparisonDimensions);
 const chartData = chart.superRefine(checkChartDimensions);
 const nodeText = text(4_000);
+const blankDisplay = z.literal("");
 const codeText = z.string().min(1).max(16_000).refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
 const steps = z.array(z.object({ label: title, detail: detail.optional(), status: z.enum(["done", "current", "todo"]) }).strict()).min(1).max(200);
 const progressValue = number.min(0).max(100);
@@ -226,8 +225,11 @@ const actionValue = z.union([standardActionValue, CustomValueSchema]);
 const actionKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/).refine((key) => !unsafeKey(key));
 const actionContext = <Value extends z.ZodTypeAny>(value: Value) => z.record(actionKey, value)
   .refine((entries) => Object.keys(entries).length <= 24, "Use at most 24 context entries.");
-const buttonAction = z.object({ event: z.object({ name: actionName, context: actionContext(dynamic(standardActionValue)).optional() }).strict() }).strict();
-const resolvedAction = z.object({ event: z.object({ name: actionName, context: actionContext(actionValue).optional() }).strict() }).strict();
+const eventAction = z.object({ event: z.object({ name: actionName, context: actionContext(dynamic(standardActionValue)).optional() }).strict() }).strict();
+const localAction = z.object({ functionCall: a2uiLocalAction }).strict();
+const buttonAction = z.union([eventAction, localAction]);
+const resolvedEvent = z.object({ event: z.object({ name: actionName, context: actionContext(actionValue).optional() }).strict() }).strict();
+const resolvedAction = z.union([resolvedEvent, localAction]);
 const formLabel = { label: title };
 const boundForm = { label: dynamic(title), value: formBinding };
 const optionalFormLabel = { label: title.optional() };
@@ -300,31 +302,31 @@ export const a2uiCompositionCatalog = {
     columnsNarrow: z.union([z.literal(1), z.literal(2)]).optional(), gap: spacing.optional(), children: gridChildren,
   }, {}),
   List: declareComponent("List", { children: childList, direction: z.enum(["vertical", "horizontal"]).optional() }, {}),
-  Text: declareComponent("Text", { text: nodeText, variant: z.enum(["h1", "h2", "h3", "h4", "h5", "body", "caption"]).optional() },
-    { text: dynamic(nodeText) }),
+  Text: declareComponent("Text", { text: nodeText.or(blankDisplay), variant: z.enum(["h1", "h2", "h3", "h4", "h5", "body", "caption"]).optional() },
+    { text: computed(nodeText) }),
   Divider: declareComponent("Divider", { axis: z.enum(["horizontal", "vertical"]).optional() }, {}),
-  Image: declareComponent("Image", { alt: title, ...mediaSource }, { alt: dynamic(title), ...mediaSourceBindings }),
+  Image: declareComponent("Image", { alt: title.or(blankDisplay), ...mediaSource }, { alt: computed(title), ...mediaSourceBindings }),
   Video: declareComponent("Video", mediaSource, mediaSourceBindings),
   AudioPlayer: declareComponent("AudioPlayer", { ...mediaSource, description: detail.optional() },
-    { ...mediaSourceBindings, description: dynamic(detail).optional() }),
+    { ...mediaSourceBindings, description: computed(detail).optional() }),
   Icon: declareComponent("Icon", { name: z.enum([
     "info", "star", "calendar", "chart", "map", "clock", "check", "warning", "error", "user", "users", "mail", "phone", "home",
     "search", "settings", "money", "cart", "package", "truck", "file", "folder", "link", "lock", "bell", "heart",
   ]) }, {}),
   Tabs: declareComponent("Tabs", { tabs }, { tabs: tabs.element.extend({ title: dynamic(title) }).array().min(1).max(MAX_COMPONENTS) }),
-  Link: declareComponent("Link", link.shape, { label: dynamic(title), url: dynamic(RichUiLinkUrlSchema) }),
+  Link: declareComponent("Link", { ...link.shape, label: title.or(blankDisplay) }, { label: computed(title), url: dynamic(RichUiLinkUrlSchema) }),
   Table: declareComponent("Table", { data: tableData }, { data: dynamic(tableData) }),
   Chart: declareComponent("Chart", { data: chartData }, { data: dynamic(chartData) }),
   Stats: declareComponent("Stats", { data: stats }, { data: dynamic(stats) }),
-  Progress: declareComponent("Progress", { label: title, value: progressValue },
-    { label: dynamic(title), value: dynamic(progressValue) }),
-  Badge: declareComponent("Badge", { label: title }, { label: dynamic(title) }),
+  Progress: declareComponent("Progress", { label: title.or(blankDisplay), value: progressValue },
+    { label: computed(title), value: computed(progressValue) }),
+  Badge: declareComponent("Badge", { label: title.or(blankDisplay) }, { label: computed(title) }),
   Itinerary: declareComponent("Itinerary", { data: itinerary }, { data: dynamic(itinerary) }),
-  Alert: declareComponent("Alert", { tone: z.enum(["info", "success", "warning", "error"]), title: title.optional(), text: nodeText },
-    { title: dynamic(title).optional(), text: dynamic(nodeText) }),
+  Alert: declareComponent("Alert", { tone: z.enum(["info", "success", "warning", "error"]), title: title.optional(), text: nodeText.or(blankDisplay) },
+    { title: computed(title).optional(), text: computed(nodeText) }),
   Steps: declareComponent("Steps", { items: steps }, { items: dynamic(steps) }),
-  Collapsible: declareComponent("Collapsible", { title, child: componentId, open: z.boolean().optional() }, { title: dynamic(title) }),
-  Code: declareComponent("Code", { text: codeText, language: title.optional() }, { text: dynamic(codeText) }),
+  Collapsible: declareComponent("Collapsible", { title: title.or(blankDisplay), child: componentId, open: z.boolean().optional() }, { title: computed(title) }),
+  Code: declareComponent("Code", { text: codeText.or(blankDisplay), language: title.optional() }, { text: computed(codeText), language: computed(title).optional() }),
   Custom: declareComponent("Custom", { ...pageFields, html: customHtml, data: jsonValue.optional(), value: CustomValueSchema.optional() }, {
     data: z.union([binding, jsonValue.refine((value) => !value || typeof value !== "object" || Array.isArray(value) ||
       !Object.hasOwn(value, "path") || Object.keys(value).length > 1, "Use a safe data binding.")]).optional(),
@@ -400,17 +402,6 @@ function validFormValue(component: FormInput, value: unknown): value is A2uiActi
     case "DateTimeInput": return typeof value === "string" && validDateInput(component, value);
     case "Custom": return CustomValueSchema.safeParse(value).success;
   }
-}
-
-function safeModelValue(value: unknown, depth = 0): boolean {
-  if (typeof value === "string") return !invalidText.test(value);
-  if (typeof value === "number") return Number.isFinite(value);
-  if (value === null || typeof value === "boolean") return true;
-  if (depth >= 12 || !value || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.every((item) => safeModelValue(item, depth + 1));
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return (prototype === Object.prototype || prototype === null) && Object.entries(value)
-    .every(([key, entry]) => !unsafeKey(key) && !invalidText.test(key) && safeModelValue(entry, depth + 1));
 }
 
 function hasSensitiveJson(value: JsonValue): boolean {
@@ -489,26 +480,34 @@ function checkGraph(components: WireComponent[], context: z.RefinementCtx) {
   if ([...heights.values()].some((depth) => depth > MAX_DEPTH)) fail([], "Use at most 12 component levels.");
 }
 
-function hasDataKey(container: object, key: string) {
-  return Object.hasOwn(container, key) && (!Array.isArray(container) || /^(0|[1-9]\d*)$/.test(key));
-}
+// These bindings can read device-local data. Sources that can fetch media, open links,
+// or provide data to Custom blocks resolve against the committed model.
+const displayProps: Partial<Record<WireComponent["component"], Record<string, z.ZodTypeAny>>> = {
+  Text: { text: nodeText }, Image: { alt: title }, AudioPlayer: { description: detail.optional() },
+  Link: { label: title }, Progress: { label: title, value: progressValue }, Badge: { label: title },
+  Alert: { text: nodeText, title: title.optional() }, Collapsible: { title },
+  Code: { text: codeText, language: title.optional() },
+};
+const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "Custom"]);
 
-function readPointer(path: string, model: unknown, scope: unknown, nested: boolean) {
-  if (path === "") return scope;
-  if (!nested && !path.startsWith("/")) return undefined;
-  let current = path.startsWith("/") ? model : scope;
-  for (const part of pointerSegments(path)) {
-    if (!current || typeof current !== "object" || !hasDataKey(current, part)) return undefined;
-    current = (current as Record<string, unknown>)[part];
-  }
-  return current;
-}
+type LocalView = { data: A2uiComposition["data"]; locale: string | undefined };
 
-function materialize(input: A2uiComposition, partial: boolean, context?: z.RefinementCtx): A2uiRenderNode | null {
+function materialize(input: A2uiComposition, partial: boolean, context?: z.RefinementCtx, local?: LocalView): A2uiRenderNode | null {
   const entries = new Map(input.components.map((component, index) => [component.id, { component, index }]));
   const customPaths = new Set(input.components.flatMap((component) =>
     component.component === "Custom" && component.value ? [component.value.path] : []));
   const formPaths = new Map<string, string>();
+  const safeCollections = new Map<string, boolean>();
+  function canRepeatLocally(id: string): boolean {
+    const known = safeCollections.get(id);
+    if (known !== undefined) return known;
+    const component = entries.get(id)?.component;
+    safeCollections.set(id, false);
+    const allowed = !!component && !collectionEffects.has(component.component) && childIds(component).every(canRepeatLocally);
+    safeCollections.set(id, allowed);
+    return allowed;
+  }
+  const viewData = local?.data ?? input.data;
   let remaining = MAX_COMPONENTS;
   let customRemaining = CUSTOM_MAX_INSTANCES;
   let bytes = 0;
@@ -533,18 +532,50 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
     const resolve = (value: unknown, field: (string | number)[]) => {
       const bound = binding.safeParse(value);
       if (!bound.success) return value;
-      const result = readPointer(bound.data.path, input.data, scope, nested);
+      const result = readPointer(bound.data.path, input.data, nested ? scope : input.data, nested);
       if (result === undefined) context?.addIssue({ code: "custom", path: [...path, ...field], message: "The binding must resolve to a value in the data model." });
       return result;
     };
-    const values = Object.fromEntries(Object.entries(component).map(([key, value]) => [key, resolve(value, [key])]));
+    const display = displayProps[component.component];
+    const values: Record<string, unknown> = {};
+    for (const [key, prop] of Object.entries(component)) {
+      const schema = display?.[key];
+      if (schema && isA2uiCall(prop)) {
+        const result = evaluateA2uiValue(prop, viewData, local?.locale, scope, nested);
+        const rendered = schema.safeParse(key !== "value" && (typeof result === "number" || typeof result === "boolean") ? String(result) : result);
+        if (rendered.success) values[key] = rendered.data;
+        else if (!schema.isOptional()) {
+          if (key === "value" || partial) return null;
+          values[key] = "";
+        }
+        continue;
+      }
+      if (schema && local) {
+        const bound = binding.safeParse(prop);
+        if (bound.success) {
+          const rendered = schema.safeParse(readPointer(bound.data.path, viewData, scope, nested));
+          if (rendered.success) {
+            values[key] = rendered.data;
+            continue;
+          }
+        }
+      }
+      const resolved = resolve(prop, [key]);
+      // The resolved schemas allow an empty computed result; existing bindings still
+      // have to satisfy the declared display prop.
+      if (schema && resolved === "" && !schema.safeParse(resolved).success) {
+        context?.addIssue({ code: "custom", path: [...path, key], message: "Use a nonempty display value." });
+        return null;
+      }
+      values[key] = resolved;
+    }
     if (component.component === "Tabs") values.tabs = component.tabs.map((entry, index) => ({
       ...entry, title: resolve(entry.title, ["tabs", index, "title"]),
     })).filter((entry) => !partial || title.safeParse(entry.title).success);
     if (component.component === "ChoicePicker") values.options = component.options.map((option, optionIndex) => ({
       ...option, label: resolve(option.label, ["options", optionIndex, "label"]),
     }));
-    if (component.component === "Button") {
+    if (component.component === "Button" && "event" in component.action) {
       const { name, context: eventContext = {} } = component.action.event;
       if (Object.values(eventContext).some((value) => {
         const bound = binding.safeParse(value);
@@ -581,8 +612,12 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
       }
       formPaths.set(fieldPath, component.id);
       valuePath = fieldPath;
+      if (local && resolved.component !== "Custom") {
+        const value = readPointer(fieldPath, viewData, viewData, false);
+        if (validFormValue(resolved, value)) Object.assign(resolved, { value });
+      }
     }
-    if (resolved.component === "Button") {
+    if (resolved.component === "Button" && "event" in resolved.action) {
       const { name, context: eventContext = {} } = resolved.action.event;
       if (resolved.id.length > 160 || sensitivePurpose(name) || Object.keys(eventContext).some(sensitivePurpose) ||
         a2uiBytes(eventContext) > A2UI_ACTION_MAX_BYTES) {
@@ -612,7 +647,8 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
       if (!children.length) return null;
     } else if ("children" in resolved && !Array.isArray(resolved.children)) {
       const template = resolved.children;
-      const collection = readPointer(template.path, input.data, scope, nested);
+      const collection = readPointer(template.path, local && canRepeatLocally(template.componentId) ? viewData : input.data,
+        nested ? scope : input.data, nested);
       if (!Array.isArray(collection)) {
         context?.addIssue({ code: "custom", path: [...path, "children", "path"], message: "The collection path must resolve to an array." });
         return null;
@@ -636,22 +672,44 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
     }
     if (resolved.component === "Button") {
       const label = children[0]?.component;
-      if (label?.component !== "Text" || sensitivePurpose(label.text)) {
+      if (label?.component !== "Text" || (!local && (!label.text || sensitivePurpose(label.text) || redactCliOutput(label.text) !== label.text))) {
         context?.addIssue({ code: "custom", path, message: "Use a Text child with a non-sensitive action label." });
         return null;
       }
     }
-    if (component.component === "Text" && !nested && typeof component.text !== "string" && component.text.path.startsWith("/")) {
+    if (component.component === "Text" && !nested && typeof component.text !== "string" && "path" in component.text && component.text.path.startsWith("/")) {
       valuePath = component.text.path;
     }
     return { component: resolved, children, ...(valuePath !== undefined ? { valuePath } : {}) };
   }
-  return visit("root", input.data, false, 1);
+  return visit("root", viewData, false, 1);
+}
+
+function componentFunctionCount(component: WireComponent) {
+  let count = 0;
+  for (const [key, value] of Object.entries(component)) {
+    if (displayProps[component.component]?.[key] && isA2uiCall(value)) count += countA2uiCalls(value);
+  }
+  if (component.component === "Button" && "functionCall" in component.action) count += countA2uiCalls(component.action.functionCall);
+  return count;
+}
+
+function withinFunctionLimit(components: WireComponent[]) {
+  let total = 0;
+  for (const component of components) {
+    total += componentFunctionCount(component);
+    if (total > A2UI_MAX_FUNCTIONS) return false;
+  }
+  return true;
 }
 
 export const UiShowCompositionInputSchema = composition.superRefine((input, context) => {
   if (a2uiBytes(input) > A2UI_MAX_BYTES) {
     context.addIssue({ code: "custom", message: "The surface exceeds 256 KiB." });
+    return;
+  }
+  if (!withinFunctionLimit(input.components)) {
+    context.addIssue({ code: "custom", path: ["components"], message: "Use at most 200 function calls per surface." });
     return;
   }
   let valid = true;
@@ -669,6 +727,20 @@ export type UiShowInput = z.infer<typeof UiShowInputSchema>;
 
 export function resolveA2uiComposition(input: A2uiComposition): A2uiRenderNode | null {
   return materialize(input, false);
+}
+
+export function hasA2uiLocalFunctions(input: A2uiComposition) {
+  return input.components.some((component) => componentFunctionCount(component) > 0);
+}
+
+export function resolveA2uiLocalComposition(input: A2uiComposition, data: A2uiComposition["data"], locale?: string) {
+  return materialize(input, false, undefined, { data, locale });
+}
+
+export function a2uiModelWithEdits(model: A2uiComposition["data"], edits: ReadonlyMap<string, A2uiActionValue>) {
+  let data = model;
+  for (const [path, value] of edits) data = setA2uiModelValue(data, path, value) ?? data;
+  return data;
 }
 
 function formFields(root: A2uiRenderNode) {
@@ -690,6 +762,18 @@ function sameFormValue(left: A2uiActionValue | undefined, right: A2uiActionValue
   return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameFormValue(left[key], right[key]));
 }
 
+export function readA2uiLocalFormEdits(committed: A2uiRenderNode, local: A2uiRenderNode, edits: Map<string, A2uiActionValue>) {
+  const fields = formFields(committed);
+  const values = new Map<string, A2uiActionValue>();
+  for (const [path, field] of formFields(local)) {
+    if (!fields.has(path) || field.value === undefined) continue;
+    if (field.component === "Custom") {
+      if (edits.has(path)) values.set(path, edits.get(path)!);
+    } else if (edits.has(path) || !sameFormValue(field.value, fields.get(path)?.value)) values.set(path, field.value);
+  }
+  return values;
+}
+
 export function retainA2uiFormEdits(previous: A2uiRenderNode, next: A2uiRenderNode, edits: Map<string, A2uiActionValue>) {
   if (!edits.size) return edits;
   const before = formFields(previous);
@@ -703,7 +787,7 @@ export function retainA2uiFormEdits(previous: A2uiRenderNode, next: A2uiRenderNo
 
 export function a2uiActionBindings(input: A2uiComposition, componentId: string) {
   const component = input.components.find((entry) => entry.id === componentId);
-  if (component?.component !== "Button") return [];
+  if (component?.component !== "Button" || !("event" in component.action)) return [];
   return Object.entries(component.action.event.context ?? {}).flatMap(([key, value]) =>
     value && typeof value === "object" && "path" in value ? [{ key, path: value.path }] : []);
 }
@@ -720,7 +804,7 @@ export function resolveA2uiAction(input: A2uiComposition, request: Pick<A2uiActi
     if (node.component.id === request.componentId) button = node;
   }
   const label = button?.children[0]?.component;
-  if (button?.component.component !== "Button" || button.component.action.event.name !== request.actionId || label?.component !== "Text") {
+  if (button?.component.component !== "Button" || !("event" in button.component.action) || button.component.action.event.name !== request.actionId || label?.component !== "Text") {
     return { error: "unknown_action" } as const;
   }
   const { name, context: defaults } = button.component.action.event;
@@ -762,6 +846,7 @@ export function buildA2uiCompositionPreview(
     const parsed = componentSchema.safeParse(node);
     return parsed.success ? [parsed.data] : [];
   });
+  if (!withinFunctionLimit(components)) return null;
   const tree = materialize({ components, data: data.data, summary: description.data }, true);
   if (!tree) return null;
 

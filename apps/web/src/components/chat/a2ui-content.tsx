@@ -336,9 +336,9 @@ export default function SurfaceContent({ surface, submitAction }: {
   if (!input) return fallback;
   if ("components" in input) {
     const root = resolveA2uiComposition(input);
-    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision}
+    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
       submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
-      <A2uiNodeView {...root} />
+      {(rendered) => <A2uiNodeView {...rendered} />}
     </SurfaceComposition> : fallback;
   }
   const { state, warnings } = applyA2uiOperations(new Map(), surface.a2ui_operations);

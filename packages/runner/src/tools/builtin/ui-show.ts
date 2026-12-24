@@ -9,7 +9,7 @@ export const uiShow = {
     surfaces: ["chat", "routine", "group"],
     area: "ui",
     name: UI_SHOW_TOOL,
-    description: 'Show data to read or compare: a sortable comparison, chart (including combo), stats with trends, itinerary, or composed visual. Use html_render instead to explain how something works. Mix catalog layouts, alerts, steps, collapsibles, code and sandboxed Custom HTML blocks. Button clicks submit bound form values as structured user messages. Custom clicks can suggest an editable chat draft with ownbot.suggestReply(text). Call with {"help":true} for fields and examples.',
+    description: 'Show data to read or compare: a sortable comparison, chart (including combo), stats with trends, itinerary, or composed visual. Use html_render instead to explain how something works. Mix catalog layouts, alerts, steps, collapsibles, code and sandboxed Custom HTML blocks. Button events submit bound form values. Local Button functions and computed values update on the device. Custom clicks can suggest an editable chat draft with ownbot.suggestReply(text). Call with {"help":true} for fields and examples.',
     // The governed execution checks the strict schema and returns bounded repair feedback.
     inputSchema: z.unknown(),
     intent: "read",

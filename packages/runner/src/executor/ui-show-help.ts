@@ -54,11 +54,37 @@ export const uiShowHelp = {
       xLabel: "Visitors", yLabel: "Orders", series: [{ label: "Online", points: [{ x: 80, y: 12 }, { x: 110, y: 18 }] }],
     }),
   },
+  local: {
+    guidance: "Calculated display values use {call, args}. A local Button uses action: {functionCall: {call, args}} and updates the viewer's model on their device. Use literal arguments, {path} bindings, or nested value calls. Write paths are absolute. Use at most six function levels and 200 calls per surface. A bot revision replaces local action edits.",
+    actions: "setValue(path, value), toggle(path), increment(path, by, min?, max?), appendValue(path, value), removeIndex(path, index).",
+    values: "add/subtract/multiply/divide/min/max/equals/greaterThan/lessThan/and/or(a, b), round(value, digits), formatNumber(value, digits?), formatCurrency(value, currency), concat(values), if(condition, then, else), not(value), length(path), sum(path, field?). Use named args and uppercase currency codes.",
+    example: {
+      components: [
+        { id: "root", component: "Column", children: ["rate", "tip", "filter", "items"] },
+        { id: "rate", component: "Slider", label: "Tip percent", value: { path: "/rate" }, max: 30 },
+        { id: "tip", component: "Text", text: { call: "formatCurrency", args: { currency: "USD", value: {
+          call: "divide", args: { a: { call: "multiply", args: { a: { path: "/rate" }, b: { path: "/bill" } } }, b: 100 },
+        } } } },
+        { id: "filter", component: "Button", child: "filter-label", action: { functionCall: {
+          call: "setValue", args: { path: "/visible", value: { call: "if", args: {
+            condition: { call: "equals", args: { a: { call: "length", args: { path: "/visible" } },
+              b: { call: "length", args: { path: "/all" } } } },
+            then: { path: "/included" }, else: { path: "/all" },
+          } } },
+        } } },
+        { id: "filter-label", component: "Text", text: "Toggle items without service" },
+        { id: "items", component: "List", children: { componentId: "item", path: "/visible" } },
+        { id: "item", component: "Text", text: { path: "" } },
+      ],
+      data: { rate: 15, bill: 40, visible: ["Dinner"], included: ["Dinner"], all: ["Dinner", "Takeout"] },
+      summary: "Calculate the tip and filter the bill items.",
+    } satisfies A2uiComposition,
+  },
   composition: {
     guidance: "Send a flat components array with ID root, a data object, and a plain-text summary. Reference children by ID. Use {path: '/key'} to bind data or a relative path such as 'name' within a collection item. Mix catalog and Custom blocks freely. Prefer catalog tables and charts for ordinary data and design Custom blocks when they serve the answer better.",
     layout: "Row children can set weight from 1 to 12 (relative share, default 1). Gap and padding use none, small, medium or large. Rows and grids collapse to the space available.",
     custom: "Use up to 8 Custom instances with title, inline HTML/CSS/JS (64 KiB), optional height (80–2000), and optional literal or bound JSON data. Repeat one Custom via {componentId, path} with a relative data binding for different instances. In the sandbox, window.ownbot.getData() and getValue() read the latest values. Call window.ownbot.onChange((data, value, editable) => render(data)) for initial data and updates, including ui_update, without reloading. For forms, bind value to an existing absolute path and call window.ownbot.setValue(json) with up to 8 KiB of safe JSON. A separate catalog Button must use that path in its action context to submit. The iframe uses the same Remote files in pages setting as html_render.",
-    forms: "Use absolute value bindings to existing data model fields. Place controls outside repeated collections. A Button sends a new structured user message with type a2ui_action, the action name, surface ID, and resolved context. You can answer that message like any chat turn. Include only the fields the action needs. Never request credentials or payment details. Use the dedicated tools for questions that pause a run or for approvals.",
+    forms: "Use absolute value bindings to existing data model fields. Place controls outside repeated collections. A Button with action.event sends a new structured user message with type a2ui_action, the action name, surface ID, and resolved context. You can answer that message like any chat turn. Include only the fields the action needs. Never request credentials or payment details. Use the dedicated tools for questions that pause a run or for approvals.",
     catalog: {
       Column: "children; optional align, justify, gap, wrap and padding",
       Row: "children; optional align, justify, gap and wrap",

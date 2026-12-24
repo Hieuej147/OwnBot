@@ -128,6 +128,32 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 
 The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the desktop chat pane.
 
+### Device-local interactivity
+
+Set a Button's action to `{"functionCall":{"call":"toggle","args":{"path":"/showDetails"}}}` to update the visual on the viewer's device. Use `action.event` for an explicit submission to the bot. Event context takes the committed defaults and any selected, valid form values shown at submission.
+
+Pass a function call directly as a display value. For example, set Text's `text` to `{"call":"formatNumber","args":{"value":{"path":"/total"},"digits":2}}`. The viewer's locale controls formatting. Computed values are supported on Text and Code text, Progress labels and values, Badge labels, Alert titles and text, Collapsible titles, Code language, Image alt text, Link labels, and AudioPlayer descriptions.
+
+| Functions | Named arguments |
+| --- | --- |
+| `setValue`, `appendValue` | `path`, `value` |
+| `toggle` | `path` to a boolean |
+| `increment` | `path` to a number, `by`, optional `min` and `max` |
+| `removeIndex` | `path` to an array, zero-based `index` |
+| `add`, `subtract`, `multiply`, `divide`, `min`, `max`, `equals`, `greaterThan`, `lessThan`, `and`, `or` | `a`, `b` |
+| `round`, `formatNumber` | `value`, `digits` (optional for `formatNumber`, 0–20) |
+| `formatCurrency` | `value`, three-letter uppercase ISO currency code in `currency` |
+| `concat` | `values` array of scalar inputs |
+| `if` | `condition` boolean, `then`, `else` |
+| `not` | `value` boolean |
+| `length`, `sum` | `path` to an array, optional `field` key for summing array records |
+
+Use JSON literals, `{"path":"/field"}` bindings, or nested value calls as inputs. Model paths use safe JSON Pointers, with absolute action targets and relative read bindings available in repeated items. A call may include the v0.9 `returnType` metadata. A surface accepts up to six function levels and 200 calls. Invalid or missing inputs and division by zero yield empty output. Numeric functions accept numeric TextField drafts.
+
+Local actions only change the device's model. Display-only repeated lists can read that model for filtering and revealing more items. Launched links, media sources, and Custom block data use the committed model. The next bot revision replaces local action changes and applies the regular rules for retaining unsent form edits. See `ui_show` help under `local` for a tip calculator and filter example.
+
+### Update a visual
+
 Use `ui_update` with the latest `surfaceId` and `expectedRevision`. In a composition, `componentUpdates` applies `{ "op": "set", "component": { … } }` or `{ "op": "remove", "id": "…" }` in order. `dataUpdates` takes an absolute JSON Pointer in `path` and an optional `op`. Set is the default and takes a `value`. Append takes an array of items in `value` and targets an existing array. Remove takes just `path` and `op` and deletes an existing key or array item. Template paths start with `/data`. Full `components` or `data` replacements apply before their patches. The host validates the complete result before publishing a revision.
 
 A `Custom` component takes a `title` and up to 64 KiB of `html` with inline CSS and scripts. Up to eight instances can appear in a surface. The page runs in the `html_render` sandbox with the same Remote files in pages setting. Give repeated instances different `data` using a relative binding such as `{"path":"label"}` inside a collection.
