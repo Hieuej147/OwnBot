@@ -290,6 +290,11 @@ test("a visual placed by a marker shows between the parts of the answer, not whe
   expect(order(find("Intro part."), statuses[0]!)).toBeTruthy();
   expect(order(statuses[0]!, find("Next part."))).toBeTruthy();
   expect(container.textContent).not.toContain("[[visual:");
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const copies = container.querySelectorAll<HTMLButtonElement>('[aria-label="Copy message"]');
+  await click(copies[copies.length - 1]!);
+  expect(writeText).toHaveBeenCalledWith("Intro part.\nNext part.");
 });
 test("shows message actions only after the final assistant text when steps are open", async () => {
   const container = await render({

@@ -1,9 +1,10 @@
 import { ActionBarPrimitive, MessagePrimitive, TextMessagePartProvider, useAuiState, type TextMessagePartComponent } from "@assistant-ui/react";
 import { IconCheck, IconClick, IconCopy, IconMicrophone, IconPlayerStop, IconVolume } from "@tabler/icons-react";
-import { readA2uiActionLabel, splitVisualMarkers, type Attachment, type BotMessageView, type TeachDraftCard } from "@ownbot/contracts";
+import { readA2uiActionLabel, splitVisualMarkers, stripVisualMarkers, type Attachment, type BotMessageView, type TeachDraftCard } from "@ownbot/contracts";
 import { Button } from "../ui/button";
 import { cn } from "../../lib/utils";
 import ReactionPicker from "../reactions/reaction-picker";
+import { useActionBarCopy } from "@assistant-ui/core/react";
 import ReactionPills from "../reactions/reaction-pills";
 import BotMessageMarker from "./bot-message-marker";
 import MarkdownText from "./markdown-text";
@@ -19,14 +20,18 @@ import { TURN_ANCHOR_ATTRIBUTE } from "./turn-anchor";
 const REVEAL_ON_INTERACTION =
   "opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100";
 
+// A visual marker means nothing outside the chat, so copied text leaves it out. The Copy primitive takes no copy
+// function, so its hook is used directly.
+const copyAnswer = (text: string) => navigator.clipboard.writeText(stripVisualMarkers(text));
+
 function CopyButton() {
+  const { copy, disabled, isCopied } = useActionBarCopy({ copyToClipboard: copyAnswer });
   return (
-    <ActionBarPrimitive.Copy asChild>
-      <Button variant="ghost" size="icon" aria-label="Copy message" className="group/copy size-7">
-        <IconCopy className="group-data-copied/copy:hidden" />
-        <IconCheck className="hidden group-data-copied/copy:block" />
-      </Button>
-    </ActionBarPrimitive.Copy>
+    <Button variant="ghost" size="icon" aria-label="Copy message" className="group/copy size-7" disabled={disabled} onClick={copy}
+      data-copied={isCopied ? "true" : undefined}>
+      <IconCopy className="group-data-copied/copy:hidden" />
+      <IconCheck className="hidden group-data-copied/copy:block" />
+    </Button>
   );
 }
 
