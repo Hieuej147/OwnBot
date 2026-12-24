@@ -177,6 +177,47 @@ test.each([
   if (!runs) expect(result!.text).toContain("Tool arguments refused.");
 });
 
+test("a tool call that arrives while text is being written keeps the text in order", async () => {
+  let started!: () => void;
+  const textStarted = new Promise<void>((resolve) => { started = resolve; });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const frames: BaseEvent[] = [];
+  const runtime = createCliRuntime({
+    provider: "codex",
+    start: async ({ tools }) => ({
+      async *turn() {
+        const call = (async () => {
+          await textStarted;
+          const result = tools.call("get_current_time", {});
+          release();
+          return result;
+        })();
+        yield { type: "text", delta: "Tôi sẽ" };
+        await call;
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: {
+      tools: [{ name: "get_current_time", description: "Time", inputSchema: z.object({}), execute: async () => ({ ok: true }) }],
+      refuseUnknownTool: vi.fn(), runApproved: vi.fn(),
+    } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn() },
+  }, async (frame) => {
+    frames.push(frame);
+    if (frame.type === EventType.TEXT_MESSAGE_START && frames.filter((entry) => entry.type === frame.type).length === 1) {
+      started();
+      await released;
+    }
+  });
+  const text = frames.flatMap((frame) => frame.type === EventType.TEXT_MESSAGE_CONTENT ? [(frame as BaseEvent & { delta: string }).delta] : []).join("");
+  expect(text).toBe("Tôi sẽ");
+});
+
 test.each([
   { answer: "done_by_person", isError: false, message: "The person did this themselves" },
   { answer: null, isError: true, message: "The person chose not to do this" },

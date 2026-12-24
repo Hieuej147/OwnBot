@@ -226,8 +226,15 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
       const steps = new Map<string, { tool: string; toolCallId: string }>();
       const finishedSteps = new Set<string>();
       let planMessageId: string | undefined;
-      const emit = async (frames: BaseEvent[]) => {
-        for (const frame of frames) await push(frame);
+      // A provider tool call can close the output while the turn loop is still writing text.
+      // Each batch of frames waits for the earlier ones, so text keeps the order it was mapped in.
+      let emitting = Promise.resolve();
+      const emit = (frames: BaseEvent[]) => {
+        const written = emitting.then(async () => {
+          for (const frame of frames) await push(frame);
+        });
+        emitting = written.catch(() => {});
+        return written;
       };
       const flush = async (end = streamBuffer.length) => {
         if (!end) return;
