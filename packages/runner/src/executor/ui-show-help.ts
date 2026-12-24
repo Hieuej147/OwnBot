@@ -94,7 +94,7 @@ export const uiShowHelp = {
       Text: "text; optional variant (h1–h5, body, caption)",
       Divider: "optional axis (horizontal or vertical)",
       Image: "alt and either an HTTP(S) url or an authorized artifactId",
-      Video: "Either an HTTP(S) url or an authorized video artifactId from this thread",
+      Video: "Either an HTTP(S) url (a video file, or a YouTube or Vimeo link, which plays in their embedded player) or an authorized video artifactId from this thread",
       AudioPlayer: "Either an HTTP(S) url or an authorized audio artifactId from this thread, with optional description",
       Icon: "name (info, star, calendar, chart, map, clock, check, warning, error, user, users, mail, phone, home, search, settings, money, cart, package, truck, file, folder, link, lock, bell, heart)",
       Tabs: "tabs array of {title, child}",

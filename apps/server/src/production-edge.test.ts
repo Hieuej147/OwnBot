@@ -20,6 +20,8 @@ test("Caddy applies CSP to the SPA and permits same-origin framing", () => {
   expect(fallback).toContain("frame-ancestors 'self'");
   expect(fallback).toContain("script-src 'self'");
   expect(fallback).toContain("frame-src 'self'");
+  // A2UI Video plays YouTube and Vimeo links through their privacy-enhanced players, the origins in client-core VIDEO_EMBED_ORIGINS.
+  expect(fallback).toMatch(/frame-src [^;]*https:\/\/www\.youtube-nocookie\.com https:\/\/player\.vimeo\.com;/);
   expect(caddyfile.match(/handle \/screen\/\* \{[^}]+\}/)?.[0]).not.toContain("Content-Security-Policy");
   expect(caddyfile).toMatch(/handle \/html-page-viewer\.html \{\s*header Content-Security-Policy "sandbox allow-scripts; frame-ancestors https:\/\/\{\$OWNBOT_HOST\}"/);
   const index = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
