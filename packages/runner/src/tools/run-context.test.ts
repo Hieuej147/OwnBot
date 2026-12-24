@@ -85,7 +85,8 @@ test("only eligible CLI runs list ui_show directly and in discovery", async () =
   expect(enabled.offered.has("html_render")).toBe(true);
   // ui_update and html_render (same "ui" area) also match the query; ui_show must rank first.
   expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.ui_show" })).toMatchObject({ tools: [{ id: "ui_show" }, { id: "ui_update" }, { id: "html_render" }] });
-  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.html_render" })).toMatchObject({ tools: [{ id: "html_render" }] });
+  // ui_show names html_render as its alternative, so it matches too; the exact id must rank first.
+  expect(await browse(enabled, TOOL_SEARCH, { query: "ownbot.html_render" })).toMatchObject({ tools: [{ id: "html_render" }, { id: "ui_show" }] });
   for (const overrides of [{ richUi: false }, { cli: false }, { channelTask: true }, { messagingTurn: true }] as const) {
     const disabled = run(overrides);
     expect(disabled.registry.some(({ name }) => name === "ui_show")).toBe(false);
@@ -259,7 +260,7 @@ test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_
   const instructions = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
   expect(instructions).not.toContain("Use text by default");
   expect(instructions).toContain("even when the person did not ask for a visual");
-  expect(instructions).toContain("Prefer ui_show over html_render");
+  expect(instructions).toContain("Pick the visual by its job");
   expect(instructions).toContain("standalone text answer");
 });
 
@@ -268,6 +269,10 @@ test.each(ProviderIdSchema.options)("%s is told to draw explanations with html_r
   expect(instructions).toContain("When you explain how a system, architecture, protocol, flow, or algorithm works, draw it with html_render");
   expect(instructions).toContain("Never draw diagrams as ASCII art");
   expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).not.toContain("ASCII art");
+  const both = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
+  expect(both).toContain("Data to read or compare goes in ui_show");
+  expect(both).toContain("Ideas to understand or play with go in html_render");
+  expect(instructions).not.toContain("Pick the visual by its job");
 });
 
 test.each(ProviderIdSchema.options)("%s gets discovery guidance when both catalog tools are offered", (provider) => {
