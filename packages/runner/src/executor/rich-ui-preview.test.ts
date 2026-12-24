@@ -14,11 +14,11 @@ test.each(["html_render", "tool_call"])("streams safe HTML prefixes and keeps th
   const { frames, preview, tick } = harness();
   const wrapped = offered === "tool_call";
   const prefix = wrapped ? '{"id":"ownbot.html_render","arguments":' : "";
-  const start = prefix + '{"title":"Plans","summary":"A comparison","html":"<h1>Plans</h1><p title=\\"> test';
+  const start = prefix + '{"title":"Plans","width":"wide","summary":"A comparison","html":"<h1>Plans</h1><p title=\\"> test';
   preview.ingest("call", offered, start);
   const surfaceId = frames[0]!.surfaceId;
   expect(frames[0]).toMatchObject({ status: "building", tool: "html_render",
-    page: { title: "Plans", summary: "A comparison", html: "<h1>Plans</h1>" } });
+    page: { title: "Plans", width: "wide", summary: "A comparison", html: "<h1>Plans</h1>" } });
   tick();
   preview.ingest("call", offered, " attribute still open");
   expect(frames).toHaveLength(1);
@@ -36,7 +36,7 @@ test.each(["html_render", "tool_call"])("streams safe HTML prefixes and keeps th
   preview.ingest("call", offered, '80</p>"}' + (wrapped ? "}" : ""));
   const html = '<h1>Plans</h1><p title="> test attribute still open">Price &amp; 🚀</p>';
   expect(frames.at(-1)).toMatchObject({ surfaceId, page: { html } });
-  const input = { title: "Plans", summary: "A comparison", html };
+  const input = { title: "Plans", width: "wide", summary: "A comparison", html };
   expect(preview.claim(offered, "html_render", wrapped ? { id: "ownbot.html_render", arguments: input } : input, true)).toBe(surfaceId);
   expect(readRichUiPreview(richUiPreviewFrame(frames.at(-1)!))).toEqual(frames.at(-1));
   preview.finish(surfaceId, "removed");

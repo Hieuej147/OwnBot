@@ -624,11 +624,11 @@ test("stages only an owned page reference and refuses secrets before storing the
   const ui = run(store);
   const id = crypto.randomUUID();
   const anchor = crypto.randomUUID();
-  const page = { title: "Calculator", summary: "Adds two values.", html: "界".repeat(HTML_RENDER_MAX_CHARS) };
+  const page = { title: "Calculator", width: "full", summary: "Adds two values.", html: "界".repeat(HTML_RENDER_MAX_CHARS) };
   expect(ui.begin(id, JSON.stringify(page), HTML_RENDER_ARGUMENT_MAX_BYTES)).toBeUndefined();
   const receipt = await ui.renderHtml(id, anchor, page);
   const staged = ui.take(id, true)!;
-  expect(staged.frame.content).toMatchObject({ ...surfaceIds(receipt), htmlPage: { title: page.title }, anchorMessageId: anchor, summary: page.summary });
+  expect(staged.frame.content).toMatchObject({ ...surfaceIds(receipt), htmlPage: { title: page.title, width: "full" }, anchorMessageId: anchor, summary: page.summary });
   expect(staged.frame.content).not.toHaveProperty("html");
   expect(staged.artifact).toMatchObject({ mediaType: "text/html", sizeBytes: 3 * HTML_RENDER_MAX_CHARS });
   const { userId, storageKey } = staged.artifact!;

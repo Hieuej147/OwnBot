@@ -5,7 +5,7 @@ import { queryKeys } from "@ownbot/client-core";
 import { configureApiClient } from "../../api/client";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { clearActiveRun, setActiveRun } from "../../lib/chat/active-run";
-import { mount, settled, type Mounted } from "../bots/connectors/test-dom";
+import { button, mount, settled, type Mounted } from "../bots/connectors/test-dom";
 import { useRecentPage } from "../../lib/chat/use-recent-page";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import HtmlPage from "./html-page";
@@ -19,13 +19,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("keeps the streaming page at a fixed height until the final frame is ready", async () => {
+test("keeps the preview height until the final frame reports its own height", async () => {
   const botId = crypto.randomUUID();
   const threadId = crypto.randomUUID();
   const runId = crypto.randomUUID();
   const surfaceId = crypto.randomUUID();
   const surface = { surfaceId, anchorMessageId: crypto.randomUUID(), toolCallId: crypto.randomUUID(),
-    botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Plans" } };
+    botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Plans", height: 180, width: "wide" } };
   const preview = { surfaceId, runId, status: "building", tool: "html_render", progressTokens: 20 };
   const client = new QueryClient();
   client.setQueryData(queryKeys.bots, [{ id: botId }]);
@@ -38,7 +38,7 @@ test("keeps the streaming page at a fixed height until the final frame is ready"
     mounted = await mount(view(preview));
     const slot = mounted.container.firstElementChild;
     expect(slot?.textContent).toContain("Building page…");
-    await mounted.rerender(view({ ...preview, page: { title: "Plans", html: "<p>First</p>" } }));
+    await mounted.rerender(view({ ...preview, page: { title: "Plans", width: "wide", html: "<p>First</p>" } }));
     const frame = mounted.container.querySelector("iframe")!;
     const post = vi.spyOn(frame.contentWindow!, "postMessage");
     await settled(() => frame.dispatchEvent(new window.Event("load")));
@@ -48,8 +48,9 @@ test("keeps the streaming page at a fixed height until the final frame is ready"
     expect(first).not.toContain("<script>");
     expect(post).toHaveBeenLastCalledWith({ html: first, preview: true }, "*");
     expect(frame.parentElement?.style.height).toBe("320px");
+    expect(slot?.getAttribute("data-width")).toBe("wide");
     post.mockClear();
-    await mounted.rerender(view({ ...preview, page: { title: "Plans", html: "<p>First</p><p>Second</p>" } }));
+    await mounted.rerender(view({ ...preview, page: { title: "Plans", width: "wide", html: "<p>First</p><p>Second</p>" } }));
     expect(post).toHaveBeenCalledTimes(1);
     expect(post.mock.lastCall![0].html).toContain("<p>Second</p>");
     expect(frame.parentElement?.style.height).toBe("320px");
@@ -66,10 +67,66 @@ test("keeps the streaming page at a fixed height until the final frame is ready"
     expect(mounted.container.querySelector("iframe")).toBe(finalFrame);
     expect(frame.isConnected).toBe(false);
     expect(finalFrame.closest("[inert]")).toBeNull();
+    expect(finalFrame.parentElement?.style.height).toBe("320px");
+    await settled(() => window.dispatchEvent(new window.MessageEvent("message", {
+      source: finalFrame.contentWindow!, origin: "null", data: { type: "height", height: 245 },
+    })));
+    expect(finalFrame.parentElement?.style.height).toBe("245px");
   } finally {
     await settled(() => clearActiveRun(threadId, runId));
     client.clear();
   }
+});
+
+test("shows a transparent inline page and opens its controls with the keyboard", async () => {
+  const threadId = crypto.randomUUID();
+  const surface = { surfaceId: crypto.randomUUID(), anchorMessageId: "answer", toolCallId: "page",
+    botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Sample page" } };
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.threadSurface(threadId, surface.surfaceId), { ...surface, html: "<p>Page</p>" });
+  vi.stubGlobal("getComputedStyle", window.getComputedStyle.bind(window));
+  // The options menu animates its opening.
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  mounted = await mount(createElement(QueryClientProvider, { client }, createElement(ChatBotProvider, { botId: crypto.randomUUID(), children: createElement(HtmlPage, { surface, threadId }) })));
+  const section = mounted.container.querySelector("section")!;
+  const frame = section.querySelector("iframe")!;
+  expect(section.className).not.toMatch(/(?:^|\s)(?:border|bg)-?\S*/);
+  expect(section.querySelector("header")).toBeNull();
+  expect(section.querySelector("figcaption")?.textContent).toBe("Sample page");
+  expect(frame.style.backgroundColor).toBe("transparent");
+  expect(document.getElementById(frame.getAttribute("aria-describedby")!)?.textContent).toBe(surface.summary);
+  const post = vi.spyOn(frame.contentWindow!, "postMessage");
+  await settled(() => frame.dispatchEvent(new window.Event("load")));
+  expect(post.mock.lastCall?.[0].html).toContain("background:transparent");
+
+  const options = button(section, "Page options");
+  await settled(() => options.focus());
+  expect(document.activeElement).toBe(options);
+  await settled(() => options.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  expect(options.getAttribute("aria-expanded")).toBe("true");
+  const menu = document.querySelector('[role="menu"]')!;
+  expect(menu.textContent).toContain("Full screen");
+  expect(menu.textContent).toContain("Copy summary");
+  expect(menu.querySelector('a[download]')?.getAttribute("href")).toContain(surface.surfaceId);
+  client.clear();
+});
+
+test("keeps a visible border and the summary when a page is unavailable", async () => {
+  const threadId = crypto.randomUUID();
+  const surface = { surfaceId: crypto.randomUUID(), anchorMessageId: "answer", toolCallId: "page",
+    botName: "Atlas", summary: "The page summary.", revision: 1, htmlPage: { title: "Plans" } };
+  restore = configureApiClient({ fetch: async () => Response.json({ error: "not_found" }, { status: 404 }) });
+  const client = new QueryClient();
+  mounted = await mount(createElement(QueryClientProvider, { client }, createElement(ChatBotProvider, { botId: crypto.randomUUID(), children: createElement(HtmlPage, { surface, threadId }) })));
+  await vi.waitFor(() => {
+    const section = mounted!.container.querySelector("section")!;
+    expect(section.classList.contains("border")).toBe(true);
+    expect(section.querySelector('[role="alert"]')?.textContent).toContain("Could not load the page.");
+    expect(section.textContent).toContain(surface.summary);
+    expect(section.querySelector("iframe")).toBeNull();
+  });
+  client.clear();
 });
 
 test("fetches a nearby page, responds only to its frame, and keeps the last three pages loaded", async () => {

@@ -90,13 +90,14 @@ function previewPage(call: Call): HtmlPagePreview | undefined {
   if (source.length > HTML_RENDER_MAX_CHARS || Buffer.byteLength(source) > HTML_RENDER_MAX_BYTES) throw new RangeError("Preview too large");
   const title = call.args.string([...prefix, "title"])?.trim() || undefined;
   const summary = call.args.string([...prefix, "summary"])?.trim() || undefined;
+  const width = HtmlPagePreviewSchema.shape.width.safeParse(call.args.field([...prefix, "width"])).data;
   if ([source, title, summary].some((value) => value !== undefined && holdsCredential(value))) throw new Error("Sensitive preview input");
   if ((call.htmlLength ?? 0) >= HTML_PREVIEW_MAX_CHARS) return;
   // Preview pages run no scripts, so their source stays off the stream.
   const html = completeHtmlPrefix(source.slice(0, HTML_PREVIEW_MAX_CHARS).replace(/[\uD800-\uDBFF]$/u, ""))
     .replace(/<script\b[\s\S]*?(?:<\/script\s*>|$)/gi, "");
   if (html.length <= (call.htmlLength ?? 0)) return;
-  return HtmlPagePreviewSchema.parse({ title, summary, html });
+  return HtmlPagePreviewSchema.parse({ title, summary, html, ...(width !== undefined ? { width } : {}) });
 }
 
 function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | undefined {

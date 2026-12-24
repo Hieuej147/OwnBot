@@ -19,7 +19,7 @@ export function pageShell({ html, remoteFiles, themeCss, media, withCustom, keys
   const page = htmlPageDocument(html, remoteFiles, themeCss, media && keys.media, keys.bridge, withCustom);
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${htmlPageCsp(remoteFiles)}">
 <meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>html,body{height:100%;margin:0;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><script>
+<style>:root{color-scheme:light dark}html,body{height:100%;margin:0;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100%;border:0}</style></head><body><script>
 (() => {
   const token = ${inScript(keys.token)};
   const tell = (message) => window.ReactNativeWebView.postMessage(JSON.stringify({ token, message }));

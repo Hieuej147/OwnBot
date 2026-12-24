@@ -140,7 +140,7 @@ test("streams a sandboxed page across reconnect and hands it over to the final p
   await page.route(STREAM_HTML_PAGE_IMAGE, (route) => { imageRequests++; return route.abort(); });
 
   const conversation = chat(page);
-  const outer = conversation.frameLocator(`iframe[title="${STREAM_HTML_PAGE.title}"]`);
+  const outer = conversation.frameLocator(`iframe[inert][title="${STREAM_HTML_PAGE.title}"]`);
   const preview = outer.frameLocator("iframe");
   await sendMessage(page, STREAM_HTML_PAGE_PROMPT);
   await expect(preview.locator("h1")).toHaveText("First section");

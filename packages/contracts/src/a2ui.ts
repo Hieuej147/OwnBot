@@ -44,6 +44,7 @@ const detail = text(1000);
 const summary = text(1000);
 const uuid = z.string().uuid();
 const width = z.enum(["normal", "wide", "full"]).optional();
+const htmlPageFields = { ...pageFields, width };
 const tableCell = z.string().refine((value) => value.trim().length <= 1000 && !invalidText.test(value),
   "Use at most 1,000 characters of valid Unicode text without null characters.");
 
@@ -848,7 +849,7 @@ export function applyA2uiDataUpdates(model: unknown, updates: z.infer<typeof dat
   return next;
 }
 export const HtmlRenderInputSchema = z.object({
-  ...pageFields, summary,
+  ...htmlPageFields, summary,
   html: pageSource,
   replace: UiCloseInputSchema.optional(),
 }).strict();
@@ -897,7 +898,7 @@ const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallI
 export type A2uiPreviewSurface = z.infer<typeof previewSurface>;
 const previewHeader = z.object({ surfaceId: uuid, runId: uuid });
 const previewTool = z.enum([UI_SHOW_TOOL, HTML_RENDER_TOOL]);
-export const HtmlPagePreviewSchema = z.object({ title: title.optional(), summary: summary.optional(), html: pageSource }).strict();
+export const HtmlPagePreviewSchema = z.object({ title: title.optional(), width, summary: summary.optional(), html: pageSource }).strict();
 export type HtmlPagePreview = z.infer<typeof HtmlPagePreviewSchema>;
 export const RichUiPreviewSchema = z.discriminatedUnion("status", [
   previewHeader.extend({
@@ -910,7 +911,7 @@ export const RichUiPreviewSchema = z.discriminatedUnion("status", [
 ]).refine((preview) => preview.status !== "building" || preview.page === undefined || preview.tool === HTML_RENDER_TOOL);
 export type RichUiPreview = z.infer<typeof RichUiPreviewSchema>;
 export const HtmlPageSurfaceSchema = surfaceHeader.extend({
-  htmlPage: z.object({ ...pageFields, artifactId: uuid.optional() }).strict(),
+  htmlPage: z.object({ ...htmlPageFields, artifactId: uuid.optional() }).strict(),
   mutationToolCallId: surfaceHeader.shape.toolCallId.optional(),
 }).strict();
 export type HtmlPageSurface = z.infer<typeof HtmlPageSurfaceSchema>;

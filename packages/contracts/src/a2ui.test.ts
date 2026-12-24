@@ -365,7 +365,10 @@ test("validates the expanded chart catalog and independent row, series, point an
 test("HTML input bounds Unicode text and height and refuses extra fields", () => {
   const input = { title: "Calculator", summary: "Adds two values.", html: "界".repeat(HTML_RENDER_MAX_CHARS), height: 80 };
   expect(HtmlRenderInputSchema.safeParse(input).success).toBe(true);
-  for (const change of [{ html: input.html + "!" }, { html: "\0" }, { html: "\ud800" }, { height: 2001 }, { label: "extra" }]) {
+  for (const width of ["normal", "wide", "full"]) {
+    expect(HtmlRenderInputSchema.parse({ ...input, width }).width).toBe(width);
+  }
+  for (const change of [{ html: input.html + "!" }, { html: "\0" }, { html: "\ud800" }, { height: 2001 }, { width: "oversize" }, { label: "extra" }]) {
     expect(HtmlRenderInputSchema.safeParse({ ...input, ...change }).success).toBe(false);
   }
   expect(safeRichUiArguments("html_render", input)).toBe("{}");

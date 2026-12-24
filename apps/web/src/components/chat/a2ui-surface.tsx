@@ -4,14 +4,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "@ownbot/client-core";
 import {
   HTML_RENDER_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema, RichUiSurfaceSchema,
-  type A2uiActionRequest, type A2uiPreviewSurface, type A2uiSurface, type A2uiSurfaceHeader, type HtmlPageSurface, type RichUiPreview,
+  type A2uiActionRequest, type A2uiPreviewSurface, type A2uiSurface, type A2uiSurfaceHeader, type HtmlPagePreview, type HtmlPageSurface, type RichUiPreview,
 } from "@ownbot/contracts";
 import { submitThreadSurfaceAction } from "../../lib/chat/surface-actions";
 import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
 import { EarlierChatHistoryContext, useChatSurface } from "../../lib/threads/queries";
 import { Skeleton } from "../ui/skeleton";
-import { HtmlPreviewFrame } from "./html-frame";
+import { HTML_PREVIEW_HEIGHT, HtmlPreviewFrame } from "./html-frame";
 
 const SurfaceContent = lazy(() => import("./a2ui-content"));
 const HtmlPage = lazy(() => import("./html-page"));
@@ -47,7 +47,8 @@ function SurfaceSlot({ surface, preview, threadId, running = false }: {
   if ((surface && "htmlPage" in surface) || preview?.tool === HTML_RENDER_TOOL) {
     const page = status?.status === "building" ? status.page : undefined;
     return <HtmlPageSlot surface={surface && "htmlPage" in surface ? surface : undefined} threadId={threadId}
-      loading={page ? <HtmlPreviewFrame {...page} /> : loading && <div className={visualClass}>{loading}</div>} />;
+      preview={page} loading={status?.status === "failed"
+        ? <div className="rounded-md border border-border px-3">{loading}</div> : loading} />;
   }
   if (surface?.closed) return <Visual surface={surface} body={undefined} loading={undefined} />;
   const live = surface && "a2ui_operations" in surface ? surface : undefined;
@@ -86,8 +87,8 @@ function Sketch({ tokens }: { tokens: number }) {
 }
 
 /** Keep the preview in the slot until the final iframe is ready. */
-function HtmlPageSlot({ surface, threadId, loading }: {
-  surface: HtmlPageSurface | undefined; threadId: string | undefined; loading: ReactNode;
+function HtmlPageSlot({ surface, threadId, loading, preview }: {
+  surface: HtmlPageSurface | undefined; threadId: string | undefined; loading: ReactNode; preview: HtmlPagePreview | undefined;
 }) {
   const [ready, setReady] = useState(!loading);
   const onReady = useCallback(() => setReady(true), []);
@@ -97,13 +98,13 @@ function HtmlPageSlot({ surface, threadId, loading }: {
     const timer = setTimeout(onReady, 8_000);
     return () => clearTimeout(timer);
   }, [onReady, ready, finalSurfaceId]);
-  return <div className="relative w-full min-w-0">
+  return <div className="html-page-slot relative my-2 w-full min-w-0" data-width={surface?.htmlPage.width ?? preview?.width}>
     {surface && threadId && <div className={ready ? undefined : "pointer-events-none absolute inset-0 opacity-0"} inert={!ready} aria-hidden={!ready}>
       <Suspense fallback={ready ? <SurfaceSummary summary={surface.summary} /> : null}>
-        <HtmlPage surface={surface} threadId={threadId} onReady={onReady} />
+        <HtmlPage surface={surface} threadId={threadId} onReady={onReady} previewHeight={preview ? HTML_PREVIEW_HEIGHT : undefined} />
       </Suspense>
     </div>}
-    {!ready && loading}
+    {!ready && (preview ? <HtmlPreviewFrame {...preview} /> : loading)}
   </div>;
 }
 

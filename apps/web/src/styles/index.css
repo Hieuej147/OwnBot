@@ -24,6 +24,16 @@
       width: calc(100cqw - 3rem);
       margin-inline: calc((100% - 100cqw + 3rem) / 2);
     }
+
+    .html-page-slot:is([data-width="wide"], [data-width="full"]) {
+      --html-page-width: calc(100cqw - 3rem);
+      width: var(--html-page-width);
+      margin-inline: calc((100% - var(--html-page-width)) / 2);
+    }
+
+    .html-page-slot[data-width="wide"] {
+      --html-page-width: min(56rem, 100cqw - 3rem);
+    }
   }
 }
 

@@ -10,11 +10,11 @@ import { PageReplyContext } from "./page-reply";
 const tokens = ["background", "foreground", "card", "card-foreground", "muted", "muted-foreground", "border",
   "primary", "primary-foreground", "accent", "accent-foreground", "ring", "radius", "chart-1", "chart-2", "chart-3", "chart-4", "chart-5"];
 
-function themeCss() {
+function themeCss(inline = false) {
   const root = document.documentElement;
   const style = getComputedStyle(root);
   const colors = tokens.map((key) => `--${key}:${style.getPropertyValue(`--${key}`)};`).join("");
-  return `@layer ownbot-base{:root{color-scheme:${root.classList.contains("dark") ? "dark" : "light"};${colors}}}`;
+  return `@layer ownbot-base{:root{color-scheme:${root.classList.contains("dark") ? "dark" : "light"};${colors}${inline ? "background:transparent;" : ""}}}`;
 }
 
 function frameKey() {
@@ -23,6 +23,7 @@ function frameKey() {
 }
 
 const DEFAULT_PAGE_HEIGHT = 320;
+export const HTML_PREVIEW_HEIGHT = DEFAULT_PAGE_HEIGHT;
 
 function useRemoteFilesInPages() {
   const botId = useChatBotId();
@@ -32,18 +33,25 @@ function useRemoteFilesInPages() {
 export function HtmlPreviewFrame({ title, summary, html }: HtmlPagePreview) {
   const remoteFiles = useRemoteFilesInPages();
   const frame = useRef<HTMLIFrameElement>(null);
-  const srcDoc = useMemo(() => htmlPagePreviewDocument(html, remoteFiles, themeCss()), [html, remoteFiles]);
+  const srcDoc = useMemo(() => htmlPagePreviewDocument(html, remoteFiles, themeCss(true)), [html, remoteFiles]);
   const showPage = useCallback(() => {
     frame.current?.contentWindow?.postMessage({ html: srcDoc, preview: true }, "*");
   }, [srcDoc]);
   useEffect(showPage, [showPage]);
 
-  // The sandboxed preview provides no height messages. Keep its space fixed until the final page loads.
-  return <div className="my-2 w-full" style={{ height: DEFAULT_PAGE_HEIGHT }}>
-    <iframe ref={frame} title={title ?? summary ?? "Page preview"} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
-      inert tabIndex={-1} referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html"
-      className="pointer-events-none block size-full border-0" />
-  </div>;
+  // The script-free preview occupies a fixed height until the final frame can measure its content.
+  return <figure>
+    <div className="w-full" style={{ height: HTML_PREVIEW_HEIGHT }}>
+      <iframe ref={frame} title={title ?? summary ?? "Page preview"} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
+        inert tabIndex={-1} referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html"
+        className="pointer-events-none block size-full border-0" style={{ backgroundColor: "transparent" }} />
+    </div>
+    <HtmlPageCaption title={title} />
+  </figure>;
+}
+
+export function HtmlPageCaption({ title }: { title: string | undefined }) {
+  return title ? <figcaption className="mt-1 truncate text-xs text-muted-foreground" title={title}>{title}</figcaption> : null;
 }
 
 type CustomFrame = {
@@ -52,9 +60,11 @@ type CustomFrame = {
   onValue: ((value: A2uiActionValue) => void) | undefined;
 };
 
-export function HtmlFrame({ title, initialHeight, html, revision, visible, fallback, mediaIds, unavailable, large, onReady, custom, onReplySuggested }: {
+export function HtmlFrame({ title, initialHeight, previewHeight, html, revision, visible, fallback, mediaIds, unavailable, inline, describedBy,
+  large, onReady, custom, onReplySuggested }: {
   title: string; initialHeight?: number | undefined; html: string | undefined; visible: boolean; fallback: string;
   mediaIds?: string[] | undefined; unavailable?: boolean; large?: boolean; onReady?: (() => void) | undefined;
+  previewHeight?: number | undefined; inline?: boolean; describedBy?: string;
   revision?: number; custom?: CustomFrame; onReplySuggested?: () => void;
 }) {
   const remoteFiles = useRemoteFilesInPages();
@@ -70,11 +80,11 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
     const key = media && frameKey();
     const bridgeKey = frameKey();
     return {
-      html: htmlPageDocument(html, remoteFiles, themeCss(), key, bridgeKey, withCustom),
+      html: htmlPageDocument(html, remoteFiles, themeCss(inline), key, bridgeKey, withCustom),
       ...(key && media ? { media: { key, files: media } } : {}),
       bridgeKey,
     };
-  }, [html, revision, remoteFiles, visible, mediaIds, media, withCustom]);
+  }, [html, revision, remoteFiles, visible, mediaIds, media, withCustom, inline]);
 
   useEffect(() => setLink(undefined), [page]);
   // An unloaded page keeps its measured height, so the chat around it does not move.
@@ -111,7 +121,7 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
   const handleReply = useEffectEvent((text: string) => pageReply?.current?.(text, onReplySuggested));
   useLayoutEffect(() => {
     if (!port) return;
-    const updateTheme = () => port.postMessage({ type: "theme", css: themeCss() });
+    const updateTheme = () => port.postMessage({ type: "theme", css: themeCss(inline) });
     const observer = new MutationObserver(updateTheme);
     observer.observe(document.documentElement, { attributeFilter: ["class"] });
     updateTheme();
@@ -144,7 +154,7 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
       port.close();
       cancelAnimationFrame(pending);
     };
-  }, [port]);
+  }, [port, inline]);
   const stateJson = custom && JSON.stringify({ data: custom.data, value: custom.value, editable });
   useEffect(() => {
     if (port && stateJson) port.postMessage(stateJson);
@@ -161,9 +171,11 @@ export function HtmlFrame({ title, initialHeight, html, revision, visible, fallb
         onClick={() => setLink(undefined)}>Open {new URL(link).hostname}</a>
       <button type="button" className="underline" onClick={() => setLink(undefined)}>Dismiss link</button>
     </div>}
-    <div className={large ? "min-h-0 w-full flex-1" : "w-full"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? DEFAULT_PAGE_HEIGHT }}>
-      {page ? <iframe ref={frame} title={title} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
-        referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html" className="block size-full border-0" />
+    <div className={large ? "min-h-0 w-full flex-1" : "w-full"}
+      style={large || unavailable ? undefined : { height: height ?? previewHeight ?? initialHeight ?? DEFAULT_PAGE_HEIGHT }}>
+      {page ? <iframe ref={frame} title={title} aria-describedby={describedBy} sandbox={HTML_PAGE_SANDBOX} onLoad={showPage}
+        referrerPolicy="no-referrer" {...{ credentialless: "" }} src="/html-page-viewer.html" className="block size-full border-0"
+        style={inline ? { backgroundColor: "transparent" } : undefined} />
         : <p className="whitespace-pre-wrap break-words text-sm">{fallback}</p>}
     </div>
   </>;

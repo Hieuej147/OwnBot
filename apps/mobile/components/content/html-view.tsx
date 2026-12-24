@@ -15,13 +15,14 @@ import { openHttp } from "./primitives";
 const onlyTheShell = ({ url }: { url: string }) => url === "about:blank" || url === "about:srcdoc";
 
 /** A page or custom block written by a bot, kept apart from the app and the host. */
-export function HtmlView({ title, html, revision, height: initialHeight, visible, fallback, mediaIds, large, custom, botId, onReply }: {
+export function HtmlView({ title, html, revision, height: initialHeight, visible, fallback, mediaIds, large, inline, unavailable, custom, botId, onReply }: {
   title: string; html: string | undefined; revision: number; height: number | undefined; visible: boolean; fallback: string;
-  mediaIds?: readonly string[] | undefined; large?: boolean; botId?: string | undefined; onReply?: () => void;
+  mediaIds?: readonly string[] | undefined; large?: boolean; inline?: boolean; unavailable?: boolean; botId?: string | undefined; onReply?: () => void;
   custom?: { data: unknown; value: A2uiActionValue | undefined; onValue: ((value: A2uiActionValue) => void) | undefined };
 }) {
   const aui = useAui();
-  const themeCss = usePageTheme();
+  const theme = usePageTheme();
+  const themeCss = inline ? `${theme}@layer ownbot-base{:root{background:transparent}}` : theme;
   const remoteFiles = useBotRecords().data?.find(({ id }) => id === botId)?.remoteFilesInPages === true;
   const view = useRef<WebView<object>>(null);
   const media = usePageMedia(mediaIds, visible);
@@ -36,7 +37,7 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
     if (!ready) return undefined;
     const keys = { token: uuid.v4(), media: uuid.v4(), bridge: uuid.v4() };
     return { token: keys.token, source: { html: pageShell({ html, remoteFiles, themeCss: firstTheme.current, media, withCustom, keys }), baseUrl: "about:blank" } };
-  }, [html, media, ready, remoteFiles, revision, withCustom]);
+  }, [html, inline, media, ready, remoteFiles, revision, withCustom]);
 
   useEffect(() => setLink(undefined), [page]);
   useEffect(() => setHeight(undefined), [revision]);
@@ -69,8 +70,9 @@ export function HtmlView({ title, html, revision, height: initialHeight, visible
         <Button label="Dismiss" secondary onPress={() => setLink(undefined)} />
       </View>
     </View>}
-    <View className={large ? "flex-1" : "overflow-hidden"} style={large ? undefined : { height: height ?? initialHeight ?? 320 }}>
+    <View className={large ? "flex-1" : "overflow-hidden"} style={large || unavailable ? undefined : { height: height ?? initialHeight ?? 320 }}>
       {page ? <WebView<object> ref={view} key={page.token} source={page.source} accessibilityLabel={title} testID="html-page"
+        accessibilityHint={inline ? fallback : undefined}
         onMessage={receive} onLoadEnd={sendState} originWhitelist={["*"]} onShouldStartLoadWithRequest={onlyTheShell}
         // The page may use scripts inside its frame. Everything that reaches the phone or another site stays off.
         javaScriptEnabled domStorageEnabled={false} cacheEnabled={false} incognito thirdPartyCookiesEnabled={false} sharedCookiesEnabled={false}
