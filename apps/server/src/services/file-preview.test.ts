@@ -37,7 +37,7 @@ test.each([
   ["config.json", '{"mode":"on"}', "text/plain"],
   ["script.ts", "export const delay = 0;", "text/plain"],
   ["page.html", "<script>hello()</script>", "text/plain"],
-  ["image.svg", '<svg onload="hello()"></svg>', "text/plain"],
+  ["image.svg", '<html><script>hello()</script></html>', "text/plain"],
   ["image.md", '<?xml version="1.0"?><svg onload="hello()"></svg>', "text/plain"],
   ["page.csv", "<!doctype html><html><body>Test</body></html>", "text/plain"],
 ])("returns checked UTF-8 for %s with safe response headers", async (name, source, type) => {
@@ -48,6 +48,44 @@ test.each([
   expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
   expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   expect(await response.text()).toBe(source);
+});
+
+test.each([
+  ["book.XLSX", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["book.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"],
+  ["letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["slides.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+])("streams a ZIP named %s with its Office MIME type", async (name, mime) => {
+  const bytes = Buffer.alloc(FILE_PREVIEW_TEXT_BYTES + 5);
+  bytes.set([0x50, 0x4b, 0x03, 0x04]);
+  const response = await file(bytes, name).response;
+  expect(headers(response)).toEqual({ type: mime, sizeBytes: bytes.length, bodyBytes: bytes.length });
+  expect(response.headers.get("content-type")).toBe(mime);
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  expect(headers(await file(Buffer.from("plain text"), name).response).type).toBe("text/plain");
+});
+
+test.each(['<svg onload="hello()"></svg>', '\uFEFF<?xml version="1.0"?>\n<!-- Drawing --><svg/>'])(
+  "serves SVG image bytes with the download and security headers", async (source) => {
+    const bytes = Buffer.from(source);
+    const response = await file(bytes, "drawing.SVG").response;
+    expect(headers(response)).toEqual({ type: "image/svg+xml", sizeBytes: bytes.length, bodyBytes: bytes.length });
+    expect(response.headers.get("content-type")).toBe("image/svg+xml");
+    expect(response.headers.get("content-disposition")).toBe("attachment");
+    expect(response.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+  },
+);
+
+test.each([
+  ["large.xlsx", "PK\x03\x04"], ["large.svg", "<svg>"],
+])("cancels an oversized %s preview before streaming", async (name, signature) => {
+  const size = 16 * 1024 * 1024 + 1;
+  const preview = file(Buffer.from(signature.padEnd(FILE_PREVIEW_TEXT_BYTES)), name, size);
+  const response = await preview.response;
+  expect(headers(response)).toEqual({ type: "too_large", sizeBytes: size, bodyBytes: 0 });
+  expect(preview.cancel).toHaveBeenCalledOnce();
 });
 
 test("rejects binary disguised as text and cancels the stream", async () => {
