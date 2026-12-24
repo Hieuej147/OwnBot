@@ -5,7 +5,7 @@ import { expect, onTestFinished, test } from "vitest";
 
 const wrapper = readFileSync(new URL("../jailed-shell", import.meta.url), "utf8");
 
-function runWrapper(name: string, jail: string, args: string[] = []) {
+function runWrapper(name: string, jail: string, args: string[] = [], policy?: string) {
   const directory = mkdtempSync(join(import.meta.dirname, ".shell-test-"));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const jailPath = join(directory, "ownbot-jail");
@@ -20,6 +20,7 @@ function runWrapper(name: string, jail: string, args: string[] = []) {
       HOME: "/opt/ownbot/provider-home", SHELL: shellPath,
       PATH: "/opt/ownbot/shell-shims:/usr/bin:/bin", HTTP_PROXY: "http://egress-proxy:4750",
       ANTHROPIC_API_KEY: "fixture-key", OWNBOT_MCP_TOKEN: "fixture-token",
+      ...(policy === undefined ? {} : { SANDBOX_SHELL_ISOLATION: policy }),
     },
   });
 }
@@ -40,8 +41,8 @@ test.each([["jailed-bash", "bash"], ["bash", "bash"], ["jailed-sh", "sh"], ["sh"
   },
 );
 
-test("a refusal from the jail becomes the shell's exit status", () => {
-  const result = runWrapper("jailed-bash", "exit 126", ["-c", "printf unjailed"]);
+test("the required policy reaches the jail and its refusal becomes the shell's exit status", () => {
+  const result = runWrapper("jailed-bash", 'test "$SANDBOX_SHELL_ISOLATION" = required || exit 1; exit 126', ["-c", "printf unjailed"], "required");
   expect(result.status).toBe(126);
   expect(result.stdout).toBe("");
 });

@@ -42,7 +42,17 @@ The workspace and browser profile use separate volumes. Provider binaries and pr
 
 ## Shell command isolation
 
-OwnBot's `run_command` and managed shell jobs use Linux Landlock inside the computer container. They can read system tools and write to the workspace, the bot's home, `/tmp`, and configured Team shared storage. Provider login files, Team provider credentials, and private desktop state are outside this access. With Landlock ABI 6 or later, the jail also blocks signals and abstract Unix socket connections to processes outside the jail. Processes can read `/proc`, but Landlock denies them the environment, memory, open files and root of processes outside the jail. If the jail cannot start or Landlock cannot be applied, the command fails with exit status `126`.
+OwnBot's `run_command`, managed shell jobs, and supported provider shell shims use the same jail inside the computer container. The jail tries these modes in order.
+
+| Mode | What the shell can access |
+| --- | --- |
+| `landlock` | System tools are readable. The workspace, bot home, `/tmp`, and configured Team shared storage are writable. Provider login files, Team credentials, private desktop state, and other processes' environment, memory and open files are protected. ABI 6 and later also restrict signals and abstract Unix socket connections outside the jail. |
+| `namespace` | If Landlock is unavailable, the jail uses user, mount, and PID namespaces. Empty, read-only mounts cover credential and desktop directories, and a fresh `/proc` shows only processes in the shell's PID namespace. Other file and socket access follows the container's permissions. |
+| `none` | If both mechanisms are unavailable, the shell runs with the computer container's permissions. It may be able to read provider login files and Team credentials. |
+
+Set `SANDBOX_SHELL_ISOLATION` on the supervisor. The default `best-effort` permits all three modes. Set `required` to refuse a command with exit status `126` when neither isolation mechanism is available. An error applying an available Landlock ruleset also returns `126`.
+
+The computer logs the detected mode at startup and reports `shellIsolation` in `/health`. The supervisor logs `supervisor.shell_isolation_unavailable` when a new computer reports `none`. The mode depends on what the runtime supports. Check it on your deployment, especially with `runsc`.
 
 ## Set Web access
 

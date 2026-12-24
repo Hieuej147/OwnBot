@@ -302,13 +302,17 @@ export const COMPUTER_ERRORS = [
 export type ComputerError = (typeof COMPUTER_ERRORS)[number];
 export const ComputerErrorSchema = z.object({ error: z.enum(COMPUTER_ERRORS) }).strict();
 
+export const ShellIsolationModeSchema = z.enum(["landlock", "namespace", "none"]);
+export type ShellIsolationMode = z.infer<typeof ShellIsolationModeSchema>;
+
 /**
  * The computer's health check reports readiness and probe results. `offline` means there is no
  * direct route out. The worker requires `proxy` to confirm that the egress proxy responds.
- * `desktop` means the managed desktop and browser passed startup checks.
+ * `desktop` means the managed desktop and browser passed startup checks. Older images omit
+ * `shellIsolation`, which is the shell jail's startup probe result.
  */
 export const ComputerHealthSchema = z
-  .object({ ready: z.boolean(), guard: z.boolean(), offline: z.boolean(), proxy: z.boolean(), workspace: z.boolean(), desktop: z.boolean().optional(), teamWorkspace: z.literal(true).optional(), teamIsolation: z.literal(true).optional() })
+  .object({ ready: z.boolean(), guard: z.boolean(), offline: z.boolean(), proxy: z.boolean(), workspace: z.boolean(), desktop: z.boolean().optional(), teamWorkspace: z.literal(true).optional(), teamIsolation: z.literal(true).optional(), shellIsolation: ShellIsolationModeSchema.optional() })
   .strict();
 export type ComputerHealth = z.infer<typeof ComputerHealthSchema>;
 

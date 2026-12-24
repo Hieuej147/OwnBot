@@ -14,6 +14,7 @@ export type ComputerRuntime = "runc" | "runsc";
 
 export interface SupervisorConfig {
   runtime?: ComputerRuntime;
+  shellIsolation?: "best-effort" | "required";
   idleMs?: number;
   sessionCapacity?: number;
   fileFreeSpaceReserveBytes?: number;
@@ -262,11 +263,13 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
   const runtime = config.runtime ?? "runc";
+  const shellIsolation = config.shellIsolation ?? "best-effort";
   // The original hash already represents runc. Hash other runtimes explicitly.
   const specHash = createHash("sha256").update(JSON.stringify({
     ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
     ...(storageEnv.length ? { storageEnv } : {}),
     ...(runtime === "runc" ? {} : { runtime }),
+    ...(shellIsolation === "best-effort" ? {} : { shellIsolation }),
   })).digest("hex");
   return {
     name: names.container,
@@ -278,6 +281,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       HostConfig: { ...base.HostConfig, Runtime: runtime },
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
+        `SANDBOX_SHELL_ISOLATION=${shellIsolation}`,
         ...storageEnv, ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
         ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
         `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),

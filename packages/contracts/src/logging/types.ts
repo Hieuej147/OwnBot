@@ -11,7 +11,7 @@ export type SupervisorLogEvent =
   | { event: "supervisor.computer_replaced"; botId: string; from: number; to: number }
   | { event: "supervisor.desktop_attached" | "supervisor.desktop_not_ready"; botId: string; generation: number; desktopMs: number }
   | { event: "supervisor.computer_started"; botId: string; generation: number; fresh: boolean; proxyMs: number; volumesMs: number; containerMs: number; readyMs: number; totalMs: number }
-  | { event: "supervisor.computer_not_ready" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }
+  | { event: "supervisor.computer_not_ready" | "supervisor.shell_isolation_unavailable" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }
   | { event: `provider.${"install" | "update" | "rollback"}`; provider: string; outcome: "requested" | "completed" | "failed"; version?: string | null; stage?: string | undefined };
 
 /** The run an event is about. */

@@ -31,6 +31,10 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
   const proxyImage = env.SUPERVISOR_PROXY_IMAGE ?? "";
   const runtime = env.SUPERVISOR_RUNTIME ?? "runc";
   if (runtime !== "runc" && runtime !== "runsc") throw new Error("SUPERVISOR_RUNTIME must be runc or runsc");
+  const shellIsolation = env.SANDBOX_SHELL_ISOLATION ?? "best-effort";
+  if (shellIsolation !== "best-effort" && shellIsolation !== "required") {
+    throw new Error("SANDBOX_SHELL_ISOLATION must be best-effort or required");
+  }
   const egressDns = (env.SUPERVISOR_EGRESS_DNS ?? "").split(/[\s,]+/).filter((address) => address !== "");
   if (token.length < 32) throw new Error("SUPERVISOR_TOKEN must be at least 32 characters");
   if (masterKey.length < 32 || masterKey === token) throw new Error("SUPERVISOR_MASTER_KEY must be at least 32 characters and differ from SUPERVISOR_TOKEN");
@@ -54,6 +58,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     image,
     proxyImage,
     runtime,
+    shellIsolation,
     fileFreeSpaceReserveBytes: fileByteSetting(env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES"),
     idleMs: parseSandboxIdleMs(env.SANDBOX_IDLE_MINUTES),
     sessionCapacity: parseComputerSessionLimit(env.SANDBOX_MAX_SESSIONS),

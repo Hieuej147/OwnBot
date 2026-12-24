@@ -4,15 +4,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/capability.h>
 #include <linux/landlock.h>
+#include <sched.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /* The Bookworm build headers predate some of the kernel's Landlock ABI. */
@@ -44,6 +49,8 @@ static const char *const private_paths[] = {
     "/opt/ownbot/desktop-run", /* Xauthority, screen targets and broker sockets. */
     "/var/lib/ownbot-desktop", /* Browser profile and private desktop state. */
 };
+static const char usage[] =
+    "usage: ownbot-jail --probe | [--script-fd] [--write DIR]... [--read DIR]... -- PROGRAM [ARGS...]";
 
 static _Noreturn void fail(const char *reason)
 {
@@ -131,24 +138,8 @@ static void allow_opt_children(int ruleset, const char *path, uint64_t access)
     closedir(directory);
 }
 
-int main(int argc, char **argv)
+static void apply_landlock(long abi, int options, int program, char **argv)
 {
-    int program = 1;
-    while (program < argc && strcmp(argv[program], "--") != 0) {
-        if (program + 1 >= argc || strcmp(argv[program + 1], "--") == 0 ||
-            (strcmp(argv[program], "--write") != 0 && strcmp(argv[program], "--read") != 0))
-            fail("usage: ownbot-jail [--write DIR]... [--read DIR]... -- PROGRAM [ARGS...]");
-        program += 2;
-    }
-    if (++program >= argc || argv[program][0] == '\0')
-        fail("usage: ownbot-jail [--write DIR]... [--read DIR]... -- PROGRAM [ARGS...]");
-
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) < 0)
-        fail("could not set no_new_privs");
-    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
-    if (abi < 1)
-        fail("Landlock is unavailable");
-
     struct ruleset_attr attr = { .handled_access_fs = (LANDLOCK_ACCESS_FS_MAKE_SYM << 1) - 1 };
     if (abi >= 2) attr.handled_access_fs |= LANDLOCK_ACCESS_FS_REFER;
     if (abi >= 3) attr.handled_access_fs |= LANDLOCK_ACCESS_FS_TRUNCATE;
@@ -165,9 +156,7 @@ int main(int argc, char **argv)
     const uint64_t read_exec = read_only | LANDLOCK_ACCESS_FS_EXECUTE;
     const uint64_t write = attr.handled_access_fs &
         ~(LANDLOCK_ACCESS_FS_IOCTL_DEV | LANDLOCK_ACCESS_FS_RESOLVE_UNIX);
-    for (int i = 1; i < program - 1; i += 2) {
-        if (overlaps_private_path(argv[i + 1]))
-            fail("allowlist overlaps a protected path");
+    for (int i = options; i < program - 1; i += 2) {
         allow_path(ruleset, argv[i + 1], strcmp(argv[i], "--write") == 0 ? write : read_exec,
                    O_DIRECTORY, false);
     }
@@ -190,6 +179,239 @@ int main(int argc, char **argv)
     if (syscall(SYS_landlock_restrict_self, ruleset, 0) < 0)
         fail("could not apply Landlock ruleset");
     close(ruleset);
+}
+
+static bool write_mapping(const char *path, const char *value)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    size_t len = strlen(value);
+    bool written = write(fd, value, len) == (ssize_t)len;
+    close(fd);
+    return written;
+}
+
+static bool map_identity(uid_t uid, gid_t gid)
+{
+    char uid_map[64], gid_map[64];
+    snprintf(uid_map, sizeof(uid_map), "%lu %lu 1\n", (unsigned long)uid, (unsigned long)uid);
+    snprintf(gid_map, sizeof(gid_map), "%lu %lu 1\n", (unsigned long)gid, (unsigned long)gid);
+    return write_mapping("/proc/self/uid_map", uid_map) &&
+           write_mapping("/proc/self/setgroups", "deny\n") &&
+           write_mapping("/proc/self/gid_map", gid_map);
+}
+
+static bool close_inherited_fds(int setup_fd, bool script_fd)
+{
+    DIR *directory = opendir("/proc/self/fd");
+    if (!directory)
+        return false;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(directory);
+        if (!entry) {
+            bool done = errno == 0;
+            closedir(directory);
+            return done;
+        }
+        long fd = strtol(entry->d_name, NULL, 10);
+        if (fd >= (script_fd ? 4 : 3) && fd != setup_fd && fd != dirfd(directory))
+            close((int)fd);
+    }
+}
+
+static bool mask_private_mounts(void)
+{
+    char cwd[PATH_MAX];
+    if (!getcwd(cwd, sizeof(cwd)))
+        return false;
+    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0)
+        return false;
+    const unsigned long flags = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC;
+    for (size_t i = 0; i < sizeof(private_paths) / sizeof(private_paths[0]); i++) {
+        struct stat st;
+        if (beneath(cwd, private_paths[i]) && chdir(workspace) < 0)
+            return false;
+        if (lstat(private_paths[i], &st) < 0) {
+            if (errno == ENOENT)
+                continue;
+            return false;
+        }
+        if (!S_ISDIR(st.st_mode) || mount("tmpfs", private_paths[i], "tmpfs", flags, "mode=0555,size=4k") < 0)
+            return false;
+    }
+    return mount("proc", "/proc", "proc", flags, NULL) == 0;
+}
+
+static bool drop_namespace_caps(void)
+{
+    for (int cap = 0; ; cap++) {
+        int present = prctl(PR_CAPBSET_READ, cap, 0L, 0L, 0L);
+        if (present < 0) {
+            if (errno != EINVAL || cap == 0)
+                return false;
+            break;
+        }
+        if (present && prctl(PR_CAPBSET_DROP, cap, 0L, 0L, 0L) < 0)
+            return false;
+    }
+    struct __user_cap_header_struct header = { .version = _LINUX_CAPABILITY_VERSION_3 };
+    struct __user_cap_data_struct empty[_LINUX_CAPABILITY_U32S_3] = { 0 };
+    return syscall(SYS_capset, &header, empty) == 0;
+}
+
+static const int relayed_signals[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM };
+static volatile sig_atomic_t relay_pid;
+static volatile sig_atomic_t received_signal;
+
+static void relay_signal(int signal)
+{
+    int saved_errno = errno;
+    received_signal = signal;
+    if (relay_pid > 0)
+        kill(relay_pid, signal);
+    errno = saved_errno;
+}
+
+static int wait_for(pid_t child, bool reap)
+{
+    int status;
+    for (;;) {
+        pid_t waited = waitpid(reap ? -1 : child, &status, 0);
+        if (waited == child)
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        if (waited < 0 && errno != EINTR)
+            return 126;
+    }
+}
+
+struct namespace_setup {
+    int pipe[2];
+    uid_t uid;
+    gid_t gid;
+    bool script_fd;
+    char **command;
+    sigset_t signal_mask;
+};
+
+/* PID 1 stays trusted and reaps children. Its death tears down the command's PID namespace. */
+static int namespace_init(void *data)
+{
+    const struct namespace_setup *setup = data;
+    close(setup->pipe[0]);
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0L, 0L, 0L) < 0 ||
+        !map_identity(setup->uid, setup->gid) ||
+        !close_inherited_fds(setup->pipe[1], setup->script_fd) ||
+        !mask_private_mounts() || !drop_namespace_caps() ||
+        prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) < 0)
+        return 126;
+
+    pid_t child = setup->command ? fork() : 0;
+    if (child < 0)
+        return 126;
+    if (child == 0) {
+        // A dead launcher leaves no pipe reader, including if it died before PDEATHSIG was set.
+        if (write(setup->pipe[1], "1", 1) != 1)
+            return 126;
+        close(setup->pipe[1]);
+        if (!setup->command)
+            return 0;
+        for (size_t i = 0; i < sizeof(relayed_signals) / sizeof(relayed_signals[0]); i++)
+            signal(relayed_signals[i], SIG_DFL);
+        sigprocmask(SIG_SETMASK, &setup->signal_mask, NULL);
+        execve(setup->command[0], setup->command, environ);
+        fail("could not execute program");
+    }
+
+    close(setup->pipe[1]);
+    relay_pid = child;
+    sigprocmask(SIG_SETMASK, &setup->signal_mask, NULL);
+    return wait_for(child, true);
+}
+
+/* The launcher stays outside the new namespaces so even a partial setup can be discarded. */
+static bool try_namespace(char **command, bool script_fd)
+{
+    struct namespace_setup setup = { .uid = getuid(), .gid = getgid(), .script_fd = script_fd, .command = command };
+    if (pipe2(setup.pipe, O_CLOEXEC) < 0)
+        return false;
+    const struct sigaction relay = { .sa_handler = relay_signal, .sa_flags = SA_RESTART };
+    const struct sigaction default_child = { .sa_handler = SIG_DFL };
+    struct sigaction previous_child;
+    struct sigaction previous[sizeof(relayed_signals) / sizeof(relayed_signals[0])];
+    sigset_t blocked;
+    sigemptyset(&blocked);
+    for (size_t i = 0; i < sizeof(relayed_signals) / sizeof(relayed_signals[0]); i++)
+        sigaddset(&blocked, relayed_signals[i]);
+    sigprocmask(SIG_BLOCK, &blocked, &setup.signal_mask);
+    sigaction(SIGCHLD, &default_child, &previous_child);
+    for (size_t i = 0; i < sizeof(relayed_signals) / sizeof(relayed_signals[0]); i++)
+        sigaction(relayed_signals[i], &relay, &previous[i]);
+
+    _Alignas(16) char stack[64 * 1024];
+    pid_t init = clone(namespace_init, stack + sizeof(stack), CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | SIGCHLD, &setup);
+    close(setup.pipe[1]);
+    bool configured = false;
+    if (init > 0) {
+        relay_pid = init;
+        sigprocmask(SIG_SETMASK, &setup.signal_mask, NULL);
+        char ready;
+        configured = read(setup.pipe[0], &ready, 1) == 1;
+        int status = wait_for(init, false);
+        if (configured && command)
+            exit(status);
+        if (received_signal || status >= 128)
+            exit(received_signal ? 128 + received_signal : status);
+        sigprocmask(SIG_BLOCK, &blocked, NULL);
+    }
+    close(setup.pipe[0]);
+    sigaction(SIGCHLD, &previous_child, NULL);
+    for (size_t i = 0; i < sizeof(relayed_signals) / sizeof(relayed_signals[0]); i++)
+        sigaction(relayed_signals[i], &previous[i], NULL);
+    sigprocmask(SIG_SETMASK, &setup.signal_mask, NULL);
+    return configured;
+}
+
+int main(int argc, char **argv)
+{
+    bool probe = argc == 2 && strcmp(argv[1], "--probe") == 0;
+    bool script_fd = argc > 1 && strcmp(argv[1], "--script-fd") == 0;
+    int options = script_fd ? 2 : 1;
+    int program = options;
+    if (!probe) {
+        while (program < argc && strcmp(argv[program], "--") != 0) {
+            if (program + 1 >= argc || strcmp(argv[program + 1], "--") == 0 ||
+                (strcmp(argv[program], "--write") != 0 && strcmp(argv[program], "--read") != 0))
+                fail(usage);
+            if (overlaps_private_path(argv[program + 1]))
+                fail("allowlist overlaps a protected path");
+            program += 2;
+        }
+        if (++program >= argc || argv[program][0] == '\0')
+            fail(usage);
+    }
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1L, 0L, 0L, 0L) < 0) {
+        if (probe) {
+            puts("none");
+            return 0;
+        }
+        fail("could not set no_new_privs");
+    }
+    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    if (probe) {
+        puts(abi >= 1 ? "landlock" : try_namespace(NULL, false) ? "namespace" : "none");
+        return 0;
+    }
+    if (abi >= 1) {
+        apply_landlock(abi, options, program, argv);
+    } else {
+        try_namespace(&argv[program], script_fd);
+        const char *policy = getenv("SANDBOX_SHELL_ISOLATION");
+        if (policy && strcmp(policy, "best-effort") != 0)
+            fail("shell isolation is unavailable");
+    }
 
     execve(argv[program], &argv[program], environ);
     fail("could not execute program");

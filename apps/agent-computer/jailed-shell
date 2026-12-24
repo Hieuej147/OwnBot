@@ -13,6 +13,7 @@ exec /usr/bin/env -i \
   PYTHONUSERBASE=/workspace/.local PIP_BREAK_SYSTEM_PACKAGES=1 \
   npm_config_prefix=/workspace/.local npm_config_cache=/workspace/.cache/npm \
   COREPACK_HOME=/workspace/.cache/corepack UV_CACHE_DIR=/workspace/.cache/uv \
+  SANDBOX_SHELL_ISOLATION="${SANDBOX_SHELL_ISOLATION-best-effort}" \
   UV_TOOL_DIR=/workspace/.local/share/uv/tools UV_TOOL_BIN_DIR=/workspace/.local/bin \
   UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python \
   HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
