@@ -46,7 +46,6 @@ static const char workspace[] = "/workspace";
 static const char *const private_paths[] = {
     "/opt/ownbot/provider-home", /* Private login, API key and Team CLI state. */
     "/opt/ownbot/team-login", /* Team provider credentials. */
-    "/opt/ownbot/desktop-run", /* Xauthority, screen targets and broker sockets. */
     "/var/lib/ownbot-desktop", /* Browser profile and private desktop state. */
 };
 static const char usage[] =
@@ -152,10 +151,12 @@ static void apply_landlock(long abi, int options, int program, char **argv)
     if (ruleset < 0)
         fail("could not create Landlock ruleset");
 
+    /* Unix sockets in reachable directories keep working (tmux, local databases, the desktop
+     * broker). File permissions and the broker key still guard the desktop sockets. */
+    const uint64_t connect_unix = attr.handled_access_fs & LANDLOCK_ACCESS_FS_RESOLVE_UNIX;
     const uint64_t read_only = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    const uint64_t read_exec = read_only | LANDLOCK_ACCESS_FS_EXECUTE;
-    const uint64_t write = attr.handled_access_fs &
-        ~(LANDLOCK_ACCESS_FS_IOCTL_DEV | LANDLOCK_ACCESS_FS_RESOLVE_UNIX);
+    const uint64_t read_exec = read_only | LANDLOCK_ACCESS_FS_EXECUTE | connect_unix;
+    const uint64_t write = attr.handled_access_fs & ~LANDLOCK_ACCESS_FS_IOCTL_DEV;
     for (int i = options; i < program - 1; i += 2) {
         allow_path(ruleset, argv[i + 1], strcmp(argv[i], "--write") == 0 ? write : read_exec,
                    O_DIRECTORY, false);

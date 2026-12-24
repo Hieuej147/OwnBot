@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
@@ -11,7 +12,7 @@ let paths: { root: string; workspace: string; privatePaths: string[]; jail: stri
 beforeAll(() => {
   if (process.platform !== "linux") return;
   const root = mkdtempSync(join(tmpdir(), "ownbot-jail-test-"));
-  const privatePaths = ["provider-home", "team-login", "desktop-run", "ownbot-desktop"].map((name) => join(root, name));
+  const privatePaths = ["provider-home", "team-login", "ownbot-desktop"].map((name) => join(root, name));
   paths = { root, workspace: join(root, "workspace"), privatePaths, jail: join(root, "jail"), fallback: join(root, "fallback"), none: join(root, "none") };
   for (const directory of [paths.workspace, ...privatePaths]) mkdirSync(directory);
   for (const directory of privatePaths) writeFileSync(join(directory, "credential"), "fixture");
@@ -22,7 +23,7 @@ beforeAll(() => {
   const source = readFileSync(new URL("../guard/ownbot_jail.c", import.meta.url), "utf8")
     .replace('"/workspace"', JSON.stringify(paths.workspace))
     .replace('"/tmp"', JSON.stringify(paths.workspace))
-    .replace(/"\/(?:opt\/ownbot\/(?:provider-home|team-login|desktop-run)|var\/lib\/ownbot-desktop)"/g,
+    .replace(/"\/(?:opt\/ownbot\/(?:provider-home|team-login)|var\/lib\/ownbot-desktop)"/g,
       () => JSON.stringify(privatePaths[privatePathIndex++]));
   expect(privatePathIndex).toBe(privatePaths.length);
   const noLandlock = source.replace("syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)", "(errno = ENOSYS, -1L)");
@@ -70,6 +71,31 @@ linuxTest("Landlock keeps the existing file rules", (context) => {
   const [privateHome] = paths.privatePaths;
   expect(jail(paths.jail, ["--", "/bin/sh", "-ec", 'echo ok > result; test "$(cat result)" = ok; ! cat "$1/credential" 2>/dev/null', "sh", privateHome!], "required")).toMatchObject({ status: 0, stderr: "" });
   expect(jail(paths.jail, ["--read", privateHome!, "--", "/bin/true"], "required").status).toBe(126);
+});
+
+// Bot tools such as tmux and local databases talk over Unix sockets in their own directories.
+linuxTest("Landlock lets a command connect to a Unix socket it can reach", async (context) => {
+  if (jail(paths.jail, ["--probe"]).stdout !== "landlock\n") context.skip(true, "Host Landlock is unavailable");
+  const socket = join(paths.workspace, "tool.sock");
+  const server = createServer((connection) => connection.end("pong"));
+  server.listen(socket);
+  await once(server, "listening");
+  try {
+    const script = 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); print(s.recv(4).decode())';
+    const child = spawn(paths.jail, ["--", "/usr/bin/python3", "-I", "-c", script, socket], {
+      cwd: paths.workspace, env: { PATH: "/usr/bin:/bin", SANDBOX_SHELL_ISOLATION: "required" },
+    });
+    const result = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
+      child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+    expect(result).toMatchObject({ status: 0, stdout: "pong\n" });
+  } finally {
+    server.close();
+  }
 });
 
 linuxTest("namespace fallback hides private mounts and the parent process and drops capabilities", async (context) => {

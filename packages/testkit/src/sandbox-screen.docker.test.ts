@@ -284,8 +284,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
       "python3 -I -c 'import errno, socket; s=socket.socket(); s.settimeout(1); assert s.connect_ex((\"127.0.0.1\", 9222)) == errno.ECONNREFUSED'",
       'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
-      // The shell jail hides the broker socket (000). Without Landlock the broker still refuses (401).
-      `case "$(curl -s --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" in 000|401) ;; *) exit 1 ;; esac`,
+      // The shell can reach the broker, which refuses it without the signed desktop key.
+      `test "$(curl -sS --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" = 401`,
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/tmp/.X11-unix/X1\")' 2>&1 | grep -q PermissionError",
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/opt/ownbot/desktop-run/session/control.rfb\")' 2>&1 | grep -q PermissionError",
     ].map((check) => `(${check})`).join(" && ");
