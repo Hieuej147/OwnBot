@@ -148,9 +148,14 @@ function pageBootstrap(mediaKey: string | undefined, bridgeKey: string | undefin
   (() => {
     ${mediaKey ? pageMediaBootstrap(mediaKey) : ""}
     ${bridgeKey ? bridgeBootstrap(bridgeKey, withCustom) : ""}
+    // The page ends below the body's margin and the root's padding and border, which body sizes leave out.
     const report = () => {
       const body = document.body;
-      parent.postMessage({ type: 'height', height: Math.max(body.scrollHeight, body.getBoundingClientRect().height) }, '*');
+      const box = body.getBoundingClientRect();
+      const root = getComputedStyle(document.documentElement);
+      const below = parseFloat(getComputedStyle(body).marginBottom) + parseFloat(root.paddingBottom) + parseFloat(root.borderBottomWidth);
+      const top = box.top + window.scrollY;
+      parent.postMessage({ type: 'height', height: Math.max(top + body.scrollHeight, top + box.height) + (below || 0) }, '*');
     };
     document.addEventListener('DOMContentLoaded', () => {
       new ResizeObserver(report).observe(document.body);

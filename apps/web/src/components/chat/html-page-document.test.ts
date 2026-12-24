@@ -208,3 +208,17 @@ test.each(["dark", "light"])("the viewer takes the %s scheme from its frame URL,
     expect(dom.window.document.documentElement.style.getPropertyValue("color-scheme")).toBe(scheme);
   } finally { dom.window.close(); }
 });
+
+test("the page reports its height with the body margin, so it does not scroll inside its frame", async () => {
+  const markup = `<style>body{margin:16px}</style><p>Page</p><script>
+    window.heights = [];
+    window.ResizeObserver = class { observe() {} };
+    document.body.getBoundingClientRect = () => ({ top: 16, bottom: 956, height: 940 });
+    Object.defineProperty(document.body, "scrollHeight", { value: 940 });
+    window.parent.postMessage = (message) => window.heights.push(message);
+  </script>`;
+  const dom = new JSDOM(htmlPageDocument(markup, false, ""), { runScripts: "dangerously" });
+  try {
+    await vi.waitFor(() => expect(dom.window.heights).toContainEqual({ type: "height", height: 972 }));
+  } finally { dom.window.close(); }
+});
