@@ -196,7 +196,7 @@ Bot memory and pinned skills come from their repositories. Skills are revisioned
 
 The supervisor installs pinned binaries into runtime volumes. It manages login flows and provider routing. Run-time credentials stay with the scoped provider state. Provider-specific adapters translate the CLI’s events and tool permissions. The host exposes permitted OwnBot tools through the provider integration.
 
-The gateway governs the tools exposed by OwnBot. Native tool enforcement varies by provider. The [provider contract](../packages/contracts/src/providers.ts) distinguishes providers with enforced native approval from CLI-controlled providers. Shared Claude sessions disable native tools and retain the host tool bridge.
+The gateway governs the tools exposed by OwnBot. Native tool enforcement varies by provider. The [provider contract](../packages/contracts/src/providers.ts) distinguishes providers with enforced native approval from CLI-controlled providers and lists which CLIs support shared access with a host-saved API key and the governed tool bridge.
 
 Use [Providers](providers.md) to find the approved versions and sign-in paths. The [Adapters package](../packages/adapters/README.md) is the entry point for the concrete provider interfaces.
 

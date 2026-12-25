@@ -20,7 +20,7 @@ The [supervisor provider lock](../apps/supervisor/src/provider-lock.ts) fixes re
 | Provider ID | Pinned release | Connection path in the lock |
 | --- | --- | --- |
 | `claude` | `2.1.263` | Claude account or API key |
-| `codex` | `0.160.1` | Device sign-in |
+| `codex` | `0.160.1` | Device sign-in or OpenAI API key |
 | `opencode` | `2.4.4` | Device sign-in or key, optional for free models |
 | `cursor` | `2026.09.28-64d2043` | Sign-in link |
 | `cline` | `3.0.68` | Device sign-in |
@@ -45,7 +45,21 @@ Provider sessions run in the sandbox. The supervisor gives them a scoped workspa
 
 The bot computer routes supported provider shell calls through a filesystem jail and starts those commands with the workspace as `HOME`. Coverage depends on how the provider starts the command. Shell lookup through `PATH` can use the jail's wrappers, while a provider that launches an absolute shell path directly needs its own integration. Built-in file readers and editors run with the provider process's permissions.
 
-Team use has a narrower credential path. The host currently exposes shared Claude access to members. The owner enables member access and confirms the provider terms in **People**. Shared Claude uses an API key and disables native tools while keeping the governed OwnBot tool bridge. Personal account login and shared API-key access have separate rules and state.
+## Share provider access with invited members
+
+1. Enable [Team computers](computers.md#choose-who-uses-the-computer).
+2. As the host owner, install a supported provider and save a key under **Settings → Providers → Use API key**.
+3. In **People**, acknowledge the provider terms and turn on that provider under **Providers for members’ private bots**. To grant access to an existing bot, open the member’s **Access and sessions** settings and grant access to the bot there.
+
+Shared runs use the saved key from the host, keep provider state in a separate home, and expose OwnBot’s governed tool bridge. Shared runs require the key even when the provider supports account sign-in or free models.
+
+| Shared provider | Key to save | Native tool controls |
+| --- | --- | --- |
+| Claude Code | Anthropic API key | Empty built-in tool list and strict MCP configuration |
+| Codex | OpenAI API key | Native shell, image, web and agent tools disabled. The read-only sandbox refuses `apply_patch` without approval. |
+| OpenCode | OpenCode Go API key | Only OpenCode Go models are available. The shared agent denies tools by default and allows only the OwnBot MCP namespaces. |
+| Pi | A model provider API key as `NAME=value`, for example `OPENAI_API_KEY=<key>` | MCP-only tool allowlist. Copilot subscription tokens are for private use. |
+| Inception, DeepSeek, OpenRouter | API key from the named provider | Same MCP-only allowlist as Pi |
 
 ## Change versions
 

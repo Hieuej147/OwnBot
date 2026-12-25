@@ -102,6 +102,43 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toHaveCount(1);
     await expect(member.getByRole("link", { name: hidden.name })).toHaveCount(0);
 
+    await test.step("The owner controls the providers available for members' private bots", async () => {
+      const section = owner.getByRole("region", { name: "Providers for members’ private bots" });
+      const names = ["Claude Code", "Codex", "OpenCode", "Pi", "Inception", "DeepSeek", "OpenRouter"];
+      const ids = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"];
+      const terms = section.getByRole("switch", { name: "Acknowledge provider terms" });
+      const toggles = names.map((name) => section.getByRole("switch", { name, exact: true }));
+      const catalog = async () => member.evaluate(async () => {
+        const response = await fetch("/api/providers");
+        if (!response.ok) throw new Error("Could not load member provider catalog");
+        return (await response.json()).providers.map(({ id }: { id: string }) => id);
+      });
+      await expect(section.getByRole("switch", { name: "Cursor", exact: true })).toHaveCount(0);
+      for (const toggle of toggles) await expect(toggle).toBeDisabled();
+      await terms.click();
+      try {
+        for (const toggle of toggles) {
+          await toggle.click();
+          await expect(toggle).toHaveAttribute("aria-checked", "true");
+        }
+        expect(await catalog()).toEqual([...ids].sort());
+        await owner.reload();
+        for (const toggle of toggles) {
+          await expect(toggle).toHaveAttribute("aria-checked", "true");
+          await toggle.click();
+          await expect(toggle).toHaveAttribute("aria-checked", "false");
+        }
+        expect(await catalog()).toEqual([]);
+      } finally {
+        for (const toggle of toggles) {
+          if (await toggle.getAttribute("aria-checked") === "true") {
+            await toggle.click();
+            await expect(toggle).toHaveAttribute("aria-checked", "false");
+          }
+        }
+      }
+    });
+
     await test.step("A member issues and revokes a personal device key", async () => {
       await member.context().grantPermissions(["clipboard-read", "clipboard-write"]);
       await member.goto("/settings/devices");

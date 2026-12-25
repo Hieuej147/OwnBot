@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CLI_SHARING_TERMS, PROVIDER_NAMES, SHARED_CLI_PROVIDERS, type ProviderId } from "@ownbot/contracts";
+import { CLI_SHARING_TERMS, PROVIDER_NAMES, SHARED_CLI_PROVIDERS, SHARED_PROVIDER_ACCESS, type ProviderId } from "@ownbot/contracts";
 import { changeHostMemberProvider, listHostMemberProviders } from "../../lib/people/management";
 import { SettingsGroup } from "../ui/settings-rows";
 import { Switch } from "../ui/switch";
@@ -24,10 +24,14 @@ export function MemberProvidersSection() {
       </label>
       {providers.data && SHARED_CLI_PROVIDERS.map((provider) => {
         const allowed = providers.data.includes(provider);
-        return <label className="flex items-center gap-2" key={provider}>
+        const access = SHARED_PROVIDER_ACCESS[provider]!;
+        return <label className="flex items-start gap-2" key={provider}>
           <Switch label={PROVIDER_NAMES[provider]} checked={allowed} disabled={change.isPending || (!allowed && !acknowledge)}
             onChange={(allow) => change.mutate({ provider, allow })} />
-          <span>{PROVIDER_NAMES[provider]}</span>
+          <span>
+            <span className="block">{PROVIDER_NAMES[provider]}</span>
+            <span className="block text-muted-foreground">{access.terms} Save the {access.key} in Settings, Providers, {PROVIDER_NAMES[provider]}.</span>
+          </span>
         </label>;
       })}
       {(providers.isError || change.isError) && <p role="alert">Could not manage member providers.</p>}

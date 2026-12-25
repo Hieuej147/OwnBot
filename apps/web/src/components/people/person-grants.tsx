@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BotAccessLevelSchema, CLI_SHARING_TERMS, supportsSharedProvider } from "@ownbot/contracts";
+import { BotAccessLevelSchema, CLI_SHARING_TERMS, SHARED_PROVIDER_ACCESS } from "@ownbot/contracts";
 import type { usePersonAccess } from "../../lib/people/queries";
 import { Switch } from "../ui/switch";
 import { Select } from "../ui/select";
@@ -10,15 +10,19 @@ export function PersonGrants({ owner, member, data }: { owner: boolean; member: 
   return (
     <>
       {owner && member && <label className="flex items-start gap-2">
-        <Switch label={CLI_SHARING_TERMS} checked={acknowledge} onChange={setAcknowledge} />
+        <Switch label="Acknowledge provider terms" checked={acknowledge} onChange={setAcknowledge} />
         <span>{CLI_SHARING_TERMS}</span>
       </label>}
       {member && access.data && bots.data?.filter((bot) => !bot.memberPrivate).map((bot) => {
         const provider = bot.runtime.kind === "cli" ? bot.runtime.provider : null;
+        const shared = provider && SHARED_PROVIDER_ACCESS[provider];
         const level = access.data.botLevels.find(({ botId }) => botId === bot.id)?.level ?? (access.data.bots.includes(bot.id) ? "chat" : "none");
-        const unavailable = !!provider && (!owner || !acknowledge || !supportsSharedProvider(provider));
+        const unavailable = !!provider && (!owner || !acknowledge || !shared);
         return <label key={bot.id} className="flex items-center justify-between gap-2">
-          <span>{bot.name}{provider && !supportsSharedProvider(provider) ? " (sharing unavailable)" : ""}</span>
+          <span>
+            {bot.name}{provider && !shared ? " (sharing unavailable)" : ""}
+            {shared && owner && <span className="block text-muted-foreground">{shared.terms}</span>}
+          </span>
           <Select aria-label={`${bot.name} access`} value={level} disabled={change.isPending} onChange={(event) => change.mutate({
             kind: "bots", id: bot.id, level: BotAccessLevelSchema.parse(event.target.value), acknowledgeProviderTerms: acknowledge,
           })}>

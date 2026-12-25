@@ -4,16 +4,19 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { FakeSandboxProvider } from "@ownbot/adapters";
 import {
   ApprovalInboxSchema, BotResponseSchema, BotsResponseSchema, HostDeviceCreatedSchema, HostInviteCreatedSchema, HostSessionsResponseSchema,
-  McpServersResponseSchema, ThreadResponseSchema, type BotAccessLevel,
+  McpServersResponseSchema, ProviderIdSchema, ProvidersResponseSchema, ThreadResponseSchema, type BotAccessLevel, type ProviderId,
 } from "@ownbot/contracts";
 import {
   auditEvents, claimBotComputer, claimHostOwner, claimIdleBotComputers, createBot, createCliApproval, createMcpServer, createRun, createThread, getBotComputer,
-  getThreadForUser, hasSharedCliAccess, hostDeviceKeys, hostInvitations, insertAuditEvent, insertPolicyRule, listGrantedMcpServers,
+  getThreadForUser, hasMemberProvider, hasSharedCliAccess, hostDeviceKeys, hostInvitations, insertAuditEvent, insertPolicyRule, listGrantedMcpServers,
   markSessionWorkspacePending, startBootedBotComputerSession, mcpMemberCredentials, messages, mobilePushTokens, putBotMcpGrant, recordBotComputer, releaseBotComputer, sessions, users,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { computerOwnerKey, createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { asUser, createAgentHarness, postRun, readSseEvents, runBody, scriptedRuntime, signInAs, type AgentHarness } from "./harness.ts";
+
+const shareable: readonly ProviderId[] = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"];
+const memberProvidersPath = "/api/admin/member-providers";
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () => {
   const runtime = scriptedRuntime();
@@ -232,7 +235,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect((await call(member, "POST", "/api/bots", claude)).status).toBe(403);
     expect((await call(admin, "PUT", `${providers}/claude`, terms)).status).toBe(403);
     expect((await call(owner, "PUT", `${providers}/claude`, {})).status).toBe(409);
-    expect((await call(owner, "PUT", `${providers}/codex`, terms)).status).toBe(409);
+    expect((await call(owner, "PUT", `${providers}/cursor`, terms)).status).toBe(409);
     expect((await call(owner, "PUT", `${providers}/claude`, terms)).status).toBe(204);
     expect(await (await call(member, "GET", "/api/providers")).json()).toMatchObject({ providers: [{ id: "claude" }] });
     for (const runtime of [undefined, { kind: "cli", provider: "codex" }, { kind: "agui_remote", endpointUrl: "https://example.test" }]) {
@@ -304,8 +307,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect(computerOwnerKey("test", owner, bot.id)).not.toBe(computerOwnerKey("test", member, bot.id));
   });
 
-  test("requires owner acknowledgement for a shareable provider", async () => {
-    const bot = await createBot(harness.db, { userId: owner, name: "CLI", provider: "claude" });
+  test.each(shareable)("%s requires an acknowledged owner grant on shared bots", async (provider) => {
+    const bot = await createBot(harness.db, { userId: owner, name: `Shared ${provider}`, provider });
     const access = { userId: member, botId: bot.id };
     expect(await hasSharedCliAccess(harness.db, access)).toBe(false);
     expect((await call(admin, "PUT", botGrant(bot.id), { acknowledgeProviderTerms: true })).status).toBe(403);
@@ -314,9 +317,49 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect(await missing.json()).toEqual({ error: "provider_terms_required" });
     expect((await call(owner, "PUT", botGrant(bot.id), { acknowledgeProviderTerms: true })).status).toBe(204);
     expect(await hasSharedCliAccess(harness.db, access)).toBe(true);
-    expect((await call(owner, "PATCH", `/api/bots/${bot.id}`, { runtime: { kind: "cli", provider: "codex" } })).status).toBe(200);
+    expect((await call(owner, "PATCH", `/api/bots/${bot.id}`, { runtime: { kind: "cli", provider: "cursor" } })).status).toBe(200);
     expect(await hasSharedCliAccess(harness.db, access)).toBe(false);
     expect((await call(member, "GET", `/api/bots/${bot.id}`)).status).toBe(404);
+  });
+
+  test.each(shareable)("%s controls the member provider catalog and private bot access", async (provider) => {
+    const path = `${memberProvidersPath}/${provider}`;
+    const terms = { acknowledgeProviderTerms: true };
+    const create = () => call(member, "POST", "/api/bots", {
+      name: `Private ${provider}`, runtime: { kind: "cli", provider },
+    });
+    const catalog = async () => ProvidersResponseSchema.parse(await (await call(member, "GET", "/api/providers")).json()).providers;
+    expect(await hasMemberProvider(harness.db, provider)).toBe(false);
+    expect(await catalog()).toEqual([]);
+    expect((await create()).status).toBe(403);
+    expect((await call(admin, "PUT", path, terms)).status).toBe(403);
+    expect((await call(owner, "PUT", path, {})).status).toBe(409);
+    expect((await call(owner, "PUT", path, terms)).status).toBe(204);
+    try {
+      expect(await hasMemberProvider(harness.db, provider)).toBe(true);
+      expect(await catalog()).toMatchObject([{ id: provider }]);
+      const created = await create();
+      expect(created.status).toBe(201);
+      const { bot } = BotResponseSchema.parse(await created.json());
+      const scope = { userId: member, botId: bot.id };
+      expect(await hasSharedCliAccess(harness.db, scope)).toBe(true);
+      expect((await call(owner, "DELETE", path)).status).toBe(204);
+      expect(await hasSharedCliAccess(harness.db, scope)).toBe(false);
+      expect(await hasMemberProvider(harness.db, provider)).toBe(false);
+      expect(await catalog()).toEqual([]);
+    } finally {
+      await call(owner, "DELETE", path);
+    }
+  });
+
+  test.each(ProviderIdSchema.options.filter((id) => !shareable.includes(id)))("%s cannot be shared", async (provider) => {
+    const terms = { acknowledgeProviderTerms: true };
+    const response = await call(owner, "PUT", `${memberProvidersPath}/${provider}`, terms);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "unsupported_shared_provider" });
+    const bot = await createBot(harness.db, { userId: owner, name: `Private-only ${provider}`, provider });
+    expect((await call(owner, "PUT", botGrant(bot.id), terms)).status).toBe(409);
+    expect(await hasSharedCliAccess(harness.db, { userId: member, botId: bot.id })).toBe(false);
   });
 
   test("Team provisioning requires a live grant and revocation invalidates the member's warm generation", async () => {
