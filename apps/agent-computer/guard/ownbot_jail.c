@@ -47,6 +47,7 @@ static const char *const private_paths[] = {
     "/opt/ownbot/provider-home", /* Private login, API key and Team CLI state. */
     "/opt/ownbot/team-login", /* Team provider credentials. */
     "/var/lib/ownbot-desktop", /* Browser profile and private desktop state. */
+    "/run/ownbot-terminal", /* Sockets of servers the unjailed owner's Terminal starts (tmux). */
 };
 static const char usage[] =
     "usage: ownbot-jail --probe | [--script-fd] [--write DIR]... [--read DIR]... -- PROGRAM [ARGS...]";

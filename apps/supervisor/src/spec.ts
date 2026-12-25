@@ -248,6 +248,8 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         "/run": "rw,nosuid,nodev,noexec,size=16m",
         // Browser transfers stage here alongside the desktop's session files.
         "/opt/ownbot/desktop-run": "rw,nosuid,nodev,noexec,size=256m,uid=1001,gid=1001,mode=0711",
+        // Sockets of servers the owner's Terminal starts (tmux). The shell jail hides this path.
+        "/run/ownbot-terminal": "rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700",
       },
       ShmSize: 256 * 1024 * 1024,
       Memory: memory,

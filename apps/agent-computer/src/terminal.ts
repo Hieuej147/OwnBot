@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { lstatSync, mkdirSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,23 @@ import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, SYSTEM_PATH, terminalBrid
 
 // Match the websockify heartbeat in desktop/start.sh.
 const HEARTBEAT_MS = 30_000;
+
+/**
+ * Sockets of servers the owner's Terminal starts (tmux) live here. The Terminal is not jailed, so
+ * the shell jail hides this directory: a bot command must not reach them to run code outside it.
+ */
+export const TERMINAL_RUN_DIRECTORY = "/run/ownbot-terminal";
+
+/** Created at startup, before any command runs, so every jailed command hides it. */
+export function ensureTerminalRunDirectory(directory = TERMINAL_RUN_DIRECTORY, uid = process.getuid?.()): void {
+  try {
+    mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const stat = lstatSync(directory);
+  if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) throw new Error("Terminal run directory is invalid");
+}
 
 export function isTerminalUser(uid = process.getuid?.(), gid = process.getgid?.()): boolean {
   return uid === 1000 && gid === 1000;
@@ -55,7 +73,7 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
   }
   ensureCommandTemp();
   const child = spawn("/usr/bin/python3", ["-I", fileURLToPath(new URL("./terminal-pty.py", import.meta.url)), COMMAND_PATH], {
-    cwd, env: { ...COMMAND_ENV, PATH: SYSTEM_PATH, TERM: "xterm-256color" }, stdio: ["pipe", "pipe", "ignore"],
+    cwd, env: { ...COMMAND_ENV, PATH: SYSTEM_PATH, TERM: "xterm-256color", TMUX_TMPDIR: TERMINAL_RUN_DIRECTORY }, stdio: ["pipe", "pipe", "ignore"],
   });
   if (child.pid !== undefined) terminalBridges.add(child.pid);
   const cleanupBridge = () => {

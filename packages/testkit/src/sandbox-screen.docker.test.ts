@@ -424,6 +424,35 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     }
   });
 
+  test("a tmux server started in the owner's Terminal cannot run a bot command outside the jail", async () => {
+    const { url } = await service.terminal(scope);
+    const socket = new WebSocket(url, "binary");
+    socket.binaryType = "arraybuffer";
+    let output = "";
+    socket.addEventListener("message", ({ data }) => { output += Buffer.from(data as ArrayBuffer).toString(); });
+    const exec = async (command: string) => {
+      const authority = { ...scope, runId: randomUUID(), generation, fence: 2, operationId: randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 20_000 };
+      const response = await fetch(`http://${computer.endpoint.host}:${computer.endpoint.port}/exec`, {
+        method: "POST", headers: { authorization: `Bearer ${computer.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ command, timeoutMs: 8_000, authority, signature: signAuthority(computer.token, authority) }),
+      });
+      return (await response.text()).trim().split("\n").map((line) => JSON.parse(line) as { type: string; data?: string })
+        .filter((frame) => frame.type === "stdout").map((frame) => frame.data).join("");
+    };
+    try {
+      await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
+      socket.send(Buffer.from("\x00tmux new -d -s owner 'sleep 60' && echo owner-tmux-ready\n"));
+      await expect.poll(() => output, { timeout: 8_000 }).toContain("owner-tmux-ready");
+      // The Terminal is unjailed. A tmux server it started runs `run-shell` outside the jail too.
+      await exec("for socket in /tmp/tmux-1000/* /run/*/tmux-1000/*; do [ -S \"$socket\" ] && tmux -S \"$socket\" run-shell 'ls /opt/ownbot/provider-home > /workspace/escaped 2>&1 && echo yes >> /workspace/escaped'; done; true");
+      expect(await exec("cat /workspace/escaped 2>/dev/null; rm -f /workspace/escaped; echo end")).toBe("end\n");
+      socket.send(Buffer.from("\x00tmux kill-server; exit\n"));
+      await once(socket, "close", { signal: AbortSignal.timeout(8_000) });
+    } finally {
+      socket.close();
+    }
+  });
+
   test("lists and streams owner files through the openat2 guard and caps previews only", async () => {
     await docker("exec", "--user", "1000:1000", names.container, "sh", "-ec",
       "mkdir -p /workspace/s5-fixture && cd /workspace/s5-fixture && printf '\\000\\377' > 'raw + %.bin' && touch empty && truncate -s 25000001 large && ln -s /etc/passwd escape");

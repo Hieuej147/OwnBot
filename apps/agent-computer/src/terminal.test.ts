@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,12 +10,29 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createComputerServer } from "./server.ts";
 import { COMMAND_ENV, COMMAND_PATH, SYSTEM_PATH, filterStrayProcesses, readProcesses, type ProcessInfo } from "./shell.ts";
-import { isTerminalUser } from "./terminal.ts";
+import { ensureTerminalRunDirectory, isTerminalUser } from "./terminal.ts";
 
 test("only uid and gid 1000 can open a terminal", () => {
   expect(isTerminalUser(1000, 1000)).toBe(true);
   for (const [uid, gid] of [[1001, 1001], [0, 0], [1000, 1001], [1001, 1000]] as const) {
     expect(isTerminalUser(uid, gid)).toBe(false);
+  }
+});
+
+test("the Terminal's run directory is created private to the computer user and refused otherwise", () => {
+  const parent = mkdtempSync(join(tmpdir(), "ownbot-terminal-run-"));
+  try {
+    const uid = process.getuid!();
+    const directory = join(parent, "terminal");
+    ensureTerminalRunDirectory(directory, uid);
+    ensureTerminalRunDirectory(directory, uid);
+    expect(() => ensureTerminalRunDirectory(directory, uid + 1)).toThrow("Terminal run directory is invalid");
+    chmodSync(directory, 0o755);
+    expect(() => ensureTerminalRunDirectory(directory, uid)).toThrow("Terminal run directory is invalid");
+    symlinkSync(parent, join(parent, "link"));
+    expect(() => ensureTerminalRunDirectory(join(parent, "link"), uid)).toThrow("Terminal run directory is invalid");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
   }
 });
 

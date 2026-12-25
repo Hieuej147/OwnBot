@@ -12,6 +12,7 @@ import { isSameMountedDirectory } from "./team-mount.ts";
 import { readBootstrapKey } from "./bootstrap-key.ts";
 import { connectDesktop } from "./desktop.ts";
 import { probeShellIsolation } from "./shell.ts";
+import { ensureTerminalRunDirectory } from "./terminal.ts";
 
 const PORT = 4100;
 
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
     if (process.env.OWNBOT_TEAM_SHARED === "1") accessSync(TEAM_COMPUTER_SHARED, constants.R_OK | constants.W_OK | constants.X_OK);
   }
   const workspace = createWorkspace(guard, rootFd);
+  ensureTerminalRunDirectory();
   const shellIsolation = probeShellIsolation();
   const isOffline = process.env.OWNBOT_WEB_ACCESS !== "true" && await offline();
   // The supervisor starts the desktop on first use, then asks this process to attach to it.

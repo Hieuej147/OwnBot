@@ -76,6 +76,8 @@ OwnBot's `run_command`, managed shell jobs, and supported provider shell shims u
 | `namespace` | If Landlock is unavailable, the jail uses user, mount, and PID namespaces. Empty, read-only mounts cover credential and desktop directories, a fresh `/proc` shows only processes in the shell's PID namespace, and a private `/dev/pts` gives the shell its own terminals but none of the computer's others, such as the owner's Terminal. Other file and socket access follows the container's permissions. |
 | `none` | If both mechanisms are unavailable, the shell runs with the computer container's permissions. It may be able to read provider login files and Team credentials. |
 
+The owner's **Terminal** runs outside the jail. Servers it starts, such as `tmux`, keep their sockets in a directory the jail hides in both modes, so a bot command cannot ask them to run anything. They also stay attributed to the Terminal after it closes, so they do not count as processes a bot command left running.
+
 Set `SANDBOX_SHELL_ISOLATION` on the supervisor. The default `best-effort` permits all three modes. Set `required` to refuse a command with exit status `126` when neither isolation mechanism is available. An error applying an available Landlock ruleset also returns `126`.
 
 The computer logs the detected mode at startup and reports `shellIsolation` in `/health`. The supervisor logs `supervisor.shell_isolation_unavailable` when a new computer reports `none`. The mode depends on what the runtime supports. Check it on your deployment, especially with `runsc`.

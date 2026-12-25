@@ -575,6 +575,7 @@ describe("computer isolation and resource settings", () => {
       { Type: "volume", Source: names.browserProfile, Target: "/var/lib/ownbot-desktop", ReadOnly: false },
     ]);
     expect(host.Tmpfs["/opt/ownbot/desktop-run"]).toContain("uid=1001,gid=1001,mode=0711");
+    expect(host.Tmpfs["/run/ownbot-terminal"]).toBe("rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700");
     expect(host.Tmpfs["/tmp"]).toContain("noexec");
     expect(host.Tmpfs["/tmp"]).toContain("nosuid");
     expect(JSON.stringify(spec)).not.toContain("docker.sock");
@@ -604,8 +605,8 @@ describe("computer isolation and resource settings", () => {
     const agent = computerSpec(config, agentTarget);
     expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
       {
-        "agent": "3d92866db394623c0d3f3bfae007302f8555155989868146abe9bd901e392bc2",
-        "tool": "165a6e4ee845374eda3112967db147aa2ee3ef3ad5c16046011d771251dad8bd",
+        "agent": "c903c6e3743ff35bbaea4fe2485b89bd66c88c0792c2c7df4f78c40442399558",
+        "tool": "74aa56c6f5781b4124f98c454f9cac6fbd1e131c38b93d26f8a5bc19d133696d",
       }
     `);
     for (const [target, existing] of [[specTarget, tool], [agentTarget, agent]] as const) {
