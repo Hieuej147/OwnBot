@@ -14,6 +14,7 @@ import SettingsLayout from "./pages/settings/settings-layout";
 import AccountPage from "./pages/settings/account";
 import AdminPage from "./pages/admin/admin-page";
 import NotFoundPage from "./pages/not-found";
+import IntegrationCallbackPage from "./pages/integration-callback";
 import { TooltipProvider } from "./components/ui/tooltip";
 const ProvidersPage = lazy(() => import("./pages/settings/providers"));
 const VoiceSettingsPage = lazy(() => import("./pages/settings/voice"));
@@ -103,6 +104,7 @@ const router = createBrowserRouter(createRoutesFromElements(
       </Route>
       <Route path={paths.adminSection} element={<AdminRoute />} />
     </Route>
+    <Route path={paths.integrationCallback} element={<IntegrationCallbackPage />} />
     <Route path={paths.missing} element={<NotFoundPage />} />
   </Route>,
 ));

@@ -75,7 +75,7 @@ import { createSkillLearningService } from "./services/skill-learning.ts";
 import { createSkillService } from "./services/skills.ts";
 import { createBotMemoryService } from "./services/bot-memories.ts";
 import { healthRoutes } from "./routes/health.ts";
-import { botConnectionRoutes, connectionRoutes } from "./routes/connections.ts";
+import { botConnectionRoutes, connectionCallbackPage, connectionRoutes, isConnectionCallback } from "./routes/connections.ts";
 import { botMcpServerRoutes, mcpServerRoutes } from "./routes/mcp-servers.ts";
 import { sandboxEgressRoutes } from "./routes/sandbox-egress.ts";
 import { type SandboxEgressServiceDeps, createSandboxEgressService } from "./services/sandbox-egress.ts";
@@ -366,9 +366,11 @@ export function createApp(deps: AppDeps): Hono {
   app.onError((error, c) => {
     const mapped = mapHttpError(error);
     if (mapped) logRequestRefused(c, mapped);
+    else logEvent({ event: "http.internal_error", error });
+    // The browser opened this itself: it ends on the web page, the same for every refusal.
+    if (isConnectionCallback(c.req.path)) return c.redirect(connectionCallbackPage("failed"), 302);
     if (mapped?.kind === "response") return mapped.response;
     if (mapped) return c.json(mapped.body, mapped.status);
-    logEvent({ event: "http.internal_error", error });
     return c.json({ error: "internal_error" }, 500);
   });
 

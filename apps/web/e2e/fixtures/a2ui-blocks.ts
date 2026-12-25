@@ -7,6 +7,18 @@ export const CUSTOM_ACTION_REPLY = "Seat A1 was selected.";
 export const CUSTOM_REPLY_TEXT = "Which seats are accessible?";
 export const UPDATE_FORM_PROMPT = "Show the editable plans fixture.";
 export const PLAN_NOTE_REPLY = "The plan note was saved.";
+export const IMAGE_CARD_PROMPT = "Show the mountain photo fixture.";
+export const IMAGE_CARD_URL = "https://images.example/fronalpstock.svg";
+
+export const IMAGE_CARD = {
+  summary: "A mountain photo.",
+  components: [
+    { id: "root", component: "Column", children: ["title", "photo"] },
+    { id: "title", component: "Text", variant: "h3", text: "Fronalpstock" },
+    { id: "photo", component: "Image", url: IMAGE_CARD_URL, alt: "View from Fronalpstock" },
+  ],
+  data: {},
+} satisfies A2uiComposition;
 
 export const UPDATE_FORM = {
   summary: "Compare plans and add a note.",

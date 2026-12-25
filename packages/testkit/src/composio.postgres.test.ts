@@ -1,5 +1,5 @@
 import type { BaseEvent } from "@ag-ui/core";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { composioToolName } from "@ownbot/adapters";
 import { type RunInput } from "@ownbot/runner/executor/agent-runtime.ts";
@@ -131,14 +131,22 @@ describe.skipIf(!enabled)("Composio", () => {
         as,
         ...(state === null ? {} : { cookie: `${COOKIE}=${state}` }),
       });
+    /** Where the callback sends the browser: the web page that closes the tab or says it failed. */
+    const landed = (response: Response, status: "connected" | "failed") => {
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toBe(`/integrations/callback?status=${status}`);
+    };
+    /** The person's stored connection to a toolkit, as the connections list shows it. */
+    const stored = async (toolkit: string, as: string = userId) => {
+      const [row] = await observer.db.select().from(connections).where(and(eq(connections.userId, as), eq(connections.app, toolkit)));
+      return { id: row!.id, revision: row!.revision, status: row!.status, app: row!.app };
+    };
     /** The whole flow; the connection and the account Composio made for it. */
     const connect = async (toolkit = "gmail", as: string = userId) => {
       const { state } = await openFlow(toolkit, as);
       const { sessionUri, accountId } = composio.verifierSession({ userId: as, toolkit });
-      const done = await callback(state, sessionUri, as);
-      expect(done.status).toBe(200);
-      const { connection } = (await done.json()) as { connection: { id: string; revision: number; status: string; app: string } };
-      return { connection, accountId };
+      landed(await callback(state, sessionUri, as), "connected");
+      return { connection: await stored(toolkit, as), accountId };
     };
     const botId = await seededBotId(harness.app, userId);
     const grant = (connectionId: string, bot: string = botId, body: unknown = { allowAllTools: true, allowedTools: [] }, as: string = userId) =>
@@ -158,7 +166,7 @@ describe.skipIf(!enabled)("Composio", () => {
     };
     const offered = (request: number) =>
       ((model.requests[request]?.body as { tools?: Array<{ function: { name: string } }> }).tools ?? []).map((tool) => tool.function.name).filter((name) => name.startsWith("composio__") || name.startsWith("tool_")).sort();
-    return { model, composio, composioSettings, harness, userId, newUser, raw, api, openFlow, callback, connect, botId, grant, threadId, run, offered };
+    return { model, composio, composioSettings, harness, userId, newUser, raw, api, openFlow, callback, landed, stored, connect, botId, grant, threadId, run, offered };
   }
 
   test("lists only the actor's connected toolkit tools and pending flows", async () => {
@@ -347,7 +355,7 @@ describe.skipIf(!enabled)("Composio", () => {
       expect(row).toMatchObject({ stateHash: null, redirectUrl: null, app: "gmail", usedAt: null });
       expect((await at.api("GET", "/api/connections")).body).toMatchObject({ connectors: [{ id: "composio", pending: ["gmail"], connectMode: "reconcile" }] });
       expect((await at.raw("GET", "/api/connections/composio/connect/anything")).status).toBe(404);
-      expect((await at.raw("GET", "/api/connections/composio/callback?session_uri=x")).status).toBe(404);
+      at.landed(await at.raw("GET", "/api/connections/composio/callback?session_uri=x"), "failed");
     });
 
     test("the one account made after begin is linked, once; the flow is then used up", async () => {
@@ -558,7 +566,7 @@ describe.skipIf(!enabled)("Composio", () => {
 
       const used = await at.openFlow();
       const { sessionUri } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
-      expect((await at.callback(used.state, sessionUri)).status).toBe(200);
+      at.landed(await at.callback(used.state, sessionUri), "connected");
       await refused(used.state);
     });
 
@@ -567,11 +575,10 @@ describe.skipIf(!enabled)("Composio", () => {
       const { state } = await at.openFlow();
       const { sessionUri, accountId } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
       const response = await at.callback(state, sessionUri);
-      expect(response.status).toBe(200);
+      at.landed(response, "connected");
       clearedCookie(response);
-      const text = await response.text();
-      expect(text).not.toContain(accountId);
-      expect(JSON.parse(text)).toMatchObject({ connection: { app: "gmail", status: "active", revision: 1 } });
+      expect(await response.text()).not.toContain(accountId);
+      expect(await at.stored("gmail")).toMatchObject({ app: "gmail", status: "active", revision: 1 });
       expect(at.composio.requests.find((request) => request.path.endsWith("/complete_auth"))?.body).toEqual({ user_id: at.userId, session_uri: sessionUri });
 
       const [row] = await observer.db.select().from(connections).where(eq(connections.userId, at.userId));
@@ -593,10 +600,10 @@ describe.skipIf(!enabled)("Composio", () => {
       const at = await setup();
       const { state } = await at.openFlow();
       const first = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
-      expect((await at.callback(state, first.sessionUri)).status).toBe(200);
+      at.landed(await at.callback(state, first.sessionUri), "connected");
       const second = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
       const replay = await at.callback(state, second.sessionUri);
-      expect(replay.status).toBe(404);
+      at.landed(replay, "failed");
       clearedCookie(replay);
       expect(at.composio.redeemed).toEqual([first.sessionUri]);
     });
@@ -606,7 +613,7 @@ describe.skipIf(!enabled)("Composio", () => {
       const { state } = await at.openFlow();
       const sessions = [0, 1, 2, 3].map(() => at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" }));
       const answers = await Promise.all(sessions.map(({ sessionUri }) => at.callback(state, sessionUri)));
-      expect(answers.map((answered) => answered.status).sort()).toEqual([200, 404, 404, 404]);
+      expect(answers.map((answered) => answered.headers.get("location")).sort()).toEqual(["/integrations/callback?status=connected", ...Array<string>(3).fill("/integrations/callback?status=failed")]);
       expect(at.composio.redeemed).toHaveLength(1);
     });
 
@@ -619,8 +626,7 @@ describe.skipIf(!enabled)("Composio", () => {
       await at.openFlow();
       const { sessionUri } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
       const response = await at.callback(state, sessionUri);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toEqual({ error: "not_found" });
+      at.landed(response, "failed");
       clearedCookie(response);
       expect(at.composio.redeemed).toEqual([]);
     });
@@ -631,7 +637,7 @@ describe.skipIf(!enabled)("Composio", () => {
       await observer.db.update(connectionConnectStates).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(connectionConnectStates.userId, at.userId));
       const { sessionUri } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
       const response = await at.callback(state, sessionUri);
-      expect(response.status).toBe(404);
+      at.landed(response, "failed");
       clearedCookie(response);
       expect(at.composio.redeemed).toEqual([]);
     });
@@ -641,25 +647,24 @@ describe.skipIf(!enabled)("Composio", () => {
       const stranger = await at.newUser();
       const { state } = await at.openFlow();
       const { sessionUri } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
-      expect((await at.callback(state, sessionUri, stranger)).status).toBe(404);
+      at.landed(await at.callback(state, sessionUri, stranger), "failed");
       expect(at.composio.redeemed).toEqual([]);
-      expect((await at.callback(state, sessionUri)).status).toBe(200);
+      at.landed(await at.callback(state, sessionUri), "connected");
     });
 
     test("a callback with no session URI does not use the state up", async () => {
       const at = await setup();
       const { state } = await at.openFlow();
-      expect((await at.callback(state, null)).status).toBe(404);
+      at.landed(await at.callback(state, null), "failed");
       const { sessionUri } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail" });
-      expect((await at.callback(state, sessionUri)).status).toBe(200);
+      at.landed(await at.callback(state, sessionUri), "connected");
     });
 
     test("a session URI Composio refuses stores nothing", async () => {
       const at = await setup();
       const { state } = await at.openFlow();
       const response = await at.callback(state, "https://backend.composio.example/session/unknown");
-      expect(response.status).toBe(502);
-      expect(await response.json()).toEqual({ error: "connect_failed" });
+      at.landed(response, "failed");
       clearedCookie(response);
       expect(await observer.db.select().from(connections).where(eq(connections.userId, at.userId))).toEqual([]);
     });
@@ -669,7 +674,7 @@ describe.skipIf(!enabled)("Composio", () => {
       const { state } = await at.openFlow("gmail");
       const { sessionUri, accountId } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail", answerToolkit: "github" });
       const response = await at.callback(state, sessionUri);
-      expect(response.status).toBe(502);
+      at.landed(response, "failed");
       expect(at.composio.deleted).toEqual([accountId]);
       expect(await observer.db.select().from(connections).where(eq(connections.userId, at.userId))).toEqual([]);
     });
@@ -679,7 +684,7 @@ describe.skipIf(!enabled)("Composio", () => {
       const { state } = await at.openFlow();
       const { sessionUri, accountId } = at.composio.verifierSession({ userId: at.userId, toolkit: "gmail", hiddenFromUser: true });
       const response = await at.callback(state, sessionUri);
-      expect(response.status).toBe(502);
+      at.landed(response, "failed");
       expect(at.composio.deleted).toEqual([accountId]);
       expect(await observer.db.select().from(connections).where(eq(connections.userId, at.userId))).toEqual([]);
     });
@@ -999,7 +1004,8 @@ describe.skipIf(!enabled)("Composio", () => {
         const at = await setup(steps, { tools });
         const { state } = await at.openFlow("github");
         const { sessionUri, accountId } = at.composio.verifierSession({ userId: at.userId, toolkit: "github" });
-        const { connection } = (await (await at.callback(state, sessionUri)).json()) as { connection: { id: string } };
+        at.landed(await at.callback(state, sessionUri), "connected");
+        const connection = await at.stored("github");
         await at.grant(connection.id);
         return { ...at, connection, accountId };
       }
@@ -1163,7 +1169,8 @@ describe.skipIf(!enabled)("Composio", () => {
       const at = await setup([answer], { toolkits: ["github"] });
       const { state } = await at.openFlow("github");
       const { sessionUri } = at.composio.verifierSession({ userId: at.userId, toolkit: "github" });
-      const { connection } = (await (await at.callback(state, sessionUri)).json()) as { connection: { id: string } };
+      at.landed(await at.callback(state, sessionUri), "connected");
+      const connection = await at.stored("github");
       await observer.db.update(connections).set({ connectorId: "composio", app: "gmail" }).where(eq(connections.id, connection.id));
       await at.grant(connection.id);
       await at.run();
@@ -1190,8 +1197,10 @@ describe.skipIf(!enabled)("Composio", () => {
       const state = new URL(begun.url as string).pathname.split("/").at(-1)!;
       await harness.app.request(`${PUBLIC_ORIGIN}/api/connections/composio/connect/${state}`, { headers: { ...asUser(userId) } });
       const { sessionUri } = composio.verifierSession({ userId, toolkit: "gmail" });
-      const done = await request("GET", `/api/connections/composio/callback?session_uri=${encodeURIComponent(sessionUri)}`, null, `${COOKIE}=${state}`);
-      await request("PUT", `/api/bots/${bot.bot.id}/connection-grants/${done.connection.id}`, { allowAllTools: true, allowedTools: [] });
+      const done = await harness.app.request(`${PUBLIC_ORIGIN}/api/connections/composio/callback?session_uri=${encodeURIComponent(sessionUri)}`, { headers: { cookie: `${asUser(userId).cookie}; ${COOKIE}=${state}` } });
+      expect(done.headers.get("location")).toBe("/integrations/callback?status=connected");
+      const [connection] = await observer.db.select().from(connections).where(eq(connections.userId, userId));
+      await request("PUT", `/api/bots/${bot.bot.id}/connection-grants/${connection!.id}`, { allowAllTools: true, allowedTools: [] });
 
       let seen: RunInput | undefined;
       scripted.next(async (input) => {

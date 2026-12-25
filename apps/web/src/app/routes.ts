@@ -4,7 +4,7 @@ export const paths = {
   root: "/", botChat: "/b/:botId", newChat: "/c/new", chat: "/c/:threadId", bots: "/bots", bot: "/bots/:botId", botSection: "/bots/:botId/:section",
   tasks: "/tasks", task: "/tasks/:taskId", files: "/files",
   groups: "/groups", group: "/groups/:channelId",
-  settings: "/settings", settingsSection: "/settings/:section", adminSection: "/settings/host/:section", missing: "*",
+  settings: "/settings", settingsSection: "/settings/:section", adminSection: "/settings/host/:section", integrationCallback: "/integrations/callback", missing: "*",
 } as const;
 /** The Audit page's filters, in its URL (Settings → Audit, and Admin → Audit with `userId`). */
 export type AuditFilters = Partial<Pick<AuditQuery, "botId" | "threadId" | "runId" | "outcome" | "tool" | "view" | "initiator" | "from" | "to">> & { userId?: string };
@@ -161,6 +161,8 @@ const LEGACY_ACCOUNT_SECTIONS: readonly AccountSection[] = ["general", "connecti
  * thread opens as `/c/<thread>` (the page finds its bot); a bot alone starts a new chat with it.
  * `?bot-settings=` without a bot in the URL is resolved by the chat page once it knows the bot.
  */
+/** Whether a connector's callback sent the browser to its page with a finished connection. */
+export function integrationConnected(search: string): boolean { return new URLSearchParams(search).get("status") === "connected"; }
 export function legacyRedirect(pathname: string, search: string): string | null {
   const params = new URLSearchParams(search);
   const settings = params.get("settings");

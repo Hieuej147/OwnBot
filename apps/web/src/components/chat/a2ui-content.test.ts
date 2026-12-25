@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { EventType, type ActivitySnapshotEvent } from "@ag-ui/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { foldResumeEvents, queryKeys } from "@ownbot/client-core";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import {
   A2UI_ACTIVITY, A2UI_CATALOG, A2UI_PART_NAME, A2uiSurfaceSchema, ThreadSurfaceBodySchema, a2uiCompositionCatalog, type A2uiSurface,
 } from "@ownbot/contracts";
@@ -225,6 +225,37 @@ test("renders artifact video and audio through the authenticated content route",
   const dom = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface })));
   expect(dom.querySelector("video[controls]")?.getAttribute("src")).toBe(`/api/artifacts/${videoId}/content?inline=1`);
   expect(dom.querySelector("audio[controls]")?.getAttribute("src")).toBe(`/api/artifacts/${audioId}/content?inline=1`);
+});
+
+test("a standalone Image fills the card and opens larger in a dialog", async () => {
+  const surfaceId = crypto.randomUUID();
+  const surface: A2uiSurface = {
+    surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
+    summary: "A mountain view.", botName: "Scout", anchorMessageId: "display-anchor", toolCallId: "show-call",
+    a2ui_operations: [
+      { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
+      { version: "v0.9", updateComponents: { surfaceId, components: [
+        { id: "root", component: "Column", children: ["peak"] },
+        { id: "peak", component: "Image", url: "https://images.example/peak.jpg", alt: "Núi Fronalpstock" },
+      ] } },
+      { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
+    ],
+  };
+  // jsdom draws no frames; the Base UI dialog waits for one.
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => setTimeout(() => run(0), 0));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const mounted = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    const shown = mounted.container.querySelector<HTMLImageElement>("img[alt='Núi Fronalpstock']")!;
+    // Was a 192 px thumbnail: a picture the bot shows on its own takes the card's width.
+    expect(shown.className).toContain("w-full");
+    expect(shown.className).not.toContain("max-h-48");
+    await act(async () => button(mounted.container, "View larger: Núi Fronalpstock").click());
+    const large = document.querySelector<HTMLImageElement>("[role='dialog'] img");
+    expect(large?.getAttribute("src")).toBe("https://images.example/peak.jpg");
+    expect(large?.getAttribute("referrerpolicy")).toBe("no-referrer");
+  } finally { mounted.unmount(); }
 });
 
 test("replays the latest revision in one slot and renders the closed summary", async () => {
