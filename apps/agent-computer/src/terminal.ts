@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { TERMINAL_MAX_INPUT_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
 import { screenSocketHandshake } from "../../../packages/contracts/src/screen-relay.node.ts";
-import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, SYSTEM_PATH, terminalBridges } from "./shell.ts";
+import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, shellJail, SYSTEM_PATH, terminalBridges } from "./shell.ts";
 
 // Match the websockify heartbeat in desktop/start.sh.
 const HEARTBEAT_MS = 30_000;
@@ -72,7 +72,10 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
     return;
   }
   ensureCommandTemp();
-  const child = spawn("/usr/bin/python3", ["-I", fileURLToPath(new URL("./terminal-pty.py", import.meta.url)), COMMAND_PATH], {
+  // The owner's shell gets the same jail as bot commands, plus its own tmux sockets, so nothing it
+  // starts (a tmux or notebook server) can run a bot's code with more access than the bot has.
+  const launcher = shellJail(["--terminal"]);
+  const child = spawn("/usr/bin/python3", ["-I", fileURLToPath(new URL("./terminal-pty.py", import.meta.url)), COMMAND_PATH, ...launcher], {
     cwd, env: { ...COMMAND_ENV, PATH: SYSTEM_PATH, TERM: "xterm-256color", TMUX_TMPDIR: TERMINAL_RUN_DIRECTORY }, stdio: ["pipe", "pipe", "ignore"],
   });
   if (child.pid !== undefined) terminalBridges.add(child.pid);

@@ -20,6 +20,9 @@ const SHELL_JAIL = "/opt/ownbot/bin/ownbot-jail";
 export const COMMAND_ENV: Readonly<Record<string, string>> = Object.freeze({
   PATH: COMMAND_PATH,
   HOME: SANDBOX_WORKSPACE,
+  // The account's login shell is the jailing shim, for provider CLIs. A command that already runs in
+  // the jail starts shells (tmux panes, editors) directly: a jail inside the jail cannot list /opt.
+  SHELL: "/bin/bash",
   LANG: "C.UTF-8",
   TERM: "dumb",
   TMPDIR: `${SANDBOX_WORKSPACE}/.cache/tmp`,
@@ -235,6 +238,16 @@ export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): 
   return filterStrayProcesses(readProcesses(), exclude);
 }
 
+/**
+ * The jail and its options that run a command, ending with "--". Host tests exercise process
+ * management without an image: there the command runs directly. The installed runtime always jails.
+ */
+export function shellJail(options: string[]): string[] {
+  const jailed = process.env.NODE_ENV !== "test" || import.meta.url.startsWith("file:///opt/ownbot/");
+  if (!jailed) return [];
+  return [SHELL_JAIL, ...options, ...(process.env.OWNBOT_TEAM_SHARED === "1" ? ["--write", TEAM_COMPUTER_SHARED] : []), "--"];
+}
+
 /** Programs expect TMPDIR to exist, and a command may have cleared the cache. */
 export function ensureCommandTemp(): void {
   try { mkdirSync(COMMAND_ENV.TMPDIR!, { recursive: true, mode: 0o700 }); } catch { /* The command reports its own error. */ }
@@ -268,15 +281,10 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
   const args = managed
     ? ["-I", fileURLToPath(new URL("./shell-job.py", import.meta.url)), COMMAND_PATH, ...command]
     : ["--noprofile", "--norc", ...command];
-  // Host tests exercise process management without an image. The installed runtime always jails.
-  const jailed = process.env.NODE_ENV !== "test" || import.meta.url.startsWith("file:///opt/ownbot/");
-  const jailArgs = [
-    ...(scriptFd === undefined ? [] : ["--script-fd"]),
-    ...(process.env.OWNBOT_TEAM_SHARED === "1" ? ["--write", TEAM_COMPUTER_SHARED] : []),
-  ];
+  const [launcher = program, ...launcherArgs] = shellJail(scriptFd === undefined ? [] : ["--script-fd"]);
   const child = (() => {
     try {
-      return spawn(jailed ? SHELL_JAIL : program, jailed ? [...jailArgs, "--", program, ...args] : args, {
+      return spawn(launcher, launcherArgs.length ? [...launcherArgs, program, ...args] : args, {
         cwd: options.cwd,
         env: managed ? { ...COMMAND_ENV, PATH: SYSTEM_PATH } : { ...COMMAND_ENV },
         detached: true,
@@ -346,7 +354,7 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
       });
     };
     child.on("error", () => {
-      if (jailed && child.pid === undefined) {
+      if (launcherArgs.length && child.pid === undefined) {
         exitCode = 126;
         emit("stderr", "ownbot-jail: could not start\n");
       }

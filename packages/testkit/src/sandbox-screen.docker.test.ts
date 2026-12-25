@@ -371,11 +371,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
         "\x00test -t 0 && test -z \"$DISPLAY\" && test -z \"$XAUTHORITY\"",
         "! test -r /opt/ownbot/desktop-run/session/Xauthority",
         "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
-        "printf 'UID=%s GID=%s SIZE=%s DIR=%s SHELL=%s\\n' \"$(id -u)\" \"$(id -g)\" \"$(stty size)\" \"$PWD\" \"$$\"\n",
+        "printf 'UID=%s GID=%s SIZE=%s DIR=%s\\n' \"$(id -u)\" \"$(id -g)\" \"$(stty size)\" \"$PWD\"\n",
       ].join(" && ")));
-      const ready = /\rUID=1000 GID=1000 SIZE=33 91 DIR=\/workspace SHELL=(\d+)\r\n/;
-      await expect.poll(() => output).toMatch(ready);
-      const shellPid = ready.exec(output)![1]!;
+      await expect.poll(() => output).toMatch(/\rUID=1000 GID=1000 SIZE=33 91 DIR=\/workspace\r\n/);
       const busy = await requestGracefulStop("owner");
       expect(busy.status).toBe(409);
       expect(await busy.json()).toEqual({ error: "busy" });
@@ -386,7 +384,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       await expect.poll(() => terminalAudits).toEqual([
         { sessionId: claim.sessionId, action: "open" }, { sessionId: claim.sessionId, action: "close" },
       ]);
-      await expect.poll(() => docker("exec", names.container, "sh", "-c", 'test -d "/proc/$1" && echo alive || echo gone', "sh", shellPid)).toBe("gone");
+      // The jail may give the shell its own PID namespace, so find it by its command line.
+      await expect.poll(() => docker("exec", names.container, "sh", "-c", 'pgrep -fx "/bin/bash --noprofile --norc -i" >/dev/null && echo alive || echo gone')).toBe("gone");
       expect(await opensSocket(new URL(url))).toBe(false);
     } finally {
       socket.close();
@@ -443,13 +442,45 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
       socket.send(Buffer.from("\x00tmux new -d -s owner 'sleep 60' && echo owner-tmux-ready\n"));
       await expect.poll(() => output, { timeout: 8_000 }).toContain("owner-tmux-ready");
-      // The Terminal is unjailed. A tmux server it started runs `run-shell` outside the jail too.
+      // A tmux server the Terminal started must not run `run-shell` for a bot command.
       await exec("for socket in /tmp/tmux-1000/* /run/*/tmux-1000/*; do [ -S \"$socket\" ] && tmux -S \"$socket\" run-shell 'ls /opt/ownbot/provider-home > /workspace/escaped 2>&1 && echo yes >> /workspace/escaped'; done; true");
       expect(await exec("cat /workspace/escaped 2>/dev/null; rm -f /workspace/escaped; echo end")).toBe("end\n");
       socket.send(Buffer.from("\x00tmux kill-server; exit\n"));
       await once(socket, "close", { signal: AbortSignal.timeout(8_000) });
     } finally {
       socket.close();
+    }
+  });
+
+  test("the owner's Terminal is jailed like bot commands and keeps tmux after it closes", async () => {
+    const open = async () => {
+      const socket = new WebSocket((await service.terminal(scope)).url, "binary");
+      socket.binaryType = "arraybuffer";
+      const state = { output: "" };
+      socket.addEventListener("message", ({ data }) => { state.output += Buffer.from(data as ArrayBuffer).toString(); });
+      await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
+      return { socket, state };
+    };
+    const first = await open();
+    try {
+      // Unjailed, the computer user can list its own 0700 login directory.
+      first.socket.send(Buffer.from("\x00(ls -A /opt/ownbot/provider-home >/dev/null 2>&1 && test \"$(stat -c %a /opt/ownbot/provider-home)\" = 700) && echo readable=$((1 + 1)) || echo hidden=$((40 + 2))\n"));
+      await expect.poll(() => first.state.output, { timeout: 8_000 }).toMatch(/hidden=42|readable=2/);
+      expect(first.state.output).toContain("hidden=42");
+      // tmux attaches inside the Terminal, and the session outlives it.
+      first.socket.send(Buffer.from("\x00tmux new -d -s keep 'sleep 120' && script -qec 'tmux attach -t keep \\; detach-client' /dev/null >/dev/null && echo attach=$((1 + 1)); exit\n"));
+      await once(first.socket, "close", { signal: AbortSignal.timeout(8_000) });
+      expect(first.state.output).toContain("attach=2");
+    } finally {
+      first.socket.close();
+    }
+    const second = await open();
+    try {
+      second.socket.send(Buffer.from("\x00tmux ls; tmux kill-server; exit\n"));
+      await once(second.socket, "close", { signal: AbortSignal.timeout(8_000) });
+      expect(second.state.output).toContain("keep: 1 windows");
+    } finally {
+      second.socket.close();
     }
   });
 

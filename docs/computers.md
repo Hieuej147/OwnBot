@@ -76,7 +76,12 @@ OwnBot's `run_command`, managed shell jobs, and supported provider shell shims u
 | `namespace` | If Landlock is unavailable, the jail uses user, mount, and PID namespaces. Empty, read-only mounts cover credential and desktop directories, a fresh `/proc` shows only processes in the shell's PID namespace, and a private `/dev/pts` gives the shell its own terminals but none of the computer's others, such as the owner's Terminal. Other file and socket access follows the container's permissions. |
 | `none` | If both mechanisms are unavailable, the shell runs with the computer container's permissions. It may be able to read provider login files and Team credentials. |
 
-The owner's **Terminal** runs outside the jail. Servers it starts, such as `tmux`, keep their sockets in a directory the jail hides in both modes, so a bot command cannot ask them to run anything. They also stay attributed to the Terminal after it closes, so they do not count as processes a bot command left running.
+The owner's **Terminal** runs in the same jail as bot commands, so it cannot read provider login files or Team credentials, and a program started in it, such as a notebook server, gets no more access than a bot command. The Terminal differs from bot commands in two ways:
+
+- It can open terminals, so `tmux`, pagers, and password prompts work. Bot commands cannot open terminals in the `landlock` mode. Landlock cannot limit a command to its own terminals, so access would also reach the owner's Terminal. In the `namespace` mode, each command gets its own private terminals.
+- Servers it starts, such as `tmux`, keep their sockets in a directory the jail hides from bot commands, so a bot command cannot ask them to run anything. They keep running after the Terminal closes and do not count as processes a bot command left running.
+
+Closing the Terminal hangs up its shell instead of killing it. In the `landlock` mode with ABI 6 and later, the Terminal cannot signal processes outside its own jail, such as a bot's running command.
 
 Set `SANDBOX_SHELL_ISOLATION` on the supervisor. The default `best-effort` permits all three modes. Set `required` to refuse a command with exit status `126` when neither isolation mechanism is available. An error applying an available Landlock ruleset also returns `126`.
 
