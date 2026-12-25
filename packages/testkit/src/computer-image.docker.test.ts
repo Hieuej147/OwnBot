@@ -228,18 +228,20 @@ printf 'workspace install OK\n'`;
       "DISPLAY=:1 XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority wmctrl -l"), { timeout: 12_000 }).toContain("LibreOffice Writer");
     // A document app shares the browser's user. It must not read the profile or start another program.
     const confined = desktop("env", "DISPLAY=:1", "XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority", "python", "-I", "-c", [
-      "import os, runpy, subprocess, sys",
+      "import os, runpy, socket, subprocess, sys",
       'app = runpy.run_path("/usr/local/bin/ownbot-open-app")',
       'app["confine"]()',
       "def denied(action):",
-      "    try: action()",
-      "    except PermissionError: return True",
-      "    return False",
+      "    try: return action() is False",
+      "    except OSError: return True",
+      // Landlock refuses other programs. On gVisor, which has no Landlock, a program the app
+      // starts gets the app's namespaces, so it cannot read the profile or the workspace either.
+      'started = lambda: subprocess.run(["/bin/sh", "-c", "ls /var/lib/ownbot-desktop/chromium || ls /workspace"], capture_output=True).returncode == 0',
       'print(denied(lambda: os.listdir("/var/lib/ownbot-desktop/chromium")), denied(lambda: os.listdir("/opt/ownbot/desktop-run/session")),',
-      '      denied(lambda: subprocess.run(["/bin/sh", "-c", "true"])), denied(lambda: open("/var/lib/ownbot-desktop/home/x", "w")),',
-      '      denied(lambda: open(os.environ["XAUTHORITY"], "rb").close()))',
+      '      denied(started), denied(lambda: open("/var/lib/ownbot-desktop/home/x", "w")), denied(lambda: os.listdir("/workspace")),',
+      '      denied(lambda: socket.create_connection(("192.0.2.1", 80), timeout=2)), denied(lambda: open(os.environ["XAUTHORITY"], "rb").close()))',
     ].join("\n"));
-    expect(confined.trim()).toBe("True True True True False");
+    expect(confined.trim()).toBe("True True True True True True False");
     for (const label of ["Browser", "Text Editor", "Writer", "Calc", "Impress"]) {
       expect(desktop("cat", "/etc/ownbot/fluxbox/menu")).toContain(`[exec] (${label})`);
     }

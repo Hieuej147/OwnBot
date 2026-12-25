@@ -52,7 +52,7 @@ gVisor runs computers differently in these ways:
 | --- | --- |
 | Shell isolation | gVisor has no Landlock, so shell commands use the `namespace` mode. gVisor applies a container's seccomp profile inside its own kernel, where Docker's default profile would block those namespaces. The supervisor therefore starts `runsc` computers without that profile. The host remains behind gVisor's own system call filter. |
 | Background processes | Each command runs in its own PID namespace. Processes it leaves running end with the command. Use managed shell jobs for long-running work. |
-| Document apps | Writer, Calc, Impress, and Text Editor do not open, because their confinement requires Landlock. The browser, terminal, files, and screen work. |
+| Document apps | Writer, Calc, Impress, and Text Editor run in user, mount, PID, and network namespaces instead of Landlock. They see the same paths the Landlock rules allow, with no network. Writable paths do not allow running files. A program an app starts stays in its namespaces and ends with the app. |
 | Cost | Each computer uses more memory and starts and runs file-heavy commands more slowly than on `runc`. |
 
 ## Choose who uses the computer
