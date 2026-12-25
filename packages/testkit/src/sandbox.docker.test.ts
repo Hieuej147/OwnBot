@@ -104,6 +104,18 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     expect(mode).toBe(runtime === "runsc" ? "namespace" : "landlock");
   });
 
+  test("the command cannot open a terminal it did not create, such as the owner's Terminal", async () => {
+    // A pseudo-terminal held outside the command, as the owner's Terminal holds one.
+    const holder = spawnSync("docker", ["exec", "-d", "--user", "1000:1000", a.providerRef,
+      "script", "-qc", "sleep 30", "/dev/null"], { encoding: "utf8" });
+    expect(holder.status).toBe(0);
+    await expect.poll(() => spawnSync("docker", ["exec", a.providerRef, "ls", "/dev/pts"], { encoding: "utf8" }).stdout,
+      { timeout: 5_000 }).toMatch(/^\d+$/m);
+    const { stdout } = await sh(a, "for t in /dev/pts/[0-9]*; do [ -e \"$t\" ] || continue; (: > \"$t\") 2>/dev/null && echo OPENED $t || echo CLOSED $t; done; echo done");
+    expect(stdout).not.toContain("OPENED");
+    expect(stdout).toContain("done");
+  });
+
   test("the command cannot read the API's token: env, /proc environ, mem and fd are closed", async () => {
     const token = computerToken(config, OWNER_A, BOT_A, 1);
     const { stdout, stderr } = await sh(a, [

@@ -73,7 +73,7 @@ OwnBot's `run_command`, managed shell jobs, and supported provider shell shims u
 | Mode | What the shell can access |
 | --- | --- |
 | `landlock` | System tools are readable. The workspace, bot home, `/tmp`, and configured Team shared storage are writable. Provider login files, Team credentials, private desktop state, and other processes' environment, memory and open files are protected. ABI 6 and later also restrict signals and abstract Unix socket connections outside the jail. Commands can still connect to Unix sockets in the directories they can reach. |
-| `namespace` | If Landlock is unavailable, the jail uses user, mount, and PID namespaces. Empty, read-only mounts cover credential and desktop directories, and a fresh `/proc` shows only processes in the shell's PID namespace. Other file and socket access follows the container's permissions. |
+| `namespace` | If Landlock is unavailable, the jail uses user, mount, and PID namespaces. Empty, read-only mounts cover credential and desktop directories, a fresh `/proc` shows only processes in the shell's PID namespace, and a private `/dev/pts` gives the shell its own terminals but none of the computer's others, such as the owner's Terminal. Other file and socket access follows the container's permissions. |
 | `none` | If both mechanisms are unavailable, the shell runs with the computer container's permissions. It may be able to read provider login files and Team credentials. |
 
 Set `SANDBOX_SHELL_ISOLATION` on the supervisor. The default `best-effort` permits all three modes. Set `required` to refuse a command with exit status `126` when neither isolation mechanism is available. An error applying an available Landlock ruleset also returns `126`.

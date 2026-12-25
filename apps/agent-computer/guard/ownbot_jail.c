@@ -242,6 +242,13 @@ static bool mask_private_mounts(void)
         if (!S_ISDIR(st.st_mode) || mount("tmpfs", private_paths[i], "tmpfs", flags, "mode=0555,size=4k") < 0)
             return false;
     }
+    /* A private devpts instance: the command gets its own terminals (tmux) and cannot open the
+     * owner's Terminal or any other pseudo-terminal of the computer. */
+    struct stat ptmx;
+    if (mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620") < 0 ||
+        lstat("/dev/ptmx", &ptmx) < 0 ||
+        (!S_ISLNK(ptmx.st_mode) && mount("/dev/pts/ptmx", "/dev/ptmx", NULL, MS_BIND, NULL) < 0))
+        return false;
     return mount("proc", "/proc", "proc", flags, NULL) == 0;
 }
 
