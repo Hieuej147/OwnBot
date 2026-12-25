@@ -131,8 +131,11 @@ Read each test’s prerequisites before enabling it. Use local images built for 
 | [Computer image](../packages/testkit/src/computer-image.docker.test.ts) | `VERIFY_COMPUTER_IMAGE=1` and `SANDBOX_TEST_IMAGE` set to the pinned local image ID. |
 | [Egress](../packages/testkit/src/sandbox-egress.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and the test’s local fixture image. |
 | [Screen](../packages/testkit/src/sandbox-screen.docker.test.ts) | Same sandbox image variables and fixture image. The Web access check also needs `VERIFY_SCREEN_OPEN_EGRESS=1` and host firewall setup. |
+| [Sandbox](../packages/testkit/src/sandbox.docker.test.ts) | Same sandbox image variables. |
 | [Provider configuration](../packages/testkit/src/provider-config.docker.test.ts) | `VERIFY_PROVIDER_CONFIG=1` with a built computer image. |
 | [Provider download](../packages/testkit/src/provider-install.docker.test.ts) | `VERIFY_PROVIDER_DOWNLOAD=1` with the built computer image ID. This check downloads pinned provider releases. |
+
+The computer image, sandbox, egress, and screen tests create computers on `runc`. Set `SANDBOX_TEST_RUNTIME=runsc` to run them on gVisor after [registering it with Docker](computers.md#gvisor-runtime).
 
 After building the computer image, run the image verification with its local ID.
 

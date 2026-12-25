@@ -20,14 +20,40 @@ Only the supervisor needs the Docker socket. Computers have constrained resource
 
 ## gVisor runtime
 
-Bot computers use Docker's `runc` runtime by default. To opt into gVisor on the Linux Docker host:
+Bot computers use Docker's `runc` runtime by default. OwnBot is tested with gVisor `release-20261207.3` on x86_64. To opt into gVisor on the Linux Docker host:
 
-1. Install gVisor from its official APT repository or download and verify a release for your host architecture. Follow the [gVisor installation guide](https://gvisor.dev/docs/user_guide/install/).
-2. Register the runtime as `runsc` with `sudo runsc install`. If the package already registered it, proceed to the Docker restart. See the [gVisor Docker quick start](https://gvisor.dev/docs/user_guide/quick_start/docker/).
-3. Restart Docker with `sudo systemctl restart docker` on a systemd host. Confirm that `docker info --format '{{json .Runtimes}}'` lists `runsc`.
-4. Set `SUPERVISOR_RUNTIME=runsc` in the deployment environment and recreate the Compose supervisor service, or restart the local supervisor with the setting in its environment.
+1. Download the release archive and its checksum, and verify it. The archive contains `runsc`, `containerd-shim-runsc-v1`, and the `gvisor-bin` helpers that `runsc` loads from its own directory. Release `20261207.3` publishes no per-file checksums, so install from the archive rather than with `runsc install` alone, which downloads missing helpers without a checksum ([gVisor issue 13718](https://gvisor.dev/issue/13718)).
 
-The supervisor refuses to start if Docker cannot confirm that `runsc` is registered. Computers are replaced as they are next prepared under the new runtime, with workspace volumes preserved. The egress proxy uses `runc`, and Web access still requires the host firewall. Verify shell commands, browser and screen operations, and both network modes on your installed gVisor release before relying on it for bot workloads.
+   ```bash
+   cd "$(mktemp -d)"
+   url=https://storage.googleapis.com/gvisor/releases/release/20261207.3/x86_64
+   curl -fsSLO "$url/gvisor.tar.bz2" -O "$url/gvisor.tar.bz2.sha512"
+   sha512sum -c gvisor.tar.bz2.sha512
+   tar -xjf gvisor.tar.bz2
+   ```
+
+2. Install the binaries and helpers, then register the runtime as `runsc` without downloading anything. `runsc install` adds the runtime to `/etc/docker/daemon.json` and keeps the file's other settings.
+
+   ```bash
+   sudo install -m 0755 runsc containerd-shim-runsc-v1 /usr/local/bin/
+   sudo install -d -m 0755 /usr/local/bin/gvisor-bin
+   sudo install -m 0755 gvisor-bin/* /usr/local/bin/gvisor-bin/
+   sudo /usr/local/bin/runsc install --download-sidecars=NEVER
+   ```
+
+3. Restart Docker with `sudo systemctl restart docker` on a systemd host. Restarting Docker restarts the running stack. Confirm that `runsc --version` prints `release-20261207.3` and that `docker info --format '{{json .Runtimes}}'` lists `runsc`.
+4. Set `SUPERVISOR_RUNTIME=runsc` in the deployment environment and recreate the Compose supervisor service, or restart the local supervisor with the setting in its environment. Release updates keep the setting.
+
+The supervisor refuses to start if Docker cannot confirm that `runsc` is registered. Computers are replaced as they are next prepared under the new runtime, with workspace volumes preserved. The egress proxy uses `runc`, and Web access still requires the host firewall. Docker Engine 25 or later is required, because each bot's proxy keeps one fixed MAC address on runsc.
+
+gVisor runs computers differently in these ways:
+
+| Area | On `runsc` |
+| --- | --- |
+| Shell isolation | gVisor has no Landlock, so shell commands use the `namespace` mode. gVisor applies a container's seccomp profile inside its own kernel, where Docker's default profile would block those namespaces. The supervisor therefore starts `runsc` computers without that profile. The host remains behind gVisor's own system call filter. |
+| Background processes | Each command runs in its own PID namespace. Processes it leaves running end with the command. Use managed shell jobs for long-running work. |
+| Document apps | Writer, Calc, Impress, and Text Editor do not open, because their confinement requires Landlock. The browser, terminal, files, and screen work. |
+| Cost | Each computer uses more memory and starts and runs file-heavy commands more slowly than on `runc`. |
 
 ## Choose who uses the computer
 
