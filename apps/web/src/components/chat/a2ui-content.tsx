@@ -19,6 +19,7 @@ import { useRecentPage } from "../../lib/chat/use-recent-page";
 import DataTable from "./a2ui-table";
 import { ChatCodeBlock } from "./code-block";
 import { HtmlFrame } from "./html-frame";
+import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
 
 const ChartPlot = lazy(() => import("./a2ui-chart"));
 
@@ -27,17 +28,33 @@ type Chart = ReturnType<typeof a2uiCatalog.chart.data.parse>;
 type Stats = ReturnType<typeof a2uiCatalog.stats.data.parse>;
 type Itinerary = ReturnType<typeof a2uiCatalog.itinerary.data.parse>;
 
-function SurfaceImage({ image, src }: { image: A2uiImage; src: string }) {
+/**
+ * A picture the bot shows: on its own it takes the card's width, beside a row or a stop it stays a
+ * thumbnail. Either opens larger in a dialog.
+ */
+function SurfaceImage({ image, src, fill }: { image: A2uiImage; src: string; fill: boolean }) {
   const [broken, setBroken] = useState(false);
-  return broken ? <span className="block text-sm font-normal text-muted-foreground">{image.alt}</span>
-    : <img src={src} alt={image.alt} loading="lazy" referrerPolicy="no-referrer"
-        onError={() => setBroken(true)} className="mt-1 max-h-48 max-w-full rounded-md object-contain" />;
+  const [open, setOpen] = useState(false);
+  if (broken) return <span className="block text-sm font-normal text-muted-foreground">{image.alt}</span>;
+  return <>
+    <button type="button" aria-label={`View larger: ${image.alt}`} onClick={() => setOpen(true)}
+      className={`mt-1 block cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring ${fill ? "w-full" : "max-w-full"}`}>
+      <img src={src} alt={image.alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)}
+        className={fill ? "max-h-[30rem] w-full rounded-md object-contain" : "max-h-48 max-w-full rounded-md object-contain"} />
+    </button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-w-[min(94vw,64rem)] items-center p-3 pt-12">
+        <DialogTitle className="sr-only">{image.alt}</DialogTitle>
+        <img src={src} alt={image.alt} referrerPolicy="no-referrer" className="max-h-[78svh] max-w-full rounded-md object-contain" />
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
-function Media({ image, link }: { image?: A2uiImage | undefined; link?: { label: string; url: string } | undefined }) {
+function Media({ image, link, fill = false }: { image?: A2uiImage | undefined; link?: { label: string; url: string } | undefined; fill?: boolean }) {
   const src = image ? "artifactId" in image ? artifactContentUrl(image.artifactId, true) : image.url : undefined;
   return <>
-    {image && src && <SurfaceImage key={src} image={image} src={src} />}
+    {image && src && <SurfaceImage key={src} image={image} src={src} fill={fill} />}
     {link && <SurfaceLink {...link} className="mt-1 block break-words text-sm font-normal underline underline-offset-2" />}
   </>;
 }
@@ -260,7 +277,7 @@ export const a2uiRenderers: CatalogRenderers = {
     ? <div role="separator" aria-orientation="vertical" className="min-h-4 w-px shrink-0 self-stretch bg-border" />
     : <hr className="w-full border-border" />,
   Image: ({ component: { alt, artifactId, url } }) => artifactId
-    ? <Media image={{ alt, artifactId }} /> : url ? <Media image={{ alt, url }} /> : null,
+    ? <Media image={{ alt, artifactId }} fill /> : url ? <Media image={{ alt, url }} fill /> : null,
   Video: ({ component: { url, artifactId } }) => {
     const embed = !artifactId && url ? videoEmbedUrl(url) : undefined;
     // The player keeps its own origin; the sandbox only adds what YouTube and Vimeo need to play and go full screen.

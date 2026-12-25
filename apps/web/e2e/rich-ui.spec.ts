@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { A2uiActionRequestSchema } from "@ownbot/contracts";
 import { RELEASE_CHAT_QUEUE_TURN, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT } from "./environment.ts";
 import { chat, expectReady, openSeededBot, sendMessage, updateShownVisual } from "./helpers.ts";
-import { CUSTOM_PROMPT, CUSTOM_REPLY_TEXT, DASHBOARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
+import { CUSTOM_PROMPT, CUSTOM_REPLY_TEXT, DASHBOARD_PROMPT, IMAGE_CARD_PROMPT, IMAGE_CARD_URL, PLAN_NOTE_REPLY, UPDATE_FORM_PROMPT } from "./fixtures/a2ui-blocks.ts";
 import { HTML_PAGE_CDN, HTML_PAGE_REPLY, STREAM_HTML_PAGE, STREAM_HTML_PAGE_IMAGE, STREAM_HTML_PAGE_PROMPT } from "./fixtures/html-page.ts";
 
 test("a Custom block's suggested reply stays in the chat composer until sent", async ({ page }) => {
@@ -211,6 +211,26 @@ test("submits the edited value with an idempotency key from a reloaded form", as
     componentId: "save", actionId: "save_plan_note", revision: 1, values: { note: "Annual plan" },
   });
   await expect(chat(page).getByText(PLAN_NOTE_REPLY, { exact: true })).toBeVisible();
+});
+
+test("a card's photo takes the card's width and opens larger", async ({ page }) => {
+  await page.route(IMAGE_CARD_URL, (route) => route.fulfill({ contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><rect width="1600" height="1000" fill="#4a7a9c"/><path d="M0 1000 L600 300 L1000 700 L1300 450 L1600 1000Z" fill="#2f4f3a"/></svg>' }));
+  const bot = await openSeededBot(page);
+  await sendMessage(page, IMAGE_CARD_PROMPT);
+  const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  const photo = visual.getByRole("img", { name: "View from Fronalpstock", exact: true });
+  await expect.poll(() => photo.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  // Was a 192 px thumbnail; now it fills the card up to 480 px high.
+  const shown = (await photo.boundingBox())!;
+  expect(shown.height).toBeGreaterThan(192);
+  expect(shown.height).toBeLessThanOrEqual(480);
+  await visual.getByRole("button", { name: "View larger: View from Fronalpstock", exact: true }).click();
+  const large = page.getByRole("dialog").getByRole("img", { name: "View from Fronalpstock", exact: true });
+  await expect(large).toBeVisible();
+  expect((await large.boundingBox())!.width).toBeGreaterThan(shown.width);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("sorts and exports a dashboard table and collapses layouts within a narrow container", async ({ page }) => {

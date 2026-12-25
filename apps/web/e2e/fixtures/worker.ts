@@ -11,7 +11,7 @@ import { createSandboxLifecycle } from "../../../../packages/runner/src/sandbox/
 import { CLAUDE_SKILLS_PATH } from "@ownbot/contracts";
 import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT,
   STREAM_HTML_PAGE, STREAM_HTML_PAGE_CUT, STREAM_HTML_PAGE_PROMPT, UPDATED_HTML_REPLY, replyPage } from "./html-page.ts";
-import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM, UPDATE_FORM_PROMPT } from "./a2ui-blocks.ts";
+import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT, IMAGE_CARD, IMAGE_CARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM, UPDATE_FORM_PROMPT } from "./a2ui-blocks.ts";
 import {
   APPROVAL_PROMPT, ASK_PROMPT, ATTACH_FILES_PROMPT, ATTACHMENT_NOTES, ATTACHMENT_PNG, CONFIRM_PROMPT, FAIL_AFTER_ATTACH_PROMPT, FAIL_WELCOME_DESCRIPTION,
   FILE_PROMPT, GREEN_MEMORY, HOLD_CHAT_QUEUE_TURN, HOLD_NATIVE_ANSWER_PROMPT, NATIVE_ASK_PROMPT, NO_COLOUR_MEMORY_REPLY,
@@ -86,6 +86,7 @@ export async function startFakeWorker() {
           if (text.endsWith(HTML_REPLY_PROMPT)) return { reply: HTML_PAGE_REPLY, htmlPage: replyPage("Reply page", HTML_REPLY_TEXT) };
           if (text.endsWith(DASHBOARD_PROMPT)) return { reply: "The dashboard is ready.", richUi: [DASHBOARD] };
           if (text.endsWith(CUSTOM_PROMPT)) return { reply: "The seat map is ready.", richUi: [CUSTOM] };
+          if (text.endsWith(IMAGE_CARD_PROMPT)) return { reply: "The photo is ready.", richUi: [IMAGE_CARD] };
           if (text.endsWith(UPDATE_FORM_PROMPT)) return { reply: "The plans are ready.", richUi: [UPDATE_FORM] };
           const patch = /Update the (plans|seat map|page) fixture ([\da-f-]{36}) at revision (\d+)\.$/.exec(text);
           if (patch) {
