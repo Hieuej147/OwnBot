@@ -150,7 +150,7 @@ export interface ComputerSpec {
       ReadonlyRootfs: true;
       CapDrop: ["ALL"];
       CapAdd: [];
-      SecurityOpt: ["no-new-privileges:true"];
+      SecurityOpt: ["no-new-privileges:true"] | ["no-new-privileges:true", "seccomp=unconfined"];
       Privileged: false;
       Init: true;
       Tmpfs: Record<string, string>;
@@ -192,9 +192,18 @@ interface ComputerSpecInput {
  * and log, only its own bot network, nothing published, no host mount, device or namespace.
  * The token is the only secret it gets, on stdin (the API makes itself undumpable before reading it).
  */
+const RUNC_SECURITY_OPT: ["no-new-privileges:true"] = ["no-new-privileges:true"];
+/**
+ * gVisor applies a container's seccomp profile inside its own kernel, so the profile does not guard the host.
+ * Docker's default profile there blocks the user namespaces the shell jail needs where Landlock is missing,
+ * and gVisor has no Landlock. The host stays behind gVisor's own syscall filter.
+ */
+export const RUNSC_SECURITY_OPT: ["no-new-privileges:true", "seccomp=unconfined"] = ["no-new-privileges:true", "seccomp=unconfined"];
+
 export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
     skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress } = input;
+  const runtime = config.runtime ?? "runc";
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
     { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },
@@ -229,7 +238,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       ReadonlyRootfs: true as const,
       CapDrop: ["ALL"] as ["ALL"],
       CapAdd: [] as [],
-      SecurityOpt: ["no-new-privileges:true"] as ["no-new-privileges:true"],
+      SecurityOpt: runtime === "runsc" ? RUNSC_SECURITY_OPT : RUNC_SECURITY_OPT,
       Privileged: false as const,
       // docker-init (tini) at PID 1 reaps orphans a command leaves (they would fill PidsLimit). It holds
       // no secret: the token comes on stdin (startContainer), never in an environment.
@@ -265,7 +274,6 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const runtime = config.runtime ?? "runc";
   const shellIsolation = config.shellIsolation ?? "best-effort";
   // gVisor's network stack cannot reach Docker's embedded DNS on a user-defined network, so the
   // proxy name comes from /etc/hosts. A new proxy address replaces the computer through the hash.
@@ -379,7 +387,21 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
         IpcMode: "private",
         Devices: [],
       },
-      NetworkingConfig: { EndpointsConfig: { [names.network]: { Aliases: [SANDBOX_EGRESS_PROXY_HOST] } } },
+      NetworkingConfig: { EndpointsConfig: { [names.network]: {
+        Aliases: [SANDBOX_EGRESS_PROXY_HOST],
+        ...(config.runtime === "runsc" ? { MacAddress: proxyMacAddress(names.proxy) } : {}),
+      } } },
     },
   };
+}
+
+/**
+ * A replaced proxy gets the same address but, from Docker, a new random MAC. gVisor's network stack keeps
+ * the old neighbor entry for about 30 seconds, so a runsc computer could not reach its new proxy. A fixed,
+ * locally administered MAC per bot proxy keeps the entry valid. Each bot has its own internal network.
+ */
+function proxyMacAddress(proxyName: string): string {
+  const bytes = createHash("sha256").update(proxyName).digest().subarray(0, 6);
+  bytes[0] = (bytes[0]! & 0xfc) | 0x02;
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join(":");
 }

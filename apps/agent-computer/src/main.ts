@@ -1,4 +1,4 @@
-import { accessSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_WORKSPACE, TEAM_COMPUTER_BOTS, TEAM_COMPUTER_SHARED } from "../../../packages/contracts/src/sandbox.ts";
 import { createAuthorityCheck } from "./authority.ts";
@@ -8,6 +8,7 @@ import { readyFields, createComputerServer, type ComputerDesktop } from "./serve
 import { parseComputerSessionLimit } from "../../../packages/contracts/src/computer-session-policy.ts";
 import type { ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
 import { createWorkspace } from "./workspace.ts";
+import { isSameMountedDirectory } from "./team-mount.ts";
 import { readBootstrapKey } from "./bootstrap-key.ts";
 import { connectDesktop } from "./desktop.ts";
 import { probeShellIsolation } from "./shell.ts";
@@ -89,9 +90,7 @@ async function main(): Promise<void> {
   const rootFd = openSync(SANDBOX_WORKSPACE, constants.O_RDONLY | constants.O_DIRECTORY);
   const team = process.env.OWNBOT_TEAM_COMPUTER === "1";
   if (team) {
-    const root = fstatSync(rootFd);
-    const botDirectory = lstatSync(`${TEAM_COMPUTER_BOTS}/${botId}`);
-    if (root.dev !== botDirectory.dev || root.ino !== botDirectory.ino) throw new Error("Team workspace mount is invalid");
+    if (!isSameMountedDirectory(rootFd, SANDBOX_WORKSPACE, `${TEAM_COMPUTER_BOTS}/${botId}`)) throw new Error("Team workspace mount is invalid");
     if (process.env.OWNBOT_TEAM_SHARED === "1") accessSync(TEAM_COMPUTER_SHARED, constants.R_OK | constants.W_OK | constants.X_OK);
   }
   const workspace = createWorkspace(guard, rootFd);

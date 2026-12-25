@@ -1724,6 +1724,19 @@ describe("egress proxy and networks", () => {
     expect(proxySpec({ ...config, egressDns: [] }, OWNER, BOT, 3, EGRESS).body.HostConfig).not.toHaveProperty("Dns");
   });
 
+  test("a runsc deployment gives a bot's proxy one fixed MAC so a replaced proxy stays reachable from gVisor", () => {
+    const runsc = { ...config, runtime: "runsc" } as const;
+    const endpoint = (spec: ContainerSpec) => (spec.body.NetworkingConfig as { EndpointsConfig: Record<string, { MacAddress?: string }> })
+      .EndpointsConfig[resourceNames(config, BOT).network];
+    const mac = endpoint(proxySpec(runsc, OWNER, BOT, 3, EGRESS))?.MacAddress;
+    // gVisor keeps the old neighbor entry for about 30 seconds; the recreated proxy keeps its address and MAC.
+    expect(mac).toMatch(/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/);
+    expect(Number.parseInt(mac!.slice(0, 2), 16) & 0b11).toBe(0b10);
+    expect(endpoint(proxySpec(runsc, OWNER, BOT, 4, { revision: 3, hosts: [] }))?.MacAddress).toBe(mac);
+    expect(endpoint(proxySpec(runsc, OWNER, OTHER_BOT, 3, EGRESS))?.MacAddress).not.toBe(mac);
+    expect(endpoint(proxySpec(config, OWNER, BOT, 3, EGRESS))).not.toHaveProperty("MacAddress");
+  });
+
   test("bridge names are fixed per bot for the host firewall and fit Linux's 15 characters", () => {
     const names = resourceNames(config, BOT);
     expect(names.internalBridge).toMatch(/^ownbot-ci[A-Za-z0-9_-]{6}$/);

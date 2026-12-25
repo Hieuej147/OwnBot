@@ -17,6 +17,7 @@ import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.t
 import { createSupervisorScreens } from "../../../apps/supervisor/src/screens.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
 import { DEFAULT_LIMITS, LABEL, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { computerCgroup, dockerTestRuntime } from "./docker-test-runtime.ts";
 import { DESKTOP_SOCKET, desktopKey, sealDesktopFill, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";
 import { signScreenToken, verifyScreenToken } from "../../contracts/src/screen-token.node.ts";
 
@@ -119,8 +120,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
   const scope = { userId, botId };
   const token = "supervisor-test-token".repeat(3);
   const key = "screen-test-key".repeat(3);
-  const config = { deployment, masterKey: "computer-test-key".repeat(3), limits: DEFAULT_LIMITS, image, proxyImage, egressDns: [fixtureAddress] };
-  const dockerEngine = createDockerEngine();
+  const runtime = dockerTestRuntime();
+  const config = { deployment, masterKey: "computer-test-key".repeat(3), limits: DEFAULT_LIMITS, image, proxyImage, egressDns: [fixtureAddress], runtime };
+  const dockerEngine = createDockerEngine(undefined, undefined, undefined, runtime);
   let fixtureDirectory: string;
   let failBrowserClose = false;
   const browserCloseResults: boolean[] = [];
@@ -283,7 +285,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       "! test -r /opt/ownbot/desktop-run/session/screen-targets",
       "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
       "python3 -I -c 'import errno, socket; s=socket.socket(); s.settimeout(1); assert s.connect_ex((\"127.0.0.1\", 9222)) == errno.ECONNREFUSED'",
-      'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
+      // gVisor's namespace jail shows a command only its own PID namespace, so the browser is not even listed.
+      runtime === "runsc" ? "! pgrep -u 1001 -f -- --remote-debugging-pipe"
+        : 'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
       // The shell can reach the broker, which refuses it without the signed desktop key.
       `test "$(curl -sS --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" = 401`,
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/tmp/.X11-unix/X1\")' 2>&1 | grep -q PermissionError",
@@ -296,8 +300,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     const output = await exec.text();
     expect(exec.status, output).toBe(200);
     expect(JSON.parse(output.trim().split("\n").at(-1)!), output).toMatchObject({ type: "exit", clean: true, code: 0 });
-    const usage = await docker("exec", names.container, "sh", "-ec",
-      "printf 'memory.current memory.peak memory.max (bytes)\\n'; cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.max; df -k /dev/shm /tmp");
+    const memory = computerCgroup(names.container, ["memory.current", "memory.peak", "memory.max"], runtime);
+    const usage = `memory.current memory.peak memory.max (bytes)\n${memory.join("\n")}\n${await docker("exec", names.container, "df", "-k", "/dev/shm", "/tmp")}`;
     expect(usage).toContain(String(DEFAULT_LIMITS.memoryBytes));
     expect(usage).toMatch(/262144[^\n]+\/dev\/shm/);
     process.stdout.write(`Sandbox Chromium + desktop resource sample:\n${usage}\n`);

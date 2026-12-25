@@ -10,6 +10,7 @@ import { createComputerService } from "../../../apps/supervisor/src/computers.ts
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
 import { DEFAULT_LIMITS, LABEL, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 /**
  * The per-bot egress proxy on real Docker: the supervisor (in
@@ -59,8 +60,9 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
   const deployment = `e${Date.now().toString(36)}`;
   const nets = { pub: `${deployment}-fixture-pub`, priv: `${deployment}-fixture-priv` };
   const fixture = `${deployment}-fixture`;
-  const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS };
-  const engine = createDockerEngine();
+  const runtime = dockerTestRuntime();
+  const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS, runtime };
+  const engine = createDockerEngine(undefined, undefined, undefined, runtime);
   let server: ReturnType<typeof serve>;
   let provider: DockerSandboxProvider;
   let fence = 0;

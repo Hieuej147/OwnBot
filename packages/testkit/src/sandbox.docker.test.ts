@@ -9,6 +9,7 @@ import { createComputerService } from "../../../apps/supervisor/src/computers.ts
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
 import { DEFAULT_LIMITS, LABEL, computerToken, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 /**
  * The sandbox on real Docker: the supervisor (in this process, on
@@ -39,8 +40,9 @@ const TOKEN = "s".repeat(48);
 
 describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
   const deployment = `t${Date.now().toString(36)}`;
-  const config = { deployment, image, proxyImage, egressDns: [], masterKey: "m".repeat(48), limits: DEFAULT_LIMITS };
-  const engine = createDockerEngine();
+  const runtime = dockerTestRuntime();
+  const config = { deployment, image, proxyImage, egressDns: [], masterKey: "m".repeat(48), limits: DEFAULT_LIMITS, runtime };
+  const engine = createDockerEngine(undefined, undefined, undefined, runtime);
   let server: ReturnType<typeof serve>;
   let provider: DockerSandboxProvider;
   let fence = 0;
@@ -96,6 +98,12 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     expect(stdout).toMatch(/NoNewPrivs:\s+1/);
   });
 
+  test("shell commands are isolated: Landlock on runc, namespaces on gVisor, which has no Landlock", () => {
+    const logs = spawnSync("docker", ["logs", a.providerRef], { encoding: "utf8" });
+    const mode = /"event":"computer\.ready".*"shellIsolation":"(\w+)"/.exec(logs.stdout + logs.stderr)?.[1];
+    expect(mode).toBe(runtime === "runsc" ? "namespace" : "landlock");
+  });
+
   test("the command cannot read the API's token: env, /proc environ, mem and fd are closed", async () => {
     const token = computerToken(config, OWNER_A, BOT_A, 1);
     const { stdout, stderr } = await sh(a, [
@@ -138,7 +146,8 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     const member = await ensure(TEAM_BOT, OWNER_B, 1, { ...team, sharedWorkspace: true });
     const seeded = await sh(owner, "stat -c '%u:%g %a' /team/shared && echo owner > /team/shared/team.txt && echo private > /workspace/owner.txt");
     expect(seeded.exit.code).toBe(0);
-    expect(seeded.stdout.trim()).toBe("0:0 1777");
+    // gVisor's namespace jail maps only the computer user: root shows as the overflow id.
+    expect(seeded.stdout.trim()).toBe(runtime === "runsc" ? "65534:65534 1777" : "0:0 1777");
 
     const appended = await sh(member, "test ! -e /workspace/owner.txt && echo member >> /team/shared/team.txt && echo own > /workspace/member.txt && ln -s /team/shared/team.txt /workspace/shared-link");
     expect(appended.exit.code).toBe(0);
@@ -179,10 +188,11 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     await expect(provider.listFiles(a, ".", permit, stale)).rejects.toMatchObject({ code: "authority_refused" });
   });
 
-  test("a setsid child is reported unclean; stop removes it and keeps the workspace for the next generation", async () => {
+  test("a setsid child is reported unclean, or ends with its command on gVisor; stop keeps the workspace for the next generation", async () => {
     // Barrier: the child writes its pid only after setsid, so it has left the group before bash exits.
     const { exit } = await sh(a, "rm -f /tmp/sid; (setsid sh -c 'echo $$ > /tmp/sid; exec sleep 300' > /dev/null 2>&1 < /dev/null &); while [ ! -s /tmp/sid ]; do :; done; echo started");
-    expect(exit.clean).toBe(false);
+    // gVisor's namespace jail gives each command its own PID namespace, which ends with the command.
+    expect(exit.clean).toBe(runtime === "runsc");
     await provider.stop({ botId: BOT_A, providerRef: a.providerRef, generation: 1 }, { ownerKey: OWNER_A, fence: fence + 1 }, AbortSignal.timeout(30_000));
     expect(await engine.inspectContainer(a.providerRef)).toBeNull();
     a = await ensure(BOT_A, OWNER_A, 2);

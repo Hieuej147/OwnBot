@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { verifyWebAccessFirewall, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch, type ComputerRuntime } from "./spec.ts";
+import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, RUNSC_SECURITY_OPT, labelsMatch, type ComputerRuntime } from "./spec.ts";
 import { CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks } from "./read-only-volumes.ts";
 import { WORKSPACE_PREVIEW_MAX_BYTES, OwnerFileListSchema } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { WorkspaceBackupError } from "./workspace-backups.ts";
@@ -105,13 +105,19 @@ async function engineCall<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Only gVisor computers drop Docker's seccomp profile, which gVisor would apply inside its own kernel. */
+function allowedSecurityOpt(options: string[] | undefined, runsc: boolean): boolean {
+  const expected: readonly string[] = runsc ? RUNSC_SECURITY_OPT : ["no-new-privileges:true"];
+  return options?.length === expected.length && options.every((option, index) => option === expected[index]);
+}
+
 /** Defense in depth for the specs created by the computer and proxy services. */
 function checkManagedContainer(options: Docker.ContainerCreateOptions, runtime: ComputerRuntime): void {
   const host = options.HostConfig;
   if (!host || (options.User !== COMPUTER_UID && options.User !== PROXY_UID) ||
     host.Runtime !== (options.User === COMPUTER_UID ? runtime : "runc") ||
     host.Privileged !== false || host.ReadonlyRootfs !== true || !host.CapDrop?.includes("ALL") || host.CapAdd?.length ||
-    host.SecurityOpt?.length !== 1 || host.SecurityOpt[0] !== "no-new-privileges:true" ||
+    !allowedSecurityOpt(host.SecurityOpt, options.User === COMPUTER_UID && runtime === "runsc") ||
     host.Binds?.length || host.VolumesFrom?.length || host.Devices?.length || host.DeviceRequests?.length ||
     host.Mounts?.some((mount) => mount.Type !== "volume" || !/^[a-z0-9][a-z0-9_.-]+$/i.test(mount.Source ?? "") || mount.VolumeOptions?.DriverConfig) ||
     !host.NetworkMode?.startsWith("ownbot-") || host.IpcMode !== "private" ||

@@ -51,6 +51,25 @@ test("a runsc engine requires runsc for computers and runc for the egress proxy"
   expect(createContainer).toHaveBeenCalledTimes(2);
 });
 
+test("only a runsc computer runs without Docker's seccomp profile, which gVisor applies inside its own kernel", async () => {
+  const createContainer = vi.fn();
+  const engine = createDockerEngine({ createContainer } as unknown as Docker, undefined, undefined, "runsc");
+  const selected = { ...config, runtime: "runsc" } as const;
+  const computer = computerSpec(selected, { ownerKey, botId, generation: 1, proxyAddress: "172.30.0.2" });
+  expect(computer.body.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true", "seccomp=unconfined"]);
+  expect(computerSpec(config, { ownerKey, botId, generation: 1 }).body.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true"]);
+  const proxy = proxySpec(selected, ownerKey, botId, 1, { revision: 1, hosts: [] });
+  const unconfinedProxy = { ...proxy, body: { ...proxy.body, HostConfig: { ...(proxy.body.HostConfig as object), SecurityOpt: ["no-new-privileges:true", "seccomp=unconfined"] } } };
+  await expect(engine.createContainer(unconfinedProxy)).rejects.toBeInstanceOf(EngineUnavailableError);
+  for (const SecurityOpt of [["seccomp=unconfined"], ["no-new-privileges:true"], ["no-new-privileges:true", "seccomp=unconfined", "apparmor=unconfined"]]) {
+    const changed = { ...computer, body: { ...computer.body, HostConfig: { ...computer.body.HostConfig, SecurityOpt } } };
+    await expect(engine.createContainer(changed as unknown as typeof computer)).rejects.toBeInstanceOf(EngineUnavailableError);
+  }
+  expect(createContainer).not.toHaveBeenCalled();
+  await engine.createContainer(computer);
+  expect(createContainer).toHaveBeenCalledTimes(1);
+});
+
 test("startup queries Docker for runsc only when selected", async () => {
   const info = vi.fn().mockResolvedValue({ Runtimes: { runsc: { path: "runsc" } } });
   await expect(verifyComputerRuntime({ info }, "runc")).resolves.toBeUndefined();
