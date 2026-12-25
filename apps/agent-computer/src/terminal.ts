@@ -63,11 +63,16 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
   };
   child.once("exit", cleanupBridge);
   child.once("close", cleanupBridge);
-  const finished = new Promise<void>((resolve) => child.once("close", () => {
-    cleanupBridge();
-    if (!socket.destroyed && !socket.writableEnded) socket.end(frame(8, Buffer.from([0x03, 0xe8])));
-    resolve();
-  }));
+  // The shell has ended once the bridge closes its output. The bridge itself stays registered
+  // until it exits: it outlives the shell while daemons the Terminal started (tmux) still run.
+  const finished = new Promise<void>((resolve) => {
+    const end = () => {
+      if (!socket.destroyed && !socket.writableEnded) socket.end(frame(8, Buffer.from([0x03, 0xe8])));
+      resolve();
+    };
+    child.stdout.once("close", end);
+    child.once("close", end);
+  });
   child.on("error", () => {
     cleanupBridge();
     socket.destroy();

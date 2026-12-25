@@ -1,5 +1,6 @@
 """Bridge length-prefixed input and resize messages to a Linux PTY."""
 
+import ctypes
 import errno
 import fcntl
 import os
@@ -71,6 +72,9 @@ def bridge(pid, master):
 def main():
     if (os.getuid(), os.getgid(), os.geteuid(), os.getegid()) != (1000, 1000, 1000, 1000):
         raise SystemExit(1)
+    # Daemons the shell starts (tmux new -d) are reparented here, so they stay the Terminal's.
+    if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise SystemExit(1)
     # Block termination across the fork so the parent always installs its cleanup first.
     signal.signal(signal.SIGTERM, stop)
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
@@ -100,6 +104,16 @@ def main():
             pass
         os.close(master)
         os.waitpid(pid, 0)
+        # The viewer's terminal ends here. Stay the daemons' parent until they exit.
+        os.close(0)
+        os.close(1)
+        while True:
+            try:
+                os.wait()
+            except ChildProcessError:
+                break
+            except InterruptedError:
+                continue
 
 
 if __name__ == "__main__":
