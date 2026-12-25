@@ -133,6 +133,9 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     login: [...codexFlags, "login", "--device-auth"], status: [...codexFlags, "login", "status"],
     hosts: ["auth.openai.com", "chatgpt.com", "api.openai.com"],
     home: [`CODEX_HOME=${PROVIDER_HOME}`],
+    // With the key, Codex uses CODEX_KEY_FLAGS: an OpenAI provider that reads OPENAI_API_KEY.
+    key: "OPENAI_API_KEY",
+    teamKeyOnly: true,
   },
   {
     id: "opencode", version: "2.4.4", entry: "bin/opencode", strip: 1,
@@ -147,7 +150,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       arm64: { url: "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.4.tgz", sha256: "442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45" },
     },
     // Free models work without an account; an account adds the owner's OpenCode models.
-    signInOptional: true, key: OPENCODE_GO_KEY,
+    signInOptional: true, key: OPENCODE_GO_KEY, teamKeyOnly: true,
     login: ["auth", "login", "opencode", "--standalone", "--method", "device"], loginEnv: ["BROWSER=true"], loginFlow: "device",
     statusJson: ["auth", "list", "--standalone", "--format", "json"],
     // OpenCode 2 loads its model catalog from models.opencode.ai at start; blocked, the run never reached the model.

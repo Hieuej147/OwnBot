@@ -496,6 +496,18 @@ export const PI_KEY_VARIABLES: ReadonlySet<string> = new Set([
  */
 export const OPENCODE_GO_KEY = "OPENCODE_CONFIG_CONTENT";
 
+/**
+ * Codex's built-in OpenAI provider reads only its sign-in, never OPENAI_API_KEY. With a saved key,
+ * Codex uses this provider instead: the same API, authenticated by the key in the environment.
+ */
+export const CODEX_KEY_FLAGS: readonly string[] = [
+  "-c", 'model_provider="ownbot_openai_key"',
+  "-c", 'model_providers.ownbot_openai_key.name="OpenAI"',
+  "-c", 'model_providers.ownbot_openai_key.base_url="https://api.openai.com/v1"',
+  "-c", 'model_providers.ownbot_openai_key.env_key="OPENAI_API_KEY"',
+  "-c", 'model_providers.ownbot_openai_key.wire_api="responses"',
+];
+
 /** The environment a provider CLI gets from its stored key: none for a malformed or unknown key. */
 export function agentKeyEnvironment(keyEnv: string, stored: string): Record<string, string> {
   const key = stored.trim();

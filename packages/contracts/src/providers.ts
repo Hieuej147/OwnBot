@@ -6,12 +6,39 @@ export const ProviderIdSchema = z.enum([
 ]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
 
+export interface SharedProviderAccess {
+  /** The key the owner saves for Team use in Settings, Providers. */
+  key: string;
+  terms: string;
+}
+
+/**
+ * Whether members can use a provider through the host. A shared provider runs only on the API key the
+ * owner saved for Team use, never the owner's own sign-in, and with every native tool off, so the
+ * governed OwnBot tools are all it has. A null entry keeps the provider private.
+ */
+export const SHARED_PROVIDER_ACCESS: Readonly<Record<ProviderId, SharedProviderAccess | null>> = {
+  claude: { key: "Anthropic API key", terms: "Anthropic’s API terms apply to shared Claude Code usage." },
+  codex: { key: "OpenAI API key", terms: "OpenAI’s API terms apply to shared Codex usage." },
+  opencode: { key: "OpenCode Go API key", terms: "OpenCode Go’s terms apply to shared usage." },
+  pi: { key: "named model provider API key", terms: "The selected model provider’s API terms apply to shared Pi usage." },
+  inception: { key: "Inception API key", terms: "Inception’s API terms apply to shared usage." },
+  deepseek: { key: "DeepSeek API key", terms: "DeepSeek’s API terms apply to shared usage." },
+  openrouter: { key: "OpenRouter API key", terms: "OpenRouter’s API terms apply to shared usage." },
+  antigravity: null, cursor: null, cline: null, kimi: null, devin: null, copilot: null,
+  mistral: null, hermes: null, grok: null, acp: null,
+  muse: null,
+};
+
 /** These adapters can run with native tools disabled while keeping OwnBot's governed MCP bridge. */
-export const SHARED_CLI_PROVIDERS: readonly ProviderId[] = ["claude"];
+export const SHARED_CLI_PROVIDERS: readonly ProviderId[] = ProviderIdSchema.options.filter((id) => SHARED_PROVIDER_ACCESS[id] !== null);
 
 export function supportsSharedProvider(provider: ProviderId): boolean {
-  return SHARED_CLI_PROVIDERS.includes(provider);
+  return SHARED_PROVIDER_ACCESS[provider] !== null;
 }
+
+/** ACP mode configured in the isolated OpenCode Team home. */
+export const OPENCODE_SHARED_MODE = "ownbot-shared";
 
 /** Whether OwnBot can enforce approval for every native tool of the managed CLI. */
 export const PROVIDER_NATIVE_APPROVALS: Readonly<Record<ProviderId, "enforced" | "cli-controlled">> = {

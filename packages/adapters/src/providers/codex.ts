@@ -80,10 +80,11 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   })).filter(({ tools }) => tools.length > 0);
   // Saved with the thread id; a thread is resumed only while the bot has the same tools.
   const toolsKey = createHash("sha256").update(JSON.stringify(dynamicTools)).digest("hex").slice(0, 16);
-  const [savedThread, savedTools] = start.sessionId?.split(":") ?? [];
+  const resume = !start.hostShared && start.sessionId;
+  const [savedThread, savedTools] = resume ? resume.split(":") : [];
   // thread/resume keeps the tools the thread started with, so a changed tool list needs a new
   // thread. Decided before launch: killing a launched CLI leaves the computer without a clean exit.
-  if (start.sessionId && (!savedThread || savedTools !== toolsKey)) throw new CliSessionMissingError();
+  if (resume && (!savedThread || savedTools !== toolsKey)) throw new CliSessionMissingError();
   const answers = permissionAnswers(false);
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -125,6 +126,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   const peer = rpcPeer(process, {
     async onRequest(method, params) {
       if (!ours(params)) throw new RpcError(-32602, "unknown thread");
+      // A shared run has no native tools; any approval Codex still asks for is refused unseen.
+      if (start.hostShared && method.endsWith("/requestApproval")) return { decision: "decline" };
       if (method === "item/commandExecution/requestApproval") {
         permissionItems.add(String(params.itemId));
         const command = typeof params.command === "string" ? params.command : "";
@@ -291,20 +294,25 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         throw error;
       }
     } else {
-      const config = start.noTools
+      const nativeOff = start.noTools || start.hostShared;
+      const config = nativeOff
         ? (await peer.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { includeLayers: false })).config
         : undefined;
       threadId = (await peer.request<{ thread: { id: string } }>("thread/start", {
         ...settings,
-        ...(start.noTools ? {
+        // Codex 0.160.1 keeps apply_patch for every model; the read-only sandbox with approvalPolicy
+        // never refuses each patch without asking. Shell, image, web, and agent tools are removed.
+        ...(nativeOff ? {
           ephemeral: true,
           sandbox: "read-only",
           approvalPolicy: "never",
           config: {
+            ...(start.hostShared ? settings.config : {}),
             web_search: "disabled",
             features: {
               shell_tool: false, unified_exec: false, apply_patch_freeform: false, web_search: false, standalone_web_search: false,
               apps: false, plugins: false, hooks: false, image_generation: false, memories: false, memory_tool: false,
+              view_image: false, goals: false,
             },
             agents: { enabled: false },
             mcp_servers: Object.fromEntries(Object.keys(config?.mcp_servers ?? {}).map((name) => [name, { enabled: false }])),

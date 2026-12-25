@@ -62,6 +62,25 @@ test.each(cases)("Claude supplies an explicit SDK skill allowlist with $scenario
 
 const withoutTools: ProviderStart["tools"] = { list: [], call: vi.fn(), mcp: { token: "unused", request: vi.fn() } };
 
+test("shared Claude keeps the governed MCP server with native tools and resume disabled", async () => {
+  const signal = new AbortController().signal;
+  const session = await claudeSession({
+    launch: vi.fn(), tools: withoutTools, signal, hostShared: true,
+    sessionId: "private", pluginSkillSlugs: ["change-review"],
+  });
+  try {
+    for await (const _event of session.turn({ text: "Hello", signal })) { /* drained */ }
+    const options = vi.mocked(query).mock.lastCall?.[0].options;
+    expect(options).toMatchObject({ tools: [], persistSession: false, settingSources: [], strictMcpConfig: true,
+      skills: [], mcpServers: { ownbot: { type: "sdk" } },
+    });
+    expect(options?.resume).toBeUndefined();
+    expect(options?.plugins).toBeUndefined();
+  } finally {
+    await session.close();
+  }
+});
+
 test("Claude accepts retry notices for the main turn and omits invalid counts", async () => {
   const signal = new AbortController().signal;
   const notice = { type: "system", subtype: "api_retry", attempt: 2, max_retries: 3, retry_delay_ms: 100, error_status: 429 };

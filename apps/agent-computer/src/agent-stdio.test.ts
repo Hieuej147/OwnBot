@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
-import { agentKeyEnvironment, authorityPayload, OPENCODE_GO_KEY, type SandboxAuthority } from "../../../packages/contracts/src/sandbox.ts";
-import { agentAuthorityDeadline, agentCatalog, agentLaunchEnvironment } from "./agent-stdio.ts";
+import { AGENT_NAMED_KEY, agentKeyEnvironment, authorityPayload, CODEX_KEY_FLAGS, OPENCODE_GO_KEY, type SandboxAuthority } from "../../../packages/contracts/src/sandbox.ts";
+import { agentAuthorityDeadline, agentCatalog, agentLaunchArguments, agentLaunchEnvironment } from "./agent-stdio.ts";
 import { createAuthorityCheck } from "./authority.ts";
 
 const providerHome = "/opt/ownbot/provider-home";
@@ -49,6 +49,31 @@ test.each(["pi", "inception", "deepseek", "openrouter"])("%s preserves Pi's conf
   });
 });
 
+test("Pi accepts the supervisor's named API key setting", () => {
+  const profile = agentCatalog(new Map(), {
+    OWNBOT_AGENT_PROVIDER: "pi", OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/pi",
+    OWNBOT_AGENT_KEY_ENV: AGENT_NAMED_KEY, OWNBOT_AGENT_TEAM_KEY: "1",
+  }).get("pi");
+  expect(profile).toMatchObject({ keyEnv: AGENT_NAMED_KEY, teamKey: true });
+});
+
+test("OpenCode Team launches combine the Go key and the shared agent's MCP-only policy", () => {
+  const profile = agentCatalog(new Map(), {
+    OWNBOT_AGENT_PROVIDER: "opencode", OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/bin/opencode",
+    OWNBOT_AGENT_KEY_ENV: OPENCODE_GO_KEY, OWNBOT_AGENT_TEAM_KEY: "1",
+  }).get("opencode")!;
+  const env = agentLaunchEnvironment(profile, agentKeyEnvironment(OPENCODE_GO_KEY, "fixture-key"));
+  expect(JSON.parse(env[OPENCODE_GO_KEY]!)).toMatchObject({
+    enabled_providers: ["opencode-go"],
+    provider: { "opencode-go": { options: { apiKey: "fixture-key" } } },
+    agents: { "ownbot-shared": { mode: "primary", permissions: [
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "ownbot_*", resource: "*", effect: "allow" },
+      { action: "ownbot_browser_*", resource: "*", effect: "allow" },
+    ] } },
+  });
+});
+
 test.each([undefined, "fixture-key"])("OpenCode keeps its configured shell and permissions with key %s", (key) => {
   const permissions = [{ action: "shell", resource: "*", effect: "ask" }];
   const profile = managedProfile("opencode", [`${OPENCODE_GO_KEY}=${JSON.stringify({ permissions })}`]);
@@ -59,6 +84,19 @@ test.each([undefined, "fixture-key"])("OpenCode keeps its configured shell and p
     permissions,
     ...(key ? { provider: { "opencode-go": { options: { apiKey: key } } } } : {}),
   });
+});
+
+test("Codex uses the key provider only when a key is loaded, and other CLIs keep their arguments", () => {
+  const keyed = (provider: string, keyEnv: string) => agentCatalog(new Map(), {
+    OWNBOT_AGENT_PROVIDER: provider, OWNBOT_AGENT_ENTRY: `/opt/ownbot/provider-runtime/${provider}`,
+    OWNBOT_AGENT_ENV: "[]", OWNBOT_AGENT_KEY_ENV: keyEnv,
+  }).get(provider)!;
+  const codex = { ...keyed("codex", "OPENAI_API_KEY"), args: ["app-server"] };
+  expect(agentLaunchArguments(codex, agentKeyEnvironment("OPENAI_API_KEY", "sk-fixture"))).toEqual([...CODEX_KEY_FLAGS, "app-server"]);
+  expect(agentLaunchArguments(codex, {})).toEqual(["app-server"]);
+  expect(CODEX_KEY_FLAGS).toContain('model_providers.ownbot_openai_key.env_key="OPENAI_API_KEY"');
+  const claude = { ...keyed("claude", "ANTHROPIC_API_KEY"), args: ["--print"] };
+  expect(agentLaunchArguments(claude, agentKeyEnvironment("ANTHROPIC_API_KEY", "sk-fixture"))).toEqual(["--print"]);
 });
 
 test("the built-in catalog keeps its own launch environment", () => {

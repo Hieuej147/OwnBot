@@ -176,7 +176,7 @@ export function cliPermissions(options: RunPermissionContext & {
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean };
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -277,7 +277,7 @@ export function cliPermissions(options: RunPermissionContext & {
 export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;
@@ -305,7 +305,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs, runLease: lease, lane,
+          skills, agentVersion, waitMs, runLease: lease, lane, hostShared: sandbox.hostShared,
           onProvisioned(ensureMs, fresh) {
             if (timings && timings.ensureMs === undefined) {
               timings.ensureMs = ensureMs;

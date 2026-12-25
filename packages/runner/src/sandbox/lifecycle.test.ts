@@ -11,15 +11,15 @@ const storage = vi.hoisted(() => ({
   endBotComputerSession: vi.fn(),
   markSessionWorkspacePending: vi.fn(),
   getAccessibleBot: vi.fn(async (_db: Db, scope: { userId: string; botId: string }): Promise<{
-    id: string; userId: string; webAccess: boolean; runtimeKind: string; memberEdited?: boolean; memberPrivate?: boolean;
+    id: string; userId: string; webAccess: boolean; runtimeKind: string; provider?: string; memberEdited?: boolean; memberPrivate?: boolean;
   }> => ({ id: scope.botId, userId: "owner", webAccess: false, runtimeKind: "agui_remote" })),
   releaseBotComputer: vi.fn(async (_db: Db, _scope: { botId: string; fence: number }) => true),
+  hasSharedCliAccess: vi.fn(async () => false),
 }));
 vi.mock("@ownbot/db", () => ({
   ...storage,
   getBotSandboxEgress: async () => null,
   getHostOwnerId: vi.fn(async () => "owner"),
-  hasSharedCliAccess: vi.fn(async () => false),
   recordBotComputer: async () => true,
 }));
 
@@ -139,4 +139,21 @@ test("Team mounts shared storage for every admitted actor, including on a member
   storage.admitBotComputerSession.mockResolvedValueOnce("not_found");
   await expect(run("member", "remote")).rejects.toThrow("the bot is gone");
   expect(provision).toHaveBeenCalledTimes(4);
+});
+
+test("a shared run on a member-edited bot uses the Team key without mounting Team storage", async () => {
+  storage.getAccessibleBot.mockResolvedValueOnce({
+    id: "edited", userId: "owner", webAccess: false, runtimeKind: "cli", provider: "claude", memberEdited: true,
+  });
+  storage.hasSharedCliAccess.mockResolvedValueOnce(true);
+  const provider = new FakeSandboxProvider();
+  const provision = vi.spyOn(provider, "provision");
+  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set(), computerMode: "team" });
+  const request = {
+    userId: "member", botId: "edited", threadId: "thread", runId: "run", signal: new AbortController().signal,
+    ttlMs: 1_000, profile: "agent", agentProvider: "claude", hostShared: true, skills: [],
+  } as const;
+  await lifecycle.run(request, {} as never, async () => {});
+  expect(provision.mock.calls[0]?.[0]).toMatchObject({ teamKey: expect.any(String), agentProvider: "claude" });
+  expect(provision.mock.calls[0]?.[0].teamShared).toBeFalsy();
 });

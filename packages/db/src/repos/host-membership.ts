@@ -172,7 +172,7 @@ export async function updateHostAccess(db: Db, input: HostAccessChange & { actor
 
 export async function listHostMemberProviders(db: Db) {
   const rows = await db.select().from(hostMemberProviders);
-  return rows.map(({ provider }) => provider).sort();
+  return rows.map(({ provider }) => provider).filter(supportsSharedProvider).sort();
 }
 
 export async function updateHostMemberProvider(db: Db, input: { actorId: string; provider: ProviderId; allow: boolean; termsAccepted: boolean }) {

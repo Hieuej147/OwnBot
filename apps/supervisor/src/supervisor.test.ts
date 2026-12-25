@@ -1667,7 +1667,7 @@ describe("Team Computer", () => {
     const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
     const ensure = (body: unknown) => app.request(`/computers/${BOT}/ensure`, { method: "POST", headers, body: JSON.stringify(body) });
     expect((await app.request("/computers/teams")).status).toBe(401);
-    const refused = await ensure({ ...request, profile: "agent", agentProvider: "codex" });
+    const refused = await ensure({ ...request, profile: "agent", agentProvider: "cursor" });
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: "provider_private_only" });
     expect((await ensure(request)).status).toBe(200);

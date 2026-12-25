@@ -1,4 +1,4 @@
-import { ACP_PROVIDER_ARGS, type ProviderId, type ProviderSessionFactory } from "@ownbot/adapter-kit";
+import { ACP_PROVIDER_ARGS, OPENCODE_SHARED_MODE, type ProviderId, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import { claudeSession } from "./claude.ts";
 import { codexSession } from "./codex.ts";
 import { acpSession } from "./acp.ts";
@@ -11,7 +11,7 @@ import { piSession } from "./pi.ts";
 export const PROVIDER_SESSIONS: Partial<Record<ProviderId, ProviderSessionFactory>> = {
   claude: claudeSession,
   codex: codexSession,
-  opencode: acpSession(ACP_PROVIDER_ARGS.opencode),
+  opencode: acpSession(ACP_PROVIDER_ARGS.opencode, { sharedMode: OPENCODE_SHARED_MODE }),
   cursor: acpSession(ACP_PROVIDER_ARGS.cursor),
   cline: acpSession(ACP_PROVIDER_ARGS.cline),
   kimi: acpSession(ACP_PROVIDER_ARGS.kimi, { cumulativeToolArguments: true }),

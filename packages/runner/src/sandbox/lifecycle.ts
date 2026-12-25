@@ -33,6 +33,7 @@ type ProvisionScope = ComputerScope & { signal: AbortSignal; ttlMs: number };
 type RunScope<T = never> = ComputerScope & {
   threadId: string; runId: string; signal: AbortSignal; ttlMs: number;
   profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean; renewFileTransfer?: boolean;
+  hostShared?: boolean;
   runLease?: RunLease;
   skills?: readonly EnabledSkill[];
   /** Optional deadline override for a caller with a shorter or longer operation budget. */
@@ -248,13 +249,17 @@ export function createSandboxLifecycle(options: {
       if (!bot || ("action" in source && bot.archivedAt !== null)) throw new Error("the bot is gone");
       const egress = effectiveEgressPolicy((await getBotSandboxEgress(db, { userId: bot.userId, botId: bot.id })) ?? DEFAULT_EGRESS, options.egressCeiling);
       const hostOwner = options.computerMode === "team" ? await getHostOwnerId(db) : undefined;
-      const allowAgent = async () => await options.canUseAgentProfile?.(scope.userId) ||
-        (options.computerMode === "team" && await hasSharedCliAccess(db, scope));
-      const ownerProvider = "action" in source && bot.runtimeKind === "cli" && bot.provider && await allowAgent() ? bot.provider : undefined;
+      const startingCli = "action" in source && bot.runtimeKind === "cli" && bot.provider;
+      const ownerAgent = startingCli && !bot.memberPrivate && !bot.memberEdited && await options.canUseAgentProfile?.(scope.userId);
+      const sharedAgent = run?.hostShared || (startingCli && !ownerAgent);
+      const allowSharedAgent = sharedAgent && hostOwner && await hasSharedCliAccess(db, scope);
+      if (run?.hostShared && (!allowSharedAgent || bot.provider !== run.agentProvider)) throw new Error("the bot provider is unavailable");
+      const ownerProvider = startingCli && (ownerAgent || allowSharedAgent) ? bot.provider : undefined;
       const agentProvider = run?.agentProvider ?? ownerProvider;
       const profile = ownerProvider ? "agent" : run?.profile;
       const teamOwner = hostOwner ?? bot.userId;
-      const teamKey = options.computerMode === "team" && !bot.memberEdited && (hostOwner || bot.userId === scope.userId)
+      const teamStorage = options.computerMode === "team" && !bot.memberEdited && (hostOwner || bot.userId === scope.userId);
+      const teamKey = teamStorage || (allowSharedAgent && agentProvider)
         ? createHash("sha256").update(`ownbot.team-computer.v1|${deployment}|${teamOwner}`).digest("hex")
         : undefined;
       const providerId = ProviderIdSchema.safeParse(agentProvider);
@@ -270,7 +275,7 @@ export function createSandboxLifecycle(options: {
       computer = await provider.provision({
         botId: scope.botId, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation: row.generation, fence,
         ...(bot.userId !== scope.userId ? { sharedWorkspace: true } : {}),
-        ...(teamKey ? { teamKey, teamShared: true } : {}),
+        ...(teamKey ? { teamKey, ...(teamStorage ? { teamShared: true } : {}) } : {}),
         egress: bot.webAccess && !bot.memberPrivate && !bot.memberEdited && bot.userId === scope.userId ? { ...egress, mode: "open" } : egress,
         ...(profile ? { profile } : {}), ...(agentProvider ? { agentProvider } : {}),
         ...(run?.agentVersion ? { agentVersion: run.agentVersion } : {}),

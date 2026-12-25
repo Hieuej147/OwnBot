@@ -1,5 +1,5 @@
 import type { ActionGateway, ProviderSessionFactory } from "@ownbot/adapter-kit";
-import { hasSharedCliAccess } from "@ownbot/db";
+import { getAccessibleBot, hasSharedCliAccess } from "@ownbot/db";
 import { redactCliOutput, supportsSharedProvider, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
@@ -32,6 +32,7 @@ export async function runProviderPrompt(
   input: ProviderShortCallInput,
   provider: ProviderId,
   signal: AbortSignal,
+  hostShared = false,
 ): Promise<string> {
   signal.throwIfAborted();
   const session = await start({
@@ -40,6 +41,7 @@ export async function runProviderPrompt(
     model: input.modelId,
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     noTools: true,
+    ...(hostShared ? { hostShared } : {}),
     tools: {
       list: [],
       call: async () => ({ text: "Tools are disabled.", error: true }),
@@ -76,8 +78,12 @@ export function createProviderShortCall(
   return async (input) => {
     const { provider } = input;
     const start = provider ? sessions[provider] : undefined;
-    if (!provider || !start || !deps.cliSandbox || (!await deps.cliOwner?.(input.userId)
-      && !(input.allowSharedReview && supportsSharedProvider(provider) && await hasSharedCliAccess(deps.db, input)))) {
+    if (!provider || !start || !deps.cliSandbox) throw new Error("No CLI provider is available for this short call.");
+    const bot = await getAccessibleBot(deps.db, input);
+    const owner = await deps.cliOwner?.(input.userId);
+    const hostShared = !owner || bot?.memberPrivate === true || bot?.memberEdited === true;
+    if (!bot || bot.provider !== provider || (hostShared && !((owner || input.allowSharedReview)
+      && supportsSharedProvider(provider) && await hasSharedCliAccess(deps.db, input)))) {
       throw new Error("No CLI provider is available for this short call.");
     }
     const timeout = AbortSignal.timeout(input.timeoutMs ?? SHORT_CALL_TIMEOUT_MS);
@@ -96,11 +102,11 @@ export function createProviderShortCall(
         });
       },
     };
-    const access = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider },
+    const access = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider, hostShared },
       // A helper call gives way: it never takes the slot kept for chat and never waits for one.
       lane: "background", waitMs: 0 });
     try {
-      return await runProviderPrompt(start, access.launch, input, provider, signal);
+      return await runProviderPrompt(start, access.launch, input, provider, signal, hostShared);
     } finally {
       await access.drain?.();
     }

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { CliSessionMissingError, type ProviderEvent } from "@ownbot/adapter-kit";
 import { PROVIDER_SESSIONS, createProviderMcpBridge } from "@ownbot/adapters";
 import { openMcpRelay } from "../../../apps/agent-computer/src/mcp-relay.ts";
@@ -19,6 +19,22 @@ test("Pi loads only the explicit extensions and refuses project trust", async ()
   });
   try {
     expect(args).toEqual(expect.arrayContaining(["--no-extensions", "--no-approve", "builtin:mcp"]));
+  } finally {
+    await session.close();
+  }
+});
+
+test.each(["pi", "inception", "deepseek", "openrouter"] as const)("shared %s only exposes OwnBot MCP tools", async (provider) => {
+  const signal = new AbortController().signal;
+  const launch = vi.fn(async () => memoryProviderProcess(() => () => {}));
+  const session = await PROVIDER_SESSIONS[provider]!({
+    launch, signal, tools: recordingTools(), hostShared: true, sessionId: "private",
+  });
+  try {
+    expect(launch).toHaveBeenCalledExactlyOnceWith([
+      "--mode", "rpc", "--no-extensions", "--no-approve", "--extension", expect.stringMatching(/pi-extension\.ts$/),
+      "--extension", "builtin:mcp", "--no-session", "--tools", "mcp__ownbot__*,mcp__ownbot_browser__*",
+    ], signal, { relay: true });
   } finally {
     await session.close();
   }

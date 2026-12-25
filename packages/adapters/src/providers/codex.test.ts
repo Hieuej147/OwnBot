@@ -3,14 +3,14 @@ import { expect, test, vi } from "vitest";
 import { codexSession } from "./codex.ts";
 import { eventQueue } from "./queue.ts";
 
-async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = []) {
+async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], hostShared = false) {
   const stdout = eventQueue<Uint8Array>();
   const send = (frame: object) => stdout.push(Buffer.from(`${JSON.stringify(frame)}\n`));
   const signal = new AbortController().signal;
   const sent: Array<{ id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }> = [];
   const call = vi.fn<ProviderTools["call"]>(async () => ({ text: "Done", error: false }));
   const session = await codexSession({
-    signal,
+    signal, ...(hostShared ? { hostShared } : {}),
     tools: { list: tools, call, mcp: { token: "unused", request: vi.fn() } },
     launch: async () => ({
       stdout: stdout.drain(),
@@ -94,6 +94,23 @@ test("Codex gets connector tools without its reserved mcp__ prefix, and a call r
   expect(started?.params?.dynamicTools).toMatchObject([{ name: "ownbot", tools: [{ name: "remember" }, { name: "mcp_docs__search" }] }]);
   expect(call).toHaveBeenCalledExactlyOnceWith("mcp__docs__search", { q: "tea" });
   expect(sent.find(({ id, method }) => id === "call-1" && !method)?.result).toMatchObject({ success: true });
+});
+
+test("a shared Codex run starts without native tools and refuses every approval unseen", async () => {
+  const tool = { name: "remember", description: "remember", inputSchema: { type: "object" as const } };
+  const { run, sent, events } = await openCodex((send) => {
+    send({ id: "shell-1", method: "item/commandExecution/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "c1", command: "pwd" } });
+    send({ id: "patch-1", method: "item/fileChange/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "p1" } });
+  }, [tool], true);
+  await run();
+  const started = sent.find(({ method }) => method === "thread/start")?.params;
+  expect(started).toMatchObject({ ephemeral: true, sandbox: "read-only", approvalPolicy: "never",
+    dynamicTools: [{ name: "ownbot", tools: [{ name: "remember" }] }],
+    config: { web_search: "disabled", agents: { enabled: false }, "features.code_mode.direct_only_tool_namespaces": expect.arrayContaining(["ownbot"]),
+      features: { shell_tool: false, unified_exec: false, view_image: false, goals: false, web_search: false, image_generation: false } } });
+  expect(sent.filter(({ id, method }) => (id === "shell-1" || id === "patch-1") && !method).map(({ result }) => result))
+    .toEqual([{ decision: "decline" }, { decision: "decline" }]);
+  expect(events.some(({ type }) => type === "permission")).toBe(false);
 });
 
 test("Codex separates reasoning summary parts so their headings do not run together", async () => {

@@ -6,10 +6,12 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
   AGENT_STDIO_MAX_BYTES,
+  AGENT_NAMED_KEY,
   AGENT_STDIO_MAX_CHUNK,
   AgentStdioInputSchema,
   AgentStdioRequestSchema,
   agentKeyEnvironment,
+  CODEX_KEY_FLAGS,
   OPENCODE_GO_KEY,
   readAgentStdioLines,
   AGENT_STDIO_INPUT_MAX_LINE,
@@ -18,6 +20,8 @@ import {
   type AgentStdioFailure,
   type SandboxAuthority,
 } from "../../../packages/contracts/src/sandbox.ts";
+import { OPENCODE_SHARED_MODE } from "../../../packages/contracts/src/providers.ts";
+import { OWNBOT_TOOL_NAMESPACES } from "../../../packages/contracts/src/tool-catalog.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
 import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
@@ -37,6 +41,8 @@ export interface AgentProfile {
   env?: Readonly<Record<string, string>>;
   /** The variable the pasted API key goes in, read from the home volume when the CLI starts. */
   keyEnv?: string;
+  /** Arguments the CLI needs, before any other, to use the key instead of its sign-in. */
+  keyArgs?: readonly string[];
   signedInFile?: string;
   teamKey?: true;
 }
@@ -78,7 +84,7 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
   const signedInFile = env.OWNBOT_AGENT_SIGNED_IN_FILE;
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(provider) || !entry.startsWith("/opt/ownbot/provider-runtime/") || entry.includes("..")
     || !Array.isArray(pairs) || !pairs.every((pair) => typeof pair === "string" && /^[A-Z_][A-Z0-9_]*=/.test(pair))
-    || (keyEnv !== undefined && !/^[A-Z_][A-Z0-9_]*$/.test(keyEnv)) || (teamKey && !keyEnv)
+    || (keyEnv !== undefined && !(provider === "pi" && keyEnv === AGENT_NAMED_KEY) && !/^[A-Z_][A-Z0-9_]*$/.test(keyEnv)) || (teamKey && !keyEnv)
     || (signedInFile !== undefined && (!signedInFile.startsWith(`${PROVIDER_HOME}/`) || signedInFile.includes("..")))) {
     throw new Error("invalid agent provider settings");
   }
@@ -86,7 +92,22 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
   if (provider === "claude") settings.CLAUDE_CODE_SHELL = JAILED_BASH;
   if (provider === "cline" || provider === "mistral") settings.SHELL = JAILED_BASH;
   if (provider === "opencode") {
-    settings[OPENCODE_GO_KEY] = JSON.stringify({ ...JSON.parse(settings[OPENCODE_GO_KEY] ?? "{}"), shell: JAILED_BASH });
+    settings[OPENCODE_GO_KEY] = JSON.stringify({
+      ...JSON.parse(settings[OPENCODE_GO_KEY] ?? "{}"), shell: JAILED_BASH,
+      ...(teamKey ? {
+        enabled_providers: ["opencode-go"],
+        agents: {
+          [OPENCODE_SHARED_MODE]: {
+            mode: "primary",
+            // In 2.4.4, tool/runtime.ts qualifies MCP tools as <server>_<tool>.
+            permissions: [
+              { action: "*", resource: "*", effect: "deny" },
+              ...OWNBOT_TOOL_NAMESPACES.map((name) => ({ action: `${name}_*`, resource: "*", effect: "allow" })),
+            ],
+          },
+        },
+      } : {}),
+    });
   }
   // The launcher is absolute. Its children reach these shims through PATH, SHELL, or the
   // passwd login shell, which Codex runs by absolute path.
@@ -94,7 +115,10 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
     settings.PATH = `${SHELL_SHIM_DIR}:${settings.PATH ?? COMMAND_PATH}`;
     settings.SHELL = `${SHELL_SHIM_DIR}/bash`;
   }
-  return new Map<string, AgentProfile>([...base, [provider, { command: entry, args: [], env: settings, keyEnv, signedInFile, ...(teamKey ? { teamKey: true } : {}) }]]);
+  return new Map<string, AgentProfile>([...base, [provider, {
+    command: entry, args: [], env: settings, keyEnv, signedInFile,
+    ...(provider === "codex" && keyEnv ? { keyArgs: CODEX_KEY_FLAGS } : {}), ...(teamKey ? { teamKey: true } : {}),
+  }]]);
 }
 
 export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-api-key`): Record<string, string> {
@@ -103,7 +127,10 @@ export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-ap
     const file = fstatSync(fd);
     if (!file.isFile() || file.size < 1 || file.size > 4096) throw new Error("Invalid Team provider key");
     const key = agentKeyEnvironment(keyEnv, readFileSync(fd, "utf8"));
-    if (!Object.keys(key).length) throw new Error("Invalid Team provider key");
+    // Pi also supports a Copilot subscription token on private computers.
+    if (!Object.keys(key).length || (keyEnv === AGENT_NAMED_KEY && "COPILOT_GITHUB_TOKEN" in key)) {
+      throw new Error("Invalid Team provider key");
+    }
     return key;
   } finally {
     closeSync(fd);
@@ -121,6 +148,10 @@ export function agentLaunchEnvironment(profile: AgentProfile, credentials: Recor
     env[OPENCODE_GO_KEY] = JSON.stringify({ ...managed, provider: { ...managed.provider, ...provider } });
   }
   return env;
+}
+
+export function agentLaunchArguments(profile: AgentProfile, credentials: Record<string, string>): string[] {
+  return Object.keys(credentials).length && profile.keyArgs ? [...profile.keyArgs, ...profile.args] : profile.args;
 }
 
 function profileKey(profile: AgentProfile): Record<string, string> {
@@ -200,9 +231,10 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     if (relay) await write(socket, frame({ type: "relay", port: relay.port, token: relay.token }));
     // The CLI also finds the relay in its environment (Pi reads it in OwnBot's extension, pi-extension.ts).
     ensureCommandTemp();
-    const env = agentLaunchEnvironment(executable, profileKey(executable));
+    const key = profileKey(executable);
+    const env = agentLaunchEnvironment(executable, key);
     if (relay) Object.assign(env, { OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token });
-    child = spawn(executable.command, executable.args, { cwd, env, stdio: "pipe", detached: true });
+    child = spawn(executable.command, agentLaunchArguments(executable, key), { cwd, env, stdio: "pipe", detached: true });
     options.onProcessSession?.(child.pid);
   } catch {
     relay?.close();

@@ -83,7 +83,7 @@ export type AuthEventsResponse = z.infer<typeof AuthEventsResponseSchema>;
 export const SignInResponseSchema = z.object({ url: z.string(), redirect: z.boolean().optional() });
 export const SignOutResponseSchema = z.object({ success: z.boolean(), url: z.string().optional() });
 
-export const CLI_SHARING_TERMS = "This bot uses the host owner’s provider account. Sharing access may be restricted by the provider’s terms.";
+export const CLI_SHARING_TERMS = "Shared CLI runs use API keys saved by the host owner. I accept the provider terms for shared use.";
 
 export const HostInviteBodySchema = z.object({ email: z.string().trim().email().max(254), role: z.enum(INVITABLE_ROLES) }).strict();
 export const HostInviteCodeSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();

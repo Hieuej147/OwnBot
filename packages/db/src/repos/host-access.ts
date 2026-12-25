@@ -1,7 +1,7 @@
 import { recordTaskThreadActivity } from "./task-activity.ts";
 import { actorAccessCondition } from "./actor-access.ts";
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
-import { SHARED_CLI_PROVIDERS, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
+import { SHARED_CLI_PROVIDERS, supportsSharedProvider, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { bots, hostBotGrants, hostMcpGrants, hostMemberProviders, mcpServers, revokedAccess, threads, userRoles, users } from "../schema.ts";
 import { threadChange } from "./thread-changes.ts";
@@ -122,13 +122,16 @@ export async function getAccessibleBot(db: Db | DbTransaction, scope: { userId: 
 }
 
 export async function hasMemberProvider(db: Db | DbTransaction, provider: ProviderId, lock?: "share") {
+  if (!supportsSharedProvider(provider)) return false;
   const query = db.select().from(hostMemberProviders).where(eq(hostMemberProviders.provider, provider));
   const [row] = await (lock ? query.for(lock) : query);
   return row !== undefined;
 }
 
 function privateBotProviderAllowed() {
-  return sql`exists (select 1 from ${hostMemberProviders} where ${hostMemberProviders.provider} = ${bots.provider})`;
+  return sql`${inArray(bots.provider, SHARED_CLI_PROVIDERS)} and exists (
+    select 1 from ${hostMemberProviders} where ${hostMemberProviders.provider} = ${bots.provider}
+  )`;
 }
 
 export async function hasSharedCliAccess(db: Db | DbTransaction, scope: { userId: string; botId: string }) {

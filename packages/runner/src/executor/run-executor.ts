@@ -1506,7 +1506,7 @@ function playRun(
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
-              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider } } : {}),
+              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, hostShared } } : {}),
             }),
             ...(hostShared ? { hostShared: true } : {}),
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),
