@@ -10,6 +10,16 @@ const STATE_COOKIE = "__Secure-ownbot_connect_state";
 /** Lax: it comes with the top-level redirect back from the connector. The path keeps it from every other route. */
 const cookieOptions = (connectorId: ConnectorId) => ({ path: connectionCallbackPath(connectorId), httpOnly: true, secure: true, sameSite: "Lax" } as const);
 
+/**
+ * The browser opens a connector's callback itself, in the tab the connect flow started (rakazo sends it
+ * to its web page `/integrations/callback`). Success and every refusal end there, never on JSON, and
+ * all refusals look the same.
+ */
+export const connectionCallbackPage = (status: "connected" | "failed") => `/integrations/callback?status=${status}`;
+const CALLBACK_PATH = /^\/api\/connections\/[^/]+\/callback$/;
+/** A request to a connector's callback, whose errors app.onError turns into the failed page. */
+export const isConnectionCallback = (path: string) => CALLBACK_PATH.test(path);
+
 const connectionIdSchema = z.string().uuid();
 
 /** A malformed id names nothing: the same 404 as an unknown id or another user's. */
@@ -79,8 +89,8 @@ export function connectionRoutes(service: ConnectionService): Hono {
     deleteCookie(c, STATE_COOKIE, cookieOptions(connectorId));
     c.header("cache-control", "no-store");
     c.header("referrer-policy", "no-referrer");
-    const connection = await service.complete(connectorId, c.get("actorId"), state, c.req.query("session_uri"), c.req.raw.signal);
-    return c.json({ connection });
+    await service.complete(connectorId, c.get("actorId"), state, c.req.query("session_uri"), c.req.raw.signal);
+    return c.redirect(connectionCallbackPage("connected"), 302);
   });
 
   return app;

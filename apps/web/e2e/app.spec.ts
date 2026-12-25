@@ -41,6 +41,15 @@ test("dev sign-in lands in the app as the local user", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Account menu" })).toContainText("dev@ownbot.local");
 });
 
+test("a connector's callback ends on a page, not on JSON", async ({ page }) => {
+  await page.goto("/integrations/callback?status=connected");
+  await expect(page.getByText("You can close this window.", { exact: true })).toBeVisible();
+  await page.goto("/integrations/callback?status=failed");
+  await expect(page.getByRole("alert")).toContainText("Could not connect");
+  await page.getByRole("link", { name: "Back to Connections", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/connections$/);
+});
+
 test("creates a bot and opens its main chat from the sidebar", async ({ page }) => {
   const { name, sidebarLink } = await createBot(page);
   await expect(sidebarLink).toBeVisible();

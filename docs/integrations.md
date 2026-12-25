@@ -30,7 +30,7 @@ The operator enables it with a project key and a list of allowed toolkit slugs. 
 | Mode | How the account is linked | Trade-off |
 | --- | --- | --- |
 | `reconcile` | Return to OwnBot and select **Check connection**. OwnBot links the one new active account listed for the current user and toolkit since the attempt began. Leave the callback identity verifier off in the Composio dashboard. | Works without a public OwnBot callback. The link expires after 10 minutes. Whoever holds the link during that time could attach their own account. Keep it private. |
-| `verifier` | Composio calls back to `https://bot.example.com/api/connections/composio/callback`. Configure that verifier and set `COMPOSIO_PUBLIC_ORIGIN` to the HTTPS origin. | Requires a reachable HTTPS origin. The host redeems the request for the signed-in OwnBot user. |
+| `verifier` | Composio calls back to `https://bot.example.com/api/connections/composio/callback`. Configure that verifier and set `COMPOSIO_PUBLIC_ORIGIN` to the HTTPS origin. | Requires a reachable HTTPS origin. The host redeems the request for the signed-in OwnBot user, then the tab closes itself or says the connection failed. |
 
 When reconciliation finds multiple new active accounts, it reports ambiguity instead of choosing one. Use the connection’s **Remove** action to withdraw it. Account and bot grants are checked again when a tool is used.
 
