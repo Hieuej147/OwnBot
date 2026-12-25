@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 import { readSupervisorSettings } from "./config.ts";
 import { createDockerEngine } from "./docker-engine.ts";
 import { verifyWebAccessFirewall } from "./egress-probe.ts";
+import { runtimeProfile } from "./spec.ts";
 
 const bridge = "ownbot-crABC123";
 
@@ -48,7 +49,7 @@ test.each([0, 1])("the probe's exit %i decides verification and the disposable c
 
 test("the firewall probe uses the selected computer runtime", async () => {
   const fake = fakeDocker();
-  const engine = createDockerEngine(fake.docker, undefined, undefined, "runsc");
+  const engine = createDockerEngine(fake.docker, undefined, undefined, runtimeProfile("runsc"));
   await expect(engine.verifyWebAccessFirewall("bot-network", bridge, "image")).resolves.toBe(true);
   expect(fake.createContainer).toHaveBeenCalledWith(expect.objectContaining({
     HostConfig: expect.objectContaining({ Runtime: "runsc" }),
@@ -58,7 +59,7 @@ test("the firewall probe uses the selected computer runtime", async () => {
 // gVisor counts its own sentry threads against the limit, and Node needs about ten more.
 test("the firewall probe leaves room for gVisor's own threads", async () => {
   const fake = fakeDocker();
-  await createDockerEngine(fake.docker, undefined, undefined, "runsc").verifyWebAccessFirewall("bot-network", bridge, "image");
+  await createDockerEngine(fake.docker, undefined, undefined, runtimeProfile("runsc")).verifyWebAccessFirewall("bot-network", bridge, "image");
   const body = fake.createContainer.mock.calls[0]![0] as { HostConfig: { PidsLimit: number } };
   expect(body.HostConfig.PidsLimit).toBeGreaterThanOrEqual(256);
 });

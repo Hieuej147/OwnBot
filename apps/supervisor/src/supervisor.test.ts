@@ -1725,6 +1725,18 @@ describe("egress proxy and networks", () => {
     expect(proxySpec({ ...config, egressDns: [] }, OWNER, BOT, 3, EGRESS).body.HostConfig).not.toHaveProperty("Dns");
   });
 
+  test("a runsc computer resolves its proxy from a hosts entry, drops Docker's seccomp profile and hashes its runtime", () => {
+    const runsc = { ...config, runtime: "runsc" } as const;
+    const spec = computerSpec(runsc, { ...specTarget, proxyAddress: "172.30.0.2" });
+    expect(spec.body.HostConfig.ExtraHosts).toEqual([`${SANDBOX_EGRESS_PROXY_HOST}:172.30.0.2`]);
+    expect(spec.body.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true", "seccomp=unconfined"]);
+    expect(spec.specHash).toMatchInlineSnapshot(`"7992e0834863b91dc0f38787bcd2156583e6397a9349db1333f8c841e9146255"`);
+    const runc = computerSpec(config, { ...specTarget, proxyAddress: "172.30.0.2" });
+    expect(runc.body.HostConfig).not.toHaveProperty("ExtraHosts");
+    expect(runc.body.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true"]);
+    expect(() => computerSpec(runsc, specTarget)).toThrow("A runsc computer needs its proxy address");
+  });
+
   test("a runsc deployment gives a bot's proxy one fixed MAC so a replaced proxy stays reachable from gVisor", () => {
     const runsc = { ...config, runtime: "runsc" } as const;
     const endpoint = (spec: ContainerSpec) => (spec.body.NetworkingConfig as { EndpointsConfig: Record<string, { MacAddress?: string }> })

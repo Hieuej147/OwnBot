@@ -9,7 +9,7 @@ import { DockerSandboxProvider } from "@ownbot/adapters";
 import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
-import { DEFAULT_LIMITS, LABEL, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { DEFAULT_LIMITS, LABEL, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
 import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 /**
@@ -62,7 +62,7 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
   const fixture = `${deployment}-fixture`;
   const runtime = dockerTestRuntime();
   const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS, runtime };
-  const engine = createDockerEngine(undefined, undefined, undefined, runtime);
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   let server: ReturnType<typeof serve>;
   let provider: DockerSandboxProvider;
   let fence = 0;

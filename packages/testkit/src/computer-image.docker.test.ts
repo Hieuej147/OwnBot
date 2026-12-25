@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
-import { computerSpec, DEFAULT_LIMITS, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { computerSpec, DEFAULT_LIMITS, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
 import { computerCgroup, dockerTestRuntime } from "./docker-test-runtime.ts";
 import { authorityPayload } from "../../contracts/src/sandbox.ts";
 import type { DesktopOperation } from "../../contracts/src/sandbox-desktop.ts";
@@ -58,7 +58,7 @@ function request(path: string, body?: object, desktopOperation?: DesktopOperatio
 }
 
 describe.skipIf(process.env.VERIFY_COMPUTER_IMAGE !== "1")("bot computer image on Docker", () => {
-  const engine = createDockerEngine(undefined, undefined, undefined, runtime);
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   let attemptedCreate = false;
 
   beforeAll(async () => {

@@ -16,7 +16,7 @@ import { createComputerService } from "../../../apps/supervisor/src/computers.ts
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorScreens } from "../../../apps/supervisor/src/screens.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
-import { DEFAULT_LIMITS, LABEL, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { DEFAULT_LIMITS, LABEL, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
 import { computerCgroup, dockerTestRuntime } from "./docker-test-runtime.ts";
 import { DESKTOP_SOCKET, desktopKey, sealDesktopFill, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";
 import { signScreenToken, verifyScreenToken } from "../../contracts/src/screen-token.node.ts";
@@ -122,7 +122,7 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
   const key = "screen-test-key".repeat(3);
   const runtime = dockerTestRuntime();
   const config = { deployment, masterKey: "computer-test-key".repeat(3), limits: DEFAULT_LIMITS, image, proxyImage, egressDns: [fixtureAddress], runtime };
-  const dockerEngine = createDockerEngine(undefined, undefined, undefined, runtime);
+  const dockerEngine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   let fixtureDirectory: string;
   let failBrowserClose = false;
   const browserCloseResults: boolean[] = [];

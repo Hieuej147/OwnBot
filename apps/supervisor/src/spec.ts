@@ -150,7 +150,7 @@ export interface ComputerSpec {
       ReadonlyRootfs: true;
       CapDrop: ["ALL"];
       CapAdd: [];
-      SecurityOpt: ["no-new-privileges:true"] | ["no-new-privileges:true", "seccomp=unconfined"];
+      SecurityOpt: string[];
       Privileged: false;
       Init: true;
       Tmpfs: Record<string, string>;
@@ -192,18 +192,57 @@ interface ComputerSpecInput {
  * and log, only its own bot network, nothing published, no host mount, device or namespace.
  * The token is the only secret it gets, on stdin (the API makes itself undumpable before reading it).
  */
-const RUNC_SECURITY_OPT: ["no-new-privileges:true"] = ["no-new-privileges:true"];
-/**
- * gVisor applies a container's seccomp profile inside its own kernel, so the profile does not guard the host.
- * Docker's default profile there blocks the user namespaces the shell jail needs where Landlock is missing,
- * and gVisor has no Landlock. The host stays behind gVisor's own syscall filter.
- */
-export const RUNSC_SECURITY_OPT: ["no-new-privileges:true", "seccomp=unconfined"] = ["no-new-privileges:true", "seccomp=unconfined"];
+export interface RuntimeProfile {
+  /** Docker runtime of bot computers. Egress proxies and probes always use runc. */
+  readonly runtime: ComputerRuntime;
+  /** Security options of a bot computer. */
+  readonly securityOpt: readonly string[];
+  /** Whether Docker must list the runtime before the supervisor starts. */
+  readonly mustBeRegistered: boolean;
+  /** Fields the spec hash adds for this runtime. The original hash already represents runc. */
+  readonly specHashFields: { readonly runtime?: ComputerRuntime };
+  /** Hosts entries of a computer, given the address of its bot's proxy. */
+  computerHosts(proxyAddress: string | undefined): string[] | undefined;
+  /** Settings of a bot's proxy on the bot's network. */
+  proxyEndpoint(proxyName: string): { MacAddress?: string };
+}
+
+const RUNTIME_PROFILES: Readonly<Record<ComputerRuntime, RuntimeProfile>> = {
+  runc: {
+    runtime: "runc",
+    securityOpt: ["no-new-privileges:true"],
+    mustBeRegistered: false,
+    specHashFields: {},
+    computerHosts: () => undefined,
+    proxyEndpoint: () => ({}),
+  },
+  runsc: {
+    runtime: "runsc",
+    // gVisor applies a container's seccomp profile inside its own kernel, so the profile does not guard the
+    // host. Docker's default profile there blocks the user namespaces the shell jail needs where Landlock is
+    // missing, and gVisor has no Landlock. The host stays behind gVisor's own syscall filter.
+    securityOpt: ["no-new-privileges:true", "seccomp=unconfined"],
+    mustBeRegistered: true,
+    specHashFields: { runtime: "runsc" },
+    // gVisor's network stack cannot reach Docker's embedded DNS on a user-defined network, so the
+    // proxy name comes from /etc/hosts. A new proxy address replaces the computer through the hash.
+    computerHosts: (proxyAddress) => {
+      if (!proxyAddress) throw new Error("A runsc computer needs its proxy address");
+      return [`${SANDBOX_EGRESS_PROXY_HOST}:${proxyAddress}`];
+    },
+    proxyEndpoint: (proxyName) => ({ MacAddress: proxyMacAddress(proxyName) }),
+  },
+};
+
+/** Everything that differs between runtimes of bot computers, selected from the configured runtime. */
+export function runtimeProfile(runtime: ComputerRuntime = "runc"): RuntimeProfile {
+  return RUNTIME_PROFILES[runtime];
+}
 
 export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
     skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress } = input;
-  const runtime = config.runtime ?? "runc";
+  const runtime = runtimeProfile(config.runtime);
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
     { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },
@@ -238,7 +277,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       ReadonlyRootfs: true as const,
       CapDrop: ["ALL"] as ["ALL"],
       CapAdd: [] as [],
-      SecurityOpt: runtime === "runsc" ? RUNSC_SECURITY_OPT : RUNC_SECURITY_OPT,
+      SecurityOpt: [...runtime.securityOpt],
       Privileged: false as const,
       // docker-init (tini) at PID 1 reaps orphans a command leaves (they would fill PidsLimit). It holds
       // no secret: the token comes on stdin (startContainer), never in an environment.
@@ -277,15 +316,11 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
   const shellIsolation = config.shellIsolation ?? "best-effort";
-  // gVisor's network stack cannot reach Docker's embedded DNS on a user-defined network, so the
-  // proxy name comes from /etc/hosts. A new proxy address replaces the computer through the hash.
-  if (runtime === "runsc" && !proxyAddress) throw new Error("A runsc computer needs its proxy address");
-  const extraHosts = runtime === "runsc" ? [`${SANDBOX_EGRESS_PROXY_HOST}:${proxyAddress}`] : undefined;
-  // The original hash already represents runc. Hash other runtimes explicitly.
+  const extraHosts = runtime.computerHosts(proxyAddress);
   const specHash = createHash("sha256").update(JSON.stringify({
     ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
     ...(storageEnv.length ? { storageEnv } : {}),
-    ...(runtime === "runc" ? {} : { runtime }),
+    ...runtime.specHashFields,
     ...(extraHosts ? { extraHosts } : {}),
     ...(shellIsolation === "best-effort" ? {} : { shellIsolation }),
   })).digest("hex");
@@ -296,7 +331,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     credentialMount,
     body: {
       ...base,
-      HostConfig: { ...base.HostConfig, Runtime: runtime, ...(extraHosts ? { ExtraHosts: extraHosts } : {}) },
+      HostConfig: { ...base.HostConfig, Runtime: runtime.runtime, ...(extraHosts ? { ExtraHosts: extraHosts } : {}) },
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
         `SANDBOX_SHELL_ISOLATION=${shellIsolation}`,
@@ -391,7 +426,7 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
       },
       NetworkingConfig: { EndpointsConfig: { [names.network]: {
         Aliases: [SANDBOX_EGRESS_PROXY_HOST],
-        ...(config.runtime === "runsc" ? { MacAddress: proxyMacAddress(names.proxy) } : {}),
+        ...runtimeProfile(config.runtime).proxyEndpoint(names.proxy),
       } } },
     },
   };
