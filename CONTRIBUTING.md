@@ -40,8 +40,11 @@ sudo apt-get update
 sudo apt-get install --no-install-recommends \
   build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
   libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev \
-  patchelf file libdbus-1-dev
+  patchelf file libdbus-1-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
 ```
+
+The AppImage bundles the GStreamer plugins installed on the build machine, so embedded videos can play.
 
 From the repository root, prepare the bundled UI before running Cargo.
 

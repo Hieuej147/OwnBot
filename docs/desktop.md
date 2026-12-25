@@ -13,6 +13,7 @@ OwnBot Desktop runs on Linux. What works depends on your desktop session:
 | Feature | Needs | Status |
 | --- | --- | --- |
 | Chats, notifications, tray, file and PDF previews | Linux with WebKitGTK 4.1 | Tested on x86_64. Other architectures are untested. |
+| Videos in chat | The AppImage bundles GStreamer. The Debian package uses the system's GStreamer plugins, such as `gstreamer1.0-plugins-good` and `gstreamer1.0-libav`. | YouTube players and video files play. Vimeo players do not start in WebKitGTK; open the video on Vimeo instead. |
 | Staying signed in | A Secret Service provider, such as GNOME Keyring or KWallet | Without one, the app cannot keep its device key. |
 | Files and commands on this computer | Any session the app runs in | Works on Wayland and X11. |
 | Screenshots and screen control | A Wayland session with the Screenshot, ScreenCast, and RemoteDesktop portals | See the next table. |

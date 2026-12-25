@@ -57,14 +57,25 @@ pub(crate) fn navigation(origin: Option<&Url>, target: &Url) -> Navigation {
 }
 
 /// A frame document the host page creates itself: an empty frame, an `srcdoc` page, a blob
-/// from the host origin, or a base64 PDF. WebKitGTK asks the navigation policy for every frame, so these would
-/// otherwise be blocked and HTML pages and PDF previews would stay blank.
+/// from the host origin, a base64 PDF, or a video player the host embeds. WebKitGTK asks the navigation policy for every frame, so these would
+/// otherwise be blocked and HTML pages, PDF previews and videos would stay blank.
 pub(crate) fn frame_document(origin: Option<&Url>, target: &Url) -> bool {
     match target.scheme() {
         "about" => matches!(target.as_str(), "about:blank" | "about:srcdoc"),
         "blob" => origin.is_some_and(|origin| origin.origin() == target.origin()),
         // The file preview embeds PDFs as base64 data URLs; WebKitGTK renders them with its PDF viewer.
         "data" => target.path().starts_with("application/pdf;base64,"),
+        // The video players the host CSP allows in `frame-src` (client-core video-embed.ts).
+        "https" => {
+            target.username().is_empty()
+                && target.password().is_none()
+                && target.port().is_none()
+                && match target.host_str() {
+                    Some("www.youtube-nocookie.com") => target.path().starts_with("/embed/"),
+                    Some("player.vimeo.com") => target.path().starts_with("/video/"),
+                    _ => false,
+                }
+        }
         _ => false,
     }
 }
@@ -155,5 +166,42 @@ mod tests {
             None,
             &Url::parse("blob:https://example.test/x").unwrap()
         ));
+    }
+
+    // Video links in chat play in these players on the web; the desktop blanked them.
+    #[test]
+    fn allows_only_the_video_players_the_host_embeds() {
+        let origin = normalize("https://example.test").unwrap();
+        for (target, allowed) in [
+            ("https://www.youtube-nocookie.com/embed/0e3GPea1Tyg", true),
+            (
+                "https://www.youtube-nocookie.com/embed/0e3GPea1Tyg?start=10",
+                true,
+            ),
+            ("https://player.vimeo.com/video/76979871", true),
+            (
+                "https://player.vimeo.com/video/76979871?h=8272103f6e#t=5s",
+                true,
+            ),
+            ("https://www.youtube-nocookie.com/", false),
+            ("https://www.youtube.com/embed/0e3GPea1Tyg", false),
+            ("https://player.vimeo.com/", false),
+            ("http://www.youtube-nocookie.com/embed/0e3GPea1Tyg", false),
+            (
+                "https://www.youtube-nocookie.com:8443/embed/0e3GPea1Tyg",
+                false,
+            ),
+            ("https://user@player.vimeo.com/video/76979871", false),
+            (
+                "https://player.vimeo.com.example.test/video/76979871",
+                false,
+            ),
+        ] {
+            assert_eq!(
+                frame_document(Some(&origin), &Url::parse(target).unwrap()),
+                allowed,
+                "{target}"
+            );
+        }
     }
 }
