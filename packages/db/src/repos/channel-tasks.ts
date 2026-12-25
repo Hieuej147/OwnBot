@@ -400,13 +400,20 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
     const [task] = channel ? await tx.select().from(channelTasks).where(taskKey(scope)).for("update") : [];
     if (channel && task?.status === "admitted" && task.runId === scope.runId && task.executionThreadId) {
       const runScope = { userId: scope.userId, threadId: task.executionThreadId, runId: scope.runId };
-      const [run] = await tx.select({ status: runs.status, initiator: runs.initiator, taskId: runs.taskId, botMessage: runs.botMessage })
+      const [run] = await tx.select({ status: runs.status, initiator: runs.initiator, taskId: runs.taskId, botMessage: runs.botMessage, stopRequestedAt: runs.stopRequestedAt })
         .from(runs).where(ownedRun(runScope));
       if (run && TERMINAL_RUN_STATUSES.includes(run.status)) {
         // A run a person stopped says nothing in the group: the task shows Stopped and waits
         // above the composer with Continue. Any other end replies to its request, so each bot's
         // answer shows under the message that asked it.
-        const stopped = run.status === "cancelled";
+        // A result the member posted with channel_result is the task's answer, however the run ended.
+        const posted = task.resultMessageId !== null;
+        // Stopped because its root reached the assignment limit: it waits paused for the person. A turn
+        // that ended on its own before the limit's stop reached it waits the same way, so the tree pauses
+        // whole however the race went.
+        const paused = (run.status === "cancelled" || run.stopRequestedAt !== null) && !posted && task.settledAt === null
+          && await pausedAtLimit(tx, channel, task.id);
+        const stopped = run.status === "cancelled" || paused;
         if (task.pendingTransfer && !stopped) {
           // channel_transfer: the task goes to the recipient instead of answering now.
           await applyChannelTransfer(tx, channel, task);
@@ -416,15 +423,11 @@ export async function postChannelTaskResult(db: Db, scope: TaskScope & { runId: 
           if (!(await retireBackgroundJob(tx, jobReceipt))) throw new Error("Channel result job was replaced while posting");
           return;
         }
-        // A result the member posted with channel_result is the task's answer, however the run ended.
-        const posted = task.resultMessageId !== null;
         const text = stopped || posted ? null : await readRunResultText(tx, { ...runScope, status: run.status }, CHANNEL_MESSAGE_MAX_CHARACTERS);
         const result = text === null ? undefined
           : await writeChannelMessage(tx, channel, { kind: "bot", userId: scope.userId, botId: task.recipientBotId }, text, {
             replyToMessageId: task.requestMessageId, attachments: await listReplyAttachments(tx, runScope),
           });
-        // Stopped because its root reached the assignment limit: it waits paused for the person.
-        const paused = stopped && !posted && task.settledAt === null && await pausedAtLimit(tx, channel, task.id);
         const status = paused ? "paused" : posted ? "completed" : run.status as Extract<ChannelTaskStatus, "completed" | "failed" | "cancelled">;
         await tx.update(channelTasks).set({
           status, resultMessageId: posted ? task.resultMessageId : result?.id ?? null, pendingTransfer: null,

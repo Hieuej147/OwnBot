@@ -5,7 +5,7 @@ import {
   backgroundJobKey, CHANNEL_ASSIGNMENT_LIMIT, CHANNEL_MEMORY_LIMIT, CHANNEL_PARALLEL_LIMIT, CHANNEL_REPLY_LIMIT, ChannelHistorySchema, ChannelMemoryListSchema, ChannelMemorySchema, ChannelRecordSchema, ChannelTaskSchema, mentionTag, SendChannelMessageResultSchema,
   type BackgroundJob, type ChannelTask, type Attachment,
 } from "@ownbot/contracts";
-import { artifacts, loadExecutionIntent, removeChannelMember, replyAttachmentOperationKey, offerDueSchedule, scheduleFires, schedules, channels, listChannelMessages, saveChannelSummary, addChannelMember, archiveBot, assignChannelSubtask, assignChannelTask, channelSends, channelTasks, createBot, createChannel, handoffToChannel, listChannelsForBot, listChannelMemories, forgetChannelMemory, saveChannelMemory, postChannelResult, replyInChannel, transferChannelTask, cancelOwnedChannelWork, createDb, deleteUsersByIds, getRunForThreadUser, jobOutbox, lockChannel, users, writeChannelMessage, type DatabaseHandle } from "@ownbot/db";
+import { artifacts, loadExecutionIntent, removeChannelMember, replyAttachmentOperationKey, offerDueSchedule, scheduleFires, schedules, channels, listChannelMessages, saveChannelSummary, addChannelMember, archiveBot, assignChannelSubtask, assignChannelTask, channelSends, channelTasks, createBot, createChannel, handoffToChannel, listChannelsForBot, listChannelMemories, forgetChannelMemory, saveChannelMemory, postChannelResult, replyInChannel, transferChannelTask, cancelOwnedChannelWork, createDb, deleteUsersByIds, getRunForThreadUser, jobOutbox, lockChannel, users, runs, writeChannelMessage, type DatabaseHandle } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
@@ -652,6 +652,24 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("TeamBot: one composer, rou
     expect((await call("POST", `/api/channels/${channel.id}/tasks/${root.id}/stop`)).status).toBe(200);
     expect(await finish(handlers, root)).toMatchObject({ status: "cancelled" });
     expect((await (await call("GET", `/api/channels/${channel.id}/tasks?state=stopped`)).json() as { tasks: ChannelTask[] }).tasks).toEqual([]);
+  });
+
+  test("a turn the limit asked to stop that ends on its own first still waits paused, so its tree stays one piece of paused work", async () => {
+    const { channel, bots: [lead, writer] } = await channelWith("Lead", "Writer");
+    const { handlers } = await emulated([answer("Gave the parts.")]);
+    const root = await dispatch(handlers, (await send(channel.id, `${mentionTag("Lead", lead!.id)} make a plan`)).tasks[0]!);
+    for (let index = 0; index < CHANNEL_ASSIGNMENT_LIMIT; index++) await givePart(root, writer!.id, { operationId: `raced-${index}` });
+    expect((await assignPart(root, writer!.id)).status).toBe("paused");
+    // The lead's turn ends before the stop reaches it: the run completes with the stop requested.
+    const run = { userId, threadId: root.executionThreadId!, runId: root.runId! };
+    await handlers["run.continue"](run, await requireJob({ name: "run.continue", payload: run }));
+    await handle.db.update(runs).set({ stopRequestedAt: new Date() }).where(eq(runs.id, root.runId!));
+    const result = { userId, taskId: root.id, runId: root.runId! };
+    await handlers["channel.result"](result, await requireJob({ name: "channel.result", payload: result }));
+    expect(await readTask(root)).toMatchObject({ status: "paused", discardReason: "assignment_limit", resultMessageId: null });
+    const stopped = (await (await call("GET", `/api/channels/${channel.id}/tasks?state=stopped`)).json() as { tasks: ChannelTask[] }).tasks;
+    expect(stopped.map((task) => task.status)).toEqual(Array(CHANNEL_ASSIGNMENT_LIMIT + 1).fill("paused"));
+    expect(stopped.find((task) => task.id === root.id)).toBeDefined();
   });
 
   test("an assignment past the parallel limit stays queued and runs after an active assignment settles", async () => {
