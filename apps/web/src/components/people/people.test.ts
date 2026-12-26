@@ -179,3 +179,18 @@ test("the owner can set a member's bot access and private bots stay off the gran
   const change = fetchMock.mock.calls.find(([url, init]) => String(url) === `${access}/bots/${botId}` && init?.method === "PUT");
   expect(JSON.parse(String(change?.[1]?.body))).toMatchObject({ level: "manage" });
 });
+
+test("opening a person's access keeps their name and email beside the avatar", async () => {
+  answers["GET /api/me"] = { status: 200, body: { user: { id: BOSS, email: "boss@example.com", name: null, role: "owner" } } };
+  answers["GET /api/admin/member-providers"] = { status: 200, body: { providers: [] } };
+  answers["GET /api/bots"] = { status: 200, body: { bots: [] } };
+  answers["GET /api/mcp-servers"] = { status: 200, body: { servers: [] } };
+  answers[`GET /api/admin/people/${MEMBER}/access`] = { status: 200, body: { bots: [], botLevels: [], mcpServers: [] } };
+  answers[`GET /api/admin/people/${MEMBER}/sessions`] = { status: 200, body: { sessions: [] } };
+  const page = await show(adminPath("people"));
+  const person = [...page.querySelectorAll("li")].find((row) => row.textContent?.includes("member@example.com"))!;
+  await click(button(person, "Access and sessions"));
+  const email = [...person.querySelectorAll("span")].find((span) => span.textContent === "member@example.com")!;
+  // The panel shares the name column, so opening it cannot squeeze the name out of the row.
+  expect(email.closest("div.flex-1")?.contains(button(person, "Access and sessions"))).toBe(true);
+});
