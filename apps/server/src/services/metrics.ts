@@ -1,7 +1,7 @@
 import { histogram, LATENCY_SECONDS_BUCKETS, metric } from "@ownbot/contracts";
 import { type Db, readRunQueueMetrics } from "@ownbot/db";
 
-import { renderSseMetrics } from "@ownbot/runner/logging/sse-metrics.ts";
+import { renderSseMetrics } from "@ownbot/runner/metrics/sse-metrics.ts";
 
 export const submitToAdmit = histogram("ownbot_run_submit_to_admit_seconds", LATENCY_SECONDS_BUCKETS);
 

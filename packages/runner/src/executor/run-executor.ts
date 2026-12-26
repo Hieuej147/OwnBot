@@ -23,7 +23,7 @@ export { resolveThreadForRun, ThreadBotMismatchError, ThreadArchivedError } from
 export type { ResolveThreadInput } from "./thread-for-run.ts";
 import { RunRefusedError, FrameRefusedError, errorInfo } from "./run-errors.ts";
 export { RunRefusedError, FrameRefusedError } from "./run-errors.ts";
-import { measureRun } from "../logging/run-metrics.ts";
+import { measureRun } from "../metrics/run-metrics.ts";
 import { logRunTerminal } from "./run-logging.ts";
 import { createToolArguments } from "./tool-arguments.ts";
 import { createReasoningGate, type MemoryContext, memoryContextBlock, messagingMemoryContextBlock, ReasoningSequenceError } from "@ownbot/contracts";

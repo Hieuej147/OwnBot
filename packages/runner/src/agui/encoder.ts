@@ -1,6 +1,6 @@
 import type { BaseEvent } from "@ag-ui/core";
 import { EventEncoder } from "@ag-ui/encoder";
-import { trackSseConnection } from "../logging/sse-metrics.ts";
+import { trackSseConnection } from "../metrics/sse-metrics.ts";
 import { storedSeqOf } from "./event-log.ts";
 
 const KEEPALIVE_MS = 15_000;

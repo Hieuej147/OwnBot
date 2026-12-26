@@ -27,7 +27,7 @@ import { createMobilePushJobs } from "./mobile-push.ts";
 
 import manifest from "../package.json" with { type: "json" };
 import { startServicePresence } from "@ownbot/runner/services/service-presence.ts";
-import { readMetricsPort, startMetricsServer } from "@ownbot/runner/logging/metrics-server.ts";
+import { readMetricsPort, startMetricsServer } from "@ownbot/runner/metrics/metrics-server.ts";
 
 export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle, vaultFetch?: GuardedFetch): Promise<void> {
   const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);

@@ -23,7 +23,7 @@ import { sandboxLifecycle } from "@ownbot/runner/sandbox/from-env.ts";
 import { createHostOwnerCheck, hostOwnerSettings } from "@ownbot/runner/executor/host-owner.ts";
 import manifest from "../package.json" with { type: "json" };
 import { startServicePresence } from "@ownbot/runner/services/service-presence.ts";
-import { readMetricsPort, startMetricsServer } from "@ownbot/runner/logging/metrics-server.ts";
+import { readMetricsPort, startMetricsServer } from "@ownbot/runner/metrics/metrics-server.ts";
 import { collectApiMetrics } from "./services/metrics.ts";
 
 export { createApp, type AppDeps } from "./app.ts";

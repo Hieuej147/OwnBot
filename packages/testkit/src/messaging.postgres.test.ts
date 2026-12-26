@@ -64,19 +64,24 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("verified messaging admissi
     messages: { role: string; content: string | null; tool_call_id?: string }[];
   };
   const toolNames = (request: ModelRequest) => request.tools?.map((tool) => tool.function.name) ?? [];
-  async function runScript({ userId, threadId, runId }: RunScope, steps: ScriptedStep[]) {
+  async function runScript({ userId, threadId, runId }: RunScope, steps: ScriptedStep[], dispatch: "job" | "direct" = "job") {
     const scope = { userId, threadId, runId };
     vi.stubEnv("TOOL_POLICY_MODE", "always_allow");
     const model = scriptTurns(steps);
     onTestFinished(() => model.stop());
-    const { handlers } = createRunWorker({
+    const { handlers, wakeRun } = createRunWorker({
       db: db(), runtime: framesOf(model.runtime({ model: "emulator" })), runs: new RunRegistry({ db: db() }),
       host: { async start() {}, async stop() {}, completion: Promise.resolve() },
     });
-    const key = backgroundJobKey({ name: "run.continue", payload: scope });
-    const [job] = await db().select().from(jobOutbox).where(and(eq(jobOutbox.userId, scope.userId), eq(jobOutbox.key, key)));
-    if (!job) throw new Error("Expected the run job");
-    await handlers["run.continue"](scope, { userId: scope.userId, key, revision: job.revision });
+    if (dispatch === "direct") {
+      // Chat turns start right after admission (direct dispatch), without a durable job.
+      await wakeRun(scope);
+    } else {
+      const key = backgroundJobKey({ name: "run.continue", payload: scope });
+      const [job] = await db().select().from(jobOutbox).where(and(eq(jobOutbox.userId, scope.userId), eq(jobOutbox.key, key)));
+      if (!job) throw new Error("Expected the run job");
+      await handlers["run.continue"](scope, { userId: scope.userId, key, revision: job.revision });
+    }
     const [run] = await db().select({ status: runs.status }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId)));
     expect(run?.status).toBe("completed");
     return model.requests.map(({ body }) => body as ModelRequest);
@@ -215,7 +220,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("verified messaging admissi
     }) });
     expect(response.status).toBe(200);
     await response.body?.cancel();
-    const [chatPrompt] = await runScript({ userId, runId, threadId: source.threadId }, [answer()]);
+    const [chatPrompt] = await runScript({ userId, runId, threadId: source.threadId }, [answer()], "direct");
     expect(toolNames(chatPrompt!)).not.toContain("messaging_remember");
     expect(toolNames(chatPrompt!)).not.toContain("messaging_forget_memory");
     expect(chatPrompt!.messages.at(-1)?.content).not.toContain("<ownbot_messaging_memories>");

@@ -11,7 +11,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { createThread } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { seedBot } from "@ownbot/db/test-seed";
-import { isVisibleRunFrame } from "@ownbot/runner/logging/run-metrics.ts";
+import { isVisibleRunFrame } from "@ownbot/runner/metrics/run-metrics.ts";
 import { asUser, runBody, seedActor, sseEvents } from "../harness.ts";
 import { TEST_AUTH_ENV } from "../test-auth-env.ts";
 import { testDatabaseUrl } from "../test-database.ts";

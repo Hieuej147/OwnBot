@@ -83,9 +83,12 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     if (!row) throw new Error(`Expected a durable ${input.name} job`);
     return row;
   }
-  const worker = (runtime: ReturnType<typeof scriptedRuntime>["runtime"], remoteRuntime?: RuntimeFactory) => createRunWorker({
-    db: handle.db, runtime, remoteRuntime, runs: new RunRegistry({ db: handle.db }), host: { async start() {}, async stop() {}, completion: Promise.resolve() },
-  }).handlers;
+  const worker = (runtime: ReturnType<typeof scriptedRuntime>["runtime"], remoteRuntime?: RuntimeFactory) => {
+    const { handlers, wakeRun } = createRunWorker({
+      db: handle.db, runtime, remoteRuntime, runs: new RunRegistry({ db: handle.db }), host: { async start() {}, async stop() {}, completion: Promise.resolve() },
+    });
+    return Object.assign(handlers, { wakeRun });
+  };
   async function emulated(steps: ScriptedStep[]) {
     const emulator = scriptTurns(steps);
     onTestFinished(() => emulator.stop());
@@ -101,6 +104,12 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
   async function runOnce(handlers: Handlers, threadId: string, runId: string) {
     const payload = { userId, threadId, runId };
     await handlers["run.continue"](payload, (await requireJob({ name: "run.continue", payload })).receipt);
+  }
+  // A resumed run is an interactive turn: it starts right after admission, without a durable job.
+  async function resumeOnce(handlers: Handlers, threadId: string, runId: string) {
+    const payload = { userId, threadId, runId };
+    expect(await job({ name: "run.continue", payload })).toBeUndefined();
+    await handlers.wakeRun(payload);
   }
   async function postResult(handlers: Handlers, task: ChannelTask, runId: string) {
     const payload = { userId, taskId: task.id, runId };
@@ -480,7 +489,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     }) });
     expect(response.status).toBe(200);
     expect(await readTask(first)).toMatchObject({ status: "admitted", runId: resumedId });
-    await runOnce(handlers, threadId, resumedId);
+    await resumeOnce(handlers, threadId, resumedId);
     expect((await readSseEvents(response)).at(-1)).toMatchObject({ type: EventType.RUN_FINISHED });
     const done = await postResult(handlers, first, resumedId);
     expect(done).toMatchObject({ status: "completed", runId: resumedId });
@@ -516,7 +525,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     const { runId } = await answered.json() as { runId: string };
     expect(await readTask(task)).toMatchObject({ status: "admitted", runId });
     expect(await (await waiting()).json()).toEqual({ items: [] });
-    await runOnce(handlers, task.executionThreadId!, runId);
+    await resumeOnce(handlers, task.executionThreadId!, runId);
     const done = await postResult(handlers, task, runId);
     expect((await history(channel.id)).at(-1)).toMatchObject({ id: done.resultMessageId, text: "Renamed." });
   });

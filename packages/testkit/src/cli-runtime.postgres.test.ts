@@ -10,6 +10,7 @@ import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
 import { framesOf } from "@ownbot/runner/executor/internal-runtime.ts";
 import { recoverWorkerLeases } from "@ownbot/runner/executor/lease-recovery.ts";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { createAppAuth } from "../../../apps/server/src/auth/app-auth.ts";
 import { parseAuthSettings } from "../../../apps/server/src/auth/settings.ts";
 import { asUser, postRun, runBody, seedActor, signInAs, sseEvents } from "./harness.ts";
@@ -44,7 +45,9 @@ test.skipIf(!enabled).each([
     ...body === undefined ? {} : { method: "POST", body: JSON.stringify(body) },
     headers: { ...asUser(actor), "content-type": "application/json" },
   });
-  const app = () => createApp({ db, auth, durable: false, cliRuntime: () => createCliRuntime({
+  // The computer confirms native file paths stay in the workspace (its openat2 guard).
+  const sandbox = { verifyNativePath: async () => {} } as unknown as SandboxLifecycle;
+  const app = () => createApp({ db, auth, durable: false, sandbox, cliRuntime: () => createCliRuntime({
     provider: "claude",
     async start({ sessionId, tools: { mcp } }) {
       sessions.push(sessionId);

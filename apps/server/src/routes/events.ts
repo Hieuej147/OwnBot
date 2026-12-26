@@ -3,7 +3,7 @@ import { streamSSE } from "hono/streaming";
 import type { LimitStore } from "../services/limit-store.ts";
 import { bindStreamLease, createStreamLimit } from "../http/stream-limits.ts";
 import { logEvent } from "../logging/context.ts";
-import { trackSseConnection } from "@ownbot/runner/logging/sse-metrics.ts";
+import { trackSseConnection } from "@ownbot/runner/metrics/sse-metrics.ts";
 import type { createChangeFeed } from "../services/change-feed.ts";
 
 const PING_MS = 15_000;

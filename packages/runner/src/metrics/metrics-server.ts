@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { PROMETHEUS_CONTENT_TYPE } from "@ownbot/contracts";
 import { renderDatabaseMetrics, renderRunDispatchMetrics } from "@ownbot/db";
-import { logEvent } from "./logger.ts";
+import { logEvent } from "../logging/logger.ts";
 import { renderRunMetrics } from "./run-metrics.ts";
 
 export function readMetricsPort(raw: string | undefined): number | undefined {
