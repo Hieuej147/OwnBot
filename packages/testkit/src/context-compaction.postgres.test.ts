@@ -1,4 +1,3 @@
-import { and, eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
 import { CONTEXT_COMPACTED_EVENT, CONTEXT_USAGE_EVENT, CompactThreadResponseSchema, ThreadHistoryResponseSchema } from "@ownbot/contracts";
