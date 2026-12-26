@@ -90,7 +90,8 @@ async function listenServer(
   const artifactStore = await openArtifactStore(env.artifacts);
   if (!artifactStore) logEvent({ event: "artifact.storage_unavailable" });
   const sandboxScreen = listener && createSandboxScreenService(screenDb, listener.settings, sandbox);
-  const interrupted = await expireInterruptedTeachSessions(handle.db);
+  // Replicas share durable teaching expiry jobs. Starting a peer must not interrupt a live capture.
+  const interrupted = env.artifacts.store === "s3" ? [] : await expireInterruptedTeachSessions(handle.db);
   if (sandboxScreen) {
     await Promise.allSettled(interrupted.map(({ id, userId, botId, leaseId, generation, instance }) =>
       leaseId && generation !== null && instance
@@ -119,11 +120,12 @@ async function listenServer(
     ...(sandboxScreen ? { sandboxScreen } : {}),
   });
   if (!presence.valid()) throw new Error("API service registration expired during startup");
-  if (screen && listener) screen.server.listen(listener.port, "127.0.0.1", () => logEvent({ event: "server.screen_listening", port: listener.port }));
+  const bindAddress = hostname ?? process.env.OWNBOT_API_BIND ?? (process.env.NODE_ENV === "production" ? "127.0.0.1" : undefined);
+  if (screen && listener) screen.server.listen(listener.port, process.env.OWNBOT_API_BIND ?? "127.0.0.1", () => logEvent({ event: "server.screen_listening", port: listener.port }));
 
-  const bindAddress = hostname ?? (process.env.NODE_ENV === "production" ? "127.0.0.1" : undefined);
+  let stopping = false;
   const server = serve({
-    fetch: (request) => presence.valid() ? app.fetch(request) : new Response(null, { status: 503 }),
+    fetch: (request) => !stopping && presence.valid() ? app.fetch(request) : new Response(null, { status: 503 }),
     port: env.port, hostname: bindAddress,
   }, (info) => {
     logEvent({ event: "server.listening", port: info.port });
@@ -133,13 +135,13 @@ async function listenServer(
     publicUrl ? new URL(publicUrl).origin : undefined, computerUpgradeAuth(handle.db, auth, publicUrl));
 
   const closeMetrics = startMetricsServer("api", metricsPort, () => collectApiMetrics(handle.db));
-  let stopping = false;
+  const drainMs = process.env.OWNBOT_API_BIND ? 60_000 : 0;
   const shutdown = (): void => {
     if (stopping) return;
     stopping = true;
     closeComputerSockets();
     const exitCode = presence.valid() ? 0 : 1;
-    void Promise.allSettled([deviceRevocations.unlisten(), screen?.close(), shutdownServer({ server }), closeMetrics?.()])
+    void Promise.allSettled([deviceRevocations.unlisten(), screen?.close(), shutdownServer({ server, drainMs }), closeMetrics?.()])
       .then(() => presence.stop())
       .finally(() => handle.close())
       .finally(() => process.exit(exitCode));

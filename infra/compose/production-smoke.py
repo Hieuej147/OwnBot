@@ -14,7 +14,6 @@ from deployment import (APP_LOGIN, CURL, DOCKER, HERE, HOSTNAME, PRODUCTION, PSQ
                         ProofArguments, ProofError, Target, command, exclusive, execute, https)
 
 
-API = "http://127.0.0.1:3000/health"
 SUPERVISOR = "http://127.0.0.1:4300/health"
 STATUS = ("--output", "/dev/null", "--write-out", "%{http_code}")
 
@@ -49,11 +48,18 @@ def supervisor_ready():
 
 
 def check_container(target, service, template, expected, failure):
-    container = target.run("ps", "--all", "--quiet", service, failure=failure)
-    if not re.fullmatch(r"[a-z0-9-]+", container):
+    containers = target.run("ps", "--all", "--quiet", service, failure=failure).splitlines()
+    if not containers or any(not re.fullmatch(r"[a-f0-9]+", container) for container in containers):
         raise ProofError(failure)
-    if command((*DOCKER, "container", "inspect", "--format", template, container), failure) != expected:
+    status = command((*DOCKER, "container", "inspect", "--format", template, *containers), failure)
+    if status.splitlines() != [expected] * len(containers):
         raise ProofError(failure)
+
+
+def api_status(target):
+    return target.run("exec", "-T", "api", "node", "-e",
+                      "fetch('http://127.0.0.1:3000/health').then(r=>console.log(r.status))",
+                      failure="API container health probe failed.", timeout=7)
 
 
 def check_process_identity(target, service, expected):
@@ -138,7 +144,9 @@ def check_screen(host):
 def check_running(target, app_host, timeout, *, computers):
     check_container(target, "migrate", "{{.State.Status}}:{{.State.ExitCode}}", "exited:0",
                     "The migration container did not exit successfully.")
-    wait_for(lambda: probe_status((*CURL, *STATUS, API), "200"), timeout, "API health did not return 200.")
+    wait_for(lambda: api_status(target) == "200", timeout, "API health did not return 200.")
+    check_container(target, "api", "{{.State.Status}}:{{.State.Health.Status}}", "running:healthy",
+                    "An API replica did not report healthy.")
     check_container(target, "worker", "{{.State.Status}}:{{.State.Health.Status}}", "running:healthy",
                     "The worker did not report a healthy heartbeat.")
     if computers:
@@ -150,7 +158,7 @@ def check_running(target, app_host, timeout, *, computers):
 
 
 def prove(target, app_host, timeout):
-    target.check_fresh([80, 443, 3000, 4300, 4301, 15432])
+    target.check_fresh([80, 443, 4300, 15432])
     try:
         target.run(*UP, "--wait-timeout", str(timeout), failure="Compose startup failed. Inspect migration and service readiness on staging.")
         check_running(target, app_host, timeout, computers=True)
@@ -160,10 +168,10 @@ def prove(target, app_host, timeout):
         print("Verified Caddy HTTPS, the SSE ready frame and the WebSocket Upgrade route.")
 
         target.run("stop", "postgres", failure="Could not stop staging Postgres.")
-        wait_for(lambda: probe_status((*CURL, *STATUS, API), "503"), timeout,
+        wait_for(lambda: api_status(target) == "503", timeout,
                  "API health did not return 503 with Postgres stopped.")
         target.run("start", "--wait", "--wait-timeout", str(timeout), "postgres", failure="Could not restart staging Postgres.")
-        wait_for(lambda: probe_status((*CURL, *STATUS, API), "200"), timeout,
+        wait_for(lambda: api_status(target) == "200", timeout,
                  "API health did not recover to 200 after Postgres restarted.")
         print("Verified API health 503 during the Postgres outage and 200 after recovery.")
     finally:

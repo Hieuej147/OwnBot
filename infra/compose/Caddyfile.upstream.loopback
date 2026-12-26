@@ -1,0 +1,3 @@
+(api_upstream) {
+	to 127.0.0.1:{args[0]}
+}

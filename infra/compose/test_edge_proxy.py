@@ -53,7 +53,7 @@ class EdgeProxyTests(unittest.TestCase):
     def test_one_range_list_feeds_trust_and_peer_matching(self):
         config = (HERE / "Caddyfile").read_text()
         self.assertIn("trusted_proxies static {args[:]}", config)
-        self.assertEqual(config.count("remote_ip 127.0.0.0/8 ::1 {args[:]}"), 2)
+        self.assertEqual(config.count("remote_ip 127.0.0.0/8 ::1 {$OWNBOT_EDGE_LOCAL_PEERS:127.0.0.1} {args[:]}"), 2)
         self.assertIn("client_ip_headers CF-Connecting-IP", config)
         self.assertIn("trusted_proxies_strict", config)
         cidr = r"(?<!\S)[\da-fA-F:.]+/\d+(?!\S)"

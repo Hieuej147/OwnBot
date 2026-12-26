@@ -7,8 +7,8 @@ Run the production Compose stack on a trusted Linux host. The stack serves the w
 | Requirement | What to prepare |
 | --- | --- |
 | VPS | Use Ubuntu 24.04 LTS on x86_64 with at least 4 vCPU, 8 GB RAM, and 80 GB disk. Allow extra disk space for computer images and backups. |
-| Docker Engine and Compose | Use a Linux amd64 host with access to the release images and the local Docker socket. The published on-host deployment uses Linux host networking for the app and edge services. |
-| DNS and HTTPS | Point a hostname such as `bot.example.com` at the host. Allow inbound TCP 80 and 443 for Caddy. Reserve host ports 3000 and 15432 for loopback. With computers, also reserve 4300 and 4301. |
+| Docker Engine and Compose | Use a Linux amd64 host with access to the release images and the local Docker socket. Use Docker Engine 28 or newer and Compose. The API and Caddy use a private application bridge. |
+| DNS and HTTPS | Point a hostname such as `bot.example.com` at the host. Allow inbound TCP 80 and 443 for Caddy, plus UDP 443 for HTTP/3 if needed. Reserve host loopback port 15432 for Postgres and port 4300 when using computers. See the [Docker firewall guidance](../infra/compose/README.md#pull-and-start). |
 | Identity provider | Register an OAuth or OpenID Connect application and know the verified email of the initial owner. |
 | Release | Use a successful publish run, its manifest, and a checkout of the same tag. |
 | Storage | Provide space for Postgres, file artifacts, Caddy data, and computer volumes if enabled. Keep backups off the host. |
@@ -80,11 +80,11 @@ To go back, reopen ports 80 and 443 to direct traffic if you restricted them. Se
 
 ## Upgrade
 
-On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, pulls the pinned images, takes a quiesced backup, and lets Compose run the migration before application startup. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
+On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, pulls the pinned images, takes a pre-update backup, and runs migrations before starting new replicas. S3-enabled releases with bridge support roll one API or worker at a time. Older releases and single-replica local storage use a maintenance window. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
 
 See the [updater's wait and apply options](../infra/compose/README.md#update-with-the-host-command) and the [notice for queued messages](troubleshooting.md#a-run-or-routine-appears-stuck).
 
-For a rolling upgrade across the interactive dispatch migration, apply the migration and bring up a new worker before switching the API. Existing queued jobs continue through Graphile.
+To increase API and worker capacity on one host, use the [Compose replica settings](configuration.md#size-the-production-compose-stack) and [connection budget](../infra/compose/README.md#scale-api-and-worker-replicas).
 
 For a manual upgrade or a custom Compose deployment, follow these steps.
 

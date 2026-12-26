@@ -53,6 +53,8 @@ curl -fsS https://bot.example.com/health
 
 Substitute your configured hostname in the health request. Check the successful migration exit and service health in Compose. Watch startup with `c logs --tail 100 postgres migrate api worker caddy`. For the overlay, also inspect `c logs --tail 100 supervisor`.
 
+Caddy publishes TCP 80/443 and UDP 443 for HTTP/3. On Docker Engine with the iptables backend, filter published traffic in the provider firewall or the `DOCKER-USER` chain. Host INPUT rules alone may miss Docker-forwarded traffic. Use Docker Engine 28 or newer for localhost-only Postgres publishing. Keep the application bridge private, and set `OWNBOT_APP_SUBNET`, `OWNBOT_EDGE_IP`, and `OWNBOT_EDGE_GATEWAY` together if the default subnet conflicts. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
+
 Install the [host firewall rules](../../docs/computers.md#install-the-host-firewall) before enabling Web access on a computer.
 
 ## Enable the Cloudflare proxy
@@ -60,7 +62,7 @@ Install the [host firewall rules](../../docs/computers.md#install-the-host-firew
 1. Deploy [directly](#pull-and-start) with the DNS record set to **DNS only**. Verify the public HTTPS health check first so Caddy has a valid certificate.
 2. Set `OWNBOT_EDGE_PROXY=cloudflare` in `infra/compose/.env`. Run `c up -d --no-deps caddy` and check `c ps caddy`. Compose recreates Caddy with the new value.
 3. Turn on the orange cloud for the DNS record as soon as Caddy starts. This order lets Caddy recognize visitors' addresses as soon as Cloudflare sends traffic. Direct visitors may be refused while cached DNS answers expire.
-4. Choose **Full (strict)** TLS in Cloudflare. Leave port 80 open to Cloudflare and let `/.well-known/acme-challenge/*` pass through without caching, redirects, or challenges. Caddy handles HTTP-01 before applying the application allowlist.
+4. Choose **Full (strict)** TLS in Cloudflare. Leave port 80 open to Cloudflare and let `/.well-known/acme-challenge/*` pass through without caching, redirects, or challenges. Caddy also accepts host-local probes through the application bridge gateway. Caddy handles HTTP-01 before applying the application allowlist.
 5. Verify `curl -fsS https://bot.example.com/health` from outside the host, then try sign-in, chat, live updates, and a screen and terminal if computers are enabled. The host health timer and live smoke check use loopback in either mode.
 
 Cloudflare decrypts traffic and can see its content. The free plan limits request bodies to 100 MB. Keep caching and bot challenges off for `/api` and `/api/*` because the mobile app needs raw API responses. Idle chat streams send comments every 15 seconds. Screen and terminal WebSockets send pings every 30 seconds. See the [self-hosting guide](../../docs/self-hosting.md#put-cloudflare-in-front-of-ownbot) for verification details.
@@ -80,15 +82,24 @@ python3 -B infra/compose/edge-proxy-smoke.py --edge-image ownbot-local-edge:dev
 | --- | --- |
 | `postgres` | Pinned pgvector Postgres 16 image. Port `5432` in the service, mapped to `127.0.0.1:15432` on the host. |
 | `migrate` | App image, one-shot migration process. Waits for healthy Postgres. |
-| `api` | App image, loopback port `3000`. With computers, the same process starts the screen relay on loopback port `4301`. |
+| `api` | App image, private bridge port `3000`. With computers, the same process serves the screen relay on private port `4301`. |
 | `worker` | App image, background jobs and routines. Its health check reads worker status. |
-| `caddy` | Edge image. Serves HTTP and HTTPS on ports `80` and `443`. |
+| `api-discovery` | App image. Probes `/health` for each API and returns healthy addresses over private DNS. |
+| `caddy` | Edge image. Publishes HTTP and HTTPS, and serves signed desktop requests on a private listener on port `8080`. |
 | `model-gateway` | Opt-in computer overlay service. Listens on the private Unix socket shared with host services. [Setup](../../apps/model-gateway/README.md) |
 | `supervisor` | Supervisor image, loopback port `4300`. Present with the computer overlay. |
 | `garage` | Optional Garage v2.3.0, S3 port `3900` on the internal object-storage network. |
 | `pitr` | Optional WAL-G sidecar on the Postgres image. Uploads archived WAL and takes base backups. No listener. [Setup](#point-in-time-recovery) |
 
-The [Caddyfile](Caddyfile) serves the built frontend and routes API traffic and screen traffic to their loopback ports. The Docker socket is mounted only in the supervisor. App services and Caddy use bounded Docker log rotation.
+The [Caddyfile](Caddyfile) serves the built frontend and routes API and screen traffic to healthy replicas with least-connections balancing. Caddy flushes SSE as it arrives and upgrades WebSockets on the same public origin. The API trusts client-address headers from Caddy's configured bridge IP. If you set `TRUSTED_PROXIES` explicitly on an earlier release, update it to trust the edge's bridge address. Update any host-loopback database, Desktop API, or remote-agent URL overrides to addresses that the app containers can reach.
+
+The supervisor keeps its host loopback listener. A private Unix socket carries its HTTP and WebSocket traffic to per-container loopback listeners in the API and worker. Only the supervisor mounts the Docker socket. The model gateway keeps its separate socket and credential volumes. App services and Caddy use bounded Docker log rotation.
+
+## Scale API and worker replicas
+
+Both counts default to one. On a fresh S3-enabled deployment, set `OWNBOT_API_REPLICAS=3` and `OWNBOT_WORKER_REPLICAS=2` in the Compose environment, then run `c up -d --wait` and `c ps api worker`. On an existing deployment, finish switching to S3 storage before increasing the API count. All replicas use the same database, artifact bucket, secrets key, and image version. Each API advertises its own private bridge address for authenticated Desktop socket forwarding.
+
+Budget `(OWNBOT_API_REPLICAS + OWNBOT_WORKER_REPLICAS) × DB_POOL_MAX` connections against Postgres `max_connections`. Leave room for one LISTEN connection per process, four Graphile connections and one health probe per worker, migration and admin connections, the optional model gateway, and an extra replica during updates. The bundled Postgres defaults to 100 connections, adjustable through `OWNBOT_POSTGRES_MAX_CONNECTIONS`. Apply Postgres changes in a maintenance window and keep its memory and PID limits in mind. Sample 3 API and 2 worker settings at the default pool size need 65 application connections at steady state before migration, gateway, and admin headroom.
 
 ## Database connections and internal metrics
 
@@ -96,11 +107,11 @@ API and worker DML pools each default to 10 connections. Set `DB_POOL_MAX` to ch
 
 `ARTIFACT_STORE` defaults to `local`. Postgres tracks API and worker instances by heartbeat, including the app image digest as the version. Concurrent APIs on the same database require `ARTIFACT_STORE=s3` on every API. Give every API and worker the same bucket. A clean shutdown releases its registration. After an abrupt exit, allow up to 30 seconds for the old heartbeat to expire.
 
-Set `API_METRICS_PORT=9430` and `WORKER_METRICS_PORT=9431` in the Compose environment to enable loopback scrapes for those services. Scrape `http://127.0.0.1:9430/metrics` and `http://127.0.0.1:9431/metrics` from the host. The optional supervisor reports its computer count and RSS at `http://127.0.0.1:4300/metrics`. Leave these listeners on host loopback. Caddy returns 404 for public requests to `/metrics`. See [Measure local capacity](../../docs/development.md#measure-local-capacity) for timing definitions and the fake-provider harness.
+Set `API_METRICS_PORT=9430` and `WORKER_METRICS_PORT=9431` to enable metrics on each container's loopback. From the host, use `c ps --quiet api worker` to find the containers. Scrape each one with `docker exec <container-id> node -e "fetch('http://127.0.0.1:9430/metrics').then(r=>r.text()).then(console.log)"`, using port 9431 for workers. The supervisor still reports its computer count and RSS at host loopback `http://127.0.0.1:4300/metrics`. Caddy returns 404 for public requests to `/metrics`. See [Measure local capacity](../../docs/development.md#measure-local-capacity) for timing definitions.
 
 ## Run Garage for artifact storage
 
-Use the `c` function above from the checkout root. In the protected Compose environment file, set `GARAGE_RPC_SECRET` to a unique value generated by `openssl rand -hex 32`. The profile uses a single node with a persistent volume and no published ports. The host-networked API and worker reach the S3 listener at its Docker bridge IP on the same Linux host. If the default subnet overlaps an existing network, set `OWNBOT_GARAGE_SUBNET` and `OWNBOT_GARAGE_IP` together and use the new address in `S3_ENDPOINT`.
+Use the `c` function above from the checkout root. In the protected Compose environment file, set `GARAGE_RPC_SECRET` to a unique value generated by `openssl rand -hex 32`. The profile uses a single node with a persistent volume and no published ports. The API and worker reach the S3 listener on the private object-storage bridge. If the default subnet overlaps an existing network, set `OWNBOT_GARAGE_SUBNET` and `OWNBOT_GARAGE_IP` together and use the new address in `S3_ENDPOINT`.
 
 Start Garage and provision the private bucket. The key creation command writes its secret to a protected file. Copy the key ID and secret into the Compose environment using a private editor, then remove the temporary file.
 
@@ -225,13 +236,15 @@ Check the application before you remove `ownbot-production_postgres_before_resto
 bash infra/compose/pitr-drill.sh
 ```
 
-## Postgres and Caddy limits
+## Container limits
 
 Both containers use `no-new-privileges`, read-only root filesystems, and dedicated tmpfs mounts. Postgres uses the image's `postgres` user and drops all capabilities. Caddy starts through a launcher that changes to UID and GID 10001 and runs Caddy with only `NET_BIND_SERVICE`. The launcher uses `SETUID` and `SETGID` during the identity change.
 
 | Service | PID limit | Memory limit | Writable paths |
 | --- | --- | --- | --- |
 | Postgres | 256 | 1 GiB, overridden by `OWNBOT_POSTGRES_MEMORY_LIMIT` | Named volume at `/var/lib/postgresql/data`, tmpfs at `/var/run/postgresql` and `/tmp` |
+| API | Docker default | Unlimited, overridden by `OWNBOT_API_MEMORY_LIMIT` | Shared artifacts volume and `/tmp` |
+| Worker | Docker default | Unlimited, overridden by `OWNBOT_WORKER_MEMORY_LIMIT` | Shared artifacts volume and `/tmp` |
 | Caddy | 128 | 256 MiB, overridden by `OWNBOT_CADDY_MEMORY_LIMIT` | Named volume at `/data`, tmpfs at `/config` and `/tmp` |
 
 ### Prepare an existing Caddy volume
@@ -297,7 +310,7 @@ The health check defaults to a 36-hour backup freshness window. Set an executabl
 
 The updater supports the standard `ownbot-production` Compose project on the local Docker daemon. It expects a clean matching checkout at `/srv/ownbot`, a running deployment, the current `release-manifest.txt` at the checkout root, and backup settings in `/etc/ownbot/backup.env`. Keep the full set of cached images available for rollback. Cloud-init prepares these paths and installs the service and timer.
 
-Check for the highest stable release with a public manifest, then read its migration notes before applying. Plan a maintenance window for the quiesced backup and migration.
+Check for the highest stable release with a public manifest, then read its migration notes before applying. Plan a maintenance window for the first upgrade to the bridge deployment or if you use a single API and worker with local storage.
 
 ```bash
 sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py check
@@ -306,9 +319,13 @@ sudo systemd-run --wait --pty --collect -p User=ownbot -p SupplementaryGroups=do
   /usr/bin/python3 -B /srv/ownbot/infra/updater/update.py apply
 ```
 
-Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest before the quiesced backup, so a failed download leaves the running release untouched. An interrupted pull is retried up to four times and resumes from the layers already downloaded. The final error includes Docker's reason without signed URL parameters. It then checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
+Append a specific newer `vMAJOR.MINOR.PATCH` to `check` or `apply` to select it. The updater verifies that all five registry version tags resolve to the manifest digests. Before applying, it also checks the source tag against the manifest commit. It pulls by digest before the backup, so a failed download leaves the running release untouched. An interrupted pull is retried up to four times and resumes from the layers already downloaded. The final error includes Docker's reason without signed URL parameters. It then checks the migration, service readiness, and HTTPS with [the live smoke check](production-smoke.py). On failure it restores the previous manifest and starts the previous images from the local cache. If rollback was interrupted or failed, rerun it after resolving the reported issue.
 
-After the pull, `apply` pauses job pickup and gives active runs up to 30 minutes to finish. At an interactive terminal you can wait another 30 minutes, update immediately, or cancel. A manual apply without a terminal cancels if runs are still active at the deadline. `apply --now` pauses pickup and proceeds immediately. The update holds the drain through the backup and the release switch. If the running release or worker cannot wait for active runs, the updater can proceed after the pull.
+On the maintenance path, `apply` pauses job pickup and gives active runs up to 30 minutes to finish. At an interactive terminal you can wait another 30 minutes, update immediately, or cancel. A manual apply without a terminal cancels if runs are still active at the deadline. `apply --now` pauses pickup and proceeds immediately. The update holds the drain through the backup and the release switch. If the running release or worker cannot wait for active runs, the updater can proceed after the pull.
+
+With S3 on compatible bridge releases, the updater takes an online pre-update backup, checks Postgres connection headroom, and applies migrations before replacing replicas. It checks available RAM before each surge. It uses the memory limit when set, or the old replica's measured working set, and leaves a 256 MiB reserve. It starts a replacement, verifies that specific replica is healthy, and drains the old one before moving to the next. Workers stop claiming work and keep renewing existing run leases until their runs finish. The API stops accepting requests and gives its SSE tails up to 60 seconds to finish. Longer tails resume from their stored cursor on another replica.
+
+With multiple workers and local storage, the workers roll in the same way and the singleton API restarts in place. When computers are enabled, the updater waits for active runs before restarting the supervisor and model gateway. A Caddy image change can briefly interrupt HTTPS and WebSockets while the singleton edge restarts. Replica counts must stay the same during an update. Check that the previous release supports the migrated database schema.
 
 ```bash
 sudo -u ownbot -H python3 -B /srv/ownbot/infra/updater/update.py rollback
@@ -327,3 +344,14 @@ sudo systemctl enable --now ownbot-update.timer
 The timer reports verified releases through the existing alert command and journal. To let it apply updates, set `OWNBOT_UPDATE_AUTO_APPLY=1` in `/etc/ownbot/backup.env`. Automatic apply releases the drain and defers the update to the next check if runs are still active after 30 minutes. Use notification mode when upgrades require advance migration review. View results with `sudo journalctl -u ownbot-update.service`.
 
 The app image includes `node apps/server/src/scripts/host-drain.ts`. `status` prints JSON with the active-run count and drain state. `begin --reason backup|update --wait <seconds>` prints the count when it changes and leaves the drain set. It exits `0` when runs finish, `3` when the wait expires with runs remaining, `4` when active runs remain and no worker is ready, or `5` if ownership cannot be established or is lost. `end` is idempotent. Automation supplies the same `--owner <uuid>` to `begin` and `end`. A drain expires automatically, allowing queued work to resume if the maintenance script exits unexpectedly.
+
+## Verify a replica rollout on a disposable host
+
+Cache the Postgres image and the app and edge images from a manifest that includes replica support. From the checkout root, run the opt-in proof on a Docker host with no production resources.
+
+```bash
+SANDBOX_TEST_RUNTIME=runc python3 -B infra/compose/replica-smoke.py \
+  --project ownbot-replica-smoke --manifest release-manifest.txt
+```
+
+The proof uses isolated Postgres, synthetic credentials, and a fake AG-UI agent. It checks that three concurrent SSE runs land on three different APIs, holds fake-agent runs through API and worker drains, verifies the original streams and persisted event order, and checks that every replica was replaced. It removes the test project and its volumes on exit.

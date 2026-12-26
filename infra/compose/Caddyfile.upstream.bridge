@@ -1,0 +1,17 @@
+(api_upstream) {
+	dynamic a api. {args[0]} {
+		resolvers udp/api-discovery:5353
+		refresh 1s
+		dial_timeout 1s
+		versions ipv4
+	}
+	lb_policy least_conn
+	lb_try_duration 3s
+	fail_duration 3s
+	max_fails 1
+	# SSE flushes on every write. Keep streamed uploads and upgrades free of a response deadline.
+	transport http {
+		dial_timeout 1s
+	}
+	stream_close_delay 60s
+}

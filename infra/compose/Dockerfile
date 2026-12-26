@@ -48,8 +48,9 @@ COPY packages/runner/src/ packages/runner/src/
 COPY packages/db/src/ packages/db/src/
 COPY packages/db/drizzle/ packages/db/drizzle/
 COPY packages/db/builtin-catalog/ packages/db/builtin-catalog/
+COPY infra/compose/api-discovery.mjs infra/compose/supervisor-tunnel.mjs infra/compose/
 COPY THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model
+RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model /run/ownbot-supervisor
 USER node
 CMD ["node", "apps/server/src/index.ts"]
 
@@ -74,7 +75,7 @@ ENV HOME=/data
 RUN mkdir -p /data/caddy && chown 10001:10001 /data /config /data/caddy && chmod 0700 /data
 COPY --from=edge-launcher /usr/local/bin/ownbot-caddy-start /usr/local/bin/ownbot-caddy-start
 COPY --from=web-build /app/apps/web/dist/ /srv/
-COPY infra/compose/Caddyfile infra/compose/Caddyfile.direct infra/compose/Caddyfile.cloudflare /etc/caddy/
+COPY infra/compose/Caddyfile infra/compose/Caddyfile.direct infra/compose/Caddyfile.cloudflare infra/compose/Caddyfile.upstream.* infra/compose/Caddyfile.internal.* /etc/caddy/
 COPY --chmod=0755 infra/compose/caddy-entrypoint.sh /usr/local/bin/ownbot-caddy-entrypoint
 ENTRYPOINT ["/usr/local/bin/ownbot-caddy-entrypoint"]
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

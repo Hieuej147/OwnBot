@@ -1,3 +1,4 @@
+import { rmSync, writeFileSync } from "node:fs";
 import { createHttpUserComputerGateway } from "./user-computer-gateway.ts";
 import { pathToFileURL } from "node:url";
 import { openArtifactStore, PROVIDER_SESSIONS, createMessagingSurface, createComposioClient, createBackgroundJobPool, createMemoryEmbedder, createPostgresReconciliationLeadership, createSecretStore, GraphileJobPublisher, GraphileJobWorkerHost } from "@ownbot/adapters";
@@ -110,9 +111,11 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
   let presence: Awaited<ReturnType<typeof startServicePresence>> | undefined;
   let closeMetrics: ReturnType<typeof startMetricsServer>;
   let stopping: Promise<void> | undefined;
-  function shutdown(): Promise<void> {
+  const readyFile = process.env.OWNBOT_WORKER_READY_FILE;
+  function shutdown(drain = false): Promise<void> {
     return stopping ??= (async () => {
-      await lifecycle.stop();
+      if (readyFile) rmSync(readyFile, { force: true });
+      await lifecycle.stop(drain);
       await closeMetrics?.();
       await presence?.stop();
       await publisher.close();
@@ -127,8 +130,10 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     });
     process.on("SIGINT", () => { void shutdown(); });
     process.on("SIGTERM", () => { void shutdown(); });
+    process.on("SIGUSR2", () => { void shutdown(true); });
     closeMetrics = startMetricsServer("worker", metricsPort);
     await lifecycle.start();
+    if (readyFile && !stopping) writeFileSync(readyFile, workerId, { mode: 0o600 });
   } catch (error) { failed = true; await shutdown(); throw error; }
   if (stopping) return;
   logEvent({ event: "worker.ready" });

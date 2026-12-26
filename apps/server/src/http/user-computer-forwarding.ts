@@ -1,4 +1,5 @@
 import { BlockList, isIP, SocketAddress } from "node:net";
+import { networkInterfaces } from "node:os";
 import {
   fileTransferIdle, USER_COMPUTER_FORWARD_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES,
   UserComputerForwardRequestSchema, UserComputerFrameSchema,
@@ -32,9 +33,26 @@ function privateOrigin(value: string) {
   return url.origin;
 }
 
+function bridgeOrigin(subnet: string, port: string) {
+  const [network, prefix, extra] = subnet.split("/");
+  if (!network || isIP(network) !== 4 || !prefix || !/^\d+$/.test(prefix) || Number(prefix) > 32 || extra !== undefined) {
+    throw new Error("OWNBOT_DESKTOP_FORWARD_SUBNET must be an IPv4 CIDR");
+  }
+  const range = new BlockList();
+  range.addSubnet(network, Number(prefix));
+  const addresses = Object.values(networkInterfaces()).flat().filter((entry) =>
+    entry?.family === "IPv4" && !entry.internal && range.check(entry.address));
+  if (addresses.length !== 1 || !addresses[0]) {
+    throw new Error("The API must have one address on OWNBOT_DESKTOP_FORWARD_SUBNET");
+  }
+  return `http://${addresses[0].address}:${port}`;
+}
+
 export function readComputerForwarding(source: NodeJS.ProcessEnv) {
-  const key = source.USER_DEVICE_FORWARD_SECRET;
-  const configured = source.USER_DEVICE_FORWARD_ORIGIN?.trim();
+  const subnet = source.OWNBOT_DESKTOP_FORWARD_SUBNET;
+  const key = source.USER_DEVICE_FORWARD_SECRET ?? (subnet ? source.OWNBOT_SECRETS_KEY : undefined);
+  const configured = source.USER_DEVICE_FORWARD_ORIGIN?.trim() ||
+    (subnet ? bridgeOrigin(subnet, source.PORT ?? "3000") : undefined);
   if (!configured && !key) return;
   const origin = configured && privateOrigin(configured);
   if (!origin) throw new Error("USER_DEVICE_FORWARD_ORIGIN must be an HTTP(S) origin with a private or loopback IP address");

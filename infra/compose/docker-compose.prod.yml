@@ -1,5 +1,5 @@
 # Adapted Caddy resource limits from rakazo/infra/compose/docker-compose.prod.yml.
-# OwnBot retains host networking and drops Caddy's startup privileges in the edge image.
+# The edge image drops Caddy's startup privileges. Only Caddy publishes public ports.
 name: ownbot-production
 
 x-logs: &logs
@@ -8,11 +8,11 @@ x-logs: &logs
     max-size: 10m
     max-file: "5"
 
-x-db-url: &db-url postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}@127.0.0.1:15432/ownbot
+x-db-url: &db-url postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}@postgres:5432/ownbot
 
 x-app-env: &app-env
   DATABASE_URL: *db-url
-  DB_POOL_MAX:
+  DB_POOL_MAX: ${DB_POOL_MAX:-10}
   REALTIME_DATABASE_URL:
   ARTIFACT_STORE:
   S3_ENDPOINT:
@@ -77,7 +77,6 @@ x-app-env: &app-env
 x-app: &app
   image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-app@${OWNBOT_APP_DIGEST:?Set OWNBOT_APP_DIGEST}
   pull_policy: missing
-  network_mode: host
   logging: *logs
   init: true
   cap_drop: [ALL]
@@ -89,6 +88,7 @@ x-running-app: &running-app
   <<: *app
   restart: unless-stopped
   stop_grace_period: 90s
+  networks: [application, database, object_storage]
   volumes:
     - artifacts:/data/artifacts
   depends_on:
@@ -218,6 +218,8 @@ services:
     command:
       - postgres
       - -c
+      - max_connections=${OWNBOT_POSTGRES_MAX_CONNECTIONS:-100}
+      - -c
       - archive_mode=${OWNBOT_PITR_ARCHIVE:-off}
       - -c
       - archive_command=/opt/ownbot-pitr/archive-wal.sh %p %f
@@ -241,6 +243,7 @@ services:
     <<: *app
     command: [node, packages/db/src/migrate-production.ts]
     restart: "no"
+    networks: [database]
     environment:
       DATABASE_URL: *db-url
     depends_on:
@@ -249,15 +252,20 @@ services:
 
   api:
     <<: *running-app
+    scale: ${OWNBOT_API_REPLICAS:-1}
+    mem_limit: ${OWNBOT_API_MEMORY_LIMIT:-0}
     environment:
       <<: *app-env
       PORT: "3000"
+      OWNBOT_API_BIND: 0.0.0.0
+      OWNBOT_DESKTOP_FORWARD_SUBNET: ${OWNBOT_APP_SUBNET:-172.30.92.0/24}
+      USER_DEVICE_FORWARD_SECRET:
       METRICS_PORT: ${API_METRICS_PORT:-}
       OWNBOT_SINGLE_USER: "false"
       BETTER_AUTH_URL: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
       TRUSTED_ORIGINS: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET}
-      TRUSTED_PROXIES:
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-${OWNBOT_EDGE_IP:-172.30.92.10}}
       CLIENT_IP_HEADER:
       SIGNIN_ALLOWED_EMAIL_DOMAINS:
       GOOGLE_OAUTH_CLIENT_ID:
@@ -282,14 +290,14 @@ services:
 
   worker:
     <<: *running-app
+    scale: ${OWNBOT_WORKER_REPLICAS:-1}
+    mem_limit: ${OWNBOT_WORKER_MEMORY_LIMIT:-0}
     command: [node, apps/worker/src/index.ts]
-    # The API uses host networking and binds to loopback.
-    extra_hosts:
-      - "api:127.0.0.1"
     environment:
       <<: *app-env
       METRICS_PORT: ${WORKER_METRICS_PORT:-}
-      OWNBOT_COMPUTER_API_URL: ${OWNBOT_COMPUTER_API_URL:-http://api:3000}
+      OWNBOT_WORKER_READY_FILE: /tmp/ownbot-worker-id
+      OWNBOT_COMPUTER_API_URL: ${OWNBOT_COMPUTER_API_URL:-http://caddy:8080}
       AUDIT_RETENTION_DAYS:
       EVENT_DELTA_RETENTION_DAYS:
       ROUTINE_DIGEST_UTC_HOUR:
@@ -301,10 +309,23 @@ services:
       retries: 12
       start_period: 15s
 
+  api-discovery:
+    <<: *app
+    command: [node, infra/compose/api-discovery.mjs]
+    restart: unless-stopped
+    networks: [application]
+    mem_limit: 128m
+
   caddy:
     image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-edge@${OWNBOT_EDGE_DIGEST:?Set OWNBOT_EDGE_DIGEST}
     pull_policy: missing
-    network_mode: host
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    networks:
+      application:
+        ipv4_address: ${OWNBOT_EDGE_IP:-172.30.92.10}
     restart: unless-stopped
     logging: *logs
     security_opt: [no-new-privileges:true]
@@ -320,13 +341,23 @@ services:
     environment:
       OWNBOT_HOST: ${OWNBOT_HOST:?Set OWNBOT_HOST}
       OWNBOT_EDGE_PROXY: ${OWNBOT_EDGE_PROXY:-direct}
+      OWNBOT_EDGE_UPSTREAM: bridge
+      OWNBOT_EDGE_LOCAL_PEERS: ${OWNBOT_EDGE_GATEWAY:-172.30.92.1}
     volumes:
       - caddy_data:/data
     depends_on:
+      api-discovery:
+        condition: service_started
       api:
         condition: service_healthy
 
 networks:
+  application:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: ${OWNBOT_APP_SUBNET:-172.30.92.0/24}
+          gateway: ${OWNBOT_EDGE_GATEWAY:-172.30.92.1}
   database:
   object_storage:
     internal: true

@@ -92,7 +92,7 @@ phase='service quiescence'
 running_services() {
   # Keep the object store reachable for the encrypted snapshot upload.
   docker container ls --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}' |
-    sed '/^garage$/d'
+    awk '$0 != "garage" && !seen[$0]++'
 }
 running=$(running_services)
 if $quiesce; then
@@ -103,11 +103,12 @@ if $quiesce; then
   active=()
   while IFS= read -r service; do
     case "$service" in
-      caddy|api|worker) active+=("$service") ;;
+      caddy|api|worker|api-discovery) active+=("$service") ;;
       supervisor)
         active+=("$service")
         stack+=(-f "$root/infra/compose/docker-compose.computers.yml")
         ;;
+      model-gateway) active+=("$service") ;;
       postgres|'') ;;
       *) printf '%s\n' 'An unexpected Compose service is running.' >&2; exit 1 ;;
     esac

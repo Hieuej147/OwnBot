@@ -324,9 +324,19 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
       await deps.host.start(handlers);
       recoveryTimer = setInterval(() => { void recover().catch(reportRecoveryFailure); }, 5_000);
     },
-    async stop() {
+    async stop(drain = false) {
       stopping = true;
       if (recoveryTimer) clearInterval(recoveryTimer);
+      if (drain) {
+        try {
+          const [host] = await Promise.allSettled([deps.host.stop(), ...interactive.values()]);
+          if (host?.status === "rejected") throw host.reason;
+        } finally {
+          await recovering;
+          await subscription?.unlisten();
+        }
+        return;
+      }
       const graceMs = env.runLimits.shutdownGraceMs;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

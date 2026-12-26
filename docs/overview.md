@@ -247,7 +247,7 @@ Approval records preserve the call being approved. A reply can authorize the sto
 
 ### Divide host and computer responsibilities
 
-The API and worker talk to the supervisor over loopback. The supervisor owns access to the Docker socket. The computer receives only its operation credentials and scoped mounts. The runtime has a read-only root filesystem, resource ceilings, and writable workspace and profile volumes.
+The API and worker talk to the supervisor over loopback. Production Compose relays those connections over a private Unix socket to the supervisor on the host. The supervisor owns access to the Docker socket. The computer receives only its operation credentials and scoped mounts. The runtime has a read-only root filesystem, resource ceilings, and writable workspace and profile volumes.
 
 A screen capability binds a computer generation, scope, and expiry. The API checks authorization for the current computer. The relay and supervisor validate the capability and connection target. Control sessions support input. A view session only renders the live screen. A replacement invalidates older-generation capabilities.
 
@@ -282,7 +282,7 @@ Both computer network modes keep private network and host destinations out of re
 | App integrations | Set exact endpoints and the required credentials for each service. |
 | Agent or model endpoint | Use the remote agent credential for the agent connection. The agent supplies its own model credentials. |
 
-Public deployment keeps the browser at the edge and the internal listeners on loopback. Production uses a configured identity provider. The development single-user mode is intended for a trusted machine.
+Public deployment keeps the browser at the edge and the internal listeners on private bridges, private sockets, or loopback. Production uses a configured identity provider. The development single-user mode is intended for a trusted machine.
 
 ## Package dependency direction
 

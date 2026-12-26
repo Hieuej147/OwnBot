@@ -9,8 +9,10 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
 | `DATABASE_URL` | Required. Development template uses `postgres://postgres:postgres@localhost:5432/ownbot_dev`. | Postgres connection URL. Give the API, worker, and migration command the same database. See [development setup](development.md#start-the-stack) for database creation. |
+| `DB_POOL_MAX` | `10` | Positive integer. DML connections per API or worker process. |
+| `REALTIME_DATABASE_URL` | `DATABASE_URL` | Direct or session-capable Postgres URL for LISTEN. It must point to the same database. |
 | `PORT` | `3000` | API listener port. Vite uses the same value to proxy `/api`. |
-| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that handles desktop computer requests. Production Compose sets `http://api:3000` and maps `api` to loopback for host networking. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
+| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that handles desktop computer requests. Production Compose uses the private Caddy listener at `http://caddy:8080`. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
 | `LIMIT_STORE` | `postgres` | Shares authenticated member request counters and SSE leases across APIs using the same database. Supports `postgres`. |
 | `USER_DEVICE_FORWARD_ORIGIN` | Unset | Per-API HTTP(S) origin with a loopback or private IP literal and an optional port. It must lead directly to this API instance over the private network. |
 | `USER_DEVICE_FORWARD_SECRET` | Unset | Shared forwarding secret of at least 32 characters. Set the same value on every API when using forwarding. |
@@ -30,11 +32,24 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `ROUTINE_DIGEST_UTC_HOUR` | `8` (08:00 UTC). | Set a whole hour from 0 to 23 in the worker environment. Routines that report a digest appear in a single daily notification per bot. |
 | `LOG_COLOR` | Auto | `on` forces colored level names and `off` disables colors. Otherwise colors depend on whether stdout is a terminal. Compose sets `off`. |
 
-For one API, leave the forwarding settings unset. For multiple APIs, set them in each API's process environment or Compose override. Configure each origin to reach its instance directly. If the API binds to loopback, a private reverse proxy can expose its forwarding endpoint to peers while keeping `/internal/computers/forward` off the public proxy. Use HTTPS or an encrypted private network when forwarding across hosts. Desktops advertise a route when they connect. If a command times out during forwarding, verify its result before issuing it again.
+Production Compose derives each API's forwarding origin from its address on `OWNBOT_APP_SUBNET`. It uses `USER_DEVICE_FORWARD_SECRET` if set, otherwise `OWNBOT_SECRETS_KEY`. For other deployments, leave forwarding unset for one API or supply both forwarding settings to each API replica. Configure each origin to reach its instance directly. If the API binds to loopback, a private reverse proxy can expose its forwarding endpoint to peers while keeping `/internal/computers/forward` off the public proxy. Use HTTPS or an encrypted private network when forwarding across hosts. Desktops advertise a route when they connect. If a command times out during forwarding, verify its result before issuing it again.
 
 The shared limits allow 30 sends per member per minute, eight concurrent run streams per member, and four concurrent change-feed streams per member. An API that stops renewing its SSE leases releases its slots within 75 seconds.
 
 S3 artifacts use `artifacts/<user UUID>/<server-issued UUID>` object keys. Postgres holds the bot and thread associations, byte count, and SHA-256. The S3 backend streams multipart uploads in 16 MiB parts up to the service limit of 10,000 parts. See [Run Garage for artifact storage](../infra/compose/README.md#run-garage-for-artifact-storage) for provisioning.
+
+## Size the production Compose stack
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OWNBOT_API_REPLICAS` | `1` | API replica count. Counts above one require `ARTIFACT_STORE=s3`. |
+| `OWNBOT_WORKER_REPLICAS` | `1` | Worker replica count. |
+| `OWNBOT_API_MEMORY_LIMIT`, `OWNBOT_WORKER_MEMORY_LIMIT` | `0` | Per-container Compose memory limits. Zero leaves the limit unset. |
+| `OWNBOT_POSTGRES_MEMORY_LIMIT` | `1g` | Memory limit for bundled Postgres. |
+| `OWNBOT_POSTGRES_MAX_CONNECTIONS` | `100` | Bundled Postgres `max_connections`. |
+| `OWNBOT_APP_SUBNET`, `OWNBOT_EDGE_IP`, `OWNBOT_EDGE_GATEWAY` | `172.30.92.0/24`, `172.30.92.10`, `172.30.92.1` | Private IPv4 subnet, trusted Caddy address, and bridge gateway. Use an unused private subnet and change the three values together. |
+
+Keep the replica count times `DB_POOL_MAX` within Postgres `max_connections`, with room for LISTEN, Graphile, health probes, migrations, administrative access, and the rolling-update surge. See the [capacity budget in the Compose runbook](../infra/compose/README.md#scale-api-and-worker-replicas).
 
 ## Configure sign-in
 
@@ -47,7 +62,7 @@ S3 artifacts use `artifacts/<user UUID>/<server-issued UUID>` object keys. Postg
 | `SIGNIN_ALLOWED_EMAIL_DOMAINS` | Unset | Optional comma-separated list of exact email domains. With Microsoft sign-in, use a tenant tied to your directory when this restriction is enabled. |
 | `TRUSTED_ORIGINS` | Derived | Comma-separated HTTP(S) origins. Overrides the default for browser writes. Provider mode defaults to the auth origin and adds the Vite origins for local development. Single-user mode defaults to the Vite origins and the public app origin when set. |
 | `OWNBOT_PUBLIC_URL` | Unset. Development template sets `http://localhost:5173/`. | Browser-facing HTTP(S) URL for notification links, device transport checks, and single-user origin checks. Device transport falls back to `BETTER_AUTH_URL`. Omit credentials, query, and fragment. |
-| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP addresses or CIDR ranges, separated by commas, of proxies that may report the visitor’s address. Set `none` to use the connecting address. Keep the default with the bundled Caddy. List only proxies you control, because a trusted peer can choose the address used for request limits. |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP addresses or CIDR ranges, separated by commas, of proxies that may report the visitor’s address. Set `none` to use the connecting address. Production Compose defaults to the bundled Caddy bridge address. List only proxies you control, because a trusted peer can choose the address used for request limits. |
 | `CLIENT_IP_HEADER` | `x-forwarded-for` | Header the trusted proxies use for the visitor’s address. |
 | `AUTH_RATE_LIMIT_ENABLED` | On in production, otherwise off | `true` or `false`. Limits repeated sign-in requests. The production Compose file always uses the default. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Google sign-in. |

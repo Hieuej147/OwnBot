@@ -101,8 +101,8 @@ esac
         self.env.update(TEST_WORKER_STATUS="unhealthy", TEST_SUPERVISOR_DOWN="1", TEST_HTTP_STATUS="503")
         failed = self.health()
         self.assertEqual(failed.returncode, 1)
-        self.assertIn("worker has no healthy running container", failed.stderr)
-        self.assertIn("supervisor has no healthy running container", failed.stderr)
+        self.assertIn("worker has missing or unhealthy replicas", failed.stderr)
+        self.assertIn("supervisor has missing or unhealthy replicas", failed.stderr)
         self.assertIn("HTTPS health through Caddy failed", failed.stderr)
         self.env["TEST_DOCKER_DOWN"] = "1"
         unavailable = self.health()
@@ -158,6 +158,7 @@ case "$1 $2" in
       printf 'postgres\n'
       if [[ "${TEST_GARAGE_RUNNING:-}" == 1 ]]; then printf 'garage\n'; fi
       if [[ "${TEST_QUIESCE:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\n'; fi
+      if [[ "${TEST_REPLICAS:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\napi\n'; fi
     fi ;;
   'container inspect') printf 'archive-image\n' ;;
   'volume ls') ;;
@@ -206,6 +207,13 @@ esac
         result = self.backup("--quiesce")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(trace.read_text().splitlines(), ["stop", "dump", "start"])
+
+    def test_quiesced_backup_stops_each_replicated_service_once(self):
+        trace = self.root / "backup-trace"
+        self.env.update(TEST_QUIESCE="1", TEST_REPLICAS="1", TEST_BACKUP_TRACE=str(trace))
+        result = self.backup("--quiesce")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.read_text().splitlines(), ["begin", "stop", "dump", "start", "end"])
 
     def test_quiesced_backup_can_leave_garage_running_as_the_backup_target(self):
         trace = self.root / "backup-trace"

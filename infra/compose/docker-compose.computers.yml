@@ -1,6 +1,7 @@
 x-sandbox-env: &sandbox-env
   SANDBOX_PROVIDER: docker
   SANDBOX_DEPLOYMENT: production
+  OWNBOT_SUPERVISOR_TUNNEL: client
   SANDBOX_SUPERVISOR_URL: http://127.0.0.1:4300
   SANDBOX_SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN}
   SANDBOX_EGRESS_ALLOWED_HOSTS:
@@ -13,6 +14,7 @@ services:
   supervisor:
     image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-supervisor@${OWNBOT_SUPERVISOR_DIGEST:?Set OWNBOT_SUPERVISOR_DIGEST}
     pull_policy: missing
+    command: [node, --import, ./infra/compose/supervisor-tunnel.mjs, apps/supervisor/src/main.ts]
     network_mode: host
     restart: unless-stopped
     init: true
@@ -29,6 +31,7 @@ services:
     environment:
       SUPERVISOR_DEPLOYMENT: production
       SUPERVISOR_PORT: "4300"
+      OWNBOT_SUPERVISOR_TUNNEL: host
       PROVIDER_HOME_STORE: ${PROVIDER_HOME_STORE:-local}
       MODEL_GATEWAY_ENABLED: ${MODEL_GATEWAY_ENABLED:-false}
       SUPERVISOR_RUNTIME: ${SUPERVISOR_RUNTIME-runc}
@@ -51,6 +54,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - supervisor_state:/data/supervisor
+      - supervisor_socket:/run/ownbot-supervisor
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:4300/health').then(r=>r.json()).then(s=>process.exit(s.ready===true?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -82,8 +86,10 @@ services:
         condition: service_completed_successfully
 
   api:
+    command: [node, --import, ./infra/compose/supervisor-tunnel.mjs, apps/server/src/index.ts]
     volumes:
       - model_gateway_socket:/run/ownbot-model:ro
+      - supervisor_socket:/run/ownbot-supervisor:ro
     environment:
       <<: *sandbox-env
       SANDBOX_SCREEN_ORIGIN: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
@@ -94,8 +100,10 @@ services:
         condition: service_healthy
 
   worker:
+    command: [node, --import, ./infra/compose/supervisor-tunnel.mjs, apps/worker/src/index.ts]
     volumes:
       - model_gateway_socket:/run/ownbot-model:ro
+      - supervisor_socket:/run/ownbot-supervisor:ro
     environment: *sandbox-env
     depends_on:
       supervisor:
@@ -103,6 +111,7 @@ services:
 
 volumes:
   supervisor_state:
+  supervisor_socket:
   model_gateway_socket:
   claude_owner_credentials:
     name: ownbot-production-provider-home-claude
