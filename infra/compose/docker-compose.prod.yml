@@ -95,7 +95,82 @@ x-running-app: &running-app
     migrate:
       condition: service_completed_successfully
 
+# Point-in-time recovery: Postgres copies finished WAL into wal_spool, and the pitr service uploads it
+# with WAL-G and takes scheduled base backups. See README.md, "Point-in-time recovery".
+x-pitr: &pitr
+  image: pgvector/pgvector:0.8.2-pg16-bookworm@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc
+  pull_policy: missing
+  entrypoint: [/opt/ownbot-pitr/pitr.sh]
+  logging: *logs
+  # Starts as root only to hand its writable volumes to the postgres user, then drops to it.
+  user: "0"
+  cap_drop: [ALL]
+  cap_add: [CHOWN, SETUID, SETGID]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  pids_limit: 128
+  mem_limit: ${OWNBOT_PITR_MEMORY_LIMIT:-512m}
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+  environment:
+    PGHOST: postgres
+    PGUSER: postgres
+    PGDATABASE: ownbot
+    PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    WALG_S3_PREFIX: s3://${OWNBOT_PITR_BUCKET:-ownbot-pitr}/postgres
+    AWS_ENDPOINT: ${OWNBOT_PITR_S3_ENDPOINT:-http://${OWNBOT_GARAGE_IP:-172.30.91.10}:3900}
+    AWS_REGION: ${OWNBOT_PITR_S3_REGION:-garage}
+    AWS_S3_FORCE_PATH_STYLE: "true"
+    AWS_ACCESS_KEY_ID: ${OWNBOT_PITR_ACCESS_KEY_ID:-}
+    AWS_SECRET_ACCESS_KEY: ${OWNBOT_PITR_SECRET_ACCESS_KEY:-}
+    WALG_LIBSODIUM_KEY: ${OWNBOT_PITR_ENCRYPTION_KEY:-}
+    WALG_COMPRESSION_METHOD: zstd
+    WALG_DELTA_MAX_STEPS: ${OWNBOT_PITR_DELTA_STEPS:-6}
+    WALG_DELTA_ORIGIN: LATEST_FULL
+    OWNBOT_PITR_BACKUP_HOURS: ${OWNBOT_PITR_BACKUP_HOURS:-24}
+    OWNBOT_PITR_RETAIN_FULL: ${OWNBOT_PITR_RETAIN_FULL:-4}
+  networks: [database, object_storage]
+
 services:
+  pitr:
+    <<: *pitr
+    profiles: [pitr]
+    command: [run]
+    restart: unless-stopped
+    volumes:
+      - postgres:/var/lib/postgresql/data:ro
+      - wal_spool:/var/lib/ownbot-wal-spool
+      - ./pitr/pitr.sh:/opt/ownbot-pitr/pitr.sh:ro
+      - type: bind
+        source: ./pitr/bin/wal-g
+        target: /opt/ownbot-pitr/wal-g
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, /opt/ownbot-pitr/pitr.sh, health]
+      interval: 5m
+      timeout: 30s
+      start_period: 2h
+
+  # One-shot restore into an empty postgres volume while the postgres service is stopped.
+  pitr-restore:
+    <<: *pitr
+    profiles: [pitr-restore]
+    restart: "no"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./pitr/pitr.sh:/opt/ownbot-pitr/pitr.sh:ro
+      - type: bind
+        source: ./pitr/bin/wal-g
+        target: /opt/ownbot-pitr/wal-g
+        read_only: true
+        bind:
+          create_host_path: false
+
   garage:
     profiles: [garage]
     image: dxflrs/garage:v2.3.0@sha256:866bd13ed2038ba7e7190e840482bc27234c4afaf77be8cfa439ae088c1e4690
@@ -139,8 +214,19 @@ services:
       POSTGRES_DB: ownbot
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       OWNBOT_DB_PASSWORD: ${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}
+    # Archiving stays off unless point-in-time recovery is enabled; see the pitr service.
+    command:
+      - postgres
+      - -c
+      - archive_mode=${OWNBOT_PITR_ARCHIVE:-off}
+      - -c
+      - archive_command=/opt/ownbot-pitr/archive-wal.sh %p %f
+      - -c
+      - archive_timeout=${OWNBOT_PITR_ARCHIVE_TIMEOUT:-0}
     volumes:
       - postgres:/var/lib/postgresql/data
+      - wal_spool:/var/lib/ownbot-wal-spool
+      - ./pitr/archive-wal.sh:/opt/ownbot-pitr/archive-wal.sh:ro
       - ../../apps/server/production/init-postgres.sh:/docker-entrypoint-initdb.d/10-ownbot.sh:ro
     ports:
       - "127.0.0.1:15432:5432"
@@ -250,6 +336,7 @@ networks:
 
 volumes:
   postgres:
+  wal_spool:
   artifacts:
   caddy_data:
   garage_data:

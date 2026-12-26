@@ -86,6 +86,7 @@ python3 -B infra/compose/edge-proxy-smoke.py --edge-image ownbot-local-edge:dev
 | `model-gateway` | Opt-in computer overlay service. Listens on the private Unix socket shared with host services. [Setup](../../apps/model-gateway/README.md) |
 | `supervisor` | Supervisor image, loopback port `4300`. Present with the computer overlay. |
 | `garage` | Optional Garage v2.3.0, S3 port `3900` on the internal object-storage network. |
+| `pitr` | Optional WAL-G sidecar on the Postgres image. Uploads archived WAL and takes base backups. No listener. [Setup](#point-in-time-recovery) |
 
 The [Caddyfile](Caddyfile) serves the built frontend and routes API traffic and screen traffic to their loopback ports. The Docker socket is mounted only in the supervisor. App services and Caddy use bounded Docker log rotation.
 
@@ -127,6 +128,103 @@ For API and worker hosts on different machines, configure a shared S3-compatible
 
 See [backup with Garage](../../docs/self-hosting.md#back-up-with-garage) for the rclone destination and artifact recovery procedure.
 
+## Point-in-time recovery
+
+The optional `pitr` profile adds continuous WAL archiving and scheduled base backups with [WAL-G](https://github.com/wal-g/wal-g) v3.0.10 (Apache-2.0). It can restore the database to any moment covered by the retained backups.
+
+Postgres copies each finished WAL file into the `wal_spool` volume with [archive-wal.sh](pitr/archive-wal.sh). The `pitr` service runs [pitr.sh](pitr/pitr.sh) on the pinned Postgres image. It uploads spooled WAL every 10 seconds and takes a base backup every `OWNBOT_PITR_BACKUP_HOURS`. With the defaults, a full backup is followed by six daily differential backups. Retention keeps the newest four full backups and the WAL they need. Every object is compressed and encrypted with libsodium before it leaves the host.
+
+The default stack is unchanged: `OWNBOT_PITR_ARCHIVE` defaults to `off`.
+
+1. Install the pinned WAL-G binary from the checkout root. The script verifies its SHA-256 checksum and writes `infra/compose/pitr/bin/wal-g`, which Git ignores.
+
+   ```bash
+   bash infra/compose/pitr/install-wal-g.sh
+   ```
+
+2. Start [Garage](#run-garage-for-artifact-storage) and provision a dedicated bucket and key.
+
+   ```bash
+   c --profile garage exec -T garage /garage bucket create ownbot-pitr
+   pitr_key_file=$(mktemp)
+   c --profile garage exec -T garage /garage key create ownbot-pitr > "$pitr_key_file"
+   c --profile garage exec -T garage /garage bucket allow ownbot-pitr --read --write --key ownbot-pitr
+   ```
+
+3. Generate the encryption key with `openssl rand -hex 32`. Store a copy with your offline recovery material, because backups cannot be read without it. In the protected Compose environment file, set:
+
+   ```dotenv
+   OWNBOT_PITR_ARCHIVE=on
+   OWNBOT_PITR_ARCHIVE_TIMEOUT=60
+   OWNBOT_PITR_ACCESS_KEY_ID=<Garage key ID>
+   OWNBOT_PITR_SECRET_ACCESS_KEY=<Garage key secret>
+   OWNBOT_PITR_ENCRYPTION_KEY=<64 hex characters>
+   ```
+
+   Remove the temporary key file afterwards.
+
+4. Recreate Postgres so archiving takes effect, then start the sidecar. It takes the first base backup right away.
+
+   ```bash
+   c up -d --wait postgres
+   c --profile pitr up -d pitr
+   c --profile pitr exec -T pitr /opt/ownbot-pitr/pitr.sh health
+   ```
+
+The health check fails until the first base backup finishes. Afterwards, it fails when WAL has waited more than 15 minutes to upload or when the last base backup is more than six hours overdue. Keep `pitr` running whenever archiving is on. Postgres keeps WAL in `wal_spool` until the sidecar uploads it, so a stopped sidecar fills the disk.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `OWNBOT_PITR_ARCHIVE` | `off` | Set `on` to archive WAL. Requires a Postgres restart. |
+| `OWNBOT_PITR_ARCHIVE_TIMEOUT` | `0` | Seconds before Postgres closes a partly filled WAL file. `60` bounds data loss to about a minute on a quiet database. |
+| `OWNBOT_PITR_BUCKET` | `ownbot-pitr` | Bucket for backups and WAL, under the `postgres/` prefix. |
+| `OWNBOT_PITR_S3_ENDPOINT` | Bundled Garage address | Any S3-compatible endpoint. |
+| `OWNBOT_PITR_S3_REGION` | `garage` | Signing region. |
+| `OWNBOT_PITR_BACKUP_HOURS` | `24` | Hours between base backups. |
+| `OWNBOT_PITR_DELTA_STEPS` | `6` | Differential backups between full backups. `0` makes every backup full. |
+| `OWNBOT_PITR_RETAIN_FULL` | `4` | Full backups to keep, with their differentials and WAL. |
+| `OWNBOT_PITR_MEMORY_LIMIT` | `512m` | Sidecar memory limit. |
+
+Point-in-time recovery complements the nightly [backup script](../../docs/self-hosting.md#back-up-data). It covers the database only. Keep the nightly snapshot for volumes, and keep a copy of the bucket outside the Garage host's failure domain. To take a full backup on demand, run `c --profile pitr exec -T pitr /opt/ownbot-pitr/pitr.sh backup --full`.
+
+### Restore to a point in time
+
+A restore replaces the database. Choose the target in UTC, such as `2026-12-26 18:00:00+00`, or use `latest` to replay all uploaded WAL. The restore uses the newest base backup that finished before the target.
+
+1. Stop the stack, including Postgres and the sidecar.
+
+   ```bash
+   c --profile pitr stop
+   ```
+
+2. Keep the current data, then empty the `postgres` volume. With the default project name the volume is `ownbot-production_postgres`.
+
+   ```bash
+   docker volume create ownbot-production_postgres_before_restore
+   docker run --rm --network none      --mount type=volume,src=ownbot-production_postgres,dst=/from      --mount type=volume,src=ownbot-production_postgres_before_restore,dst=/to      --entrypoint sh pgvector/pgvector:0.8.2-pg16-bookworm@sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc      -c 'cp -a /from/. /to/ && find /from -mindepth 1 -delete'
+   ```
+
+3. Run the one-shot restore with Garage running. It fetches the base backup, replays WAL up to the target in a private Postgres process, promotes it, and shuts it down cleanly.
+
+   ```bash
+   c --profile garage up -d --wait garage
+   c --profile pitr-restore run --rm pitr-restore restore '2026-12-26 18:00:00+00'
+   ```
+
+4. Start Postgres and the stack. Then take a full backup, so later restores start from the new timeline.
+
+   ```bash
+   c up -d --wait postgres
+   c --profile pitr up -d pitr
+   c --profile pitr exec -T pitr /opt/ownbot-pitr/pitr.sh backup --full
+   ```
+
+Check the application before you remove `ownbot-production_postgres_before_restore`. [pitr-drill.sh](pitr-drill.sh) proves the whole cycle on disposable containers. It writes rows, takes a backup, writes more rows on both sides of a target time, restores to that time, and checks that only rows from before the target return. It needs Docker and the installed WAL-G binary. It removes its containers, volumes, and network when it finishes.
+
+```bash
+bash infra/compose/pitr-drill.sh
+```
+
 ## Postgres and Caddy limits
 
 Both containers use `no-new-privileges`, read-only root filesystems, and dedicated tmpfs mounts. Postgres uses the image's `postgres` user and drops all capabilities. Caddy starts through a launcher that changes to UID and GID 10001 and runs Caddy with only `NET_BIND_SERVICE`. The launcher uses `SETUID` and `SETGID` during the identity change.
@@ -158,6 +256,7 @@ Fresh volumes get the correct ownership from the edge image. For a restored volu
 | `postgres` | Host database. |
 | `artifacts` | File bytes shared by API and worker. |
 | `garage_data` | Object bytes and metadata for the optional Garage service. |
+| `wal_spool` | WAL files Postgres archived and the `pitr` service has not uploaded yet. Empty when archiving is off. |
 | `caddy_data` | Caddy’s persisted data. |
 | `supervisor_state` | Supervisor state for the computer overlay. |
 

@@ -149,6 +149,10 @@ Set `OWNBOT_BACKUP_REMOTE=garage:ownbot-artifacts/backups`, `OWNBOT_BACKUP_RCLON
 
 The Postgres dump contains S3 artifact metadata. To capture the object bytes alongside a dump, stop application writes, copy `garage:ownbot-artifacts/artifacts` to protected independent storage with `rclone copy`, and take the database backup in the same maintenance window. Restore that object snapshot to the `artifacts/` prefix before starting the restored application. The regular volume archive and restore drill cover local artifact storage.
 
+### Point-in-time recovery
+
+For a database that can return to any moment, not only the last nightly dump, enable [point-in-time recovery](../infra/compose/README.md#point-in-time-recovery). It archives WAL continuously and takes scheduled base backups to Garage or another S3-compatible store, encrypted on the host. The runbook covers [restoring to a point in time](../infra/compose/README.md#restore-to-a-point-in-time).
+
 ## Monitor backups and health
 
 The [backup and health timers](../infra/compose/README.md#install-backup-and-health-timers) run a daily backup and a health check every five minutes. The health check probes HTTPS through local Caddy, checks required containers, and reports stale backups. During a backup it continues checking backup freshness while the application containers may be intentionally stopped.

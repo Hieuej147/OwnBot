@@ -78,3 +78,6 @@ apps/egress-proxy/.context/
 
 data/
 AGENTS.override.md
+
+# WAL-G binary installed by infra/compose/pitr/install-wal-g.sh
+infra/compose/pitr/bin/
