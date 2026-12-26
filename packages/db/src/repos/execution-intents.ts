@@ -20,10 +20,10 @@ export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, v
     const [owned] = await tx.select({ id: bots.id }).from(bots)
       .innerJoin(threads, and(eq(threads.botId, bots.id), eq(threads.userId, scope.userId)))
       .where(and(eq(threads.id, scope.threadId), eq(bots.id, intent.bot.id), eq(bots.userId, scope.userId), eq(bots.memberPrivate, true)));
-    if (owned) {
-      const account = await getProviderAccount(tx, { userId: scope.userId, provider });
-      intent.bot.personalProvider = { mode: "own_sign_in", revision: account?.state === "ready" ? account.revision : null };
-    }
+    // Pin only a ready account. Without one the run resolves its access when it starts, so an
+    // owner grant through the model gateway can serve it.
+    const account = owned ? await getProviderAccount(tx, { userId: scope.userId, provider }) : undefined;
+    if (account?.state === "ready") intent.bot.personalProvider = { mode: "own_sign_in", revision: account.revision };
   }
   const [row] = await tx.update(runs).set({ executionIntent: intent, directDispatch }).where(and(
     eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId), eq(runs.status, "queued"),

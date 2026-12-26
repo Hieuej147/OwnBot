@@ -25,7 +25,7 @@ export const ExecutionIntentSchema = z.object({
     provider: ProviderIdSchema.nullable().optional(),
     personalProvider: z.object({
       mode: z.literal("own_sign_in"),
-      revision: z.number().int().positive().nullable(),
+      revision: z.number().int().positive(),
     }).strict().optional(),
     name: z.string().optional(), richUi: RichUiModeSchema.optional(), memberEdited: z.boolean().optional(),
     thinkingLevel: ThinkingLevelSchema.nullable(), reasoningDisplay: z.enum(["on", "off"]),

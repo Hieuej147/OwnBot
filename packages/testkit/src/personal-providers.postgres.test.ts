@@ -102,6 +102,10 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal provider accounts
     const privateBot = { botId: bot.id, workspacePrivate: bot.memberPrivate };
     const scope = { userId: a, provider: "claude" as const };
     expect(await resolveProviderAccess({ db: harness.db }, a, "claude", privateBot)).toBe("unavailable");
+    const unsigned = await createThread(harness.db, { userId: a, botId: bot.id });
+    const unsignedRun = crypto.randomUUID();
+    await admitRun(harness.db, { actorId: a, bot, thread: unsigned, runId: unsignedRun, userMessages: [] });
+    expect((await loadExecutionIntent(harness.db, { userId: a, threadId: unsigned.id, runId: unsignedRun }))?.bot.personalProvider).toBeUndefined();
     await ready(a);
     expect(await resolveProviderAccess({ db: harness.db }, a, "claude", privateBot)).toBe("own_sign_in");
     const account = (await getProviderAccount(harness.db, scope))!;
