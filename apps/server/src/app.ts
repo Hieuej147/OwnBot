@@ -1,4 +1,4 @@
-import { internalUserComputerRoutes, userComputerRoutes } from "./routes/user-computers.ts";
+import { forwardUserComputerRoutes, internalUserComputerRoutes, userComputerRoutes } from "./routes/user-computers.ts";
 import { createUserComputerService, type ComputerConnections } from "./services/user-computers.ts";
 import { taskRoutes } from "./routes/tasks.ts";
 import { createTaskService } from "./services/tasks.ts";
@@ -56,7 +56,9 @@ import { type ThreadTitleJob, createThreadTitler } from "@ownbot/runner/executor
 import { logRequestRefused, mapHttpError } from "./http/errors.ts";
 import { clientIpMiddleware } from "./http/client-ip.ts";
 import { apiRequestBodyLimit } from "./http/request-body-limit.ts";
-import { createRequestLimits } from "./http/request-limits.ts";
+import { createMemberRequestLimits, createRequestLimits } from "./http/request-limits.ts";
+import { createLimitStore, type LimitStore } from "./services/limit-store.ts";
+import { createComputerForwarder, type ComputerForwarding } from "./http/user-computer-forwarding.ts";
 import { createRunStream } from "./http/stream-limits.ts";
 import { requestCorrelation } from "./logging/context.ts";
 import { createRunRequestService } from "./services/run-requests.ts";
@@ -148,6 +150,7 @@ export interface AppDeps {
   artifactStore?: ArtifactStore;
   routineNow?: () => Date;
   computerSockets?: ComputerConnections;
+  computerForwarding?: ComputerForwarding;
   desktopSessionNow?: () => Date;
   /** How requests are authenticated; default the sign-in configuration of the environment (refuses to start without one). */
   auth?: AppAuth;
@@ -155,6 +158,7 @@ export interface AppDeps {
   readyTemplateProviders?: Parameters<typeof createBotTemplateService>[0]["readyProviders"];
   /** Runs, queued messages and channel writes one user may send per minute; default 30. Only isolated test stacks raise it. */
   sendRequestsPerMinute?: number;
+  limitStore?: LimitStore;
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -199,9 +203,14 @@ export function createApp(deps: AppDeps): Hono {
   // Browser writes require a trusted origin; device credentials are authenticated first.
   const auth = deps.auth ?? createAppAuth(deps.db, parseAuthSettings(process.env, logEvent));
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
-  const checkRequestBudget = createRequestLimits(deps.sendRequestsPerMinute ? { sendRequestsPerMinute: deps.sendRequestsPerMinute } : {});
+  const sendRequestsPerMinute = deps.sendRequestsPerMinute || undefined;
+  const checkRequestBudget = createRequestLimits({ sendRequestsPerMinute });
+  const limitStore = deps.limitStore ?? createLimitStore(deps.db);
+  const checkMemberBudget = createMemberRequestLimits(limitStore, sendRequestsPerMinute);
   const hostMembership = createHostMembershipService(deps.db, sandbox, deps.computerSockets);
-  const userComputers = createUserComputerService(deps.db, deps.computerSockets);
+  const forwarding = deps.computerForwarding;
+  const userComputers = createUserComputerService(deps.db, deps.computerSockets, forwarding && createComputerForwarder(forwarding));
+  if (forwarding) app.route("/", forwardUserComputerRoutes(userComputers, forwarding.key));
   app.route("/", internalUserComputerRoutes(userComputers, secretsKey));
   const allowsDeviceKeys = deviceKeysEnabled(auth, publicUrl);
   const desktopSessions = createDesktopSessionService(deps.db, auth, allowsDeviceKeys, deps.desktopSessionNow);
@@ -212,7 +221,7 @@ export function createApp(deps: AppDeps): Hono {
   app.use("/api/*", trustedOriginOnly(auth));
   const guard = guardHostResources(deps.db);
   app.use("/api/*", (c, next) => guard(c, async () => {
-    checkRequestBudget(c, c.get("actorId"));
+    await checkMemberBudget(c, c.get("actorId"));
     await apiRequestBodyLimit(c, next);
   }));
   app.route("/api", actorRoutes(deps.db));
@@ -253,7 +262,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api/bots", botRoutes(botService, templates));
   app.route("/api/bots/:botId/threads", botThreadRoutes(createBotThreadService(deps.db)));
   app.route("/api/channels", channelRoutes(createChannelService(deps.db)));
-  app.route("/api/events", eventRoutes(createChangeFeed(deps.listen)));
+  app.route("/api/events", eventRoutes(createChangeFeed(deps.listen), limitStore));
   const artifacts = createArtifactService(deps.db, deps.artifactStore, env.artifacts.artifactMaxBytes, env.artifacts.memberFileMaxBytes);
   app.route("/api/artifacts", artifactRoutes(artifacts));
   app.route("/api/bots/:botId/policy-rules", policyRuleRoutes(createPolicyRuleService({ db: deps.db, registry: toolSources.toolRegistry, connectorTools: toolSources.connectorTools })));
@@ -354,7 +363,7 @@ export function createApp(deps: AppDeps): Hono {
     },
   })));
   app.route("/api/threads", threadRoutes(createThreadService({ db: deps.db, runRequests, artifacts })));
-  const runStream = createRunStream();
+  const runStream = createRunStream(limitStore);
   app.route("/api/threads", runRoutes(runRequests, runStream));
   app.route("/api/approvals", approvalRoutes({ approvals, runRequests }));
   deps.onRunExecutorReady?.(executor ?? createInProcessExecutor());

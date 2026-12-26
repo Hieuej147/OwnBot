@@ -61,7 +61,7 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       else await deps.start(input);
       return { threadId, runId };
     },
-    async submit(actorId: string, rawBotId: string, readBody: () => Promise<unknown>, reserve: () => void) {
+    async submit(actorId: string, rawBotId: string, readBody: () => Promise<unknown>, reserve: () => Promise<boolean>) {
       const submittedAt = performance.now();
       const botId = parseId(rawBotId);
       const bot = botId ? await getAccessibleBot(deps.db, { botId, userId: actorId }) : undefined;
@@ -74,7 +74,7 @@ export function createRunRequestService(deps: RunRequestDependencies) {
         if (await isChannelExecutionThread(deps.db, { userId: actorId, threadId: parsed.threadId })) throw new RunRequestError("not_found");
         parsed.userMessages.at(-1)!.attachments = await resolveChatAttachments(deps.db, actorId, bot.id, parsed.artifactIds);
       }
-      reserve();
+      await reserve();
       const thread = await resolveThreadForRun(deps.db, { threadId: parsed.threadId, userId: actorId, botId: bot.id, create: parsed.resume === null });
       if (!thread) throw new RunRequestError("unknown_interrupt");
       const input = { actorId, bot, thread, runId: parsed.runId, userMessages: parsed.userMessages, resume: parsed.resume,
@@ -144,7 +144,7 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       throw new RunRequestError("run_finished", { status: run.status });
     },
     async connect(actorId: string, rawThreadId: string, rawAfter: string | undefined, rawRunId: string | undefined,
-      reserve: () => boolean, resumeFromCursor = false) {
+      reserve: () => Promise<boolean>, resumeFromCursor = false) {
       const threadId = parseId(rawThreadId);
       if (!threadId) throw new RunRequestError("not_found");
       const scope = { threadId, userId: actorId };
@@ -162,12 +162,12 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       if (deps.mode === "durable" || (resumeFromCursor && runId)) {
         const epoch = await getActorAccessEpoch(deps.db, actorId);
         if (epoch === undefined) throw new RunRequestError("not_found");
-        if (!reserve()) return null;
+        if (!await reserve()) return null;
         return createEventTail({ db: deps.db, ...scope, after, runId, resumeFromCursor,
           listen: deps.mode === "durable" ? deps.listen : undefined,
           authorize: async () => await getActorAccessEpoch(deps.db, actorId) === epoch });
       }
-      if (!reserve()) return null;
+      if (!await reserve()) return null;
       const attached: { run: RunAttachment | null } = { run: null };
       const settle = () => { attached.run = deps.runs.attach(threadId, actorId); return attached.run?.runId ?? null; };
       let first: BaseEvent[];

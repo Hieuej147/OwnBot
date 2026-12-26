@@ -11,7 +11,7 @@ declare module "hono" {
   }
 }
 
-function socketPeer(c: Context): string | undefined {
+export function socketPeer(c: Context): string | undefined {
   try { return getConnInfo(c).remote.address; }
   catch { return undefined; } // In-process requests have no socket.
 }

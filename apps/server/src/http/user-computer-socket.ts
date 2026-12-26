@@ -6,7 +6,7 @@ import {
   isUserComputerWindowRequest, usesUserComputerScreenControl, type UserComputerFrame, type UserComputerFromServer,
 } from "@ownbot/contracts";
 import {
-  clearUserComputerPresence, pairUserComputer, refreshUserComputerPresence, setUserComputerState,
+  clearUserComputerPresence, pairUserComputer, refreshUserComputerPresence, sendOnCurrentUserComputer, setUserComputerState,
   getUserRole, recordDeviceUse, type Db,
 } from "@ownbot/db";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -41,7 +41,7 @@ export function computerUpgradeAuth(db: Db, auth: AppAuth, publicUrl?: string) {
   };
 }
 
-export function createComputerSockets(db: Db, now = () => performance.now()) {
+export function createComputerSockets(db: Db, now = () => performance.now(), forwardOrigin?: string) {
   const instanceId = randomUUID();
   const webSockets = new WebSocketServer({ noServer: true, maxPayload: USER_COMPUTER_MAX_MESSAGE_BYTES });
   const connected = new Map<string, Peer>();
@@ -117,7 +117,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           }
         }
       },
-      async * request(request, signal, input) {
+      async * request(request, signal, input, forwarded) {
         const screenEnd = request.type === "screen.end" && screen;
         if (!peer.enabled || pending.size >= (screen && !screenEnd ? 31 : 32)) {
           if (screenEnd && peer.enabled) peer.close();
@@ -133,10 +133,15 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           yield { type: "error", code: "update_desktop" };
           return;
         }
-        const requestId = randomUUID();
+        const requestId = forwarded?.requestId ?? randomUUID();
+        if (pending.has(requestId)) {
+          yield { type: "error", code: "offline" };
+          return;
+        }
         const stopped = new AbortController();
         const lifetime = AbortSignal.any([signal, stopped.signal]);
         let completed = false;
+        let sent = false;
         let waiter: ((frame: UserComputerFrame | undefined) => void) | undefined;
         let waitingTimer: ReturnType<typeof setTimeout> | undefined;
         // A listener may change this after the request starts, so keep the wider type.
@@ -161,9 +166,9 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
             stopped.abort();
           },
         });
-        async function exchange(message: UserComputerFromServer): Promise<UserComputerFrame | undefined> {
-          if (signal.aborted) return;
-          if (stopped.signal.aborted) return { type: "error", code: stopCode };
+        function exchange(message: UserComputerFromServer): Promise<UserComputerFrame | undefined> {
+          if (signal.aborted) return Promise.resolve(undefined);
+          if (stopped.signal.aborted) return Promise.resolve({ type: "error", code: stopCode });
           return new Promise((resolve) => {
             // A first capture on a multi-monitor desktop can include local approval and two portal dialogs.
             const timeout = request.type === "screen.capture" && message.type === "request" ? 255_000 : REQUEST_TIMEOUT_MS;
@@ -182,12 +187,23 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           });
         }
         const onAbort = () => {
-          send({ type: "cancel", id: requestId });
+          if (sent) send({ type: "cancel", id: requestId });
           if (screenEnd && !completed) peer.close();
         };
         signal.addEventListener("abort", onAbort, { once: true });
         try {
-          let frame = await exchange({ type: "request", id: requestId, request });
+          let reply: Promise<UserComputerFrame | undefined> | undefined;
+          await sendOnCurrentUserComputer(db, socket, () => {
+            if (lifetime.aborted || !peer.enabled || ws.readyState !== WebSocket.OPEN ||
+              (forwarded && Date.now() >= forwarded.deadline)) return;
+            sent = true;
+            reply = exchange({ type: "request", id: requestId, request });
+          });
+          if (!reply) {
+            if (!signal.aborted) yield { type: "error", code: "offline" };
+            return;
+          }
+          let frame = await reply;
           if (request.type === "command.run") {
             let seq = 0;
             let started = false;
@@ -291,7 +307,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
         } finally {
           pending.delete(requestId);
           signal.removeEventListener("abort", onAbort);
-          if (!completed && !signal.aborted) send({ type: "cancel", id: requestId });
+          if (sent && !completed && !signal.aborted) send({ type: "cancel", id: requestId });
         }
       },
     };
@@ -334,7 +350,7 @@ export function createComputerSockets(db: Db, now = () => performance.now()) {
           const previous = registering.get(identity.deviceId) ?? Promise.resolve();
           const registration = previous.then(async () => {
             if (!active) return;
-            id = await pairUserComputer(db, socket, message);
+            id = await pairUserComputer(db, socket, message, forwardOrigin);
             if (!id || !active) return;
             if (!await refreshUserComputerPresence(db, socket)) {
               peer.close("device_revoked");

@@ -401,6 +401,20 @@ export const bots = pgTable(
   ],
 );
 
+export const memberRequestLimits = pgTable("member_request_limits", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  policy: text("policy").notNull(),
+  count: integer("count").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [primaryKey({ columns: [table.userId, table.policy] })]);
+
+export const memberStreamLeases = pgTable("member_stream_leases", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  pool: text("pool").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [index("member_stream_leases_pool_idx").on(table.userId, table.pool, table.expiresAt)]);
+
 export const userComputers = pgTable("user_computers", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -412,6 +426,7 @@ export const userComputers = pgTable("user_computers", {
   enabled: boolean("enabled").notNull().default(false),
   apiInstanceId: uuid("api_instance_id"),
   connectionId: uuid("connection_id"),
+  forwardOrigin: text("forward_origin"),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   presenceUntil: timestamp("presence_until", { withTimezone: true }),
 }, (table) => [index("user_computers_user_idx").on(table.userId)]);

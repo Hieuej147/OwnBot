@@ -10,7 +10,10 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | --- | --- | --- |
 | `DATABASE_URL` | Required. Development template uses `postgres://postgres:postgres@localhost:5432/ownbot_dev`. | Postgres connection URL. Give the API, worker, and migration command the same database. See [development setup](development.md#start-the-stack) for database creation. |
 | `PORT` | `3000` | API listener port. Vite uses the same value to proxy `/api`. |
-| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that holds desktop computer sockets. Production Compose sets `http://api:3000` and maps `api` to loopback for host networking. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
+| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that handles desktop computer requests. Production Compose sets `http://api:3000` and maps `api` to loopback for host networking. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
+| `LIMIT_STORE` | `postgres` | Shares authenticated member request counters and SSE leases across APIs using the same database. Supports `postgres`. |
+| `USER_DEVICE_FORWARD_ORIGIN` | Unset | Per-API HTTP(S) origin with a loopback or private IP literal and an optional port. It must lead directly to this API instance over the private network. |
+| `USER_DEVICE_FORWARD_SECRET` | Unset | Shared forwarding secret of at least 32 characters. Set the same value on every API when using forwarding. |
 | `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Artifact bytes live here. The API and worker need the same writable directory. Compose mounts a shared volume. |
 | `ARTIFACT_MAX_BYTES` | Unset | Optional positive byte limit for each artifact upload or bot attachment. Unset leaves the operator cap disabled. |
 | `MEMBER_FILE_MAX_BYTES` | `26214400` | Byte limit per artifact for invited members and runs on their behalf. Use `0` to disable the member limit. The owner uses the operator cap if configured. |
@@ -20,6 +23,10 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `EVENT_DELTA_RETENTION_DAYS` | Unset or blank disables text delta compaction. | Set a whole number from 1 to 36500 in the worker environment to combine adjacent text deltas from completed runs older than that many days. Full message text and replay cursor positions are preserved. |
 | `ROUTINE_DIGEST_UTC_HOUR` | `8` (08:00 UTC). | Set a whole hour from 0 to 23 in the worker environment. Routines that report a digest appear in a single daily notification per bot. |
 | `LOG_COLOR` | Auto | `on` forces colored level names and `off` disables colors. Otherwise colors depend on whether stdout is a terminal. Compose sets `off`. |
+
+For one API, leave the forwarding settings unset. For multiple APIs, set them in each API's process environment or Compose override. Configure each origin to reach its instance directly. If the API binds to loopback, a private reverse proxy can expose its forwarding endpoint to peers while keeping `/internal/computers/forward` off the public proxy. Use HTTPS or an encrypted private network when forwarding across hosts. Desktops advertise a route when they connect. If a command times out during forwarding, verify its result before issuing it again.
+
+The shared limits allow 30 sends per member per minute, eight concurrent run streams per member, and four concurrent change-feed streams per member. An API that stops renewing its SSE leases releases its slots within 75 seconds.
 
 ## Configure sign-in
 

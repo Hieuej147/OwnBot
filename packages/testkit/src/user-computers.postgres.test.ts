@@ -3,7 +3,7 @@ import { FakeArtifactStore } from "@ownbot/adapters";
 import { once } from "node:events";
 import { defaultPolicy, ExecutionIntentSchema, HostDeviceCreatedSchema, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerFromServerSchema, UserComputerListSchema, type UserComputerFrame, type UserComputerSystemInfo } from "@ownbot/contracts";
 import {
-  artifacts, auditEvents, claimRunLease, clearUserComputerPresence, eligibleUserComputerRun, listUserComputers, createBot, createThread, hostBotGrants, runs, userComputerGrants, users, type Db,
+  artifacts, auditEvents, claimRunLease, clearUserComputerPresence, eligibleUserComputerRun, listUserComputers, createBot, createThread, hostBotGrants, runs, userComputerGrants, userComputers, users, type Db,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp, createAppAuth } from "@ownbot/server";
@@ -29,6 +29,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
   let db: Db;
   let app: ReturnType<typeof createApp>;
   let fixture: Awaited<ReturnType<typeof computerSocketFixture>>;
+  let socketAppAuth: ReturnType<typeof createAppAuth>;
   let owner: string;
   let member: string;
 
@@ -69,7 +70,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
       initialAdminEmails: [], allowedEmailDomains: [], google: { clientId: "test", clientSecret: "test" },
     });
     const computerSockets = createComputerSockets(db);
-    app = createApp({ db, auth, computerSockets, secretsKey: key });
+    socketAppAuth = auth;
+    app = createApp({ db, auth, computerSockets, secretsKey: key, computerForwarding: { key } });
     fixture = await computerSocketFixture(db, app, computerSockets, auth, origin);
   });
 
@@ -313,6 +315,100 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user computers", () => {
     await update(grant, owner, { enabled: false });
     expect(await (await update(grant, owner, { enabled: true })).json()).toEqual({ enabled: true, runWithoutAsking: false });
   });
+
+  test.each(["allowed", "grant revoked", "device revoked", "stale generation", "reply lost"] as const)(
+    "two API instances handle desktop forwarding with %s", async (scenario) => {
+      const desktop = await device(owner);
+      const live = await fixture.hello(desktop.key, { commands: true, parity: true });
+      if (!("type" in live.result) || live.result.type !== "hello-ack") throw new Error("Desktop did not pair");
+      const computerId = live.result.computerId;
+      const match = eq(userComputers.id, computerId);
+      const reachedForward = Promise.withResolvers<void>();
+      const proceed = Promise.withResolvers<void>();
+      const loseReply = new AbortController();
+      let forwards = 0;
+      const observed: string[] = [];
+      live.ws.on("message", (raw) => observed.push(String(raw)));
+      const otherSockets = createComputerSockets(db);
+      const otherApp = createApp({
+        db, auth: socketAppAuth, computerSockets: otherSockets, secretsKey: key,
+        computerForwarding: { key, send: async (url, init) => {
+          forwards++;
+          reachedForward.resolve();
+          await proceed.promise;
+          return fetch(url, { ...init, signal: AbortSignal.any([init!.signal!, loseReply.signal]) });
+        } },
+      });
+      const other = await computerSocketFixture(db, otherApp, otherSockets, socketAppAuth, origin);
+      const cancel = new AbortController();
+      try {
+        await db.update(userComputers).set({ forwardOrigin: fixture.url }).where(match);
+        const bot = await createBot(db, { userId: owner, name: "Forwarded command bot" });
+        const thread = await createThread(db, { userId: owner, botId: bot.id });
+        const scope = { userId: owner, botId: bot.id, threadId: thread.id, runId: crypto.randomUUID() };
+        const executionIntent = ExecutionIntentSchema.parse({
+          version: 1, initiator: "person", continuesRoutine: false, admitted: true, userMessages: [],
+          resume: null, resumed: [], remote: [],
+          bot: { id: bot.id, runtimeKind: "cli", runtimeEndpointUrl: null, instructions: "", modelId: null,
+            thinkingLevel: null, reasoningDisplay: "off" },
+        });
+        await db.insert(runs).values({ id: scope.runId, threadId: thread.id, status: "running", initiator: "person", executionIntent });
+        await db.insert(userComputerGrants).values({ userId: owner, botId: bot.id, runWithoutAsking: true });
+        const command = createHttpUserComputerGateway(other.url, key).request(scope, computerId, {
+          type: "command.run", command: "printf sample",
+        }, cancel.signal)[Symbol.asyncIterator]();
+        async function nextFrame() {
+          let next = await command.next();
+          while (!next.done && next.value.type === "working") next = await command.next();
+          return next;
+        }
+        const first = nextFrame();
+        // An implementation that replies locally fails here instead of waiting for an unsignalled barrier.
+        expect(await Promise.race([reachedForward.promise.then(() => "forwarding"), first])).toBe("forwarding");
+        if (scenario === "grant revoked") {
+          await db.delete(userComputerGrants).where(and(eq(userComputerGrants.userId, owner), eq(userComputerGrants.botId, bot.id)));
+        } else if (scenario === "device revoked") {
+          expect((await otherApp.request(`${path}/${computerId}`, { method: "DELETE", headers: headers(owner) })).status).toBe(204);
+        } else if (scenario === "stale generation") {
+          const replacement = await other.hello(desktop.key, { computerId, commands: true, parity: true });
+          expect(replacement.result).toEqual({ type: "hello-ack", computerId });
+          replacement.ws.on("message", (raw) => observed.push(String(raw)));
+        }
+        proceed.resolve();
+        if (scenario !== "allowed" && scenario !== "reply lost") {
+          expect(await first).toMatchObject({ value: { type: "error", code: scenario === "grant revoked" ? "denied" : "offline" } });
+          expect((await command.next()).done).toBe(true);
+          expect(observed).toEqual([]);
+          return;
+        }
+        const request = UserComputerFromServerSchema.parse(JSON.parse(String((await once(live.ws, "message"))[0])));
+        expect(request).toMatchObject({ type: "request", request: { type: "command.run", confirm: false } });
+        if (request.type !== "request") throw new Error("Expected command request");
+        const send = (frame: UserComputerFrame) => live.ws.send(JSON.stringify({ type: "frame", id: request.id, frame }));
+        const ack = once(live.ws, "message");
+        send({ type: "command.started", seq: 0, confirmed: false });
+        expect(await first).toMatchObject({ value: { type: "command.started", confirmed: false } });
+        if (scenario === "reply lost") {
+          loseReply.abort();
+          expect(await nextFrame()).toMatchObject({ value: { type: "error", code: "timeout" } });
+          expect((await command.next()).done).toBe(true);
+          expect(forwards).toBe(1);
+          expect(observed.filter((raw) => JSON.parse(raw).type === "request")).toHaveLength(1);
+          return;
+        }
+        const terminal = nextFrame();
+        expect(JSON.parse(String((await ack)[0]))).toEqual({ type: "ack", id: request.id, seq: 0 });
+        send({ type: "exit", code: 0, truncated: false, durationMs: 1 });
+        expect(await terminal).toMatchObject({ value: { type: "exit", code: 0 } });
+        expect((await command.next()).done).toBe(true);
+      } finally {
+        cancel.abort();
+        proceed.resolve();
+        live.ws.terminate();
+        await other.close();
+      }
+    },
+  );
 
   test("the API rechecks command eligibility, sets confirm from the grant and audits without output", async () => {
     const desktop = await device(owner);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { BaseEvent } from "@ag-ui/core";
 import type { DatabaseHandle, Db } from "@ownbot/db";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { testLimitStore } from "../services/limit-store.test-helper.ts";
 import { createApp } from "../app.ts";
 import type { AppAuth } from "../auth/app-auth.ts";
 import { createAuth } from "../auth/better-auth.ts";
@@ -36,7 +37,7 @@ function setup(listen?: DatabaseHandle["listen"], sendRequestsPerMinute?: number
       return userId ? { user: { id: userId, email: "member@example.test" }, session: { id: `session-${userId}` } } : null;
     } } },
   } as unknown as AppAuth;
-  return createApp({ db: {} as Db, auth, listen, ...(sendRequestsPerMinute ? { sendRequestsPerMinute } : {}) });
+  return createApp({ db: {} as Db, auth, listen, limitStore: testLimitStore(), ...(sendRequestsPerMinute ? { sendRequestsPerMinute } : {}) });
 }
 
 function socket(remoteAddress: string) {
@@ -192,7 +193,7 @@ test("mobile sign-in shares an IP limit across its public endpoints", async () =
 });
 
 test("the desktop session code route hides itself from single-user credentials", async () => {
-  const app = createApp({ db: {} as Db, auth: { mode: "single_user", trustedOrigins: [origin] } });
+  const app = createApp({ db: {} as Db, limitStore: testLimitStore(), auth: { mode: "single_user", trustedOrigins: [origin] } });
   const response = await app.request("/api/me/devices/web-session", { method: "POST", headers: { origin } });
   expect(response.status).toBe(404);
   expect(await response.json()).toEqual({ error: "not_found" });

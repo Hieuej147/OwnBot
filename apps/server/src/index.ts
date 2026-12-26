@@ -4,7 +4,7 @@ import { serve } from "@hono/node-server";
 import { z } from "zod";
 import { createSecretStore, openArtifactStore } from "@ownbot/adapters";
 import {
-  type DatabaseHandle, clearUserComputerPresence, createDb, ensureSingleUser, expireInterruptedTeachSessions,
+  type DatabaseHandle, createDb, ensureSingleUser, expireInterruptedTeachSessions,
   prepareLocalOwnerSignIn, USER_COMPUTER_REMOVED_CHANNEL,
 } from "@ownbot/db";
 import { createApp, type AppDeps } from "./app.ts";
@@ -16,6 +16,7 @@ import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
 import { shutdownServer } from "./shutdown.ts";
 import { computerUpgradeAuth, createComputerSockets } from "./http/user-computer-socket.ts";
+import { readComputerForwarding } from "./http/user-computer-forwarding.ts";
 import { createScreenProxy, readScreenListener } from "./http/screen-proxy.ts";
 import { createSandboxScreenService, sandboxScreenForDb } from "./services/sandbox-screen.ts";
 import { sandboxLifecycle } from "@ownbot/runner/sandbox/from-env.ts";
@@ -36,6 +37,7 @@ export { USAGE_DEFAULT_RANGE_DAYS, USAGE_MAX_RANGE_DAYS } from "./routes/usage.t
 
 export async function startServer(hostname?: string, overrides: Pick<AppDeps, "readyTemplateProviders" | "sendRequestsPerMinute"> = {}): Promise<void> {
   const metricsPort = readMetricsPort(process.env.METRICS_PORT);
+  const computerForwarding = readComputerForwarding(process.env);
   const handle = createDb();
   let shutdown: (() => void) | undefined;
   const presence = await startServicePresence(handle.db, {
@@ -45,7 +47,7 @@ export async function startServer(hostname?: string, overrides: Pick<AppDeps, "r
     throw error;
   });
   try {
-    shutdown = await listenServer(handle, presence, metricsPort, hostname, overrides);
+    shutdown = await listenServer(handle, presence, metricsPort, computerForwarding, hostname, overrides);
   } catch (error) {
     await presence.stop();
     await handle.close();
@@ -57,6 +59,7 @@ async function listenServer(
   handle: DatabaseHandle,
   presence: Awaited<ReturnType<typeof startServicePresence>>,
   metricsPort: number | undefined,
+  computerForwarding: ReturnType<typeof readComputerForwarding>,
   hostname: string | undefined,
   overrides: Pick<AppDeps, "readyTemplateProviders" | "sendRequestsPerMinute">,
 ): Promise<() => void> {
@@ -95,8 +98,7 @@ async function listenServer(
   }
   const auth = createAppAuth(handle.db, authSettings);
   const publicUrl = env.publicUrl ?? (auth.mode === "providers" ? auth.settings.baseUrl : undefined);
-  const computerSockets = createComputerSockets(handle.db);
-  await clearUserComputerPresence(handle.db);
+  const computerSockets = createComputerSockets(handle.db, undefined, computerForwarding?.origin);
   const revokedComputerSchema = z.object({
     userId: z.string().uuid(), deviceId: z.string().uuid(), reason: z.enum(["removed", "device_revoked"]),
   });
@@ -109,7 +111,7 @@ async function listenServer(
     }
   });
   const app = createApp({
-    db: handle.db, secrets, durable: true, listen: handle.listen, auth, computerSockets,
+    db: handle.db, secrets, durable: true, listen: handle.listen, auth, computerSockets, computerForwarding,
     artifactStore,
     sandbox,
     ...overrides,
