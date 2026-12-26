@@ -1,5 +1,5 @@
 import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
-import { ownerUsageText } from "@ownbot/client-core";
+import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/providers/personal";
 import { usePageSidebar } from "../../app/use-page-sidebar";
@@ -9,14 +9,16 @@ import { Input } from "../../components/ui/input";
 import { SettingsGroup, SettingsRow } from "../../components/ui/settings-rows";
 import { useWorkspaceProviders } from "../../lib/providers/queries";
 
-function PersonalProviderRow({ provider, changed }: { provider: WorkspaceProvider; changed: () => Promise<unknown> }) {
-  const { id, name, personal } = provider;
+/** A provider the member can sign in to. Until their own account is ready, an owner grant serves their runs. */
+export function PersonalProviderRow({ provider, changed }: { provider: WorkspaceProvider; changed: () => Promise<unknown> }) {
+  const { id, name } = provider;
   const [flow, setFlow] = useState<PersonalProviderFlow>();
   const [code, setCode] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const connecting = flow?.state === "connecting";
-  const connected = personal === "ready" || flow?.state === "ready";
+  const row = personalProviderRow(provider, flow?.state);
+  const { connected, granted } = row;
 
   useEffect(() => {
     if (!connecting || pending) return;
@@ -51,11 +53,14 @@ function PersonalProviderRow({ provider, changed }: { provider: WorkspaceProvide
 
   const challenge = connecting ? flow.challenge : undefined;
   return <SettingsRow label={name} control={<>
-    <span className="text-sm text-muted-foreground">{connected ? "Signed in" : connecting ? "Signing in" : "Signed out"}</span>
+    <span className="text-sm text-muted-foreground">{row.status}</span>
     {connecting ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => cancelPersonalProvider(id, flow.id))}>Cancel sign-in</Button>
       : connected ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => disconnectPersonalProvider(id))}>Disconnect</Button>
-        : <Button size="sm" disabled={pending} onClick={() => void act(() => startPersonalProvider(id))}>{personal === "connecting" ? "Resume sign-in" : "Connect account"}</Button>}
+        : <Button size="sm" variant={granted ? "outline" : "default"} disabled={pending} onClick={() => void act(() => startPersonalProvider(id))}>
+          {row.connectLabel}
+        </Button>}
   </>}>
+    {row.usage && <p className="text-sm text-muted-foreground">{row.usage}</p>}
     {connected && PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">This provider’s native tools can access its account files.</p>}
     {connecting && !challenge && <p role="status" className="text-sm text-muted-foreground">Waiting for sign-in instructions…</p>}
     {challenge && <div className="space-y-2 pt-2 text-sm">

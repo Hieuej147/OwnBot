@@ -1,5 +1,5 @@
 import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
-import { ownerUsageText } from "@ownbot/client-core";
+import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { useAction } from "../../lib/api/use-action";
@@ -14,12 +14,13 @@ import { SecretField } from "../shared/secret-field";
 
 function PersonalProvider({ provider, changed }: { provider: WorkspaceProvider; changed: () => Promise<unknown> }) {
   const { request, foreground } = useSession();
-  const { id, name, personal } = provider;
+  const { id, name } = provider;
   const [flow, setFlow] = useState<PersonalProviderFlow>();
   const [pollError, setPollError] = useState(false);
   const { busy, run, error } = useAction(() => "Could not update your account. Try again when the provider is idle.");
   const connecting = flow?.state === "connecting";
-  const connected = personal === "ready" || flow?.state === "ready";
+  const row = personalProviderRow(provider, flow?.state);
+  const { connected } = row;
 
   useEffect(() => {
     if (!connecting || busy || !foreground) return;
@@ -51,7 +52,8 @@ function PersonalProvider({ provider, changed }: { provider: WorkspaceProvider; 
 
   return <View className="gap-2 border-b border-border px-3 py-3">
     <Text className="font-medium text-foreground">{name}</Text>
-    <Text className="text-muted-foreground">{connected ? "Signed in" : connecting ? "Signing in" : "Signed out"}</Text>
+    <Text className="text-muted-foreground">{row.status}</Text>
+    {row.usage && <Text className="text-muted-foreground">{row.usage}</Text>}
     {connected && PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <Text className="text-muted-foreground">This provider’s native tools can access its account files.</Text>}
     {connecting && !challenge && <Text className="text-muted-foreground">Waiting for sign-in instructions…</Text>}
     {challenge && <>
@@ -65,7 +67,7 @@ function PersonalProvider({ provider, changed }: { provider: WorkspaceProvider; 
     </>}
     {connecting ? <Button label="Cancel sign-in" secondary disabled={busy} onPress={() => act(() => cancelPersonalProvider(request, id, flow.id))} />
       : connected ? <Button label="Disconnect" secondary disabled={busy} onPress={() => act(() => disconnectPersonalProvider(request, id))} />
-        : <Button label={personal === "connecting" ? "Resume sign-in" : "Connect account"} disabled={busy} onPress={() => act(() => startPersonalProvider(request, id))} />}
+        : <Button label={row.connectLabel} secondary={row.granted} disabled={busy} onPress={() => act(() => startPersonalProvider(request, id))} />}
     <Failure text={error || (pollError ? "Could not check sign-in. Resume sign-in to try again." : flow?.state === "failed" ? "Sign-in ended. Connect again to retry." : undefined)} />
   </View>;
 }
