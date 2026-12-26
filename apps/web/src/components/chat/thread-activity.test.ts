@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, RUN_AGENT_TOOL } from "@ownbot/contracts";
 import { clearProviderRetry, noteProviderRetryFrame } from "@ownbot/client-core";
 import ThreadActivity from "./thread-activity";
+import type { Bot } from "../../lib/bots/types";
 import Message from "./message";
 import { toolRenderers, TranscriptPartsProvider } from "./tool-card";
 import { ThreadReactionsProvider } from "../reactions/thread-reactions";
@@ -24,6 +25,10 @@ let turn = 0;
 afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; turn++; });
 const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 afterEach(() => { queries.clear(); clearProviderRetry("thread", "run"); });
+// The bot avatar beside Thinking reads the reduced-motion preference and pauses off screen;
+// jsdom has neither matchMedia nor IntersectionObserver.
+window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
 
 const runErrors = createRunErrorStore();
 const completed = () => {};
@@ -45,7 +50,7 @@ function Example({ parts = [], running = true, loading = false, status = "runnin
   messages.push(message);
   if (finalParts) messages.push({ ...message, id: "final", content: finalParts });
   const runtime = useExternalStoreRuntime({ messages: noAssistant ? [] : messages, isRunning: running, isLoading: loading, convertMessage: (m) => m, onNew: async () => {} });
-  const activity = createElement(ThreadActivity, { threadId: "thread", waitingApproval: liveApproval });
+  const activity = createElement(ThreadActivity, { bot, threadId: "thread", waitingApproval: liveApproval });
   const transcript = createElement(ThreadReactionsProvider, {
     children: createElement(TranscriptPartsProvider, { waitingApproval: liveApproval, children: createElement(Fragment, null,
       createElement(ThreadPrimitive.Messages, { children: () => createElement(Message) }), activity,
@@ -57,6 +62,9 @@ function Example({ parts = [], running = true, loading = false, status = "runnin
       onAnswered && createElement(RunErrorProvider, { store: runErrors, children: createElement(RunActivityProbe, { onAnswered, liveApproval }) })),
   }));
 }
+const bot: Bot = { id: "00000000-0000-4000-8000-000000000001", name: "My bot", description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on",
+  runtime: { kind: "cli", provider: null }, color: "#000000", avatar: null, pinned: false, lastActivityAt: null, lastMessagePreview: null,
+  activity: { running: null, lastFailure: null }, unreadChats: 0, pendingApprovals: 0 };
 const text = (value: string): ThreadAssistantMessagePart => ({ type: "text", text: value });
 const tool = (extra: Partial<ToolCallMessagePart> = {}): ToolCallMessagePart => ({ type: "tool-call", toolCallId: "tool", toolName: "web_search", args: { query: "private query" }, argsText: '{"query":"private query"}', ...extra });
 const render = async (props: Props) => { mounted = await mount(createElement(Example, props)); return mounted.container; };
@@ -81,9 +89,13 @@ test.each([
 
 test("shimmers before output and yields to the first action line", async () => {
   const container = await render({ noAssistant: true, renderMessages: true });
-  expect(container.querySelector('[role="status"].tool-line-running')?.textContent).toBe("Thinking");
+  const thinking = container.querySelector('[role="status"].tool-line-running')!;
+  expect(thinking.textContent).toBe("Thinking");
+  // The bot's avatar sits beside the line, in its thinking motion.
+  expect(thinking.parentElement!.querySelector('[data-motion="thinking"]')).not.toBeNull();
   await mounted!.rerender(createElement(Example, { renderMessages: true, parts: [tool()] }));
   expect(container.querySelector('[role="status"]')).toBeNull();
+  expect(container.querySelector('[data-motion="thinking"]')).toBeNull();
   const line = container.querySelector('[data-tool="web_search"] summary')!;
   expect(line.querySelector(".tool-line-running")?.textContent).toBe("Searched the web");
   expect(line.textContent).toContain("private query");

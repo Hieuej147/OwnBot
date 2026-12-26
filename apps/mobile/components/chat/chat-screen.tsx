@@ -16,6 +16,7 @@ import { useApprovalInbox, useSecretRequests } from "../../lib/approvals/queries
 import { foregroundRequest } from "../../lib/api/host";
 import { parseChatMessageId, parseThreadId } from "../../lib/inbox/chat-link";
 import { getChat, mobileChatsKey } from "../../lib/inbox/inbox";
+import { useBots } from "../../lib/inbox/use-inbox";
 import type { SavedChats } from "../../lib/saved/saved-chats";
 import { useSession } from "../../lib/session/session";
 import { useAuth, useSessionServices } from "../../lib/session/session-root";
@@ -131,6 +132,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
 }) {
   const { changes, saved, attachmentDrafts } = useSessionServices();
   const apps = useToolAppCatalog(thread.botId, focused);
+  const bot = useBots(focused).data?.find(({ id }) => id === thread.botId);
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
   const threadRuntime = chat.runtime.thread;
   const running = useSyncExternalStore(threadRuntime.subscribe, () => threadRuntime.getState().isRunning);
@@ -196,7 +198,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
         failed={!!chat.error} onClose={endCall} onSend={onSend} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready && !alternate} onReactions={chat.updateReactions}>
         <ToolAppCatalog.Provider value={apps}>
-          <Transcript ref={transcript} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
+          <Transcript ref={transcript} bot={bot} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
             request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
             branchSelection={alternate} onSelectVersion={selectVersion} onApproval={readOnly ? undefined : openApproval}
             stopped={chat.error && !chat.showingSaved && task?.status !== "failed" ? `${chat.error.title}. ${chat.error.hint}` : undefined}

@@ -17,6 +17,7 @@ import { awaitingOutput, projectTranscript, sameList, sameTranscriptParts, type 
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
 import { ShimmerText } from "./tool-line";
+import { BotAvatar } from "../shared/bot-avatar";
 import { Skeleton } from "../shared/skeleton";
 import { ChatTaskReports } from "../tasks/chat-task-card";
 
@@ -39,8 +40,10 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, stopped, ref }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, stopped, bot, ref }: {
   thread: ThreadRuntime;
+  /** The bot shown beside Thinking; undefined until the bot list loads. */
+  bot?: ComponentProps<typeof BotAvatar>["bot"] | undefined;
   threadId: string;
   delivery: BotMailboxEntry | undefined;
   loading: boolean;
@@ -222,12 +225,15 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
       </View>}
       {stopped && !running ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="py-2 text-sm text-destructive">
         {stopped}
-      </Text> : thinking && <Thinking label={retry ?? waitingNotice} reduceMotion={reduceMotion} />}
+      </Text> : thinking && <Thinking bot={bot} label={retry ?? waitingNotice} reduceMotion={reduceMotion} />}
     </View> : undefined} />;
 });
 
-function Thinking({ label, reduceMotion }: { label: string | undefined; reduceMotion: boolean }) {
-  return <View testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2">
+function Thinking({ bot, label, reduceMotion }: {
+  bot: ComponentProps<typeof BotAvatar>["bot"] | undefined; label: string | undefined; reduceMotion: boolean;
+}) {
+  return <View testID="chat-thinking" accessibilityLiveRegion="polite" className="flex-row items-center gap-2 py-2">
+    {bot && <BotAvatar bot={bot} size={24} />}
     {label || reduceMotion
       ? <Text className="text-sm text-muted-foreground">{label ?? "Thinking"}</Text>
       : <ShimmerText label="Thinking" />}
