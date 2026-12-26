@@ -96,7 +96,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     const granted = await seedActor(db);
     const ungranted = await seedActor(db);
     const revoked = await seedActor(db);
-    const shared = await createBot(db, { userId: ungranted, name: "Shared bot" });
+    const shared = await createBot(db, { userId: hostOwner, name: "Shared bot" });
     const privateBot = await createBot(db, { userId: ungranted, name: "Private bot", memberPrivate: true });
     const archived = await createBot(db, { userId: hostOwner, name: "Archived bot" });
     await db.update(bots).set({ archivedAt: new Date() }).where(eq(bots.id, archived.id));
@@ -141,7 +141,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("user change events", () =>
     }
 
     await expectRecipients([shared.id], [...managers, granted]);
-    await expectRecipients([privateBot.id], [...managers, ungranted]);
+    await expectRecipients([privateBot.id], [ungranted]);
     await expectRecipients([archived.id], []);
     await expectRecipients([shared.id, archived.id], [...managers, granted]);
     await expectRecipients([shared.id, archived.id], [...managers, granted, ungranted], true);

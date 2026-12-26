@@ -92,18 +92,19 @@ export default function ChatPane({
   const voice = useVoiceStatus();
   const me = useMe();
   const manager = isHostManager(me.data?.role);
-  const channel = useExecutionThreadChannel(manager ? threadId : undefined);
+  const workspaceAccess = manager || bot.workspaceOwned === true;
+  const channel = useExecutionThreadChannel(threadId);
   const group = channel.data;
   const mainThread = useDefaultThread(bot);
   const isMainChat = threadId !== undefined && mainThread.data === threadId;
   const remote = bot.runtime.kind === "agui_remote";
   useComputerPrewarm(bot.id);
-  const availableFaces = manager ? availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined, remote }) : [];
+  const availableFaces = workspaceAccess ? availablePanelFaces({ threadId, groupChat: channel.isSuccess ? !!group : undefined, remote }) : [];
 
-  const visiblePanelRequest = !manager || (remote && (panelRequest?.face === "computer" || panelRequest?.face === "files")) ? null : panelRequest;
-  const panel = useSidePanelState(me.data?.id, bot.id, manager && openComputerFromLink && !remote, visiblePanelRequest);
+  const visiblePanelRequest = !workspaceAccess || (remote && (panelRequest?.face === "computer" || panelRequest?.face === "files")) ? null : panelRequest;
+  const panel = useSidePanelState(me.data?.id, bot.id, workspaceAccess && openComputerFromLink && !remote, visiblePanelRequest);
   const hasFileTabs = panel.tabs.some((tab) => typeof tab !== "string");
-  const panelOpen = panel.open && (manager || hasFileTabs);
+  const panelOpen = panel.open && (workspaceAccess || hasFileTabs);
   const [settingsState, setSettingsState] = useState<{ botId: string; section: BotSection | null; routine?: string | undefined }>({
     botId: bot.id,
     section: panelRequest?.botId === bot.id ? (panelRequest.section ?? null) : null,
@@ -143,7 +144,7 @@ export default function ChatPane({
 
   const profileMotion = motion === "thinking" || motion === "working" ? "idle" : motion;
   return (
-    <DraftGuard blockNavigation={manager && panelOpen}>
+    <DraftGuard blockNavigation={workspaceAccess && panelOpen}>
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <section aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
@@ -161,7 +162,7 @@ export default function ChatPane({
               key={threadId} threadId={threadId} disabled={!canClearChatContext(isMainChat, phase !== "idle" || waitingApproval)}
             />}
             {threadId && <ChatReadMenu key={`read-${threadId}`} id={threadId} />}
-            {(manager || hasFileTabs) && (
+            {(workspaceAccess || hasFileTabs) && (
               <IconButton
                 label={panelOpen ? "Close panel" : "Open panel"}
                 icon={<IconLayoutSidebarRight />}
@@ -169,7 +170,7 @@ export default function ChatPane({
                 onClick={panel.toggleOpen}
               />
             )}
-            {manager && (
+            {workspaceAccess && (
               <IconButton
                 label="Bot settings"
                 icon={<IconSettings />}
@@ -192,6 +193,7 @@ export default function ChatPane({
           </OpenFileTabContext.Provider>
         </section>
         <RightPanel
+          member={me.data?.role === "member"}
           bot={bot}
           motion={motion}
           availableFaces={availableFaces}

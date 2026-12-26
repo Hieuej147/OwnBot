@@ -21,6 +21,11 @@ export function useRole(): UserRole | undefined {
 export const useHostManager = () => isHostManager(useRole());
 
 const SIGN_IN_POLL_MS = 2_000;
+export const useWorkspaceProviders = () => {
+  const { state } = useAuth();
+  const userId = state.status === "signed-in" ? state.me.user.id : undefined;
+  return useSetting(["workspace-providers", userId], api.listWorkspaceProviders);
+};
 export const useProviderSettings = () => useSetting(["providers"], api.listProviderSettings, (data) =>
   data?.providers.some(({ status, installTask }) => status === "connecting" || (installTask && !installTask.failed)) ? SIGN_IN_POLL_MS : false);
 export const usePeople = () => useSetting(["people"], api.listPeople);

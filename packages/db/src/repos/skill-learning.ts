@@ -1,7 +1,7 @@
 import { lockActorAccess } from "./actor-access.ts";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
-  DEFAULT_SKILL_LEARNING_MODE, LearnedSkillDraftSchema, isHostManager, redactCliOutput,
+  DEFAULT_SKILL_LEARNING_MODE, LearnedSkillDraftSchema, redactCliOutput,
   type LearnedSkillDraft, type SkillLearningMode, type SkillQuestion,
 } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
@@ -50,9 +50,9 @@ export function setSkillLearningMode(db: Db, mode: SkillLearningMode) {
 }
 
 export async function canManageLearnedSkill(db: Database, userId: string, botOwnerId: string): Promise<boolean> {
+  if (userId !== botOwnerId) return false;
   const role = await getUserRole(db, userId);
-  if (role) return isHostManager(role);
-  return userId === botOwnerId && !await getHostOwnerId(db);
+  return role !== undefined || !await getHostOwnerId(db);
 }
 
 export async function skillQuestionBot(db: Database, scope: ThreadScope) {

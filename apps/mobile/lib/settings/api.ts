@@ -1,7 +1,7 @@
 import {
   BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
-  PeopleResponseSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema,
+  PeopleResponseSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
@@ -11,6 +11,7 @@ const id = encodeURIComponent;
 const bot = (botId: string) => `/api/bots/${id(botId)}`;
 const remove = { method: "DELETE" } as const;
 
+export const listWorkspaceProviders = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/me/providers", WorkspaceProvidersSchema, { signal });
 export const listProviderSettings = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/provider-settings", ProviderSettingsSchema, { signal });
 export const commandProvider = (request: HostRequest, provider: ProviderId, command: ProviderCommand) =>
   hostJson(request, `/api/provider-settings/${provider}`, ProviderSettingSchema, jsonInit("POST", command));

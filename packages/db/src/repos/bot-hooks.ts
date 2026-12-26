@@ -88,7 +88,7 @@ export async function acceptBotHook(db: Db, input: { userId: string; botId: stri
     if (input.timestamp !== undefined && Math.abs(now.getTime() - input.timestamp * 1000) > 300_000) return { status: "invalid" };
     const [bot] = await tx.select().from(bots).where(and(eq(bots.userId, input.userId), eq(bots.id, input.botId))).for("share");
     if (!bot || bot.archivedAt) return { status: "invalid" };
-    const matches = await tx.select().from(schedules).where(and(botHookActorCondition(schedules.userId, bot.userId), eq(schedules.botId, bot.id), eq(schedules.enabled, true), input.provider === "github" ? eq(schedules.githubEnabled, true) : eq(schedules.webhookEnabled, true))).orderBy(desc(schedules.updatedAt), asc(schedules.id)).limit(5).for("update");
+    const matches = await tx.select().from(schedules).where(and(botHookActorCondition(schedules.userId, bot.userId, bot.memberPrivate), eq(schedules.botId, bot.id), eq(schedules.enabled, true), input.provider === "github" ? eq(schedules.githubEnabled, true) : eq(schedules.webhookEnabled, true))).orderBy(desc(schedules.updatedAt), asc(schedules.id)).limit(5).for("update");
     const audit = async (outcome: "accepted" | "replay" | "rate_limit", userId = input.userId, threadId: string | null = null, runId: string | null = null) => {
       await insertAuditEvent(tx, { userId, botId: input.botId, threadId, runId, toolCallId: null, initiatorKind: "routine", eventType: "routine.webhook_received", action: `bot.${input.provider}`, intent: "write", target: { outcome, bodyBytes: String(input.bodyBytes) }, decision: outcome === "accepted" ? "allow" : "deny", decisionSource: "user_request", ruleId: null, ruleLabel: null, carriedOut: outcome === "accepted", decidedEventId: null, errorName: null });
     };

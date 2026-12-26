@@ -7,7 +7,7 @@ import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, markInteractiveExecutionStarted, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, markInteractiveExecutionStarted, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "../executor/admit-run.ts";
@@ -26,6 +26,7 @@ import { createMemorySyncHandler } from "./semantic-memory.ts";
 import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
+import { resolveProviderAccess } from "../executor/provider-access.ts";
 
 // Allow room for an attachment and its decoding and copying during startup.
 const INTERACTIVE_MEMORY_RESERVE = DEFAULT_MEMBER_FILE_MAX_BYTES * 4;
@@ -122,10 +123,19 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
         const renew = now >= renewAt;
         const state = renew ? await heartbeatRunLease(deps.db, lease, leaseMs) : await readRunLease(deps.db, lease);
         if (renew) renewAt = now + renewInterval;
-        const access = state && await hasActiveBotAccess(deps.db, { ...scope, botId: thread.botId });
-        const hostOwner = access && intent.bot.provider ? await getHostOwnerId(deps.db) : undefined;
-        const sharedCli = !hostOwner || hostOwner === scope.userId || await hasSharedCliAccess(deps.db, { ...scope, botId: thread.botId });
-        if (!state || state.stopRequested || !access || !sharedCli) deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
+        const bot = state && await getAccessibleBot(deps.db, { userId: scope.userId, botId: thread.botId });
+        const provider = intent.bot.provider;
+        const hostOwner = bot && provider ? await getHostOwnerId(deps.db) : undefined;
+        const access = hostOwner && provider && bot && bot.provider === provider
+          ? await resolveProviderAccess(deps, scope.userId, provider, {
+            botId: bot.id, workspacePrivate: bot.memberPrivate,
+            restricted: bot.memberPrivate || bot.memberEdited || intent.bot.memberEdited,
+          })
+          : undefined;
+        if (!state || state.stopRequested || !bot || bot.archivedAt ||
+            (hostOwner && access !== "host" && access !== "shared")) {
+          deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
+        }
       } catch {
         // An uncertain heartbeat never grants permission to keep calling providers.
         deps.runs.stop({ ...scope, reason: "shutdown" });

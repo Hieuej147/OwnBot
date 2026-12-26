@@ -30,7 +30,8 @@ import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
-import { PROVIDER_NAMES, ProviderIdSchema } from "@ownbot/contracts";
+import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema } from "@ownbot/contracts";
+import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
 import { parseAuthSettings } from "./auth/settings.ts";
 import { deviceRoutes, hostMembershipRoutes, publicMobileSignInRoutes } from "./routes/host-membership.ts";
@@ -244,6 +245,18 @@ export function createApp(deps: AppDeps): Hono {
     const providers = c.get("hostMember") ? (await hostMembership.memberProviders()).providers : ProviderIdSchema.options;
     return c.json({ providers: providers.map((id) => ({ id, name: PROVIDER_NAMES[id] })) });
   });
+  const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
+    ? { singleUser: true, ownerEmail: undefined }
+    : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] });
+  app.get("/api/me/providers", async (c) => {
+    const userId = c.get("actorId");
+    const hostAccess = await cliOwner(userId);
+    c.header("Cache-Control", "private, no-store");
+    const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => ({
+      id, name: PROVIDER_NAMES[id], access: await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id),
+    })));
+    return c.json(WorkspaceProvidersSchema.parse({ providers }));
+  });
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
   } : undefined);
@@ -309,9 +322,7 @@ export function createApp(deps: AppDeps): Hono {
   const cli = {
     db: deps.db,
     cliSandbox: sandbox,
-    cliOwner: createHostOwnerCheck(deps.db, auth.mode === "single_user"
-      ? { singleUser: true, ownerEmail: undefined }
-      : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] }),
+    cliOwner,
   };
   const shortCall = createProviderShortCall(cli, PROVIDER_SESSIONS);
   function createInProcessExecutor(): RunExecutorDeps & { runs: RunRegistry } {

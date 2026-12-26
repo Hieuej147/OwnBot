@@ -42,6 +42,7 @@ import {
   type BotAccessLevel,
   type AvatarConfig,
   ProviderIdSchema,
+  SHARED_CLI_PROVIDERS,
   type ProviderId,
   DEFAULT_BOT_COLOR,
   EFFECT_STATUSES,
@@ -310,7 +311,7 @@ export const hostBotGrants = pgTable("host_bot_grants", {
 
 export const hostMemberProviders = pgTable("host_member_providers", {
   provider: text("provider").$type<ProviderId>().primaryKey(),
-}, (table) => [check("host_member_providers_provider_check", oneOf(table.provider, ProviderIdSchema.options))]);
+}, (table) => [check("host_member_providers_provider_check", oneOf(table.provider, SHARED_CLI_PROVIDERS))]);
 
 export const hostMcpGrants = pgTable("host_mcp_grants", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -396,6 +397,7 @@ export const bots = pgTable(
     index("bots_runtime_secret_id_idx").on(table.runtimeSecretId),
     check("bots_provider_runtime_check", sql`(${table.runtimeKind} = 'cli') or ${table.provider} is null`),
     check("bots_provider_id_check", oneOf(table.provider, ProviderIdSchema.options)),
+    check("bots_private_workspace_egress_check", sql`not ${table.memberPrivate} or not ${table.webAccess}`),
     check("bots_memory_limit_check", sql`${table.memoryLimit} between ${sql.raw(String(BOT_MEMORY_LIMIT_MIN))} and ${sql.raw(String(BOT_MEMORY_LIMIT_MAX))}`),
     check("bots_memory_review_interval_check", sql`${table.memoryReviewInterval} in (${sql.raw(MEMORY_REVIEW_INTERVALS.join(", "))})`),
   ],

@@ -54,7 +54,7 @@ The API resolves the actor from a browser session or an authorized device key. B
 | Deployment settings | Host role. The bootstrap owner is protected. |
 | Thread and messages | Current user and the requested thread. |
 | Run or interrupt | Current user, thread, and run or interrupt identity. |
-| Bot operation | Bot and the actor’s active access to it. |
+| Bot operation | Workspace ownership or active access to a host bot. |
 | Computer | Verified owner key, bot or workspace, operation scope, and generation. |
 
 Routes parse IDs and input before transferring work into a service. Resources that use a hidden 404 return the same `404 {"error":"not_found"}` for malformed, missing, and unauthorized IDs. Domain failures go through [HTTP error mapping](../apps/server/src/http/errors.ts). Once run SSE has opened, the terminal failure is represented as `RUN_ERROR`.
@@ -63,7 +63,7 @@ Public ingress such as routine webhooks and messaging accepts provider-signed de
 
 ### Separate membership from bot access
 
-Provider sign-in establishes the user’s identity. Host membership decides whether that identity may use the deployment. The first configured owner email bootstraps the owner. Other people join through invitations. A successful sign-in does not grant access to someone else’s bot or conversation.
+Provider sign-in establishes the user’s identity. Host membership decides whether that identity may use the deployment. The first configured owner email bootstraps the owner. Other people join through invitations. Accepting an invitation admits the person to their workspace under their existing user ID. Host managers can manage host bots and membership. A person’s private workspace stays scoped to that person.
 
 A host manager can revoke member access or credentials through the API. The authorization checks read current membership and grants, including when resuming a run or streaming changes. The offboarding path cancels or blocks work that depends on revoked access.
 

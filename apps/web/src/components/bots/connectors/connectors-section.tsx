@@ -345,11 +345,11 @@ function ServersGroup({
 }
 
 /** The Connectors section of the bot panel: the user's secrets and MCP servers, and what this bot may use. */
-export default function ConnectorsSection({ bot, scope = "all", onManage }: { bot: BotRecord; scope?: "all" | "bot"; onManage?: () => void }) {
+export default function ConnectorsSection({ bot, scope = "all", onManage, managedMcp = true }: { bot: BotRecord; scope?: "all" | "bot"; onManage?: () => void; managedMcp?: boolean }) {
   const queryClient = useQueryClient();
   const secrets = useQuery({ queryKey: queryKeys.secrets, queryFn: listSecrets, enabled: scope === "all" });
-  const servers = useQuery({ queryKey: queryKeys.mcpServers, queryFn: listMcpServers });
-  const grants = useQuery({ queryKey: queryKeys.botMcpGrants(bot.id), queryFn: () => listBotMcpGrants(bot.id) });
+  const servers = useQuery({ queryKey: queryKeys.mcpServers, queryFn: listMcpServers, enabled: managedMcp });
+  const grants = useQuery({ queryKey: queryKeys.botMcpGrants(bot.id), queryFn: () => listBotMcpGrants(bot.id), enabled: managedMcp });
 
   const secretsChanged = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.secrets });
@@ -370,7 +370,7 @@ export default function ConnectorsSection({ bot, scope = "all", onManage }: { bo
   return (
     <div className="grid gap-5 border-t border-border pt-4">
       <h2 className="text-sm font-semibold">Connectors</h2>
-      <Group title="This bot">
+      {managedMcp && <Group title="This bot">
         {!serverList.ready || !grantList.ready ? (
           <ListStatus failed={serverList.failed || grantList.failed} what="what this bot may use" />
         ) : (
@@ -388,7 +388,7 @@ export default function ConnectorsSection({ bot, scope = "all", onManage }: { bo
             onListTools={testMcpServer}
           />
         )}
-      </Group>
+      </Group>}
       {scope === "all" && <ServersGroup servers={serverList.ready} failed={serverList.failed} secrets={secretList.ready} onChanged={serversChanged} />}
       <AppsSection botId={bot.id} scope={scope === "bot" ? "grants" : "all"} />
       {scope === "all" && <SecretsGroup secrets={secretList.ready} failed={secretList.failed} onChanged={secretsChanged} />}
@@ -398,10 +398,10 @@ export default function ConnectorsSection({ bot, scope = "all", onManage }: { bo
 }
 
 /** Account resources have no bot context; this screen cannot grant a bot any tool. */
-export function AccountConnectors({ section, owner }: { section: "connections" | "secrets"; owner: boolean }) {
+export function AccountConnectors({ section, owner, manager = true }: { section: "connections" | "secrets"; owner: boolean; manager?: boolean }) {
   const client = useQueryClient();
   const secrets = useQuery({ queryKey: queryKeys.secrets, queryFn: listSecrets });
-  const servers = useQuery({ queryKey: queryKeys.mcpServers, queryFn: listMcpServers, enabled: section === "connections" });
+  const servers = useQuery({ queryKey: queryKeys.mcpServers, queryFn: listMcpServers, enabled: manager && section === "connections" });
   const secretList = listState(secrets);
   const serverList = listState(servers);
   const changed = () => {
@@ -415,10 +415,10 @@ export function AccountConnectors({ section, owner }: { section: "connections" |
     {section === "connections" ? <>
       <section aria-label="Integrations" className="grid gap-2"><h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Apps</h3><AppsSection scope="accounts" /></section>
       <McpCredentials showEmpty={false} />
-      <details className="group rounded-xl border border-border p-3" open={serverList.ready ? serverList.ready.length > 0 : undefined}>
+      {manager && <details className="group rounded-xl border border-border p-3" open={serverList.ready ? serverList.ready.length > 0 : undefined}>
         <summary className="cursor-pointer list-none text-sm text-muted-foreground">Advanced · MCP servers</summary>
         <div className="mt-3"><ServersGroup servers={serverList.ready} failed={serverList.failed} secrets={secretList.ready} owner={owner} onChanged={changed} /></div>
-      </details>
+      </details>}
     </> : <SecretsGroup secrets={secretList.ready} failed={secretList.failed} onChanged={changed} />}
   </div>;
 }

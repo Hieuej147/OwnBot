@@ -1,14 +1,16 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProviderCommand, ProviderId } from "@ownbot/contracts";
+import { useMe } from "../auth/queries";
 import { ApiError } from "../../api/client";
-import { listProviders, listProviderModels, listProviderSettings, updateProviderPreference, updateProviderSetting } from "../../api/providers";
+import { listWorkspaceProviders, listProviderModels, listProviderSettings, updateProviderPreference, updateProviderSetting } from "../../api/providers";
 
 const providerQuery = ["provider-settings"];
 const commandKey = ["provider-command"];
 const modelsQuery = (id: ProviderId | null) => [...providerQuery, id, "models"];
 
-export function useMemberBotProviders(enabled: boolean) {
-  return useQuery({ queryKey: ["member-bot-providers"], queryFn: ({ signal }) => listProviders(signal), enabled });
+export function useWorkspaceProviders(enabled: boolean) {
+  const userId = useMe().data?.id;
+  return useQuery({ queryKey: ["workspace-providers", userId], queryFn: ({ signal }) => listWorkspaceProviders(signal), enabled: enabled && Boolean(userId) });
 }
 
 export function useProviderModels(id: ProviderId | null) {

@@ -30,7 +30,7 @@ export function InstructionFields({ form, disabled, update, lines }: FieldsProps
 
 export function RuntimeFields({ form, disabled, update, creating, locked, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
   creating: boolean;
-  /** A member's bot keeps the runtime the host gave it. */
+  /** The runtime of a granted bot is controlled by its owner. */
   locked: boolean;
   botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
   onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
@@ -63,7 +63,7 @@ export function RuntimeFields({ form, disabled, update, creating, locked, botId,
         options={listed.map((id) => ({ value: id as ProviderId | "", label: PROVIDER_NAMES[id] }))}
         error={creating && providers.isError ? "Could not load providers. Check your connection." : undefined}
         note={creating && providers.data?.length === 0
-          ? member ? "The host owner has not enabled a provider for private bots." : "No provider is ready. Connect one in OwnBot on the web."
+          ? "No provider is available."
           : form.provider && PROVIDER_NATIVE_APPROVALS[form.provider] !== "enforced" ? CLI_APPROVAL_LIMIT : undefined}
         onChange={(provider) => { if (provider && provider !== form.provider) update({ provider, modelId: "", thinkingLevel: "" }); }} />}
       {models.data?.length ? <SelectField label="Model" testID="bot-model" value={form.modelId} disabled={disabled} onChange={chooseModel}

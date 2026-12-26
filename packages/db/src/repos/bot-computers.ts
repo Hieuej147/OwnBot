@@ -1,5 +1,5 @@
 import { actorAccessCondition, lockActorAccess } from "./actor-access.ts";
-import { activeBotAccessCondition, botAccessCondition, hasMemberProvider } from "./host-access.ts";
+import { activeBotAccessCondition, botAccessCondition } from "./host-access.ts";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import type { ComputerProviderKind, ComputerState, ComputerStopReason, RunLease } from "@ownbot/contracts";
 import { canAdmitComputerSession, type ComputerSessionLane } from "@ownbot/contracts";
@@ -210,10 +210,9 @@ async function lockComputerBotAccess(tx: DbTransaction, input: ComputerAccess, a
   const access = input.teamAccess ? activeBotAccessCondition(input.userId) : input.ownerStart
     ? and(eq(bots.userId, input.userId), isNull(bots.archivedAt))
     : and(botAccessCondition(input.userId), active ? isNull(bots.archivedAt) : undefined);
-  const [bot] = await tx.select({ id: bots.id, memberPrivate: bots.memberPrivate, provider: bots.provider }).from(bots)
+  const [bot] = await tx.select({ id: bots.id }).from(bots)
     .where(and(eq(bots.id, input.botId), access)).for("share");
-  if (!bot) return false;
-  return !input.teamAccess || !bot.memberPrivate || (!!bot.provider && await hasMemberProvider(tx, bot.provider, "share"));
+  return bot !== undefined;
 }
 
 /**

@@ -36,6 +36,11 @@ test("provider settings allow host managers to send a login code", async () => {
   });
   expect((await preferences()).status).toBe(403);
   actor = { ...owner, role: "admin" };
+  expect((await app.request("/api/provider-settings")).status).toBe(200);
+  expect((await app.request("/api/provider-settings/claude/models")).status).toBe(200);
+  models.mockClear();
+  expect((await post()).status).toBe(200);
+  command.mockClear();
   expect((await preferences()).status).toBe(403);
   expect(configureUpdates).not.toHaveBeenCalled();
   const runtimeActions = [

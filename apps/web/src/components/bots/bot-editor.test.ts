@@ -9,7 +9,7 @@ const { useProviderModels, useProviderSettings } = vi.hoisted(() => ({
   useProviderModels: vi.fn<(id: string | null) => { data?: ProviderModels; isPending: boolean; isError: boolean }>(),
   useProviderSettings: vi.fn<(enabled?: boolean) => { data?: { providers: Array<{ id: string; status: string }> } }>(),
 }));
-vi.mock("../../lib/providers/queries", () => ({ useProviderModels, useProviderSettings, useMemberBotProviders: () => ({}) }));
+vi.mock("../../lib/providers/queries", () => ({ useProviderModels, useProviderSettings, useWorkspaceProviders: () => ({}) }));
 vi.mock("../../lib/skills", () => ({ useSkills: () => ({}) }));
 beforeEach(() => {
   useProviderModels.mockReset().mockReturnValue({ isPending: false, isError: true });

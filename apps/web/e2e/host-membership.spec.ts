@@ -83,6 +83,9 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await member.getByRole("button", { name: "Join host" }).click();
     await expect(member.getByRole("navigation", { name: "Bots", exact: true })).toBeVisible();
     await expect(member.getByRole("link", { name: shared.name })).toHaveCount(0);
+    await member.goto("/admin/people");
+    await expect(member).toHaveURL(new URL("/", baseURL).href);
+    await expect(member.getByRole("heading", { name: "People" })).toHaveCount(0);
 
     await expect(owner.getByLabel("Invitation link", { exact: false })).toHaveCount(0);
     await expect(pendingInvite).toHaveCount(0);
@@ -157,6 +160,26 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
       await member.getByRole("button", { name: "Revoke Test phone" }).click();
       await member.getByRole("alertdialog").getByRole("button", { name: "Revoke device" }).click();
       await expect(member.getByRole("button", { name: "Revoke Test phone" })).toHaveCount(0);
+    });
+
+    await test.step("A member configures a private bot with a provider outside the shared catalog", async () => {
+      await member.goto("/settings/workspace-providers");
+      await expect(member.getByRole("heading", { name: "Providers" })).toBeVisible();
+      await expect(member.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Skills" })).toBeVisible();
+      await expect(member.getByRole("link", { name: "Host providers" })).toHaveCount(0);
+      await member.getByRole("link", { name: "Back to app" }).click();
+      await member.getByRole("button", { name: "New bot or group" }).click();
+      await member.getByRole("menuitem", { name: "New bot", exact: true }).click();
+      const form = member.getByRole("dialog", { name: "New bot" });
+      const name = `Private ${suffix}`;
+      await form.getByLabel("Name", { exact: true }).fill(name);
+      await form.getByLabel("Provider", { exact: true }).selectOption("cursor");
+      await form.getByRole("button", { name: "Create bot" }).click();
+      await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name })).toBeVisible();
+      await owner.goto("/");
+      await expect(owner.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toBeVisible();
+      await expect(owner.getByRole("link", { name })).toHaveCount(0);
+      await member.goto("/settings/devices");
     });
 
     await test.step("A member connects and removes their desktop computer", async () => {

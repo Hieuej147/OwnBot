@@ -248,6 +248,7 @@ export function createSandboxLifecycle(options: {
       // bot's proxy at its next ensure, and the old proxy's tunnels die with it.
       const bot = await getAccessibleBot(db, scope);
       if (!bot || ("action" in source && bot.archivedAt !== null)) throw new Error("the bot is gone");
+      if (bot.memberPrivate && run?.agentProvider) throw new Error("the bot provider is unavailable");
       const egress = effectiveEgressPolicy((await getBotSandboxEgress(db, { userId: bot.userId, botId: bot.id })) ?? DEFAULT_EGRESS, options.egressCeiling);
       const hostOwner = options.computerMode === "team" ? await getHostOwnerId(db) : undefined;
       const startingCli = "action" in source && bot.runtimeKind === "cli" && bot.provider;
@@ -259,7 +260,7 @@ export function createSandboxLifecycle(options: {
       const agentProvider = run?.agentProvider ?? ownerProvider;
       const profile = ownerProvider ? "agent" : run?.profile;
       const teamOwner = hostOwner ?? bot.userId;
-      const teamStorage = options.computerMode === "team" && !bot.memberEdited && (hostOwner || bot.userId === scope.userId);
+      const teamStorage = options.computerMode === "team" && !bot.memberEdited && !bot.memberPrivate && teamOwner === scope.userId;
       const teamKey = teamStorage || (allowSharedAgent && agentProvider)
         ? createHash("sha256").update(`ownbot.team-computer.v1|${deployment}|${teamOwner}`).digest("hex")
         : undefined;

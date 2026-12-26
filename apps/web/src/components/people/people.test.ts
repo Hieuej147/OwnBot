@@ -85,14 +85,14 @@ const adminNav = (page: HTMLElement) => [...page.querySelectorAll('nav[aria-labe
 // Activates the trigger the way a browser does for a click or Enter on a button.
 const open = (trigger: HTMLElement) => click(trigger);
 
-test("Host administration includes personal settings and hides host sections from members", async () => {
+test("Host administration and personal settings have separate navigation", async () => {
   const page = await show(settingsPath());
   expect(page.textContent).toContain("admin@example.com");
   expect(button(page, "Sign out")).toBeDefined();
   mounted?.unmount();
   expect(adminNav(await show(adminPath("people")))).toEqual([
     "People", "Sign-in activity", "Boundaries", "Host approvals", "Host audit",
-    "Providers", "Voice", "Skills", "Secrets", "General", "Connections", "Devices", "Vault", "Notifications", "Approvals", "Audit",
+    "Skill learning", "Host providers", "Voice",
   ]);
   mounted?.unmount();
 

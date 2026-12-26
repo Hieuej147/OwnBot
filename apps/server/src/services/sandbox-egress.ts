@@ -2,6 +2,7 @@ import { DEFAULT_EGRESS, type SandboxEgress, type SandboxEgressBody, effectiveEg
 import { type BotSandboxEgressRow, type Db, getBotForUser, getBotSandboxEgress, putBotSandboxEgress, putBotWebAccess } from "@ownbot/db";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { AuthRequestError } from "../auth/errors.ts";
 
 export type SandboxEgressErrorCode = "not_found" | "bot_archived" | "sandbox_stop_failed";
 
@@ -62,6 +63,7 @@ export function createSandboxEgressService({ db, ceiling, available, sandbox }: 
     },
 
     async setWebAccess(userId: string, botId: string, webAccess: boolean): Promise<SandboxEgress> {
+      if (webAccess && (await requireOwned(userId, botId)).memberPrivate) throw new AuthRequestError("forbidden");
       const result = await putBotWebAccess(db, { userId, botId, webAccess });
       if (result.status !== "saved") throw new SandboxEgressError(result.status);
       if (result.generation !== undefined && sandbox) {

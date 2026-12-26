@@ -51,7 +51,6 @@ vi.mock("@ownbot/db", async (importOriginal) => ({
 }));
 
 test.each([
-  { botFlags: { memberPrivate: true }, snapshotEdited: false, restricted: true },
   { botFlags: { memberEdited: true }, snapshotEdited: false, restricted: true },
   { botFlags: {}, snapshotEdited: true, restricted: true },
   { botFlags: {}, snapshotEdited: false, restricted: false },

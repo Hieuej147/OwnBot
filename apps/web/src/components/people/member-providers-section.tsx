@@ -18,6 +18,7 @@ export function MemberProvidersSection() {
 
   return <SettingsGroup title="Providers for members’ private bots" label="Providers for members’ private bots">
     <div className="space-y-3 px-4 py-3 text-sm">
+      <p className="text-muted-foreground">Approved providers show as pending in private workspaces.</p>
       <label className="flex items-start gap-2">
         <Switch label="Acknowledge provider terms" checked={acknowledge} onChange={setAcknowledge} />
         <span>{CLI_SHARING_TERMS}</span>

@@ -35,7 +35,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
   if (!bot) {
     return <PageShell title="Bot not found" description="It may have been archived, or it is not yours." back={back} onOpenSidebar={frame.openSidebar}>{null}</PageShell>;
   }
-  if (!manager) return (
+  if (!manager && !bot.workspaceOwned) return (
     <PageShell title={bot.name} back={back} onOpenSidebar={frame.openSidebar}>
       {bot.description && <p className="whitespace-pre-wrap text-sm">{bot.description}</p>}
       <Button render={<Link to={newChatPath(bot.id)} />}>Chat</Button>
@@ -57,7 +57,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
   }
   return (
     <PageShell title={bot.name} back={back} onOpenSidebar={frame.openSidebar}>
-      {bot.memberEdited && bot.updatedAt && <RestrictionReview key={`${bot.id}:${bot.updatedAt}`} bot={bot} updatedAt={bot.updatedAt} />}
+      {manager && bot.memberEdited && bot.updatedAt && <RestrictionReview key={`${bot.id}:${bot.updatedAt}`} bot={bot} updatedAt={bot.updatedAt} />}
       <BotProfile
         bot={bot}
         motion={frame.motionFor(bot, frame.now)}

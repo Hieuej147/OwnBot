@@ -155,11 +155,12 @@ function memoryLedger() {
 }
 
 function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false,
-  desktop: { userComputer?: ToolCallContext["userComputer"]; taskThread?: boolean; mode?: "rules" | "always_allow" } = {},
+  desktop: { userComputer?: ToolCallContext["userComputer"]; taskThread?: boolean; mode?: "rules" | "always_allow"; beforeAudit?: () => Promise<void> } = {},
 ) {
   const rows: Array<AuditRecord & { id: string }> = [];
   const audit: AuditStore = {
     async append(record) {
+      await desktop.beforeAudit?.();
       const id = `audit-${rows.length + 1}`;
       rows.push({ ...record, id });
       return { id };
@@ -354,6 +355,28 @@ describe("governedTools", () => {
       iso: NOW.toISOString(),
       timeZone: "UTC",
     });
+  });
+
+  test("an allowed effect waits for the audit decision to be stored", async () => {
+    let reachedAudit!: () => void;
+    let releaseAudit!: () => void;
+    const reached = new Promise<void>((resolve) => { reachedAudit = resolve; });
+    const release = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    const registry = spiedRegistry({ rename_thread: { title: "Updated" } });
+    const { rows, tool, spy } = setup(defaultPolicy({ personalRules: [rule("allow", "allow")] }),
+      registry, undefined, false, false, "person", false, {
+        beforeAudit: async () => { reachedAudit(); await release; },
+      });
+    const result = tool("rename_thread").execute({ title: "Updated" }, { toolCallId: "audit-barrier" });
+    try {
+      await Promise.race([reached, result.then(() => { throw new Error("The tool finished before reaching the audit store"); })]);
+      expect(spy("rename_thread")).not.toHaveBeenCalled();
+    } finally {
+      releaseAudit();
+      await result;
+    }
+    expect(rows[0]).toMatchObject({ decision: "allow", toolCallId: "audit-barrier" });
+    expect(spy("rename_thread")).toHaveBeenCalledTimes(1);
   });
 
   test("ask → ApprovalPending (the sentinel), nothing runs; the row is ask with the run's own thread as target", async () => {

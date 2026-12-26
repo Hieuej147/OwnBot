@@ -94,6 +94,18 @@ export const ProvidersResponseSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
 });
 
+export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "pending", "unavailable"]);
+export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;
+export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, string> = {
+  host: "Host account",
+  shared: "Shared access",
+  pending: "Pending workspace access",
+  unavailable: "No workspace access",
+};
+export const WorkspaceProvidersSchema = z.object({
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema })),
+});
+
 /** Codex config the locked CLI always gets (sign-in and runs): no analytics, telemetry or update check, file credentials. */
 export const CODEX_CONFIG_FLAGS: readonly string[] = [
   "-c", "analytics.enabled=false", "-c", 'otel.metrics_exporter="none"',

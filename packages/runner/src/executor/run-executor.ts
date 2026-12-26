@@ -49,7 +49,6 @@ import {
   MESSAGE_ATTACHMENTS_EVENT,
   SHARED_CLI_TOOLS,
   USER_COMPUTER_TOOLS,
-  supportsSharedProvider,
   HTML_RENDER_TOOL,
   HTML_RENDER_ARGUMENT_MAX_BYTES,
   UI_SHOW_TOOL,
@@ -90,7 +89,6 @@ import {
   appendRunBatch,
   beginRun,
   getAccessibleBot,
-  hasSharedCliAccess,
   getUserRole,
   wasBotRestrictionLifted,
   loadMessages,
@@ -155,6 +153,7 @@ import { type UsageWriter } from "./usage-recorder.ts";
 import { cliPermissions, createRunApproval, createRunQuestion } from "./cli-permissions.ts";
 import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import { resolveProviderAccess } from "./provider-access.ts";
 
 /** A string field of a frame (its producer, the mapper or a remote runtime's ingress, checked it). */
 function fieldOf(frame: BaseEvent, name: string): string {
@@ -168,10 +167,12 @@ function outcomeOf(frame: BaseEvent): string {
 
 const memberRoutineTools = new Set(["schedule_create", "schedule_update", "schedule_list", "schedule_cancel"]);
 
-async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, personTurn: boolean) {
-  const ownerCli = !restricted && !!provider && !!await deps.cliOwner?.(scope.userId);
-  const hostShared = !ownerCli && !!provider && supportsSharedProvider(provider) &&
-    !!deps.cliRuntime && await hasSharedCliAccess(deps.db, scope);
+async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, workspacePrivate: boolean, personTurn: boolean) {
+  const access = provider ? await resolveProviderAccess(deps, scope.userId, provider, {
+    botId: scope.botId, restricted, workspacePrivate, allowShared: Boolean(deps.cliRuntime),
+  }) : "unavailable";
+  const ownerCli = access === "host";
+  const hostShared = access === "shared" && !!deps.cliRuntime;
   const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
   const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
   return { ownerCli, hostShared, base };
@@ -1296,7 +1297,7 @@ function playRun(
       const restricted = currentBot.memberPrivate || currentBot.memberEdited || input.bot.memberEdited ||
         (!!deps.lease && input.bot.memberEdited === undefined && currentBot.instructions !== input.bot.instructions &&
           await wasBotRestrictionLifted(db, currentBot.id));
-      const { ownerCli, hostShared, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, initiator === "person" && !input.continuesRoutine);
+      const { ownerCli, hostShared, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, initiator === "person" && !input.continuesRoutine);
       if (!remote && !fixtureRuntime && !ownerCli && (!hostShared || currentBot.provider !== input.bot.provider)) {
         await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
         await idle();

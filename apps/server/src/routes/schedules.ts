@@ -9,7 +9,7 @@ function id(raw: string): string { const result = idSchema.safeParse(raw); if (!
 
 export function scheduleRoutes(service: ScheduleService): Hono {
   const app = new Hono();
-  app.get("/", async (c) => c.json({ schedules: await service.listVisible(c.get("actorId")) }));
+  app.get("/", async (c) => c.json({ schedules: await service.list(c.get("actorId")) }));
   app.get("/waits", async (c) => c.json(BotWaitListSchema.parse({ waits: await service.waits(c.get("actorId")) })));
   app.delete("/waits/:id", async (c) => { await service.cancelWait(c.get("actorId"), id(c.req.param("id"))); return c.body(null, 204); });
   app.get("/:id/runs", async (c) => {

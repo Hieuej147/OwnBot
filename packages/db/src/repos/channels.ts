@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, exists, getTableName, inArray, isNotNull, isNull, lt, sql, type AnyColumn } from "drizzle-orm";
 import { CHANNEL_MEMBER_MAX } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
-import { channelReaderCondition } from "./host-access.ts";
+import { actorAccessCondition } from "./actor-access.ts";
 import { bots, channelBotThreads, channelMembers, channelMessages, channels, channelTasks, users } from "../schema.ts";
 
 export type Channel = typeof channels.$inferSelect;
@@ -315,7 +315,7 @@ export async function resetChannelContext(db: Db, userId: string, channelId: str
 /** The channel owner is its only human reader. Channel members are bots. */
 export async function publishChannelChange(tx: DbTransaction, channel: Pick<Channel, "id" | "userId">): Promise<void> {
   const recipients = await tx.select({ userId: channels.userId }).from(channels).where(and(
-    eq(channels.id, channel.id), eq(channels.userId, channel.userId), channelReaderCondition(channel.userId),
+    eq(channels.id, channel.id), eq(channels.userId, channel.userId), actorAccessCondition(channel.userId),
   ));
   await publishChanges(tx, [{ userIds: recipients.map(({ userId }) => userId), change: { topic: "channel", id: channel.id } }]);
 }

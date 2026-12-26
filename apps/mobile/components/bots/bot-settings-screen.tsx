@@ -27,7 +27,8 @@ function BotSettings({ bot }: { bot: BotOverview }) {
   const { request } = useSession();
   const changed = useBotsChanged();
   const member = useMember();
-  const editable = !member || bot.accessLevel === "manage";
+  const workspaceAccess = !member || bot.workspaceOwned === true;
+  const editable = workspaceAccess || bot.accessLevel === "manage";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const runtime = bot.runtime.kind === "agui_remote" ? "External AG-UI agent"
@@ -61,11 +62,11 @@ function BotSettings({ bot }: { bot: BotOverview }) {
       <RowGroup>
         <Row icon="clock" label="Routines" detail="Work the bot does on a schedule" testID="bot-routines"
           onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} />
-        {bot.runtime.kind !== "agui_remote" && <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
+        {workspaceAccess && bot.runtime.kind !== "agui_remote" && <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
           onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />}
-        <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
-          onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />
-        {!member && <>
+        {workspaceAccess && <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
+          onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />}
+        {workspaceAccess && <>
           <Row icon="package" label="Skills" detail="Instructions for special tasks" testID="bot-skills"
             onPress={() => router.push({ pathname: "/bot/[botId]/skills", params: { botId: bot.id } })} />
           <Row icon="link" label="Apps" detail="Connected accounts it may use" testID="bot-apps"
@@ -73,7 +74,7 @@ function BotSettings({ bot }: { bot: BotOverview }) {
         </>}
       </RowGroup>
       {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
-      {!member && <>
+      {workspaceAccess && <>
         <ToggleField label="Pin to the top of chats" testID="bot-pinned" value={bot.pinned} disabled={busy}
           onChange={(pinned) => { void change(() => updateBot(request, bot.id, { pinned }), "Could not save. Check your connection and try again."); }} />
         <RowGroup><Row icon="close" label="Archive bot" testID="bot-archive" destructive disabled={busy} onPress={archive} /></RowGroup>

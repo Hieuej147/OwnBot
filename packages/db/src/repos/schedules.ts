@@ -11,7 +11,7 @@ import { executionThread } from "./channel-tasks.ts";
 import type { BackgroundJob, JobReceipt } from "@ownbot/contracts";
 import { lockCurrentBackgroundJob, retireBackgroundJob } from "./job-outbox.ts";
 import { channels, messagingInbound, messagingRunOrigins, backgroundJobs, botHookDeliveries, botIntegrations, bots, jobOutbox, routineTasks, runInterrupts, runs, scheduleCoalesces, scheduleFires, schedules, threads, users } from "../schema.ts";
-import { activeBotAccessCondition, botHookActorCondition, hasActiveBotAccess, hasMemberProvider, hostManagerCondition } from "./host-access.ts";
+import { activeBotAccessCondition, botHookActorCondition, hasActiveBotAccess } from "./host-access.ts";
 import { cancelRoutineFires, pauseRoutines, recordRoutineChange, stageWakeup } from "./routine-pauses.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
@@ -64,25 +64,19 @@ export async function listSchedules(db: Db | DbTransaction, userId: string, botI
   return db.select().from(schedules).where(and(eq(schedules.userId, userId), botId === undefined ? undefined : eq(schedules.botId, botId)));
 }
 
-export async function listVisibleSchedules(db: Db, userId: string): Promise<ScheduleRow[]> {
-  return db.select().from(schedules).where(or(eq(schedules.userId, userId), hostManagerCondition(userId)));
-}
-
 export async function getOwnedSchedule(db: Db, userId: string, id: string): Promise<ScheduleRow | undefined> {
   const [row] = await db.select().from(schedules).where(and(eq(schedules.userId, userId), eq(schedules.id, id)));
   return row;
 }
 
-export async function pauseVisibleSchedule(db: Db, userId: string, id: string): Promise<ScheduleRow | undefined> {
+export async function pauseOwnedSchedule(db: Db, userId: string, id: string): Promise<ScheduleRow | undefined> {
   return db.transaction(async (tx) => {
-    const scope = and(eq(schedules.id, id), or(eq(schedules.userId, userId), hostManagerCondition(userId)));
+    const scope = and(eq(schedules.id, id), eq(schedules.userId, userId));
     const [row] = await tx.select().from(schedules).where(scope).for("update");
     if (!row) return undefined;
     const [paused] = await pauseRoutines(tx, scope!, userId, row.pauseReason ?? "disabled");
-    if (row.userId === userId) {
-      await lockThreadForWrite(tx, { userId, threadId: row.threadId });
-      await insertEvents(tx, { threadId: row.threadId, events: [{ type: "CUSTOM", payload: { type: "CUSTOM", name: "routine.updated", value: { routineId: row.id, name: row.name, enabled: false } } }] });
-    }
+    await lockThreadForWrite(tx, { userId, threadId: row.threadId });
+    await insertEvents(tx, { threadId: row.threadId, events: [{ type: "CUSTOM", payload: { type: "CUSTOM", name: "routine.updated", value: { routineId: row.id, name: row.name, enabled: false } } }] });
     return paused;
   });
 }
@@ -132,8 +126,8 @@ export async function createSchedule(db: Db | DbTransaction, input: Pick<Fields,
     await tx.select({ id: users.id }).from(users).where(eq(users.id, input.userId)).for("no key update");
     if (!await lockActorAccess(tx, input.userId) || (input.threadId && await getThreadTask(tx, { userId: input.userId, threadId: input.threadId }))) return "not_found";
     const [bot] = await tx.select().from(bots).where(and(eq(bots.id, input.botId), activeBotAccessCondition(input.userId))).for("share");
-    if (!bot || (bot.memberPrivate && (!bot.provider || !await hasMemberProvider(tx, bot.provider, "share")))) return "not_found";
-    if (input.webhookEnabled || input.githubEnabled) {
+    if (!bot) return "not_found";
+    if (input.webhookEnabled || input.githubEnabled || input.messageProvider) {
       const [manager] = await tx.select({ id: bots.id }).from(bots).where(and(eq(bots.id, bot.id), botHookActorCondition(input.userId)));
       if (!manager) return "forbidden";
     }
@@ -168,7 +162,8 @@ export async function changeSchedule(db: Db, input: { userId: string; id: string
     const fields = input.fields(old);
     const targetThreadId = fields.threadId === undefined ? old.threadId : fields.threadId;
     if (targetThreadId && await getThreadTask(tx, { userId: input.userId, threadId: targetThreadId })) return undefined;
-    if (fields.webhookEnabled || fields.githubEnabled || (fields.enabled && (old.webhookEnabled || old.githubEnabled))) {
+    if (fields.webhookEnabled || fields.githubEnabled || fields.messageProvider ||
+        (fields.enabled && (old.webhookEnabled || old.githubEnabled || old.messageProvider))) {
       const [manager] = await tx.select({ id: bots.id }).from(bots).where(and(eq(bots.id, old.botId), botHookActorCondition(input.userId)));
       if (!manager) return "forbidden";
     }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { WORKSPACE_PREVIEW_MAX_BYTES, OWNER_UPLOAD_SIZE_HEADER, OwnerFileListSchema, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, SCREEN_TTL_MS, ScreenModeResultSchema, ScreenSessionSchema, SupervisorTakeoversSchema, TerminalSessionSchema, WorkspaceRevisionsSchema, ownerUploadSize, type ComputerLifecycleAction, type ComputerMaintenance, type ComputerPanelStatus, type ScreenAction } from "@ownbot/contracts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
-import { getAccessibleBot, getBotComputer, getBotForUser, getHostOwnerId, hasActiveBotAccess, insertAuditEvent, listComputerCommandEvents, markTerminalWorkspacePending, type Db } from "@ownbot/db";
+import { getAccessibleBot, getBotComputer, getHostOwnerId, hasActiveBotAccess, insertAuditEvent, listComputerCommandEvents, markTerminalWorkspacePending, type Db } from "@ownbot/db";
 import { SandboxBusyError, computerOwnerKey, type SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { ownerFilePathHash, signScreenToken, verifyScreenToken, type ScreenClaims, type ScreenTargetClaims } from "../../../../packages/contracts/src/screen-token.node.ts";
@@ -426,14 +426,16 @@ export function sandboxScreenForDb(db: Db, mode?: "private" | "team", memberMaxB
   const running = (row: Awaited<ReturnType<typeof getBotComputer>>) =>
     row?.state === "running" && row.providerKind === "docker" && row.providerRef && !row.dirty ? row.generation : null;
   async function ownsBot(scope: Scope) {
-    const bot = await getBotForUser(db, scope);
-    return Boolean(bot && bot.archivedAt === null);
+    const bot = await getAccessibleBot(db, scope);
+    if (!bot || bot.userId !== scope.userId || bot.archivedAt !== null) return false;
+    const hostOwner = mode === "team" && !bot.memberPrivate ? await getHostOwnerId(db) : undefined;
+    return !hostOwner || hostOwner === scope.userId;
   }
   return {
     ownsBot,
     async repliesNeedComputer(scope: Scope) {
       const bot = await getAccessibleBot(db, scope);
-      return Boolean(bot && bot.archivedAt === null && bot.runtimeKind === "cli" && bot.provider);
+      return Boolean(bot && !bot.memberPrivate && bot.archivedAt === null && bot.runtimeKind === "cli" && bot.provider);
     },
     ...(memberMaxBytes === undefined ? {} : {
       async uploadLimit(scope: Scope) {
@@ -441,11 +443,11 @@ export function sandboxScreenForDb(db: Db, mode?: "private" | "team", memberMaxB
       },
     }),
     ...(mode === "team" ? {
-      canUseComputer: (scope: Scope) => hasActiveBotAccess(db, scope),
-      async canUseTerminal(scope: Scope) {
+      async canUseComputer(scope: Scope) {
         const hostOwner = await getHostOwnerId(db);
-        return hostOwner ? hostOwner === scope.userId && await hasActiveBotAccess(db, scope) : ownsBot(scope);
+        return hostOwner === scope.userId ? hasActiveBotAccess(db, scope) : ownsBot(scope);
       },
+      canUseTerminal: ownsBot,
     } : {}),
     async generation(scope: Scope) {
       return running(await getBotComputer(db, scope));

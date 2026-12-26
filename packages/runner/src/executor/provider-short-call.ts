@@ -1,12 +1,13 @@
 import type { ActionGateway, ProviderSessionFactory } from "@ownbot/adapter-kit";
-import { getAccessibleBot, hasSharedCliAccess } from "@ownbot/db";
-import { redactCliOutput, supportsSharedProvider, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
+import { getAccessibleBot } from "@ownbot/db";
+import { redactCliOutput, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
 import type { RunExecutorDeps } from "./run-executor.ts";
 import type { CompleteInput } from "./agent-runtime.ts";
 import { governedProviderLaunch } from "./cli-permissions.ts";
 import type { CliRunAccess } from "./cli-runtime.ts";
+import { resolveProviderAccess } from "./provider-access.ts";
 
 export interface ProviderShortCallInput extends CompleteInput {
   userId: string;
@@ -80,10 +81,11 @@ export function createProviderShortCall(
     const start = provider ? sessions[provider] : undefined;
     if (!provider || !start || !deps.cliSandbox) throw new Error("No CLI provider is available for this short call.");
     const bot = await getAccessibleBot(deps.db, input);
-    const owner = await deps.cliOwner?.(input.userId);
-    const hostShared = !owner || bot?.memberPrivate === true || bot?.memberEdited === true;
-    if (!bot || bot.provider !== provider || (hostShared && !((owner || input.allowSharedReview)
-      && supportsSharedProvider(provider) && await hasSharedCliAccess(deps.db, input)))) {
+    const access = bot && !bot.archivedAt && bot.provider === provider ? await resolveProviderAccess(deps, input.userId, provider, {
+      botId: input.botId, restricted: bot.memberPrivate || bot.memberEdited, workspacePrivate: bot.memberPrivate,
+    }) : "unavailable";
+    const hostShared = access === "shared";
+    if (access !== "host" && !(hostShared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
       throw new Error("No CLI provider is available for this short call.");
     }
     const timeout = AbortSignal.timeout(input.timeoutMs ?? SHORT_CALL_TIMEOUT_MS);
@@ -102,13 +104,13 @@ export function createProviderShortCall(
         });
       },
     };
-    const access = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider, hostShared },
+    const launch = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider, hostShared },
       // A helper call gives way: it never takes the slot kept for chat and never waits for one.
       lane: "background", waitMs: 0 });
     try {
-      return await runProviderPrompt(start, access.launch, input, provider, signal, hostShared);
+      return await runProviderPrompt(start, launch.launch, input, provider, signal, hostShared);
     } finally {
-      await access.drain?.();
+      await launch.drain?.();
     }
   };
 }

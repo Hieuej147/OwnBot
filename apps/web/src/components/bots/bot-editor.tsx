@@ -17,7 +17,7 @@ import { createSecret, deleteSecret, rotateSecret } from "../../lib/bots/remote-
 import BotModelInput from "./bot-model-input";
 import { REMOTE_AGENT_DEFAULT_SECRET_HEADER, RichUiModeSchema, BusyMessageModeSchema, CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type BusyMessageMode, type ThinkingLevel } from "@ownbot/contracts";
 import { useDraftState } from "../account/draft-guard";
-import { useMemberBotProviders, useProviderModels, useProviderSettings } from "../../lib/providers/queries";
+import { useWorkspaceProviders, useProviderModels, useProviderSettings } from "../../lib/providers/queries";
 import { useSkills } from "../../lib/skills";
 import SkillPicker from "../skills/skill-picker";
 
@@ -39,6 +39,7 @@ type BotEditorProps = {
   /** Shows a Cancel button when given. */
   onCancel?: () => void;
   member?: boolean;
+  privateWorkspace?: boolean | undefined;
   voiceEnabled?: boolean;
   section?: "general" | "instructions" | "runtime";
 } & (
@@ -119,15 +120,16 @@ export default function BotEditor(props: BotEditorProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const providerSettings = useProviderSettings(creating && !member);
-  const memberProviders = useMemberBotProviders(creating && member);
-  const skillLibrary = useSkills(creating && !member);
-  const choice = !creating ? undefined : member
-    ? { known: true, ids: memberProviders.data?.map(({ id }) => id) ?? [] }
+  const workspaceCatalog = member || props.privateWorkspace === true;
+  const providerSettings = useProviderSettings(creating && !workspaceCatalog);
+  const workspaceProviders = useWorkspaceProviders(creating && workspaceCatalog);
+  const skillLibrary = useSkills(creating);
+  const choice = !creating ? undefined : workspaceCatalog
+    ? { known: true, ids: workspaceProviders.data?.map(({ id }) => id) ?? [] }
     : creatableProviders(providerSettings.data?.providers);
   const providerOptions = choice ? choice.ids : ProviderIdSchema.options;
   const firstReady = choice?.known ? choice.ids[0] : undefined;
-  // A new bot starts on the first ready provider.
+  // Select the first provider from the active catalog.
   useEffect(() => {
     if (creating && provider === null && firstReady) setProvider(firstReady);
   }, [creating, provider, firstReady]);
@@ -135,7 +137,7 @@ export default function BotEditor(props: BotEditorProps) {
   const testedAddress = useRef(endpointUrl);
   testedAddress.current = endpointUrl;
   const remote = runtimeKind === "agui_remote";
-  const runtimeLocked = !creating && (member || bot?.memberPrivate);
+  const runtimeLocked = !creating && member && bot?.workspaceOwned !== true;
   // A saved key follows the bot only while the address stays on the origin it was saved for.
   const sameOrigin = savedRuntime !== null && originOf(endpointUrl) === originOf(savedRuntime.endpointUrl);
   const keptSecret = savedSecretId && sameOrigin ? { secretId: savedSecretId, secretHeader: secretHeader.trim() } : null;
@@ -166,14 +168,14 @@ export default function BotEditor(props: BotEditorProps) {
   const patch = changedFields(base, submittedFields);
   const typedKey = remote && keyValue !== "";
   const unchanged = bot !== null && Object.keys(patch).length === 0 && !typedKey;
-  const unavailableMemberProvider = member && creating && (provider === null || !providerOptions.includes(provider));
+  const unavailableWorkspaceProvider = workspaceCatalog && !remote && creating && (provider === null || !providerOptions.includes(provider));
   const draft = JSON.stringify({ name, title, description, instructions, modelId, thinkingLevel, showReasoning, richUi, remoteFilesInPages, busyMode, voice, runtimeKind, endpointUrl, provider, savedSecretId, secretHeader, typedKey });
   const [savedDraft, setSavedDraft] = useState(draft);
   const clearDraft = useDraftState(bot !== null && draft !== savedDraft, saving);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (unavailableMemberProvider) return;
+    if (unavailableWorkspaceProvider) return;
     if (runtime.kind === "cli" && !runtime.provider && (props.bot === null || patch.runtime)) return;
     setSaving(true);
     setError(null);
@@ -290,8 +292,8 @@ export default function BotEditor(props: BotEditorProps) {
       {!creating && !runtimeLocked && runtimeGroup}
       {runtimeKind === "cli" && choice?.known && choice.ids.length === 0 ? (
         <div className="grid gap-2 rounded-lg border border-border p-3">
-          {member
-            ? <p className="text-sm">{memberProviders.isPending ? "Loading providers…" : memberProviders.isError ? "Could not load providers." : "The host owner has not enabled a provider for private bots."}</p>
+          {workspaceCatalog
+            ? <p className="text-sm">{workspaceProviders.isPending ? "Loading providers…" : workspaceProviders.isError ? "Could not load providers." : "No providers are available."}</p>
             : <p className="text-sm">No provider is ready yet. Connect one to run this bot.</p>}
           {props.bot === null && props.onConnectProvider ? (
             <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={props.onConnectProvider}>Connect a provider</Button>
@@ -376,7 +378,7 @@ export default function BotEditor(props: BotEditorProps) {
         </details>
       ) : behaviour}
       </>}
-      {creating && !member && <details className="min-w-0 rounded-lg border border-border p-3 [&[open]>summary]:mb-4">
+      {creating && <details className="min-w-0 rounded-lg border border-border p-3 [&[open]>summary]:mb-4">
         <summary className="cursor-pointer text-sm font-medium">Skills{skillIds.size > 0 && ` (${skillIds.size})`}</summary>
         {skillLibrary.isPending && <p role="status" className="text-sm">Loading skills…</p>}
         {skillLibrary.isError && <p role="alert" className="text-sm">Could not load skills. <Button type="button" variant="link" onClick={() => void skillLibrary.refetch()}>Try again</Button></p>}
@@ -394,7 +396,7 @@ export default function BotEditor(props: BotEditorProps) {
       )}
       </fieldset>
       <div className={section ? "sticky -bottom-6 flex gap-2 border-t border-border bg-background/95 py-4 backdrop-blur" : "flex gap-2"}>
-        <Button type="submit" disabled={saving || unchanged || unavailableMemberProvider || (runtime.kind === "cli" && !runtime.provider && (bot === null || Boolean(patch.runtime))) || name.trim().length === 0 || (remote && !member && endpointUrl.trim().length === 0)}>
+        <Button type="submit" disabled={saving || unchanged || unavailableWorkspaceProvider || (runtime.kind === "cli" && !runtime.provider && (bot === null || Boolean(patch.runtime))) || name.trim().length === 0 || (remote && !member && endpointUrl.trim().length === 0)}>
           {saving ? "Saving…" : bot ? section ? "Save changes" : "Save" : "Create bot"}
         </Button>
         {onCancel && (

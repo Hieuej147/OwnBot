@@ -1,5 +1,5 @@
 import type { BotWait, CreateScheduleBody, RoutineRunNowResponse, Schedule, UpdateScheduleBody } from "@ownbot/contracts";
-import { type Db, type ScheduleRow, listRoutineRuns, accountTimezone, closeBotWait, listBotWaits, changeSchedule, createSchedule, databaseNow, deleteSchedule, fireScheduleNow, getOwnedSchedule, hasActiveBotAccess, listSchedules, listVisibleSchedules, listScheduleFires, pauseVisibleSchedule } from "@ownbot/db";
+import { type Db, type ScheduleRow, listRoutineRuns, accountTimezone, closeBotWait, listBotWaits, changeSchedule, createSchedule, databaseNow, deleteSchedule, fireScheduleNow, getOwnedSchedule, hasActiveBotAccess, listSchedules, listScheduleFires, pauseOwnedSchedule } from "@ownbot/db";
 import { InvalidScheduleError, firstScheduleBoundary, nextRoutineRun, resolveScheduleTriggers } from "./schedule-timing.ts";
 import { toWireEvent } from "../agui/event-log.ts";
 import { logEvent } from "../logging/logger.ts";
@@ -12,12 +12,12 @@ export class ScheduleError extends Error {
  * A routine as the API shows it. cron and timezone are its first recurring trigger's (the stored
  * columns of a routine saved with only one-shots or a webhook hold a placeholder): null when it has none.
  */
-const response = (row: ScheduleRow, managed = false): Schedule => {
+const response = (row: ScheduleRow): Schedule => {
   const recurring = row.triggers ? row.triggers.find((trigger) => trigger.type === "cron") ?? null : { cron: row.cron, timezone: row.timezone };
   return {
     id: row.id, botId: row.botId, threadId: row.threadId, channelId: row.channelId, name: row.name, cron: recurring?.cron ?? null, timezone: recurring?.timezone ?? null,
     prompt: row.prompt, enabled: row.enabled, nextRunAt: row.nextRunAt?.toISOString() ?? null,
-    ...(row.pauseReason ? { pauseReason: row.pauseReason } : {}), ...(managed ? { managed: true } : {}),
+    ...(row.pauseReason ? { pauseReason: row.pauseReason } : {}),
     triggers: row.triggers ?? [{ type: "cron", cron: row.cron, timezone: row.timezone }], modelId: row.modelId, thinkingLevel: row.thinkingLevel,
     notify: row.notify, notificationBindingIds: row.notificationBindingIds, webhookEnabled: row.webhookEnabled, githubEnabled: row.githubEnabled, messageProvider: row.messageProvider,
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
@@ -86,7 +86,6 @@ export function createScheduleService(db: Db, options: { now?: () => Date } = {}
       return { fires: rows.slice(0, query.limit).map((row) => ({ ...row, scheduledFor: row.scheduledFor.toISOString(), finishedAt: row.finishedAt?.toISOString() ?? null, status: row.status === "started" ? "fired" as const : row.status })), nextOffset: rows.length > query.limit ? query.offset + query.limit : null, nextCursor: rows.length > query.limit ? rows[query.limit - 1]!.id : null };
     },
     async list(userId: string): Promise<Schedule[]> { return (await listSchedules(db, userId)).map((row) => response(row)); },
-    async listVisible(userId: string): Promise<Schedule[]> { return (await listVisibleSchedules(db, userId)).map((row) => response(row, row.userId !== userId)); },
     async create(userId: string, body: CreateScheduleBody): Promise<Schedule> {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.botId)) throw new ScheduleError("not_found");
       if (!await hasActiveBotAccess(db, { userId, botId: body.botId })) throw new ScheduleError("not_found");
@@ -111,9 +110,9 @@ export function createScheduleService(db: Db, options: { now?: () => Date } = {}
     enable: (userId: string, id: string) => update(userId, id, { enabled: true }),
     disable: (userId: string, id: string) => update(userId, id, { enabled: false }),
     async pause(userId: string, id: string) {
-      const row = await pauseVisibleSchedule(db, userId, id);
+      const row = await pauseOwnedSchedule(db, userId, id);
       if (!row) throw new ScheduleError("not_found");
-      return response(row, row.userId !== userId);
+      return response(row);
     },
     /** Runs the routine once now; its schedule is unchanged. */
     async runNow(userId: string, id: string): Promise<RoutineRunNowResponse> {

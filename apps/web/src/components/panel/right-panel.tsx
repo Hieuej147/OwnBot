@@ -59,6 +59,7 @@ function tabMeta(tab: PanelTab) {
 
 export interface RightPanelProps {
   bot: Bot;
+  member?: boolean;
   motion: AvatarMotionId;
   availableFaces: readonly PanelFace[];
   open: boolean;
@@ -124,6 +125,7 @@ export function RightPanel(props: RightPanelProps) {
 
 function RightPanelContent({
   bot,
+  member = false,
   motion,
   availableFaces,
   tabs,
@@ -310,11 +312,12 @@ function RightPanelContent({
         ) : activeTab === "files" ? (
           <FilesFace key={bot.id} botId={bot.id} />
         ) : activeTab === "routines" ? (
-          <RoutinesSection key={bot.id} bot={bot} initialRoutine={initialRoutine} />
+          <RoutinesSection key={bot.id} bot={bot} initialRoutine={initialRoutine} member={member} />
         ) : (
           <BotSettings
             key={bot.id}
             bot={bot}
+            member={member}
             motion={motion}
             section={settingsSection}
             onSection={onSettingsSection}

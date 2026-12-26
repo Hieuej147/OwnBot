@@ -215,7 +215,7 @@ describe.skipIf(!enabled)("bots API", () => {
     const text = await created.text();
     const { bot } = JSON.parse(text) as { bot: BotJson & { createdAt: string; updatedAt: string } };
     const expected = {
-      accessLevel: "manage", memberPrivate: false, memberEdited: false,
+      accessLevel: "manage", workspaceOwned: true, memberPrivate: false, memberEdited: false,
       id: bot.id, name: "Wire", description: "", instructions: "", color: "#123456",
       avatar: null, modelId: null, thinkingLevel: null, reasoningDisplay: "on", richUi: "auto", remoteFilesInPages: true, busyMessageMode: null, runtime: { kind: "cli", provider: null },
       pinned: false, position: 0, memoryLimit: 64, memoryReviewInterval: 20, archivedAt: null,

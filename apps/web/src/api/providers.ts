@@ -1,8 +1,8 @@
-import { ProvidersResponseSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
+import { WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
 import { apiJson } from "./client";
 
-export async function listProviders(signal?: AbortSignal) {
-  return ProvidersResponseSchema.parse(await apiJson<unknown>("/api/providers", { signal })).providers;
+export async function listWorkspaceProviders(signal?: AbortSignal) {
+  return WorkspaceProvidersSchema.parse(await apiJson<unknown>("/api/me/providers", { signal })).providers;
 }
 
 export async function listProviderSettings(signal?: AbortSignal) {

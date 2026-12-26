@@ -12,7 +12,7 @@ import { Button } from "../shared/button";
 import { Row, RowGroup, SelectField, Sheet, SheetItem, TextField } from "../shared/form";
 import { Failure, ListScreen } from "../shared/list-screen";
 
-const roles = [{ value: "member", label: "Member", detail: "Uses the bots shared with them" }, { value: "admin", label: "Administrator", detail: "Also manages providers and people" }] as const;
+const roles = [{ value: "member", label: "Member", detail: "Has a private workspace and can use shared bots" }, { value: "admin", label: "Administrator", detail: "Also manages providers and people" }] as const;
 
 export function PeopleScreen() {
   const people = usePeople();

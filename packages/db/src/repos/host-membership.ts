@@ -181,12 +181,7 @@ export async function updateHostMemberProvider(db: Db, input: { actorId: string;
     if (!supportsSharedProvider(input.provider)) return "unsupported_shared_provider" as const;
     if (input.allow && !input.termsAccepted) return "provider_terms_required" as const;
     if (input.allow) await tx.insert(hostMemberProviders).values({ provider: input.provider }).onConflictDoNothing();
-    else {
-      await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
-      await cancelTaskContinuations(tx, sql`exists (select 1 from ${bots}
-        where ${bots.id} = ${tasks.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`);
-      await pauseRoutines(tx, sql`exists (select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${bots.memberPrivate} and ${bots.provider} = ${input.provider})`, input.actorId, "access_revoked");
-    }
+    else await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
     await recordAuthEvent(tx, {
       type: "person.member_provider_changed", userId: input.actorId,
       target: { provider: input.provider, outcome: input.allow ? "granted" : "revoked" },

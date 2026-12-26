@@ -101,6 +101,7 @@ const SECTION_LABELS = Object.fromEntries(
 
 interface Props {
   bot: Bot;
+  member?: boolean;
   motion: AvatarMotionId;
   section: BotSection | null;
   onSection: (section: BotSection | null) => void;
@@ -132,7 +133,9 @@ export default function BotSettings(props: Props) {
 function SettingsPanelBody(props: Props) {
   const leave = useLeaveGuard();
   const { bot, motion, onSection, onClose, onAppearanceChange } = props;
-  const available = (id: BotSection) => bot.runtime.kind !== "agui_remote" || (id !== "instructions" && id !== "sandbox" && id !== "computer");
+  const member = props.member ?? false;
+  const available = (id: BotSection) => (!member || id !== "messaging") &&
+    (bot.runtime.kind !== "agui_remote" || (id !== "instructions" && id !== "sandbox" && id !== "computer"));
   const section = props.section && available(props.section) ? props.section : null;
 
   if (section === null) {
@@ -201,6 +204,7 @@ function SettingsPanelBody(props: Props) {
 
 function SettingsBody({
   bot,
+  member = false,
   motion,
   section,
   initialRoutine,
@@ -218,12 +222,13 @@ function SettingsBody({
           key={`${bot.id}:${section}:${revision}`}
           bot={bot}
           section={section}
+          member={member}
           onSave={onSave}
           onCancel={() => setRevision((value) => value + 1)}
         />
       )}
       {section === "connections" && (
-        <ConnectorsSection bot={bot} scope="bot" onManage={() => leave(() => onAccount("connections"))} />
+        <ConnectorsSection bot={bot} scope="bot" managedMcp={!member} onManage={() => leave(() => onAccount("connections"))} />
       )}
       {section === "memory" && <MemorySection key={bot.id} bot={bot} onSave={onSave} />}
       {section === "skills" && <SkillsSection key={bot.id} bot={bot} />}
@@ -233,12 +238,12 @@ function SettingsBody({
       {section === "computer" && <UserComputerGrant key={`computer:${bot.id}`} botId={bot.id} />}
       {section === "sandbox" && (
         <>
-          <SandboxSection key={bot.id} botId={bot.id} />
+          <SandboxSection key={bot.id} botId={bot.id} restricted={bot.memberPrivate} />
           <WebsiteLogins key={`logins:${bot.id}`} botId={bot.id} />
         </>
       )}
-      {section === "routines" && <RoutinesSection bot={bot} initialRoutine={initialRoutine} />}
-      {section === "general" && <BotTemplateExport key={bot.id} botId={bot.id} remote={bot.runtime.kind === "agui_remote"} />}
+      {section === "routines" && <RoutinesSection bot={bot} initialRoutine={initialRoutine} member={member} />}
+      {section === "general" && !member && <BotTemplateExport key={bot.id} botId={bot.id} remote={bot.runtime.kind === "agui_remote"} />}
     </div>
   );
 }

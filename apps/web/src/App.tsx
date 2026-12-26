@@ -16,6 +16,7 @@ import AdminPage from "./pages/admin/admin-page";
 import NotFoundPage from "./pages/not-found";
 import IntegrationCallbackPage from "./pages/integration-callback";
 import { TooltipProvider } from "./components/ui/tooltip";
+const WorkspaceProvidersPage = lazy(() => import("./pages/settings/workspace-providers"));
 const ProvidersPage = lazy(() => import("./pages/settings/providers"));
 const VoiceSettingsPage = lazy(() => import("./pages/settings/voice"));
 const SkillsPage = lazy(() => import("./pages/settings/skills"));
@@ -58,6 +59,7 @@ function SettingsRoute() {
   const { state } = useShellNavigation();
   switch (state.settings) {
     case "general": case "connections": case "secrets": return <AccountPage section={state.settings} />;
+    case "workspace-providers": return <WorkspaceProvidersPage />;
     case "providers": return <ProvidersPage />;
     case "voice": return <VoiceSettingsPage />;
     case "skills": return <SkillsPage />;

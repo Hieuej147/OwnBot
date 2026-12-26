@@ -13,6 +13,7 @@ export type BotRuntime = ContractBotRecord["runtime"];
 export interface BotRecord {
   id: string;
   accessLevel?: ContractBotRecord["accessLevel"];
+  workspaceOwned?: ContractBotRecord["workspaceOwned"];
   memberPrivate?: boolean;
   memberEdited?: boolean;
   name: string;

@@ -77,7 +77,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("member routine permissions
     const shared = await create(member, draft(bot.id), base);
     expect(await list(member, base)).toEqual([shared]);
     expect(await list(other.member, base)).toEqual([]);
-    for (const manager of [owner, admin]) expect(await list(manager, base)).toEqual(expect.arrayContaining([expect.objectContaining({ id: shared.id, managed: true })]));
+    for (const manager of [owner, admin]) expect((await list(manager, base)).some(({ id }) => id === shared.id)).toBe(false);
     for (const [method, suffix, body] of [
       ["GET", "/fires"], ["GET", "/runs"], ["PATCH", "", { name: "Edited" }],
       ["POST", "/enable"], ["POST", "/run"], ["DELETE", ""],
@@ -89,13 +89,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("member routine permissions
     await masked(await call(member, "POST", `${base}/${own.id}/disable`));
     await masked(await call(member, "PATCH", `${base}/${shared.id}`, { threadId: own.threadId }));
     expect((await call(member, "PATCH", `${base}/${shared.id}`, { name: "My report" })).status).toBe(200);
-    expect((await call(admin, "POST", `${base}/${shared.id}/disable`)).status).toBe(200);
+    await masked(await call(admin, "POST", `${base}/${shared.id}/disable`));
     expect((await call(member, "POST", `${base}/${shared.id}/enable`)).status).toBe(200);
-    expect((await call(owner, "POST", `${base}/${shared.id}/disable`)).status).toBe(200);
+    await masked(await call(owner, "POST", `${base}/${shared.id}/disable`));
+    expect((await call(member, "POST", `${base}/${shared.id}/disable`)).status).toBe(200);
     expect((await call(member, "DELETE", `${base}/${shared.id}`)).status).toBe(204);
     expect((await grant("manage")).status).toBe(204);
     await create(member, draft(bot.id), base);
-    const privateBot = BotResponseSchema.parse(await (await call(member, "POST", "/api/bots", { name: "Private", runtime: { kind: "cli", provider: "claude" } })).json()).bot;
+    const privateBot = BotResponseSchema.parse(await (await call(member, "POST", "/api/bots", { name: "Private", runtime: { kind: "cli", provider: "cursor" } })).json()).bot;
     await create(member, draft(privateBot.id), base);
     await masked(await call(other.member, "POST", base, draft(privateBot.id)));
 
@@ -165,9 +166,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("member routine permissions
     expect((await call(member, "POST", `/api/routines/${shared.id}/enable`)).status).toBe(200);
     expect((await call(admin, "POST", `/api/admin/people/${member}/revoke`)).status).toBe(204);
     expect(await list(owner)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: shared.id, managed: true, enabled: false, pauseReason: "access_revoked" }),
       expect.objectContaining({ id: own.id, enabled: true }),
     ]));
+    expect((await list(owner)).some(({ id }) => id === shared.id)).toBe(false);
     const pauses = await db().select().from(auditEvents).where(and(eq(auditEvents.botId, bot.id), eq(auditEvents.eventType, "routine.paused")));
     expect(pauses).toEqual(expect.arrayContaining([owner, admin].map((userId) => expect.objectContaining({ userId, target: { routineId: shared.id, personId: member, reason: "access_revoked" } }))));
   });

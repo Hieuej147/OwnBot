@@ -13,7 +13,7 @@ const { useProviderModels, useProviderSettings } = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/providers/queries", () => ({
   useProviderModels, useProviderSettings,
-  useMemberBotProviders: () => ({ data: [{ id: "claude", name: "Claude Code" }] }),
+  useWorkspaceProviders: () => ({ data: [{ id: "claude", name: "Claude Code" }] }),
 }));
 beforeEach(() => {
   vi.clearAllMocks();
