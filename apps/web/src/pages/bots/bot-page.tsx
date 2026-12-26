@@ -79,7 +79,7 @@ function RestrictionReview({ bot, updatedAt }: { bot: Bot; updatedAt: string }) 
   });
   return <details className="mb-4 rounded-xl border border-border p-3 text-sm">
     <summary className="cursor-pointer font-medium">Review member edits</summary>
-    <p className="mt-2">{bot.memberPrivate ? "Approve the current edits to clear the review flag. Private member bots use the shared provider restrictions." : "Approve the current edits to restore normal CLI access for the host owner."}</p>
+    <p className="mt-2">{bot.memberPrivate ? "Approve the current edits to clear the review flag." : "Approve the current edits to restore normal CLI access for the host owner."}</p>
     {bot.description && <p className="my-2 whitespace-pre-wrap">{bot.description}</p>}
     <h3 className="mt-2 font-medium">Instructions</h3>
     <pre className="my-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-2">{bot.instructions || "No custom instructions"}</pre>

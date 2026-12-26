@@ -100,7 +100,7 @@ export function piSession(options: { provider?: string } = {}): ProviderSessionF
       ...(start.noTools ? ["--no-tools", "--no-session", "--no-mcp"]
         : ["--extension", "builtin:mcp", ...(start.hostShared
           ? ["--no-session", "--tools", SHARED_TOOLS]
-          : ["--session-dir", SESSION_DIR])]),
+          : ["--session-dir", SESSION_DIR, ...(start.nativeTools === "ownbot_only" ? ["--tools", SHARED_TOOLS] : [])])]),
       ...(model ? ["--model", model] : []),
       ...(start.thinkingLevel ? ["--thinking", THINKING[start.thinkingLevel]] : []),
       ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
@@ -173,7 +173,7 @@ export function piSession(options: { provider?: string } = {}): ProviderSessionF
         case "extension_ui_request": {
           const id = typeof record.id === "string" ? record.id : undefined;
           if (!id || !["confirm", "select", "input", "editor"].includes(String(record.method))) break;
-          if (start.hostShared || record.method !== "confirm" || record.title !== PERMISSION_TITLE) {
+          if (start.hostShared || start.nativeTools === "ownbot_only" || record.method !== "confirm" || record.title !== PERMISSION_TITLE) {
             void peer.send({ type: "extension_ui_response", id, cancelled: true }).catch(() => {});
             break;
           }

@@ -241,6 +241,7 @@ export function createDockerEngine(
   runtime: RuntimeProfile = runtimeProfile(), beforeProxyRemove?: (container: Docker.Container) => Promise<void>,
 ): DockerEngine {
   return {
+    hasRunsc: async () => Object.hasOwn((await docker.info()).Runtimes ?? {}, "runsc"),
     ping: () => engineCall(async () => void (await docker.ping())),
     imageExists: async (reference) => (await orNull(() => docker.getImage(reference).inspect())) !== null,
     async inspectVolume(name) {
@@ -357,7 +358,8 @@ export function createDockerEngine(
           },
         })),
       ),
-    verifyWebAccessFirewall: (network, bridgeName, image) => verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts, runtime.runtime),
+    verifyWebAccessFirewall: (network, bridgeName, image, computerRuntime) =>
+      verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts, computerRuntime ?? runtime.runtime),
     removeNetwork: async (name) => void (await orNull(() => docker.getNetwork(name).remove())),
     connectNetwork: (network, container) => engineCall(async () => void (await docker.getNetwork(network).connect({ Container: container }))),
     async inspectContainer(name) {

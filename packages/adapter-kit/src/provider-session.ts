@@ -172,6 +172,7 @@ export interface ProviderStart {
   /** Slugs mounted in Claude's read-only plugin for this turn. */
   pluginSkillSlugs?: readonly string[];
   noTools?: boolean;
+  nativeTools?: import("@ownbot/contracts").ProviderNativeToolMode;
   /** Shared host account: keep governed OwnBot tools and disable native tools and provider history. */
   hostShared?: boolean;
   signal: AbortSignal;

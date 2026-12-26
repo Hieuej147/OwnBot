@@ -53,7 +53,7 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
   const gatewayProvider = OwnerGatewayProviderSchema.safeParse(input.bot.provider);
   const begun = await beginRun(db, {
     ...(input.bot.runtimeKind === "cli" && modelGatewayEnabled() && gatewayProvider.success
-      ? { verifyAdmission: (tx) => verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data) }
+      ? { verifyAdmission: (tx) => verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data, input.bot.id) }
       : {}),
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
     taskReplyIds: options?.fromTaskJob ? [] : taskReplyIds(input),

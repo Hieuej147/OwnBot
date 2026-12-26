@@ -1,16 +1,16 @@
-import { AgentStdioError, type ProviderEvent, type ProviderTools } from "@ownbot/adapter-kit";
+import { AgentStdioError, type ProviderEvent, type ProviderStart, type ProviderTools } from "@ownbot/adapter-kit";
 import { expect, test, vi } from "vitest";
 import { codexSession } from "./codex.ts";
 import { eventQueue } from "./queue.ts";
 
-async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], hostShared = false) {
+async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], hostShared = false, nativeTools?: ProviderStart["nativeTools"]) {
   const stdout = eventQueue<Uint8Array>();
   const send = (frame: object) => stdout.push(Buffer.from(`${JSON.stringify(frame)}\n`));
   const signal = new AbortController().signal;
   const sent: Array<{ id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }> = [];
   const call = vi.fn<ProviderTools["call"]>(async () => ({ text: "Done", error: false }));
   const session = await codexSession({
-    signal, ...(hostShared ? { hostShared } : {}),
+    signal, ...(hostShared ? { hostShared } : {}), ...(nativeTools ? { nativeTools } : {}),
     tools: { list: tools, call, mcp: { token: "unused", request: vi.fn() } },
     launch: async () => ({
       stdout: stdout.drain(),
@@ -96,12 +96,12 @@ test("Codex gets connector tools without its reserved mcp__ prefix, and a call r
   expect(sent.find(({ id, method }) => id === "call-1" && !method)?.result).toMatchObject({ success: true });
 });
 
-test("a shared Codex run starts without native tools and refuses every approval unseen", async () => {
+test.each([true, false])("Codex native-off mode retains OwnBot tools and refuses native approvals (legacy shared %s)", async (shared) => {
   const tool = { name: "remember", description: "remember", inputSchema: { type: "object" as const } };
   const { run, sent, events } = await openCodex((send) => {
     send({ id: "shell-1", method: "item/commandExecution/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "c1", command: "pwd" } });
     send({ id: "patch-1", method: "item/fileChange/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "p1" } });
-  }, [tool], true);
+  }, [tool], shared, shared ? undefined : "ownbot_only");
   await run();
   const started = sent.find(({ method }) => method === "thread/start")?.params;
   expect(started).toMatchObject({ ephemeral: true, sandbox: "read-only", approvalPolicy: "never",

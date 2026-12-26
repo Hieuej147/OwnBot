@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type BrowserContext } from "@playwright/test";
 import { FakeSandboxProvider } from "../../../packages/adapters/src/index.ts";
-import { authorizeOwnerProviderRun, createBot, ensureSingleUser, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
+import { authorizeOwnerProviderRun, createBot, setProviderNativeToolMode, ensureSingleUser, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
 import { createScratchDatabase, migrateScratchDatabase } from "../../../packages/db/src/migration-test-db.ts";
 import { createSandboxLifecycle } from "../../../packages/runner/src/sandbox/lifecycle.ts";
 import { createRunWorker } from "../../../packages/runner/src/services/run-worker.ts";
 import { RunRegistry } from "../../../packages/runner/src/executor/run-registry.ts";
-import { framesOf } from "../../../packages/runner/src/executor/internal-runtime.ts";
+import { createCliRuntime } from "../../../packages/runner/src/executor/cli-runtime.ts";
+import { createScheduleService } from "../../../packages/runner/src/services/schedules.ts";
+import { createToolRegistry } from "../../../packages/runner/src/tools/governed.ts";
+import { createDesktopTools } from "../../../packages/runner/src/tools/builtin/desktop.ts";
 import { asUser, runBody, signInAs } from "../../../packages/testkit/src/harness.ts";
 import { TEST_AUTH_SECRET } from "../../../packages/testkit/src/test-auth-env.ts";
 import { createModelGateway } from "../../model-gateway/src/gateway.ts";
@@ -18,7 +21,7 @@ import { assertE2eDatabaseUrl } from "./environment.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-test("owner grants provider access, a member runs through the gateway, and revocation blocks the next run", async ({ browser, baseURL }) => {
+test("a granted member lists private computer tools and loses gateway access after revocation", async ({ browser, baseURL }) => {
   const databaseUrl = process.env.DATABASE_URL;
   assertE2eDatabaseUrl(databaseUrl);
   if (!baseURL) throw new Error("E2E browser origin required");
@@ -82,19 +85,32 @@ test("owner grants provider access, a member runs through the gateway, and revoc
   const worker = createRunWorker({
     db, runs: registry, cliSandbox: sandbox, cliOwner: async (userId) => userId === DEV_USER_ID,
     host: { async start() {}, async stop() {}, completion: Promise.resolve() },
-    cliRuntime: () => framesOf({
-      async run(input, emit) {
-        expect(input.cli?.hostShared).toBeUndefined();
-        const child = await input.cli!.launch([], input.signal!);
-        let rendered = "";
-        for await (const chunk of child.stdout) rendered += Buffer.from(chunk).toString();
-        expect(await child.exited).toBe(0);
-        const text = JSON.parse(rendered.trim().slice("data: ".length)).text;
-        const scope = { threadId: input.threadId, runId: input.runId };
-        const messageId = crypto.randomUUID();
-        await emit({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } });
-        await emit({ type: "thread.progress", payload: { ...scope, messageId, delta: text } });
-        await emit({ type: "run.completed", payload: scope });
+    toolRegistry: [...createToolRegistry({ sandbox, schedules: createScheduleService(db) }), ...createDesktopTools(sandbox)],
+    cliRuntime: () => createCliRuntime({
+      provider: "claude",
+      async start({ launch, tools, signal, hostShared }) {
+        expect(hostShared).toBeUndefined();
+        return {
+          async *turn() {
+            const child = await launch([], signal);
+            let rendered = "";
+            for await (const chunk of child.stdout) rendered += Buffer.from(chunk).toString();
+            expect(await child.exited).toBe(0);
+            const text = JSON.parse(rendered.trim().slice("data: ".length)).text;
+            const directNames = tools.list.map(({ name }) => name);
+            const deferredNames = [];
+            for (const name of ["task_create", "schedule_list"]) {
+              const result = await tools.call("tool_describe", { id: `ownbot.${name}` });
+              expect(result.error).toBeFalsy();
+              expect(result.text).toContain(name);
+              deferredNames.push(name);
+            }
+            yield { type: "text", delta: [text, ...directNames, ...deferredNames].join(" ") };
+            yield { type: "done" };
+          },
+          async answerPermission() {},
+          async close() {},
+        };
       },
     }),
   });
@@ -129,11 +145,13 @@ test("owner grants provider access, a member runs through the gateway, and revoc
 
   try {
     await migrateScratchDatabase(scratch);
+    // OwnBot-only mode for members, so the CLI catalog lists the governed file and command tools.
+    await setProviderNativeToolMode(db, "claude", "ownbot_only");
     await ensureSingleUser(db);
     await db.insert(users).values({ id: actor, email, emailVerified: true });
     await signInAs(db, DEV_USER_ID, "owner");
     await signInAs(db, actor, "member");
-    const bot = await createBot(db, { userId: actor, name: "Gateway fixture", provider: "claude" });
+    const bot = await createBot(db, { userId: actor, name: "Gateway fixture", provider: "claude", memberPrivate: true });
     botId = bot.id;
     const owner = await browserAs(DEV_USER_ID);
     const member = await browserAs(actor);
@@ -152,7 +170,12 @@ test("owner grants provider access, a member runs through the gateway, and revoc
       const response = await fetch(`/api/agents/${bot}/runs`, { method: "POST", headers: { "content-type": "application/json" }, body });
       return { status: response.status, data: await response.text() };
     }, { bot: bot.id, body: runBody({ threadId: crypto.randomUUID(), messages: [{ id: crypto.randomUUID(), role: "user", content: "Hello" }] }) });
-    expect(await prompt()).toMatchObject({ status: 200, data: expect.stringContaining("Hello through the gateway") });
+    const first = await prompt();
+    expect(first.status).toBe(200);
+    for (const name of ["Hello through the gateway", "run_command", "list_files", "read_file", "write_file",
+      "browser_navigate", "computer_observe", "request_takeover", "task_create", "schedule_list"]) {
+      expect(first.data).toContain(name);
+    }
     expect(upstreamCalls).toBe(1);
     await member.reload();
     await expect(member.getByText(/1 runs today/)).toBeVisible();
@@ -161,7 +184,7 @@ test("owner grants provider access, a member runs through the gateway, and revoc
     await expect(claude.getByRole("button", { name: "Grant access" })).toBeVisible();
     await member.reload();
     await expect(member.getByText("Owner-shared API key")).toHaveCount(0);
-    expect(await prompt()).toMatchObject({ status: 404 });
+    expect(await prompt()).toMatchObject({ status: 409, data: expect.stringContaining("provider_unavailable") });
     expect(upstreamCalls).toBe(1);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));

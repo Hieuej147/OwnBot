@@ -1,7 +1,7 @@
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
-import { getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
-import { computerTurnLane } from "@ownbot/contracts";
+import { getProviderNativeToolMode, getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { computerTurnLane, supportsOwnBotOnly, type ProviderNativeToolMode } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskNoticeGateway } from "./task-notice-policy.ts";
 import { createTaskNoticeReply } from "./task-notice-reply.ts";
@@ -154,6 +154,7 @@ import { cliPermissions, createRunApproval, createRunQuestion } from "./cli-perm
 import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { OwnerGatewayProviderSchema } from "@ownbot/contracts";
+import { nativeToolModeForRun } from "./native-tool-mode.ts";
 import { modelGatewayEnabled } from "./model-gateway.ts";
 import { resolveProviderAccess } from "./provider-access.ts";
 
@@ -1320,6 +1321,7 @@ function playRun(
       const remoteData = remote && !restricted && currentBot.runtimeEndpointUrl === input.bot.runtimeEndpointUrl
         ? remoteDataAt(deps.remoteAgents ?? env.remoteAgents, input.bot.runtimeEndpointUrl) : undefined;
       remoteMemoryReview = remoteData?.has("memory") === true || remoteData?.has("skills") === true;
+      let nativeTools: ProviderNativeToolMode = "ownbot_only";
       let toolInstructions = "";
       let visibleTools: ReadonlySet<string> = new Set();
       const cli = !remote && !fixtureRuntime && !!input.bot.provider;
@@ -1339,6 +1341,13 @@ function playRun(
         const connectors = await connectorTools?.({ userId: actorId, botId: thread.botId, signal: toolSignal }) ?? [];
         await verifyLease?.(actionScope);
         const policy = await loadPolicy(db, { userId: actorId, botId: thread.botId });
+        if (cli && input.bot.provider && !hostShared) {
+          const provider = input.bot.provider;
+          // The owner keeps the provider's own tools; the per-provider setting governs member accounts.
+          nativeTools = ownerCli ? "native_on" : nativeToolModeForRun(await getProviderNativeToolMode(db, provider), policy, {
+            provider, initiator, mode: policyMode,
+          });
+        }
         channelTask = (deps.lease || input.webChat) ? await isChannelExecutionThread(db, { userId: actorId, threadId: thread.id }) : false;
         // Keep the CLI list stable for providers that resume with the same tools they started with.
         richUiListed = (cli || remote) && !personalTask && !channelTask && !messagingTurn && input.bot.richUi !== "off";
@@ -1348,9 +1357,15 @@ function playRun(
         remoteRichUi = remote && richUi;
         ({ registry, offered, visible: visibleTools, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
-          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
+          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, hostShared, nativeTools, remote, remoteData,
           fixtureFileWrites, messagingTurn, userComputer: deps.userComputer, richUi: remote ? richUi : richUiListed,
         }));
+      }
+      if (cli && input.bot.provider && !hostShared && nativeTools === "ownbot_only" && !supportsOwnBotOnly(input.bot.provider)) {
+        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
+        await idle();
+        pipeline.close();
+        return;
       }
       tools = governedTools({
         ...(deps.lease ? { lease: deps.lease } : {}),
@@ -1359,6 +1374,8 @@ function playRun(
         db,
         registry,
         cli,
+        hostShared,
+        nativeTools,
         remote,
         remoteData,
         fixtureFileWrites,
@@ -1523,6 +1540,7 @@ function playRun(
           runInput.cli = {
             ...cliPermissions({
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
+              ...(hostShared ? {} : { nativeTools }),
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
               onComputerReady: timings.computerReady,

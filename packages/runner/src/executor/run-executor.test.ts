@@ -2,10 +2,11 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
 import * as adapters from "@ownbot/adapters";
-import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, SANDBOX_TOOLS, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
 import { projectMessages, toMessageContent, touchedMessageContents, type StoredEvent } from "@ownbot/core";
-import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getProviderAccount, getRemoteThreadSurface, getThreadSurface, getUserRole, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
+import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getOwnerProviderGrant, getProviderNativeToolMode, getProviderAccount, getRemoteThreadSurface, getThreadSurface, getUserRole, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
+import { z } from "zod";
 import { toWireEvent } from "../agui/event-log.ts";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { createScheduleService } from "../services/schedules.ts";
@@ -25,6 +26,8 @@ vi.mock("@ownbot/db", async (importOriginal) => ({
   getAccessibleBot: vi.fn(async () => ({ archivedAt: null } as Bot)),
   getUserRole: vi.fn(async () => "owner"),
   getProviderAccount: vi.fn(async () => undefined),
+  getOwnerProviderGrant: vi.fn(async () => undefined),
+  getProviderNativeToolMode: vi.fn(async () => "native_on"),
   hasSharedCliAccess: vi.fn(async () => false),
   memoryReviewEnabledForTurn: vi.fn(async () => undefined),
   loadEnabledSkills: vi.fn(async () => []),
@@ -109,6 +112,68 @@ test("a ready personal account launches a private bot with the normal CLI permis
   });
   await runs.drain();
   expect(run).toHaveBeenCalledOnce();
+});
+
+test.each([
+  "host", "shared", "own_sign_in", "owner_subscription", "owner_api_key",
+] as const)("computer tools reach the CLI catalog for %s access", async (access) => {
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const privateBot = access !== "host" && access !== "shared";
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Computer", headMessageId: null } as Thread;
+  const saved = process.env.MODEL_GATEWAY_ENABLED;
+  process.env.MODEL_GATEWAY_ENABLED = access === "owner_subscription" || access === "owner_api_key" ? "true" : "false";
+  try {
+    vi.mocked(getAccessibleBot).mockResolvedValueOnce({
+      archivedAt: null, userId: actorId, provider: "claude", memberPrivate: privateBot,
+    } as Bot);
+    if (access === "shared") vi.mocked(hasSharedCliAccess).mockResolvedValueOnce(true);
+    if (access === "own_sign_in") {
+      const account = { userId: actorId, provider: "claude", revision: 1, state: "ready" } as const;
+      vi.mocked(getProviderAccount).mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>)
+        .mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>);
+    }
+    if (access === "owner_subscription" || access === "owner_api_key") {
+      vi.mocked(getOwnerProviderGrant).mockResolvedValueOnce({ mode: access } as NonNullable<Awaited<ReturnType<typeof getOwnerProviderGrant>>>);
+    }
+    // The owner turned native tools off for members' accounts on this provider.
+    if (privateBot) vi.mocked(getProviderNativeToolMode).mockResolvedValueOnce("ownbot_only");
+    const names = [...SANDBOX_TOOLS, "browser_navigate"];
+    const start = vi.fn<Parameters<typeof createCliRuntime>[0]["start"]>(async () => ({
+      async *turn() { yield { type: "done" }; },
+      async answerPermission() {},
+      async close() {},
+    }));
+    await startRun({
+      db, runs, cliOwner: async () => access === "host",
+      cliRuntime: () => createCliRuntime({ provider: "claude", start }),
+      toolRegistry: names.map((name) => ({
+        name, area: "computer", description: name, intent: "read", recordsEffect: false, inputSchema: z.object({}),
+        describe: () => ({}), execute: async () => ({}),
+      })),
+    }, {
+      actorId, thread, runId: crypto.randomUUID(), userMessages: [], admitted: true,
+      bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "claude", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+    });
+    await runs.drain();
+    expect(start).toHaveBeenCalledOnce();
+    const started = start.mock.calls[0]![0];
+    const catalog = started.tools.list.map(({ name }) => name).filter((name) => names.includes(name));
+    // A legacy Team key gets no computer tools.
+    if (access === "shared") expect(catalog).toEqual([]);
+    else if (access === "host") {
+      // The owner keeps the provider's own command and file tools.
+      expect(catalog).toEqual(["browser_navigate"]);
+      expect(started.nativeTools).toBe("native_on");
+    } else {
+      expect(catalog).toEqual(expect.arrayContaining(["run_command", "cancel_command_job", "browser_navigate"]));
+      expect(started.nativeTools).toBe("ownbot_only");
+    }
+  } finally {
+    if (saved === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
+    else process.env.MODEL_GATEWAY_ENABLED = saved;
+  }
 });
 
 test.each([

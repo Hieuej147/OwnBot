@@ -1,8 +1,8 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ProviderCommand, ProviderId } from "@ownbot/contracts";
+import type { ProviderCommand, ProviderId, ProviderNativeToolMode } from "@ownbot/contracts";
 import { useMe } from "../auth/queries";
 import { ApiError } from "../../api/client";
-import { listWorkspaceProviders, listProviderModels, listProviderSettings, updateProviderPreference, updateProviderSetting } from "../../api/providers";
+import { listWorkspaceProviders, listProviderModels, listProviderSettings, updateProviderNativeTools, updateProviderPreference, updateProviderSetting } from "../../api/providers";
 
 const providerQuery = ["provider-settings"];
 const commandKey = ["provider-command"];
@@ -72,6 +72,14 @@ export function useProviderUpdatePreference() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: updateProviderPreference,
+    onSuccess: () => client.invalidateQueries({ queryKey: providerQuery, exact: true }),
+  });
+}
+
+export function useProviderNativeTools(id: ProviderId) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (mode: ProviderNativeToolMode) => updateProviderNativeTools(id, mode),
     onSuccess: () => client.invalidateQueries({ queryKey: providerQuery, exact: true }),
   });
 }

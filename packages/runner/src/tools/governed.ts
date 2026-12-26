@@ -13,7 +13,7 @@ import {
   ATTACH_FILES_TOOL,
   AuditTargetSchema,
   CHANNEL_HANDOFF_TOOLS,
-  CLI_NATIVE_TOOLS,
+  SANDBOX_TOOLS,
   type CliInputResult,
   CHANNEL_TOOLS,
   DesktopResultSchema,
@@ -45,7 +45,7 @@ import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "./fingerprint.ts";
 import { isQuestionPending, type QuestionPending } from "./builtin/ask-user.ts";
 import { createRunToolContext, type RunToolContext } from "./run-context.ts";
-import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_WRITE_TOOLS, type SkillApprovalPreview } from "@ownbot/contracts";
+import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_WRITE_TOOLS, type ProviderNativeToolMode, type SkillApprovalPreview } from "@ownbot/contracts";
 import type { EnabledSkill } from "@ownbot/db";
 import { visibleToolNames } from "./visibility.ts";
 import type { CommandActivity } from "./activity.ts";
@@ -72,12 +72,14 @@ type RuntimeToolContext = {
   personalTask?: boolean;
   messagingTurn?: boolean;
   cli?: boolean;
+  hostShared?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   richUi?: boolean;
   remote?: boolean;
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote, userComputer }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, hostShared, nativeTools, fixtureFileWrites, richUi, remote, userComputer }: RuntimeToolContext): ToolRegistry {
   const surface: ToolSurface = taskThread ? "task" : channelTask ? "group" : initiator === "routine" ? "routine" : "chat";
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
@@ -97,8 +99,8 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(messagingTurn ? [ATTACH_FILES_TOOL, ...SKILL_WRITE_TOOLS] : []),
     ...(messagingTurn ? TASK_TOOLS : personalTask === false ? TASK_TOOLS.slice(1) : []),
     ...(initiator === "routine" && !channelTask && !messagingTurn ? [] : [REPORT_ROUTINE_OUTCOME_TOOL]),
-    // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
-    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : []),
+    // A CLI agent with its own tools uses them for these; OwnBot-only mode offers the OwnBot versions.
+    ...(hostShared || (cli && nativeTools !== "ownbot_only") ? SANDBOX_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : []),
     ...(!cli && !remote ? [ASK_USER_TOOL, ASK_UI_TOOL] : []),
     ...(!cli ? [REQUEST_SECRET_TOOL] : []),
   ];
@@ -137,6 +139,8 @@ export function runTools(input: {
   messagingTurn?: boolean;
   /** The bot runs a CLI agent (a provider), not the API loop. */
   cli?: boolean;
+  hostShared?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   /** Lists the rich UI tools; whether a call may run is decided per run (showUi, renderHtml). */
   richUi?: boolean;
   remote?: boolean;
@@ -293,6 +297,8 @@ export interface GovernedToolsOptions {
   canRequestSecret?: boolean;
   lease?: RunLease;
   cli?: boolean;
+  hostShared?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   richUi?: boolean;
   remote?: boolean;
   remoteData?: ReadonlySet<RemoteDataKind> | undefined;

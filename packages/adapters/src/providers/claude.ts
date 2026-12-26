@@ -151,7 +151,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
       }
       const permission = async (tool: string, input: unknown, id: string, requestSignal: AbortSignal, cwd?: string) => {
         const stop = AbortSignal.any([requestSignal, signal, abort.signal, turnFinished.signal]);
-        if (stop.aborted || start.noTools || start.hostShared || manual || hiddenClaudeTool(tool, input)) return { allowed: false };
+        if (stop.aborted || start.noTools || start.hostShared || start.nativeTools === "ownbot_only" || manual || hiddenClaudeTool(tool, input)) return { allowed: false };
         const existing = nativePermissions.get(id);
         // The SDK may ask after PreToolUse. Reuse the same decision only for the exact call.
         if (existing) {
@@ -180,13 +180,13 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
             } });
           }));
         }
-        const { allowed, denialMessage } = await permission(toolName, input, toolUseID, toolSignal);
+        const { allowed, denialMessage } = await permission(toolName, input, toolUseID, toolSignal).catch(() => ({ allowed: false, denialMessage: undefined }));
         return allowed && !toolSignal.aborted && !signal.aborted && !abort.signal.aborted
           ? { behavior: "allow", updatedInput: input }
           : { behavior: "deny", message: denialMessage ?? "The person or a rule did not allow this." };
       };
       const blocked = new Set<string>();
-      const skills = start.noTools || start.hostShared ? [] : (start.pluginSkillSlugs ?? []).map((slug) => `${CLAUDE_SKILL_PLUGIN_NAME}:${slug}`);
+      const skills = start.noTools || start.hostShared || start.nativeTools === "ownbot_only" ? [] : (start.pluginSkillSlugs ?? []).map((slug) => `${CLAUDE_SKILL_PLUGIN_NAME}:${slug}`);
       let processFailure: unknown;
       const options: Options = {
         abortController: abort,
@@ -201,13 +201,14 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
         permissionMode: "default",
         includePartialMessages: true,
         canUseTool,
-        ...(start.hostShared ? { tools: [], persistSession: false } : {}),
+        ...(start.hostShared ? { tools: [], persistSession: false }
+          : start.nativeTools === "ownbot_only" ? { tools: [CLAUDE_QUESTION_TOOL] } : {}),
         ...(start.noTools ? { tools: [], persistSession: false } : {
           disallowedTools: [...CLAUDE_HIDDEN_TOOLS],
           hooks: { PreToolUse: [{ timeout: CLI_APPROVAL_WAIT_SECONDS + 30, hooks: [async (input, _id, { signal: hookSignal }) => {
             if (input.hook_event_name !== "PreToolUse" || isOwnBotMcpTool(input.tool_name) || input.tool_name === CLAUDE_QUESTION_TOOL) return {};
             const { tool_use_id: id, tool_name: tool, tool_input: args } = input;
-            const { allowed, denialMessage } = await permission(tool, args, id, hookSignal, input.cwd);
+            const { allowed, denialMessage } = await permission(tool, args, id, hookSignal, input.cwd).catch(() => ({ allowed: false, denialMessage: undefined }));
             if (allowed && !signal.aborted && !hookSignal.aborted && !abort.signal.aborted) return {};
             const refusal = denialMessage ?? "OwnBot policy did not allow this tool.";
             blocked.add(id);

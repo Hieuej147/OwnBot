@@ -234,6 +234,7 @@ const HOST_ONLY = [
   "PATCH /api/admin/approvals/rules/:ruleId",
   "PATCH /api/admin/approvals/settings",
   "PATCH /api/mcp-servers/:serverId",
+  "PATCH /api/provider-settings/:id/native-tools",
   "PATCH /api/provider-settings/preferences",
   "POST /api/admin/approvals/rules",
   "POST /api/admin/boundaries/dry-run",

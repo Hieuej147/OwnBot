@@ -32,6 +32,8 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
   if ((env.PROVIDER_HOME_STORE ?? "local") !== "local") throw new Error("PROVIDER_HOME_STORE must be local");
   const runtime = env.SUPERVISOR_RUNTIME ?? "runc";
   if (runtime !== "runc" && runtime !== "runsc") throw new Error("SUPERVISOR_RUNTIME must be runc or runsc");
+  const memberRuntime = env.SUPERVISOR_MEMBER_RUNTIME ?? "runsc";
+  if (memberRuntime !== "runc" && memberRuntime !== "runsc") throw new Error("SUPERVISOR_MEMBER_RUNTIME must be runc or runsc");
   const shellIsolation = env.SANDBOX_SHELL_ISOLATION ?? "best-effort";
   if (shellIsolation !== "best-effort" && shellIsolation !== "required") {
     throw new Error("SANDBOX_SHELL_ISOLATION must be best-effort or required");
@@ -59,6 +61,7 @@ export function readSupervisorSettings(env: Record<string, string | undefined>):
     image,
     proxyImage,
     runtime,
+    memberRuntime,
     shellIsolation,
     fileFreeSpaceReserveBytes: fileByteSetting(env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES"),
     idleMs: parseSandboxIdleMs(env.SANDBOX_IDLE_MINUTES),

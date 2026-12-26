@@ -1,5 +1,5 @@
 import {
-  claimHostProviderAccountWriter, listProviderAccounts, lockProviderAccount, releaseProviderAccountWriter, updateProviderAccount,
+  claimHostProviderAccountWriter, listProviderAccounts, listProviderNativeToolModes, lockProviderAccount, releaseProviderAccountWriter, setProviderNativeToolMode, updateProviderAccount,
   type Db,
 } from "@ownbot/db";
 import {
@@ -13,10 +13,18 @@ import {
   type OwnerGatewayProvider,
   type ProviderCommand,
   type ProviderId,
+  type ProviderNativeToolMode,
   type ProviderSetting,
 } from "@ownbot/contracts";
 
 import { listModelGatewayCatalog, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
+
+export function providerNativeToolPreferences(db: Db) {
+  return {
+    list: () => listProviderNativeToolModes(db),
+    save: (id: ProviderId, mode: ProviderNativeToolMode) => setProviderNativeToolMode(db, id, mode),
+  };
+}
 
 export class ProviderSettingsError extends Error {
   constructor(readonly code: "provider_unavailable" | "provider_conflict" | "not_found") {

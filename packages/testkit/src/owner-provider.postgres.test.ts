@@ -1,11 +1,16 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
-  auditEvents, authorizeOwnerProviderRun, botComputers, botComputerSessions, claimRunLease, createBot, createThread, hostBotGrants, listOwnerProviderUsage,
-  markInteractiveExecutionStarted, runs, threads, users, type Db, type OwnerProviderRunScope,
+  answerCliApproval, auditEvents, authorizeOwnerProviderRun, changeOwnerProviderGrant, createSchedule, fireScheduleNow, getRunForThreadUser, insertPolicyRule, jobOutbox, loadExecutionIntent, loadRunEventsThrough, providerAccounts, botComputers, botComputerSessions, claimRunLease, createBot, createThread, hostBotGrants, listOwnerProviderUsage,
+  markInteractiveExecutionStarted, setProviderNativeToolMode, runs, threads, users, type Db, type OwnerProviderRunScope,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
+import { z } from "zod";
+import { backgroundJobKey } from "@ownbot/contracts";
+import { createCliRuntime } from "@ownbot/runner/executor/cli-runtime.ts";
+import { RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
+import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { asUser, createAgentHarness, signInAs } from "./harness.ts";
 
@@ -75,7 +80,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner grants are audited, quot
     expect((await request(owner, "DELETE")).status).toBe(204);
     expect(await authorizeOwnerProviderRun(db, selected)).toBe(false);
     expect((await db.query.runs.findFirst({ where: eq(runs.id, queued.runId) }))?.stopRequestedAt).toBeInstanceOf(Date);
-    await expect(queue()).rejects.toMatchObject({ reason: "not_found" });
+    await expect(queue()).rejects.toMatchObject({ reason: "provider_unavailable" });
     const audit = await db.select().from(auditEvents);
     expect(audit.filter(({ eventType }) => eventType === "provider.owner_credential_used")).toEqual([
       expect.objectContaining({ userId: member, runId: selected.runId, botId: bot.id }),
@@ -136,5 +141,140 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("a member with an owner grant l
     else process.env.MODEL_GATEWAY_ENABLED = previous;
     await harness.close();
     await scratch.drop();
+  }
+}, 60_000);
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["approval", "routine"] as const)(
+  "revoking an owner provider grant stops computer effects during a member %s",
+  async (scenario) => {
+    const saved = process.env.MODEL_GATEWAY_ENABLED;
+    process.env.MODEL_GATEWAY_ENABLED = "true";
+    const scratch = await createScratchDatabase();
+    const { db } = scratch.handle;
+    const pending = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const execute = vi.fn(async () => ({ ok: true }));
+    const registry = new RunRegistry({ db });
+    const worker = createRunWorker({
+      db, runs: registry, listen: scratch.handle.listen,
+      host: { async start() {}, async stop() {}, completion: Promise.resolve() },
+      toolRegistry: [{
+        name: "write_file", description: "Write a fixture file", inputSchema: z.object({}),
+        intent: "write", recordsEffect: true, describe: () => ({}), execute,
+      }],
+      cliRuntime: () => createCliRuntime({
+        provider: "claude",
+        async start({ tools }) {
+          return {
+            async *turn() {
+              expect(tools.list.map(({ name }) => name)).toContain("write_file");
+              pending.resolve();
+              await proceed.promise;
+              await tools.call("write_file", {});
+              yield { type: "done" };
+            },
+            async answerPermission() {},
+            async close() {},
+          };
+        },
+      }),
+    });
+    let running: Promise<void> | undefined;
+    try {
+      await migrate(db, { migrationsFolder });
+      // OwnBot-only mode offers the governed file tool this fixture CLI calls.
+      await setProviderNativeToolMode(db, "claude", "ownbot_only");
+      const [owner, member] = await db.insert(users)
+        .values([{ email: "owner@example.test" }, { email: "member@example.test" }]).returning();
+      await signInAs(db, owner!.id, "owner");
+      await signInAs(db, member!.id, "member");
+      const userId = member!.id;
+      expect(await changeOwnerProviderGrant(db, owner!.id, userId, "claude", { mode: "owner_api_key", termsVersion: 1 })).toBe("ok");
+      const bot = await createBot(db, { userId, name: "Private computer", provider: "claude", memberPrivate: true });
+      await worker.start();
+      let scope: { userId: string; runId: string; threadId: string };
+      if (scenario === "routine") {
+        // Rules mode offers a write tool to an unattended run only through a rule.
+        await insertPolicyRule(db, { userId, effect: "allow", match: { tools: ["write_file"] } });
+        const routine = await createSchedule(db, { userId, botId: bot.id, name: "Fixture routine",
+          cron: "0 9 * * *", timezone: "UTC", nextRunAt: new Date(), prompt: "Write a file." });
+        if (typeof routine === "string") throw new Error(routine);
+        const fire = await fireScheduleNow(db, { userId, id: routine.id });
+        if (typeof fire === "string" || !("runId" in fire)) throw new Error("Fixture routine did not fire");
+        scope = { userId, ...fire };
+        const key = backgroundJobKey({ name: "run.continue", payload: scope });
+        const [job] = await db.select().from(jobOutbox).where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key)));
+        running = worker.handlers["run.continue"](scope, { userId, key, revision: job!.revision });
+      } else {
+        await insertPolicyRule(db, { userId, effect: "ask", match: { tools: ["write_file"] } });
+        const thread = await createThread(db, { userId, botId: bot.id });
+        scope = { userId, threadId: thread.id, runId: crypto.randomUUID() };
+        await admitRun(db, { actorId: userId, bot, thread, runId: scope.runId,
+          userMessages: [{ id: crypto.randomUUID(), text: "Write a file." }] }, { interactive: true });
+        running = worker.wakeRun(scope);
+      }
+      await Promise.race([pending.promise, running.then(() => { throw new Error("Run ended before the computer call"); })]);
+      let interruptId: string | undefined;
+      if (scenario === "approval") {
+        const attachment = registry.attach(scope.threadId, userId);
+        if (!attachment) throw new Error("Approval fixture run is missing");
+        proceed.resolve();
+        for await (const frame of attachment.frames) {
+          const event = frame as { name?: string; value?: { interruptId?: string } };
+          if (event.name !== "ownbot.cli.approval") continue;
+          interruptId = event.value?.interruptId;
+          break;
+        }
+        expect(interruptId).toBeDefined();
+      }
+      expect(await changeOwnerProviderGrant(db, owner!.id, userId, "claude")).toBe("ok");
+      if (interruptId) {
+        expect(await answerCliApproval(db, { ...scope, botId: bot.id, interruptId }, { approved: true })).toBeUndefined();
+      }
+      proceed.resolve();
+      await running;
+      expect(execute).not.toHaveBeenCalled();
+      expect(await getRunForThreadUser(db, scope)).toMatchObject({ stopRequestedAt: expect.any(Date) });
+      const events = await loadRunEventsThrough(db, { ...scope, maxSeq: Number.MAX_SAFE_INTEGER });
+      expect(events.at(-1)).toMatchObject({ type: "RUN_ERROR", payload: { code: "cancelled" } });
+    } finally {
+      proceed.resolve();
+      await worker.stop();
+      await running?.catch(() => {});
+      await scratch.drop();
+      if (saved === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
+      else process.env.MODEL_GATEWAY_ENABLED = saved;
+    }
+  }, 60_000,
+);
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("a private sign-in does not require or depend on an owner provider grant", async () => {
+  const saved = process.env.MODEL_GATEWAY_ENABLED;
+  process.env.MODEL_GATEWAY_ENABLED = "true";
+  const scratch = await createScratchDatabase();
+  const { db } = scratch.handle;
+  try {
+    await migrate(db, { migrationsFolder });
+    const [owner, member] = await db.insert(users)
+      .values([{ email: "owner@example.test" }, { email: "member@example.test" }]).returning();
+    await signInAs(db, owner!.id, "owner");
+    await signInAs(db, member!.id, "member");
+    const userId = member!.id;
+    await db.insert(providerAccounts).values({
+      userId, provider: "codex", state: "ready", homeRef: crypto.randomUUID(), homeGeneration: 1, revision: 1,
+    });
+    const bot = await createBot(db, { userId, name: "Private computer", provider: "codex", memberPrivate: true });
+    const thread = await createThread(db, { userId, botId: bot.id });
+    const runId = crypto.randomUUID();
+    const scope = { userId, threadId: thread.id, runId };
+    await admitRun(db, { actorId: userId, bot, thread, runId, userMessages: [] }, { interactive: true });
+    expect((await loadExecutionIntent(db, scope))?.bot.personalProvider).toEqual({ mode: "own_sign_in", revision: 1 });
+    expect(await changeOwnerProviderGrant(db, owner!.id, userId, "codex", { mode: "owner_api_key", termsVersion: 1 })).toBe("ok");
+    expect(await changeOwnerProviderGrant(db, owner!.id, userId, "codex")).toBe("ok");
+    expect(await getRunForThreadUser(db, scope)).toMatchObject({ status: "queued", stopRequestedAt: null });
+  } finally {
+    await scratch.drop();
+    if (saved === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
+    else process.env.MODEL_GATEWAY_ENABLED = saved;
   }
 }, 60_000);

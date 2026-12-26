@@ -42,6 +42,7 @@ import {
   type BotAccessLevel,
   type AvatarConfig,
   ProviderIdSchema,
+  ProviderNativeToolModeSchema,
   SHARED_CLI_PROVIDERS,
   type ProviderId,
   type OwnerGatewayProvider,
@@ -346,6 +347,14 @@ export const hostBotGrants = pgTable("host_bot_grants", {
 export const hostMemberProviders = pgTable("host_member_providers", {
   provider: text("provider").$type<ProviderId>().primaryKey(),
 }, (table) => [check("host_member_providers_provider_check", oneOf(table.provider, SHARED_CLI_PROVIDERS))]);
+
+export const providerNativeToolSettings = pgTable("provider_native_tool_settings", {
+  provider: text("provider", { enum: ProviderIdSchema.options }).primaryKey(),
+  mode: text("mode", { enum: ProviderNativeToolModeSchema.options }).notNull(),
+}, (table) => [
+  check("provider_native_tool_settings_provider_check", oneOf(table.provider, ProviderIdSchema.options)),
+  check("provider_native_tool_settings_mode_check", oneOf(table.mode, ProviderNativeToolModeSchema.options)),
+]);
 
 export const hostMcpGrants = pgTable("host_mcp_grants", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),

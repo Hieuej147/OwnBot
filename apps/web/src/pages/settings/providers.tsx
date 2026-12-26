@@ -58,7 +58,7 @@ export default function ProvidersPage() {
       {catalog.isError && <p role="alert" className="text-sm text-muted-foreground">
         {forbidden ? "Only the host owner and administrators can manage provider accounts." : "Could not load provider settings."}
       </p>}
-      {!forbidden && catalog.data && (active ? <ProviderDetails key={active.id} setting={active} owner={owner} checksEnabled={checksEnabled} /> : <>
+      {!forbidden && catalog.data && (active ? <ProviderDetails key={active.id} setting={active} owner={owner} checksEnabled={checksEnabled} nativeTools={catalog.data.nativeTools?.[active.id]} /> : <>
         {owner && checksEnabled !== undefined && <ProviderUpdatePreference enabled={checksEnabled} />}
         {providers.length ? <ProviderList providers={providers} /> : <p className="text-sm text-muted-foreground">This host has no managed providers.</p>}
       </>)}

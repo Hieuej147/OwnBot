@@ -284,7 +284,8 @@ export function createSandboxLifecycle(options: {
       const agentProvider = run?.agentProvider ?? ownerProvider;
       // A member's own sign-in never goes through the gateway; owner and granted runs do, so the gateway is the only refresher.
       const gatewayAgent = !personalHome && (run?.modelGateway || (modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(agentProvider).success));
-      const profile = ownerProvider ? "agent" : run?.profile;
+      // An OwnBot operation can use the jailed shell in the existing agent computer.
+      const profile = ownerProvider ? "agent" : shared && run?.profile === "tool" ? undefined : run?.profile;
       const teamOwner = hostOwner ?? bot.userId;
       const teamStorage = options.computerMode === "team" && !bot.memberEdited && !bot.memberPrivate && teamOwner === scope.userId;
       const teamKey = teamStorage || (!gatewayAgent && allowSharedAgent && agentProvider)
@@ -302,6 +303,7 @@ export function createSandboxLifecycle(options: {
       const ensureStart = performance.now();
       computer = await provider.provision({
         botId: scope.botId, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation: row.generation, fence,
+        ...(bot.memberPrivate ? { memberComputer: true } : {}),
         ...(bot.userId !== scope.userId ? { sharedWorkspace: true } : {}),
         ...(teamKey ? { teamKey, ...(teamStorage ? { teamShared: true } : {}) } : {}),
         ...(gatewayAgent ? { modelGateway: true } : {}),

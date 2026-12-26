@@ -452,7 +452,9 @@ int main(int argc, char **argv)
         }
         fail("could not set no_new_privs");
     }
-    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    const char *jail = getenv("SANDBOX_SHELL_JAIL");
+    long abi = jail && strcmp(jail, "namespace") == 0 ? -1 :
+        syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
     if (probe) {
         puts(abi >= 1 ? "landlock" : try_namespace(NULL, false) ? "namespace" : "none");
         return 0;

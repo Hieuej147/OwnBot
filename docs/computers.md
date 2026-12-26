@@ -44,7 +44,7 @@ Bot computers use Docker's `runc` runtime by default. OwnBot is tested with gVis
 3. Restart Docker with `sudo systemctl restart docker` on a systemd host. Restarting Docker restarts the running stack. Confirm that `runsc --version` prints `release-20261207.3` and that `docker info --format '{{json .Runtimes}}'` lists `runsc`.
 4. Set `SUPERVISOR_RUNTIME=runsc` in the deployment environment and recreate the Compose supervisor service, or restart the local supervisor with the setting in its environment. Release updates keep the setting.
 
-The supervisor refuses to start if Docker cannot confirm that `runsc` is registered. Computers are replaced as they are next prepared under the new runtime, with workspace volumes preserved. The egress proxy uses `runc`, and Web access still requires the host firewall. Docker Engine 25 or later is required, because each bot's proxy keeps one fixed MAC address on runsc.
+The supervisor refuses to start if Docker cannot confirm that `runsc` is registered when `SUPERVISOR_RUNTIME=runsc`. Private member computers use `SUPERVISOR_MEMBER_RUNTIME`, which defaults to `runsc`. Their starts fail if Docker lacks the selected runtime or the computer cannot initialize the required shell jail. The owner can explicitly set `SUPERVISOR_MEMBER_RUNTIME=runc`. Computers are replaced as they are next prepared under the new runtime, with workspace volumes preserved. The egress proxy uses `runc`, and Web access still requires the host firewall. Docker Engine 25 or later is required, because each bot's proxy keeps one fixed MAC address on runsc.
 
 gVisor runs computers differently in these ways:
 

@@ -1,11 +1,12 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { OwnerGatewayProvider, OwnerProviderGrantBody, OwnerProviderMode, RunLease } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, botComputerSessions, ownerProviderGrants, ownerProviderRuns, runs, threads } from "../schema.ts";
+import { botComputers, botComputerSessions, bots, ownerProviderGrants, ownerProviderRuns, runs, threads } from "../schema.ts";
 import { hasActorAccess } from "./actor-access.ts";
 import { getHostOwnerId, getUserRole, recordAuthEvent } from "./auth.ts";
 import { hasActiveBotAccess } from "./host-access.ts";
 import { insertAuditEvent } from "./audit.ts";
+import { getProviderAccount } from "./provider-accounts.ts";
 import { requestRunStop } from "./run-leases.ts";
 
 export type OwnerProviderRunScope = RunLease & {
@@ -26,8 +27,12 @@ export async function getOwnerProviderGrant(db: Db | DbTransaction, userId: stri
   return grant;
 }
 
-export async function verifyOwnerProviderAdmission(tx: DbTransaction, userId: string, provider: OwnerGatewayProvider) {
+export async function verifyOwnerProviderAdmission(tx: DbTransaction, userId: string, provider: OwnerGatewayProvider, botId: string) {
   if (await getHostOwnerId(tx) === userId) return true;
+  const [privateBot] = await tx.select({ id: bots.id }).from(bots).where(and(
+    eq(bots.id, botId), eq(bots.userId, userId), eq(bots.memberPrivate, true), eq(bots.provider, provider),
+  ));
+  if (privateBot && (await getProviderAccount(tx, { userId, provider }))?.state === "ready") return true;
   await lockGrant(tx, userId, provider);
   return Boolean(await getOwnerProviderGrant(tx, userId, provider));
 }
@@ -59,7 +64,8 @@ export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: 
       const pending = await tx.select({ userId: threads.userId, threadId: threads.id, runId: runs.id }).from(runs)
         .innerJoin(threads, eq(runs.threadId, threads.id))
         .where(and(eq(threads.userId, userId), isNull(runs.stopRequestedAt),
-          sql`${runs.status} in ('queued', 'leased', 'running') and ${runs.executionIntent}->'bot'->>'provider' = ${provider}`))
+          sql`${runs.status} in ('queued', 'leased', 'running') and ${runs.executionIntent}->'bot'->>'provider' = ${provider}
+            and ${runs.executionIntent}->'bot'->'personalProvider' is null`))
         .orderBy(threads.id, runs.id);
       for (const scope of pending) await requestRunStop(tx, scope);
     }

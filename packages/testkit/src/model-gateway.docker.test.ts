@@ -54,12 +54,12 @@ function reply(block: object, reason: string) {
 
 test.skipIf(!enable)("the gateway credential stays outside the member's computer with native Read enabled", async () => {
   const deployment = "model" + Date.now().toString(36);
-  const runtime = dockerTestRuntime();
+  const memberRuntime = dockerTestRuntime();
   const config = {
-    deployment, runtime, image, proxyImage, egressDns: [], masterKey: "sandbox-model-fixture".repeat(3),
-    limits: DEFAULT_LIMITS, shellIsolation: "required" as const,
+    deployment, runtime: "runc" as const, memberRuntime, image, proxyImage, egressDns: [], masterKey: "sandbox-model-fixture".repeat(3),
+    limits: DEFAULT_LIMITS,
   };
-  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(config.runtime));
   const directory = await mkdtemp(join(tmpdir(), "ownbot-model-docker-"));
   const botId = crypto.randomUUID();
   const userId = crypto.randomUUID();
@@ -120,13 +120,22 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     });
     const computer = await provider.provision({
       botId, ownerKey: "c".repeat(64), generation: 1, fence: 1, profile: "agent",
-      agentProvider: "claude", agentVersion: release.version, modelGateway: true, egress: { revision: 1, hosts: [] },
+      agentProvider: "claude", agentVersion: release.version, modelGateway: true, memberComputer: true, egress: { revision: 1, hosts: [] },
     }, permit, context());
     await provider.prepare(computer, permit, context());
+    expect(docker(["inspect", "--format", "{{.HostConfig.Runtime}}", names.container]).trim()).toBe(memberRuntime);
+    const runtimeEnv = JSON.parse(docker(["inspect", "--format", "{{json .Config.Env}}", names.container])) as string[];
+    expect(runtimeEnv).toContain("SANDBOX_SHELL_ISOLATION=required");
+    if (memberRuntime === "runsc") expect(runtimeEnv).toContain("SANDBOX_SHELL_JAIL=namespace");
     expect(docker(["inspect", "--format", "{{json .Mounts}}", names.container])).not.toContain(volumes.home);
     expect(docker(["inspect", "--format", "{{json .NetworkSettings.Networks}}", names.proxy])).not.toContain(names.outbound);
+    const toolComputer = await provider.provision({
+      botId, ownerKey: "c".repeat(64), generation: 1, fence: 1, memberComputer: true, join: true,
+      egress: { revision: 1, hosts: [] },
+    }, permit, context());
+    expect(toolComputer).toMatchObject({ providerRef: computer.providerRef, fresh: false, agentVersion: release.version });
     let shell = "";
-    for await (const event of provider.execute(computer, { timeoutMs: 30_000, command: [
+    for await (const event of provider.execute(toolComputer, { timeoutMs: 30_000, command: [
       "ln -s /opt/ownbot/provider-home/.credentials.json /workspace/credential-link",
       "cat /opt/ownbot/provider-home/.credentials.json 2>/dev/null || true",
       "env",

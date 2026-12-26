@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ProviderIdSchema } from "./providers.ts";
+import { ProviderIdSchema, ProviderNativeToolModeSchema } from "./providers.ts";
 import { ThinkingLevelSchema } from "./schedules.ts";
 
 const loginUrl = z.string().max(2048).refine((value) => {
@@ -55,7 +55,11 @@ export const ProviderSettingSchema = z.object({
   signedIn: z.boolean().optional(),
 }).strict();
 export const ProviderUpdatePreferenceSchema = z.object({ checkForCliUpdates: z.boolean() }).strict();
-export const ProviderSettingsSchema = ProviderUpdatePreferenceSchema.partial().extend({ providers: z.array(ProviderSettingSchema) }).strict();
+export const ProviderNativeToolPreferenceSchema = z.object({ nativeTools: ProviderNativeToolModeSchema }).strict();
+export const ProviderSettingsSchema = ProviderUpdatePreferenceSchema.partial().extend({
+  providers: z.array(ProviderSettingSchema),
+  nativeTools: z.record(ProviderIdSchema, ProviderNativeToolModeSchema).optional(),
+}).strict();
 export const ProviderModelsSchema = z.object({
   models: z.array(z.object({
     id: z.string().min(1).max(200),

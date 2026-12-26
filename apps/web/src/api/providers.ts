@@ -1,4 +1,4 @@
-import { PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
+import { PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, ProviderNativeToolPreferenceSchema, type ProviderNativeToolMode, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 export async function listWorkspaceProviders(signal?: AbortSignal) {
@@ -22,6 +22,12 @@ export async function updateProviderSetting(id: ProviderId, command: ProviderCom
 export async function updateProviderPreference(checkForCliUpdates: boolean) {
   return ProviderUpdatePreferenceSchema.parse(await apiJson<unknown>("/api/provider-settings/preferences", {
     method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ checkForCliUpdates }),
+  }));
+}
+
+export async function updateProviderNativeTools(id: ProviderId, nativeTools: ProviderNativeToolMode) {
+  return ProviderNativeToolPreferenceSchema.parse(await apiJson<unknown>(`/api/provider-settings/${id}/native-tools`, {
+    method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ nativeTools }),
   }));
 }
 

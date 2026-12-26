@@ -158,6 +158,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         ...(request.personalProviderHome ? { personalProviderHome: request.personalProviderHome } : {}),
         ...(request.agentVersion ? { agentVersion: request.agentVersion } : {}),
         ...(request.modelGateway ? { modelGateway: true } : {}),
+        ...(request.memberComputer ? { memberComputer: true } : {}),
         ...(request.skills ? { skills: request.skills } : {}),
         ...(request.sharedWorkspace ? { sharedWorkspace: true } : {}), ...(request.teamKey ? { teamKey: request.teamKey } : {}),
         ...(request.teamShared ? { teamShared: true } : {}), ...(request.join ? { join: true } : {}) },

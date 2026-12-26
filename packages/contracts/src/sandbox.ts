@@ -421,6 +421,7 @@ export const EnsureRequestSchema = z.object({
   agentVersion: z.string().min(1).max(80).optional(),
   personalProviderHome: PersonalProviderHomeSchema.optional(),
   modelGateway: z.literal(true).optional(),
+  memberComputer: z.literal(true).optional(),
   skills: NativeSkillSnapshotSchema.optional(),
   sharedWorkspace: z.literal(true).optional(),
   teamKey: TeamComputerKeySchema.optional(),
@@ -429,6 +430,7 @@ export const EnsureRequestSchema = z.object({
 }).strict().refine((request) => (!request.agentProvider || request.profile === "agent") &&
   (!request.agentVersion || request.agentProvider) &&
   (!request.teamShared || request.teamKey) &&
+  (!request.memberComputer || (!request.teamKey && !request.sharedWorkspace && (!request.agentProvider || request.personalProviderHome || request.modelGateway))) &&
   (!request.personalProviderHome || (request.agentProvider && !request.teamKey && !request.sharedWorkspace)) &&
   (!request.modelGateway || request.agentProvider === "claude" || request.agentProvider === "codex") &&
   // A computer uses either the member's own home or the owner's account through the gateway, never both.

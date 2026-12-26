@@ -90,3 +90,4 @@ export * from "./repos/service-instances.ts";
 export { renderDatabaseMetrics } from "./metrics.ts";
 export { readRunLeaseTiming, readRunQueueMetrics, renderRunDispatchMetrics } from "./repos/run-metrics.ts";
 export * from "./repos/provider-accounts.ts";
+export * from "./repos/provider-native-tools.ts";

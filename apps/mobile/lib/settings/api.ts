@@ -1,7 +1,7 @@
 import {
   BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
-  MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
+  MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderNativeToolPreferenceSchema, ProviderSettingSchema, ProviderSettingsSchema, type ProviderNativeToolMode, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
@@ -15,6 +15,9 @@ export const listWorkspaceProviders = (request: HostRequest, signal: AbortSignal
 export const listProviderSettings = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/provider-settings", ProviderSettingsSchema, { signal });
 export const commandProvider = (request: HostRequest, provider: ProviderId, command: ProviderCommand) =>
   hostJson(request, `/api/provider-settings/${provider}`, ProviderSettingSchema, jsonInit("POST", command));
+
+export const setProviderNativeTools = (request: HostRequest, provider: ProviderId, nativeTools: ProviderNativeToolMode) =>
+  hostJson(request, `/api/provider-settings/${provider}/native-tools`, ProviderNativeToolPreferenceSchema, jsonInit("PATCH", { nativeTools }));
 
 const person = (personId: string) => `/api/admin/people/${id(personId)}`;
 export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;

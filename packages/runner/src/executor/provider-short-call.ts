@@ -44,7 +44,7 @@ export async function runProviderPrompt(
     model: input.modelId,
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     noTools: true,
-    ...(hostShared ? { hostShared } : {}),
+    ...(hostShared ? { hostShared } : { nativeTools: "ownbot_only" }),
     tools: {
       list: [],
       call: async () => ({ text: "Tools are disabled.", error: true }),

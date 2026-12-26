@@ -15,6 +15,7 @@ export type ComputerRuntime = "runc" | "runsc";
 
 export interface SupervisorConfig {
   runtime?: ComputerRuntime;
+  memberRuntime?: ComputerRuntime;
   shellIsolation?: "best-effort" | "required";
   idleMs?: number;
   sessionCapacity?: number;
@@ -68,6 +69,7 @@ export const LABEL = {
   provider: "ownbot.provider",
   providerVersion: "ownbot.provider-version",
   modelGateway: "ownbot.model-gateway",
+  memberRuntime: "ownbot.member-runtime",
   kind: "ownbot.kind",
   /** A proxy's policy: its revision, and the hash of what it enforces. */
   egressRevision: "ownbot.egress-revision",
@@ -189,6 +191,7 @@ interface ComputerSpecInput {
   /** The egress proxy's address on the computer network. Required with runsc. */
   proxyAddress?: string;
   modelGateway?: boolean;
+  memberComputer?: boolean;
 }
 
 /**
@@ -246,8 +249,8 @@ export function runtimeProfile(runtime: ComputerRuntime = "runc"): RuntimeProfil
 
 export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
-    personalHome, skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress, modelGateway = false } = input;
-  const runtime = runtimeProfile(config.runtime);
+    personalHome, skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress, modelGateway = false, memberComputer = false } = input;
+  const runtime = runtimeProfile(memberComputer ? config.memberRuntime ?? "runsc" : config.runtime);
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
     { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },
@@ -321,13 +324,15 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const signedInFile = team || modelGateway ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const shellIsolation = personalHome ? "required" : config.shellIsolation ?? "best-effort";
+  const shellIsolation = memberComputer || personalHome ? "required" : config.shellIsolation ?? "best-effort";
+  const namespaceJail = memberComputer && runtime.runtime === "runsc";
   const extraHosts = runtime.computerHosts(proxyAddress);
   const specHash = createHash("sha256").update(JSON.stringify({
     ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
     ...(storageEnv.length ? { storageEnv } : {}),
     ...runtime.specHashFields,
     ...(modelGateway ? { modelGateway } : {}),
+    ...(memberComputer ? { memberComputer } : {}),
     ...(extraHosts ? { extraHosts } : {}),
     ...(shellIsolation === "best-effort" ? {} : { shellIsolation }),
   })).digest("hex");
@@ -342,6 +347,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
         `SANDBOX_SHELL_ISOLATION=${shellIsolation}`,
+        ...(namespaceJail ? ["SANDBOX_SHELL_JAIL=namespace"] : []),
         ...storageEnv, ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
         ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
         `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),
@@ -368,6 +374,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         ...(release ? { [LABEL.provider]: release.id, [LABEL.providerVersion]: release.version } : {}),
         ...(personalHome ? { [PERSONAL_HOME_LABEL]: personalHome.ref } : {}),
         ...(modelGateway ? { [LABEL.modelGateway]: "true" } : {}),
+        ...(memberComputer ? { [LABEL.memberRuntime]: runtime.runtime } : {}),
         ...(team ? { [LABEL.team]: team.key } : {}),
         ...(team?.sharedVolume ? { [LABEL.teamWorkspace]: team.sharedVolume } : {}),
       },
@@ -397,7 +404,7 @@ export function egressPolicyHash(policy: EgressPolicy): string {
  * dials. Allowlist mode also connects the bot's outbound network before start. Its only input
  * is the policy JSON rendered here from validated data (never raw configuration from a caller).
  */
-export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: EgressPolicy, names = resourceNames(config, botId)): ContainerSpec & { policyHash: string } {
+export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: EgressPolicy, names = resourceNames(config, botId), memberRuntime?: ComputerRuntime): ContainerSpec & { policyHash: string } {
   const policyHash = egressPolicyHash(policy);
   return {
     name: names.proxy,
@@ -413,6 +420,7 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
         [LABEL.egressRevision]: String(policy.revision),
         [LABEL.egress]: policyHash,
         ...(policy.memberUserId ? { [LABEL.memberWebUser]: policy.memberUserId, [LABEL.webAccess]: String(policy.mode === "open") } : {}),
+        ...(memberRuntime ? { [LABEL.memberRuntime]: memberRuntime } : {}),
       },
       HostConfig: {
         Runtime: "runc",
@@ -439,7 +447,7 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
       },
       NetworkingConfig: { EndpointsConfig: { [names.network]: {
         Aliases: [SANDBOX_EGRESS_PROXY_HOST],
-        ...runtimeProfile(config.runtime).proxyEndpoint(names.proxy),
+        ...runtimeProfile(memberRuntime ?? config.runtime).proxyEndpoint(names.proxy),
       } } },
     },
   };

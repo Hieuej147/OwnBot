@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, PROVIDER_PERMISSION_MAX_BYTES, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { checkWebUrl, webHost } from "@ownbot/adapters";
-import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
+import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type ProviderNativeToolMode, type RunLease } from "@ownbot/contracts";
 import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApproval, createCliQuestion, insertAuditEvent, settleInterruptInTransaction, transitionEffect, withRunLease, type Db, type DbTransaction } from "@ownbot/db";
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
@@ -198,6 +198,7 @@ export function createRunApproval({ db, scope, lease, push, signal, waitForPerso
 export function cliPermissions(options: RunPermissionContext & {
   gateway: ActionGateway;
   provider: ProviderId;
+  nativeTools?: ProviderNativeToolMode;
   skills?: readonly EnabledSkill[];
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
@@ -219,6 +220,7 @@ export function cliPermissions(options: RunPermissionContext & {
     return anchorMessageId;
   };
   const access: CliRunAccess = {
+    ...(options.nativeTools ? { nativeTools: options.nativeTools } : {}),
     approve,
     ask,
     async observe({ tool, toolCallId, provider }) {

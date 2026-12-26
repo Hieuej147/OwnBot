@@ -525,6 +525,7 @@ export function acpSession(args: readonly string[], options: {
   }
 
   return async (start) => {
+    if (start.nativeTools === "ownbot_only") throw new SandboxUnavailableError();
     if (start.hostShared && !options.sharedMode) throw new Error("This ACP agent has no shared mode");
     let process: ProviderProcess | undefined;
     let restarted = false;

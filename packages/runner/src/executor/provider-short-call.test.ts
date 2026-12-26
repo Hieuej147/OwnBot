@@ -62,6 +62,13 @@ test.each(["pi", "inception", "deepseek", "openrouter"] as const)("short calls k
   ]), expect.any(AbortSignal));
 });
 
+test("a short call will not launch a provider that cannot disable native tools", async () => {
+  const launch = vi.fn();
+  await expect(runProviderPrompt(PROVIDER_SESSIONS.opencode!, launch, input, "opencode", new AbortController().signal))
+    .rejects.toMatchObject({ name: "SandboxUnavailableError" });
+  expect(launch).not.toHaveBeenCalled();
+});
+
 test("a bot without a provider gets a settings error before a session starts", async () => {
   const cli = provider([]);
   const runtime = createProviderRuntimes({ openrouter: cli.start })({

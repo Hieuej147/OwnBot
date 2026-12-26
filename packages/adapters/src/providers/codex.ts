@@ -80,7 +80,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   })).filter(({ tools }) => tools.length > 0);
   // Saved with the thread id; a thread is resumed only while the bot has the same tools.
   const toolsKey = createHash("sha256").update(JSON.stringify(dynamicTools)).digest("hex").slice(0, 16);
-  const resume = !start.hostShared && start.sessionId;
+  const resume = !start.noTools && !start.hostShared && start.nativeTools !== "ownbot_only" && start.sessionId;
   const [savedThread, savedTools] = resume ? resume.split(":") : [];
   // thread/resume keeps the tools the thread started with, so a changed tool list needs a new
   // thread. Decided before launch: killing a launched CLI leaves the computer without a clean exit.
@@ -127,7 +127,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
     async onRequest(method, params) {
       if (!ours(params)) throw new RpcError(-32602, "unknown thread");
       // A shared run has no native tools; any approval Codex still asks for is refused unseen.
-      if (start.hostShared && method.endsWith("/requestApproval")) return { decision: "decline" };
+      if ((start.hostShared || start.nativeTools === "ownbot_only") && method.endsWith("/requestApproval")) return { decision: "decline" };
       if (method === "item/commandExecution/requestApproval") {
         permissionItems.add(String(params.itemId));
         const command = typeof params.command === "string" ? params.command : "";
@@ -294,7 +294,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         throw error;
       }
     } else {
-      const nativeOff = start.noTools || start.hostShared;
+      const nativeOff = start.noTools || start.hostShared || start.nativeTools === "ownbot_only";
       const config = nativeOff
         ? (await peer.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { includeLayers: false })).config
         : undefined;
@@ -307,7 +307,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           sandbox: "read-only",
           approvalPolicy: "never",
           config: {
-            ...(start.hostShared ? settings.config : {}),
+            ...(!start.noTools ? settings.config : {}),
             web_search: "disabled",
             features: {
               shell_tool: false, unified_exec: false, apply_patch_freeform: false, web_search: false, standalone_web_search: false,

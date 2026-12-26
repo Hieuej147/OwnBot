@@ -32,7 +32,7 @@ async function onComputer<T>(
   profile?: "tool",
 ): Promise<T | { error: string }> {
   try {
-    return await lifecycle.run({ userId: context.userId, botId: context.botId, threadId: context.threadId, runId: context.runId, signal: context.signal, ttlMs, profile }, permit, operation);
+    return await lifecycle.run({ userId: context.userId, botId: context.botId, threadId: context.threadId, runId: context.runId, signal: context.signal, ttlMs, profile, reuseAgent: true }, permit, operation);
   } catch (error) {
     if (error instanceof SandboxRequestError) return { error: error.code };
     if (error instanceof SandboxBusyError) throw new ToolCallError("failed", "the sandbox is busy with another operation of this bot; try again later");

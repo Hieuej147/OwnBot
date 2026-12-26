@@ -17,7 +17,7 @@ import { approvalRoutes } from "./routes/approvals.ts";
 import { createApprovalService } from "./services/approvals.ts";
 import { createBoundaryService } from "./services/boundaries.ts";
 import { createBotService } from "./services/bots.ts";
-import { createProviderSettings, ProviderSettingsError } from "./services/provider-settings.ts";
+import { createProviderSettings, providerNativeToolPreferences, ProviderSettingsError } from "./services/provider-settings.ts";
 import { providerSettingsRoutes } from "./routes/provider-settings.ts";
 import { createPolicyRuleService } from "./services/policy-rules.ts";
 import { createSearchService } from "./services/search.ts";
@@ -291,7 +291,7 @@ export function createApp(deps: AppDeps): Hono {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
   } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit));
-  app.route("/api/provider-settings", providerSettingsRoutes(providerSettings));
+  app.route("/api/provider-settings", providerSettingsRoutes(providerSettings, providerNativeToolPreferences(deps.db)));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
     try {
       return (await providerSettings.list()).providers.filter(({ status }) => status === "ready").map(({ id }) => id);

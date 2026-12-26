@@ -39,11 +39,7 @@ export function isProviderSessionTool(provider: ProviderId, name: string, input:
     Object.keys(input).every((key) => LOCAL_CLAUDE_AGENT_FIELDS.has(key));
 }
 
-/**
- * CLI agents use their own command and file tools on the bot's computer. API bots use the
- * corresponding OwnBot tools.
- */
-export const CLI_NATIVE_TOOLS = SANDBOX_TOOLS;
+/** The legacy Team-key catalog. Private and gateway accounts use the ordinary tool registry. */
 export const SHARED_CLI_TOOLS: readonly string[] = [...TASK_TOOLS, "ask_user", "rename_thread", REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, LIST_SECRETS_TOOL, FORGET_SECRET_TOOL];
 
 export const OWNBOT_TOOL_NAMESPACES = ["ownbot", "ownbot_browser"] as const;

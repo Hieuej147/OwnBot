@@ -642,6 +642,26 @@ test.each(["none", "namespace", "landlock", undefined] as const)("warns once for
   ] : []);
 });
 
+test("a private member computer fails closed without a registered runsc runtime", async () => {
+  const { engine, containers } = memoryEngine();
+  engine.hasRunsc = async () => false;
+  const computers = createComputerService({ config, engine, proxyReady: async () => true });
+  await expect(computers.ensure(BOT, { ...ensureOf(1, 1), memberComputer: true })).rejects.toMatchObject({ code: "unavailable" });
+  expect(containers.size).toBe(0);
+});
+
+test("the member computer spec hashes its required runtime and selects the namespace jail on runsc", () => {
+  const target = { ...specTarget, memberComputer: true, proxyAddress: "172.30.0.2" };
+  const runsc = computerSpec(config, target);
+  const runc = computerSpec({ ...config, memberRuntime: "runc" }, target);
+  expect(runsc.body.HostConfig.Runtime).toBe("runsc");
+  expect(runsc.body.Env).toContain("SANDBOX_SHELL_ISOLATION=required");
+  expect(runsc.body.Env).toContain("SANDBOX_SHELL_JAIL=namespace");
+  expect(runc.body.HostConfig.Runtime).toBe("runc");
+  expect(runc.body.Env).toContain("SANDBOX_SHELL_ISOLATION=required");
+  expect(runc.specHash).not.toBe(runsc.specHash);
+});
+
 test("startup logs only phase durations and identifiers once across reuse", async () => {
   const events = captureStartupEvents();
   let tick = 0;

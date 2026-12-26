@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { IconChevronLeft } from "@tabler/icons-react";
-import { CLI_APPROVAL_LIMIT, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
+import { CLI_APPROVAL_LIMIT, defaultProviderNativeToolMode, NATIVE_TOOL_APPROVAL_NOTICE, OWNBOT_ONLY_UNAVAILABLE_NOTICE, PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, supportsOwnBotOnly, type ProviderCommand, type ProviderId, type ProviderNativeToolMode, type ProviderSetting } from "@ownbot/contracts";
 import { Link } from "react-router-dom";
 import { providerAnchor, settingsPath } from "../../app/routes";
 import { isConnected, providerStatus } from "@ownbot/client-core";
-import { useProviderCommand } from "../../lib/providers/queries";
+import { useProviderCommand, useProviderNativeTools } from "../../lib/providers/queries";
 import { Button } from "../ui/button";
 import { Select } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { Badge, SettingsGroup, SettingsRow } from "../ui/settings-rows";
 import { PlanLimitBars } from "./plan-limit-bars";
 import { ProviderApiKey, ProviderConnection } from "./provider-connection";
@@ -106,7 +107,26 @@ function ProviderRuntime({ setting, pendingAction, onCommand, owner, checksEnabl
   );
 }
 
-export function ProviderDetails({ setting, owner, checksEnabled }: { setting: ProviderSetting; owner: boolean; checksEnabled?: boolean | undefined }) {
+function ProviderNativeTools({ id, mode }: { id: ProviderId; mode: ProviderNativeToolMode }) {
+  const preference = useProviderNativeTools(id);
+  return <SettingsGroup label="Provider tools">
+    <SettingsRow label="Native tools for members" control={
+      <Switch label="Native tools for members" checked={mode === "native_on"} disabled={preference.isPending}
+        onChange={(checked) => preference.mutate(checked ? "native_on" : "ownbot_only")} />
+    }>
+      <div className="text-sm text-muted-foreground">{NATIVE_TOOL_APPROVAL_NOTICE}</div>
+      {!supportsOwnBotOnly(id) && <div className="text-sm text-muted-foreground">{OWNBOT_ONLY_UNAVAILABLE_NOTICE}</div>}
+      {preference.isError && <p role="alert" className="text-sm text-destructive">Could not save the native tool preference.</p>}
+    </SettingsRow>
+  </SettingsGroup>;
+}
+
+export function ProviderDetails({ setting, owner, checksEnabled, nativeTools }: {
+  setting: ProviderSetting;
+  owner: boolean;
+  checksEnabled?: boolean | undefined;
+  nativeTools?: ProviderNativeToolMode | undefined;
+}) {
   const { id, status, usage, acceptsKey, signInOptional, installTask } = setting;
   const name = PROVIDER_NAMES[id];
   const { mutateAsync, reset } = useProviderCommand(id);
@@ -143,6 +163,7 @@ export function ProviderDetails({ setting, owner, checksEnabled }: { setting: Pr
         <h2 id="provider-detail-name" className="text-lg font-semibold">{name}</h2>
         <Badge>{providerStatus(setting)}</Badge>
       </div>
+      {owner && <ProviderNativeTools id={id} mode={nativeTools ?? defaultProviderNativeToolMode(id)} />}
       {PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">{CLI_APPROVAL_LIMIT}</p>}
       {installed && <ProviderConnection setting={setting} pending={pending} onCommand={onCommand} />}
       {acceptsKey && (status === "signed_out" || (signInOptional && ready)) && (

@@ -133,6 +133,12 @@ const PROVIDER: ReadonlyMap<string, RunErrorDescription> = new Map([
   }],
 ] satisfies [string, RunErrorDescription][]);
 
+/** The bot's provider account is no longer available to this person, for example a withdrawn owner grant. */
+const PROVIDER_ACCESS_LOST: RunErrorDescription = {
+  kind: "unavailable", title: "Provider no longer available",
+  hint: "This bot can no longer use its provider account. If the host owner shared their account, they stopped sharing it. Ask them, or connect your own account in Settings → Providers.",
+};
+
 const FALLBACK: RunErrorDescription = { kind: "unknown", title: "Something went wrong", hint: "The run failed. Try again." };
 
 /**
@@ -159,6 +165,7 @@ export function describeRunError(message: string | undefined): RunErrorDescripti
   if (message === SANDBOX_BUSY_RUN_ERROR_MESSAGE) return {
     kind: "unavailable", title: "This bot is busy with other work.", hint: "Try again in a moment.",
   };
+  if (message === PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable || /\bprovider_unavailable\b/.test(message)) return PROVIDER_ACCESS_LOST;
   const provider = PROVIDER.get(message);
   if (provider) return provider;
   return RULES.find((rule) => rule.test.test(message))?.description ?? FALLBACK;

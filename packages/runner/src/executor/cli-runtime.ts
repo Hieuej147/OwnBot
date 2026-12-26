@@ -6,7 +6,7 @@ import { SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CLI_HAND_OFF_DONE, PROVIDER_PERMISSION_REFUSALS, type ProviderPermissionRefusal, ProviderTurnError, SandboxRequestError, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import type { RelayHandler } from "./provider-process.ts";
-import { SANDBOX_BODY_MAX_BYTES, ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
+import { SANDBOX_BODY_MAX_BYTES, ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, SANDBOX_TOOLS, type ProviderNativeToolMode, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
 import { WebsiteLoginNameSchema, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
 import { createAgUiMapper, runErrorFrame, toolResultFrame } from "../agui/mapper.ts";
 import { cliToolFailure, cliToolResult, cliQuestionToolResult, isApprovalPending, isQuestionPending, QuestionPending, safeCliJson, ToolCallError, truncateUtf8, type ApprovalPending, type ToolOutcome } from "../tools/governed.ts";
@@ -44,6 +44,7 @@ type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
 
 export interface CliRunAccess {
   hostShared?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   ownSignIn?: number;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
   observe(step: { tool: string; toolCallId: string; provider: ProviderId }): Promise<void>;
@@ -294,7 +295,8 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
       try {
         await input.beforeLlmCall?.();
         const ownTools = (input.tools?.tools ?? []).filter(({ name }) =>
-          (name === "write_file" && access.fixtureFileWrites) || !CLI_NATIVE_TOOLS.some((native) => native === name));
+          (!access.hostShared && access.nativeTools === "ownbot_only") || (name === "write_file" && access.fixtureFileWrites) ||
+          !SANDBOX_TOOLS.some((native) => native === name));
         const toolList = ownTools.map((tool) => ({
           name: tool.name, description: tool.description,
           inputSchema: (tool.jsonSchema ? { ...(portableToolSchema(tool.jsonSchema) as Record<string, unknown>), type: "object" } : providerMcpToolSchema(tool.inputSchema)) as Record<string, unknown> & { type: "object" },
@@ -413,10 +415,12 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           ? !latest || canResumeWithSkills(latest.skillsDigest, digest)
           : latest?.skillsDigest === digest;
         if (access.ownSignIn !== undefined && !skillsKept) state = null;
-        let previous = !input.noTools && !access.hostShared && latest && skillsKept ? latest.value : undefined;
+        const canResume = !input.noTools && !access.hostShared &&
+          !(options.provider === "codex" && access.nativeTools === "ownbot_only");
+        let previous = canResume && latest && skillsKept ? latest.value : undefined;
         // A handoff session waiting for its first prompt was opened with the skills of its time: a changed
         // set starts another session instead.
-        if (!input.noTools && !access.hostShared && state?.handoff && skillsKept) previous = state.sessionId;
+        if (canResume && state?.handoff && skillsKept) previous = state.sessionId;
         if (state && (state.sessionId !== previous || state.model !== model)) {
           state = state.handoff && skillsKept ? { ...newContextState(options.provider, model, state.sessionId), handoff: true } : null;
         }
@@ -444,6 +448,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           model: input.modelId,
           ...(mode === "plugin" ? { pluginSkillSlugs: skills.map(({ slug }) => slug) } : {}),
           hostShared: access.hostShared,
+          ...(access.nativeTools ? { nativeTools: access.nativeTools } : {}),
           sessionId, freshSession: state?.handoff === true, thinkingLevel: input.thinkingLevel, signal: turnSignal,
         });
         if (manual && !rotates && !previous) throw new Error("There is no provider session to compact");

@@ -44,6 +44,7 @@ export const COMMAND_ENV: Readonly<Record<string, string>> = Object.freeze({
   https_proxy: SANDBOX_EGRESS_PROXY_URL,
   NO_PROXY: "",
   no_proxy: "",
+  ...(process.env.SANDBOX_SHELL_JAIL === "namespace" ? { SANDBOX_SHELL_JAIL: "namespace" } : {}),
   SANDBOX_SHELL_ISOLATION: process.env.SANDBOX_SHELL_ISOLATION ?? "best-effort",
 });
 

@@ -5,6 +5,22 @@ export const ProviderIdSchema = z.enum([
   "copilot", "mistral", "hermes", "grok", "acp", "pi", "inception", "deepseek", "openrouter", "muse",
 ]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
+export const ProviderNativeToolModeSchema = z.enum(["ownbot_only", "native_on"]);
+export type ProviderNativeToolMode = z.infer<typeof ProviderNativeToolModeSchema>;
+
+export function defaultProviderNativeToolMode(provider: ProviderId): ProviderNativeToolMode {
+  return provider === "claude" ? "native_on" : "ownbot_only";
+}
+
+// Pins with an isolated native-off configuration that retains the OwnBot bridge.
+export function supportsOwnBotOnly(provider: ProviderId): boolean {
+  return provider === "claude" || provider === "codex" || provider === "pi" ||
+    provider === "inception" || provider === "deepseek" || provider === "openrouter";
+}
+
+export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use their own sign-in or your shared account; your own runs keep the provider's tools. Native calls the provider runs on its own lack per-call approval and may not appear in the OwnBot audit, so runs that require per-call enforcement use OwnBot tools only. Claude checks each native call with OwnBot and keeps its tools.";
+export const OWNBOT_ONLY_UNAVAILABLE_NOTICE = "This provider cannot currently run in OwnBot-only mode.";
+
 export const PERSONAL_SIGN_IN_PROVIDERS: readonly ProviderId[] = ["claude", "codex"];
 
 export interface SharedProviderAccess {

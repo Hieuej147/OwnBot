@@ -113,6 +113,22 @@ test("an operation with waitMs takes the computer once another one leaves it, st
   }
 });
 
+test("an OwnBot shell operation joins the member computer without replacing its agent profile", async () => {
+  storage.getAccessibleBot.mockResolvedValueOnce({
+    id: "personal", userId: "member", webAccess: false, runtimeKind: "cli", memberPrivate: true,
+  });
+  const provider = new FakeSandboxProvider();
+  const provision = vi.spyOn(provider, "provision");
+  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set() });
+  await lifecycle.run({
+    userId: "member", botId: "personal", threadId: "thread", runId: "run", ttlMs: 1_000,
+    signal: new AbortController().signal, profile: "tool",
+  }, {} as never, async () => {});
+  const request = provision.mock.calls[0]![0];
+  expect(request).toMatchObject({ join: true, memberComputer: true });
+  expect(request).not.toHaveProperty("profile");
+});
+
 test("Team mounts shared storage only for the owner and keeps personal bot storage private", async () => {
   storage.getAccessibleBot
     .mockResolvedValueOnce({ id: "cli", userId: "owner", webAccess: false, runtimeKind: "cli" })

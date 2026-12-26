@@ -55,6 +55,7 @@ export interface ProvisionRequest {
   /** sha256 of (deployment, user, bot): what the supervisor labels and checks ownership by. */
   ownerKey: string;
   sharedWorkspace?: true;
+  memberComputer?: true;
   /** Team machine identity and the shared mount authorized by the actor's Team bot access. */
   teamKey?: string;
   teamShared?: true;
