@@ -26,7 +26,9 @@ test.each([
     mkdirSync(devTools, { recursive: true });
     const configFile = join(web, "vite.config.ts");
     copyFileSync(join(webDir, "vite.config.ts"), configFile);
-    copyFileSync(join(webDir, "../../packages/dev-tools/host-env.ts"), join(devTools, "host-env.ts"));
+    for (const file of ["host-env.ts", "model-gateway-docker.ts"]) {
+      copyFileSync(join(webDir, "../../packages/dev-tools", file), join(devTools, file));
+    }
     if (rootEnv !== undefined) {
       writeFileSync(join(fixture, ".env"), `${rootEnv}\nVITE_PROXY_TEST_SERVER_ONLY=private-fixture\n`);
     }
