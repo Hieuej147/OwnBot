@@ -8,7 +8,7 @@ OwnBot is a self-hosted AI bot host. The owner can invite members. The host keep
 - Keep the same `404 {"error":"not_found"}` for malformed, missing, and unauthorized resource IDs wherever the API uses a hidden 404.
 - Send tool calls through `govern()` for policy, audit, and effect deduplication. Preserve checks that ask before effects, including the approval fallback for eligible host tools requested by remote agents. See [Architecture](docs/overview.md#runs-tools-and-approvals) for the final policy defaults.
 - Keep secrets, private URLs, and real user data out of commits, fixtures, logs, responses, and screenshots. Use the shared logger for redaction and correlation IDs.
-- Add no telemetry or assistant-cloud dependency. Use explicitly configured external endpoints and respect sandbox egress. Disable telemetry and auto-update for provider CLIs. Keep login tokens out of Postgres, logs, and responses.
+- Add no assistant-cloud dependency. Use explicitly configured external endpoints and respect sandbox egress. Telemetry in a library, service, or CLI does not rule it out: turn it off where a setting exists. Disable auto-update for provider CLIs. Keep login tokens out of Postgres, logs, and responses.
 
 ## Architecture and directory rules
 
