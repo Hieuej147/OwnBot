@@ -65,8 +65,9 @@ case "$1 $2" in
     tar -tzf - >/dev/null ;;
   'container inspect')
     case "@{!#}" in
-      migrate-id) printf '%s\n' "@{TEST_MIGRATE:-exited:0}" ;;
-      worker-id) printf '%s\n' "@{TEST_WORKER:-running:healthy}" ;;
+      0a1) printf '%s\n' "@{TEST_MIGRATE:-exited:0}" ;;
+      0b2) printf '%s\n' "@{TEST_WORKER:-running:healthy}" ;;
+      0c3) printf '%s\n' running:healthy ;;
       *) exit 93 ;;
     esac ;;
   'compose --project-name')
@@ -74,8 +75,11 @@ case "$1 $2" in
       *' config --images postgres') printf 'pgvector/pgvector:test@sha256:%064d\n' 0 ;;
       *' config --quiet') ;;
       *' up -d '*) ;;
-      *' ps --all --quiet migrate') printf 'migrate-id\n' ;;
-      *' ps --all --quiet worker') printf 'worker-id\n' ;;
+      *' ps --all --quiet migrate') printf '0a1\n' ;;
+      *' ps --all --quiet worker') printf '0b2\n' ;;
+      *' ps --all --quiet api') printf '0c3\n' ;;
+      *' exec -T api node -e '*)
+        if [[ -f "$TEST_WORK/db-down" ]]; then printf '%s\n' "@{TEST_DOWN_STATUS:-503}"; else printf '200\n'; fi ;;
       *' exec -T postgres awk '*) printf '%s\n' "@{TEST_POSTGRES_IDENTITY:-999:0000000000000000:1}" ;;
       *' exec -T caddy awk '*) printf '%s\n' "@{TEST_CADDY_IDENTITY:-10001:0000000000000400:1}" ;;
       *' exec -T postgres '*)
@@ -114,8 +118,6 @@ else printf '%s' "$TEST_COUNTS"; fi`);
 printf 'curl %s\n' "$*" >> "$TEST_WORK/calls"
 case "@{!#}" in
   http://127.0.0.1:4300/health) printf '%s\n200' "@{TEST_SUPERVISOR:-{\"ready\":true\}}" ;;
-  http://127.0.0.1:3000/health)
-    if [[ -f "$TEST_WORK/db-down" ]]; then printf '%s' "@{TEST_DOWN_STATUS:-503}"; else printf '200'; fi ;;
   https://staging.example.test/health)
     if [[ ! -f "$TEST_WORK/tls-ready" ]]; then touch "$TEST_WORK/tls-ready"; exit 60; fi
     printf '200' ;;
