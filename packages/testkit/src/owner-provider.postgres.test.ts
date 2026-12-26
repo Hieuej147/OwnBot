@@ -96,3 +96,45 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner grants are audited, quot
     await scratch.drop();
   }
 }, 60_000);
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("a member with an owner grant lists models from the gateway catalog; others keep the hidden 404", async () => {
+  const previous = process.env.MODEL_GATEWAY_ENABLED;
+  process.env.MODEL_GATEWAY_ENABLED = "true";
+  const scratch = await createScratchDatabase();
+  const db: Db = scratch.handle.db;
+  const catalog = { models: [{ id: "fixture-model", name: "Fixture model", efforts: [] }] };
+  const asked: string[] = [];
+  const harness = createAgentHarness({
+    database: scratch.handle,
+    ownerProviderCatalog: async (provider) => { asked.push(provider); return catalog; },
+  });
+  try {
+    await migrate(db, { migrationsFolder });
+    const people = await db.insert(users).values(["owner", "granted", "other"].map((name) => ({ email: name + "-catalog@example.test" }))).returning();
+    const [owner, granted, other] = people.map(({ id }) => id) as [string, string, string];
+    await signInAs(db, owner, "owner");
+    await signInAs(db, granted, "member");
+    await signInAs(db, other, "member");
+    const call = (actor: string, method: string, path: string, body?: unknown) => harness.app.request(path, {
+      method, headers: { ...asUser(actor), "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const models = "/api/me/providers/codex/models";
+    expect((await call(granted, "GET", models)).status).toBe(404);
+    expect((await call(owner, "PUT", `/api/admin/people/${granted}/owner-providers/codex`,
+      { mode: "owner_subscription", termsVersion: 1, dailyRunLimit: null, concurrentRunLimit: null })).status).toBe(204);
+    const listed = await call(granted, "GET", models);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual(catalog);
+    expect(asked).toEqual(["codex"]);
+    const hidden = await call(other, "GET", models);
+    expect([hidden.status, await hidden.json()]).toEqual([404, { error: "not_found" }]);
+    expect((await call(granted, "GET", "/api/me/providers/claude/models")).status).toBe(404);
+    expect(asked).toEqual(["codex"]);
+  } finally {
+    if (previous === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
+    else process.env.MODEL_GATEWAY_ENABLED = previous;
+    await harness.close();
+    await scratch.drop();
+  }
+}, 60_000);

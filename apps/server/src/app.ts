@@ -33,9 +33,9 @@ import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
-import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema } from "@ownbot/contracts";
+import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema, type OwnerGatewayProvider, type ProviderModels } from "@ownbot/contracts";
 import { listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
-import { modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
+import { listModelGatewayCatalog, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
 import { parseAuthSettings } from "./auth/settings.ts";
@@ -154,6 +154,8 @@ export interface AppDeps {
   /** The sandbox lifecycle; default env (SANDBOX_PROVIDER). Tests pass one on the fake provider. */
   sandbox?: SandboxLifecycle;
   personalProviderExecutor?: ReturnType<typeof createPersonalProviderExecutor>;
+  /** The models a member's owner grant offers; default the model gateway catalog. */
+  ownerProviderCatalog?: (provider: OwnerGatewayProvider) => Promise<ProviderModels | undefined>;
   artifactStore?: ArtifactStore;
   routineNow?: () => Date;
   computerSockets?: ComputerConnections;
@@ -265,6 +267,7 @@ export function createApp(deps: AppDeps): Hono {
     executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
       url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     } : undefined),
+    ownerCatalog: deps.ownerProviderCatalog ?? listModelGatewayCatalog,
   });
   app.get("/api/me/providers", async (c) => {
     const userId = c.get("actorId");
