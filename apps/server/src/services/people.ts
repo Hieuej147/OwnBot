@@ -1,5 +1,5 @@
-import { type AuthEventsResponse, type PeopleResponse, type UserRole, type OwnerGatewayProvider, type OwnerProviderGrantBody, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema, MemberWebVisitsSchema, type MemberWebVisit } from "@ownbot/contracts";
-import { type Db, changePersonRole, changeOwnerProviderGrant, listOwnerProviderUsage, getAllMembersWebAccess, changeMemberWebAccess, getMemberWebAccess, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
+import { type AuthEventsResponse, type ModelGatewayProvider, type SharedProviderQuota, type PeopleResponse, type UserRole, type OwnerGatewayProvider, type OwnerProviderGrantBody, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema, MemberWebVisitsSchema, type MemberWebVisit } from "@ownbot/contracts";
+import { type Db, changePersonRole, changeOwnerProviderGrant, listOwnerProviderUsage, changeSharedProviderQuota, listSharedProviderUsage, getAllMembersWebAccess, changeMemberWebAccess, getMemberWebAccess, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
 import { SandboxEgressError } from "./sandbox-egress.ts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -21,12 +21,13 @@ export class PeopleError extends Error {
 }
 
 export interface PeopleService {
-  list(actorId: string): Promise<PeopleResponse>;
+  list(actorId: string, teamQuotas?: boolean): Promise<PeopleResponse>;
   allMembersWebAccess(actorId: string): Promise<boolean>;
   memberWebAccess(actorId: string, personId: string): Promise<boolean>;
   setMemberWebAccess(actorId: string, allowed: boolean, personId?: string): Promise<void>;
   memberWebVisits(actorId: string, personId: string): Promise<MemberWebVisit[]>;
   ownerProvider(actorId: string, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody): Promise<void>;
+  sharedProviderQuota(actorId: string, personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota): Promise<void>;
   setRole(actorId: string, personId: string, role: Exclude<UserRole, "owner">): Promise<void>;
   revoke(actorId: string, personId: string): Promise<void>;
   leave(actorId: string): Promise<void>;
@@ -63,7 +64,7 @@ export function createPeopleService(deps: {
   }
 
   return {
-    async list(actorId) {
+    async list(actorId, teamQuotas = false) {
       const showProviderGrants = modelGatewayEnabled() && await getUserRole(deps.db, actorId) === "owner";
       const people = await listPeople(deps.db);
       return PeopleResponseSchema.parse({
@@ -72,7 +73,10 @@ export function createPeopleService(deps: {
           configuredAdmin: person.role === "owner",
           lastSignedInAt: person.lastSignedInAt?.toISOString() ?? null,
           createdAt: person.createdAt.toISOString(),
-          ...(showProviderGrants && person.role && person.role !== "owner" ? { ownerProviders: await listOwnerProviderUsage(deps.db, person.id) } : {}),
+          ...(showProviderGrants && person.role && person.role !== "owner" ? {
+            ownerProviders: await listOwnerProviderUsage(deps.db, person.id),
+            ...(teamQuotas ? { sharedProviders: await listSharedProviderUsage(deps.db, person.id, true) } : {}),
+          } : {}),
         }))),
       });
     },
@@ -130,6 +134,14 @@ export function createPeopleService(deps: {
       if (await getUserRole(deps.db, actorId) !== "owner") throw new AuthRequestError("forbidden");
       if (!modelGatewayEnabled()) throw new PeopleError("not_found");
       const result = await changeOwnerProviderGrant(deps.db, actorId, personId, provider, grant);
+      if (result === "forbidden") throw new AuthRequestError("forbidden");
+      if (result === "not_found") throw new PeopleError("not_found");
+    },
+
+    async sharedProviderQuota(actorId, personId, provider, quota) {
+      await requireOwner(actorId);
+      if (!modelGatewayEnabled()) throw new PeopleError("not_found");
+      const result = await changeSharedProviderQuota(deps.db, actorId, personId, provider, quota);
       if (result === "forbidden") throw new AuthRequestError("forbidden");
       if (result === "not_found") throw new PeopleError("not_found");
     },

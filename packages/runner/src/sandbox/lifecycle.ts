@@ -6,7 +6,7 @@ import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type A
 import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
 import {
   claimHostProviderAccountWriter, claimProviderAccountWriter, personalProviderHome, releaseProviderAccountWriter, renewProviderAccountWriter, type ProviderAccountScope, type Db, type ComputerClaim, admitBotComputerSession, bootMaintainedBotComputer, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
-  claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getMemberWebAccess, getHostOwnerId, hasSharedCliAccess, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
+  claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getMemberWebAccess, getHostOwnerId, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
   recordBotComputer, releaseBotComputer, renewBotComputerMaintenance, renewBotComputerSession, startBootedBotComputerSession, touchRunningBotComputer,
   type ComputerResourceClaim, type ComputerSessionClaim,
 } from "@ownbot/db";
@@ -36,7 +36,6 @@ type ProvisionScope = ComputerScope & { signal: AbortSignal; ttlMs: number };
 type RunScope<T = never> = ComputerScope & {
   threadId: string; runId: string; signal: AbortSignal; ttlMs: number;
   profile?: SandboxProfile; agentProvider?: string; agentVersion?: string; reuseAgent?: boolean; renewFileTransfer?: boolean;
-  hostShared?: boolean;
   ownSignIn?: number;
   hostAccount?: boolean;
   personalProviderHome?: PersonalProviderHome;
@@ -268,7 +267,8 @@ export function createSandboxLifecycle(options: {
       if (personalHome && (!bot.memberPrivate || bot.userId !== scope.userId || bot.provider !== run?.agentProvider || run.modelGateway)) {
         throw new Error("the bot provider is unavailable");
       }
-      if (bot.memberPrivate && run?.agentProvider && !personalHome && !run.modelGateway) throw new Error("the bot provider is unavailable");
+      if (run?.agentProvider && !personalHome && !run.modelGateway &&
+          (bot.memberPrivate || (provider.kind === "docker" && !run.hostAccount))) throw new Error("the bot provider is unavailable");
       const egress = effectiveEgressPolicy((await getBotSandboxEgress(db, { userId: bot.userId, botId: bot.id })) ?? DEFAULT_EGRESS, options.egressCeiling);
       const ownsBot = bot.userId === scope.userId;
       if (ownsBot && bot.memberPrivate) egress.memberUserId = scope.userId;
@@ -277,18 +277,15 @@ export function createSandboxLifecycle(options: {
       const hostOwner = options.computerMode === "team" ? await getHostOwnerId(db) : undefined;
       const startingCli = "action" in source && bot.runtimeKind === "cli" && bot.provider;
       const ownerAgent = startingCli && !bot.memberPrivate && !bot.memberEdited && await options.canUseAgentProfile?.(scope.userId);
-      const sharedAgent = run?.hostShared || (startingCli && !ownerAgent);
-      const allowSharedAgent = !modelGatewayEnabled() && sharedAgent && hostOwner && await hasSharedCliAccess(db, scope);
-      if (run?.hostShared && (!allowSharedAgent || bot.provider !== run.agentProvider)) throw new Error("the bot provider is unavailable");
-      const ownerProvider = startingCli && (ownerAgent || allowSharedAgent) ? bot.provider : undefined;
+      const ownerProvider = ownerAgent ? bot.provider : undefined;
       const agentProvider = run?.agentProvider ?? ownerProvider;
       // A member's own sign-in never goes through the gateway; owner and granted runs do, so the gateway is the only refresher.
       const gatewayAgent = !personalHome && (run?.modelGateway || (modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(agentProvider).success));
       // An OwnBot operation can use the jailed shell in the existing agent computer.
       const profile = ownerProvider ? "agent" : shared && run?.profile === "tool" ? undefined : run?.profile;
       const teamOwner = hostOwner ?? bot.userId;
-      const teamStorage = options.computerMode === "team" && !bot.memberEdited && !bot.memberPrivate && teamOwner === scope.userId;
-      const teamKey = teamStorage || (!gatewayAgent && allowSharedAgent && agentProvider)
+      const teamStorage = options.computerMode === "team" && ownsBot && !bot.memberEdited && !bot.memberPrivate && teamOwner === scope.userId;
+      const teamKey = teamStorage
         ? createHash("sha256").update(`ownbot.team-computer.v1|${deployment}|${teamOwner}`).digest("hex")
         : undefined;
       const providerId = ProviderIdSchema.safeParse(agentProvider);

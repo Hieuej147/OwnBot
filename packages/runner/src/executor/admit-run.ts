@@ -1,6 +1,6 @@
 import { reopenTaskForReply, verifyOwnerProviderAdmission } from "@ownbot/db";
 import { EventType } from "@ag-ui/core";
-import { OwnerGatewayProviderSchema, ExecutionIntentSchema, shortThreadTitle, type RunScope } from "@ownbot/contracts";
+import { ModelGatewayProviderSchema, ExecutionIntentSchema, shortThreadTitle, type RunScope } from "@ownbot/contracts";
 import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, keepChatAttachments, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
 import { modelGatewayEnabled } from "./model-gateway.ts";
 import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
@@ -50,7 +50,7 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
 export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { interactive?: true; fromChatQueue?: true; fromTaskJob?: true; surfaceActionFingerprint?: string }): Promise<boolean> {
   const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
   let directDispatch = false;
-  const gatewayProvider = OwnerGatewayProviderSchema.safeParse(input.bot.provider);
+  const gatewayProvider = ModelGatewayProviderSchema.safeParse(input.bot.provider);
   const begun = await beginRun(db, {
     ...(input.bot.runtimeKind === "cli" && modelGatewayEnabled() && gatewayProvider.success
       ? { verifyAdmission: (tx) => verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data, input.bot.id) }

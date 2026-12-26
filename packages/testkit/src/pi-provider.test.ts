@@ -24,16 +24,16 @@ test("Pi loads only the explicit extensions and refuses project trust", async ()
   }
 });
 
-test.each(["pi", "inception", "deepseek", "openrouter"] as const)("shared %s only exposes OwnBot MCP tools", async (provider) => {
+test.each(["pi", "inception", "deepseek", "openrouter"] as const)("%s in OwnBot-only mode exposes the governed MCP tools", async (provider) => {
   const signal = new AbortController().signal;
   const launch = vi.fn(async () => memoryProviderProcess(() => () => {}));
   const session = await PROVIDER_SESSIONS[provider]!({
-    launch, signal, tools: recordingTools(), hostShared: true, sessionId: "private",
+    launch, signal, tools: recordingTools(), nativeTools: "ownbot_only",
   });
   try {
     expect(launch).toHaveBeenCalledExactlyOnceWith([
       "--mode", "rpc", "--no-extensions", "--no-approve", "--extension", expect.stringMatching(/pi-extension\.ts$/),
-      "--extension", "builtin:mcp", "--no-session", "--tools", "mcp__ownbot__*,mcp__ownbot_browser__*",
+      "--extension", "builtin:mcp", "--session-dir", "/opt/ownbot/provider-home/.pi/ownbot-sessions", "--tools", "mcp__ownbot__*,mcp__ownbot_browser__*",
     ], signal, { relay: true });
   } finally {
     await session.close();

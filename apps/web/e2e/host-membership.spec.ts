@@ -105,8 +105,8 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toHaveCount(1);
     await expect(member.getByRole("link", { name: hidden.name })).toHaveCount(0);
 
-    await test.step("The owner controls the providers available for members' private bots", async () => {
-      const section = owner.getByRole("region", { name: "Providers for members’ private bots" });
+    await test.step("The owner controls the Team keys available to members", async () => {
+      const section = owner.getByRole("region", { name: "Team keys for members" });
       const names = ["Claude Code", "Codex", "OpenCode", "Pi", "Inception", "DeepSeek", "OpenRouter"];
       const ids = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"];
       const terms = section.getByRole("switch", { name: "Acknowledge provider terms" });

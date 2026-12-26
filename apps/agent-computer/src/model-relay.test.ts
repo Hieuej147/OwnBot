@@ -49,3 +49,41 @@ test("Codex trusts the relay CA through CODEX_CA_CERTIFICATE and gets an HTTPS b
     await rm(home, { recursive: true, force: true });
   }
 });
+
+const relay = { url: "http://127.0.0.1:1234/relay", nonce: "fixture-placeholder" };
+
+test.each(["claude", "codex", "opencode"] as const)("shared %s receives a loopback endpoint and placeholder", async (provider) => {
+  const settings = JSON.stringify({ permissions: [{ action: "shell", resource: "*", effect: "ask" }] });
+  const launch = await providerGatewayLaunch(provider, "shared", "/unused-fixture-home", relay, { opencode: settings });
+  if (provider === "claude") {
+    expect(launch.env).toMatchObject({ ANTHROPIC_BASE_URL: relay.url, ANTHROPIC_AUTH_TOKEN: relay.nonce });
+  } else if (provider === "codex") {
+    expect(launch.args).toContain(`model_providers.ownbot_openai_key.base_url="${relay.url}/v1"`);
+    expect(launch.env.OPENAI_API_KEY).toBe(relay.nonce);
+  } else {
+    expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!)).toMatchObject({
+      ...JSON.parse(settings),
+      policies: [
+        { action: "provider.use", resource: "*", effect: "deny" },
+        { action: "provider.use", resource: "opencode-go", effect: "allow" },
+      ],
+      providers: { "opencode-go": { settings: { baseURL: relay.url + "/v1", apiKey: relay.nonce } } },
+    });
+  }
+});
+
+test.each([
+  ["pi", "openai"], ["inception", "inception"], ["deepseek", "deepseek"], ["openrouter", "openrouter"],
+] as const)("shared %s configures Pi before starting it", async (profile, provider) => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-relay-test-"));
+  const launch = await providerGatewayLaunch(profile, "shared", home, relay, { piBackend: profile === "pi" ? "openai" : undefined });
+  try {
+    expect(JSON.parse(await readFile(join(launch.env.PI_CODING_AGENT_DIR!, "models.json"), "utf8"))).toMatchObject({
+      providers: { [provider]: { apiKey: relay.nonce, baseUrl: relay.url + "/v1" } },
+    });
+    expect(launch.env.PI_CODING_AGENT_DIR).not.toBe(home);
+  } finally {
+    await launch.cleanup?.();
+    await rm(home, { recursive: true, force: true });
+  }
+});

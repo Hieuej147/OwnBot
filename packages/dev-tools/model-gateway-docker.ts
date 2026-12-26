@@ -3,6 +3,9 @@ import { dirname } from "node:path";
 /** The pinned Node runtime image the Docker test fixtures already use. */
 export const DEV_GATEWAY_IMAGE = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7";
 export const DEV_GATEWAY_CONTAINER = "ownbot-dev-model-gateway";
+// Kept local because this module is also imported by the pre-install environment loader.
+const PROVIDERS = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"] as const;
+type Provider = typeof PROVIDERS[number];
 const CONTAINER_SOCKET_DIR = "/run/ownbot-model";
 
 /** Where development services meet the gateway when no socket path is configured. */
@@ -11,11 +14,8 @@ export function devGatewaySocket(repo: string): string {
 }
 
 /** The owner's provider home volume names, the same names the supervisor gives them. */
-export function ownerHomeVolumes(deployment: string): Record<"claude" | "codex", string> {
-  return {
-    claude: `ownbot-${deployment}-provider-home-claude`,
-    codex: `ownbot-${deployment}-provider-home-codex`,
-  };
+export function ownerHomeVolumes(deployment: string): Record<Provider, string> {
+  return Object.fromEntries(PROVIDERS.map((provider) => [provider, `ownbot-${deployment}-provider-home-${provider}`])) as Record<Provider, string>;
 }
 
 /**
@@ -25,9 +25,9 @@ export function ownerHomeVolumes(deployment: string): Record<"claude" | "codex",
  * Secrets pass by name only, so they never appear in the process list.
  */
 export function devGatewayDockerArgs(input: {
-  repo: string; socketPath: string; uid: number; gid: number; homes: Partial<Record<"claude" | "codex", string>>;
+  repo: string; socketPath: string; uid: number; gid: number; homes: Partial<Record<Provider, string>>;
 }): string[] {
-  const mounts = Object.entries(input.homes).flatMap(([provider, volume]) => ["--volume", `${volume}:/credentials/${provider}`]);
+  const mounts = Object.entries(input.homes).flatMap(([provider, volume]) => ["--volume", `${volume}:/credentials/${provider}${provider === "claude" || provider === "codex" ? "" : ":ro"}`]);
   return [
     "run", "--rm", "--init", "--name", DEV_GATEWAY_CONTAINER, "--network", "host", "--read-only",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", `${input.uid}:${input.gid}`,

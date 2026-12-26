@@ -43,7 +43,7 @@ beforeEach(() => {
     "GET /api/me": { status: 200, body: { user: { id: ADMIN, email: "admin@example.com", name: null, role: "admin" } } },
     "GET /api/admin/host/member-web-access": { status: 200, body: { allowed: false } },
     "GET /api/admin/invitations": { status: 200, body: { invitations: [] } },
-    "GET /api/admin/people": {
+    "GET /api/admin/people?teamQuotas=1": {
       status: 200,
       body: { people: [person(ADMIN, "admin@example.com", { role: "admin" }), person(MEMBER, "member@example.com"), person(BOSS, "boss@example.com", { role: "owner", configuredAdmin: true })] },
     },

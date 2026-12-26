@@ -183,6 +183,16 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 
 Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
 
+### Route Team keys through the model gateway
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
+| `MODEL_GATEWAY_KEY` | Unset | At least 32 random bytes, shared by the API, worker and gateway. |
+| `MODEL_GATEWAY_SOCKET` | `/run/ownbot-model/gateway.sock` | Unix socket path. Development defaults to `.dev/model-gateway/gateway.sock` in the checkout. |
+
+See [Model gateway](../apps/model-gateway/README.md) for provider credential mounts and upgrade steps.
+
 ### Configure the supervisor
 
 | Variable | Default | Accepted values and effect |

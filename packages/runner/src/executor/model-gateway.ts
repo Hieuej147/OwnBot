@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
-import { ProviderModelsSchema, OwnerGatewayProviderSchema, OwnerProviderModeSchema, RunLeaseSchema, type OwnerGatewayProvider, type OwnerProviderMode } from "@ownbot/contracts";
+import { ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { z } from "zod";
 
@@ -9,8 +9,8 @@ export const MODEL_CAPABILITY_TTL_MS = 60_000;
 const CapabilitySchema = RunLeaseSchema.extend({
   deployment: z.string().regex(/^[a-z0-9-]{1,24}$/),
   botId: z.string().uuid(),
-  provider: OwnerGatewayProviderSchema,
-  mode: OwnerProviderModeSchema,
+  provider: ModelGatewayProviderSchema,
+  mode: ModelGatewayModeSchema,
   credentialRevision: z.string().uuid(),
   generation: z.number().int().positive(),
   computerFence: z.number().int().positive(),
@@ -88,11 +88,11 @@ function send(socketPath: string, input: { method: string; path: string; headers
   });
 }
 
-export async function listModelGatewayCatalog(provider: OwnerGatewayProvider) {
+export async function listModelGatewayCatalog(provider: ModelGatewayProvider, mode?: ModelGatewayMode) {
   const settings = modelGatewaySettings();
   if (!settings) return;
   const response = await send(settings.socketPath, {
-    method: "GET", path: "/catalog/" + provider, signal: AbortSignal.timeout(30_000),
+    method: "GET", path: "/catalog/" + provider + (mode ? "/" + mode : ""), signal: AbortSignal.timeout(30_000),
     headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment) },
   });
   if (!response.ok) { await response.body?.cancel(); return; }
@@ -100,8 +100,8 @@ export async function listModelGatewayCatalog(provider: OwnerGatewayProvider) {
 }
 
 export async function openModelGateway(
-  provider: OwnerGatewayProvider,
-  mode: OwnerProviderMode | "auto",
+  provider: ModelGatewayProvider,
+  mode: ModelGatewayMode | "auto",
   scope: Omit<OwnerProviderRunScope, "provider" | "mode" | "credentialRevision">,
   signal: AbortSignal,
   probe = false,
@@ -113,9 +113,12 @@ export async function openModelGateway(
     method: "POST", path: `/credential/${provider}/${mode}`, signal: setupSignal,
     headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment) },
   });
-  if (!discovered.ok) throw new Error("Owner provider credential is unavailable");
+  if (!discovered.ok) {
+    await discovered.body?.cancel();
+    throw new Error("Provider credential is unavailable");
+  }
 
-  const selected = z.object({ mode: OwnerProviderModeSchema, revision: z.string().uuid() }).parse(await discovered.json());
+  const selected = z.object({ mode: ModelGatewayModeSchema, revision: z.string().uuid(), piBackend: PiGatewayBackendSchema.optional() }).parse(await discovered.json());
   if (mode !== "auto" && selected.mode !== mode) throw new Error("Owner provider credential is unavailable");
   const claims = { ...scope, deployment: settings.deployment, provider, mode: selected.mode, credentialRevision: selected.revision };
   if (!probe) {
@@ -128,6 +131,7 @@ export async function openModelGateway(
   }
   return {
     mode: selected.mode,
+    piBackend: selected.piBackend,
     forward(request: { method: string; path: string; headers: Record<string, string>; body?: Buffer; signal: AbortSignal }) {
       return send(settings.socketPath, {
         ...request, path: (probe ? "/probe" : "/inference") + request.path,

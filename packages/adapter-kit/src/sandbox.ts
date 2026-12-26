@@ -76,7 +76,8 @@ export interface ProvisionRequest {
 
 export type AgentStdioLaunch = {
   profile: string; cwd?: string; args?: string[]; relay?: boolean;
-  modelGateway?: import("@ownbot/contracts").OwnerProviderMode;
+  modelGateway?: import("@ownbot/contracts").ModelGatewayMode;
+  piBackend?: import("@ownbot/contracts").PiGatewayBackend;
   personalProviderHome?: ProvisionRequest["personalProviderHome"];
 };
 

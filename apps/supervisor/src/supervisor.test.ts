@@ -1481,18 +1481,23 @@ describe("Team Computer", () => {
     const computers = createComputerService({ ...DESKTOP_UP, config, engine, prepareTeamLogin, ready: async () => true, proxyReady: async () => true });
     const cli = { ...request, profile: "agent" as const, agentProvider: release.id, skills: emptySkillSnapshot(release.id) };
     const first = await computers.ensure(BOT, cli);
-    const second = await computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true });
+    // A member's Team-key agent never gets the key mounted. Without the model gateway it is refused.
+    await expect(computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true })).rejects.toMatchObject({ code: "provider_private_only" });
+    const second = await computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true, modelGateway: true });
     const owner = (containers.get(first.providerRef)!.spec as ComputerSpec).body;
     const member = (containers.get(second.providerRef)!.spec as ComputerSpec).body;
     const login = { Type: "volume", Source: provider.home, Target: "/opt/ownbot/team-login", ReadOnly: true, VolumeOptions: { NoCopy: true, Subpath: TEAM_LOGIN_SUBPATH } };
+    expect(owner.HostConfig.Mounts.filter(({ Source }) => Source === provider.home)).toEqual([login]);
+    expect(owner.Env).toContain("OWNBOT_AGENT_TEAM_KEY=1");
+    expect(member.HostConfig.Mounts.some(({ Source }) => Source === provider.home)).toBe(false);
+    expect(member.Env).not.toContain("OWNBOT_AGENT_TEAM_KEY=1");
+    expect(member.Env).toContain("OWNBOT_AGENT_MODEL_GATEWAY=1");
     for (const spec of [owner, member]) {
-      expect(spec.HostConfig.Mounts.filter(({ Source }) => Source === provider.home)).toEqual([login]);
-      expect(spec.Env).toContain("OWNBOT_AGENT_TEAM_KEY=1");
       expect(spec.Env.some((entry) => entry.startsWith("OWNBOT_AGENT_SIGNED_IN_FILE="))).toBe(false);
       expect(spec.HostConfig).toMatchObject({ Memory: 2 * 1024 ** 3, NanoCpus: 2_000_000_000, PidsLimit: 2048, ShmSize: 256 * 1024 ** 2, IpcMode: "private" });
     }
-    expect(prepareTeamLogin).toHaveBeenCalledTimes(2);
-    expect(verify).toHaveBeenCalledWith(second.providerRef, [{ ...login, directory: true }]);
+    expect(prepareTeamLogin).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(verify.mock.calls.filter(([ref]) => ref === second.providerRef))).not.toContain(TEAM_LOGIN_SUBPATH);
     const shared = { Type: "volume", Source: `ownbot-${config.deployment}-team-${teamKey}`, Target: "/team/shared", ReadOnly: false };
     expect(owner.HostConfig.Mounts).toContainEqual(shared);
     expect(member.HostConfig.Mounts).toContainEqual(shared);
@@ -1512,9 +1517,8 @@ describe("Team Computer", () => {
     const computers = service(engine);
     const owner = await computers.ensure(BOT, request);
     const ownerRuntime = containers.get(owner.providerRef);
-    const legacyMember = await computers.ensure(BOT, { ...peer, sharedWorkspace: true, teamShared: undefined });
+    await expect(computers.ensure(BOT, { ...peer, sharedWorkspace: true, teamShared: undefined })).rejects.toMatchObject({ code: "provider_private_only" });
     const member = await computers.ensure(BOT, { ...peer, sharedWorkspace: true, fence: 2 });
-    expect(member.token).not.toBe(legacyMember.token);
     const memberRuntime = containers.get(member.providerRef)!;
     expect((memberRuntime.spec as ComputerSpec).body.HostConfig.Mounts).toContainEqual(expect.objectContaining({ Target: "/team/shared", ReadOnly: false }));
     await computers.stop(BOT, { ownerKey: peer.ownerKey, generation: 1, fence: 3, revoke: true });

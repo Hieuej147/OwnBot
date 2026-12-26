@@ -2,10 +2,10 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerProviderModeSchema,
-  ownerProviderTerms, PROVIDER_NAMES, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person,
+  SharedProviderQuotaSchema, type SharedProviderQuota, type SharedProviderUsage, ownerProviderTerms, PROVIDER_NAMES, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person,
 } from "@ownbot/contracts";
-import { queryKeys } from "@ownbot/client-core";
-import { changeOwnerProvider } from "../../lib/people/management";
+import { ownerUsageText, queryKeys } from "@ownbot/client-core";
+import { changeOwnerProvider, setSharedProviderQuota } from "../../lib/people/management";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
@@ -17,6 +17,7 @@ export function OwnerProviderControls({ person }: { person: Person }) {
       const grant = person.ownerProviders?.find((entry) => entry.provider === provider);
       return <ProviderGrant key={provider + (grant?.mode ?? "")} provider={provider} grant={grant} personId={person.id} />;
     })}
+    {person.sharedProviders?.map((usage) => <TeamProviderQuota key={usage.provider} personId={person.id} usage={usage} />)}
   </div>;
 }
 
@@ -68,5 +69,36 @@ function ProviderGrant({ personId, provider, grant }: { personId: string; provid
       {grant && <Button size="sm" type="button" variant="outline" disabled={change.isPending} onClick={() => change.mutate(undefined)}>Revoke access</Button>}
     </div>
     {(invalid || change.isError) && <p role="alert" className="text-destructive">Could not save provider access.</p>}
+  </form>;
+}
+
+function TeamProviderQuota({ personId, usage }: { personId: string; usage: SharedProviderUsage }) {
+  const [daily, setDaily] = useState(String(usage.dailyRunLimit ?? ""));
+  const [concurrent, setConcurrent] = useState(String(usage.concurrentRunLimit ?? ""));
+  const client = useQueryClient();
+  const change = useMutation({
+    mutationFn: (quota: SharedProviderQuota) => setSharedProviderQuota(personId, usage.provider, quota),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.people }),
+  });
+  const quota = SharedProviderQuotaSchema.safeParse({
+    dailyRunLimit: daily ? Number(daily) : null,
+    concurrentRunLimit: concurrent ? Number(concurrent) : null,
+  });
+  return <form className="space-y-3 rounded-lg border bg-background p-3" onSubmit={(event) => {
+    event.preventDefault();
+    if (quota.success) change.mutate(quota.data);
+  }}>
+    <p className="text-sm font-medium text-foreground">{PROVIDER_NAMES[usage.provider]} Team key</p>
+    <p className="text-sm text-muted-foreground">{ownerUsageText(usage)}</p>
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="space-y-1 text-xs text-muted-foreground">Daily run limit
+        <Input type="number" min={1} max={10000} placeholder="Unlimited" value={daily} onChange={(event) => setDaily(event.target.value)} />
+      </label>
+      <label className="space-y-1 text-xs text-muted-foreground">Concurrent run limit
+        <Input type="number" min={1} max={100} placeholder="Unlimited" value={concurrent} onChange={(event) => setConcurrent(event.target.value)} />
+      </label>
+    </div>
+    <Button size="sm" type="submit" disabled={!quota.success || change.isPending}>Save Team key quota</Button>
+    {change.isError && <p role="alert" className="text-destructive">Could not save the Team key quota.</p>}
   </form>;
 }

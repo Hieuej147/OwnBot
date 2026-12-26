@@ -43,7 +43,6 @@ function isComputerBusy(error: unknown): boolean {
 type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
 
 export interface CliRunAccess {
-  hostShared?: boolean;
   nativeTools?: ProviderNativeToolMode;
   ownSignIn?: number;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
@@ -295,7 +294,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
       try {
         await input.beforeLlmCall?.();
         const ownTools = (input.tools?.tools ?? []).filter(({ name }) =>
-          (!access.hostShared && access.nativeTools === "ownbot_only") || (name === "write_file" && access.fixtureFileWrites) ||
+          access.nativeTools === "ownbot_only" || (name === "write_file" && access.fixtureFileWrites) ||
           !SANDBOX_TOOLS.some((native) => native === name));
         const toolList = ownTools.map((tool) => ({
           name: tool.name, description: tool.description,
@@ -415,7 +414,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           ? !latest || canResumeWithSkills(latest.skillsDigest, digest)
           : latest?.skillsDigest === digest;
         if (access.ownSignIn !== undefined && !skillsKept) state = null;
-        const canResume = !input.noTools && !access.hostShared &&
+        const canResume = !input.noTools &&
           !(options.provider === "codex" && access.nativeTools === "ownbot_only");
         let previous = canResume && latest && skillsKept ? latest.value : undefined;
         // A handoff session waiting for its first prompt was opened with the skills of its time: a changed
@@ -447,7 +446,6 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           ...(skillInstructions ? { skillInstructions } : {}),
           model: input.modelId,
           ...(mode === "plugin" ? { pluginSkillSlugs: skills.map(({ slug }) => slug) } : {}),
-          hostShared: access.hostShared,
           ...(access.nativeTools ? { nativeTools: access.nativeTools } : {}),
           sessionId, freshSession: state?.handoff === true, thinkingLevel: input.thinkingLevel, signal: turnSignal,
         });

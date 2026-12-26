@@ -180,3 +180,87 @@ test("catalog and credential lookups need the host service token", async () => {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test.each([
+  ["claude", "/v1/messages?beta=true", "https://api.anthropic.com/v1/messages?beta=true"],
+  ["codex", "/v1/responses", "https://api.openai.com/v1/responses"],
+  ["opencode", "/v1/chat/completions", "https://opencode.ai/inference/go/openai/v1/chat/completions"],
+  ["inception", "/v1/chat/completions", "https://api.inceptionlabs.ai/v1/chat/completions"],
+  ["deepseek", "/v1/chat/completions", "https://api.deepseek.com/v1/chat/completions"],
+  ["openrouter", "/v1/chat/completions", "https://openrouter.ai/api/v1/chat/completions"],
+] as const)("shared %s uses its fixed upstream", (provider, path, expected) => {
+  expect(upstreamRoute(provider, "shared", "POST", path)?.href).toBe(expected);
+  for (const denied of ["//other.example/v1/models", "/v1/../v1/models", "/v1/files", "/v1/models?url=https://other.example"]) {
+    expect(upstreamRoute(provider, "shared", "GET", denied)).toBeUndefined();
+  }
+});
+
+test.each([
+  ["opencode", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
+  ["codex", undefined, "/v1/responses", "authorization", "Bearer fixture-team-key"],
+  ["claude", undefined, "/v1/messages", "x-api-key", "fixture-team-key"],
+  ["pi", "anthropic", "/v1/messages", "x-api-key", "fixture-team-key"],
+  ["pi", "openai", "/v1/responses", "authorization", "Bearer fixture-team-key"],
+  ["inception", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
+  ["deepseek", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
+  ["openrouter", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
+] as const)("streams a shared %s %s %s request with host authentication", async (provider, piBackend, path, authHeader, authValue) => {
+  const revision = crypto.randomUUID();
+  const credential = { mode: "shared", access: "fixture-team-key", revision, piBackend } as const;
+  const credentials = {
+    discover: async () => credential, access: async () => credential,
+  } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
+  const upstream = vi.fn<typeof fetch>(async (_target, init) => {
+    const headers = new Headers(init?.headers);
+    expect(headers.get(authHeader)).toBe(authValue);
+    expect(headers.get("x-fixture-proxy")).toBeNull();
+    expect(init?.redirect).toBe("error");
+    return new Response('data: {"text":"fixture-team-key"}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+  });
+  const server = createModelGateway({ key: signingKey, deployment: "local", credentials, authorize: async () => true, fetchUpstream: upstream });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const token = modelCapability(signingKey, {
+      userId: crypto.randomUUID(), botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+      owner: crypto.randomUUID(), sessionId: crypto.randomUUID(), fence: 1, computerFence: 1, credentialRevision: revision,
+      generation: 1, provider, mode: "shared", deployment: "local", action: "inference",
+    });
+    const response = await fetch(`http://127.0.0.1:${port}/inference${path}`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "x-api-key": "attacker-placeholder", "x-fixture-proxy": "unexpected" }, body: "{}",
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('data: {"text":"[redacted]"}\n\ndata: [DONE]\n\n');
+    expect(upstream).toHaveBeenCalledOnce();
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("the Inception catalog lists only chat models registered in the computer", async () => {
+  const revision = crypto.randomUUID();
+  const credential = { mode: "shared", access: "fixture-team-key", revision } as const;
+  const credentials = {
+    discover: async () => credential, access: async () => credential,
+  } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
+  const server = createModelGateway({
+    key: signingKey, deployment: "local", credentials, authorize: async () => false,
+    fetchUpstream: async (url, init) => {
+      // https://docs.inceptionlabs.ai/api-reference/models
+      expect(String(url)).toBe("https://api.inceptionlabs.ai/v1/models");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + credential.access);
+      return Response.json({ data: [{ id: "mercury-3", name: "Mercury 3" }, { id: "mercury-edit-2" }] });
+    },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/catalog/inception/shared`, {
+      headers: { authorization: `Bearer ${modelGatewayServiceToken(signingKey, "local")}` },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ models: [{ id: "mercury-3", name: "Mercury 3", efforts: [] }] });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

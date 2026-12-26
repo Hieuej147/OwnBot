@@ -26,7 +26,7 @@ If sign-in says an invitation is required, check the email returned by the provi
 
 Invited members and administrators each get a workspace for their bots, chats, files, groups, computers, routines, vault, and skills. Open **Settings** for personal options. Owners and administrators can also open **Host administration** to manage the deployment.
 
-You can configure a private bot with any listed CLI provider. **Settings → Providers** shows your workspace’s access. A new private bot needs provider access before it can run. Host shared keys remain available through eligible, explicitly granted host bots in Team mode.
+You can configure a private bot with any listed CLI provider. **Settings → Providers** shows your workspace’s access. A new private bot needs provider access before it can run. When the owner enables a Team key through the model gateway, members can use it for private bots and eligible host bots they have been granted access to.
 
 ## Grant bot access
 

@@ -256,7 +256,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect((await call(owner, "PUT", `${providers}/claude`, terms)).status).toBe(204);
     const catalog = WorkspaceProvidersSchema.parse(await (await call(member, "GET", "/api/me/providers")).json()).providers;
     expect(catalog.map(({ id }) => id)).toEqual(ProviderIdSchema.options);
-    expect(catalog.find(({ id }) => id === "claude")?.access).toBe("pending");
+    expect(catalog.find(({ id }) => id === "claude")?.access).toBe("unavailable");
     expect(catalog.find(({ id }) => id === "cursor")?.access).toBe("unavailable");
     expect((await call(member, "POST", "/api/bots", { name: "Remote", runtime: { kind: "agui_remote", endpointUrl: "https://example.test" } })).status).toBe(403);
     for (const actor of [member, admin]) {
@@ -276,7 +276,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
       expect((await call(actor, "GET", `${path}/skills`)).status).toBe(200);
       expect((await call(actor, "GET", `${path}/sandbox/egress`)).status).toBe(200);
       expect((await call(actor, "PATCH", path, { runtime: { kind: "cli", provider: "claude" } })).status).toBe(200);
-      expect(await hasSharedCliAccess(harness.db, { userId: actor, botId: bot.id })).toBe(false);
+      expect(await hasSharedCliAccess(harness.db, { userId: actor, botId: bot.id })).toBe(true);
       for (const outsider of [member, owner, admin, other].filter((id) => id !== actor)) {
         const roster = BotsResponseSchema.parse(await (await call(outsider, "GET", "/api/bots")).json()).bots;
         expect(roster.some(({ id }) => id === bot.id)).toBe(false);
@@ -350,13 +350,17 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
     expect(missing.status).toBe(409);
     expect(await missing.json()).toEqual({ error: "provider_terms_required" });
     expect((await call(owner, "PUT", botGrant(bot.id), { acknowledgeProviderTerms: true })).status).toBe(204);
+    expect(await hasSharedCliAccess(harness.db, access)).toBe(false);
+    const path = `${memberProvidersPath}/${provider}`;
+    expect((await call(owner, "PUT", path, { acknowledgeProviderTerms: true })).status).toBe(204);
     expect(await hasSharedCliAccess(harness.db, access)).toBe(true);
+    expect((await call(owner, "DELETE", path)).status).toBe(204);
     expect((await call(owner, "PATCH", `/api/bots/${bot.id}`, { runtime: { kind: "cli", provider: "cursor" } })).status).toBe(200);
     expect(await hasSharedCliAccess(harness.db, access)).toBe(false);
     expect((await call(member, "GET", `/api/bots/${bot.id}`)).status).toBe(404);
   });
 
-  test.each(shareable)("%s controls the legacy catalog while private workspace access stays pending", async (provider) => {
+  test.each(shareable)("%s controls the Team catalog while gateway-disabled workspaces cannot use the key", async (provider) => {
     const path = `${memberProvidersPath}/${provider}`;
     const terms = { acknowledgeProviderTerms: true };
     const create = () => call(member, "POST", "/api/bots", {
@@ -375,9 +379,9 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () =>
       expect(await hasMemberProvider(harness.db, provider)).toBe(true);
       expect(await catalog()).toMatchObject([{ id: provider }]);
       const scope = { userId: member, botId: bot.id };
-      expect(await hasSharedCliAccess(harness.db, scope)).toBe(false);
+      expect(await hasSharedCliAccess(harness.db, scope)).toBe(true);
       const workspace = WorkspaceProvidersSchema.parse(await (await call(member, "GET", "/api/me/providers")).json());
-      expect(workspace.providers.find(({ id }) => id === provider)?.access).toBe("pending");
+      expect(workspace.providers.find(({ id }) => id === provider)?.access).toBe("unavailable");
       expect((await call(owner, "DELETE", path)).status).toBe(204);
       expect(await hasSharedCliAccess(harness.db, scope)).toBe(false);
       expect(await hasMemberProvider(harness.db, provider)).toBe(false);

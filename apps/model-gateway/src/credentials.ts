@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { OwnerGatewayProvider, OwnerProviderMode } from "@ownbot/contracts";
+import { OwnerGatewayProviderSchema, parseNamedAgentKey, piGatewayBackend, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 
 type OAuthFields = Record<string, unknown>;
 type Snapshot = { revision: string; fingerprint: string };
 export type Credential = {
-  mode: OwnerProviderMode; revision: string; access: string; accountId?: string; refresh?: string; expiry?: number;
+  mode: ModelGatewayMode; piBackend?: PiGatewayBackend; revision: string; access: string; accountId?: string; refresh?: string; expiry?: number;
   path: string; fingerprint: string; document?: OAuthFields;
 };
 type RefreshLease = <T>(provider: OwnerGatewayProvider, refresh: () => Promise<T>) => Promise<T>;
@@ -45,18 +45,27 @@ async function secureRead(path: string) {
 
 const fingerprint = (contents: string) => createHash("sha256").update(contents).digest("base64url");
 
-export function ownerCredentials(homes: Record<OwnerGatewayProvider, string>, lease: RefreshLease, fetchUpstream = fetch) {
+export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, string>>, lease: RefreshLease, fetchUpstream = fetch) {
   const revisions = new Map<string, Snapshot>();
-  const refreshing = new Map<OwnerGatewayProvider, Promise<Credential | undefined>>();
-  async function load(provider: OwnerGatewayProvider, mode: OwnerProviderMode): Promise<Credential | undefined> {
-    const path = join(homes[provider], mode === "owner_api_key" ? ".ownbot-api-key" : OAUTH[provider].file);
+  const refreshing = new Map<ModelGatewayProvider, Promise<Credential | undefined>>();
+  async function load(provider: ModelGatewayProvider, mode: ModelGatewayMode): Promise<Credential | undefined> {
+    const home = homes[provider];
+    const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
+    if (!home || (mode !== "shared" && !ownerProvider.success)) return;
+    const path = join(home, mode === "owner_subscription" && ownerProvider.success ? OAUTH[ownerProvider.data].file : ".ownbot-api-key");
     try {
       const contents = await secureRead(path);
       const digest = fingerprint(contents);
       const old = revisions.get(path);
       const revision = old?.fingerprint === digest ? old.revision : randomUUID();
       revisions.set(path, { fingerprint: digest, revision });
-      if (mode === "owner_api_key") {
+      if (mode !== "owner_subscription") {
+        if (provider === "pi") {
+          const named = parseNamedAgentKey(contents);
+          const piBackend = named && piGatewayBackend(named.name);
+          const access = named && field(named.value);
+          return piBackend && access ? { mode, piBackend, access, revision, path, fingerprint: digest } : undefined;
+        }
         const access = field(contents.trim());
         return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
       }
@@ -72,11 +81,11 @@ export function ownerCredentials(homes: Record<OwnerGatewayProvider, string>, le
   }
 
   return {
-    async discover(provider: OwnerGatewayProvider, mode: OwnerProviderMode | "auto") {
+    async discover(provider: ModelGatewayProvider, mode: ModelGatewayMode | "auto") {
       if (mode !== "auto") return load(provider, mode);
       return await load(provider, "owner_api_key") ?? load(provider, "owner_subscription");
     },
-    async access(provider: OwnerGatewayProvider, mode: OwnerProviderMode, revision: string) {
+    async access(provider: ModelGatewayProvider, mode: ModelGatewayMode, revision: string) {
       const pending = mode === "owner_subscription" ? refreshing.get(provider) : undefined;
       if (pending) {
         await pending;
@@ -86,13 +95,15 @@ export function ownerCredentials(homes: Record<OwnerGatewayProvider, string>, le
       const current = await load(provider, mode);
       if (!current || current.revision !== revision) return;
       if (!current.expiry || current.expiry > Date.now() + REFRESH_SKEW_MS) return current;
+      const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
+      if (!ownerProvider.success) return;
       const started = refreshing.get(provider);
       if (started) return started.then((renewed) => renewed?.revision === revision ? renewed : undefined);
-      const refresh = lease(provider, async () => {
+      const refresh = lease(ownerProvider.data, async () => {
         const latest = await load(provider, mode);
         if (!latest || latest.revision !== revision || !latest.expiry) return;
         if (latest.expiry > Date.now() + REFRESH_SKEW_MS) return latest;
-        const settings = OAUTH[provider];
+        const settings = OAUTH[ownerProvider.data];
         const response = await fetchUpstream(settings.endpoint, {
           method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
           headers: { "content-type": "application/json", accept: "application/json" },

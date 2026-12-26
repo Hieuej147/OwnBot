@@ -57,23 +57,6 @@ test("Pi accepts the supervisor's named API key setting", () => {
   expect(profile).toMatchObject({ keyEnv: AGENT_NAMED_KEY, teamKey: true });
 });
 
-test("OpenCode Team launches combine the Go key and the shared agent's MCP-only policy", () => {
-  const profile = agentCatalog(new Map(), {
-    OWNBOT_AGENT_PROVIDER: "opencode", OWNBOT_AGENT_ENTRY: "/opt/ownbot/provider-runtime/bin/opencode",
-    OWNBOT_AGENT_KEY_ENV: OPENCODE_GO_KEY, OWNBOT_AGENT_TEAM_KEY: "1",
-  }).get("opencode")!;
-  const env = agentLaunchEnvironment(profile, agentKeyEnvironment(OPENCODE_GO_KEY, "fixture-key"));
-  expect(JSON.parse(env[OPENCODE_GO_KEY]!)).toMatchObject({
-    enabled_providers: ["opencode-go"],
-    provider: { "opencode-go": { options: { apiKey: "fixture-key" } } },
-    agents: { "ownbot-shared": { mode: "primary", permissions: [
-      { action: "*", resource: "*", effect: "deny" },
-      { action: "ownbot_*", resource: "*", effect: "allow" },
-      { action: "ownbot_browser_*", resource: "*", effect: "allow" },
-    ] } },
-  });
-});
-
 test.each([undefined, "fixture-key"])("OpenCode keeps its configured shell and permissions with key %s", (key) => {
   const permissions = [{ action: "shell", resource: "*", effect: "ask" }];
   const profile = managedProfile("opencode", [`${OPENCODE_GO_KEY}=${JSON.stringify({ permissions })}`]);

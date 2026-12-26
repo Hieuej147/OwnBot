@@ -46,6 +46,8 @@ import {
   SHARED_CLI_PROVIDERS,
   type ProviderId,
   type OwnerGatewayProvider,
+  type ModelGatewayProvider,
+  type ModelGatewayMode,
   type OwnerProviderMode,
   DEFAULT_BOT_COLOR,
   EFFECT_STATUSES,
@@ -346,6 +348,7 @@ export const hostBotGrants = pgTable("host_bot_grants", {
 
 export const hostMemberProviders = pgTable("host_member_providers", {
   provider: text("provider").$type<ProviderId>().primaryKey(),
+  enabledAt: timestamp("enabled_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [check("host_member_providers_provider_check", oneOf(table.provider, SHARED_CLI_PROVIDERS))]);
 
 export const providerNativeToolSettings = pgTable("provider_native_tool_settings", {
@@ -778,19 +781,32 @@ export const ownerProviderGrants = pgTable("owner_provider_grants", {
   check("owner_provider_grant_quota", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
 ]);
 
+export const sharedProviderQuotas = pgTable("shared_provider_quotas", {
+  ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<ModelGatewayProvider>().notNull(),
+  dailyRunLimit: integer("daily_run_limit"),
+  concurrentRunLimit: integer("concurrent_run_limit"),
+}, (table) => [
+  primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
+  check("shared_provider_quota_provider", oneOf(table.provider, SHARED_CLI_PROVIDERS)),
+  check("shared_provider_quota_limits", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
+]);
+
 export const ownerProviderRuns = pgTable("owner_provider_runs", {
   threadId: uuid("thread_id").notNull(),
   runId: uuid("run_id").notNull(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-  provider: text("provider").$type<OwnerGatewayProvider>().notNull(),
-  mode: text("mode").$type<OwnerProviderMode>().notNull(),
+  ownerId: uuid("owner_id").references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<ModelGatewayProvider>().notNull(),
+  mode: text("mode").$type<ModelGatewayMode>().notNull(),
   grantRevision: uuid("grant_revision"),
   credentialRevision: uuid("credential_revision").notNull(),
   admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   primaryKey({ columns: [table.threadId, table.runId] }),
   foreignKey({ columns: [table.threadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
-  index("owner_provider_runs_usage_idx").on(table.userId, table.provider, table.admittedAt),
+  index("owner_provider_runs_usage_idx").on(table.ownerId, table.userId, table.provider, table.mode, table.admittedAt),
 ]);
 
 export const chatQueue = pgTable("chat_queue", {

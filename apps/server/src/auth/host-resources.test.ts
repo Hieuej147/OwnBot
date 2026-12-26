@@ -268,6 +268,7 @@ const HOST_ONLY = [
   "PUT /api/admin/people/:personId/access/mcp-servers/:resourceId",
   "PUT /api/admin/people/:personId/owner-providers/:provider",
   "PUT /api/admin/people/:personId/role",
+  "PUT /api/admin/people/:personId/team-providers/:provider/quota",
   "PUT /api/admin/people/:personId/web-access",
   "PUT /api/admin/voice",
   "PUT /api/bots/:botId/mcp-servers/:serverId",

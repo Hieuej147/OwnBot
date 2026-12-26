@@ -1,9 +1,9 @@
-import { MemberWebAccessSettingSchema, MemberWebVisitsSchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type AuthEvent, type Person, type UserRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, MemberWebVisitsSchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type SharedProviderQuota, type AuthEvent, type Person, type UserRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 /** Everybody in the deployment (administrators only). */
 export async function listPeople(): Promise<Person[]> {
-  return PeopleResponseSchema.parse(await apiJson("/api/admin/people")).people;
+  return PeopleResponseSchema.parse(await apiJson("/api/admin/people?teamQuotas=1")).people;
 }
 
 export async function setPersonRole(personId: string, role: UserRole): Promise<void> {
@@ -28,6 +28,12 @@ export function changeOwnerProvider(personId: string, provider: OwnerGatewayProv
   return apiNoContent(`/api/admin/people/${encodeURIComponent(personId)}/owner-providers/${provider}`, grant
     ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(grant) }
     : { method: "DELETE" });
+}
+
+export function setSharedProviderQuota(personId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota) {
+  return apiNoContent(`/api/admin/people/${encodeURIComponent(personId)}/team-providers/${provider}/quota`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(quota),
+  });
 }
 
 const allMembersWebPath = "/api/admin/host/member-web-access";

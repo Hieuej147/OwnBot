@@ -18,9 +18,9 @@ export async function resolveProviderAccess(
     const grant = await getOwnerProviderGrant(deps.db, userId, gatewayProvider.data);
     if (grant) return grant.mode;
   }
-  if (!supportsSharedProvider(provider)) return "unavailable";
-  if (bot && !bot.workspacePrivate && bot.allowShared !== false && await hasSharedCliAccess(deps.db, { userId, botId: bot.botId }, provider)) return "shared";
-  // Private computers can be opened by their owners. Host keys stay on the existing shared-bot path.
-  if (!bot && await hasMemberProvider(deps.db, provider)) return "pending";
+  if (modelGatewayEnabled() && supportsSharedProvider(provider)) {
+    if (bot ? bot.allowShared !== false && await hasSharedCliAccess(deps.db, { userId, botId: bot.botId }, provider)
+      : await hasMemberProvider(deps.db, provider)) return "shared";
+  }
   return "unavailable";
 }

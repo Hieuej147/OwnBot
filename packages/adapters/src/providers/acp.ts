@@ -25,7 +25,7 @@ type Setup = {
 };
 type EffortChoice = string | { value?: string; reasoningEffort?: string };
 
-async function configureMode(connection: ClientSideConnection, sessionId: string, setup: Setup, mode: string, required = false) {
+async function configureMode(connection: ClientSideConnection, sessionId: string, setup: Setup, mode: string) {
   // ACP mode ids are agent-defined. Use the configurable mode first, then the legacy mode API.
   const configured = acpSelectOptions(setup.configOptions ?? [], "mode")[0];
   if (configured) {
@@ -38,8 +38,6 @@ async function configureMode(connection: ClientSideConnection, sessionId: string
   } else if (setup.modes && setup.modes.currentModeId !== mode) {
     if (!setup.modes.availableModes.some(({ id }) => id === mode)) throw new Error("The ACP agent did not offer its asking mode");
     await connection.setSessionMode({ sessionId, modeId: mode });
-  } else if (required && !setup.modes) {
-    throw new Error("The ACP agent did not report a mode");
   }
 }
 
@@ -267,8 +265,6 @@ export function acpSession(args: readonly string[], options: {
   keyMethod?: string;
   /** The provider's asking mode, when known from its launch configuration. */
   askingMode?: string;
-  /** Mode selecting the provider's native tool deny policy for shared turns. */
-  sharedMode?: string;
   reportsMcpLoadFailure?: boolean;
   /** Recognize server notices presented as opening answer chunks. */
   failsWithWarningAnswer?: boolean;
@@ -301,7 +297,7 @@ export function acpSession(args: readonly string[], options: {
 
     const client: Client = {
       async requestPermission(request) {
-        if (!live || request.sessionId !== sessionId || start.hostShared) return { outcome: { outcome: "cancelled" } };
+        if (!live || request.sessionId !== sessionId) return { outcome: { outcome: "cancelled" } };
         requested.add(request.toolCall.toolCallId);
         const allowOnce = request.options.find(({ kind }) => kind === "allow_once");
         if (!allowOnce || request.options.filter(({ optionId }) => optionId === allowOnce.optionId).length !== 1) {
@@ -412,7 +408,7 @@ export function acpSession(args: readonly string[], options: {
         }
       };
       let setup: Setup;
-      if (start.sessionId && !start.hostShared) {
+      if (start.sessionId) {
         if (!init.agentCapabilities?.loadSession) throw new CliSessionMissingError();
         const resumed = start.sessionId;
         try {
@@ -436,11 +432,11 @@ export function acpSession(args: readonly string[], options: {
           throw new Error("The ACP agent could not apply the selected model or effort");
         }
       }
-      const mode = start.hostShared ? options.sharedMode : options.askingMode;
+      const mode = options.askingMode;
       if (mode) {
         await configureMode(connection, sessionId, {
           ...setup, configOptions: setupConfigs.get(sessionId) ?? setup.configOptions,
-        }, mode, start.hostShared);
+        }, mode);
       }
     } catch (error) {
       error = transportFailure ?? error;
@@ -467,7 +463,7 @@ export function acpSession(args: readonly string[], options: {
         events.push({ type: "session", sessionId });
         live = true;
         // ACP has no portable instructions field. Loaded chats retain their original instructions.
-        const firstOfLoaded = first && !start.hostShared && start.sessionId !== undefined;
+        const firstOfLoaded = first && start.sessionId !== undefined;
         const instructions = first
           ? [firstOfLoaded && !start.freshSession ? start.toolInstructions : start.instructions, start.skillInstructions].filter(Boolean).join("\n\n")
           : undefined;
@@ -526,7 +522,6 @@ export function acpSession(args: readonly string[], options: {
 
   return async (start) => {
     if (start.nativeTools === "ownbot_only") throw new SandboxUnavailableError();
-    if (start.hostShared && !options.sharedMode) throw new Error("This ACP agent has no shared mode");
     let process: ProviderProcess | undefined;
     let restarted = false;
     const launch = async () => {

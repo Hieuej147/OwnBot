@@ -277,11 +277,14 @@ export function createComputerService(options: {
     for (const found of [existing, existingProxy]) {
       if (found && !(Number(found.labels[LABEL.generation]) <= request.generation)) throw new SupervisorError("conflict");
     }
-    if (existing && existing.labels[LABEL.generation] === String(request.generation) && existing.labels[LABEL.team] !== team?.key) {
+    // Old member Team computers could hold a mounted key. They cannot be rejoined.
+    const legacyShared = existing?.labels[LABEL.team] && !existing.labels[LABEL.teamWorkspace];
+    if (legacyShared && request.join) throw new SupervisorError("busy");
+    if (!legacyShared && existing && existing.labels[LABEL.generation] === String(request.generation) && existing.labels[LABEL.team] !== team?.key) {
       throw new SupervisorError("conflict");
     }
 
-    const running = existing?.running && existing.ip ? existing : undefined;
+    const running = !legacyShared && existing?.running && existing.ip ? existing : undefined;
     const sameGeneration = running?.labels[LABEL.generation] === String(request.generation);
     // A newer generation means the database retired the old runtime: it is replaced even if it no longer answers.
     const runningActivity = running && sameGeneration ? await runtimeActivity(botId, request.ownerKey, running) : undefined;
@@ -312,9 +315,8 @@ export function createComputerService(options: {
     const version = protectRuntime ? running?.labels[LABEL.providerVersion] : request.agentVersion;
     const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version) : undefined;
     if (provider && !release) throw new SupervisorError("provider_not_installed");
-    if (modelGateway && !((release?.id === "claude" && release.version === "2.1.263") ||
-      (release?.id === "codex" && release.version === "0.160.1"))) throw new SupervisorError("provider_private_only");
-    if (!modelGateway && team && request.profile === "agent" && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    if (modelGateway && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    if (!modelGateway && team && request.profile === "agent" && (request.sharedWorkspace || !release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
     const personalVolume = personal && release ? await options.homes!.resolve(release.id, personal) : undefined;
     if (personal && !personalVolume) throw new SupervisorError("not_found");
     const personalHome = personal && personalVolume ? { volume: personalVolume, ref: personal.homeRef } : undefined;
@@ -710,7 +712,8 @@ export function createComputerService(options: {
           const start = () => ensure(botId, request, boot === undefined ? "lazy" : boot.desktop ? "now" : "off");
           return request.personalProviderHome && options.homes ? options.homes.serialize(request.personalProviderHome, start) : start();
         }
-        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, "lazy", team));
+        if (request.teamShared !== true) throw new SupervisorError("provider_private_only");
+        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, true, (team) => ensure(botId, request, "lazy", team));
       }));
     },
     stop(botId, request) {

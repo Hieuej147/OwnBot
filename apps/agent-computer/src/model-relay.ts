@@ -7,8 +7,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { CODEX_KEY_FLAGS, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, type AgentModelReply, type AgentStdioOutput } from "../../../packages/contracts/src/sandbox.ts";
-import { CODEX_GATEWAY_ACCOUNT_ID as account, type OwnerProviderMode } from "../../../packages/contracts/src/providers.ts";
+import { CODEX_KEY_FLAGS, OPENCODE_GO_KEY, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, type AgentModelReply, type AgentStdioOutput } from "../../../packages/contracts/src/sandbox.ts";
+import { CODEX_GATEWAY_ACCOUNT_ID as account, INCEPTION_MODELS, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const fakeAccess = [encode({ alg: "none", typ: "JWT" }), encode({
@@ -147,8 +147,9 @@ async function writeHomeFile(home: string, name: string, data: string) {
 }
 
 export async function providerGatewayLaunch(
-  profile: string, mode: OwnerProviderMode, home: string, relay: { url: string; nonce: string; ca?: string },
-): Promise<{ args: string[]; env: Record<string, string> }> {
+  profile: string, mode: ModelGatewayMode, home: string, relay: { url: string; nonce: string; ca?: string },
+  config: { piBackend?: PiGatewayBackend; opencode?: string } = {},
+): Promise<{ args: string[]; env: Record<string, string>; cleanup?: () => Promise<void> }> {
   const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
   if (profile === "claude") {
     return { args: [], env: {
@@ -156,7 +157,46 @@ export async function providerGatewayLaunch(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     } };
   }
-  if (profile !== "codex") throw new Error("Invalid model relay profile");
+  if (profile !== "codex" && mode !== "shared") throw new Error("Invalid model relay profile");
+  if (profile === "opencode") {
+    const managed = JSON.parse(config.opencode ?? "{}");
+    return { args: [], env: {
+      ...noProxy, OPENCODE_DISABLE_MODELS_FETCH: "1",
+      [OPENCODE_GO_KEY]: JSON.stringify({
+        ...managed,
+        policies: [
+          ...(managed.policies ?? []),
+          { action: "provider.use", resource: "*", effect: "deny" },
+          { action: "provider.use", resource: "opencode-go", effect: "allow" },
+        ],
+        providers: { "opencode-go": {
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: relay.nonce, baseURL: relay.url + "/v1" },
+          discovery: { format: "openai" },
+        } },
+      }),
+    } };
+  }
+  if (profile !== "codex") {
+    const provider = profile === "pi" ? config.piBackend : profile;
+    if (!provider || !["pi", "inception", "deepseek", "openrouter"].includes(profile)) throw new Error("Invalid model relay profile");
+    // Each session has its own relay URL. Pi reads models.json before choosing its initial model.
+    const directory = await mkdtemp(join(tmpdir(), "ownbot-pi-models-"));
+    const cleanup = () => rm(directory, { recursive: true, force: true });
+    try {
+      await writeHomeFile(directory, "models.json", JSON.stringify({ providers: {
+        [provider]: {
+          baseUrl: relay.url + (provider === "anthropic" ? "" : "/v1"),
+          apiKey: relay.nonce,
+          ...(provider === "inception" ? { api: "openai-completions", models: INCEPTION_MODELS } : {}),
+        },
+      } }));
+      return { args: [], env: { ...noProxy, PI_CODING_AGENT_DIR: directory }, cleanup };
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+  }
   const flags = [
     "-c", `chatgpt_base_url="${relay.url}/backend-api/"`,
     "-c", `openai_base_url="${relay.url}${mode === "owner_subscription" ? "/backend-api/codex" : "/v1"}"`,
@@ -168,14 +208,20 @@ export async function providerGatewayLaunch(
     "-c", `shell_environment_policy.exclude=${JSON.stringify(RELAY_ENV)}`,
   ];
   // Codex adds this CA to its trust roots; real provider hosts keep the system store.
-  const trust: Record<string, string> = relay.ca ? { CODEX_CA_CERTIFICATE: await writeHomeFile(home, ".ownbot-relay-ca.pem", relay.ca) } : {};
-  const refresh = { ...noProxy, ...trust, CODEX_REFRESH_TOKEN_URL_OVERRIDE: relay.url + "/oauth/token" };
-  if (mode === "owner_api_key") {
+  const caFile = relay.ca ? await writeHomeFile(home, `.ownbot-relay-ca-${randomUUID()}.pem`, relay.ca) : undefined;
+  const cleanup = caFile ? () => rm(caFile, { force: true }) : undefined;
+  const refresh = { ...noProxy, ...(caFile ? { CODEX_CA_CERTIFICATE: caFile } : {}), CODEX_REFRESH_TOKEN_URL_OVERRIDE: relay.url + "/oauth/token" };
+  if (mode !== "owner_subscription") {
     return { args: [
       ...CODEX_KEY_FLAGS.map((item) => item.replace("https://api.openai.com/v1", relay.url + "/v1")), ...flags,
-    ], env: { ...refresh, OPENAI_API_KEY: relay.nonce } };
+    ], env: { ...refresh, OPENAI_API_KEY: relay.nonce }, cleanup };
   }
-  await writeHomeFile(home, "auth.json",
-    JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: fakeTokens, last_refresh: new Date().toISOString() }));
-  return { args: flags, env: refresh };
+  try {
+    await writeHomeFile(home, "auth.json",
+      JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: fakeTokens, last_refresh: new Date().toISOString() }));
+    return { args: flags, env: refresh, cleanup };
+  } catch (error) {
+    await cleanup?.();
+    throw error;
+  }
 }

@@ -57,19 +57,26 @@ The bot computer routes supported provider shell calls through a filesystem jail
 
 ## Share provider access with invited members
 
-1. Enable [Team computers](computers.md#choose-who-uses-the-computer).
+1. Enable the [model gateway](../apps/model-gateway/README.md).
 2. As the host owner, install a supported provider and save a key under **Settings → Providers → Use API key**.
-3. In **People**, acknowledge the provider terms and turn on that provider under **Providers for members’ private bots**. To grant access to an existing bot, open the member’s **Access and sessions** settings and grant access to the bot there.
+3. In **People → Team keys for members**, acknowledge the provider terms and enable the provider. To share an existing bot, grant the member access in **Access and sessions**.
+4. Use **Access and sessions** to set a daily or concurrent quota for that member and provider. Quotas are off by default. Daily quota resets at midnight UTC.
 
-Shared runs use the saved key from the host, keep provider state in a separate home, and expose OwnBot’s governed tool bridge. Shared runs require the key even when the provider supports account sign-in or free models.
+Members see **Team key (shared)** under **Settings → Providers** on web and mobile, with usage and reset time when a quota applies. A personal account takes precedence for a private bot. A specific owner-account grant takes precedence over a Team key.
 
-| Shared provider | Key to save | Native tool controls |
-| --- | --- | --- |
-| Claude Code | Anthropic API key | Empty built-in tool list and strict MCP configuration |
-| Codex | OpenAI API key | Native shell, image, web and agent tools disabled. The read-only sandbox refuses `apply_patch` without approval. |
-| OpenCode | OpenCode Go API key | Only OpenCode Go models are available. The shared agent denies tools by default and allows only the OwnBot MCP namespaces. |
-| Pi | A model provider API key as `NAME=value`, for example `OPENAI_API_KEY=<key>` | MCP-only tool allowlist. Copilot subscription tokens are for private use. |
-| Inception, DeepSeek, OpenRouter | API key from the named provider | Same MCP-only allowlist as Pi |
+The computer sends CLI inference through its loopback relay with placeholder authentication. The gateway reads the Team key on the host and attaches it to requests to the provider. The same setup works for Private and Team computer storage. A disabled gateway, missing key or revoked Team provider makes shared inference unavailable.
+
+Team-key runs follow the provider’s **Native tools for members** setting, just like personal accounts. Boundaries, Approvals and Audit still apply. Providers that cannot enforce per-call policy can use native tools only when the run policy permits it. OpenCode requires native tools to be enabled for member runs.
+
+| Shared provider | Key to save |
+| --- | --- |
+| Claude Code | Anthropic API key |
+| Codex | OpenAI API key |
+| OpenCode | OpenCode Go API key |
+| Pi | A named key as `NAME=value`. Supported Team keys are Anthropic, OpenAI, DeepSeek, OpenRouter, Mistral, Groq, Cerebras, xAI, Together and Fireworks. |
+| Inception, DeepSeek, OpenRouter | API key from the named provider |
+
+With a Team key, OpenCode Go models that use the OpenAI or Anthropic API work. Go models served through the Gemini API are not available through the gateway.
 
 ## Change versions
 

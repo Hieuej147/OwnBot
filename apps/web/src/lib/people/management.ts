@@ -1,4 +1,4 @@
-export { changeOwnerProvider, listPeople, restorePerson, revokePerson, setPersonRole, listSignInActivity } from "../../api/people";
+export { changeOwnerProvider, setSharedProviderQuota, listPeople, restorePerson, revokePerson, setPersonRole, listSignInActivity } from "../../api/people";
 export { ApiError } from "../../api/client";
 export { listMcpServers } from "../../api/mcp-servers";
 export {

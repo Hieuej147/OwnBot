@@ -47,8 +47,6 @@ import {
   IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   PROVIDER_RUN_ERROR_MESSAGES,
   MESSAGE_ATTACHMENTS_EVENT,
-  SHARED_CLI_TOOLS,
-  USER_COMPUTER_TOOLS,
   HTML_RENDER_TOOL,
   HTML_RENDER_ARGUMENT_MAX_BYTES,
   UI_SHOW_TOOL,
@@ -89,7 +87,6 @@ import {
   appendRunBatch,
   beginRun,
   getAccessibleBot,
-  getUserRole,
   wasBotRestrictionLifted,
   loadMessages,
   getRemoteThreadSurface,
@@ -168,9 +165,7 @@ function outcomeOf(frame: BaseEvent): string {
   return (frame as { outcome?: { type: string } }).outcome?.type ?? "success";
 }
 
-const memberRoutineTools = new Set(["schedule_create", "schedule_update", "schedule_list", "schedule_cancel"]);
-
-async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, workspacePrivate: boolean, personTurn: boolean) {
+async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, workspacePrivate: boolean) {
   const access = provider ? await resolveProviderAccess(deps, scope.userId, provider, {
     botId: scope.botId, restricted, workspacePrivate, allowShared: Boolean(deps.cliRuntime),
   }) : "unavailable";
@@ -179,13 +174,9 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
   const ownSignIn = account?.state === "ready" ? account.revision : undefined;
   // The owner's own runs also go through the gateway when it is on, so it is the only token refresher.
   const gatewayProvider = OwnerGatewayProviderSchema.safeParse(provider);
-  const modelGateway = gatewayProvider.success && modelGatewayEnabled()
-    ? ownerCli ? "auto" as const : access === "owner_api_key" || access === "owner_subscription" ? access : undefined
-    : undefined;
-  const hostShared = access === "shared" && !!deps.cliRuntime;
-  const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
-  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
-  return { ownerCli, ownSignIn, hostShared, modelGateway, base };
+  const modelGateway = access === "shared" || access === "owner_api_key" || access === "owner_subscription" ? access
+    : ownerCli && gatewayProvider.success && modelGatewayEnabled() ? "auto" as const : undefined;
+  return { ownerCli, ownSignIn, modelGateway };
 }
 
 export interface RunExecutorDeps {
@@ -1309,15 +1300,15 @@ function playRun(
       const restricted = currentBot.memberPrivate || currentBot.memberEdited || input.bot.memberEdited ||
         (!!deps.lease && input.bot.memberEdited === undefined && currentBot.instructions !== input.bot.instructions &&
           await wasBotRestrictionLifted(db, currentBot.id));
-      const { ownerCli, ownSignIn, hostShared, modelGateway, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, initiator === "person" && !input.continuesRoutine);
+      const { ownerCli, ownSignIn, modelGateway } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate);
       const stalePersonal = input.personalProvider && ownSignIn !== input.personalProvider.revision;
-      if (!remote && !fixtureRuntime && (stalePersonal || (!ownerCli && (!(ownSignIn || hostShared || modelGateway) || currentBot.provider !== input.bot.provider)))) {
+      if (!remote && !fixtureRuntime && (stalePersonal || (!ownerCli && (!(ownSignIn || modelGateway) || currentBot.provider !== input.bot.provider)))) {
         await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
         await idle();
         pipeline.close();
         return;
       }
-      let registry: ToolRegistry | undefined = remote && restricted ? [] : base;
+      let registry: ToolRegistry | undefined = remote && restricted ? [] : deps.toolRegistry;
       const remoteData = remote && !restricted && currentBot.runtimeEndpointUrl === input.bot.runtimeEndpointUrl
         ? remoteDataAt(deps.remoteAgents ?? env.remoteAgents, input.bot.runtimeEndpointUrl) : undefined;
       remoteMemoryReview = remoteData?.has("memory") === true || remoteData?.has("skills") === true;
@@ -1332,7 +1323,7 @@ function playRun(
       let richUiListed = false;
       const messagingSource = await getMessagingRunSource(db, { ...scope, runId });
       const messagingTurn = messagingSource !== undefined;
-      const skills = taskNotice || hostShared || (remote && !remoteData?.has("skills"))
+      const skills = taskNotice || (remote && !remoteData?.has("skills"))
         ? undefined : await loadEnabledSkills(db, { userId: actorId, botId: thread.botId });
       if (taskNotice) registry = [];
       else {
@@ -1341,7 +1332,7 @@ function playRun(
         const connectors = await connectorTools?.({ userId: actorId, botId: thread.botId, signal: toolSignal }) ?? [];
         await verifyLease?.(actionScope);
         const policy = await loadPolicy(db, { userId: actorId, botId: thread.botId });
-        if (cli && input.bot.provider && !hostShared) {
+        if (cli && input.bot.provider) {
           const provider = input.bot.provider;
           // The owner keeps the provider's own tools; the per-provider setting governs member accounts.
           nativeTools = ownerCli ? "native_on" : nativeToolModeForRun(await getProviderNativeToolMode(db, provider), policy, {
@@ -1357,11 +1348,11 @@ function playRun(
         remoteRichUi = remote && richUi;
         ({ registry, offered, visible: visibleTools, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
-          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, hostShared, nativeTools, remote, remoteData,
+          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, nativeTools, remote, remoteData,
           fixtureFileWrites, messagingTurn, userComputer: deps.userComputer, richUi: remote ? richUi : richUiListed,
         }));
       }
-      if (cli && input.bot.provider && !hostShared && nativeTools === "ownbot_only" && !supportsOwnBotOnly(input.bot.provider)) {
+      if (cli && input.bot.provider && nativeTools === "ownbot_only" && !supportsOwnBotOnly(input.bot.provider)) {
         await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired));
         await idle();
         pipeline.close();
@@ -1374,7 +1365,6 @@ function playRun(
         db,
         registry,
         cli,
-        hostShared,
         nativeTools,
         remote,
         remoteData,
@@ -1470,7 +1460,7 @@ function playRun(
           signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, pinnedSkills: Boolean(skills?.length),
           remoteEpoch: remoteSurfaceEpoch, replayingUserTurn: newUserMessages === 0, ...(autoCompact ? { autoCompact } : {}) });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
-        if (richUi && (remote || (!fixtureRuntime && (ownerCli || ownSignIn || hostShared || modelGateway))) && baseGateway.allowsPreview) {
+        if (richUi && (remote || (!fixtureRuntime && (ownerCli || ownSignIn || modelGateway))) && baseGateway.allowsPreview) {
           const possible = [UI_SHOW_TOOL, ...(attachmentStorage?.store ? [HTML_RENDER_TOOL] : [])];
           const allowed = new Set<string>();
           for (const tool of possible) {
@@ -1536,18 +1526,17 @@ function playRun(
             runInput.instructions = [runInput.instructions, MEMORY_REVIEW_GUIDANCE].filter(Boolean).join("\n\n");
           }
         }
-        if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || ownSignIn || hostShared || modelGateway)) {
+        if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || ownSignIn || modelGateway)) {
           runInput.cli = {
             ...cliPermissions({
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
-              ...(hostShared ? {} : { nativeTools }),
+              nativeTools,
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
               onComputerReady: timings.computerReady,
-              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, hostShared, ownSignIn,
+              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, ownSignIn,
                 hostAccount: ownerCli && !modelGateway, ...(modelGateway ? { modelGateway } : {}) } } : {}),
             }),
-            ...(hostShared ? { hostShared: true } : {}),
             ...(ownSignIn ? { ownSignIn } : {}),
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),
             fixtureFileWrites,

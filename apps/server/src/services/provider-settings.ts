@@ -3,7 +3,7 @@ import {
   type Db,
 } from "@ownbot/db";
 import {
-  OwnerGatewayProviderSchema,
+  ModelGatewayProviderSchema, OwnerGatewayProviderSchema,
   PROVIDER_NAMES,
   ProviderIdSchema,
   ProviderModelsSchema,
@@ -91,7 +91,7 @@ export function createProviderSettings(
     return response.json().catch(() => null);
   }
   return {
-    ownerCredentialManaged: (id: keyof typeof PROVIDER_NAMES) => modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(id).success,
+    ownerCredentialManaged: (id: keyof typeof PROVIDER_NAMES) => modelGatewayEnabled() && ModelGatewayProviderSchema.safeParse(id).success,
     async configureUpdates(preference: { checkForCliUpdates: boolean }) {
       const result = ProviderUpdatePreferenceSchema.safeParse(await request("/providers/preferences", preference));
       if (!result.success) throw new ProviderSettingsError("provider_unavailable");

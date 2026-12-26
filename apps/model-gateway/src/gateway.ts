@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { ProviderModelsSchema, CODEX_GATEWAY_ACCOUNT_ID, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, OwnerGatewayProviderSchema, OwnerProviderModeSchema, type OwnerGatewayProvider, type OwnerProviderMode } from "@ownbot/contracts";
+import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, OwnerGatewayProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -12,32 +12,68 @@ const anthro = "https://api.anthropic.com";
 const chatgpt = "https://chatgpt.com";
 const openai = "https://api.openai.com";
 
-export function upstreamRoute(provider: OwnerGatewayProvider, mode: OwnerProviderMode, method: string, path: string) {
+const PI_UPSTREAMS = {
+  anthropic: anthro,
+  openai: openai + "/v1",
+  deepseek: "https://api.deepseek.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
+  mistral: "https://api.mistral.ai/v1",
+  groq: "https://api.groq.com/openai/v1",
+  cerebras: "https://api.cerebras.ai/v1",
+  xai: "https://api.x.ai/v1",
+  together: "https://api.together.ai/v1",
+  fireworks: "https://api.fireworks.ai/inference/v1",
+} satisfies Record<PiGatewayBackend, string>;
+
+export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGatewayMode, method: string, path: string, piBackend?: PiGatewayBackend) {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("#")) return;
   const split = path.indexOf("?");
   const pathname = split < 0 ? path : path.slice(0, split);
   const query = new URLSearchParams(split < 0 ? "" : path.slice(split + 1));
+  if (mode !== "shared" && !OwnerGatewayProviderSchema.safeParse(provider).success) return;
   let origin: string;
-  if (provider === "claude") {
+  if (provider === "claude" || (provider === "pi" && piBackend === "anthropic")) {
+    if (mode === "shared" && method === "GET" && pathname === "/v1/models" && !query.size) return new URL(pathname, anthro);
     if (method !== "POST" || !["/v1/messages", "/v1/messages/count_tokens"].includes(pathname)) return;
     if ([...query].some(([name, value]) => name !== "beta" || value !== "true")) return;
     origin = anthro;
-  } else if (mode === "owner_subscription") {
+  } else if (provider === "codex" && mode === "owner_subscription") {
     if (!(method === "POST" && pathname === "/backend-api/codex/responses") &&
         !(method === "GET" && ["/backend-api/wham/accounts/check", "/backend-api/wham/settings/user", "/backend-api/codex/models"].includes(pathname))) return;
     if ([...query].some(([name, value]) => name !== "client_version" || !/^[\w.+-]{1,64}$/.test(value))) return;
     origin = chatgpt;
-  } else {
+  } else if (provider === "codex") {
     if (!(method === "POST" && pathname === "/v1/responses") && !(method === "GET" && pathname === "/v1/models")) return;
     if (query.size) return;
     origin = openai;
+  } else {
+    if (query.size) return;
+    const catalog = method === "GET" && pathname === "/v1/models";
+    const chat = method === "POST" && pathname === "/v1/chat/completions";
+    const responses = method === "POST" && pathname === "/v1/responses";
+    const messages = method === "POST" && pathname === "/v1/messages";
+    if (provider === "opencode") {
+      if (catalog) return new URL("https://opencode.ai/inference/go/v1/models");
+      if (chat || responses) return new URL("https://opencode.ai/inference/go/openai" + pathname);
+      if (messages) return new URL("https://opencode.ai/inference/go/anthropic/v1/messages");
+      return;
+    }
+    const base = provider === "pi" ? piBackend && PI_UPSTREAMS[piBackend]
+      : provider === "inception" ? "https://api.inceptionlabs.ai/v1"
+      : provider === "deepseek" ? PI_UPSTREAMS.deepseek
+      : PI_UPSTREAMS.openrouter;
+    if (base && (catalog || chat || (responses && (provider === "openrouter" || piBackend === "openai" || piBackend === "openrouter")))) {
+      return new URL(base + pathname.slice("/v1".length));
+    }
+    return;
   }
   return new URL(path, origin);
 }
 
-export function inferenceHeaders(provider: OwnerGatewayProvider, credential: { mode: OwnerProviderMode; access: string; accountId?: string }, client: IncomingMessage["headers"]) {
+export function inferenceHeaders(provider: ModelGatewayProvider, credential: { mode: ModelGatewayMode; access: string; accountId?: string; piBackend?: PiGatewayBackend }, client: IncomingMessage["headers"], path = "") {
   const headers = new Headers();
-  const providerHeaders = provider === "claude"
+  const anthropic = provider === "claude" || credential.piBackend === "anthropic" || (provider === "opencode" && path === "/v1/messages");
+  const providerHeaders = anthropic
     ? ["anthropic-version", "anthropic-beta", "x-app"]
     : ["openai-beta", "originator"];
   for (const name of MODEL_REQUEST_HEADERS) {
@@ -45,7 +81,10 @@ export function inferenceHeaders(provider: OwnerGatewayProvider, credential: { m
     const value = client[name];
     if (typeof value === "string" && value.length <= 2048) headers.set(name, value);
   }
-  if (provider === "claude" && credential.mode === "owner_api_key") headers.set("x-api-key", credential.access);
+  if (anthropic && credential.mode !== "owner_subscription") {
+    headers.set("x-api-key", credential.access);
+    if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
+  }
   else headers.set("authorization", "Bearer " + credential.access);
   if (provider === "claude" && credential.mode === "owner_subscription") {
     const betas = new Set((headers.get("anthropic-beta") ?? "").split(",").map((beta) => beta.trim()).filter(Boolean));
@@ -80,7 +119,8 @@ const rejectedStatus = new Set([400, 401, 403, 404, 408, 413, 422, 429, 500, 502
 async function* sanitizedBody(body: ReadableStream<Uint8Array>, eventStream: boolean, secrets: string[], accountId?: string) {
   const input = Readable.fromWeb(body as import("node:stream/web").ReadableStream<Uint8Array>);
   const redact = (data: string) => {
-    const value = secrets.reduce((clean, secret) => clean.replaceAll(secret, "[redacted]"), data);
+    const value = secrets.reduce((clean, secret) =>
+      clean.replaceAll(JSON.stringify(secret).slice(1, -1), "[redacted]").replaceAll(secret, "[redacted]"), data);
     return accountId ? value.replaceAll(accountId, CODEX_GATEWAY_ACCOUNT_ID) : value;
   };
   let pending = "";
@@ -122,21 +162,26 @@ export function createModelGateway(options: {
   const fetchUpstream = options.fetchUpstream ?? fetch;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const path = request.url ?? "";
-    const catalogPath = /^\/catalog\/(claude|codex)$/.exec(path);
+    const catalogPath = /^\/catalog\/([a-z]+)(?:\/(owner_subscription|owner_api_key|shared))?$/.exec(path);
     const service = () => verifyModelGatewayServiceToken(options.key, options.deployment, request.headers.authorization);
     if (request.method === "GET" && catalogPath) {
       if (!service()) { error(response, 401); return; }
-      const provider = OwnerGatewayProviderSchema.parse(catalogPath[1]);
-      if (provider === "claude") {
+      const parsed = ModelGatewayProviderSchema.safeParse(catalogPath[1]);
+      if (!parsed.success) { error(response, 404); return; }
+      const provider = parsed.data;
+      const mode = catalogPath[2] ? ModelGatewayModeSchema.parse(catalogPath[2]) : "auto";
+      if (provider === "claude" && mode !== "shared") {
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end('{"models":[]}');
         return;
       }
-      const stored = await options.credentials.discover(provider, "auto");
+      const stored = await options.credentials.discover(provider, mode);
       const credential = stored && await options.credentials.access(provider, stored.mode, stored.revision);
       if (!credential) { error(response, 404); return; }
       const target = credential.mode === "owner_subscription"
         ? "/backend-api/codex/models?client_version=0.160.1" : "/v1/models";
-      const result = await fetchUpstream(upstreamRoute(provider, credential.mode, "GET", target)!, {
+      const url = upstreamRoute(provider, credential.mode, "GET", target, credential.piBackend);
+      if (!url) { error(response, 404); return; }
+      const result = await fetchUpstream(url, {
         headers: inferenceHeaders(provider, credential, {}),
         redirect: "error", signal: AbortSignal.timeout(15_000),
       });
@@ -148,8 +193,12 @@ export function createModelGateway(options: {
       if (!Array.isArray(rows)) { error(response, 502); return; }
       const models = ProviderModelsSchema.parse({
         models: rows.slice(0, 1000).flatMap((item) => {
-          const id = item?.slug ?? item?.id;
-          const name = item?.display_name ?? id;
+          if (provider === "opencode" && item?.type && item.type !== "chat") return [];
+          const model = item?.slug ?? item?.id;
+          if (provider === "inception" && !INCEPTION_MODELS.some(({ id }) => id === model)) return [];
+          const prefix = provider === "opencode" ? "opencode-go" : credential.piBackend;
+          const id = prefix && typeof model === "string" ? `${prefix}/${model}` : model;
+          const name = item?.display_name ?? item?.name ?? model;
           return typeof id === "string" && id && id.length <= 200 && typeof name === "string" && name && name.length <= 200
             ? [{ id, name, efforts: [] }]
             : [];
@@ -158,14 +207,16 @@ export function createModelGateway(options: {
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(models));
       return;
     }
-    const credentialPath = /^\/credential\/(claude|codex)\/(auto|owner_subscription|owner_api_key)$/.exec(path);
+    const credentialPath = /^\/credential\/([a-z]+)\/(auto|owner_subscription|owner_api_key|shared)$/.exec(path);
     if (request.method === "POST" && credentialPath) {
       if (!service()) { error(response, 401); return; }
-      const mode = credentialPath[2] === "auto" ? "auto" : OwnerProviderModeSchema.parse(credentialPath[2]);
-      const credential = await options.credentials.discover(OwnerGatewayProviderSchema.parse(credentialPath[1]), mode);
+      const provider = ModelGatewayProviderSchema.safeParse(credentialPath[1]);
+      if (!provider.success) { error(response, 404); return; }
+      const mode = credentialPath[2] === "auto" ? "auto" : ModelGatewayModeSchema.parse(credentialPath[2]);
+      const credential = await options.credentials.discover(provider.data, mode);
       if (!credential) { error(response, 404); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-        .end(JSON.stringify({ mode: credential.mode, revision: credential.revision }));
+        .end(JSON.stringify({ mode: credential.mode, revision: credential.revision, piBackend: credential.piBackend }));
       return;
     }
     const admit = request.method === "POST" && path === "/admit";
@@ -186,9 +237,9 @@ export function createModelGateway(options: {
       return;
     }
     const method = request.method ?? "";
-    const upstream = upstreamRoute(claims.provider, claims.mode, method, path.slice(probe ? "/probe".length : "/inference".length));
+    const inferencePath = path.slice(probe ? "/probe".length : "/inference".length);
     const authorize = () => probe ? options.authorizeProbe?.(claims) ?? Promise.resolve(false) : options.authorize(claims);
-    if (!upstream) { error(response, 404); return; }
+    if (claims.provider !== "pi" && !upstreamRoute(claims.provider, claims.mode, method, inferencePath)) { error(response, 404); return; }
     const started = performance.now();
     const outcome = (result: "completed" | "refused" | "upstream_error" | "cancelled", status: number) => logEvent({
       event: "model_gateway.inference", ...ids, probe, outcome: result, status, durationMs: Math.round(performance.now() - started),
@@ -208,12 +259,16 @@ export function createModelGateway(options: {
       if (method === "POST" && !body) { error(response, 413); return; }
       const credential = await options.credentials.access(claims.provider, claims.mode, claims.credentialRevision);
       if (!credential || !await authorize()) { outcome("refused", 403); error(response, 403); return; }
+      const upstream = upstreamRoute(claims.provider, claims.mode, method, inferencePath, credential.piBackend);
+      if (!upstream) { outcome("refused", 404); error(response, 404); return; }
+      const headers = inferenceHeaders(claims.provider, credential, request.headers, inferencePath);
+      if (claims.provider === "opencode") headers.set("x-opencode-session", claims.threadId);
       abort.signal.throwIfAborted();
       const upstreamBody = body && (credential.accountId
         ? body.toString("utf8").replaceAll(CODEX_GATEWAY_ACCOUNT_ID, credential.accountId)
         : new Uint8Array(body));
       const result = await fetchUpstream(upstream, {
-        method, body: upstreamBody, headers: inferenceHeaders(claims.provider, credential, request.headers),
+        method, body: upstreamBody, headers,
         redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30 * 60_000)]),
       });
       const declared = result.headers.get("content-type")?.split(";")[0] ?? "";

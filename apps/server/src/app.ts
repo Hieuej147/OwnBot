@@ -33,8 +33,8 @@ import { type ComposioSettings, type McpSettings, type MemoryEmbedder, PROVIDER_
 import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
-import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema, type OwnerGatewayProvider, type ProviderModels } from "@ownbot/contracts";
-import { listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema, type ModelGatewayProvider, type ModelGatewayMode, type ProviderModels } from "@ownbot/contracts";
+import { listSharedProviderUsage, listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
 import { listModelGatewayCatalog, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
@@ -155,7 +155,7 @@ export interface AppDeps {
   sandbox?: SandboxLifecycle;
   personalProviderExecutor?: ReturnType<typeof createPersonalProviderExecutor>;
   /** The models a member's owner grant offers; default the model gateway catalog. */
-  ownerProviderCatalog?: (provider: OwnerGatewayProvider) => Promise<ProviderModels | undefined>;
+  ownerProviderCatalog?: (provider: ModelGatewayProvider, mode?: ModelGatewayMode) => Promise<ProviderModels | undefined>;
   artifactStore?: ArtifactStore;
   routineNow?: () => Date;
   computerSockets?: ComputerConnections;
@@ -277,12 +277,15 @@ export function createApp(deps: AppDeps): Hono {
     c.header("Cache-Control", "private, no-store");
     const available = hostAccess ? [] : await personalProviders.available();
     const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId) : [];
+    const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId) : [];
     const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => {
       const access = await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id);
       const personal = access === "own_sign_in" ? "ready" as const
         : available.includes(id) ? await personalProviders.status(userId, id) : undefined;
       const ownerUsage = usage.find(({ provider }) => provider === id);
-      return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}), ...(ownerUsage ? { ownerUsage } : {}) };
+      const teamUsage = access === "shared" ? sharedUsage.find(({ provider }) => provider === id) : undefined;
+      return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}),
+        ...(ownerUsage ? { ownerUsage } : {}), ...(teamUsage ? { sharedUsage: teamUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
   });

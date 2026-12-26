@@ -3,14 +3,14 @@ import { expect, test, vi } from "vitest";
 import { codexSession } from "./codex.ts";
 import { eventQueue } from "./queue.ts";
 
-async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], hostShared = false, nativeTools?: ProviderStart["nativeTools"]) {
+async function openCodex(turnFrames: (send: (frame: object) => void) => void, tools: ProviderTools["list"] = [], nativeTools?: ProviderStart["nativeTools"]) {
   const stdout = eventQueue<Uint8Array>();
   const send = (frame: object) => stdout.push(Buffer.from(`${JSON.stringify(frame)}\n`));
   const signal = new AbortController().signal;
   const sent: Array<{ id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown }> = [];
   const call = vi.fn<ProviderTools["call"]>(async () => ({ text: "Done", error: false }));
   const session = await codexSession({
-    signal, ...(hostShared ? { hostShared } : {}), ...(nativeTools ? { nativeTools } : {}),
+    signal, ...(nativeTools ? { nativeTools } : {}),
     tools: { list: tools, call, mcp: { token: "unused", request: vi.fn() } },
     launch: async () => ({
       stdout: stdout.drain(),
@@ -111,12 +111,12 @@ test("Codex preserves the MCP server in native tool activity", async () => {
   ]);
 });
 
-test.each([true, false])("Codex native-off mode retains OwnBot tools and refuses native approvals (legacy shared %s)", async (shared) => {
+test("Codex native-off mode retains OwnBot tools and refuses native approvals", async () => {
   const tool = { name: "remember", description: "remember", inputSchema: { type: "object" as const } };
   const { run, sent, events } = await openCodex((send) => {
     send({ id: "shell-1", method: "item/commandExecution/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "c1", command: "pwd" } });
     send({ id: "patch-1", method: "item/fileChange/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "p1" } });
-  }, [tool], shared, shared ? undefined : "ownbot_only");
+  }, [tool], "ownbot_only");
   await run();
   const started = sent.find(({ method }) => method === "thread/start")?.params;
   expect(started).toMatchObject({ ephemeral: true, sandbox: "read-only", approvalPolicy: "never",

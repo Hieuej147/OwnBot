@@ -224,3 +224,8 @@ Read `GET /api/me/providers/:provider/models` for the personal account's model c
 With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time.
 
 The owner reads or sets the default member Web access permission with `GET` or `PUT /api/admin/host/member-web-access`. For one member, use `GET` or `PUT /api/admin/people/:personId/web-access`. The setting shape is `{ allowed: boolean }` and writes return 204. A global write replaces per-member settings. The owner reads recent host and time records with `GET /api/admin/people/:personId/web-visits`. A granted member uses `PATCH /api/bots/:botId/sandbox/egress` with `{ webAccess: boolean }` for their own bot. The sandbox egress response includes `maySetWebAccess` for private member bots.
+
+
+### Team provider quotas
+
+Members receive `access: "shared"` for a Team-key provider in `GET /api/me/providers`, with `sharedUsage` when a quota is set. Owners can include shared usage in the People response with `GET /api/admin/people?teamQuotas=1`. To set limits, send `PUT /api/admin/people/:personId/team-providers/:provider/quota` with `dailyRunLimit` and `concurrentRunLimit`. Both fields accept `null` for unlimited use.

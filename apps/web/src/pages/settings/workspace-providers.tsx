@@ -86,8 +86,9 @@ export function PersonalProviderRow({ provider, changed }: { provider: Workspace
 
 /** A provider the member reaches through the host: its access mode and, for an owner grant, today's use. */
 export function WorkspaceAccessRow({ provider }: { provider: WorkspaceProvider }) {
+  const usage = provider.sharedUsage ?? provider.ownerUsage;
   return <SettingsRow label={provider.name} control={<span className="text-sm text-muted-foreground">{WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]}</span>}>
-    {provider.ownerUsage && <p className="text-sm text-muted-foreground">{ownerUsageText(provider.ownerUsage)}</p>}
+    {usage && <p className="text-sm text-muted-foreground">{ownerUsageText(usage)}</p>}
   </SettingsRow>;
 }
 

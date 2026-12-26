@@ -82,6 +82,11 @@ services:
       - model_gateway_socket:/run/ownbot-model
       - claude_owner_credentials:/credentials/claude
       - codex_owner_credentials:/credentials/codex
+      - opencode_owner_credentials:/credentials/opencode:ro
+      - pi_owner_credentials:/credentials/pi:ro
+      - inception_owner_credentials:/credentials/inception:ro
+      - deepseek_owner_credentials:/credentials/deepseek:ro
+      - openrouter_owner_credentials:/credentials/openrouter:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -125,4 +130,34 @@ volumes:
     labels:
       ownbot.deployment: production
       ownbot.provider: codex
+      ownbot.provider-volume: home
+  opencode_owner_credentials:
+    name: ownbot-production-provider-home-opencode
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: opencode
+      ownbot.provider-volume: home
+  pi_owner_credentials:
+    name: ownbot-production-provider-home-pi
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: pi
+      ownbot.provider-volume: home
+  inception_owner_credentials:
+    name: ownbot-production-provider-home-inception
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: inception
+      ownbot.provider-volume: home
+  deepseek_owner_credentials:
+    name: ownbot-production-provider-home-deepseek
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: deepseek
+      ownbot.provider-volume: home
+  openrouter_owner_credentials:
+    name: ownbot-production-provider-home-openrouter
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: openrouter
       ownbot.provider-volume: home

@@ -1,3 +1,4 @@
+import { ModelGatewayModeSchema, ModelGatewayProviderSchema, PiGatewayBackendSchema } from "./providers.ts";
 import { PersonalProviderHomeSchema } from "./personal-providers.ts";
 import { z } from "zod";
 import { ARTIFACT_MAX_BYTES, ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
@@ -197,7 +198,8 @@ export const AgentStdioRequestSchema = z.object({
   args: z.array(z.string().max(AGENT_CLI_ARG_MAX_CHARS).refine((arg) => !arg.includes("\0"))).max(64).optional(),
   /** Serve an MCP relay on the computer's loopback for this session; its requests come back as mcp_request frames. */
   relay: z.boolean().optional(),
-  modelGateway: z.enum(["owner_subscription", "owner_api_key"]).optional(),
+  modelGateway: ModelGatewayModeSchema.optional(),
+  piBackend: PiGatewayBackendSchema.optional(),
 }).strict();
 export const AgentStdioInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stdin"), data: AgentStdioData }).strict(),
@@ -432,7 +434,7 @@ export const EnsureRequestSchema = z.object({
   (!request.teamShared || request.teamKey) &&
   (!request.memberComputer || (!request.teamKey && !request.sharedWorkspace && (!request.agentProvider || request.personalProviderHome || request.modelGateway))) &&
   (!request.personalProviderHome || (request.agentProvider && !request.teamKey && !request.sharedWorkspace)) &&
-  (!request.modelGateway || request.agentProvider === "claude" || request.agentProvider === "codex") &&
+  (!request.modelGateway || ModelGatewayProviderSchema.safeParse(request.agentProvider).success) &&
   // A computer uses either the member's own home or the owner's account through the gateway, never both.
   !(request.personalProviderHome && request.modelGateway));
 export const StopRequestSchema = z.object({

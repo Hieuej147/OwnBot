@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { requireAdmin } from "./admin-guard.ts";
-import { MemberWebAccessSettingSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, PersonRoleBodySchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, ModelGatewayProviderSchema, SharedProviderQuotaSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, PersonRoleBodySchema } from "@ownbot/contracts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { RequestError } from "../http/errors.ts";
 import { PeopleError, type PeopleService } from "../services/people.ts";
@@ -29,7 +29,7 @@ export function peopleRoutes(service: PeopleService): Hono {
   app.get("/people", async (c) => {
     const actor = requireAdmin(c);
     c.header("Cache-Control", "private, no-store");
-    return c.json(await service.list(actor));
+    return c.json(await service.list(actor, c.req.query("teamQuotas") === "1"));
   });
   app.get("/host/member-web-access", async (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -70,6 +70,15 @@ export function peopleRoutes(service: PeopleService): Hono {
     if (!provider.success) throw new PeopleError("not_found");
     const grant = c.req.method === "PUT" ? await parseBody(c, OwnerProviderGrantBodySchema) : undefined;
     await service.ownerProvider(actor, member, provider.data, grant);
+    return c.body(null, 204);
+  });
+  app.put("/people/:personId/team-providers/:provider/quota", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const member = personId(c.req.param("personId"));
+    const provider = ModelGatewayProviderSchema.safeParse(c.req.param("provider"));
+    if (!provider.success) throw new PeopleError("not_found");
+    await service.sharedProviderQuota(actor, member, provider.data, await parseBody(c, SharedProviderQuotaSchema));
     return c.body(null, 204);
   });
   app.put("/people/:personId/role", async (c) => {

@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { expect, test, vi } from "vitest";
 import {
-  answerCliApproval, auditEvents, authorizeOwnerProviderRun, changeOwnerProviderGrant, createSchedule, fireScheduleNow, getRunForThreadUser, insertPolicyRule, jobOutbox, loadExecutionIntent, loadRunEventsThrough, providerAccounts, botComputers, botComputerSessions, claimRunLease, createBot, createThread, hostBotGrants, listOwnerProviderUsage,
+  changeSharedProviderQuota, listSharedProviderUsage, updateHostMemberProvider, answerCliApproval, auditEvents, authorizeOwnerProviderRun, changeOwnerProviderGrant, createSchedule, fireScheduleNow, getRunForThreadUser, insertPolicyRule, jobOutbox, loadExecutionIntent, loadRunEventsThrough, providerAccounts, botComputers, botComputerSessions, claimRunLease, createBot, createThread, hostBotGrants, listOwnerProviderUsage,
   markInteractiveExecutionStarted, setProviderNativeToolMode, runs, threads, users, type Db, type OwnerProviderRunScope,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
@@ -276,5 +276,70 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("a private sign-in does not req
     await scratch.drop();
     if (saved === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
     else process.env.MODEL_GATEWAY_ENABLED = saved;
+  }
+}, 60_000);
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("Team key admissions share a fenced quota and become invalid when the owner disables sharing", async () => {
+  vi.stubEnv("MODEL_GATEWAY_ENABLED", "true");
+  const scratch = await createScratchDatabase();
+  const { db } = scratch.handle;
+  try {
+    await migrate(db, { migrationsFolder });
+    const [owner, member] = await db.insert(users).values([
+      { email: "team-owner@example.test" }, { email: "team-member@example.test" },
+    ]).returning({ id: users.id });
+    await signInAs(db, owner!.id, "owner");
+    await signInAs(db, member!.id, "member");
+    const userId = member!.id;
+    const provider = "opencode";
+    const bot = await createBot(db, { userId, name: "Team fixture", provider, memberPrivate: true });
+    const setSharing = (allow: boolean) => updateHostMemberProvider(db, { actorId: owner!.id, provider, allow, termsAccepted: allow });
+    const queue = async () => {
+      const thread = await createThread(db, { userId, botId: bot.id });
+      const runId = crypto.randomUUID();
+      await admitRun(db, { actorId: userId, bot, thread, runId, userMessages: [] }, { interactive: true });
+      return { userId, threadId: thread.id, runId };
+    };
+    await expect(queue()).rejects.toMatchObject({ reason: "provider_unavailable" });
+    expect(await setSharing(true)).toBe("changed");
+    expect(await listSharedProviderUsage(db, userId)).toEqual([]);
+    expect(await changeSharedProviderQuota(db, owner!.id, userId, provider, { dailyRunLimit: null, concurrentRunLimit: 1 })).toBe("ok");
+    await db.insert(botComputers).values({ userId, botId: bot.id, state: "running", generation: 1, fence: 1, providerKind: "fake" });
+    const credentialRevision = crypto.randomUUID();
+    async function start(): Promise<OwnerProviderRunScope> {
+      const scope = await queue();
+      const lease = await claimRunLease(db, { ...scope, owner: crypto.randomUUID(), durationMs: 60_000, maxInteractive: 10 });
+      if (!lease || typeof lease === "string") throw new Error("Run claim failed");
+      await markInteractiveExecutionStarted(db, lease);
+      const sessionId = crypto.randomUUID();
+      await db.insert(botComputerSessions).values({ id: sessionId, userId, botId: bot.id, runId: scope.runId,
+        generation: 1, fence: 1, lane: "interactive", leaseUntil: new Date(Date.now() + 60_000), createdAt: new Date() });
+      return { ...lease, sessionId, botId: bot.id, provider, mode: "shared", credentialRevision, generation: 1, computerFence: 1 };
+    }
+    const first = await start();
+    const second = await start();
+    const admitted = await Promise.all([authorizeOwnerProviderRun(db, first, true), authorizeOwnerProviderRun(db, second, true)]);
+    expect(admitted.filter(Boolean)).toHaveLength(1);
+    const active = admitted[0] ? first : second;
+    const refused = admitted[0] ? second : first;
+    expect(await authorizeOwnerProviderRun(db, active, true)).toBe(true);
+    expect(await authorizeOwnerProviderRun(db, { ...active, mode: "owner_api_key" })).toBe(false);
+    expect(await listSharedProviderUsage(db, userId)).toEqual([
+      expect.objectContaining({ provider, mode: "shared", dailyRuns: 1, activeRuns: 1 }),
+    ]);
+    expect(await changeSharedProviderQuota(db, owner!.id, userId, provider, { dailyRunLimit: 1, concurrentRunLimit: null })).toBe("ok");
+    expect(await authorizeOwnerProviderRun(db, refused, true)).toBe(false);
+    expect(await setSharing(false)).toBe("changed");
+    // Turning sharing off stops the member's running Team-key run, like revoking an owner grant.
+    const [stopped] = await db.select({ stopRequestedAt: runs.stopRequestedAt }).from(runs)
+      .where(and(eq(runs.threadId, active.threadId), eq(runs.id, active.runId)));
+    expect(stopped?.stopRequestedAt).toBeInstanceOf(Date);
+    expect(await authorizeOwnerProviderRun(db, active)).toBe(false);
+    await expect(queue()).rejects.toMatchObject({ reason: "provider_unavailable" });
+    expect(await setSharing(true)).toBe("changed");
+    expect(await authorizeOwnerProviderRun(db, active)).toBe(false);
+  } finally {
+    await scratch.drop();
+    vi.unstubAllEnvs();
   }
 }, 60_000);

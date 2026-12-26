@@ -124,11 +124,13 @@ export async function hasMemberProvider(db: Db | DbTransaction, provider: Provid
 }
 
 export async function hasSharedCliAccess(db: Db | DbTransaction, scope: { userId: string; botId: string }, provider?: ProviderId) {
-  const [bot] = await db.select({ id: bots.id }).from(bots).where(and(
-    eq(bots.id, scope.botId), inArray(bots.provider, SHARED_CLI_PROVIDERS), isNull(bots.archivedAt),
-    provider ? eq(bots.provider, provider) : undefined, hasOwner(), botAccessCondition(scope.userId),
-    eq(bots.memberPrivate, false), sql`(${hasRole(scope.userId, true)} or ${hasBotGrant(scope.userId)})`,
-  ));
+  const [bot] = await db.select({ id: bots.id }).from(bots)
+    .innerJoin(hostMemberProviders, eq(hostMemberProviders.provider, bots.provider))
+    .where(and(
+      eq(bots.id, scope.botId), inArray(bots.provider, SHARED_CLI_PROVIDERS), isNull(bots.archivedAt),
+      provider ? eq(bots.provider, provider) : undefined, hasOwner(), botAccessCondition(scope.userId),
+      sql`(${bots.memberPrivate} or ${hasRole(scope.userId, true)} or ${hasBotGrant(scope.userId)})`,
+    ));
   return bot !== undefined;
 }
 

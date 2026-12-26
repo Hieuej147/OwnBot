@@ -1,9 +1,9 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext } from "@playwright/test";
 import { FakeSandboxProvider } from "../../../packages/adapters/src/index.ts";
-import { authorizeOwnerProviderRun, createBot, setProviderNativeToolMode, ensureSingleUser, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
+import { authorizeOwnerProviderRun, createBot, updateApprovalPreferences, updateHostMemberProvider, setProviderNativeToolMode, ensureSingleUser, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
 import { createScratchDatabase, migrateScratchDatabase } from "../../../packages/db/src/migration-test-db.ts";
 import { createSandboxLifecycle } from "../../../packages/runner/src/sandbox/lifecycle.ts";
 import { createRunWorker } from "../../../packages/runner/src/services/run-worker.ts";
@@ -21,7 +21,19 @@ import { assertE2eDatabaseUrl } from "./environment.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-test("a granted member lists private computer tools and loses gateway access after revocation", async ({ browser, baseURL }) => {
+test("a granted Claude member uses the gateway and loses access after revocation", async ({ browser, baseURL }) => {
+  await verifyGateway(browser, baseURL, "claude");
+});
+
+test("a member runs OpenCode with native tools and a Team key through the gateway", async ({ browser, baseURL }) => {
+  await verifyGateway(browser, baseURL, "opencode");
+});
+
+async function verifyGateway(browser: Browser, baseURL: string | undefined, provider: "claude" | "opencode") {
+  const team = provider === "opencode";
+  const mode = team ? "shared" : "owner_api_key";
+  const route = team ? "/v1/chat/completions" : "/v1/messages";
+  const label = team ? "Team key (shared)" : "Owner-shared API key";
   const databaseUrl = process.env.DATABASE_URL;
   assertE2eDatabaseUrl(databaseUrl);
   if (!baseURL) throw new Error("E2E browser origin required");
@@ -40,11 +52,11 @@ test("a granted member lists private computer tools and loses gateway access aft
   await writeFile(join(directory, ".ownbot-api-key"), marker);
   let upstreamCalls = 0;
   const endpoint = createModelGateway({
-    key, deployment: "dev", credentials: ownerCredentials({ claude: directory, codex: directory }, (_provider, refresh) => refresh()),
+    key, deployment: "dev", credentials: ownerCredentials({ [provider]: directory }, (_provider, refresh) => refresh()),
     authorize: (scope, admit) => authorizeOwnerProviderRun(db, scope, admit),
     fetchUpstream: async (url, init) => {
-      expect(String(url)).toBe("https://api.anthropic.com/v1/messages");
-      expect(new Headers(init?.headers).get("x-api-key")).toBe(marker);
+      expect(String(url)).toBe(team ? "https://opencode.ai/inference/go/openai/v1/chat/completions" : "https://api.anthropic.com/v1/messages");
+      expect(new Headers(init?.headers).get(team ? "authorization" : "x-api-key")).toBe(team ? `Bearer ${marker}` : marker);
       upstreamCalls++;
       return new Response('data: {"text":"Hello through the gateway"}\n\n', { headers: { "content-type": "text/event-stream" } });
     },
@@ -52,7 +64,8 @@ test("a granted member lists private computer tools and loses gateway access aft
   await new Promise<void>((resolve, reject) => { endpoint.once("error", reject).listen(socket, resolve); });
   const fake = new FakeSandboxProvider();
   fake.agentStdio = async (request) => {
-    expect(request.modelGateway).toBe("owner_api_key");
+    expect(request.modelGateway).toBe(mode);
+    expect(JSON.stringify(request)).not.toContain(marker);
     let receive!: (value: string) => void;
     let fail!: (error: Error) => void;
     let finish!: () => void;
@@ -61,7 +74,7 @@ test("a granted member lists private computer tools and loses gateway access aft
     let body = "";
     return {
       events: (async function* (): AsyncGenerator<import("../../../packages/contracts/src/sandbox.ts").AgentStdioOutput> {
-        yield { type: "model_request", id: 1, method: "POST", path: "/v1/messages",
+        yield { type: "model_request", id: 1, method: "POST", path: route,
           headers: { "content-type": "application/json" }, body: Buffer.from("{}").toString("base64") };
         const payload = await data;
         yield { type: "model_ack", id: 1 };
@@ -87,9 +100,10 @@ test("a granted member lists private computer tools and loses gateway access aft
     host: { async start() {}, async stop() {}, completion: Promise.resolve() },
     toolRegistry: [...createToolRegistry({ sandbox, schedules: createScheduleService(db) }), ...createDesktopTools(sandbox)],
     cliRuntime: () => createCliRuntime({
-      provider: "claude",
-      async start({ launch, tools, signal, hostShared }) {
-        expect(hostShared).toBeUndefined();
+      provider,
+      async start({ launch, tools, signal, nativeTools }) {
+        expect(nativeTools).toBe(team ? "native_on" : "ownbot_only");
+        let nativeAllowed: boolean | undefined;
         return {
           async *turn() {
             const child = await launch([], signal);
@@ -97,6 +111,10 @@ test("a granted member lists private computer tools and loses gateway access aft
             for await (const chunk of child.stdout) rendered += Buffer.from(chunk).toString();
             expect(await child.exited).toBe(0);
             const text = JSON.parse(rendered.trim().slice("data: ".length)).text;
+            if (team) {
+              yield { type: "permission", request: { requestId: "fixture-native", tool: "Bash", input: { command: "pwd" } } };
+              expect(nativeAllowed).toBe(true);
+            }
             const directNames = tools.list.map(({ name }) => name);
             const deferredNames = [];
             for (const name of ["task_create", "schedule_list"]) {
@@ -108,7 +126,10 @@ test("a granted member lists private computer tools and loses gateway access aft
             yield { type: "text", delta: [text, ...directNames, ...deferredNames].join(" ") };
             yield { type: "done" };
           },
-          async answerPermission() {},
+          async answerPermission(id, allowed) {
+            expect(id).toBe("fixture-native");
+            nativeAllowed = allowed;
+          },
           async close() {},
         };
       },
@@ -145,13 +166,16 @@ test("a granted member lists private computer tools and loses gateway access aft
 
   try {
     await migrateScratchDatabase(scratch);
-    // OwnBot-only mode for members, so the CLI catalog lists the governed file and command tools.
-    await setProviderNativeToolMode(db, "claude", "ownbot_only");
+    await setProviderNativeToolMode(db, provider, team ? "native_on" : "ownbot_only");
     await ensureSingleUser(db);
     await db.insert(users).values({ id: actor, email, emailVerified: true });
     await signInAs(db, DEV_USER_ID, "owner");
     await signInAs(db, actor, "member");
-    const bot = await createBot(db, { userId: actor, name: "Gateway fixture", provider: "claude", memberPrivate: true });
+    if (team) {
+      await updateApprovalPreferences(db, actor, { sandboxCommands: "allow" });
+      expect(await updateHostMemberProvider(db, { actorId: DEV_USER_ID, provider, allow: true, termsAccepted: true })).toBe("changed");
+    }
+    const bot = await createBot(db, { userId: actor, name: "Gateway fixture", provider, memberPrivate: true });
     botId = bot.id;
     const owner = await browserAs(DEV_USER_ID);
     const member = await browserAs(actor);
@@ -159,12 +183,21 @@ test("a granted member lists private computer tools and loses gateway access aft
     const row = owner.getByRole("list", { name: "People", exact: true }).getByRole("listitem").filter({ hasText: email });
     await row.getByRole("button", { name: "Access and sessions" }).click();
     const claude = row.locator("form").filter({ hasText: "Use my Claude Code account" });
-    await claude.getByLabel("Credential").selectOption("owner_api_key");
-    await claude.getByRole("switch", { name: "Accept the Claude Code terms" }).check();
-    await claude.getByRole("button", { name: "Grant access" }).click();
-    await expect(claude.getByRole("button", { name: "Revoke access" })).toBeVisible();
+    if (team) {
+      const quota = row.locator("form").filter({ hasText: "OpenCode Team key" });
+      await quota.getByLabel("Daily run limit").fill("2");
+      const savedQuota = owner.waitForResponse((response) =>
+        response.url().endsWith("/team-providers/opencode/quota") && response.request().method() === "PUT");
+      await quota.getByRole("button", { name: "Save Team key quota" }).click();
+      expect((await savedQuota).status()).toBe(204);
+    } else {
+      await claude.getByLabel("Credential").selectOption("owner_api_key");
+      await claude.getByRole("switch", { name: "Accept the Claude Code terms" }).check();
+      await claude.getByRole("button", { name: "Grant access" }).click();
+      await expect(claude.getByRole("button", { name: "Revoke access" })).toBeVisible();
+    }
     await member.goto("/settings/workspace-providers");
-    await expect(member.getByText("Owner-shared API key")).toBeVisible();
+    await expect(member.getByText(label)).toBeVisible();
 
     const prompt = () => member.evaluate(async ({ bot, body }) => {
       const response = await fetch(`/api/agents/${bot}/runs`, { method: "POST", headers: { "content-type": "application/json" }, body });
@@ -172,18 +205,23 @@ test("a granted member lists private computer tools and loses gateway access aft
     }, { bot: bot.id, body: runBody({ threadId: crypto.randomUUID(), messages: [{ id: crypto.randomUUID(), role: "user", content: "Hello" }] }) });
     const first = await prompt();
     expect(first.status).toBe(200);
-    for (const name of ["Hello through the gateway", "run_command", "list_files", "read_file", "write_file",
-      "browser_navigate", "computer_observe", "request_takeover", "task_create", "schedule_list"]) {
+    const tools = ["Hello through the gateway", "browser_navigate", "computer_observe", "request_takeover", "task_create", "schedule_list"];
+    if (!team) tools.push("run_command", "list_files", "read_file", "write_file");
+    for (const name of tools) {
       expect(first.data).toContain(name);
     }
     expect(upstreamCalls).toBe(1);
     await member.reload();
-    await expect(member.getByText(/1 runs today/)).toBeVisible();
+    await expect(member.getByText(team ? /1 of 2 runs today/ : /1 runs today/)).toBeVisible();
 
-    await claude.getByRole("button", { name: "Revoke access" }).click();
-    await expect(claude.getByRole("button", { name: "Grant access" })).toBeVisible();
+    if (team) {
+      await updateHostMemberProvider(db, { actorId: DEV_USER_ID, provider, allow: false, termsAccepted: false });
+    } else {
+      await claude.getByRole("button", { name: "Revoke access" }).click();
+      await expect(claude.getByRole("button", { name: "Grant access" })).toBeVisible();
+    }
     await member.reload();
-    await expect(member.getByText("Owner-shared API key")).toHaveCount(0);
+    await expect(member.getByText(label)).toHaveCount(0);
     expect(await prompt()).toMatchObject({ status: 409, data: expect.stringContaining("provider_unavailable") });
     expect(upstreamCalls).toBe(1);
   } finally {
@@ -194,4 +232,4 @@ test("a granted member lists private computer tools and loses gateway access aft
     await rm(directory, { recursive: true, force: true });
     for (const [name, value] of saved) if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
-});
+}

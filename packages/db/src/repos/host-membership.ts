@@ -6,7 +6,8 @@ import { and, desc, eq, exists, gt, isNull, lt, lte, or, sql } from "drizzle-orm
 import type { AuditTarget, BotAccessLevel, ProviderId, UserRole } from "@ownbot/contracts";
 import { mayManageHostRole, supportsSharedProvider } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, bots, desktopSessionCodes, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
+import { botComputers, bots, desktopSessionCodes, hostBotGrants, hostDeviceKeys, hostInvitations, hostMcpGrants, hostMemberProviders, mcpMemberCredentials, mcpServers, mobileSignInRequests, ownerProviderRuns, runs, schedules, sessions, tasks, threads, users, userRoles } from "../schema.ts";
+import { requestRunStop } from "./run-leases.ts";
 import { getHostOwnerId, getUserRole, isCurrentBrowserSession, isEmailRevoked, normalizeEmail, recordAuthEvent } from "./auth.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
@@ -181,7 +182,17 @@ export async function updateHostMemberProvider(db: Db, input: { actorId: string;
     if (!supportsSharedProvider(input.provider)) return "unsupported_shared_provider" as const;
     if (input.allow && !input.termsAccepted) return "provider_terms_required" as const;
     if (input.allow) await tx.insert(hostMemberProviders).values({ provider: input.provider }).onConflictDoNothing();
-    else await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
+    else {
+      await tx.delete(hostMemberProviders).where(eq(hostMemberProviders.provider, input.provider));
+      // Admitted Team-key runs stop now, as when the owner revokes a grant. Unadmitted runs are refused at admission.
+      const admitted = await tx.select({ userId: threads.userId, threadId: runs.threadId, runId: runs.id }).from(ownerProviderRuns)
+        .innerJoin(runs, and(eq(runs.threadId, ownerProviderRuns.threadId), eq(runs.id, ownerProviderRuns.runId)))
+        .innerJoin(threads, and(eq(threads.id, runs.threadId), eq(threads.userId, ownerProviderRuns.userId)))
+        .where(and(sql`${ownerProviderRuns.provider} = ${input.provider}`, eq(ownerProviderRuns.mode, "shared"), isNull(runs.stopRequestedAt),
+          sql`${runs.status} in ('queued', 'leased', 'running')`))
+        .orderBy(runs.threadId, runs.id);
+      for (const scope of admitted) await requestRunStop(tx, scope);
+    }
     await recordAuthEvent(tx, {
       type: "person.member_provider_changed", userId: input.actorId,
       target: { provider: input.provider, outcome: input.allow ? "granted" : "revoked" },

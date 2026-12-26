@@ -1,6 +1,4 @@
-import { TASK_TOOLS } from "./tasks.ts";
 import type { ProviderId } from "./providers.ts";
-import { FORGET_SECRET_TOOL, LIST_SECRETS_TOOL, REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL } from "./api-keys.ts";
 
 /** Discovery changes visibility; the named tool remains the policy, audit and effect owner. */
 export const TOOL_SEARCH = "tool_search";
@@ -40,7 +38,6 @@ export function isProviderSessionTool(provider: ProviderId, name: string, input:
 }
 
 /** The legacy Team-key catalog. Private and gateway accounts use the ordinary tool registry. */
-export const SHARED_CLI_TOOLS: readonly string[] = [...TASK_TOOLS, "ask_user", "rename_thread", REQUEST_SECRET_TOOL, SECRET_REQUEST_TOOL, LIST_SECRETS_TOOL, FORGET_SECRET_TOOL];
 
 export const OWNBOT_TOOL_NAMESPACES = ["ownbot", "ownbot_browser"] as const;
 export type OwnBotToolNamespace = (typeof OWNBOT_TOOL_NAMESPACES)[number];

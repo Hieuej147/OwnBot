@@ -1,10 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
-  OwnerGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
-  type OwnerGatewayProvider, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
+  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
+  type ModelGatewayProvider, type ModelGatewayMode, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
 } from "@ownbot/contracts";
 import {
-  claimProviderAccountWriter, getOwnerProviderGrant, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
+  claimProviderAccountWriter, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
   lockProviderAccount, personalProviderHome, updateProviderAccount,
   type Db, type DbTransaction, type ProviderAccount, type ProviderLoginFlowRecord,
 } from "@ownbot/db";
@@ -74,7 +74,7 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
   executor: ReturnType<typeof createPersonalProviderExecutor>;
   signingKey: string;
   /** The models the owner's account offers through the model gateway. */
-  ownerCatalog: (provider: OwnerGatewayProvider) => Promise<ProviderModels | undefined>;
+  ownerCatalog: (provider: ModelGatewayProvider, mode?: ModelGatewayMode) => Promise<ProviderModels | undefined>;
   now?: () => number;
 }) {
   const nonce = (flow: ProviderLoginFlowRecord) => createHmac("sha256", signingKey)
@@ -125,10 +125,12 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       const scope = { userId, provider };
       const account = await getProviderAccount(db, scope);
       if (account?.state !== "ready") {
-        // Without their own account, a member's runs use an owner grant: its models come from the gateway, as in resolveProviderAccess.
-        const gateway = OwnerGatewayProviderSchema.safeParse(provider);
-        if (!modelGatewayEnabled() || !gateway.success || !await getOwnerProviderGrant(db, userId, gateway.data)) throw hidden();
-        const models = await ownerCatalog(gateway.data).catch(() => undefined);
+        const gateway = ModelGatewayProviderSchema.safeParse(provider);
+        if (!modelGatewayEnabled() || !gateway.success) throw hidden();
+        const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
+        const grant = ownerProvider.success ? await getOwnerProviderGrant(db, userId, ownerProvider.data) : undefined;
+        if (!grant && !await hasMemberProvider(db, provider)) throw hidden();
+        const models = await ownerCatalog(gateway.data, grant?.mode ?? "shared").catch(() => undefined);
         if (!models) throw unavailable();
         return models;
       }

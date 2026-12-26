@@ -1,20 +1,20 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import type { OwnerGatewayProvider, OwnerProviderGrantBody, OwnerProviderMode, RunLease } from "@ownbot/contracts";
+import { ModelGatewayProviderSchema, OwnerGatewayProviderSchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type ModelGatewayMode, type RunLease, type SharedProviderQuota } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
-import { botComputers, botComputerSessions, bots, ownerProviderGrants, ownerProviderRuns, runs, threads } from "../schema.ts";
+import { botComputers, botComputerSessions, bots, hostMemberProviders, ownerProviderGrants, ownerProviderRuns, runs, sharedProviderQuotas, threads } from "../schema.ts";
 import { hasActorAccess } from "./actor-access.ts";
 import { getHostOwnerId, getUserRole, recordAuthEvent } from "./auth.ts";
-import { hasActiveBotAccess } from "./host-access.ts";
+import { hasActiveBotAccess, hasSharedCliAccess } from "./host-access.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { getProviderAccount } from "./provider-accounts.ts";
 import { requestRunStop } from "./run-leases.ts";
 
 export type OwnerProviderRunScope = RunLease & {
-  botId: string; provider: OwnerGatewayProvider; mode: OwnerProviderMode; credentialRevision: string;
+  botId: string; provider: ModelGatewayProvider; mode: ModelGatewayMode; credentialRevision: string;
   generation: number; computerFence: number; sessionId: string;
 };
 
-async function lockGrant(tx: DbTransaction, userId: string, provider: OwnerGatewayProvider) {
+async function lockGrant(tx: DbTransaction, userId: string, provider: ModelGatewayProvider) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"ownbot.owner-provider:" + userId + ":" + provider}, 0))`);
 }
 
@@ -27,14 +27,16 @@ export async function getOwnerProviderGrant(db: Db | DbTransaction, userId: stri
   return grant;
 }
 
-export async function verifyOwnerProviderAdmission(tx: DbTransaction, userId: string, provider: OwnerGatewayProvider, botId: string) {
+export async function verifyOwnerProviderAdmission(tx: DbTransaction, userId: string, provider: ModelGatewayProvider, botId: string) {
   if (await getHostOwnerId(tx) === userId) return true;
   const [privateBot] = await tx.select({ id: bots.id }).from(bots).where(and(
     eq(bots.id, botId), eq(bots.userId, userId), eq(bots.memberPrivate, true), eq(bots.provider, provider),
   ));
   if (privateBot && (await getProviderAccount(tx, { userId, provider }))?.state === "ready") return true;
   await lockGrant(tx, userId, provider);
-  return Boolean(await getOwnerProviderGrant(tx, userId, provider));
+  const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
+  if (ownerProvider.success && await getOwnerProviderGrant(tx, userId, ownerProvider.data)) return true;
+  return hasSharedCliAccess(tx, { userId, botId }, provider);
 }
 
 export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody) {
@@ -73,14 +75,20 @@ export async function changeOwnerProviderGrant(db: Db, ownerId: string, userId: 
   });
 }
 
-async function providerUsage(db: Db | DbTransaction, userId: string, provider: OwnerGatewayProvider) {
+async function providerUsage(db: Db | DbTransaction, ownerId: string, userId: string, provider: ModelGatewayProvider, mode: ModelGatewayMode) {
   const [row] = await db.execute<{ dailyRuns: number; activeRuns: number; resetsAt: string }>(sql`
     select
       (select count(*)::int from audit_events a
        where a.user_id = ${userId} and a.event_type = 'provider.owner_credential_used'
-         and a.target->>'provider' = ${provider} and a.created_at >= date_trunc('day', now(), 'UTC')) as "dailyRuns",
+         and a.target->>'provider' = ${provider}
+         and ${mode === "shared" ? sql`a.target->>'ownerProviderMode' = 'shared' and a.target->>'ownerId' = ${ownerId}`
+           : sql`a.target->>'ownerProviderMode' in ('owner_api_key', 'owner_subscription')`}
+         and a.created_at >= date_trunc('day', now(), 'UTC')) as "dailyRuns",
       (select count(*)::int from owner_provider_runs p join runs r on r.thread_id = p.thread_id and r.id = p.run_id
-       where p.user_id = ${userId} and p.provider = ${provider} and r.status = 'running'
+       where p.user_id = ${userId} and p.provider = ${provider}
+         and ${mode === "shared" ? sql`p.mode = 'shared' and p.owner_id = ${ownerId}`
+           : sql`p.mode in ('owner_api_key', 'owner_subscription')`}
+         and r.status = 'running'
          and r.stop_requested_at is null and r.lease_until > clock_timestamp()) as "activeRuns",
       ((date_trunc('day', now() at time zone 'UTC') + interval '1 day') at time zone 'UTC')::text as "resetsAt"
   `);
@@ -92,8 +100,50 @@ export async function listOwnerProviderUsage(db: Db, userId: string) {
   if (!ownerId) return [];
   const grants = await db.select().from(ownerProviderGrants).where(and(eq(ownerProviderGrants.ownerId, ownerId), eq(ownerProviderGrants.userId, userId)));
   return Promise.all(grants.map(async ({ provider, mode, dailyRunLimit, concurrentRunLimit }) => ({
-    provider, mode, dailyRunLimit, concurrentRunLimit, ...await providerUsage(db, userId, provider),
+    provider, mode, dailyRunLimit, concurrentRunLimit, ...await providerUsage(db, ownerId, userId, provider, mode),
   })));
+}
+
+async function sharedQuota(db: Db | DbTransaction, ownerId: string, userId: string, provider: ModelGatewayProvider) {
+  const [quota] = await db.select().from(sharedProviderQuotas).where(and(
+    eq(sharedProviderQuotas.ownerId, ownerId), eq(sharedProviderQuotas.userId, userId), eq(sharedProviderQuotas.provider, provider),
+  ));
+  return quota;
+}
+
+export async function listSharedProviderUsage(db: Db, userId: string, showAll = false) {
+  const ownerId = await getHostOwnerId(db);
+  if (!ownerId) return [];
+  const providers = await db.select({
+    provider: hostMemberProviders.provider,
+    dailyRunLimit: sharedProviderQuotas.dailyRunLimit,
+    concurrentRunLimit: sharedProviderQuotas.concurrentRunLimit,
+  }).from(hostMemberProviders).leftJoin(sharedProviderQuotas, and(eq(sharedProviderQuotas.ownerId, ownerId),
+    eq(sharedProviderQuotas.userId, userId), eq(sharedProviderQuotas.provider, hostMemberProviders.provider)));
+  return Promise.all(providers.flatMap(({ provider, dailyRunLimit, concurrentRunLimit }) => {
+    const parsed = ModelGatewayProviderSchema.safeParse(provider);
+    if (!parsed.success || (!showAll && dailyRunLimit === null && concurrentRunLimit === null)) return [];
+    return [providerUsage(db, ownerId, userId, parsed.data, "shared").then((usage) => ({
+      provider: parsed.data, mode: "shared" as const, dailyRunLimit, concurrentRunLimit, ...usage,
+    }))];
+  }));
+}
+
+export async function changeSharedProviderQuota(db: Db, ownerId: string, userId: string, provider: ModelGatewayProvider, quota: SharedProviderQuota) {
+  return db.transaction(async (tx) => {
+    if (await getHostOwnerId(tx) !== ownerId) return "forbidden";
+    await lockGrant(tx, userId, provider);
+    const role = await getUserRole(tx, userId);
+    const [enabled] = await tx.select().from(hostMemberProviders).where(eq(hostMemberProviders.provider, provider)).for("share");
+    if (!role || role === "owner" || !enabled || !await hasActorAccess(tx, userId)) return "not_found";
+    await tx.insert(sharedProviderQuotas).values({ ownerId, userId, provider, ...quota }).onConflictDoUpdate({
+      target: [sharedProviderQuotas.ownerId, sharedProviderQuotas.userId, sharedProviderQuotas.provider], set: quota,
+    });
+    await recordAuthEvent(tx, { type: "person.member_provider_changed", userId: ownerId, personId: userId, target: {
+      provider, ownerProviderMode: "shared", dailyRunLimit: String(quota.dailyRunLimit), concurrentRunLimit: String(quota.concurrentRunLimit),
+    } });
+    return "ok";
+  });
 }
 
 async function currentComputerSession(db: Db | DbTransaction, scope: OwnerProviderRunScope, probe = false) {
@@ -110,8 +160,16 @@ async function currentComputerSession(db: Db | DbTransaction, scope: OwnerProvid
 }
 
 export async function authorizeOwnerProviderProbe(db: Db, scope: OwnerProviderRunScope) {
-  return await getHostOwnerId(db) === scope.userId && await hasActorAccess(db, scope.userId) &&
-    await hasActiveBotAccess(db, scope) && await currentComputerSession(db, scope, true);
+  const ownerId = await getHostOwnerId(db);
+  if (!ownerId || !await hasActorAccess(db, scope.userId) || !await currentComputerSession(db, scope, true)) return false;
+  if (scope.mode !== "shared") return ownerId === scope.userId && await hasActiveBotAccess(db, scope);
+  const [thread] = await db.select({ id: threads.id }).from(threads).where(and(
+    eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(threads.botId, scope.botId),
+  ));
+  if (!thread || !await hasSharedCliAccess(db, scope, scope.provider)) return false;
+  // Probes have no durable run reservation. Quota-limited members need an admitted run.
+  const quota = await sharedQuota(db, ownerId, scope.userId, scope.provider);
+  return !quota?.dailyRunLimit && !quota?.concurrentRunLimit;
 }
 
 async function currentRun(db: Db | DbTransaction, scope: OwnerProviderRunScope) {
@@ -136,28 +194,40 @@ export async function authorizeOwnerProviderRun(db: Db, scope: OwnerProviderRunS
     const run = await currentRun(tx, scope);
     if (!run || !await hasActorAccess(tx, scope.userId) || !await hasActiveBotAccess(tx, scope) ||
         !await currentComputerSession(tx, scope)) return false;
-    const own = await getHostOwnerId(tx) === scope.userId;
-    const grant = own ? undefined : await getOwnerProviderGrant(tx, scope.userId, scope.provider);
-    if (!own && (!grant || grant.mode !== scope.mode || run.createdAt < grant.grantedAt)) return false;
+    const ownerId = await getHostOwnerId(tx);
+    const shared = scope.mode === "shared";
+    const own = ownerId === scope.userId;
+    const ownerProvider = OwnerGatewayProviderSchema.safeParse(scope.provider);
+    const grant = !shared && !own && ownerProvider.success ? await getOwnerProviderGrant(tx, scope.userId, ownerProvider.data) : undefined;
+    if (shared) {
+      const [enabled] = await tx.select({ provider: hostMemberProviders.provider }).from(hostMemberProviders).where(and(
+        eq(hostMemberProviders.provider, scope.provider),
+        // Compare the current enablement with the run timestamp at Postgres precision.
+        sql`${hostMemberProviders.enabledAt} <= (select ${runs.createdAt} from ${runs}
+          where ${runs.id} = ${scope.runId} and ${runs.threadId} = ${scope.threadId})`,
+      )).for("share");
+      if (!ownerId || !enabled || !await hasSharedCliAccess(tx, scope, scope.provider)) return false;
+    } else if (!ownerProvider.success || (!own && (!grant || grant.mode !== scope.mode || run.createdAt < grant.grantedAt))) return false;
     const revision = grant?.revision ?? null;
     const prior = await reservation(tx, scope);
-    if (prior) return prior.provider === scope.provider && prior.mode === scope.mode &&
+    if (prior) return prior.provider === scope.provider && prior.mode === scope.mode && (!shared || prior.ownerId === ownerId) &&
       prior.grantRevision === revision && prior.credentialRevision === scope.credentialRevision;
     if (!admit) return false;
-    if (grant?.dailyRunLimit || grant?.concurrentRunLimit) {
-      const usage = await providerUsage(tx, scope.userId, scope.provider);
-      if ((grant.dailyRunLimit && usage.dailyRuns >= grant.dailyRunLimit) ||
-          (grant.concurrentRunLimit && usage.activeRuns >= grant.concurrentRunLimit)) return false;
+    const quota = shared && ownerId ? await sharedQuota(tx, ownerId, scope.userId, scope.provider) : grant;
+    if (ownerId && (quota?.dailyRunLimit || quota?.concurrentRunLimit)) {
+      const usage = await providerUsage(tx, ownerId, scope.userId, scope.provider, scope.mode);
+      if ((quota.dailyRunLimit && usage.dailyRuns >= quota.dailyRunLimit) ||
+          (quota.concurrentRunLimit && usage.activeRuns >= quota.concurrentRunLimit)) return false;
     }
     await tx.insert(ownerProviderRuns).values({
-      userId: scope.userId, threadId: scope.threadId, runId: scope.runId, provider: scope.provider, mode: scope.mode,
+      ownerId, userId: scope.userId, threadId: scope.threadId, runId: scope.runId, provider: scope.provider, mode: scope.mode,
       grantRevision: revision, credentialRevision: scope.credentialRevision,
     });
     await insertAuditEvent(tx, {
       userId: scope.userId, botId: scope.botId, threadId: scope.threadId, runId: scope.runId, initiatorKind: "system",
       eventType: "provider.owner_credential_used", action: "provider.owner_credential_used", intent: "fetch",
       decision: "allow", decisionSource: "configuration", carriedOut: true, target: {
-        provider: scope.provider, ownerProviderMode: scope.mode, credentialRevision: scope.credentialRevision,
+        provider: scope.provider, ownerProviderMode: scope.mode, ...(shared && ownerId ? { ownerId } : {}), credentialRevision: scope.credentialRevision,
       },
     });
     return true;

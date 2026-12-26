@@ -15,43 +15,6 @@ import { fakeAcp } from "./fixtures/provider-fakes/acp.mjs";
 
 const acp = PROVIDER_SESSIONS.opencode!;
 
-test.each([true, false])("shared OpenCode requires its locked mode before a prompt (mode available: %s)", async (hasMode) => {
-  const messages: { method?: string; params?: unknown }[] = [];
-  const signal = new AbortController().signal;
-  const launch = vi.fn(async () => ({
-    ...memoryProviderProcess((send) => (message) => {
-      messages.push(message);
-      if (message.id == null) return;
-      const mode = (currentValue: string) => ({
-        id: "mode", name: "Mode", category: "mode", type: "select", currentValue,
-        options: [{ value: "build", name: "Build" }, { value: "ownbot-shared", name: "Shared" }],
-      });
-      const result = message.method === "initialize" ? { protocolVersion: 1, agentCapabilities: { loadSession: true } }
-        : message.method === "session/new" ? { sessionId: "new", configOptions: hasMode ? [mode("build")] : [] }
-        : message.method === "session/set_config_option" ? { configOptions: [mode("ownbot-shared")] }
-        : { stopReason: "end_turn" };
-      send({ jsonrpc: "2.0", id: message.id, result });
-    }),
-    relay: { url: "http://127.0.0.1:12345/mcp", token: "fixture-token" },
-  }));
-  const started = acp({ launch, signal, hostShared: true, sessionId: "old", tools: recordingTools() });
-  if (!hasMode) {
-    await expect(started).rejects.toThrow("did not report a mode");
-    expect(messages.some(({ method }) => method === "session/prompt")).toBe(false);
-    return;
-  }
-  const session = await started;
-  try {
-    for await (const _event of session.turn({ text: "Hello", signal })) { /* drained */ }
-    expect(launch).toHaveBeenCalledExactlyOnceWith(["acp"], signal, { relay: true });
-    expect(messages.map(({ method }) => method)).toEqual(["initialize", "session/new", "session/set_config_option", "session/prompt"]);
-    expect(messages[1]?.params).toMatchObject({ mcpServers: [{ type: "http", name: "ownbot" }] });
-    expect(messages[2]?.params).toMatchObject({ configId: "mode", value: "ownbot-shared" });
-  } finally {
-    await session.close();
-  }
-});
-
 test("Grok restores the asking mode on a loaded ACP session", async () => {
   const messages: { method?: string; params?: unknown }[] = [];
   const signal = new AbortController().signal;

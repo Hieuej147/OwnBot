@@ -1,5 +1,6 @@
 import { chmod, lstat, unlink } from "node:fs/promises";
 import { connect } from "node:net";
+import { ModelGatewayProviderSchema } from "@ownbot/contracts";
 import { createDb, authorizeOwnerProviderRun, authorizeOwnerProviderProbe, withOwnerProviderRefreshLease } from "@ownbot/db";
 import { modelGatewaySettings } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -10,7 +11,7 @@ async function main() {
   const settings = modelGatewaySettings();
   if (!settings) throw new Error("Model gateway is disabled");
   const { db, close } = createDb();
-  const credentials = ownerCredentials({ claude: "/credentials/claude", codex: "/credentials/codex" },
+  const credentials = ownerCredentials(Object.fromEntries(ModelGatewayProviderSchema.options.map((provider) => [provider, `/credentials/${provider}`])),
     (provider, refresh) => withOwnerProviderRefreshLease(db, provider, refresh));
   const server = createModelGateway({
     ...settings, credentials, authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),

@@ -151,7 +151,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
       }
       const permission = async (tool: string, input: unknown, id: string, requestSignal: AbortSignal, cwd?: string) => {
         const stop = AbortSignal.any([requestSignal, signal, abort.signal, turnFinished.signal]);
-        if (stop.aborted || start.noTools || start.hostShared || start.nativeTools === "ownbot_only" || manual || hiddenClaudeTool(tool, input)) return { allowed: false };
+        if (stop.aborted || start.noTools || start.nativeTools === "ownbot_only" || manual || hiddenClaudeTool(tool, input)) return { allowed: false };
         const existing = nativePermissions.get(id);
         // The SDK may ask after PreToolUse. Reuse the same decision only for the exact call.
         if (existing) {
@@ -167,7 +167,6 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
       };
       const canUseTool: CanUseTool = async (toolName, input, { signal: toolSignal, toolUseID }) => {
         if (isOwnBotMcpTool(toolName)) return { behavior: "allow", updatedInput: input };
-        if (start.hostShared) return { behavior: "deny", message: "Native tools are unavailable on this shared provider account." };
         if (toolName === CLAUDE_QUESTION_TOOL) {
           if (manual || start.noTools) return { behavior: "deny", message: "Questions are unavailable in this turn." };
           const questionSignal = AbortSignal.any([toolSignal, signal, abort.signal, turnFinished.signal]);
@@ -186,7 +185,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
           : { behavior: "deny", message: denialMessage ?? "The person or a rule did not allow this." };
       };
       const blocked = new Set<string>();
-      const skills = start.noTools || start.hostShared || start.nativeTools === "ownbot_only" ? [] : (start.pluginSkillSlugs ?? []).map((slug) => `${CLAUDE_SKILL_PLUGIN_NAME}:${slug}`);
+      const skills = start.noTools || start.nativeTools === "ownbot_only" ? [] : (start.pluginSkillSlugs ?? []).map((slug) => `${CLAUDE_SKILL_PLUGIN_NAME}:${slug}`);
       let processFailure: unknown;
       const options: Options = {
         abortController: abort,
@@ -201,8 +200,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
         permissionMode: "default",
         includePartialMessages: true,
         canUseTool,
-        ...(start.hostShared ? { tools: [], persistSession: false }
-          : start.nativeTools === "ownbot_only" ? { tools: [CLAUDE_QUESTION_TOOL] } : {}),
+        ...(start.nativeTools === "ownbot_only" ? { tools: [CLAUDE_QUESTION_TOOL] } : {}),
         ...(start.noTools ? { tools: [], persistSession: false } : {
           disallowedTools: [...CLAUDE_HIDDEN_TOOLS],
           hooks: { PreToolUse: [{ timeout: CLI_APPROVAL_WAIT_SECONDS + 30, hooks: [async (input, _id, { signal: hookSignal }) => {
@@ -226,7 +224,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
         ...(start.thinkingLevel ? { effort: EFFORT[start.thinkingLevel] } : {}),
         // Adaptive thinking omits the thinking text unless asked: the chat showed an empty "Thought for…".
         thinking: { type: "adaptive", display: "summarized" },
-        ...(start.sessionId && !start.hostShared ? { resume: start.sessionId } : {}),
+        ...(start.sessionId ? { resume: start.sessionId } : {}),
       };
       const pump = (async () => {
         try {

@@ -8,11 +8,12 @@ import { ownerUsageText } from "./owner-provider-usage.ts";
 export function personalProviderRow(provider: WorkspaceProvider, flowState?: "connecting" | "ready" | "failed") {
   const connected = provider.personal === "ready" || flowState === "ready";
   const connecting = flowState === "connecting";
-  const granted = !connected && !connecting && (provider.access === "owner_subscription" || provider.access === "owner_api_key");
+  const granted = !connected && !connecting && (provider.access === "owner_subscription" || provider.access === "owner_api_key" || provider.access === "shared");
+  const usage = provider.access === "shared" ? provider.sharedUsage : provider.ownerUsage;
   return {
     connected, connecting, granted,
     status: connected ? "Signed in" : connecting ? "Signing in" : granted ? WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access] : "Signed out",
     connectLabel: provider.personal === "connecting" ? "Resume sign-in" : granted ? "Use my own account" : "Connect account",
-    usage: granted && provider.ownerUsage ? ownerUsageText(provider.ownerUsage) : undefined,
+    usage: granted && usage ? ownerUsageText(usage) : undefined,
   };
 }

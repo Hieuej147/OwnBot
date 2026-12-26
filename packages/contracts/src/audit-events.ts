@@ -199,6 +199,7 @@ export const AuditTargetSchema = z
     serverRevision: auditTargetValue.optional(),
     credentialRevision: auditTargetValue.optional(),
     ownerProviderMode: auditTargetValue.optional(),
+    ownerId: auditTargetValue.optional(),
     termsVersion: auditTargetValue.optional(),
     dailyRunLimit: auditTargetValue.optional(),
     concurrentRunLimit: auditTargetValue.optional(),

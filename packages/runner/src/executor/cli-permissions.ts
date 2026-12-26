@@ -1,13 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, PROVIDER_PERMISSION_MAX_BYTES, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
+import { AgentStdioError, ProviderTurnError, CLI_APPROVAL_WAIT_SECONDS, PROVIDER_PERMISSION_MAX_BYTES, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { checkWebUrl, webHost } from "@ownbot/adapters";
 import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type ProviderNativeToolMode, type RunLease } from "@ownbot/contracts";
 import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApproval, createCliQuestion, insertAuditEvent, settleInterruptInTransaction, transitionEffect, withRunLease, type Db, type DbTransaction } from "@ownbot/db";
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
-import { OwnerGatewayProviderSchema, type OwnerProviderMode } from "@ownbot/contracts";
+import { ModelGatewayProviderSchema, type ModelGatewayMode } from "@ownbot/contracts";
 import { openModelGateway } from "./model-gateway.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
@@ -204,7 +204,7 @@ export function cliPermissions(options: RunPermissionContext & {
   waitForComputer?: () => () => void;
   onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean; modelGateway?: OwnerProviderMode | "auto" };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewayMode | "auto" };
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -326,7 +326,7 @@ class NativePathRefusedError extends Error {}
 export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady, modelGatewayProbe = false }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean; modelGateway?: OwnerProviderMode | "auto" };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewayMode | "auto" };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;
@@ -356,7 +356,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs, runLease: lease, lane, hostShared: sandbox.hostShared, ownSignIn: sandbox.ownSignIn, hostAccount: sandbox.hostAccount,
+          skills, agentVersion, waitMs, runLease: lease, lane, ownSignIn: sandbox.ownSignIn, hostAccount: sandbox.hostAccount,
           modelGateway: Boolean(sandbox.modelGateway),
           onProvisioned(ensureMs, fresh) {
             if (timings && timings.ensureMs === undefined) {
@@ -372,7 +372,6 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
           onComputerReady?.();
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
-          await markWorkspacePending();
           const report = (error: unknown) => {
             if (context.signal.aborted || !(error instanceof AgentStdioError || error instanceof SandboxRequestError)) return;
             const detail = error instanceof AgentStdioError ? error.detail : undefined;
@@ -389,16 +388,20 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             const mode = sandbox.modelGateway;
             const inference = mode && await (async () => {
               if (!lease && !modelGatewayProbe) throw new SandboxUnavailableError();
-              return openModelGateway(OwnerGatewayProviderSchema.parse(sandbox.provider), mode, {
+              return openModelGateway(ModelGatewayProviderSchema.parse(sandbox.provider), mode, {
                 ...(lease ?? { userId: scope.userId, threadId: scope.threadId, runId: scope.runId,
                   owner: scope.userId, fence: context.authority.fence }),
                 botId: scope.botId, generation: computer.generation, computerFence: context.authority.fence,
                 sessionId: context.authority.sessionId ?? context.authority.operationId,
-              }, context.signal, modelGatewayProbe);
+              }, context.signal, modelGatewayProbe).catch(() => {
+                context.signal.throwIfAborted();
+                throw new ProviderTurnError("unavailable", "Model gateway admission refused");
+              });
             })();
+            await markWorkspacePending();
             const stdio = await provider.openAgentStdio(computer, {
               profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}),
-              ...(inference ? { modelGateway: inference.mode } : {}),
+              ...(inference ? { modelGateway: inference.mode, ...(inference.piBackend ? { piBackend: inference.piBackend } : {}) } : {}),
             }, permit, context);
             keepAgentAlive?.(stdio);
             const process = await openProviderProcess(stdio, relay, inference ? inference.forward : undefined);
@@ -415,7 +418,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             report(exit.failure);
           } catch (error) {
             if (!opened && error instanceof SandboxRequestError && error.code === "busy") throw new ComputerLaunchBusy();
-            markUnconfirmed();
+            if (!(error instanceof ProviderTurnError)) markUnconfirmed();
             report(error);
             throw error;
           }

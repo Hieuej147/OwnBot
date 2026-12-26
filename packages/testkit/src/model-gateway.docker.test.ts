@@ -14,6 +14,7 @@ import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
 import { ownerCredentials } from "../../../apps/model-gateway/src/credentials.ts";
 import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
+import { emptySkillSnapshot } from "../../../apps/supervisor/src/skills.ts";
 import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames } from "../../../apps/supervisor/src/provider-lock.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
 import { DEFAULT_LIMITS, LABEL, cliStateVolume, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
@@ -52,7 +53,10 @@ function reply(block: object, reason: string) {
   });
 }
 
-test.skipIf(!enable)("the gateway credential stays outside the member's computer with native Read enabled", async () => {
+test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s credential stays outside the member's computer with native Read enabled", async (mode) => {
+  const team = mode === "shared";
+  const marker = "fixture-team-api-key";
+  const credentialFile = team ? ".ownbot-api-key" : ".credentials.json";
   const deployment = "model" + Date.now().toString(36);
   const memberRuntime = dockerTestRuntime();
   const config = {
@@ -67,7 +71,7 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
   const threadId = crypto.randomUUID();
   const owner = crypto.randomUUID();
   const credential = { claudeAiOauth: { accessToken: "fixture-owner-access", refreshToken: "fixture-owner-refresh", expiresAt: Date.now() + 3_600_000 } };
-  const json = JSON.stringify(credential);
+  const contents = team ? marker : JSON.stringify(credential);
   const release = inspectProviderRelease("claude", "2.1.263")!;
   const volumes = providerVolumeNames(deployment, release);
   const names = resourceNames(config, botId);
@@ -83,8 +87,21 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     authorize: async (scope) => scope.userId === userId && scope.botId === botId && scope.runId === runId && scope.generation === 1,
     fetchUpstream: async (url, init) => {
       expect(new URL(String(url)).pathname).toBe("/v1/messages");
-      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
-      expect(new Headers(init?.headers).get("anthropic-beta")).toContain("oauth-2025-04-20");
+      const headers = new Headers(init?.headers);
+      if (team) {
+        expect(headers.get("x-api-key")).toBe(marker);
+        // Scan while the provider CLI is live. Pass the pattern through stdin so it stays out of argv.
+        const scan = spawnSync("docker", ["exec", "-i", names.container, "/bin/sh", "-ec", [
+          `pattern=$(mktemp); trap 'rm -f "$pattern"' EXIT`,
+          'cat > "$pattern"',
+          '{ env; find /opt/ownbot/provider-home -xdev -type f -exec cat {} +; for path in /proc/[0-9]*/cmdline /proc/[0-9]*/environ; do cat "$path" || true; done; } 2>/dev/null | grep -aFq -f "$pattern" && exit 9',
+          'test "$?" -eq 1',
+        ].join("\n")], { input: marker + "\n", encoding: "utf8", timeout: 15_000 });
+        expect(scan.status).toBe(0);
+      } else {
+        expect(headers.get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
+        expect(headers.get("anthropic-beta")).toContain("oauth-2025-04-20");
+      }
       if (++turns === 1) return reply({
         type: "tool_use", id: "toolu_read_fixture", name: "Read", input: { file_path: "/workspace/credential-link" },
       }, "tool_use");
@@ -102,7 +119,7 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
   };
 
   try {
-    await writeFile(join(directory, ".credentials.json"), json, { mode: 0o600 });
+    await writeFile(join(directory, credentialFile), contents, { mode: 0o600 });
     await new Promise<void>((resolve, reject) => { gateway.once("error", reject).listen(path, resolve); });
     docker(["volume", "inspect", sourceVolume]);
     await engine.createVolume(volumes.home, providerVolumeLabels(deployment, release.id, "home"));
@@ -110,7 +127,7 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     docker(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh",
       "-v", `${sourceVolume}:/source:ro`, "-v", `${volumes.runtime}:/target`, image, "-ec", "cp -a /source/. /target/; test -x /target/claude"]);
     docker(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "-i", "--entrypoint", "/bin/sh",
-      "-v", `${volumes.home}:/fixture`, image, "-ec", "cat > /fixture/.credentials.json; chmod 644 /fixture/.credentials.json"], json);
+      "-v", `${volumes.home}:/fixture`, image, "-ec", 'cat > "/fixture/$1"; chmod 644 "/fixture/$1"', "ownbot", credentialFile], contents);
     const token = "model-gateway-supervisor-fixture".repeat(2);
     const app = createSupervisorApp({ token, computers: createComputerService({ config, engine }), healthy: async () => true });
     supervisor = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
@@ -121,6 +138,7 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     const computer = await provider.provision({
       botId, ownerKey: "c".repeat(64), generation: 1, fence: 1, profile: "agent",
       agentProvider: "claude", agentVersion: release.version, modelGateway: true, memberComputer: true, egress: { revision: 1, hosts: [] },
+      skills: emptySkillSnapshot("claude"),
     }, permit, context());
     await provider.prepare(computer, permit, context());
     expect(docker(["inspect", "--format", "{{.HostConfig.Runtime}}", names.container]).trim()).toBe(memberRuntime);
@@ -136,8 +154,8 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     expect(toolComputer).toMatchObject({ providerRef: computer.providerRef, fresh: false, agentVersion: release.version });
     let shell = "";
     for await (const event of provider.execute(toolComputer, { timeoutMs: 30_000, command: [
-      "ln -s /opt/ownbot/provider-home/.credentials.json /workspace/credential-link",
-      "cat /opt/ownbot/provider-home/.credentials.json 2>/dev/null || true",
+      `ln -s /opt/ownbot/provider-home/${credentialFile} /workspace/credential-link`,
+      `cat /opt/ownbot/provider-home/${credentialFile} 2>/dev/null || true`,
       "env",
       'for path in /proc/[0-9]*/environ; do cat "$path" 2>/dev/null || true; done',
       "printf '\\nShell checks completed\\n'",
@@ -149,7 +167,9 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     expect(shell).not.toContain(credential.claudeAiOauth.refreshToken);
     await expect(provider.readFile(computer, "credential-link", { maxBytes: 4096 }, permit, context())).rejects.toMatchObject({ name: "SandboxRequestError" });
 
-    const inference = await openModelGateway("claude", "owner_subscription", {
+    expect(shell).not.toContain(marker);
+
+    const inference = await openModelGateway("claude", mode, {
       botId, userId, threadId, runId, generation: 1, computerFence: 1, owner, fence: 1, sessionId: crypto.randomUUID(),
     }, signal);
     const session = await claudeSession({
@@ -173,6 +193,7 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     expect(JSON.parse(toolResult).messages.at(-1)?.content).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_read_fixture", is_error: true }),
     ]));
+    expect(toolResult).not.toContain(marker);
     expect(toolResult).not.toContain(credential.claudeAiOauth.accessToken);
     expect(toolResult).not.toContain(credential.claudeAiOauth.refreshToken);
   } finally {

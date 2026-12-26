@@ -18,7 +18,7 @@ export function supportsOwnBotOnly(provider: ProviderId): boolean {
     provider === "inception" || provider === "deepseek" || provider === "openrouter";
 }
 
-export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use their own sign-in or your shared account; your own runs keep the provider's tools. Native calls the provider runs on its own lack per-call approval and may not appear in the OwnBot audit, so runs that require per-call enforcement use OwnBot tools only. Claude checks each native call with OwnBot and keeps its tools.";
+export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use a personal sign-in, a Team key, or your shared account. Your own runs keep the provider's tools. Native calls the provider runs on its own lack per-call approval and may not appear in the OwnBot audit, so runs that require per-call enforcement use OwnBot tools only. Claude checks each native call with OwnBot and keeps its tools.";
 export const OWNBOT_ONLY_UNAVAILABLE_NOTICE = "This provider cannot currently run in OwnBot-only mode.";
 
 // Custom ACP uses a separate connection and has no managed sign-in or provider home.
@@ -32,8 +32,7 @@ export interface SharedProviderAccess {
 
 /**
  * Whether members can use a provider through the host. A shared provider runs only on the API key the
- * owner saved for Team use, never the owner's own sign-in, and with every native tool off, so the
- * governed OwnBot tools are all it has. A null entry keeps the provider private.
+ * owner saved for Team use. The model gateway keeps that key outside the member's computer.
  */
 export const SHARED_PROVIDER_ACCESS: Readonly<Record<ProviderId, SharedProviderAccess | null>> = {
   claude: { key: "Anthropic API key", terms: "Anthropic’s API terms apply to shared Claude Code usage." },
@@ -48,15 +47,12 @@ export const SHARED_PROVIDER_ACCESS: Readonly<Record<ProviderId, SharedProviderA
   muse: null,
 };
 
-/** These adapters can run with native tools disabled while keeping OwnBot's governed MCP bridge. */
+/** Providers with Team API-key support. */
 export const SHARED_CLI_PROVIDERS: readonly ProviderId[] = ProviderIdSchema.options.filter((id) => SHARED_PROVIDER_ACCESS[id] !== null);
 
 export function supportsSharedProvider(provider: ProviderId): boolean {
   return SHARED_PROVIDER_ACCESS[provider] !== null;
 }
-
-/** ACP mode configured in the isolated OpenCode Team home. */
-export const OPENCODE_SHARED_MODE = "ownbot-shared";
 
 /** Whether OwnBot can enforce approval for every native tool of the managed CLI. */
 export const PROVIDER_NATIVE_APPROVALS: Readonly<Record<ProviderId, "enforced" | "cli-controlled">> = {
@@ -116,30 +112,75 @@ export const OwnerGatewayProviderSchema = z.enum(["claude", "codex"]);
 export type OwnerGatewayProvider = z.infer<typeof OwnerGatewayProviderSchema>;
 export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_key"]);
 export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
+export const ModelGatewayProviderSchema = z.enum(["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"]);
+export type ModelGatewayProvider = z.infer<typeof ModelGatewayProviderSchema>;
+export const ModelGatewayModeSchema = z.enum([...OwnerProviderModeSchema.options, "shared"]);
+export type ModelGatewayMode = z.infer<typeof ModelGatewayModeSchema>;
+
+// Only these Pi backends have gateway routes. The named key and its value stay on the host.
+export const PI_GATEWAY_BACKENDS = {
+  ANTHROPIC_API_KEY: "anthropic",
+  OPENAI_API_KEY: "openai",
+  DEEPSEEK_API_KEY: "deepseek",
+  OPENROUTER_API_KEY: "openrouter",
+  MISTRAL_API_KEY: "mistral",
+  GROQ_API_KEY: "groq",
+  CEREBRAS_API_KEY: "cerebras",
+  XAI_API_KEY: "xai",
+  TOGETHER_API_KEY: "together",
+  FIREWORKS_API_KEY: "fireworks",
+} as const;
+export type PiGatewayBackend = (typeof PI_GATEWAY_BACKENDS)[keyof typeof PI_GATEWAY_BACKENDS];
+const piGatewayBackends: ReadonlySet<unknown> = new Set(Object.values(PI_GATEWAY_BACKENDS));
+export const PiGatewayBackendSchema = z.custom<PiGatewayBackend>((value) => piGatewayBackends.has(value));
+export function piGatewayBackend(name: string): PiGatewayBackend | undefined {
+  return Object.hasOwn(PI_GATEWAY_BACKENDS, name) ? PI_GATEWAY_BACKENDS[name as keyof typeof PI_GATEWAY_BACKENDS] : undefined;
+}
+
+const inceptionModel = (id: string, name: string, contextWindow: number, maxTokens: number) => ({
+  id, name, reasoning: true, input: ["text"], contextWindow, maxTokens,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+});
+// The pinned Pi runtime has no built-in Inception catalog.
+export const INCEPTION_MODELS = [inceptionModel("mercury-3", "Mercury 3", 1_000_000, 131_072),
+  inceptionModel("mercury-2", "Mercury 2", 128_000, 50_000)];
+
 export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
 export const OWNER_PROVIDER_TERMS_VERSION = 1;
 export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
   const company = provider === "claude" ? "Anthropic" : "OpenAI";
   return `I have reviewed ${company}’s terms and accept responsibility for this member’s use, charges, and any restrictions on my account.`;
 }
-const OwnerProviderQuota = {
+const ProviderQuota = {
   dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
   concurrentRunLimit: z.number().int().min(1).max(100).nullable(),
 };
 export const OwnerProviderGrantBodySchema = z.object({
   mode: OwnerProviderModeSchema,
   termsVersion: z.literal(OWNER_PROVIDER_TERMS_VERSION),
-  dailyRunLimit: OwnerProviderQuota.dailyRunLimit.optional(),
-  concurrentRunLimit: OwnerProviderQuota.concurrentRunLimit.optional(),
+  dailyRunLimit: ProviderQuota.dailyRunLimit.optional(),
+  concurrentRunLimit: ProviderQuota.concurrentRunLimit.optional(),
 }).strict();
 export type OwnerProviderGrantBody = z.infer<typeof OwnerProviderGrantBodySchema>;
-export const OwnerProviderUsageSchema = z.object({
-  provider: OwnerGatewayProviderSchema,
-  mode: OwnerProviderModeSchema,
-  ...OwnerProviderQuota,
+const ProviderUsage = {
   dailyRuns: z.number().int().nonnegative(),
   activeRuns: z.number().int().nonnegative(),
   resetsAt: z.string().datetime(),
+};
+export const SharedProviderQuotaSchema = z.object(ProviderQuota).strict();
+export type SharedProviderQuota = z.infer<typeof SharedProviderQuotaSchema>;
+export const SharedProviderUsageSchema = SharedProviderQuotaSchema.extend({
+  provider: ModelGatewayProviderSchema,
+  mode: z.literal("shared"),
+  ...ProviderUsage,
+}).strict();
+export type SharedProviderUsage = z.infer<typeof SharedProviderUsageSchema>;
+
+export const OwnerProviderUsageSchema = z.object({
+  provider: OwnerGatewayProviderSchema,
+  mode: OwnerProviderModeSchema,
+  ...ProviderQuota,
+  ...ProviderUsage,
 }).strict();
 export type OwnerProviderUsage = z.infer<typeof OwnerProviderUsageSchema>;
 
@@ -147,7 +188,7 @@ export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign
 export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;
 export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, string> = {
   host: "Host account",
-  shared: "Shared access",
+  shared: "Team key (shared)",
   own_sign_in: "Personal account",
   owner_subscription: "Owner-shared sign-in",
   owner_api_key: "Owner-shared API key",
@@ -155,7 +196,7 @@ export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, s
   unavailable: "No workspace access",
 };
 export const WorkspaceProvidersSchema = z.object({
-  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), ownerUsage: OwnerProviderUsageSchema.optional() })),
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),
 });
 export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
 

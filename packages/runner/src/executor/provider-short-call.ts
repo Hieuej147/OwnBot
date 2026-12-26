@@ -35,7 +35,6 @@ export async function runProviderPrompt(
   input: ProviderShortCallInput,
   provider: ProviderId,
   signal: AbortSignal,
-  hostShared = false,
 ): Promise<string> {
   signal.throwIfAborted();
   const session = await start({
@@ -44,7 +43,7 @@ export async function runProviderPrompt(
     model: input.modelId,
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     noTools: true,
-    ...(hostShared ? { hostShared } : { nativeTools: "ownbot_only" }),
+    nativeTools: "ownbot_only",
     tools: {
       list: [],
       call: async () => ({ text: "Tools are disabled.", error: true }),
@@ -86,11 +85,12 @@ export function createProviderShortCall(
     const access = bot && !bot.archivedAt && bot.provider === provider ? await resolveProviderAccess(deps, input.userId, provider, {
       botId: input.botId, restricted: bot.memberPrivate || bot.memberEdited, workspacePrivate: bot.memberPrivate,
     }) : "unavailable";
-    const hostShared = access === "shared";
+    const shared = access === "shared";
     const account = access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: input.userId, provider }) : undefined;
     const ownSignIn = account?.state === "ready" ? account.revision : undefined;
-    const modelGateway = access === "host" && modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(provider).success;
-    if (access !== "host" && !ownSignIn && !(hostShared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
+    const modelGateway = shared ? "shared" as const
+      : access === "host" && modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(provider).success ? "auto" as const : undefined;
+    if (access !== "host" && !ownSignIn && !(shared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
       throw new Error("No CLI provider is available for this short call.");
     }
     const timeout = AbortSignal.timeout(input.timeoutMs ?? SHORT_CALL_TIMEOUT_MS);
@@ -109,13 +109,13 @@ export function createProviderShortCall(
         });
       },
     };
-    const launch = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider, hostShared, ownSignIn,
-      hostAccount: access === "host" && !modelGateway, ...(modelGateway ? { modelGateway: "auto" } : {}) },
+    const launch = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider, ownSignIn,
+      hostAccount: access === "host" && !modelGateway, ...(modelGateway ? { modelGateway } : {}) },
       ...(modelGateway ? { modelGatewayProbe: true } : {}),
       // A helper call gives way: it never takes the slot kept for chat and never waits for one.
       lane: "background", waitMs: 0 });
     try {
-      return await runProviderPrompt(start, launch.launch, input, provider, signal, hostShared);
+      return await runProviderPrompt(start, launch.launch, input, provider, signal);
     } finally {
       await launch.drain?.();
     }

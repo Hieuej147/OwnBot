@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 import { DEV_GATEWAY_IMAGE, devGatewayDockerArgs, devGatewaySocket, ownerHomeVolumes } from "./model-gateway-docker.ts";
 
 test("the development gateway uses the supervisor's owner home names", () => {
-  expect(ownerHomeVolumes("dev")).toEqual({ claude: "ownbot-dev-provider-home-claude", codex: "ownbot-dev-provider-home-codex" });
+  expect(ownerHomeVolumes("dev")).toEqual(Object.fromEntries(["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"].map((provider) =>
+    [provider, `ownbot-dev-provider-home-${provider}`])));
 });
 
 test("the development gateway mounts only the given homes and passes secrets by name", () => {
