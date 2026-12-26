@@ -25,10 +25,15 @@ import { createWorkerLifecycle, readAuditRetentionDays, readEventDeltaRetentionD
 import type { GuardedFetch } from "@ownbot/adapters";
 import { createMobilePushJobs } from "./mobile-push.ts";
 
+import manifest from "../package.json" with { type: "json" };
+import { startServicePresence } from "@ownbot/runner/services/service-presence.ts";
+import { readMetricsPort, startMetricsServer } from "@ownbot/runner/logging/metrics-server.ts";
+
 export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SESSIONS, makeSandbox = sandboxLifecycle, vaultFetch?: GuardedFetch): Promise<void> {
   const auditRetentionDays = readAuditRetentionDays(process.env.AUDIT_RETENTION_DAYS);
   const eventDeltaRetentionDays = readEventDeltaRetentionDays(process.env.EVENT_DELTA_RETENTION_DAYS);
   const routineDigestUtcHour = readRoutineDigestUtcHour(process.env.ROUTINE_DIGEST_UTC_HOUR);
+  const metricsPort = readMetricsPort(process.env.METRICS_PORT);
   const handle = createDb();
   const secrets = createSecretStore({ records: createDbSecretRecords(handle.db), encryptionKey: env.secretsKey });
   const remoteCredential = createRemoteCredentialLoader(handle.db, secrets);
@@ -102,20 +107,29 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
     refreshDrain: () => host.refreshDrain(),
     auditRetentionDays, eventDeltaRetentionDays, routineDigestUtcHour, artifactStore: store, report,
   });
+  let presence: Awaited<ReturnType<typeof startServicePresence>> | undefined;
+  let closeMetrics: ReturnType<typeof startMetricsServer>;
   let stopping: Promise<void> | undefined;
   function shutdown(): Promise<void> {
     return stopping ??= (async () => {
       await lifecycle.stop();
+      await closeMetrics?.();
+      await presence?.stop();
       await publisher.close();
       await pool.end();
       await handle.close();
       process.exitCode = failed ? 1 : 0;
     })();
   }
-  process.on("SIGINT", () => { void shutdown(); });
-  process.on("SIGTERM", () => { void shutdown(); });
-  try { await lifecycle.start(); }
-  catch (error) { failed = true; await shutdown(); throw error; }
+  try {
+    presence = await startServicePresence(handle.db, {
+      id: workerId, role: "worker", version: process.env.OWNBOT_VERSION?.trim() || manifest.version,
+    });
+    process.on("SIGINT", () => { void shutdown(); });
+    process.on("SIGTERM", () => { void shutdown(); });
+    closeMetrics = startMetricsServer("worker", metricsPort);
+    await lifecycle.start();
+  } catch (error) { failed = true; await shutdown(); throw error; }
   if (stopping) return;
   logEvent({ event: "worker.ready" });
 }

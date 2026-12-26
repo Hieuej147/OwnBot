@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
+import { createComputerMetrics } from "./metrics.ts";
 import { createComputerService } from "./computers.ts";
 import { readSupervisorSettings } from "./config.ts";
 import { createDockerEngine, verifyComputerRuntime } from "./docker-engine.ts";
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
   const screens = createSupervisorScreens(settings, engine, settings.screenKey, Date.now, computers.isClosing);
   const app = createSupervisorApp({
     token: settings.token,
+    metrics: createComputerMetrics(docker, settings.deployment),
     computers,
     screens,
     providers: createProviderService(storage, runtime, { modelCacheFile: join(state, "provider-models.json") }),

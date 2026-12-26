@@ -1,6 +1,7 @@
 // Adapted from Rakazo (infra/sandboxes/supervisor/src/routes.ts), Apache-2.0. Modified by OwnBot contributors.
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { PROMETHEUS_CONTENT_TYPE } from "../../../packages/contracts/src/prometheus.ts";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import type { SupervisorLogEvent } from "../../../packages/contracts/src/logging/types.ts";
 import { bodyLimit } from "hono/body-limit";
@@ -31,12 +32,29 @@ function sameSecret(given: string, expected: string): boolean {
  * envelopes of contracts (no Docker option, image, mount, env or name), at most
  * SUPERVISOR_BODY_MAX_BYTES. The screen, terminal and workspace file routes use scoped capabilities.
  */
-export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; providers?: ProviderService; screens?: SupervisorScreens; log?: (event: SupervisorLogEvent) => void }) {
+export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; metrics?: () => Promise<string>; providers?: ProviderService; screens?: SupervisorScreens; log?: (event: SupervisorLogEvent) => void }) {
   const app = new Hono();
   const log = options.log ?? logEvent;
   const fail = (code: Code) => new Response(JSON.stringify({ error: code }), { status: STATUS[code], headers: { "content-type": "application/json" } });
 
   app.get("/health", async (c) => c.json({ ready: await options.healthy().catch(() => false) }));
+
+  const metrics = options.metrics;
+  if (metrics) app.get("/metrics", async (c) => {
+    if (!/^127\.0\.0\.1(?::\d+)?$/.test(c.req.header("host") ?? "")) return c.notFound();
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      const body = await Promise.race([metrics(), new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error("Metrics timed out")), 2_000);
+      })]);
+      return c.body(body, 200, { "content-type": PROMETHEUS_CONTENT_TYPE, "cache-control": "no-store" });
+    } catch {
+      logEvent({ event: "metrics.failed", role: "supervisor", reason: "collect" });
+      return c.body(null, 503);
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
 
   if (options.screens) {
     const screens = options.screens;

@@ -139,6 +139,8 @@ export async function openArtifactStore(settings: { artifactsDir: string; fileFr
 }
 
 export function readArtifactSettings(source: NodeJS.ProcessEnv) {
+  const store = source.ARTIFACT_STORE?.trim() || "local";
+  if (store !== "local") throw new Error("ARTIFACT_STORE must be local");
   const max = fileByteSetting(source.ARTIFACT_MAX_BYTES, ARTIFACT_MAX_BYTES, "ARTIFACT_MAX_BYTES");
   if (!max) throw new Error("ARTIFACT_MAX_BYTES must be positive when set");
   return {

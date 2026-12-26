@@ -79,3 +79,9 @@ test("known-size transfers compete for the reserve and abort releases the reserv
   expect(await readdir(join(directory, userId))).toEqual([]);
   await expect(store.put({ userId, bytes: chunks(), maxBytes: 3, expectedBytes: 3 })).resolves.toMatchObject({ sizeBytes: 3 });
 });
+
+
+test("only local artifact storage is supported", () => {
+  expect(readArtifactSettings({ ARTIFACT_STORE: "local" })).toEqual(readArtifactSettings({}));
+  expect(() => readArtifactSettings({ ARTIFACT_STORE: "s3" })).toThrow("ARTIFACT_STORE must be local");
+});

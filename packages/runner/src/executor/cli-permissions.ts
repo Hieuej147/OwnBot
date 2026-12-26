@@ -199,6 +199,7 @@ export function cliPermissions(options: RunPermissionContext & {
   skills?: readonly EnabledSkill[];
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
+  onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
   sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean };
 }): CliRunAccess {
@@ -227,7 +228,7 @@ export function cliPermissions(options: RunPermissionContext & {
       }), true);
     },
     ...governedProviderLaunch({ scope, gateway, sandbox: options.sandbox, skills: options.skills,
-      lane: options.lane, waitForComputer: options.waitForComputer, lease }),
+      lane: options.lane, waitForComputer: options.waitForComputer, onComputerReady: options.onComputerReady, lease }),
     async permission(request, requestSignal) {
       const toolCallId = crypto.randomUUID();
       // A tool OwnBot does not know (a coding CLI has many) is asked about as a generic provider tool.
@@ -318,7 +319,7 @@ export function cliPermissions(options: RunPermissionContext & {
 
 class NativePathRefusedError extends Error {}
 
-export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer }: {
+export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady }: {
   scope: RunActionScope;
   gateway: ActionGateway;
   sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean };
@@ -326,6 +327,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
   waitMs?: number;
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
+  onComputerReady?: () => void;
   lease?: RunLease;
 }): Pick<CliRunAccess, "launch" | "drain"> {
   /**
@@ -361,6 +363,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             else { resumeIdle?.(); resumeIdle = undefined; }
           },
         }, permit, async ({ computer, provider, context, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
+          onComputerReady?.();
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
           await markWorkspacePending();

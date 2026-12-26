@@ -87,6 +87,14 @@ python3 -B infra/compose/edge-proxy-smoke.py --edge-image ownbot-local-edge:dev
 
 The [Caddyfile](Caddyfile) serves the built frontend and routes API traffic and screen traffic to their loopback ports. The Docker socket is mounted only in the supervisor. App services and Caddy use bounded Docker log rotation.
 
+## Database connections and internal metrics
+
+API and worker DML pools each default to 10 connections. Set `DB_POOL_MAX` to change the per-process budget. `REALTIME_DATABASE_URL` defaults to `DATABASE_URL`. An override must point to the same database through a direct connection or session pool that supports LISTEN. Keep the bundled Graphile queue and reconciliation on a session-capable connection.
+
+`ARTIFACT_STORE` defaults to `local`, the supported backend. Postgres tracks API and worker instances by heartbeat, including the app image digest as the version. A second API using the same database is refused while the first is live. A clean shutdown releases its registration. After an abrupt exit, allow up to 30 seconds for the old heartbeat to expire.
+
+Set `API_METRICS_PORT=9430` and `WORKER_METRICS_PORT=9431` in the Compose environment to enable loopback scrapes for those services. Scrape `http://127.0.0.1:9430/metrics` and `http://127.0.0.1:9431/metrics` from the host. The optional supervisor reports its computer count and RSS at `http://127.0.0.1:4300/metrics`. Leave these listeners on host loopback. Caddy returns 404 for public requests to `/metrics`. See [Measure local capacity](../../docs/development.md#measure-local-capacity) for timing definitions and the fake-provider harness.
+
 ## Postgres and Caddy limits
 
 Both containers use `no-new-privileges`, read-only root filesystems, and dedicated tmpfs mounts. Postgres uses the image's `postgres` user and drops all capabilities. Caddy starts through a launcher that changes to UID and GID 10001 and runs Caddy with only `NET_BIND_SERVICE`. The launcher uses `SETUID` and `SETGID` during the identity change.

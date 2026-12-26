@@ -980,6 +980,20 @@ export const routineNotifications = pgTable("routine_notifications", {
   index("routine_notifications_user_created_idx").on(table.userId, table.createdAt, table.id),
 ]);
 
+const serviceRoles = ["api", "worker", "supervisor"] as const;
+export type ServiceRole = (typeof serviceRoles)[number];
+
+export const serviceInstances = pgTable("service_instances", {
+  id: uuid("id").primaryKey(),
+  role: text("role").$type<ServiceRole>().notNull(),
+  version: text("version").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  lastSeen: timestamp("last_seen", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, (table) => [
+  check("service_instances_role_check", oneOf(table.role, serviceRoles)),
+  index("service_instances_role_last_seen_idx").on(table.role, table.lastSeen),
+]);
+
 export const workerHeartbeats = pgTable("worker_heartbeats", {
   id: uuid("id").primaryKey(), ready: boolean("ready").notNull(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
 });

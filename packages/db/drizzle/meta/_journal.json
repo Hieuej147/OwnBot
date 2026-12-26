@@ -1450,6 +1450,13 @@
       "when": 1798117566900,
       "tag": "0206_artifacts_source_thread_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1798265669982,
+      "tag": "0207_service_instances",
+      "breakpoints": true
     }
   ]
 }

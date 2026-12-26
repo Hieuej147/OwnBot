@@ -11,6 +11,8 @@ import { branchTo, eventsBeforeRun, historyBeforeRun, withoutRuns } from "@ownbo
 import type { RunAttachment, RunRegistry } from "@ownbot/runner/executor/run-registry.ts";
 import { createEventTail, type SubscribeRunEvents } from "@ownbot/runner/services/event-tail.ts";
 
+import { submitToAdmit } from "./metrics.ts";
+
 export class RunRequestError extends Error {
   constructor(readonly code: "invalid_json" | "not_found" | "bot_archived" | "unknown_interrupt" | "invalid_after" | "run_not_active" | "run_finished", readonly details: Record<string, unknown> = {}) { super(code); }
 }
@@ -55,6 +57,7 @@ export function createRunRequestService(deps: RunRequestDependencies) {
       return { threadId, runId };
     },
     async submit(actorId: string, rawBotId: string, readBody: () => Promise<unknown>, reserve: () => void) {
+      const submittedAt = performance.now();
       const botId = parseId(rawBotId);
       const bot = botId ? await getAccessibleBot(deps.db, { botId, userId: actorId }) : undefined;
       if (!bot) throw new RunRequestError("not_found");
@@ -75,6 +78,7 @@ export function createRunRequestService(deps: RunRequestDependencies) {
         const epoch = await getActorAccessEpoch(deps.db, actorId);
         if (epoch === undefined) throw new RunRequestError("not_found");
         await admitRun(deps.db, input);
+        submitToAdmit.observe((performance.now() - submittedAt) / 1000);
         return createEventTail({ db: deps.db, userId: actorId, threadId: thread.id, runId: parsed.runId, listen: deps.listen,
           authorize: async () => await getActorAccessEpoch(deps.db, actorId) === epoch });
       }

@@ -1,5 +1,6 @@
 import type { BaseEvent } from "@ag-ui/core";
 import { EventEncoder } from "@ag-ui/encoder";
+import { trackSseConnection } from "../logging/sse-metrics.ts";
 import { storedSeqOf } from "./event-log.ts";
 
 const KEEPALIVE_MS = 15_000;
@@ -103,5 +104,11 @@ export function encodeSseStream(
 }
 
 export function sseResponse(events: AsyncIterable<BaseEvent>, onClose?: () => void, signal?: AbortSignal): Response {
-  return new Response(encodeSseStream(events, onClose, signal), { headers: sseHeaders() });
+  const close = trackSseConnection();
+  try {
+    return new Response(encodeSseStream(events, () => { close(); onClose?.(); }, signal), { headers: sseHeaders() });
+  } catch (error) {
+    close();
+    throw error;
+  }
 }

@@ -37,6 +37,10 @@ export type ServerLogEvent =
   | { event: "queue.reconcile_failed" }
   | { event: "queue.message" | "queue.failed"; level: string }
   | { event: "worker.ready" }
+  | { event: "service.registration_failed"; role: "api" | "worker" | "supervisor"; reason: string }
+  | { event: "service.heartbeat_failed"; role: "api" | "worker" | "supervisor" }
+  | { event: "metrics.listening"; role: "api" | "worker"; port: number }
+  | { event: "metrics.failed"; role: "api" | "worker" | "supervisor"; reason: "listen" | "collect" }
   | { event: "audit.retention_purged"; count: number; cutoff: string }
   | { event: "audit.retention_failed" | "audit.retention_invalid" }
   | { event: "event.delta_compaction_failed" | "event.delta_retention_invalid" }
@@ -119,6 +123,7 @@ export type ServerLogEvent =
   | { event: `auth.library_${LogLevel}`; message: string }
   | { event: "effects.marked_uncertain" | "runs.settled_orphans"; count: number }
   | { event: "server.sandbox_terminal_audit_failed" | "server.user_computer_socket_failed" | "server.user_computer_revocation_invalid" }
+  | { event: "server.start_failed"; error: unknown }
   | { event: "server.listening" | "server.screen_listening"; port: number };
 
 export type ServerLogEventName = ServerLogEvent["event"];

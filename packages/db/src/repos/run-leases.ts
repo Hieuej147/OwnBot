@@ -1,3 +1,4 @@
+import { recordRunDispatch } from "./run-metrics.ts";
 import { hasActorAccess, lockActorAccess } from "./actor-access.ts";
 import { cancelRunCliApprovals } from "./cli-approvals.ts";
 import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
@@ -38,7 +39,10 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 1000) throw new Error("Invalid run concurrency limit");
   const receipt = input.receipt ? JobReceiptSchema.parse(input.receipt) : undefined;
   if (receipt && (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "run.continue", payload: scope }))) return undefined;
-  return db.transaction(async (tx) => {
+  const dispatched = Date.now();
+  const started = performance.now();
+  let admitted: Date | undefined;
+  const result = await db.transaction(async (tx) => {
     // A single lock covers the aggregate check and claim across every worker and user.
     await lockRunClaims(tx);
     // A Graphile claim already in flight at the drain boundary may reach this transaction.
@@ -93,8 +97,13 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     const [claimed] = await tx.update(runs).set({ leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'` }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
     if (claimed?.taskId) await tx.update(routineTasks).set({ status: "running" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, claimed.taskId)));
     if (claimed) await publishThreadBotChange(tx, scope);
+    admitted = claimed?.createdAt;
     return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : deferForThread();
   });
+  if (result && typeof result === "object" && admitted) {
+    recordRunDispatch(result, admitted, dispatched, performance.now() - started);
+  }
+  return result;
 }
 
 export class RunStopRequestedError extends Error {

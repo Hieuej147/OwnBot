@@ -77,3 +77,4 @@ export * from "./completion.ts";
 export { untrustedJson } from "./untrusted-json.ts";
 
 export * from "./user-computer.ts";
+export * from "./prometheus.ts";

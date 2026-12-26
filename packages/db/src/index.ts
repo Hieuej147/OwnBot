@@ -83,3 +83,6 @@ export * from "./repos/tasks.ts";
 export { getThreadTask, reopenTaskForReply } from "./repos/task-activity.ts";
 
 export * from "./repos/user-computers.ts";
+export * from "./repos/service-instances.ts";
+export { renderDatabaseMetrics } from "./metrics.ts";
+export { readRunLeaseTiming, readRunQueueMetrics, renderRunDispatchMetrics } from "./repos/run-metrics.ts";

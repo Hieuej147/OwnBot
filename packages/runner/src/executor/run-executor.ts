@@ -23,6 +23,7 @@ export { resolveThreadForRun, ThreadBotMismatchError, ThreadArchivedError } from
 export type { ResolveThreadInput } from "./thread-for-run.ts";
 import { RunRefusedError, FrameRefusedError, errorInfo } from "./run-errors.ts";
 export { RunRefusedError, FrameRefusedError } from "./run-errors.ts";
+import { measureRun } from "../logging/run-metrics.ts";
 import { logRunTerminal } from "./run-logging.ts";
 import { createToolArguments } from "./tool-arguments.ts";
 import { createReasoningGate, type MemoryContext, memoryContextBlock, messagingMemoryContextBlock, ReasoningSequenceError } from "@ownbot/contracts";
@@ -386,6 +387,7 @@ function playRun(
   // Set when the run was stopped (fence lost, or a failed write): nothing else is written at all.
   let stopped = false;
   const startTime = Date.now();
+  const timings = measureRun(deps.lease);
   // Original error metadata from runtime.run — used only for logging, never leaks content.
   // `stack` is only for run.internal_error.
   let failureInfo: { errorName: string; stack?: string } | null = null;
@@ -887,7 +889,10 @@ function playRun(
         toolArgs.set(toolCallId, (toolArgs.get(toolCallId) ?? "") + fieldOf(frames[0]!, "delta"));
       }
       if (!frames.some((candidate) => classifyFrame(candidate.type) === "boundary")) {
-        for (const candidate of frames) await pipeline.emit(candidate);
+        for (const candidate of frames) {
+          await pipeline.emit(candidate);
+          if (!pipeline.halted) timings.frame(candidate);
+        }
         return;
       }
       switch (frame.type) {
@@ -906,6 +911,7 @@ function playRun(
             ? await commitFrames(frames)
             : await openMessage(parentMessageId, "assistant", { text: "" }, frames);
           if (written) {
+            timings.frame(frame);
             if (!existing) replyAttachments.recordMessage(parentMessageId, frame);
             storedToolCalls.add(toolCallId);
             toolCalls.set(toolCallId, { name: fieldOf(frame, "toolCallName"), parentMessageId });
@@ -1506,6 +1512,7 @@ function playRun(
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
+              onComputerReady: timings.computerReady,
               ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, hostShared } } : {}),
             }),
             ...(hostShared ? { hostShared: true } : {}),
@@ -1628,7 +1635,7 @@ function playRun(
         ...(input.bot.modelId ? { modelId: input.bot.modelId } : {}),
       });
     }
-  })();
+  })().finally(timings.end);
 
   return { pipeline, done, steer: () => steerHandler?.() };
 }

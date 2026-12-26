@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { createStreamLimit } from "../http/stream-limits.ts";
 import { logEvent } from "../logging/context.ts";
+import { trackSseConnection } from "@ownbot/runner/logging/sse-metrics.ts";
 import type { createChangeFeed } from "../services/change-feed.ts";
 
 const PING_MS = 15_000;
@@ -22,6 +23,7 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>): Hono {
     catch (error) { release(); throw error; }
     return streamSSE(c, async (stream) => {
       if (signal.aborted) { release(); return; }
+      const close = trackSseConnection();
       const pending = new Set<string>();
       let ready = true;
       let ping = false;
@@ -54,6 +56,7 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>): Hono {
         clearInterval(timer);
         unsubscribe();
         signal.removeEventListener("abort", abort);
+        close();
         release();
       }
       stream.onAbort(() => { cleanup(); wake?.(); });

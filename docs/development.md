@@ -52,7 +52,7 @@ pnpm setup:worktree
 
 `setup:worktree` finds the primary Git checkout. It copies an ignored regular `.env` if one is available, keeps an existing destination, and rejects symlinks. If it has nothing to copy, use the development template. Install workspace dependencies for the new worktree using the frozen lockfile.
 
-The development Compose file uses the fixed container name `ownbot-postgres` and publishes host port `5432`. Reuse the database service intentionally or use a separate database server and URL. Choose a different API `PORT` if two checkouts need to run at once. Vite may pick the next free web port. If browser writes fail there, use the configured origin or add the actual origin to `TRUSTED_ORIGINS`.
+The development Compose file uses the fixed container name `ownbot-postgres` and publishes host port `5432`. Reuse the database service intentionally or use a separate database server and URL. Use a separate database and API `PORT` if two checkouts need to run at once. Local artifact storage permits one live API per database. Vite may pick the next free web port. If browser writes fail there, use the configured origin or add the actual origin to `TRUSTED_ORIGINS`.
 
 ## Look up a pnpm script
 
@@ -178,6 +178,24 @@ Keep transport and Hono logic in API routes. Put authorization and orchestration
 | File upload fails at startup | Shared artifact directory and permissions on both services. |
 
 Use the shared logger. Keep secrets, capability paths, private URLs, request bodies, and real interaction data out of logs. Use request and run IDs to correlate events. Set `LOG_COLOR=off` for collected logs and see [Troubleshooting](troubleshooting.md) before sharing diagnostics.
+
+## Measure local capacity
+
+Set `METRICS_PORT` separately on each process to enable its Prometheus text endpoint. For example, start the API with `METRICS_PORT=9430 pnpm --filter @ownbot/server dev` and the worker with `METRICS_PORT=9431 pnpm --filter @ownbot/worker dev`. Scrape `http://127.0.0.1:9430/metrics` and `http://127.0.0.1:9431/metrics`. Use `127.0.0.1` in scrape targets. The optional supervisor exposes its computer metrics at `http://127.0.0.1:4300/metrics`.
+
+The API reports active run and change SSE connections, queued durable runs, the oldest queued run's age, and submission-to-admission latency. Worker histograms cover run creation to lease claim dispatch, dispatch to committed lease, lease to CLI computer readiness, first visible text, reasoning, or tool call, and total run time. Computer readiness histograms sample sandboxed CLI runs. The separate first-frame measurement in the load harness includes event persistence and SSE delivery. Supervisor RSS sums the cgroup RSS on v1 and anonymous resident memory on v2. Compare `ownbot_computers_rss_samples` with `ownbot_computers_active` for coverage.
+
+DB pool wait measures transaction acquisition through the initial `BEGIN` reply. NOTIFY metrics count calls from OwnBot SQL and the job-outbox trigger per observed commit, including autocommit statements that send notifications. PostgreSQL can coalesce repeated notifications during a commit. Graphile's separate pool is outside these DB metrics.
+
+Run the opt-in S0 harness against a local Postgres server with the dedicated `ownbot_test` database and a test role allowed to create scratch databases.
+
+```sh
+TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/ownbot_test pnpm --filter @ownbot/testkit load:s0
+```
+
+The harness migrates a scratch database and starts local API and worker processes with the existing scripted fake provider. It runs bursts of 50, 100, and 200 turns with separate test members per concurrent turn. Output includes client p50, p95, and p99 first-frame and total timings in milliseconds and per-burst histogram summaries. This profile exercises the API, queue, worker, Postgres, and SSE. Computer resource metrics come from scrapes of a supervisor with computers running.
+
+`DB_POOL_MAX` defaults to 10 per application DML pool. Set `REALTIME_DATABASE_URL` to a direct or session-pooled connection to the same database when separating LISTEN traffic. It defaults to `DATABASE_URL`. Graphile Worker and reconciliation still use `DATABASE_URL` and require session-capable connectivity.
 
 ## Build production images
 

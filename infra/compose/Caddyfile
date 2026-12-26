@@ -33,6 +33,10 @@
 		max_size 8388608
 	}
 
+	handle /metrics {
+		respond 404
+	}
+
 	@api path /health /api /api/*
 	handle @api {
 		# Caddy flushes SSE immediately and cancels a disconnected client's upstream request.
