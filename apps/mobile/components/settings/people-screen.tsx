@@ -1,10 +1,10 @@
-import { mayManageHostRole, type Person } from "@ownbot/contracts";
+import { OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, ownerProviderTerms, PROVIDER_NAMES, mayManageHostRole, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person } from "@ownbot/contracts";
 import { useState } from "react";
 import { Alert, Share, Text, View } from "react-native";
 import { useAction } from "../../lib/api/use-action";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
-import { createInvitation, restorePerson, revokeInvitation, revokePerson, setPersonRole } from "../../lib/settings/api";
+import { changeOwnerProvider, createInvitation, restorePerson, revokeInvitation, revokePerson, setPersonRole } from "../../lib/settings/api";
 import { useInvitations, usePeople, useRole } from "../../lib/settings/queries";
 import { invitationLink, peopleFailure, personDetail } from "../../lib/settings/text";
 import { IconButton } from "../inbox/screen-header";
@@ -28,6 +28,7 @@ function People({ people, changed }: { people: readonly Person[]; changed: () =>
   const role = useRole();
   const self = state.status === "signed-in" ? state.me.user.id : undefined;
   const [selected, setSelected] = useState<Person>();
+  const [provider, setProvider] = useState<OwnerGatewayProvider>();
   const { busy, error, run } = useAction(peopleFailure);
   const change = (work: (id: string) => Promise<void>) => {
     const person = selected!;
@@ -42,10 +43,14 @@ function People({ people, changed }: { people: readonly Person[]; changed: () =>
   return <View className="gap-2">
     <RowGroup title="On this host">{people.map((person) => <Row key={person.id} icon="user" label={person.name ?? person.email} detail={personDetail(person)}
       value={person.id === self ? "You" : undefined} disabled={busy || person.id === self || !role || !person.role || !mayManageHostRole(role, person.role)}
-      onPress={() => setSelected(person)} />)}</RowGroup>
+      onPress={() => { setSelected(person); setProvider(undefined); }} />)}</RowGroup>
     <Text className="px-1 text-sm text-muted-foreground">Choose which bots a member can use on the web.</Text>
     <Failure text={error} />
     <Sheet title={selected?.name ?? selected?.email ?? ""} open={!!selected} onClose={() => setSelected(undefined)}>
+      {role === "owner" && selected?.ownerProviders && !selected.revoked && OwnerGatewayProviderSchema.options.map((id) =>
+        <SheetItem key={id} icon="server" label={`Use my ${PROVIDER_NAMES[id]} account`} onPress={() => setProvider(id)} />)}
+      {selected && provider && <ProviderGrant key={provider} provider={provider} grant={selected.ownerProviders?.find((entry) => entry.provider === provider)}
+        save={(body) => change((id) => changeOwnerProvider(request, id, provider, body))} />}
       {selected?.role === "admin" ? <SheetItem icon="user" label="Make member" onPress={() => change((id) => setPersonRole(request, id, "member"))} />
         : <SheetItem icon="users" label="Make administrator" onPress={() => change((id) => setPersonRole(request, id, "admin"))} />}
       {selected?.revoked && <SheetItem icon="refresh" label="Restore access" onPress={() => change((id) => restorePerson(request, id))} />}
@@ -84,5 +89,31 @@ function Invitations({ inviting, close }: { inviting: boolean; close: () => void
         <Button label="Create and share link" testID="invite-create" disabled={busy || !email.trim()} onPress={create} />
       </View>
     </Sheet>
+  </View>;
+}
+
+function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvider; grant?: OwnerProviderUsage; save(body?: import("@ownbot/contracts").OwnerProviderGrantBody): void }) {
+  const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? "owner_subscription");
+  const [daily, setDaily] = useState(String(grant?.dailyRunLimit ?? ""));
+  const [concurrent, setConcurrent] = useState(String(grant?.concurrentRunLimit ?? ""));
+  const submit = () => {
+    const body = OwnerProviderGrantBodySchema.safeParse({
+      mode, dailyRunLimit: daily === "" ? null : Number(daily), concurrentRunLimit: concurrent === "" ? null : Number(concurrent),
+      termsVersion: OWNER_PROVIDER_TERMS_VERSION,
+    });
+    if (!body.success) { Alert.alert("Enter a run limit within the displayed range."); return; }
+    Alert.alert(`Use my ${PROVIDER_NAMES[provider]} account`, ownerProviderTerms(provider), [
+      { text: "Cancel", style: "cancel" }, { text: "Acknowledge and save", onPress: () => save(body.data) },
+    ]);
+  };
+  return <View className="gap-2 px-3">
+    <SelectField label="Credential" value={mode} options={[
+      { value: "owner_subscription", label: "My provider sign-in" },
+      { value: "owner_api_key", label: "My API key" },
+    ]} onChange={setMode} />
+    <TextField label="Daily run limit (1–10,000)" placeholder="Unlimited" value={daily} onChangeText={setDaily} keyboardType="number-pad" />
+    <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" />
+    <Button label={grant ? "Update provider access" : "Grant provider access"} onPress={submit} />
+    {grant && <Button label="Revoke provider access" onPress={() => save()} />}
   </View>;
 }

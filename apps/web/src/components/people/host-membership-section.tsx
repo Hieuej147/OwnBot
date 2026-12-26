@@ -3,6 +3,7 @@ import type { Person } from "@ownbot/contracts";
 import { usePersonAccess, usePersonSessions } from "../../lib/people/queries";
 import { Button } from "../ui/button";
 import { PersonGrants } from "./person-grants";
+import { OwnerProviderControls } from "./owner-provider-controls";
 import { PersonSessions } from "./person-sessions";
 
 export function PersonAccessSection({ person, owner }: { person: Person; owner: boolean }) {
@@ -22,6 +23,7 @@ function PersonAccess({ person, owner }: { person: Person; owner: boolean }) {
     <div className="space-y-2 text-sm">
       <PersonGrants owner={owner} member={person.role === "member"} data={access} />
       <PersonSessions data={sessions} />
+      {owner && person.ownerProviders && !person.revoked && <OwnerProviderControls person={person} />}
       {(access.isError || sessions.isError) && <p role="alert">Could not manage access or sessions.</p>}
     </div>
   );

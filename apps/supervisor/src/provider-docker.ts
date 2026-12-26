@@ -506,7 +506,13 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         throw new ProviderRefusal("failed");
       }
     },
-    models: (release) => models(release),
+    async models(release) {
+      // With the model gateway, the owner's Claude and Codex catalogs come from the gateway, not the owner home.
+      if (process.env.MODEL_GATEWAY_ENABLED === "true" && (release.id === "claude" || release.id === "codex")) {
+        throw new ProviderRefusal("unavailable");
+      }
+      return models(release);
+    },
     personalModels: models,
     async disconnect(release) {
       if (release.teamKeyOnly) {

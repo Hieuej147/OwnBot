@@ -1,4 +1,5 @@
 import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { ownerUsageText } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { useAction } from "../../lib/api/use-action";
@@ -77,6 +78,7 @@ export function WorkspaceProvidersScreen() {
       : <View key={provider.id} className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-3">
         <Text className="text-foreground">{provider.name}</Text>
         <Text className="text-muted-foreground">{WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]}</Text>
+        {provider.ownerUsage && <Text className="w-full text-muted-foreground">{ownerUsageText(provider.ownerUsage)}</Text>}
       </View>)}</RowGroup>
   }</ListScreen>;
 }

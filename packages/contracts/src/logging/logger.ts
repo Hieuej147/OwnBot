@@ -12,6 +12,8 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "queue.message": "debug",
   "queue.failed": "error",
   "worker.ready": "info",
+  "model_gateway.ready": "info",
+  "model_gateway.start_failed": "error",
   "service.registration_failed": "error",
   "service.heartbeat_failed": "warn",
   "metrics.failed": "warn",

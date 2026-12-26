@@ -15,9 +15,10 @@ test("provider settings allow host managers to send a login code", async () => {
   }));
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("actor", actor); await next(); });
+  let gatewayManaged = false;
   const models = vi.fn(async () => ({ models: [] }));
   const configureUpdates = vi.fn(async (value: { checkForCliUpdates: boolean }) => value);
-  app.route("/api/provider-settings", providerSettingsRoutes({ command, models, configureUpdates, list: async () => ({ providers: [] }) }));
+  app.route("/api/provider-settings", providerSettingsRoutes({ command, models, ownerCredentialManaged: () => gatewayManaged, configureUpdates, list: async () => ({ providers: [] }) }));
   app.onError((error, c) => {
     const mapped = mapHttpError(error);
     if (mapped?.kind !== "json") throw error;
@@ -41,6 +42,8 @@ test("provider settings allow host managers to send a login code", async () => {
   models.mockClear();
   expect((await post()).status).toBe(200);
   command.mockClear();
+  gatewayManaged = true;
+  expect((await post()).status).toBe(403);
   expect((await preferences()).status).toBe(403);
   expect(configureUpdates).not.toHaveBeenCalled();
   const runtimeActions = [

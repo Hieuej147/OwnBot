@@ -69,8 +69,15 @@ export interface ProvisionRequest {
   personalProviderHome?: import("@ownbot/contracts").PersonalProviderHome;
   /** Reuse the locked version already selected for this run. */
   agentVersion?: string;
+  modelGateway?: true;
   skills?: NativeSkillSnapshot;
 }
+
+export type AgentStdioLaunch = {
+  profile: string; cwd?: string; args?: string[]; relay?: boolean;
+  modelGateway?: import("@ownbot/contracts").OwnerProviderMode;
+  personalProviderHome?: ProvisionRequest["personalProviderHome"];
+};
 
 export interface AgentStdioSession {
   events: AsyncIterable<AgentStdioOutput>;
@@ -78,6 +85,7 @@ export interface AgentStdioSession {
   closeStdin(): Promise<void>;
   /** Answers one mcp_request frame of the session's relay. */
   answerRelay(response: AgentRelayResponse): Promise<void>;
+  answerModel?(response: import("@ownbot/contracts").AgentModelReply): Promise<void>;
   /** Present only when the computer announces support. Resolves after the computer acknowledges the authority. */
   renewAuthority?(authority: SandboxAuthority): Promise<boolean>;
   stop(): void;
@@ -146,7 +154,7 @@ export interface SandboxProvider {
   commandJob?(botId: string, request: SupervisorJobRequest, permit: ActionPermit, signal: AbortSignal): Promise<CommandJobStatus>;
   workspaceOperation?(botId: string, request: WorkspaceRequest, signal: AbortSignal): Promise<Response>;
   /** Opens the image's named CLI entry point in an agent-profile computer. */
-  openAgentStdio?(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean; personalProviderHome?: ProvisionRequest["personalProviderHome"] }, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
+  openAgentStdio?(computer: ComputerRef, request: AgentStdioLaunch, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
   listFiles(computer: ComputerRef, path: string, permit: ActionPermit, context: SandboxContext): Promise<{ entries: FileEntry[]; truncated: boolean }>;
   /** Metadata-only containment check on the CLI session's computer. */
   verifyNativePath?(computer: ComputerRef, path: string, allowMissing: boolean, context: SandboxContext): Promise<void>;

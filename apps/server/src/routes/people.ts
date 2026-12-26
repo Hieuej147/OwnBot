@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { requireAdmin } from "./admin-guard.ts";
-import { PersonRoleBodySchema } from "@ownbot/contracts";
+import { OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, PersonRoleBodySchema } from "@ownbot/contracts";
+import { AuthRequestError } from "../auth/errors.ts";
 import { RequestError } from "../http/errors.ts";
 import { PeopleError, type PeopleService } from "../services/people.ts";
 import { parseBody, parseBotId } from "./bots.ts";
@@ -26,8 +27,19 @@ export function memberExitRoutes(service: PeopleService): Hono {
 export function peopleRoutes(service: PeopleService): Hono {
   const app = new Hono();
   app.get("/people", async (c) => {
-    requireAdmin(c);
-    return c.json(await service.list());
+    const actor = requireAdmin(c);
+    c.header("Cache-Control", "private, no-store");
+    return c.json(await service.list(actor));
+  });
+  app.on(["PUT", "DELETE"], "/people/:personId/owner-providers/:provider", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const member = personId(c.req.param("personId"));
+    const provider = OwnerGatewayProviderSchema.safeParse(c.req.param("provider"));
+    if (!provider.success) throw new PeopleError("not_found");
+    const grant = c.req.method === "PUT" ? await parseBody(c, OwnerProviderGrantBodySchema) : undefined;
+    await service.ownerProvider(actor, member, provider.data, grant);
+    return c.body(null, 204);
   });
   app.put("/people/:personId/role", async (c) => {
     const actor = requireAdmin(c);

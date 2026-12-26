@@ -34,6 +34,8 @@ import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
 import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema } from "@ownbot/contracts";
+import { listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
 import { parseAuthSettings } from "./auth/settings.ts";
@@ -250,7 +252,9 @@ export function createApp(deps: AppDeps): Hono {
   const remoteAgents = deps.remoteAgents ?? env.remoteAgents;
   const remoteCredential = createRemoteCredentialLoader(deps.db, secrets);
   app.get("/api/providers", async (c) => {
-    const providers = c.get("hostMember") ? (await hostMembership.memberProviders()).providers : ProviderIdSchema.options;
+    const catalog = c.get("hostMember") ? (await hostMembership.memberProviders()).providers : ProviderIdSchema.options;
+    const shared = c.get("hostMember") && modelGatewayEnabled() ? await listOwnerProviderUsage(deps.db, c.get("actorId")) : [];
+    const providers = [...new Set([...catalog, ...shared.map(({ provider }) => provider)])];
     return c.json({ providers: providers.map((id) => ({ id, name: PROVIDER_NAMES[id] })) });
   });
   const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
@@ -267,11 +271,13 @@ export function createApp(deps: AppDeps): Hono {
     const hostAccess = await cliOwner(userId);
     c.header("Cache-Control", "private, no-store");
     const available = hostAccess ? [] : await personalProviders.available();
+    const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId) : [];
     const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => {
       const access = await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id);
       const personal = access === "own_sign_in" ? "ready" as const
         : available.includes(id) ? await personalProviders.status(userId, id) : undefined;
-      return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}) };
+      const ownerUsage = usage.find(({ provider }) => provider === id);
+      return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}), ...(ownerUsage ? { ownerUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
   });
@@ -279,7 +285,7 @@ export function createApp(deps: AppDeps): Hono {
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined);
+  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit));
   app.route("/api/provider-settings", providerSettingsRoutes(providerSettings));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
     try {

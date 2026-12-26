@@ -7,6 +7,8 @@ import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApp
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
+import { OwnerGatewayProviderSchema, type OwnerProviderMode } from "@ownbot/contracts";
+import { openModelGateway } from "./model-gateway.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { ComputerLaunchBusy } from "../sandbox/session-admission.ts";
@@ -201,7 +203,7 @@ export function cliPermissions(options: RunPermissionContext & {
   waitForComputer?: () => () => void;
   onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean; modelGateway?: OwnerProviderMode | "auto" };
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -319,16 +321,17 @@ export function cliPermissions(options: RunPermissionContext & {
 
 class NativePathRefusedError extends Error {}
 
-export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady }: {
+export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady, modelGatewayProbe = false }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean; modelGateway?: OwnerProviderMode | "auto" };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
   onComputerReady?: () => void;
   lease?: RunLease;
+  modelGatewayProbe?: boolean;
 }): Pick<CliRunAccess, "launch" | "drain"> {
   /**
    * Starts the provider CLI in the bot's agent computer, decided and audited first (action
@@ -352,6 +355,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
           skills, agentVersion, waitMs, runLease: lease, lane, hostShared: sandbox.hostShared, ownSignIn: sandbox.ownSignIn, hostAccount: sandbox.hostAccount,
+          modelGateway: Boolean(sandbox.modelGateway),
           onProvisioned(ensureMs, fresh) {
             if (timings && timings.ensureMs === undefined) {
               timings.ensureMs = ensureMs;
@@ -380,9 +384,22 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             // A running computer is reused without provisioning, so no ensure time was reported.
             if (timings) timings.warm ??= true;
             const spawnStart = performance.now();
-            const stdio = await provider.openAgentStdio(computer, { profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}) }, permit, context);
+            const mode = sandbox.modelGateway;
+            const inference = mode && await (async () => {
+              if (!lease && !modelGatewayProbe) throw new SandboxUnavailableError();
+              return openModelGateway(OwnerGatewayProviderSchema.parse(sandbox.provider), mode, {
+                ...(lease ?? { userId: scope.userId, threadId: scope.threadId, runId: scope.runId,
+                  owner: scope.userId, fence: context.authority.fence }),
+                botId: scope.botId, generation: computer.generation, computerFence: context.authority.fence,
+                sessionId: context.authority.sessionId ?? context.authority.operationId,
+              }, context.signal, modelGatewayProbe);
+            })();
+            const stdio = await provider.openAgentStdio(computer, {
+              profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}),
+              ...(inference ? { modelGateway: inference.mode } : {}),
+            }, permit, context);
             keepAgentAlive?.(stdio);
-            const process = await openProviderProcess(stdio, relay);
+            const process = await openProviderProcess(stdio, relay, inference ? inference.forward : undefined);
             if (timings) timings.spawnMs ??= Math.round(performance.now() - spawnStart);
             opened = true;
             // A retry can claim the computer as soon as this launch has released it.

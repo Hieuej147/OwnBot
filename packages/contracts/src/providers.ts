@@ -95,17 +95,50 @@ export const ProvidersResponseSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
 });
 
-export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "pending", "unavailable"]);
+export const OwnerGatewayProviderSchema = z.enum(["claude", "codex"]);
+export type OwnerGatewayProvider = z.infer<typeof OwnerGatewayProviderSchema>;
+export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_key"]);
+export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
+export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
+export const OWNER_PROVIDER_TERMS_VERSION = 1;
+export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
+  const company = provider === "claude" ? "Anthropic" : "OpenAI";
+  return `I have reviewed ${company}’s terms and accept responsibility for this member’s use, charges, and any restrictions on my account.`;
+}
+const OwnerProviderQuota = {
+  dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
+  concurrentRunLimit: z.number().int().min(1).max(100).nullable(),
+};
+export const OwnerProviderGrantBodySchema = z.object({
+  mode: OwnerProviderModeSchema,
+  termsVersion: z.literal(OWNER_PROVIDER_TERMS_VERSION),
+  dailyRunLimit: OwnerProviderQuota.dailyRunLimit.optional(),
+  concurrentRunLimit: OwnerProviderQuota.concurrentRunLimit.optional(),
+}).strict();
+export type OwnerProviderGrantBody = z.infer<typeof OwnerProviderGrantBodySchema>;
+export const OwnerProviderUsageSchema = z.object({
+  provider: OwnerGatewayProviderSchema,
+  mode: OwnerProviderModeSchema,
+  ...OwnerProviderQuota,
+  dailyRuns: z.number().int().nonnegative(),
+  activeRuns: z.number().int().nonnegative(),
+  resetsAt: z.string().datetime(),
+}).strict();
+export type OwnerProviderUsage = z.infer<typeof OwnerProviderUsageSchema>;
+
+export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "owner_subscription", "owner_api_key", "pending", "unavailable"]);
 export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;
 export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, string> = {
   host: "Host account",
   shared: "Shared access",
   own_sign_in: "Personal account",
+  owner_subscription: "Owner-shared sign-in",
+  owner_api_key: "Owner-shared API key",
   pending: "Pending workspace access",
   unavailable: "No workspace access",
 };
 export const WorkspaceProvidersSchema = z.object({
-  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional() })),
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), ownerUsage: OwnerProviderUsageSchema.optional() })),
 });
 export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
 

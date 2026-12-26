@@ -44,6 +44,8 @@ import {
   ProviderIdSchema,
   SHARED_CLI_PROVIDERS,
   type ProviderId,
+  type OwnerGatewayProvider,
+  type OwnerProviderMode,
   DEFAULT_BOT_COLOR,
   EFFECT_STATUSES,
   type EffectStatus,
@@ -745,6 +747,38 @@ export const runs = pgTable(
   ],
 );
 
+export const ownerProviderGrants = pgTable("owner_provider_grants", {
+  ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<OwnerGatewayProvider>().notNull(),
+  mode: text("mode").$type<OwnerProviderMode>().notNull(),
+  revision: uuid("revision").notNull().defaultRandom(),
+  termsVersion: integer("terms_version").notNull(),
+  dailyRunLimit: integer("daily_run_limit"),
+  concurrentRunLimit: integer("concurrent_run_limit"),
+  grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
+  check("owner_provider_grant_provider", oneOf(table.provider, ["claude", "codex"])),
+  check("owner_provider_grant_mode", oneOf(table.mode, ["owner_subscription", "owner_api_key"])),
+  check("owner_provider_grant_quota", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
+]);
+
+export const ownerProviderRuns = pgTable("owner_provider_runs", {
+  threadId: uuid("thread_id").notNull(),
+  runId: uuid("run_id").notNull(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<OwnerGatewayProvider>().notNull(),
+  mode: text("mode").$type<OwnerProviderMode>().notNull(),
+  grantRevision: uuid("grant_revision"),
+  credentialRevision: uuid("credential_revision").notNull(),
+  admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.threadId, table.runId] }),
+  foreignKey({ columns: [table.threadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
+  index("owner_provider_runs_usage_idx").on(table.userId, table.provider, table.admittedAt),
+]);
+
 export const chatQueue = pgTable("chat_queue", {
   id: uuid("id").notNull(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -1365,7 +1399,7 @@ export const auditEvents = pgTable(
       "audit_events_decided_event_check",
       sql`(${oneOf(table.eventType, [
         "action.decided", "action.observed", "secret.changed", "mcp.credential_changed", "mcp.connection_tested",
-        "composio.connection_changed", "audit.exported", "routine.webhook_received", "routine.created", "routine.updated", "routine.paused", "bot.restriction_lifted", "sandbox.egress_changed",
+        "composio.connection_changed", "audit.exported", "provider.owner_credential_used", "routine.webhook_received", "routine.created", "routine.updated", "routine.paused", "bot.restriction_lifted", "sandbox.egress_changed",
         "sandbox.computer_started", "sandbox.computer_stopped", "sandbox.screen_mode_changed",
         "sandbox.terminal_opened", "sandbox.terminal_closed", "sandbox.file_downloaded",
         ...AUTH_AUDIT_EVENT_TYPES, ...USER_COMPUTER_LIFECYCLE_EVENTS, "user_computer.requested",

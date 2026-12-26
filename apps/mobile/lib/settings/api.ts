@@ -2,7 +2,7 @@ import {
   BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
   PeopleResponseSchema, PersonalProviderFlowSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
-  type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
+  type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
@@ -20,6 +20,8 @@ const person = (personId: string) => `/api/admin/people/${id(personId)}`;
 export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
 export const setPersonRole = (request: HostRequest, personId: string, role: UserRole) => hostEmpty(request, `${person(personId)}/role`, jsonInit("PUT", { role }));
 export const revokePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/revoke`, { method: "POST" });
+export const changeOwnerProvider = (request: HostRequest, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody) =>
+  hostEmpty(request, `${person(personId)}/owner-providers/${provider}`, grant ? jsonInit("PUT", grant) : remove);
 export const restorePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/restore`, { method: "POST" });
 export const listInvitations = async (request: HostRequest, signal: AbortSignal) =>
   (await hostJson(request, "/api/admin/invitations", HostInvitesResponseSchema, { signal })).invitations;

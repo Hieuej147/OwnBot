@@ -19,6 +19,7 @@ Read [Architecture](docs/overview.md) for the system map and [Development](docs/
 | `apps/server` | HTTP, auth, API, and SSE. [Server rules](apps/server/AGENTS.md) |
 | `apps/web` | Web client and E2E. [Web rules](apps/web/AGENTS.md) |
 | `apps/worker` | Job execution and recovery using the runner. |
+| `apps/model-gateway` | Host-only provider credential storage access, refresh, and inference. [Gateway rules](apps/model-gateway/AGENTS.md) |
 | `packages/runner` | Run lifecycle and governed tools. [Runner rules](packages/runner/AGENTS.md) |
 | `packages/db` | Drizzle schema, repositories, and migrations. [Database rules](packages/db/AGENTS.md) |
 | `packages/contracts` | Shared wire schemas. [Contract rules](packages/contracts/AGENTS.md) |

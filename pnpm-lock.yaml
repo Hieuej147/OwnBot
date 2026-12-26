@@ -196,6 +196,18 @@ importers:
         specifier: 19.3.0
         version: 19.3.0
 
+  apps/model-gateway:
+    dependencies:
+      '@ownbot/contracts':
+        specifier: '*'
+        version: link:../../packages/contracts
+      '@ownbot/db':
+        specifier: '*'
+        version: link:../../packages/db
+      '@ownbot/runner':
+        specifier: '*'
+        version: link:../../packages/runner
+
   apps/server:
     dependencies:
       '@ag-ui/core':

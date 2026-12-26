@@ -34,6 +34,7 @@ Browser screen session --> API screen relay --> supervisor --> computer
 | [Runner](../packages/runner/README.md) | Owns run execution, runtime adaptation, tools, and event persistence. |
 | [Database](../packages/db/README.md) | Defines tables, repositories, transactions, migrations, and scoped reads. |
 | [Contracts](../packages/contracts/README.md) | Defines schemas for HTTP, AG-UI extensions, events, sandbox calls, and screens. |
+| [Model gateway](../apps/model-gateway/README.md) | Relays owner-authorized provider inference using host-only credentials and scoped run capabilities. |
 | [Supervisor](../apps/supervisor/README.md) | Controls Docker, prepares provider runtimes, and mediates computer and screen operations. |
 | [Agent computer](../apps/agent-computer/README.md) | Runs the bot workspace, browser, shell, and desktop in a container. |
 | [Egress proxy](../apps/egress-proxy/README.md) | Enforces destination policy for computers in restricted mode. |
@@ -263,6 +264,7 @@ To [share the desktop between conversations](computers.md#work-in-the-browser-sh
 | Boundary | Enforcement |
 | --- | --- |
 | Computer with Web access off | Internal bridge and egress proxy. Allow provider destinations and the intersection of operator and bot allowlists for additional hosts. |
+| Computer on the model gateway profile | Internal bridge with no outbound route. The CLI reaches the host gateway through the authenticated worker stdio channel. |
 | Computer with Web access on | Routed bridge and host firewall. The supervisor verifies the host boundary before starting. |
 | Remote agent | Guarded HTTP with per-endpoint validation, public HTTPS by default, and explicit private origin opt-in. |
 | MCP server | Guarded HTTP with exact origin allowlists and an explicit private subset. |
@@ -294,6 +296,7 @@ Public deployment keeps the browser at the edge and the internal listeners on lo
 | `worker` | `contracts`, `db`, `adapter-kit`, `adapters`, `runner` |
 | `web`, `mobile` | `contracts`, `client-core` |
 | `supervisor`, `agent-computer` | `contracts` |
+| `model-gateway` | `contracts`, `db`, `runner` |
 
 `testkit` can compose the server, web, runner, and lower-level packages for tests. Python Agent Kit and the egress proxy integrate through wire protocols and containers.
 

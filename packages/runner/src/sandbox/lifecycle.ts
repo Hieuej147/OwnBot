@@ -1,5 +1,7 @@
 import type { PersonalProviderHome } from "@ownbot/contracts";
 import { createHash } from "node:crypto";
+import { OwnerGatewayProviderSchema } from "@ownbot/contracts";
+import { modelGatewayEnabled } from "../executor/model-gateway.ts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type AgentStdioSession, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
 import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
 import {
@@ -39,6 +41,7 @@ type RunScope<T = never> = ComputerScope & {
   hostAccount?: boolean;
   personalProviderHome?: PersonalProviderHome;
   accountWriter?: { scope: ProviderAccountScope; id: string };
+  modelGateway?: boolean;
   runLease?: RunLease;
   skills?: readonly EnabledSkill[];
   /** Optional deadline override for a caller with a shorter or longer operation budget. */
@@ -262,23 +265,25 @@ export function createSandboxLifecycle(options: {
       const bot = await getAccessibleBot(db, scope);
       if (!bot || ("action" in source && bot.archivedAt !== null)) throw new Error("the bot is gone");
       const personalHome = run?.personalProviderHome;
-      if (personalHome && (!bot.memberPrivate || bot.userId !== scope.userId || bot.provider !== run?.agentProvider)) {
+      if (personalHome && (!bot.memberPrivate || bot.userId !== scope.userId || bot.provider !== run?.agentProvider || run.modelGateway)) {
         throw new Error("the bot provider is unavailable");
       }
-      if (bot.memberPrivate && run?.agentProvider && !personalHome) throw new Error("the bot provider is unavailable");
+      if (bot.memberPrivate && run?.agentProvider && !personalHome && !run.modelGateway) throw new Error("the bot provider is unavailable");
       const egress = effectiveEgressPolicy((await getBotSandboxEgress(db, { userId: bot.userId, botId: bot.id })) ?? DEFAULT_EGRESS, options.egressCeiling);
       const hostOwner = options.computerMode === "team" ? await getHostOwnerId(db) : undefined;
       const startingCli = "action" in source && bot.runtimeKind === "cli" && bot.provider;
       const ownerAgent = startingCli && !bot.memberPrivate && !bot.memberEdited && await options.canUseAgentProfile?.(scope.userId);
       const sharedAgent = run?.hostShared || (startingCli && !ownerAgent);
-      const allowSharedAgent = sharedAgent && hostOwner && await hasSharedCliAccess(db, scope);
+      const allowSharedAgent = !modelGatewayEnabled() && sharedAgent && hostOwner && await hasSharedCliAccess(db, scope);
       if (run?.hostShared && (!allowSharedAgent || bot.provider !== run.agentProvider)) throw new Error("the bot provider is unavailable");
       const ownerProvider = startingCli && (ownerAgent || allowSharedAgent) ? bot.provider : undefined;
       const agentProvider = run?.agentProvider ?? ownerProvider;
+      // A member's own sign-in never goes through the gateway; owner and granted runs do, so the gateway is the only refresher.
+      const gatewayAgent = !personalHome && (run?.modelGateway || (modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(agentProvider).success));
       const profile = ownerProvider ? "agent" : run?.profile;
       const teamOwner = hostOwner ?? bot.userId;
       const teamStorage = options.computerMode === "team" && !bot.memberEdited && !bot.memberPrivate && teamOwner === scope.userId;
-      const teamKey = teamStorage || (allowSharedAgent && agentProvider)
+      const teamKey = teamStorage || (!gatewayAgent && allowSharedAgent && agentProvider)
         ? createHash("sha256").update(`ownbot.team-computer.v1|${deployment}|${teamOwner}`).digest("hex")
         : undefined;
       const providerId = ProviderIdSchema.safeParse(agentProvider);
@@ -295,6 +300,7 @@ export function createSandboxLifecycle(options: {
         botId: scope.botId, ownerKey: computerOwnerKey(deployment, scope.userId, scope.botId), generation: row.generation, fence,
         ...(bot.userId !== scope.userId ? { sharedWorkspace: true } : {}),
         ...(teamKey ? { teamKey, ...(teamStorage ? { teamShared: true } : {}) } : {}),
+        ...(gatewayAgent ? { modelGateway: true } : {}),
         egress: bot.webAccess && !bot.memberPrivate && !bot.memberEdited && bot.userId === scope.userId ? { ...egress, mode: "open" } : egress,
         ...(profile ? { profile } : {}), ...(agentProvider ? { agentProvider } : {}),
         ...(personalHome ? { personalProviderHome: personalHome } : {}),

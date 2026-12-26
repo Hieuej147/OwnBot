@@ -1,4 +1,6 @@
 import { AgentStdioError, type AgentStdioSession, AGENT_STDIO_MAX_CHUNK, type ProviderProcess, SandboxRequestError } from "@ownbot/adapter-kit";
+import type { openModelGateway } from "./model-gateway.ts";
+import { modelRelay } from "./model-relay.ts";
 import { AGENT_RELAY_RESPONSE_MAX_BYTES, type AgentStdioOutput } from "@ownbot/contracts";
 
 /** Answers the CLI's MCP HTTP exchanges (the run's bridge); its token is added by the caller. */
@@ -60,7 +62,8 @@ async function relayOnce(stdio: AgentStdioSession, handler: RelayHandler, frame:
  * chunks the channel accepts, and its exit. stderr nobody reads is dropped, never buffered whole.
  * With a relay handler, the session's relay is announced first and each MCP exchange is answered.
  */
-export async function openProviderProcess(stdio: AgentStdioSession, relay?: RelayHandler): Promise<ProviderProcess & { result: Promise<ProviderExit> }> {
+export async function openProviderProcess(stdio: AgentStdioSession, relay?: RelayHandler, forwardModel?: Awaited<ReturnType<typeof openModelGateway>>["forward"]): Promise<ProviderProcess & { result: Promise<ProviderExit> }> {
+  const inference = forwardModel && modelRelay(stdio, forwardModel);
   const stdout = channel();
   const stderr = channel();
   let stderrRead = false;
@@ -81,6 +84,9 @@ export async function openProviderProcess(stdio: AgentStdioSession, relay?: Rela
         else if (frame.type === "relay") announce({ url: `http://127.0.0.1:${frame.port}/mcp`, token: frame.token });
         else if (frame.type === "mcp_request") {
           if (relay) void relayOnce(stdio, relay, frame).catch(() => {});
+        } else if (frame.type === "model_request" || frame.type === "model_ack" || frame.type === "model_cancel") {
+          if (inference) inference.accept(frame);
+          else stdio.stop();
         } else if (frame.type === "stdout") {
           authStatus(false); // An older computer or a provider without a configured sign-in file.
           stdout.push(Buffer.from(frame.data, "base64"));
@@ -88,6 +94,8 @@ export async function openProviderProcess(stdio: AgentStdioSession, relay?: Rela
       }
     } catch (error) {
       failure = error;
+    } finally {
+      inference?.close();
     }
     if (failure !== undefined) stdout.fail(failure);
     else stdout.end();

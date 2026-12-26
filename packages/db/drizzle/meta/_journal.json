@@ -1492,6 +1492,13 @@
       "when": 1798269515693,
       "tag": "0212_personal_provider_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1798269972624,
+      "tag": "0213_owner_provider_gateway",
+      "breakpoints": true
     }
   ]
 }

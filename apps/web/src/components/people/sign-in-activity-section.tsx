@@ -35,6 +35,10 @@ export function describeAuthEvent(event: AuthEvent): string {
       return `${who(event.actor)} changed bot access for ${who(event.person)}`;
     case "person.member_provider_changed":
       return `${who(event.actor)} changed which providers members can use for private bots`;
+    case "person.owner_provider_granted":
+      return `${who(event.actor)} granted owner provider access to ${who(event.person)}`;
+    case "person.owner_provider_revoked":
+      return `${who(event.actor)} revoked owner provider access for ${who(event.person)}`;
     case "person.mcp_access_changed":
       return `${who(event.actor)} changed MCP access for ${who(event.person)}`;
     case "session.revoked":

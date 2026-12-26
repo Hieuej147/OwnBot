@@ -37,6 +37,7 @@ export type ServerLogEvent =
   | { event: "queue.reconcile_failed" }
   | { event: "queue.message" | "queue.failed"; level: string }
   | { event: "worker.ready" }
+  | { event: "model_gateway.ready" | "model_gateway.start_failed" }
   | { event: "service.registration_failed"; role: "api" | "worker" | "supervisor"; reason: string }
   | { event: "service.heartbeat_failed"; role: "api" | "worker" | "supervisor" }
   | { event: "metrics.listening"; role: "api" | "worker"; port: number }

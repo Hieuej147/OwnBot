@@ -1,0 +1,180 @@
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serve } from "@hono/node-server";
+import { expect, test } from "vitest";
+import { DockerSandboxProvider } from "@ownbot/adapters";
+import type { ActionPermit, ProviderEvent, SandboxContext } from "@ownbot/adapter-kit";
+import { claudeSession } from "../../adapters/src/providers/claude.ts";
+import { openModelGateway } from "@ownbot/runner/executor/model-gateway.ts";
+import { openProviderProcess } from "@ownbot/runner/executor/provider-process.ts";
+import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
+import { ownerCredentials } from "../../../apps/model-gateway/src/credentials.ts";
+import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
+import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
+import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames } from "../../../apps/supervisor/src/provider-lock.ts";
+import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
+import { DEFAULT_LIMITS, LABEL, cliStateVolume, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { dockerTestRuntime } from "./docker-test-runtime.ts";
+
+const image = process.env.SANDBOX_TEST_IMAGE ?? "";
+const proxyImage = process.env.SANDBOX_PROXY_TEST_IMAGE ?? "";
+const sourceVolume = process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "";
+const enable = process.env.VERIFY_SANDBOX === "1" &&
+  /^(?:runc|runsc)$/.test(process.env.SANDBOX_TEST_RUNTIME ?? "") &&
+  /^sha256:[0-9a-f]{64}$/.test(image) && /^sha256:[0-9a-f]{64}$/.test(proxyImage) &&
+  /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(sourceVolume);
+
+function docker(args: string[], input?: string) {
+  const result = spawnSync("docker", args, { input, encoding: "utf8", timeout: 30_000 });
+  if (result.status !== 0) throw new Error("Docker fixture operation failed: " + args.slice(0, 3).join(" "));
+  return result.stdout;
+}
+
+function reply(block: object, reason: string) {
+  const events: Array<[string, object]> = [
+    ["message_start", { message: {
+      id: "msg_ownbot_fixture", type: "message", role: "assistant", content: [], model: "claude-sonnet-4-6",
+      stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 },
+    } }],
+    ["content_block_start", { index: 0, content_block: "input" in block ? { ...block, input: {} } : block }],
+    ["content_block_delta", { index: 0, delta: "input" in block
+      ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
+      : { type: "text_delta", text: "Gateway fixture completed" } }],
+    ["content_block_stop", { index: 0 }],
+    ["message_delta", { delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 10 } }],
+    ["message_stop", {}],
+  ] as const;
+  return new Response(events.map(([type, value]) => `event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+test.skipIf(!enable)("the gateway credential stays outside the member's computer with native Read enabled", async () => {
+  const deployment = "model" + Date.now().toString(36);
+  const runtime = dockerTestRuntime();
+  const config = {
+    deployment, runtime, image, proxyImage, egressDns: [], masterKey: "sandbox-model-fixture".repeat(3),
+    limits: DEFAULT_LIMITS, shellIsolation: "required" as const,
+  };
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
+  const directory = await mkdtemp(join(tmpdir(), "ownbot-model-docker-"));
+  const botId = crypto.randomUUID();
+  const userId = crypto.randomUUID();
+  const runId = crypto.randomUUID();
+  const threadId = crypto.randomUUID();
+  const owner = crypto.randomUUID();
+  const credential = { claudeAiOauth: { accessToken: "fixture-owner-access", refreshToken: "fixture-owner-refresh", expiresAt: Date.now() + 3_600_000 } };
+  const json = JSON.stringify(credential);
+  const release = inspectProviderRelease("claude", "2.1.263")!;
+  const volumes = providerVolumeNames(deployment, release);
+  const names = resourceNames(config, botId);
+  const path = join(directory, "gateway.sock");
+  const key = "model-gateway-docker-fixture".repeat(2);
+  const settings = { MODEL_GATEWAY_ENABLED: "true", MODEL_GATEWAY_SOCKET: path, MODEL_GATEWAY_KEY: key, SANDBOX_DEPLOYMENT: deployment };
+  const saved = new Map(Object.keys(settings).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, settings);
+  let turns = 0;
+  let toolResult = "";
+  const gateway = createModelGateway({
+    key, deployment, credentials: ownerCredentials({ claude: directory, codex: directory }, (_provider, refresh) => refresh()),
+    authorize: async (scope) => scope.userId === userId && scope.botId === botId && scope.runId === runId && scope.generation === 1,
+    fetchUpstream: async (url, init) => {
+      expect(new URL(String(url)).pathname).toBe("/v1/messages");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
+      expect(new Headers(init?.headers).get("anthropic-beta")).toContain("oauth-2025-04-20");
+      if (++turns === 1) return reply({
+        type: "tool_use", id: "toolu_read_fixture", name: "Read", input: { file_path: "/workspace/credential-link" },
+      }, "tool_use");
+      toolResult = String(init?.body instanceof Uint8Array ? Buffer.from(init.body) : init?.body);
+      return reply({ type: "text", text: "" }, "end_turn");
+    },
+  });
+  let supervisor: ReturnType<typeof serve> | undefined;
+  const permit = { auditId: "gateway-docker-fixture" } as unknown as ActionPermit;
+  const signal = AbortSignal.timeout(90_000);
+  const context = (): SandboxContext => {
+    const now = Date.now();
+    return { userId, botId, signal, authority: { userId, botId, runId, generation: 1, fence: 1,
+      operationId: crypto.randomUUID(), issuedAt: now, expiresAt: now + 90_000 } };
+  };
+
+  try {
+    await writeFile(join(directory, ".credentials.json"), json, { mode: 0o600 });
+    await new Promise<void>((resolve, reject) => { gateway.once("error", reject).listen(path, resolve); });
+    docker(["volume", "inspect", sourceVolume]);
+    await engine.createVolume(volumes.home, providerVolumeLabels(deployment, release.id, "home"));
+    await engine.createVolume(volumes.runtime, providerVolumeLabels(deployment, release.id, "runtime"));
+    docker(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh",
+      "-v", `${sourceVolume}:/source:ro`, "-v", `${volumes.runtime}:/target`, image, "-ec", "cp -a /source/. /target/; test -x /target/claude"]);
+    docker(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "-i", "--entrypoint", "/bin/sh",
+      "-v", `${volumes.home}:/fixture`, image, "-ec", "cat > /fixture/.credentials.json; chmod 644 /fixture/.credentials.json"], json);
+    const token = "model-gateway-supervisor-fixture".repeat(2);
+    const app = createSupervisorApp({ token, computers: createComputerService({ config, engine }), healthy: async () => true });
+    supervisor = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => supervisor!.once("listening", () => resolve()));
+    const provider = new DockerSandboxProvider({
+      supervisorUrl: `http://127.0.0.1:${(supervisor.address() as AddressInfo).port}`, supervisorToken: token,
+    });
+    const computer = await provider.provision({
+      botId, ownerKey: "c".repeat(64), generation: 1, fence: 1, profile: "agent",
+      agentProvider: "claude", agentVersion: release.version, modelGateway: true, egress: { revision: 1, hosts: [] },
+    }, permit, context());
+    await provider.prepare(computer, permit, context());
+    expect(docker(["inspect", "--format", "{{json .Mounts}}", names.container])).not.toContain(volumes.home);
+    expect(docker(["inspect", "--format", "{{json .NetworkSettings.Networks}}", names.proxy])).not.toContain(names.outbound);
+    let shell = "";
+    for await (const event of provider.execute(computer, { timeoutMs: 30_000, command: [
+      "ln -s /opt/ownbot/provider-home/.credentials.json /workspace/credential-link",
+      "cat /opt/ownbot/provider-home/.credentials.json 2>/dev/null || true",
+      "env",
+      'for path in /proc/[0-9]*/environ; do cat "$path" 2>/dev/null || true; done',
+      "printf '\\nShell checks completed\\n'",
+    ].join("\n") }, permit, context())) {
+      if (event.type === "stdout" || event.type === "stderr") shell += event.data;
+    }
+    expect(shell).toContain("Shell checks completed");
+    expect(shell).not.toContain(credential.claudeAiOauth.accessToken);
+    expect(shell).not.toContain(credential.claudeAiOauth.refreshToken);
+    await expect(provider.readFile(computer, "credential-link", { maxBytes: 4096 }, permit, context())).rejects.toMatchObject({ name: "SandboxRequestError" });
+
+    const inference = await openModelGateway("claude", "owner_subscription", {
+      botId, userId, threadId, runId, generation: 1, computerFence: 1, owner, fence: 1, sessionId: crypto.randomUUID(),
+    }, signal);
+    const session = await claudeSession({
+      model: "claude-sonnet-4-6", signal,
+      tools: { list: [], call: async () => ({ text: "", error: true }),
+        mcp: { token: "fixture-mcp", request: async () => new Response(null, { status: 404 }) } },
+      launch: async (args) => {
+        const stdio = await provider.openAgentStdio(computer, { profile: "claude", modelGateway: inference.mode, args }, permit, context());
+        return openProviderProcess(stdio, undefined, inference.forward);
+      },
+    });
+    const observed: ProviderEvent[] = [];
+    try {
+      for await (const event of session.turn({ text: "Read the test fixture", signal })) {
+        observed.push(event);
+        if (event.type === "permission") await session.answerPermission(event.request.requestId, event.request.tool === "Read");
+      }
+    } finally { await session.close(); }
+    expect(observed).toEqual(expect.arrayContaining([expect.objectContaining({ type: "permission", request: expect.objectContaining({ tool: "Read" }) })]));
+    expect(observed.flatMap((event) => event.type === "text" ? [event.delta] : []).join("")).toContain("Gateway fixture completed");
+    expect(JSON.parse(toolResult).messages.at(-1)?.content).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_read_fixture", is_error: true }),
+    ]));
+    expect(toolResult).not.toContain(credential.claudeAiOauth.accessToken);
+    expect(toolResult).not.toContain(credential.claudeAiOauth.refreshToken);
+  } finally {
+    supervisor?.close();
+    await new Promise<void>((resolve) => { gateway.close(() => resolve()); gateway.closeAllConnections(); });
+    for (const container of await engine.listContainers({ [LABEL.deployment]: deployment })) await engine.removeContainer(container.name);
+    for (const network of [names.network, names.outbound]) await engine.removeNetwork(network).catch(() => {});
+    for (const volume of [volumes.home, volumes.runtime, names.volume, names.browserProfile, cliStateVolume(names, "claude-gateway")]) {
+      await engine.removeVolume(volume).catch(() => {});
+    }
+    for (const [name, value] of saved) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 150_000);

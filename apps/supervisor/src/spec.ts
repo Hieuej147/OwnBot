@@ -66,6 +66,7 @@ export const LABEL = {
   teamWorkspace: "ownbot.team-workspace",
   provider: "ownbot.provider",
   providerVersion: "ownbot.provider-version",
+  modelGateway: "ownbot.model-gateway",
   kind: "ownbot.kind",
   /** A proxy's policy: its revision, and the hash of what it enforces. */
   egressRevision: "ownbot.egress-revision",
@@ -186,6 +187,7 @@ interface ComputerSpecInput {
   desktop?: boolean;
   /** The egress proxy's address on the computer network. Required with runsc. */
   proxyAddress?: string;
+  modelGateway?: boolean;
 }
 
 /**
@@ -243,7 +245,7 @@ export function runtimeProfile(runtime: ComputerRuntime = "runc"): RuntimeProfil
 
 export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
-    personalHome, skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress } = input;
+    personalHome, skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress, modelGateway = false } = input;
   const runtime = runtimeProfile(config.runtime);
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
@@ -256,12 +258,12 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   if (personalHome && (team || !release)) throw new Error("Invalid personal provider mount");
   if (release) {
     const volumes = providerVolumeNames(config.deployment, release);
-    if (team && !supportsTeamLogin(release)) throw new Error("Provider is Private-only");
+    if (team && !modelGateway && !supportsTeamLogin(release)) throw new Error("Provider is Private-only");
     mounts.push(
       { Type: "volume", Source: volumes.runtime, Target: PROVIDER_RUNTIME, ReadOnly: true },
-      { Type: "volume", Source: team ? cliStateVolume(names, release.id) : personalHome?.volume ?? volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
+      { Type: "volume", Source: modelGateway ? cliStateVolume(names, release.id + "-gateway") : team ? cliStateVolume(names, release.id) : personalHome?.volume ?? volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
     );
-    if (team) {
+    if (team && !modelGateway) {
       credentialMount = readOnlyMount(volumes.home, TEAM_CLI_LOGIN, TEAM_LOGIN_SUBPATH);
       mounts.push(credentialMount);
     }
@@ -315,7 +317,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   ];
   const storageEnv = config.fileFreeSpaceReserveBytes === undefined ? [] : [`FILE_FREE_SPACE_RESERVE_BYTES=${config.fileFreeSpaceReserveBytes}`];
   const webEnv = webAccess ? ["OWNBOT_WEB_ACCESS=true"] : [];
-  const signedInFile = team ? undefined : release?.signedInFile;
+  const signedInFile = team || modelGateway ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
   const shellIsolation = personalHome ? "required" : config.shellIsolation ?? "best-effort";
@@ -324,6 +326,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
     ...(storageEnv.length ? { storageEnv } : {}),
     ...runtime.specHashFields,
+    ...(modelGateway ? { modelGateway } : {}),
     ...(extraHosts ? { extraHosts } : {}),
     ...(shellIsolation === "best-effort" ? {} : { shellIsolation }),
   })).digest("hex");
@@ -345,7 +348,8 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         ...(release ? [
           `OWNBOT_AGENT_PROVIDER=${release.id}`, `OWNBOT_AGENT_ENTRY=${PROVIDER_RUNTIME}/${release.entry}`,
           `OWNBOT_AGENT_ENV=${JSON.stringify(agentEnv)}`,
-          ...(release.key ? [`OWNBOT_AGENT_KEY_ENV=${release.key}`] : []),
+          ...(modelGateway ? ["OWNBOT_AGENT_MODEL_GATEWAY=1"] : []),
+          ...(release.key && !modelGateway ? [`OWNBOT_AGENT_KEY_ENV=${release.key}`] : []),
           ...(credentialMount ? ["OWNBOT_AGENT_TEAM_KEY=1"] : []),
           ...(signedInFile ? [`OWNBOT_AGENT_SIGNED_IN_FILE=${signedInFile}`] : []),
         ] : []),
@@ -362,6 +366,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         [LABEL.webAccess]: String(webAccess),
         ...(release ? { [LABEL.provider]: release.id, [LABEL.providerVersion]: release.version } : {}),
         ...(personalHome ? { [PERSONAL_HOME_LABEL]: personalHome.ref } : {}),
+        ...(modelGateway ? { [LABEL.modelGateway]: "true" } : {}),
         ...(team ? { [LABEL.team]: team.key } : {}),
         ...(team?.sharedVolume ? { [LABEL.teamWorkspace]: team.sharedVolume } : {}),
       },

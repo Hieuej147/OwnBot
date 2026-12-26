@@ -3,16 +3,20 @@ import {
   type Db,
 } from "@ownbot/db";
 import {
+  OwnerGatewayProviderSchema,
   PROVIDER_NAMES,
   ProviderIdSchema,
   ProviderModelsSchema,
   ProviderSettingSchema,
   ProviderSettingsSchema,
   ProviderUpdatePreferenceSchema,
+  type OwnerGatewayProvider,
   type ProviderCommand,
   type ProviderId,
   type ProviderSetting,
 } from "@ownbot/contracts";
+
+import { listModelGatewayCatalog, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 
 export class ProviderSettingsError extends Error {
   constructor(readonly code: "provider_unavailable" | "provider_conflict" | "not_found") {
@@ -20,10 +24,14 @@ export class ProviderSettingsError extends Error {
   }
 }
 
-export function createProviderSettings(options?: {
-  url: string; token: string; fetch?: typeof globalThis.fetch;
-  account?: { db: Db; ownerId: () => Promise<string | undefined> };
-}) {
+export function createProviderSettings(
+  options?: {
+    url: string; token: string; fetch?: typeof globalThis.fetch;
+    account?: { db: Db; ownerId: () => Promise<string | undefined> };
+  },
+  // With the model gateway, owner credential edits hold the gateway's refresh lease so only one writer changes the home.
+  credentialLease?: <T>(provider: OwnerGatewayProvider, edit: () => Promise<T>) => Promise<T>,
+) {
   const conflict = () => new ProviderSettingsError("provider_conflict");
   const unavailable = () => new ProviderSettingsError("provider_unavailable");
   const authCommands = new Set<ProviderCommand["action"]>(["connect", "answer", "disconnect", "key"]);
@@ -75,6 +83,7 @@ export function createProviderSettings(options?: {
     return response.json().catch(() => null);
   }
   return {
+    ownerCredentialManaged: (id: keyof typeof PROVIDER_NAMES) => modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(id).success,
     async configureUpdates(preference: { checkForCliUpdates: boolean }) {
       const result = ProviderUpdatePreferenceSchema.safeParse(await request("/providers/preferences", preference));
       if (!result.success) throw new ProviderSettingsError("provider_unavailable");
@@ -99,6 +108,12 @@ export function createProviderSettings(options?: {
       return result.data;
     },
     async models(id: keyof typeof PROVIDER_NAMES) {
+      const provider = OwnerGatewayProviderSchema.safeParse(id);
+      if (modelGatewayEnabled() && provider.success) {
+        const models = await listModelGatewayCatalog(provider.data).catch(() => undefined);
+        if (!models) throw unavailable();
+        return models;
+      }
       const access = options?.account;
       const userId = await access?.ownerId();
       const scope = userId ? { userId, provider: id } : undefined;
@@ -118,7 +133,11 @@ export function createProviderSettings(options?: {
     },
     async command(id: keyof typeof PROVIDER_NAMES, command: ProviderCommand) {
       return ownerCommand(id, command, async () => {
-        const result = ProviderSettingSchema.safeParse(await request(`/providers/${id}`, command));
+        const provider = OwnerGatewayProviderSchema.safeParse(id);
+        const apply = () => request(`/providers/${id}`, command);
+        const response = credentialLease && authCommands.has(command.action) && modelGatewayEnabled() && provider.success
+          ? await credentialLease(provider.data, apply) : await apply();
+        const result = ProviderSettingSchema.safeParse(response);
         if (!result.success || result.data.id !== id) throw unavailable();
         return result.data;
       });

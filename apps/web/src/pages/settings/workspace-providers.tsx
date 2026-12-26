@@ -1,4 +1,5 @@
 import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { ownerUsageText } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../api/providers";
 import { usePageSidebar } from "../../app/use-page-sidebar";
@@ -84,7 +85,9 @@ export default function WorkspaceProvidersPage() {
       <SettingsGroup label="Workspace providers">
         {providers.data.map((provider) => provider.personal && provider.personal !== "unavailable"
           ? <PersonalProviderRow key={provider.id} provider={provider} changed={providers.refetch} />
-          : <SettingsRow key={provider.id} label={provider.name} control={WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]} />)}
+          : <SettingsRow key={provider.id} label={provider.name} control={WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]}>
+            {provider.ownerUsage && <p>{ownerUsageText(provider.ownerUsage)}</p>}
+          </SettingsRow>)}
       </SettingsGroup>}
   </PageShell>;
 }

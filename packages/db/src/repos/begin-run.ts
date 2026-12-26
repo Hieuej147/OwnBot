@@ -110,6 +110,7 @@ export interface BeginRunInput {
   /** The fingerprint of a stored call's arguments text; null when it has none (not JSON). */
   fingerprint(argumentsText: string): string | null;
   /** Durable admission: all dependent writes commit with the queued run and its answers. */
+  verifyAdmission?: (tx: DbTransaction) => Promise<boolean>;
   admission?: (tx: DbTransaction, begun: Extract<BeginRunResult, { ok: true }>) => Promise<void>;
   chatAttachments?: { botId: string; files: Attachment[] };
 }
@@ -195,6 +196,7 @@ export async function beginRun(db: Db | DbTransaction, input: BeginRunInput): Pr
   const scope = { userId: input.userId, threadId: input.threadId };
   return db.transaction(async (tx): Promise<BeginRunResult> => {
     if (!await lockActorAccess(tx, scope.userId)) return { ok: false, reason: "not_found" };
+    if (input.verifyAdmission && !await input.verifyAdmission(tx)) return { ok: false, reason: "not_found" };
     await lockThreadForWrite(tx, scope);
     const task = await getThreadTask(tx, scope);
     if (task?.archivedAt || task?.state === "saved") return { ok: false, reason: "thread_archived" };

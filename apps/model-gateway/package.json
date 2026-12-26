@@ -1,0 +1,14 @@
+{
+  "name": "@ownbot/model-gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-transform-types src/main.ts"
+  },
+  "dependencies": {
+    "@ownbot/contracts": "*",
+    "@ownbot/db": "*",
+    "@ownbot/runner": "*"
+  }
+}

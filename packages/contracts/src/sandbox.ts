@@ -177,6 +177,18 @@ const AgentRelayRequestBody = z.string().min(4).max(AGENT_RELAY_BASE64_MAX_LENGT
 const AgentRelayId = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 export const AGENT_RELAY_HEADERS = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"] as const;
 const AgentRelayHeaders = z.record(z.enum(AGENT_RELAY_HEADERS), z.string().max(1024));
+export const MODEL_REQUEST_MAX_BYTES = AGENT_RELAY_REQUEST_MAX_BYTES;
+export const MODEL_REQUEST_HEADERS = [
+  "accept", "content-type", "user-agent", "anthropic-version", "anthropic-beta", "x-app", "openai-beta", "originator",
+] as const;
+const ModelResponseHeaders = z.record(z.enum(["content-type", "retry-after"]), z.string().max(1024));
+export const AgentModelReplySchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("model_head"), id: AgentRelayId, status: z.number().int().min(200).max(599), headers: ModelResponseHeaders }).strict(),
+  z.object({ type: z.literal("model_data"), id: AgentRelayId, data: AgentStdioData }).strict(),
+  z.object({ type: z.literal("model_end"), id: AgentRelayId, failed: z.boolean() }).strict(),
+]);
+export type AgentModelReply = z.infer<typeof AgentModelReplySchema>;
+
 export const AgentStdioRequestSchema = z.object({
   ...Signed,
   profile: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/),
@@ -185,11 +197,13 @@ export const AgentStdioRequestSchema = z.object({
   args: z.array(z.string().max(AGENT_CLI_ARG_MAX_CHARS).refine((arg) => !arg.includes("\0"))).max(64).optional(),
   /** Serve an MCP relay on the computer's loopback for this session; its requests come back as mcp_request frames. */
   relay: z.boolean().optional(),
+  modelGateway: z.enum(["owner_subscription", "owner_api_key"]).optional(),
 }).strict();
 export const AgentStdioInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stdin"), data: AgentStdioData }).strict(),
   z.object({ type: z.literal("eof") }).strict(),
   z.object({ type: z.literal("renew_authority"), ...Signed }).strict(),
+  ...AgentModelReplySchema.options,
   z.object({
     type: z.literal("mcp_response"), id: AgentRelayId, status: z.number().int().min(100).max(599), headers: AgentRelayHeaders,
     body: z.string().min(4).max(AGENT_RELAY_RESPONSE_BASE64_LENGTH)
@@ -209,6 +223,13 @@ export const AgentStdioOutputSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("relay"), port: z.number().int().min(1).max(65_535), token: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
   z.object({ type: z.literal("mcp_request"), id: AgentRelayId, method: z.enum(["GET", "POST", "DELETE"]), namespace: z.enum(OWNBOT_TOOL_NAMESPACES).optional(), headers: AgentRelayHeaders, body: AgentRelayRequestBody.optional() }).strict(),
+  z.object({
+    type: z.literal("model_request"), id: AgentRelayId, method: z.enum(["GET", "POST"]),
+    path: z.string().min(1).max(1024).regex(/^\/(?!\/)[!-~]*$/),
+    headers: z.record(z.enum(MODEL_REQUEST_HEADERS), z.string().max(2048)), body: AgentRelayRequestBody.optional(),
+  }).strict(),
+  z.object({ type: z.literal("model_ack"), id: AgentRelayId }).strict(),
+  z.object({ type: z.literal("model_cancel"), id: AgentRelayId }).strict(),
   z.object({ type: z.literal("error"), code: z.enum(["invalid_request", "authority_refused", "unknown_profile", "busy", "failed"]) }).strict(),
 ]);
 export type AgentStdioOutput = Exclude<z.infer<typeof AgentStdioOutputSchema>, { type: "error" | "authority_renewal" }>;
@@ -399,6 +420,7 @@ export const EnsureRequestSchema = z.object({
   agentProvider: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).optional(),
   agentVersion: z.string().min(1).max(80).optional(),
   personalProviderHome: PersonalProviderHomeSchema.optional(),
+  modelGateway: z.literal(true).optional(),
   skills: NativeSkillSnapshotSchema.optional(),
   sharedWorkspace: z.literal(true).optional(),
   teamKey: TeamComputerKeySchema.optional(),
@@ -407,7 +429,10 @@ export const EnsureRequestSchema = z.object({
 }).strict().refine((request) => (!request.agentProvider || request.profile === "agent") &&
   (!request.agentVersion || request.agentProvider) &&
   (!request.teamShared || request.teamKey) &&
-  (!request.personalProviderHome || (request.agentProvider && !request.teamKey && !request.sharedWorkspace)));
+  (!request.personalProviderHome || (request.agentProvider && !request.teamKey && !request.sharedWorkspace)) &&
+  (!request.modelGateway || request.agentProvider === "claude" || request.agentProvider === "codex") &&
+  // A computer uses either the member's own home or the owner's account through the gateway, never both.
+  !(request.personalProviderHome && request.modelGateway));
 export const StopRequestSchema = z.object({
   ...OwnerScope,
   revoke: z.literal(true).optional(),

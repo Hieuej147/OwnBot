@@ -133,7 +133,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           })
           : undefined;
         if (!state || state.stopRequested || !bot || bot.archivedAt ||
-            (hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in")) {
+            (hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in" && access !== "owner_subscription" && access !== "owner_api_key")) {
           deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
         }
       } catch {

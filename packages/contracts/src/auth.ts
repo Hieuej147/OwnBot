@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AUTH_AUDIT_EVENT_TYPES } from "./audit-events.ts";
-import { ProviderIdSchema } from "./providers.ts";
+import { OwnerProviderUsageSchema, ProviderIdSchema } from "./providers.ts";
 
 export const USER_ROLES = ["owner", "admin", "member"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
@@ -52,6 +52,7 @@ export const PersonSchema = z
     /** Compatibility flag for the protected owner record. */
     configuredAdmin: z.boolean(),
     revoked: z.boolean(),
+    ownerProviders: z.array(OwnerProviderUsageSchema).optional(),
     lastSignedInAt: z.string().nullable(),
     createdAt: z.string(),
   })

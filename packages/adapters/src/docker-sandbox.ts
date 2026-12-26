@@ -4,6 +4,7 @@ import { type Duplex, Readable } from "node:stream";
 import {
   AgentStdioError,
   type AgentStdioSession,
+  type AgentStdioLaunch,
   type CommandRequest,
   type ComputerRef,
   type ProcessEvent,
@@ -156,6 +157,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         ...(request.profile ? { profile: request.profile } : {}), ...(request.agentProvider ? { agentProvider: request.agentProvider } : {}),
         ...(request.personalProviderHome ? { personalProviderHome: request.personalProviderHome } : {}),
         ...(request.agentVersion ? { agentVersion: request.agentVersion } : {}),
+        ...(request.modelGateway ? { modelGateway: true } : {}),
         ...(request.skills ? { skills: request.skills } : {}),
         ...(request.sharedWorkspace ? { sharedWorkspace: true } : {}), ...(request.teamKey ? { teamKey: request.teamKey } : {}),
         ...(request.teamShared ? { teamShared: true } : {}), ...(request.join ? { join: true } : {}) },
@@ -334,7 +336,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (!exited) throw new SandboxUnavailableError();
   }
 
-  async openAgentStdio(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean; personalProviderHome?: ProvisionRequest["personalProviderHome"] }, _permit: unknown, context: SandboxContext): Promise<AgentStdioSession> {
+  async openAgentStdio(computer: ComputerRef, request: AgentStdioLaunch, _permit: unknown, context: SandboxContext): Promise<AgentStdioSession> {
     const { endpoint, token } = this.known(computer);
     const { personalProviderHome, ...agentRequest } = request;
     const signal = context.signal;
@@ -420,7 +422,8 @@ export class DockerSandboxProvider implements SandboxProvider {
             if (renewal?.operationId === frame.operationId) renewal.answer(frame.accepted);
             continue;
           }
-          if (frame.type === "relay" || frame.type === "mcp_request" || frame.type === "auth_status") {
+          if (frame.type === "relay" || frame.type === "mcp_request" || frame.type === "auth_status" ||
+              frame.type === "model_request" || frame.type === "model_cancel" || frame.type === "model_ack") {
             yield frame;
             continue;
           }
@@ -454,6 +457,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         await send({ type: "stdin", data: Buffer.from(data).toString("base64") });
       },
       answerRelay: (response) => send(response),
+      answerModel: (response) => send(response),
       ...(supportsRenewal ? {
         renewAuthority: (authority: SandboxAuthority) => new Promise<boolean>((resolve, reject) => {
           if (renewal || socket.destroyed || socket.writableEnded || signal.aborted) {

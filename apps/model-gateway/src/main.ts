@@ -1,0 +1,51 @@
+import { chmod, lstat, unlink } from "node:fs/promises";
+import { connect } from "node:net";
+import { createDb, authorizeOwnerProviderRun, authorizeOwnerProviderProbe, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { modelGatewaySettings } from "@ownbot/runner/executor/model-gateway.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
+import { createModelGateway } from "./gateway.ts";
+import { ownerCredentials } from "./credentials.ts";
+
+async function main() {
+  const settings = modelGatewaySettings();
+  if (!settings) throw new Error("Model gateway is disabled");
+  const { db, close } = createDb();
+  const credentials = ownerCredentials({ claude: "/credentials/claude", codex: "/credentials/codex" },
+    (provider, refresh) => withOwnerProviderRefreshLease(db, provider, refresh));
+  const server = createModelGateway({
+    ...settings, credentials, authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),
+    authorizeProbe: (claims) => authorizeOwnerProviderProbe(db, claims),
+  });
+  const socket = await lstat(settings.socketPath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+  if (socket) {
+    if (!socket.isSocket()) throw new Error("Model gateway socket path is occupied");
+    await new Promise<void>((resolve, reject) => {
+      const active = connect(settings.socketPath);
+      active.once("connect", () => {
+        active.destroy();
+        reject(new Error("Model gateway socket is already in use"));
+      });
+      active.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNREFUSED") resolve();
+        else reject(error);
+      });
+    });
+    await unlink(settings.socketPath);
+  }
+  process.umask(0o077);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject).listen(settings.socketPath, resolve);
+  });
+  await chmod(settings.socketPath, 0o600);
+  logEvent({ event: "model_gateway.ready" });
+  const stop = () => {
+    server.close(() => void close());
+    server.closeAllConnections();
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+}
+void main().catch(() => {
+  logEvent({ event: "model_gateway.start_failed" });
+  process.exitCode = 1;
+});

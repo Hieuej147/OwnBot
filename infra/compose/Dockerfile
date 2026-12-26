@@ -7,6 +7,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc .pnpmfile.cjs ./
 RUN corepack enable && corepack install
 COPY apps/agent-computer/package.json apps/agent-computer/
+COPY apps/model-gateway/package.json apps/model-gateway/
 COPY apps/server/package.json apps/server/
 COPY apps/supervisor/package.json apps/supervisor/
 COPY apps/web/package.json apps/web/
@@ -30,13 +31,14 @@ COPY packages/dev-tools/ packages/dev-tools/
 RUN pnpm --filter @ownbot/web build
 
 FROM manifests AS runtime-deps
-RUN --mount=type=cache,target=/pnpm/store pnpm --filter @ownbot/server... --filter @ownbot/worker... --filter @ownbot/supervisor... install --prod --frozen-lockfile --ignore-scripts --store-dir=/pnpm/store
+RUN --mount=type=cache,target=/pnpm/store pnpm --filter @ownbot/model-gateway... --filter @ownbot/server... --filter @ownbot/worker... --filter @ownbot/supervisor... install --prod --frozen-lockfile --ignore-scripts --store-dir=/pnpm/store
 
 FROM ${NODE_RUNTIME} AS app
 WORKDIR /app
 ENV NODE_ENV=production NODE_OPTIONS=--experimental-transform-types
 COPY --from=runtime-deps /app/ /app/
 COPY apps/server/src/ apps/server/src/
+COPY apps/model-gateway/src/ apps/model-gateway/src/
 COPY apps/worker/src/ apps/worker/src/
 COPY packages/adapter-kit/src/ packages/adapter-kit/src/
 COPY packages/adapters/src/ packages/adapters/src/
@@ -47,7 +49,7 @@ COPY packages/db/src/ packages/db/src/
 COPY packages/db/drizzle/ packages/db/drizzle/
 COPY packages/db/builtin-catalog/ packages/db/builtin-catalog/
 COPY THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /data/artifacts
+RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model
 USER node
 CMD ["node", "apps/server/src/index.ts"]
 

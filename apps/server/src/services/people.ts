@@ -1,8 +1,9 @@
-import { type AuthEventsResponse, type PeopleResponse, type UserRole, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
-import { type Db, changePersonRole, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
+import { type AuthEventsResponse, type PeopleResponse, type UserRole, type OwnerGatewayProvider, type OwnerProviderGrantBody, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
+import { type Db, changePersonRole, changeOwnerProviderGrant, listOwnerProviderUsage, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
 import { AuthRequestError } from "../auth/errors.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { disconnectRevokedComputers } from "./computer-revocation.ts";
+import { modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 
 /**
@@ -19,7 +20,8 @@ export class PeopleError extends Error {
 }
 
 export interface PeopleService {
-  list(): Promise<PeopleResponse>;
+  list(actorId: string): Promise<PeopleResponse>;
+  ownerProvider(actorId: string, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody): Promise<void>;
   setRole(actorId: string, personId: string, role: Exclude<UserRole, "owner">): Promise<void>;
   revoke(actorId: string, personId: string): Promise<void>;
   leave(actorId: string): Promise<void>;
@@ -43,16 +45,26 @@ export function createPeopleService(deps: { db: Db; sandbox?: Pick<SandboxLifecy
   }
 
   return {
-    async list() {
+    async list(actorId) {
+      const showProviderGrants = modelGatewayEnabled() && await getUserRole(deps.db, actorId) === "owner";
       const people = await listPeople(deps.db);
       return PeopleResponseSchema.parse({
-        people: people.map((person) => ({
+        people: await Promise.all(people.map(async (person) => ({
           ...person,
           configuredAdmin: person.role === "owner",
           lastSignedInAt: person.lastSignedInAt?.toISOString() ?? null,
           createdAt: person.createdAt.toISOString(),
-        })),
+          ...(showProviderGrants && person.role && person.role !== "owner" ? { ownerProviders: await listOwnerProviderUsage(deps.db, person.id) } : {}),
+        }))),
       });
+    },
+
+    async ownerProvider(actorId, personId, provider, grant) {
+      if (await getUserRole(deps.db, actorId) !== "owner") throw new AuthRequestError("forbidden");
+      if (!modelGatewayEnabled()) throw new PeopleError("not_found");
+      const result = await changeOwnerProviderGrant(deps.db, actorId, personId, provider, grant);
+      if (result === "forbidden") throw new AuthRequestError("forbidden");
+      if (result === "not_found") throw new PeopleError("not_found");
     },
 
     async setRole(actorId, personId, role) {

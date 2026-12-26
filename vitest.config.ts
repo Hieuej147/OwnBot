@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: [
-      "{apps/{server,web,worker,supervisor,agent-computer},packages/{contracts,client-core,core,adapter-kit,adapters,db,runner,testkit}}/src/**/*.test.ts",
+      "{apps/{server,web,worker,supervisor,agent-computer,model-gateway},packages/{contracts,client-core,core,adapter-kit,adapters,db,runner,testkit}}/src/**/*.test.ts",
       "apps/mobile/{lib,components}/**/*.test.ts",
       "packages/dev-tools/check-docs.test.mjs",
     ],

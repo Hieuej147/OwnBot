@@ -83,6 +83,7 @@ python3 -B infra/compose/edge-proxy-smoke.py --edge-image ownbot-local-edge:dev
 | `api` | App image, loopback port `3000`. With computers, the same process starts the screen relay on loopback port `4301`. |
 | `worker` | App image, background jobs and routines. Its health check reads worker status. |
 | `caddy` | Edge image. Serves HTTP and HTTPS on ports `80` and `443`. |
+| `model-gateway` | Opt-in computer overlay service. Listens on the private Unix socket shared with host services. [Setup](../../apps/model-gateway/README.md) |
 | `supervisor` | Supervisor image, loopback port `4300`. Present with the computer overlay. |
 | `garage` | Optional Garage v2.3.0, S3 port `3900` on the internal object-storage network. |
 

@@ -32,8 +32,10 @@ export function providerSettingsRoutes(service: ProviderSettingsService): Hono {
     const id = ProviderIdSchema.safeParse(c.req.param("id"));
     if (!id.success) throw new RequestError("not_found");
     const command = await parseBody(c, ProviderCommandSchema);
-    if (c.get("actor").role !== "owner" && command.action !== "connect" && command.action !== "answer"
-      && command.action !== "disconnect" && command.action !== "key") throw new AuthRequestError("forbidden");
+    if (c.get("actor").role !== "owner" && (service.ownerCredentialManaged(id.data) ||
+      (command.action !== "connect" && command.action !== "answer" && command.action !== "disconnect" && command.action !== "key"))) {
+      throw new AuthRequestError("forbidden");
+    }
     return c.json(await service.command(id.data, command));
   });
   return app;

@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { createDb, databaseUrl, type DatabaseHandle } from "./client.ts";
 
 /**
@@ -53,6 +54,12 @@ export async function createScratchDatabase(e2eUrl?: string): Promise<ScratchDat
       }
     },
   };
+}
+
+/** Runs the production migrator against an isolated database owned by a test. */
+export async function migrateScratchDatabase(scratch: ScratchDatabase): Promise<void> {
+  assertScratchDatabaseName(new URL(scratch.url).pathname.slice(1));
+  await migrate(scratch.handle.db, { migrationsFolder });
 }
 
 /**
