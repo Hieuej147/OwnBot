@@ -135,6 +135,8 @@ export async function openModelRelay(send: (frame: RelayFrame) => Promise<void>,
   };
 }
 
+const RELAY_ENV = ["CODEX_CA_CERTIFICATE", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "OPENAI_API_KEY"];
+
 async function writeHomeFile(home: string, name: string, data: string) {
   const temporary = join(home, ".ownbot-" + randomUUID());
   try {
@@ -159,6 +161,8 @@ export async function providerGatewayLaunch(
     "-c", `chatgpt_base_url="${relay.url}/backend-api/"`,
     "-c", `openai_base_url="${relay.url}${mode === "owner_subscription" ? "/backend-api/codex" : "/v1"}"`,
     "-c", "analytics.enabled=false", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
+    // Bot commands Codex runs must not trust the relay CA or learn the relay's address and nonce.
+    "-c", `shell_environment_policy.exclude=${JSON.stringify(RELAY_ENV)}`,
   ];
   // Codex adds this CA to its trust roots; real provider hosts keep the system store.
   const trust: Record<string, string> = relay.ca ? { CODEX_CA_CERTIFICATE: await writeHomeFile(home, ".ownbot-relay-ca.pem", relay.ca) } : {};

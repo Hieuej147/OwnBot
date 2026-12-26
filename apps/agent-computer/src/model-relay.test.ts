@@ -40,6 +40,7 @@ test("Codex trusts the relay CA through CODEX_CA_CERTIFICATE and gets an HTTPS b
     const launch = await providerGatewayLaunch("codex", "owner_subscription", home, relay);
     expect(launch.args).toContain(`chatgpt_base_url="https://127.0.0.1:4443/nonce/backend-api/"`);
     expect(await readFile(launch.env.CODEX_CA_CERTIFICATE!, "utf8")).toBe(relay.ca);
+    expect(launch.args).toContain(`shell_environment_policy.exclude=["CODEX_CA_CERTIFICATE","CODEX_REFRESH_TOKEN_URL_OVERRIDE","OPENAI_API_KEY"]`);
     const claude = await providerGatewayLaunch("claude", "owner_subscription", home, { url: "http://127.0.0.1:1/n", nonce: "n" });
     expect(claude.env).not.toHaveProperty("CODEX_CA_CERTIFICATE");
   } finally {
