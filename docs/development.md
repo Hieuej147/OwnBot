@@ -144,6 +144,28 @@ SANDBOX_TEST_IMAGE="$(docker image inspect ownbot-agent-computer:6.2 --format '{
   VERIFY_COMPUTER_IMAGE=1 pnpm exec vitest run packages/testkit/src/computer-image.docker.test.ts
 ```
 
+### Garage artifact integration test
+
+Use a disposable Garage container and a test bucket. From the checkout root, start a local instance with the same image and configuration as the production profile.
+
+```bash
+GARAGE_RPC_SECRET="$(openssl rand -hex 32)" docker run --rm -d \
+  --name ownbot-s3-test --runtime runc --env GARAGE_RPC_SECRET \
+  --publish 127.0.0.1:13900:3900 \
+  --mount "type=bind,source=$PWD/infra/compose/garage.toml,target=/etc/garage.toml,readonly" \
+  --entrypoint /garage dxflrs/garage:v2.3.0 server --single-node
+docker exec ownbot-s3-test /garage status
+```
+
+Create the test bucket and key using the [Garage provisioning commands](../infra/compose/README.md#run-garage-for-artifact-storage). Replace `c --profile garage exec -T garage` with `docker exec ownbot-s3-test` and use `ownbot-s3-test` for the bucket name. Export `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` from the test key in your shell. Run the opt-in test from the checkout root, then stop the disposable container.
+
+```bash
+VERIFY_S3=1 S3_ENDPOINT=http://127.0.0.1:13900 S3_BUCKET=ownbot-s3-test \
+  S3_REGION=garage S3_PATH_STYLE=true \
+  pnpm exec vitest run packages/adapters/src/s3-artifact-store.test.ts
+docker stop ownbot-s3-test
+```
+
 ## Change the database schema
 
 1. Change [schema.ts](../packages/db/src/schema.ts) and run `pnpm --filter @ownbot/db db:generate`.

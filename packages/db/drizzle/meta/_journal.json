@@ -1478,6 +1478,13 @@
       "when": 1798267109010,
       "tag": "0210_member_workspace",
       "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1798268047004,
+      "tag": "0211_service_instance_artifact_store",
+      "breakpoints": true
     }
   ]
 }

@@ -45,4 +45,25 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("only one simultaneous API regi
   expect(await heartbeatServiceInstance(db, next)).toBe(true);
   expect(await db.select().from(serviceInstances).where(eq(serviceInstances.role, "api")))
     .toEqual([expect.objectContaining({ id: next.id, version: "test", startedAt: expect.any(Date), lastSeen: expect.any(Date) })]);
+  await unregisterServiceInstance(db, next.id);
+});
+
+test.skipIf(process.env.VERIFY_DATABASE !== "1")("S3 APIs can start together and cannot mix with a live local API", async () => {
+  const { db } = scratch.handle;
+  const api = () => ({ id: crypto.randomUUID(), role: "api" as const, version: "test" });
+  const local = api();
+  const s3 = { ...api(), artifactStore: "s3" as const };
+  const secondS3 = { ...s3, id: crypto.randomUUID() };
+
+  await registerServiceInstance(db, local);
+  await expect(registerServiceInstance(db, s3)).rejects.toThrow("ARTIFACT_STORE=local");
+  await db.update(serviceInstances).set({ lastSeen: sql`clock_timestamp() - interval '1 day'` })
+    .where(eq(serviceInstances.id, local.id));
+
+  await Promise.all([registerServiceInstance(db, s3), registerServiceInstance(db, secondS3)]);
+  await expect(registerServiceInstance(db, api())).rejects.toThrow("ARTIFACT_STORE=local");
+  expect(await heartbeatServiceInstance(db, s3)).toBe(true);
+  expect(await heartbeatServiceInstance(db, secondS3)).toBe(true);
+  expect(await heartbeatServiceInstance(db, local)).toBe(false);
+  expect(await db.select().from(serviceInstances).where(eq(serviceInstances.role, "api"))).toHaveLength(2);
 });

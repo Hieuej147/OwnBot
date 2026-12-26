@@ -14,10 +14,16 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `LIMIT_STORE` | `postgres` | Shares authenticated member request counters and SSE leases across APIs using the same database. Supports `postgres`. |
 | `USER_DEVICE_FORWARD_ORIGIN` | Unset | Per-API HTTP(S) origin with a loopback or private IP literal and an optional port. It must lead directly to this API instance over the private network. |
 | `USER_DEVICE_FORWARD_SECRET` | Unset | Shared forwarding secret of at least 32 characters. Set the same value on every API when using forwarding. |
-| `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Artifact bytes live here. The API and worker need the same writable directory. Compose mounts a shared volume. |
+| `ARTIFACT_STORE` | `local` | `local` uses a writable directory. `s3` uses a shared S3-compatible bucket and permits concurrent APIs. Use the same backend and bucket across the deployment. |
+| `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Directory shared by API and worker in local mode. Compose mounts a shared volume. |
+| `S3_ENDPOINT` | Required in S3 mode | HTTP(S) endpoint URL without credentials, query string, or fragment. Use HTTPS or an encrypted private network across hosts. |
+| `S3_BUCKET` | Required in S3 mode | Existing private bucket. The key needs read, write, list, and delete access, including multipart uploads. |
+| `S3_REGION` | `us-east-1` | Signing region. Use `garage` with the bundled Garage profile. |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Required in S3 mode | Key credentials from the protected process environment. |
+| `S3_PATH_STYLE` | `false` | Set to `true` with the bundled Garage profile to address the bucket in the request path. |
 | `ARTIFACT_MAX_BYTES` | Unset | Optional positive byte limit for each artifact upload or bot attachment. Unset leaves the operator cap disabled. |
 | `MEMBER_FILE_MAX_BYTES` | `26214400` | Byte limit per artifact for invited members and runs on their behalf. Use `0` to disable the member limit. The owner uses the operator cap if configured. |
-| `FILE_FREE_SPACE_RESERVE_BYTES` | `5368709120` | Minimum free bytes to retain on artifact and computer storage. Apply the same setting to the API, worker, and supervisor. Use `0` to disable the reserve. |
+| `FILE_FREE_SPACE_RESERVE_BYTES` | `5368709120` | Minimum free bytes to retain on local artifact and computer storage. Apply the same setting to the API, worker, and supervisor. Use `0` to disable the reserve. Manage S3 capacity and quotas at the bucket. |
 | `OWNBOT_SECRETS_KEY` | Unset | Stable passphrase with at least 32 characters after trimming. Protects stored secrets. Generate with `openssl rand -base64 32`. Keep the original with your backups. A missing or different key can prevent startup once secrets have been stored. |
 | `AUDIT_RETENTION_DAYS` | Unset or blank keeps audit events indefinitely. | Set a whole number from 1 to 36500 in the worker environment. Each day is 24 hours. The worker removes expired events in bounded batches. See [Audit retention](self-hosting.md#retain-audit-events). |
 | `EVENT_DELTA_RETENTION_DAYS` | Unset or blank disables text delta compaction. | Set a whole number from 1 to 36500 in the worker environment to combine adjacent text deltas from completed runs older than that many days. Full message text and replay cursor positions are preserved. |
@@ -27,6 +33,8 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 For one API, leave the forwarding settings unset. For multiple APIs, set them in each API's process environment or Compose override. Configure each origin to reach its instance directly. If the API binds to loopback, a private reverse proxy can expose its forwarding endpoint to peers while keeping `/internal/computers/forward` off the public proxy. Use HTTPS or an encrypted private network when forwarding across hosts. Desktops advertise a route when they connect. If a command times out during forwarding, verify its result before issuing it again.
 
 The shared limits allow 30 sends per member per minute, eight concurrent run streams per member, and four concurrent change-feed streams per member. An API that stops renewing its SSE leases releases its slots within 75 seconds.
+
+S3 artifacts use `artifacts/<user UUID>/<server-issued UUID>` object keys. Postgres holds the bot and thread associations, byte count, and SHA-256. The S3 backend streams multipart uploads in 16 MiB parts up to the service limit of 10,000 parts. See [Run Garage for artifact storage](../infra/compose/README.md#run-garage-for-artifact-storage) for provisioning.
 
 ## Configure sign-in
 

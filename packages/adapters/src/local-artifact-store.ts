@@ -7,13 +7,8 @@ import { fileURLToPath } from "node:url";
 import {
   ARTIFACT_MAX_BYTES, type ArtifactStore, ArtifactSpaceError, ArtifactTooLargeError, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, fileByteSetting,
 } from "@ownbot/adapter-kit";
-
-function uuid(value: string): string {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
-    throw new Error("Invalid artifact storage identifier");
-  }
-  return value.toLowerCase();
-}
+import { artifactStorageId } from "./artifact-storage-key.ts";
+import type { S3ArtifactSettings } from "./s3-artifact-store.ts";
 
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
@@ -43,7 +38,7 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async put({ userId, bytes, maxBytes, expectedBytes, signal }: Parameters<ArtifactStore["put"]>[0]) {
-    const dir = join(this.root, uuid(userId));
+    const dir = join(this.root, artifactStorageId(userId));
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await requireDirectory(dir);
     const storageKey = randomUUID();
@@ -99,8 +94,8 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async get({ userId, storageKey }: Parameters<ArtifactStore["get"]>[0]) {
-    const key = uuid(storageKey);
-    const dir = join(this.root, uuid(userId));
+    const key = artifactStorageId(storageKey);
+    const dir = join(this.root, artifactStorageId(userId));
     try {
       await requireDirectory(dir);
       const fd = await open(join(dir, key), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -119,8 +114,8 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async remove({ userId, storageKey }: Parameters<ArtifactStore["remove"]>[0]): Promise<void> {
-    const key = uuid(storageKey);
-    const dir = join(this.root, uuid(userId));
+    const key = artifactStorageId(storageKey);
+    const dir = join(this.root, artifactStorageId(userId));
     try {
       await requireDirectory(dir);
       await rm(join(dir, key), { force: true });
@@ -130,20 +125,52 @@ export class LocalArtifactStore implements ArtifactStore {
   }
 
   async removeUser(userId: string): Promise<void> {
-    await rm(join(this.root, uuid(userId)), { recursive: true, force: true });
+    await rm(join(this.root, artifactStorageId(userId)), { recursive: true, force: true });
   }
 }
 
-export async function openArtifactStore(settings: { artifactsDir: string; fileFreeSpaceReserveBytes?: number }): Promise<LocalArtifactStore | undefined> {
+type ArtifactBackend = { store: "local" } | { store: "s3"; s3: S3ArtifactSettings };
+
+export async function openArtifactStore(settings: (ArtifactBackend | { store?: undefined }) & { artifactsDir: string; fileFreeSpaceReserveBytes?: number }): Promise<ArtifactStore | undefined> {
+  if (settings.store === "s3") {
+    const { S3ArtifactStore } = await import("./s3-artifact-store.ts");
+    return new S3ArtifactStore(settings.s3);
+  }
   return LocalArtifactStore.open(settings.artifactsDir, settings.fileFreeSpaceReserveBytes).catch(() => undefined);
 }
 
-export function readArtifactSettings(source: NodeJS.ProcessEnv) {
+function readArtifactBackend(source: NodeJS.ProcessEnv): ArtifactBackend {
   const store = source.ARTIFACT_STORE?.trim() || "local";
-  if (store !== "local") throw new Error("ARTIFACT_STORE must be local");
+  if (store === "local") return { store };
+  if (store !== "s3") throw new Error("ARTIFACT_STORE must be local or s3");
+
+  const required = (name: string) => {
+    const value = source[name]?.trim();
+    if (!value) throw new Error(`${name} is required with ARTIFACT_STORE=s3`);
+    return value;
+  };
+  const endpoint = URL.parse(required("S3_ENDPOINT"));
+  if (!endpoint || !["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+    throw new Error("S3_ENDPOINT must be an HTTP(S) URL without credentials, query, or fragment");
+  }
+  const pathStyle = source.S3_PATH_STYLE?.trim() || "false";
+  if (pathStyle !== "true" && pathStyle !== "false") throw new Error("S3_PATH_STYLE must be true or false");
+  return { store, s3: {
+    endpoint: endpoint.href,
+    bucket: required("S3_BUCKET"),
+    region: source.S3_REGION?.trim() || "us-east-1",
+    accessKeyId: required("S3_ACCESS_KEY_ID"),
+    secretAccessKey: required("S3_SECRET_ACCESS_KEY"),
+    pathStyle: pathStyle === "true",
+  } };
+}
+
+export function readArtifactSettings(source: NodeJS.ProcessEnv) {
+  const backend = readArtifactBackend(source);
   const max = fileByteSetting(source.ARTIFACT_MAX_BYTES, ARTIFACT_MAX_BYTES, "ARTIFACT_MAX_BYTES");
   if (!max) throw new Error("ARTIFACT_MAX_BYTES must be positive when set");
   return {
+    ...backend,
     artifactsDir: resolve(fileURLToPath(new URL("../../../", import.meta.url)), source.ARTIFACTS_DIR?.trim() || "data/artifacts"),
     artifactMaxBytes: max,
     memberFileMaxBytes: fileByteSetting(source.MEMBER_FILE_MAX_BYTES, DEFAULT_MEMBER_FILE_MAX_BYTES, "MEMBER_FILE_MAX_BYTES") || ARTIFACT_MAX_BYTES,

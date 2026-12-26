@@ -156,6 +156,7 @@ case "$1 $2" in
   'container ls')
     if [[ "$*" == *'label=com.docker.compose.project='* ]]; then
       printf 'postgres\n'
+      if [[ "${TEST_GARAGE_RUNNING:-}" == 1 ]]; then printf 'garage\n'; fi
       if [[ "${TEST_QUIESCE:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\n'; fi
     fi ;;
   'container inspect') printf 'archive-image\n' ;;
@@ -205,6 +206,13 @@ esac
         result = self.backup("--quiesce")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(trace.read_text().splitlines(), ["stop", "dump", "start"])
+
+    def test_quiesced_backup_can_leave_garage_running_as_the_backup_target(self):
+        trace = self.root / "backup-trace"
+        self.env.update(TEST_QUIESCE="1", TEST_BACKUP_TRACE=str(trace), TEST_GARAGE_RUNNING="1")
+        result = self.backup("--quiesce")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.read_text().splitlines(), ["begin", "stop", "dump", "start", "end"])
 
     def test_backup_marks_success_and_reports_dump_failure_without_leaking_diagnostics(self):
         self.env["TEST_DUMP_FAILED"] = "1"

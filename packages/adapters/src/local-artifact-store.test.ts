@@ -81,7 +81,8 @@ test("known-size transfers compete for the reserve and abort releases the reserv
 });
 
 
-test("only local artifact storage is supported", () => {
+test("local is the default and malformed backend selection fails closed", () => {
   expect(readArtifactSettings({ ARTIFACT_STORE: "local" })).toEqual(readArtifactSettings({}));
-  expect(() => readArtifactSettings({ ARTIFACT_STORE: "s3" })).toThrow("ARTIFACT_STORE must be local");
+  expect(() => readArtifactSettings({ ARTIFACT_STORE: "unknown" })).toThrow("ARTIFACT_STORE must be local or s3");
+  expect(() => readArtifactSettings({ ARTIFACT_STORE: "s3" })).toThrow("S3_ENDPOINT");
 });

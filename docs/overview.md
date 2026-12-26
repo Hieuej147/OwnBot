@@ -168,7 +168,7 @@ Container workspace and browser state live in Docker volumes. Provider CLI insta
 
 ### Scope files and surfaces
 
-Artifact IDs identify stored versions. Postgres records file identity, content type, size, and ownership. Bytes live in the shared artifact directory. Reading metadata or content still requires a scoped lookup. The [artifact contracts](../packages/contracts/src/artifacts.ts) list supported media and enforce the count and size limits.
+Artifact IDs identify stored versions. Postgres records file identity, its SHA-256, content type, size, and ownership. Bytes live in the shared artifact directory by default or in a configured private S3-compatible bucket. The API resolves user, bot, and thread access before opening the server-issued storage key. The [artifact contracts](../packages/contracts/src/artifacts.ts) list supported media and enforce the count and size limits.
 
 | Input or output | How it crosses the boundary |
 | --- | --- |

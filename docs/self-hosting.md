@@ -128,6 +128,27 @@ bash apps/server/production/backup.sh --quiesce "$backup_dir"
 
 The optional [backup environment template](../infra/systemd/backup.env.example) covers retention, age encryption, mounted destinations, and rclone. The script requires age encryption for its rclone upload path.
 
+### Back up with Garage
+
+Follow the [Garage provisioning steps](../infra/compose/README.md#run-garage-for-artifact-storage). To send encrypted `backup.sh` snapshots to the same bucket, provision a separate read/write key for the backup job and use the `backups/` prefix. Garage grants permissions at the bucket level. Use a dedicated backup bucket if the two keys need separate access scopes.
+
+As the backup service user, add this remote to a protected rclone config file. Supply the backup key ID and secret through `rclone config`. Use the same endpoint and region as the artifact bucket.
+
+```ini
+[garage]
+type = s3
+provider = Other
+env_auth = false
+endpoint = http://172.30.91.10:3900
+region = garage
+force_path_style = true
+no_check_bucket = true
+```
+
+Set `OWNBOT_BACKUP_REMOTE=garage:ownbot-artifacts/backups`, `OWNBOT_BACKUP_RCLONE_CONFIG` to the absolute config path, and `OWNBOT_BACKUP_AGE_RECIPIENTS_FILE` to the age recipients file in the [backup service environment](../infra/systemd/backup.env.example). The script leaves Garage running and verifies the encrypted upload. Keep another backup copy outside the Garage host's failure domain.
+
+The Postgres dump contains S3 artifact metadata. To capture the object bytes alongside a dump, stop application writes, copy `garage:ownbot-artifacts/artifacts` to protected independent storage with `rclone copy`, and take the database backup in the same maintenance window. Restore that object snapshot to the `artifacts/` prefix before starting the restored application. The regular volume archive and restore drill cover local artifact storage.
+
 ## Monitor backups and health
 
 The [backup and health timers](../infra/compose/README.md#install-backup-and-health-timers) run a daily backup and a health check every five minutes. The health check probes HTTPS through local Caddy, checks required containers, and reports stale backups. During a backup it continues checking backup freshness while the application containers may be intentionally stopped.

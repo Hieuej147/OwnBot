@@ -1,12 +1,13 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../client.ts";
-import { serviceInstances, type ServiceRole } from "../schema.ts";
+import { serviceInstances, type ServiceArtifactStore, type ServiceRole } from "../schema.ts";
 
 export const SERVICE_INSTANCE_TTL_MS = 30_000;
 export interface ServiceInstance {
   id: string;
   role: ServiceRole;
   version: string;
+  artifactStore?: ServiceArtifactStore;
 }
 
 const live = sql`${serviceInstances.lastSeen} > clock_timestamp() - ${SERVICE_INSTANCE_TTL_MS} * interval '1 millisecond'`;
@@ -21,7 +22,8 @@ export async function registerServiceInstance(db: Db, instance: ServiceInstance)
       // Serialize API starts on this database, also when DML uses transaction pooling.
       await tx.execute(sql`select pg_advisory_xact_lock(1869506402, 13)`);
       const [active] = await tx.select({ id: serviceInstances.id }).from(serviceInstances)
-        .where(and(eq(serviceInstances.role, "api"), live)).limit(1);
+        .where(and(eq(serviceInstances.role, "api"), live,
+          instance.artifactStore === "s3" ? eq(serviceInstances.artifactStore, "local") : undefined)).limit(1);
       if (active) throw new LocalArtifactReplicaError();
     }
     await tx.delete(serviceInstances).where(and(eq(serviceInstances.role, instance.role), sql`not (${live})`));

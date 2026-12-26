@@ -1003,15 +1003,19 @@ export const routineNotifications = pgTable("routine_notifications", {
 
 const serviceRoles = ["api", "worker", "supervisor"] as const;
 export type ServiceRole = (typeof serviceRoles)[number];
+const serviceArtifactStores = ["local", "s3"] as const;
+export type ServiceArtifactStore = (typeof serviceArtifactStores)[number];
 
 export const serviceInstances = pgTable("service_instances", {
   id: uuid("id").primaryKey(),
   role: text("role").$type<ServiceRole>().notNull(),
   version: text("version").notNull(),
+  artifactStore: text("artifact_store").$type<ServiceArtifactStore>().notNull().default("local"),
   startedAt: timestamp("started_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
   lastSeen: timestamp("last_seen", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
 }, (table) => [
   check("service_instances_role_check", oneOf(table.role, serviceRoles)),
+  check("service_instances_artifact_store_check", oneOf(table.artifactStore, serviceArtifactStores)),
   index("service_instances_role_last_seen_idx").on(table.role, table.lastSeen),
 ]);
 

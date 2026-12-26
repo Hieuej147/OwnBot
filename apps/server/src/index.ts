@@ -42,6 +42,7 @@ export async function startServer(hostname?: string, overrides: Pick<AppDeps, "r
   let shutdown: (() => void) | undefined;
   const presence = await startServicePresence(handle.db, {
     id: crypto.randomUUID(), role: "api", version: process.env.OWNBOT_VERSION?.trim() || manifest.version,
+    artifactStore: env.artifacts.store,
   }, () => shutdown?.()).catch(async (error) => {
     await handle.close();
     throw error;
