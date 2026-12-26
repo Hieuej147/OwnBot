@@ -77,6 +77,13 @@ function PersonalProviderRow({ provider, changed }: { provider: WorkspaceProvide
   </SettingsRow>;
 }
 
+/** A provider the member reaches through the host: its access mode and, for an owner grant, today's use. */
+export function WorkspaceAccessRow({ provider }: { provider: WorkspaceProvider }) {
+  return <SettingsRow label={provider.name} control={<span className="text-sm text-muted-foreground">{WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]}</span>}>
+    {provider.ownerUsage && <p className="text-sm text-muted-foreground">{ownerUsageText(provider.ownerUsage)}</p>}
+  </SettingsRow>;
+}
+
 export default function WorkspaceProvidersPage() {
   const { openSidebar } = usePageSidebar();
   const providers = useWorkspaceProviders(true);
@@ -85,9 +92,7 @@ export default function WorkspaceProvidersPage() {
       <SettingsGroup label="Workspace providers">
         {providers.data.map((provider) => provider.personal && provider.personal !== "unavailable"
           ? <PersonalProviderRow key={provider.id} provider={provider} changed={providers.refetch} />
-          : <SettingsRow key={provider.id} label={provider.name} control={WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]}>
-            {provider.ownerUsage && <p>{ownerUsageText(provider.ownerUsage)}</p>}
-          </SettingsRow>)}
+          : <WorkspaceAccessRow key={provider.id} provider={provider} />)}
       </SettingsGroup>}
   </PageShell>;
 }

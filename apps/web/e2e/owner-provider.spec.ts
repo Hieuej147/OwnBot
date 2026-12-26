@@ -142,7 +142,7 @@ test("owner grants provider access, a member runs through the gateway, and revoc
     await row.getByRole("button", { name: "Access and sessions" }).click();
     const claude = row.locator("form").filter({ hasText: "Use my Claude Code account" });
     await claude.getByLabel("Credential").selectOption("owner_api_key");
-    await claude.getByRole("checkbox").check();
+    await claude.getByRole("switch", { name: "Accept the Claude Code terms" }).check();
     await claude.getByRole("button", { name: "Grant access" }).click();
     await expect(claude.getByRole("button", { name: "Revoke access" })).toBeVisible();
     await member.goto("/settings/workspace-providers");

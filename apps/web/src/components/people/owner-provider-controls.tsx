@@ -7,6 +7,9 @@ import {
 import { queryKeys } from "@ownbot/client-core";
 import { changeOwnerProvider } from "../../lib/people/management";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Select } from "../ui/select";
+import { Switch } from "../ui/switch";
 
 export function OwnerProviderControls({ person }: { person: Person }) {
   return <div className="space-y-3">
@@ -40,25 +43,30 @@ function ProviderGrant({ personId, provider, grant }: { personId: string; provid
     setInvalid(!body.success);
     if (body.success && terms) change.mutate(body.data);
   };
-  return <form className="space-y-2 rounded-md border p-2" onSubmit={submit}>
-    <p className="font-medium">Use my {PROVIDER_NAMES[provider]} account</p>
-    <label className="block">Credential
-      <select className="ml-2 rounded border bg-background" value={mode} onChange={(event) => setMode(OwnerProviderModeSchema.parse(event.target.value))}>
-        <option value="owner_subscription">My provider sign-in</option>
-        <option value="owner_api_key">My API key</option>
-      </select>
+  return <form className="space-y-3 rounded-lg border bg-background p-3" onSubmit={submit}>
+    <p className="text-sm font-medium text-foreground">Use my {PROVIDER_NAMES[provider]} account</p>
+    <div className="grid gap-3 sm:grid-cols-3">
+      <label className="space-y-1 text-xs text-muted-foreground">Credential
+        <Select className="w-full" value={mode} onChange={(event) => setMode(OwnerProviderModeSchema.parse(event.target.value))}>
+          <option value="owner_subscription">My provider sign-in</option>
+          <option value="owner_api_key">My API key</option>
+        </Select>
+      </label>
+      <label className="space-y-1 text-xs text-muted-foreground">Daily run limit
+        <Input type="number" min={1} max={10000} placeholder="Unlimited" value={daily} onChange={(event) => setDaily(event.target.value)} />
+      </label>
+      <label className="space-y-1 text-xs text-muted-foreground">Concurrent run limit
+        <Input type="number" min={1} max={100} placeholder="Unlimited" value={concurrent} onChange={(event) => setConcurrent(event.target.value)} />
+      </label>
+    </div>
+    <label className="flex items-start gap-2">
+      <Switch label={`Accept the ${PROVIDER_NAMES[provider]} terms`} checked={terms} onChange={setTerms} />
+      <span className="text-muted-foreground">{ownerProviderTerms(provider)}</span>
     </label>
-    <label className="block">Daily run limit
-      <input className="ml-2 w-24 rounded border bg-background" type="number" min={1} max={10000} placeholder="Unlimited" value={daily} onChange={(event) => setDaily(event.target.value)} />
-    </label>
-    <label className="block">Concurrent run limit
-      <input className="ml-2 w-24 rounded border bg-background" type="number" min={1} max={100} placeholder="Unlimited" value={concurrent} onChange={(event) => setConcurrent(event.target.value)} />
-    </label>
-    <label className="flex items-start gap-2"><input type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} />{ownerProviderTerms(provider)}</label>
     <div className="flex gap-2">
       <Button size="sm" type="submit" disabled={!terms || change.isPending}>{grant ? "Update access" : "Grant access"}</Button>
       {grant && <Button size="sm" type="button" variant="outline" disabled={change.isPending} onClick={() => change.mutate(undefined)}>Revoke access</Button>}
     </div>
-    {(invalid || change.isError) && <p role="alert">Could not save provider access.</p>}
+    {(invalid || change.isError) && <p role="alert" className="text-destructive">Could not save provider access.</p>}
   </form>;
 }
