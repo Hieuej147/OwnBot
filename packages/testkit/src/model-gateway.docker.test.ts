@@ -59,7 +59,7 @@ test.skipIf(!enable)("the gateway credential stays outside the member's computer
     deployment, runtime: "runc" as const, memberRuntime, image, proxyImage, egressDns: [], masterKey: "sandbox-model-fixture".repeat(3),
     limits: DEFAULT_LIMITS,
   };
-  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(config.runtime));
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(config.runtime), undefined, runtimeProfile(memberRuntime));
   const directory = await mkdtemp(join(tmpdir(), "ownbot-model-docker-"));
   const botId = crypto.randomUUID();
   const userId = crypto.randomUUID();

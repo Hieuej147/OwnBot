@@ -71,12 +71,12 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
   const nets = { pub: `${deployment}-fixture-pub`, priv: `${deployment}-fixture-priv`, web: `${deployment}-fixture-web` };
   const fixture = `${deployment}-fixture`;
   const runtime = dockerTestRuntime();
-  const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS, runtime };
+  const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS, runtime, memberRuntime: "runsc" as const };
   let visitsDirectory: string | undefined;
   let visits: ReturnType<typeof createMemberWebVisits> | undefined;
   const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime), async (container) => {
     await visits?.beforeRemove(container).catch(() => {});
-  });
+  }, runtimeProfile("runsc"));
   let server: ReturnType<typeof serve>;
   let provider: DockerSandboxProvider;
   let fence = 0;

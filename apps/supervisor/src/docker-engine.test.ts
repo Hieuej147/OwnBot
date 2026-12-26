@@ -51,6 +51,20 @@ test("a runsc engine requires runsc for computers and runc for the egress proxy"
   expect(createContainer).toHaveBeenCalledTimes(2);
 });
 
+test("a runc engine with a runsc member runtime creates both owner and member computers", async () => {
+  const createContainer = vi.fn();
+  const engine = createDockerEngine({ createContainer } as unknown as Docker, undefined, undefined, runtimeProfile("runc"),
+    undefined, runtimeProfile("runsc"));
+  const mixed = { ...config, runtime: "runc", memberRuntime: "runsc" } as const;
+  const target = { ownerKey, botId, generation: 1, proxyAddress: "172.30.0.2" };
+  await engine.createContainer(computerSpec(mixed, target));
+  await engine.createContainer(computerSpec(mixed, { ...target, memberComputer: true }));
+  expect(createContainer.mock.calls.map(([options]) => options.HostConfig.Runtime)).toEqual(["runc", "runsc"]);
+  const kata = computerSpec(mixed, target);
+  await expect(engine.createContainer({ ...kata, body: { ...kata.body, HostConfig: { ...kata.body.HostConfig, Runtime: "kata" } } }))
+    .rejects.toBeInstanceOf(EngineUnavailableError);
+});
+
 test("only a runsc computer runs without Docker's seccomp profile, which gVisor applies inside its own kernel", async () => {
   const createContainer = vi.fn();
   const engine = createDockerEngine({ createContainer } as unknown as Docker, undefined, undefined, runtimeProfile("runsc"));

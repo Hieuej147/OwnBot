@@ -35,7 +35,7 @@ async function main(): Promise<void> {
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
   const memberWebVisits = createMemberWebVisits(docker, settings.deployment, join(state, "member-web-visits"));
   const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes, computerRuntime,
-    (container) => memberWebVisits.beforeRemove(container).catch(() => {}));
+    (container) => memberWebVisits.beforeRemove(container).catch(() => {}), runtimeProfile(settings.memberRuntime));
   const store = createUpdateState(join(state, "provider-updates.json"));
   const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));
   const runtime = createProviderRuntimeCatalog((release): Promise<boolean> => storage.installed(release), undefined, {

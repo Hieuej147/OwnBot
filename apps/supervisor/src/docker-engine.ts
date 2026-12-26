@@ -110,10 +110,12 @@ function sameOptions(options: string[] | undefined, expected: readonly string[])
 }
 
 /** Defense in depth for the specs created by the computer and proxy services. */
-function checkManagedContainer(options: Docker.ContainerCreateOptions, runtime: RuntimeProfile): void {
+function checkManagedContainer(options: Docker.ContainerCreateOptions, runtime: RuntimeProfile, memberRuntime?: RuntimeProfile): void {
   const host = options.HostConfig;
-  // A bot computer follows the configured runtime. The egress proxy always runs on runc.
-  const expected = options.User === COMPUTER_UID ? runtime : runtimeProfile("runc");
+  // A bot computer follows the configured runtime, or the member runtime for a private member computer.
+  // The egress proxy always runs on runc.
+  const expected = options.User !== COMPUTER_UID ? runtimeProfile("runc")
+    : memberRuntime && memberRuntime.runtime === host?.Runtime ? memberRuntime : runtime;
   if (!host || (options.User !== COMPUTER_UID && options.User !== PROXY_UID) ||
     host.Runtime !== expected.runtime ||
     host.Privileged !== false || host.ReadonlyRootfs !== true || !host.CapDrop?.includes("ALL") || host.CapAdd?.length ||
@@ -239,6 +241,7 @@ export async function verifyComputerRuntime(docker: Pick<Docker, "info">, { runt
 export function createDockerEngine(
   docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>, reserveBytes?: number,
   runtime: RuntimeProfile = runtimeProfile(), beforeProxyRemove?: (container: Docker.Container) => Promise<void>,
+  memberRuntime?: RuntimeProfile,
 ): DockerEngine {
   return {
     hasRunsc: async () => Object.hasOwn((await docker.info()).Runtimes ?? {}, "runsc"),
@@ -373,7 +376,7 @@ export function createDockerEngine(
     },
     createContainer: (spec) => engineCall(async () => {
       const options = { name: spec.name, ...spec.body } as Docker.ContainerCreateOptions;
-      checkManagedContainer(options, runtime);
+      checkManagedContainer(options, runtime, memberRuntime);
       await docker.createContainer(options);
     }),
     startContainer: (name, stdin) =>
