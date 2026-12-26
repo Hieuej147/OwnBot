@@ -157,6 +157,7 @@ case "$1 $2" in
     if [[ "$*" == *'label=com.docker.compose.project='* ]]; then
       printf 'postgres\n'
       if [[ "${TEST_GARAGE_RUNNING:-}" == 1 ]]; then printf 'garage\n'; fi
+      if [[ "${TEST_PITR_RUNNING:-}" == 1 ]]; then printf 'pitr\n'; fi
       if [[ "${TEST_QUIESCE:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\n'; fi
       if [[ "${TEST_REPLICAS:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\napi\n'; fi
     fi ;;
@@ -207,6 +208,13 @@ esac
         result = self.backup("--quiesce")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(trace.read_text().splitlines(), ["stop", "dump", "start"])
+
+    def test_quiesced_backup_leaves_wal_archiving_running(self):
+        trace = self.root / "backup-trace"
+        self.env.update(TEST_QUIESCE="1", TEST_BACKUP_TRACE=str(trace), TEST_PITR_RUNNING="1")
+        result = self.backup("--quiesce")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.read_text().splitlines(), ["begin", "stop", "dump", "start", "end"])
 
     def test_quiesced_backup_stops_each_replicated_service_once(self):
         trace = self.root / "backup-trace"

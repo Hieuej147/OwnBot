@@ -90,9 +90,9 @@ flock -n 9 || { printf '%s\n' 'Another OwnBot backup is in progress.' >&2; exit 
 
 phase='service quiescence'
 running_services() {
-  # Keep the object store reachable for the encrypted snapshot upload.
+  # Keep the object store reachable for the encrypted snapshot upload, and WAL archiving running.
   docker container ls --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}' |
-    awk '$0 != "garage" && !seen[$0]++'
+    awk '$0 != "garage" && $0 != "pitr" && !seen[$0]++'
 }
 running=$(running_services)
 if $quiesce; then
