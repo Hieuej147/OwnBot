@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import { ProviderModelsSchema, CODEX_GATEWAY_ACCOUNT_ID, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, OwnerGatewayProviderSchema, OwnerProviderModeSchema, type OwnerGatewayProvider, type OwnerProviderMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
+import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { ownerCredentials } from "./credentials.ts";
 
 type Credentials = ReturnType<typeof ownerCredentials>;
@@ -174,9 +175,13 @@ export function createModelGateway(options: {
     const claims = header?.startsWith("Bearer ") &&
       verifyModelCapability(options.key, header.slice(7), options.deployment, admit ? "admit" : probe ? "probe" : "inference");
     if (!claims) { error(response, 401); return; }
+    // Ids and outcomes only: request and response bodies, headers and credentials never reach the log.
+    const ids = { provider: claims.provider, mode: claims.mode, runId: claims.runId, botId: claims.botId };
     if (admit) {
-      if (!await options.credentials.discover(claims.provider, claims.mode).then((credential) => credential?.revision === claims.credentialRevision) ||
-          !await options.authorize(claims, true)) { error(response, 403); return; }
+      const allowed = await options.credentials.discover(claims.provider, claims.mode).then((credential) => credential?.revision === claims.credentialRevision) &&
+        await options.authorize(claims, true);
+      logEvent({ event: "model_gateway.admission", ...ids, outcome: allowed ? "allowed" : "refused" });
+      if (!allowed) { error(response, 403); return; }
       response.writeHead(204).end();
       return;
     }
@@ -184,7 +189,11 @@ export function createModelGateway(options: {
     const upstream = upstreamRoute(claims.provider, claims.mode, method, path.slice(probe ? "/probe".length : "/inference".length));
     const authorize = () => probe ? options.authorizeProbe?.(claims) ?? Promise.resolve(false) : options.authorize(claims);
     if (!upstream) { error(response, 404); return; }
-    if (!await authorize()) { error(response, 403); return; }
+    const started = performance.now();
+    const outcome = (result: "completed" | "refused" | "upstream_error" | "cancelled", status: number) => logEvent({
+      event: "model_gateway.inference", ...ids, probe, outcome: result, status, durationMs: Math.round(performance.now() - started),
+    });
+    if (!await authorize()) { outcome("refused", 403); error(response, 403); return; }
     const abort = new AbortController();
     response.once("close", () => abort.abort());
     let checking = false;
@@ -198,7 +207,7 @@ export function createModelGateway(options: {
       const body = method === "POST" ? await requestBody(request) : undefined;
       if (method === "POST" && !body) { error(response, 413); return; }
       const credential = await options.credentials.access(claims.provider, claims.mode, claims.credentialRevision);
-      if (!credential || !await authorize()) { error(response, 403); return; }
+      if (!credential || !await authorize()) { outcome("refused", 403); error(response, 403); return; }
       abort.signal.throwIfAborted();
       const upstreamBody = body && (credential.accountId
         ? body.toString("utf8").replaceAll(CODEX_GATEWAY_ACCOUNT_ID, credential.accountId)
@@ -212,12 +221,20 @@ export function createModelGateway(options: {
         await result.body?.cancel();
         const retry = result.headers.get("retry-after");
         if (retry && /^\d{1,6}$/.test(retry)) response.setHeader("retry-after", retry);
+        outcome("upstream_error", result.status);
         error(response, rejectedStatus.has(result.status) ? result.status : 502);
         return;
       }
       response.writeHead(result.status, { "content-type": type, "cache-control": "no-store" });
       const sensitive = [credential.access, credential.refresh].filter((value): value is string => Boolean(value));
-      await pipeline(sanitizedBody(result.body, type === "text/event-stream", sensitive, credential.accountId), response, { signal: abort.signal });
+      try {
+        await pipeline(sanitizedBody(result.body, type === "text/event-stream", sensitive, credential.accountId), response, { signal: abort.signal });
+        outcome("completed", result.status);
+      } catch (failure) {
+        // The close that ends a finished response also aborts the pipeline; only an unfinished one was cancelled.
+        outcome(response.writableFinished ? "completed" : "cancelled", result.status);
+        throw failure;
+      }
     } finally {
       clearInterval(check);
     }

@@ -38,6 +38,9 @@ export type ServerLogEvent =
   | { event: "queue.message" | "queue.failed"; level: string }
   | { event: "worker.ready" }
   | { event: "model_gateway.ready" | "model_gateway.start_failed" }
+  | { event: "model_gateway.admission"; provider: string; mode: string; runId: string; botId: string; outcome: "allowed" | "refused" }
+  | { event: "model_gateway.inference"; provider: string; mode: string; runId: string; botId: string; probe: boolean;
+      outcome: "completed" | "refused" | "upstream_error" | "cancelled"; status: number; durationMs: number }
   | { event: "service.registration_failed"; role: "api" | "worker" | "supervisor"; reason: string }
   | { event: "service.heartbeat_failed"; role: "api" | "worker" | "supervisor" }
   | { event: "metrics.listening"; role: "api" | "worker"; port: number }

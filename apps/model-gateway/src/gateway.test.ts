@@ -3,8 +3,47 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { MODEL_CAPABILITY_TTL_MS, modelCapability, modelGatewayServiceToken, verifyModelCapability } from "@ownbot/runner/executor/model-gateway.ts";
+import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { ownerCredentials } from "./credentials.ts";
 import { createModelGateway, inferenceHeaders, upstreamRoute } from "./gateway.ts";
+
+test("admission and inference are logged with ids and outcomes, never credentials or bodies", async () => {
+  const revision = crypto.randomUUID();
+  const credentials = {
+    discover: async () => ({ mode: "owner_api_key" as const, revision }),
+    access: async () => ({ mode: "owner_api_key" as const, access: "fixture-owner-secret-value", revision }),
+  } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
+  const server = createModelGateway({
+    key: signingKey, deployment: "local", credentials, authorize: async () => true,
+    fetchUpstream: async () => new Response('data: {"text":"fixture reply"}\n\n', { headers: { "content-type": "text/event-stream" } }),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const logs = captureLogs();
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const scope = {
+      userId: crypto.randomUUID(), botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+      owner: crypto.randomUUID(), sessionId: crypto.randomUUID(), fence: 1, computerFence: 1, credentialRevision: revision, generation: 1,
+      provider: "claude", mode: "owner_api_key", deployment: "local",
+    } as const;
+    const call = (path: string, action: "admit" | "inference", body?: string) => fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "POST", headers: { authorization: `Bearer ${modelCapability(signingKey, { ...scope, action })}` }, ...(body ? { body } : {}),
+    });
+    expect((await call("/admit", "admit")).status).toBe(204);
+    const reply = await call("/inference/v1/messages?beta=true", "inference", JSON.stringify({ prompt: "fixture prompt text" }));
+    expect(await reply.text()).toContain("fixture reply");
+    await new Promise((resolve) => setImmediate(resolve));
+    const ids = { provider: "claude", mode: "owner_api_key", runId: scope.runId, botId: scope.botId };
+    expect(logs.events).toEqual([
+      { event: "model_gateway.admission", ...ids, outcome: "allowed" },
+      { event: "model_gateway.inference", ...ids, probe: false, outcome: "completed", status: 200, durationMs: expect.any(Number) },
+    ]);
+    expect(logs.output()).not.toMatch(/fixture-owner-secret|fixture prompt text|fixture reply/);
+  } finally {
+    logs.restore();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 const signingKey = "model-gateway-fixture-key".repeat(2);
 
