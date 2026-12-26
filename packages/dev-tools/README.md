@@ -10,6 +10,8 @@ This directory contains the scripts and environment loaders for working on an Ow
 | [load-host-env.ts](load-host-env.ts) | Loads API, worker, and Drizzle settings for development. |
 | [load-supervisor-env.ts](load-supervisor-env.ts) | Loads the supervisor’s development settings. |
 | [host-env.ts](host-env.ts) | Resolves root and fallback environment files for dev services. |
+| [dev-model-gateway.ts](dev-model-gateway.ts) | Runs the model gateway for development in a container with the owner's provider homes, when it is enabled. |
+| [model-gateway-docker.ts](model-gateway-docker.ts) | Builds that container's settings and the development socket path. |
 
 Run the scripts from the workspace root.
 

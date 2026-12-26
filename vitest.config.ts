@@ -6,6 +6,7 @@ export default defineConfig({
       "{apps/{server,web,worker,supervisor,agent-computer,model-gateway},packages/{contracts,client-core,core,adapter-kit,adapters,db,runner,testkit}}/src/**/*.test.ts",
       "apps/mobile/{lib,components}/**/*.test.ts",
       "packages/dev-tools/check-docs.test.mjs",
+      "packages/dev-tools/*.test.ts",
     ],
     exclude: ["packages/testkit/src/**/*.live.test.ts"],
     environment: "node",

@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node --experimental-transform-types src/main.ts"
+    "start": "node --experimental-transform-types src/main.ts",
+    "dev": "node ../../packages/dev-tools/dev-model-gateway.ts"
   },
   "dependencies": {
     "@ownbot/contracts": "*",
