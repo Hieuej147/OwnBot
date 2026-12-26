@@ -161,6 +161,9 @@ export async function providerGatewayLaunch(
     "-c", `chatgpt_base_url="${relay.url}/backend-api/"`,
     "-c", `openai_base_url="${relay.url}${mode === "owner_subscription" ? "/backend-api/codex" : "/v1"}"`,
     "-c", "analytics.enabled=false", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
+    // Compressed bodies would reach the provider without their content-encoding, and the gateway rewrites
+    // the placeholder account id in plain JSON, so requests stay uncompressed.
+    "-c", "features.enable_request_compression=false",
     // Bot commands Codex runs must not trust the relay CA or learn the relay's address and nonce.
     "-c", `shell_environment_policy.exclude=${JSON.stringify(RELAY_ENV)}`,
   ];

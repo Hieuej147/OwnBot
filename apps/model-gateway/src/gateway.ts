@@ -216,7 +216,9 @@ export function createModelGateway(options: {
         method, body: upstreamBody, headers: inferenceHeaders(claims.provider, credential, request.headers),
         redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30 * 60_000)]),
       });
-      const type = result.headers.get("content-type")?.split(";")[0] ?? "";
+      const declared = result.headers.get("content-type")?.split(";")[0] ?? "";
+      // The ChatGPT Codex backend streams responses without a content-type; every Codex POST route is a stream.
+      const type = declared || (method === "POST" && claims.provider === "codex" ? "text/event-stream" : "");
       if (!result.ok || !successTypes.has(type) || !result.body) {
         await result.body?.cancel();
         const retry = result.headers.get("retry-after");

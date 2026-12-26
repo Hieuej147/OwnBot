@@ -45,6 +45,36 @@ test("admission and inference are logged with ids and outcomes, never credential
   }
 });
 
+test("a Codex stream the ChatGPT backend sends without a content-type reaches the CLI as an event stream", async () => {
+  const revision = crypto.randomUUID();
+  const credentials = {
+    discover: async () => ({ mode: "owner_subscription" as const, revision }),
+    access: async () => ({ mode: "owner_subscription" as const, access: "fixture-owner-access", revision }),
+  } as unknown as Parameters<typeof createModelGateway>[0]["credentials"];
+  const server = createModelGateway({
+    key: signingKey, deployment: "local", credentials, authorize: async () => true,
+    // A byte body carries no content-type, like the live Codex responses stream.
+    fetchUpstream: async () => new Response(new TextEncoder().encode('data: {"type":"response.completed"}\n\n')),
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const scope = {
+      userId: crypto.randomUUID(), botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+      owner: crypto.randomUUID(), sessionId: crypto.randomUUID(), fence: 1, computerFence: 1, credentialRevision: revision, generation: 1,
+      provider: "codex", mode: "owner_subscription", deployment: "local", action: "inference",
+    } as const;
+    const reply = await fetch(`http://127.0.0.1:${port}/inference/backend-api/codex/responses`, {
+      method: "POST", headers: { authorization: `Bearer ${modelCapability(signingKey, scope)}` }, body: "{}",
+    });
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get("content-type")).toBe("text/event-stream");
+    expect(await reply.text()).toContain("response.completed");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 const signingKey = "model-gateway-fixture-key".repeat(2);
 
 test("a capability binds the deployment, run, actor, bot, provider, revision, generation, fence and action", () => {
