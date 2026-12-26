@@ -143,7 +143,7 @@ export default function BotEditor(props: BotEditorProps) {
   const keptSecret = savedSecretId && sameOrigin ? { secretId: savedSecretId, secretHeader: secretHeader.trim() } : null;
   const runtime = runtimeOf(runtimeKind, endpointUrl, provider, keptSecret);
   const catalogProvider = runtimeKind === "cli" && (!section || section === "runtime") ? provider : null;
-  const catalog = useProviderModels(member ? null : catalogProvider);
+  const catalog = useProviderModels(catalogProvider, member);
   const loadingModels = !member && catalogProvider !== null && catalog.isPending;
   const models = catalogProvider && !catalog.isError && catalog.data?.models.length ? catalog.data.models : undefined;
   const selectedModel = models?.find((entry) => modelId ? entry.id === modelId : entry.isDefault);

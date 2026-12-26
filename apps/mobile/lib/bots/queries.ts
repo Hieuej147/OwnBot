@@ -39,12 +39,17 @@ export function useBotProviders(enabled: boolean) {
     queryFn: ({ signal }) => listBotProviders(request, user?.role !== "owner", signal) });
 }
 
-/** Members cannot read a provider's model list. They type a model ID or keep the default. */
 export function useModels(provider: ProviderId | null) {
-  const member = useMember();
+  const { state } = useAuth();
+  const user = state.status === "signed-in" ? state.me.user : undefined;
+  const personal = user?.role !== "owner";
   const { request, foreground } = useSession();
-  return useQuery({ queryKey: modelsKey(provider), enabled: !!provider && !member && !!foreground, staleTime: 60_000,
-    queryFn: ({ signal }) => listModels(request, provider!, signal) });
+  return useQuery({
+    queryKey: personal ? [...modelsKey(provider), user?.id, "personal"] : modelsKey(provider),
+    enabled: !!provider && !!user && !!foreground,
+    staleTime: personal ? 0 : 60_000, ...(personal ? { gcTime: 0, retry: false } : {}),
+    queryFn: ({ signal }) => listModels(request, provider!, signal, personal),
+  });
 }
 
 export function useRefreshModels() {

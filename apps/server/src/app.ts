@@ -1,3 +1,6 @@
+import { DEV_USER_ID, getHostOwnerId } from "@ownbot/db";
+import { personalProviderRoutes } from "./routes/personal-providers.ts";
+import { createPersonalProviderExecutor, createPersonalProviders } from "./services/personal-providers.ts";
 import { forwardUserComputerRoutes, internalUserComputerRoutes, userComputerRoutes } from "./routes/user-computers.ts";
 import { createUserComputerService, type ComputerConnections } from "./services/user-computers.ts";
 import { taskRoutes } from "./routes/tasks.ts";
@@ -148,6 +151,7 @@ export interface AppDeps {
   sandboxScreen?: SandboxScreenService;
   /** The sandbox lifecycle; default env (SANDBOX_PROVIDER). Tests pass one on the fake provider. */
   sandbox?: SandboxLifecycle;
+  personalProviderExecutor?: ReturnType<typeof createPersonalProviderExecutor>;
   artifactStore?: ArtifactStore;
   routineNow?: () => Date;
   computerSockets?: ComputerConnections;
@@ -218,6 +222,10 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api", publicAuthRoutes(auth, deps.db, checkRequestBudget));
   app.route("/api", publicDesktopSessionRoutes(desktopSessions, checkRequestBudget));
   app.route("/api/device-sign-in", publicMobileSignInRoutes(hostMembership, allowsDeviceKeys, checkRequestBudget));
+  app.use("/api/me/providers/*", async (c, next) => {
+    c.header("Cache-Control", "private, no-store");
+    await next();
+  });
   app.use("/api/*", requireUser(auth, deps.db, checkRequestBudget, publicUrl));
   app.use("/api/*", trustedOriginOnly(auth));
   const guard = guardHostResources(deps.db);
@@ -248,17 +256,29 @@ export function createApp(deps: AppDeps): Hono {
   const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
     ? { singleUser: true, ownerEmail: undefined }
     : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] });
+  const personalProviders = createPersonalProviders({
+    db: deps.db, signingKey: secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID(),
+    executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
+      url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
+    } : undefined),
+  });
   app.get("/api/me/providers", async (c) => {
     const userId = c.get("actorId");
     const hostAccess = await cliOwner(userId);
     c.header("Cache-Control", "private, no-store");
-    const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => ({
-      id, name: PROVIDER_NAMES[id], access: await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id),
-    })));
+    const available = hostAccess ? [] : await personalProviders.available();
+    const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => {
+      const access = await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id);
+      const personal = access === "own_sign_in" ? "ready" as const
+        : available.includes(id) ? await personalProviders.status(userId, id) : undefined;
+      return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}) };
+    }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
   });
+  app.route("/api/me/providers", personalProviderRoutes(personalProviders));
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
+    account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
   } : undefined);
   app.route("/api/provider-settings", providerSettingsRoutes(providerSettings));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {

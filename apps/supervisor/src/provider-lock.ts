@@ -1,3 +1,4 @@
+import { ownerProviderHomeLabels, ownerProviderHomeName } from "./provider-home-store.ts";
 import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, type ProviderId } from "../../../packages/contracts/src/providers.ts";
 import { AGENT_NAMED_KEY, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
 import { HERMES_WHEELS } from "./hermes-wheels.ts";
@@ -357,11 +358,12 @@ export function supportsTeamLogin(release: ProviderRelease): boolean {
 
 export function providerVolumeNames(deployment: string, release: ProviderRelease) {
   return {
-    home: `ownbot-${deployment}-provider-home-${release.id}`,
+    home: ownerProviderHomeName(deployment, release.id),
     runtime: `ownbot-${deployment}-provider-runtime-${release.id}-${release.version.replace("+", "_")}`,
   };
 }
 
 export function providerVolumeLabels(deployment: string, id: string, kind: "runtime" | "home") {
-  return { "ownbot.deployment": deployment, "ownbot.provider": id, "ownbot.provider-volume": kind };
+  return kind === "home" ? ownerProviderHomeLabels(deployment, id)
+    : { "ownbot.deployment": deployment, "ownbot.provider": id, "ownbot.provider-volume": kind };
 }

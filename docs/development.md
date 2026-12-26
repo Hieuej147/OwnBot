@@ -130,6 +130,7 @@ Read each test’s prerequisites before enabling it. Use local images built for 
 | --- | --- |
 | [Computer image](../packages/testkit/src/computer-image.docker.test.ts) | `VERIFY_COMPUTER_IMAGE=1` and `SANDBOX_TEST_IMAGE` set to the pinned local image ID. |
 | [Egress](../packages/testkit/src/sandbox-egress.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and the test’s local fixture image. |
+| [Personal provider homes](../packages/testkit/src/personal-provider-homes.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and `SANDBOX_TEST_RUNTIME=runc\|runsc`. |
 | [Screen](../packages/testkit/src/sandbox-screen.docker.test.ts) | Same sandbox image variables and fixture image. The Web access check also needs `VERIFY_SCREEN_OPEN_EGRESS=1` and host firewall setup. |
 | [Sandbox](../packages/testkit/src/sandbox.docker.test.ts) | Same sandbox image variables. |
 | [Provider configuration](../packages/testkit/src/provider-config.docker.test.ts) | `VERIFY_PROVIDER_CONFIG=1` with a built computer image. |

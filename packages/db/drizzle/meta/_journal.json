@@ -1485,6 +1485,13 @@
       "when": 1798268047004,
       "tag": "0211_service_instance_artifact_store",
       "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1798269515693,
+      "tag": "0212_personal_provider_accounts",
+      "breakpoints": true
     }
   ]
 }

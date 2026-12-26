@@ -46,6 +46,7 @@ export function createAgentHarness(
     sandboxEgress?: AppDeps["sandboxEgress"];
     sandboxScreen?: (db: Db) => NonNullable<AppDeps["sandboxScreen"]>;
     sandbox?: AppDeps["sandbox"];
+    personalProviderExecutor?: AppDeps["personalProviderExecutor"];
     artifactStore?: AppDeps["artifactStore"];
     computerSockets?: AppDeps["computerSockets"];
     /** How the app authenticates; default the test sign-in configuration (test-auth-env.ts). */
@@ -79,6 +80,7 @@ export function createAgentHarness(
     ...(options.sandboxEgress ? { sandboxEgress: options.sandboxEgress } : {}),
     ...(options.sandboxScreen ? { sandboxScreen: options.sandboxScreen(handle.db) } : {}),
     ...(options.sandbox ? { sandbox: options.sandbox } : {}),
+    personalProviderExecutor: options.personalProviderExecutor,
     ...(options.auth ? { auth: options.auth(handle.db) } : {}),
     ...(options.secrets ? { secrets: options.secrets(handle.db) } : {}),
     ...(options.websiteLogins ? { websiteLogins: options.websiteLogins(handle.db) } : {}),

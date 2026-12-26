@@ -4,7 +4,7 @@ import type { ProviderEvent } from "@ownbot/adapter-kit";
 import * as adapters from "@ownbot/adapters";
 import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
 import { projectMessages, toMessageContent, touchedMessageContents, type StoredEvent } from "@ownbot/core";
-import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getRemoteThreadSurface, getThreadSurface, getUserRole, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
+import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getProviderAccount, getRemoteThreadSurface, getThreadSurface, getUserRole, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
 import { toWireEvent } from "../agui/event-log.ts";
 import { createActionGateway } from "../gateway/gateway.ts";
@@ -24,6 +24,7 @@ vi.mock("@ownbot/db", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ownbot/db")>(),
   getAccessibleBot: vi.fn(async () => ({ archivedAt: null } as Bot)),
   getUserRole: vi.fn(async () => "owner"),
+  getProviderAccount: vi.fn(async () => undefined),
   hasSharedCliAccess: vi.fn(async () => false),
   memoryReviewEnabledForTurn: vi.fn(async () => undefined),
   loadEnabledSkills: vi.fn(async () => []),
@@ -81,6 +82,33 @@ test.each([
   expect(connectorTools).toHaveBeenCalledTimes(restricted ? 0 : 1);
   expect(restrictedConnectorTools).toHaveBeenCalledTimes(restricted ? 1 : 0);
   if (restricted) expect(restrictedConnectorTools).toHaveBeenCalledWith(expect.objectContaining({ userId: "owner", botId: thread.botId }));
+});
+
+test("a ready personal account launches a private bot with the normal CLI permissions", async () => {
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Private", headMessageId: null } as Thread;
+  const runId = crypto.randomUUID();
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({
+    archivedAt: null, userId: actorId, provider: "claude", memberPrivate: true,
+  } as Bot);
+  const account = {
+    userId: actorId, provider: "claude", homeRef: crypto.randomUUID(), homeGeneration: 2, revision: 3,
+    state: "ready", writer: null, writerExpiresAt: null,
+  } as const;
+  vi.mocked(getProviderAccount).mockResolvedValueOnce(account).mockResolvedValueOnce(account);
+  const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>(async (input, push) => {
+    expect(input.cli).toMatchObject({ ownSignIn: account.revision, permission: expect.any(Function) });
+    expect(input.cli?.hostShared).toBeUndefined();
+    await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId });
+  });
+  await startRun({ db, runs, cliRuntime: () => ({ run }) }, {
+    actorId, thread, runId, userMessages: [], admitted: true,
+    bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "claude", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+  });
+  await runs.drain();
+  expect(run).toHaveBeenCalledOnce();
 });
 
 test.each([

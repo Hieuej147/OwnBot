@@ -54,7 +54,7 @@ const DEVICE_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b/;
 const URLS = /https:\/\/[^\s<>"'\x00-\x1f]+/g;
 
 /** Terminal output as text: colours and cursor moves removed, a hyperlink as its visible text, CR as a line break. */
-function terminalText(output: string): string {
+export function terminalText(output: string): string {
   return output
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, " ")
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
@@ -121,7 +121,7 @@ function genericLoginPrompt(release: Release, text: string): Login | undefined {
   return device ? undefined : { kind: "url", url, acceptsCode: false };
 }
 
-function loginPrompt(release: Release, text: string): Login | undefined {
+export function loginPrompt(release: Release, text: string): Login | undefined {
   const origins = LoginOrigins[release.id];
   if (!origins) return genericLoginPrompt(release, text);
   for (const match of text.matchAll(/https:\/\/[^\s<>"'\x1b\x00-\x1f]+/g)) {

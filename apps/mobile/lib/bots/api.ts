@@ -35,8 +35,8 @@ export async function listBotProviders(request: HostRequest, workspace: boolean,
   return providers.filter(({ status }) => !known || status === "ready").map(({ id }) => id);
 }
 
-export async function listModels(request: HostRequest, provider: ProviderId, signal: AbortSignal) {
-  return (await hostJson(request, `/api/provider-settings/${provider}/models`, ProviderModelsSchema, { signal })).models;
+export async function listModels(request: HostRequest, provider: ProviderId, signal: AbortSignal, personal = false) {
+  return (await hostJson(request, `/api/${personal ? "me/providers" : "provider-settings"}/${provider}/models`, ProviderModelsSchema, { signal, ...(personal ? { cache: "no-store" as const } : {}) })).models;
 }
 
 export function testRemoteAgent(request: HostRequest, body: RemoteAgentTestBody) {

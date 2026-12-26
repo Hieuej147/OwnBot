@@ -1,3 +1,5 @@
+import { PersonalProviderExecutorCommandSchema, PersonalProviderHomeSchema } from "../../../packages/contracts/src/personal-providers.ts";
+import type { PersonalProviderLogin } from "./personal-provider-login.ts";
 // Adapted from Rakazo (infra/sandboxes/supervisor/src/routes.ts), Apache-2.0. Modified by OwnBot contributors.
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
@@ -32,7 +34,7 @@ function sameSecret(given: string, expected: string): boolean {
  * envelopes of contracts (no Docker option, image, mount, env or name), at most
  * SUPERVISOR_BODY_MAX_BYTES. The screen, terminal and workspace file routes use scoped capabilities.
  */
-export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; metrics?: () => Promise<string>; providers?: ProviderService; screens?: SupervisorScreens; log?: (event: SupervisorLogEvent) => void }) {
+export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; metrics?: () => Promise<string>; providers?: ProviderService; personalProviders?: PersonalProviderLogin; screens?: SupervisorScreens; log?: (event: SupervisorLogEvent) => void }) {
   const app = new Hono();
   const log = options.log ?? logEvent;
   const fail = (code: Code) => new Response(JSON.stringify({ error: code }), { status: STATUS[code], headers: { "content-type": "application/json" } });
@@ -216,6 +218,46 @@ export function createSupervisorApp(options: { token: string; computers: Compute
       if (!preferences.success) return fail("invalid_request");
       return c.json(providers.configureUpdates(preferences.data.checkForCliUpdates));
     });
+    if (options.personalProviders) {
+      const personal = options.personalProviders;
+      app.get("/providers/personal", async (c) => {
+        c.header("Cache-Control", "no-store");
+        return c.json(await personal.available());
+      });
+      app.post("/providers/personal/:id/models", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        const home = PersonalProviderHomeSchema.safeParse(await c.req.json().catch(() => null));
+        if (!provider.success || !home.success) return fail("not_found");
+        return c.json(await personal.models(provider.data, home.data));
+      });
+      app.post("/providers/personal/:id/usage", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        const body = await c.req.json().catch(() => null);
+        const home = PersonalProviderHomeSchema.safeParse(body?.home);
+        if (!provider.success || !home.success) return fail("not_found");
+        const report = ProviderUsageReportSchema.safeParse(body?.report);
+        if (!report.success) return fail("invalid_request");
+        await personal.recordUsage(provider.data, home.data, report.data);
+        return c.body(null, 204);
+      });
+      app.post("/providers/personal/:id/usage/read", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        const home = PersonalProviderHomeSchema.safeParse(await c.req.json().catch(() => null));
+        if (!provider.success || !home.success) return fail("not_found");
+        return c.json({ windows: personal.usage(provider.data, home.data) });
+      });
+      app.post("/providers/personal/:id", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        if (!provider.success) return fail("not_found");
+        const command = PersonalProviderExecutorCommandSchema.safeParse(await c.req.json().catch(() => null));
+        if (!command.success) return fail("invalid_request");
+        return c.json(await personal.execute(provider.data, command.data));
+      });
+    }
     app.get("/providers/:id/models", async (c) => {
       const id = ProviderIdSchema.safeParse(c.req.param("id"));
       if (!id.success) return fail("not_found");

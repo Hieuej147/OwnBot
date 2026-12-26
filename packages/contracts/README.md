@@ -211,3 +211,9 @@ Desktops that implement app controls advertise `uiTree: true`. The host supplies
 The `screen.input` kinds `click_element` and `set_value` take opaque `element` and `snapshot` IDs. The latter also takes `text`. Both use the screen grant and acknowledged session handshake. A `ui_stale` error calls for a fresh tree. A `password_entry` error ends control when a text action targets an exposed password field.
 
 A session can report `user_takeover_unavailable` when the compositor lacks idle notifications. Portal refusal and unavailability report `portal_denied` and `portal_unavailable`. Pending input reports `user_took_over` when the person takes control.
+
+## Personal provider accounts
+
+`GET /api/me/providers` includes the current actor's personal connection status when the provider supports personal sign-in on the host. Send `POST /api/me/providers/:provider/login` to begin or resume sign-in, and poll `GET /api/me/providers/:provider/login/:flowId` for the provider challenge. For a paste-code challenge, send `{ nonce, code }` to the flow's `/answer` endpoint with `POST`. A flow belongs to one browser session or device and expires after ten minutes. Use `POST` on the flow's `/cancel` endpoint or the provider's `/disconnect` endpoint to end access. Responses in this API use `Cache-Control: private, no-store`.
+
+Read `GET /api/me/providers/:provider/models` for the personal account's model catalog and `GET /api/me/providers/:provider/usage` for the usage windows reported by that account's CLI. Both require a ready personal account.

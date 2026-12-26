@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { COMPUTER_COMMAND_GUIDANCE } from "../sandbox/command-guidance.ts";
 import { withInboundPayload } from "./inbound-payload.ts";
 import { SandboxBusyError } from "../sandbox/session-admission.ts";
@@ -43,6 +44,7 @@ type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
 
 export interface CliRunAccess {
   hostShared?: boolean;
+  ownSignIn?: number;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
   observe(step: { tool: string; toolCallId: string; provider: ProviderId }): Promise<void>;
   approve(pending: ApprovalPending, anchorMessageId: string, signal?: AbortSignal): Promise<{
@@ -401,11 +403,16 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           return call;
         };
         const skills = input.skills ?? [];
-        const digest = skillsDigest(skills);
+        const skillSnapshot = skillsDigest(skills);
+        const digest = access.ownSignIn === undefined ? skillSnapshot
+          : createHash("sha256").update(JSON.stringify([options.provider, access.ownSignIn, skillSnapshot])).digest("hex");
         const mode = PROVIDER_SKILLS_MODE[options.provider];
         const latest = [...input.messages].reverse().flatMap((entry) => entry.providerState ?? [])
           .find(({ source }) => source.kind === "cli" && source.provider === options.provider);
-        const skillsKept = !latest || canResumeWithSkills(latest.skillsDigest, digest);
+        const skillsKept = access.ownSignIn === undefined
+          ? !latest || canResumeWithSkills(latest.skillsDigest, digest)
+          : latest?.skillsDigest === digest;
+        if (access.ownSignIn !== undefined && !skillsKept) state = null;
         let previous = !input.noTools && !access.hostShared && latest && skillsKept ? latest.value : undefined;
         // A handoff session waiting for its first prompt was opened with the skills of its time: a changed
         // set starts another session instead.

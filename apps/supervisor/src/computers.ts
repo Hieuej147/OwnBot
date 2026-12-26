@@ -1,3 +1,4 @@
+import { PERSONAL_HOME_LABEL, type ProviderHomeStore } from "./provider-home-store.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
@@ -80,6 +81,7 @@ export function createComputerService(options: {
   prepareTeamLogin?: (release: NonNullable<ReturnType<typeof inspectProviderRelease>>) => Promise<boolean>;
   /** Whether the computer at host:port answers ready (its /health, proxy included); tests replace it. */
   ready?: (host: string, port: number, signal: AbortSignal, team: boolean, desktop: boolean) => Promise<boolean | ComputerHealth>;
+  homes?: ProviderHomeStore;
   /** Whether the proxy at host:port accepts connections; tests replace it. */
   proxyReady?: Probe;
   /** Attaches a desktop started with the computer; tests replace it. */
@@ -287,15 +289,24 @@ export function createComputerService(options: {
         (running.labels[LABEL.profile] !== request.profile || running.labels[LABEL.provider] !== request.agentProvider)) {
       throw new SupervisorError("busy");
     }
+    const personal = request.personalProviderHome;
+    const activePersonal = running?.labels[PERSONAL_HOME_LABEL];
+    if (personal && (!options.homes || team || request.sharedWorkspace ||
+        computerOwnerKey(config.deployment, personal.userId, botId) !== request.ownerKey)) throw new SupervisorError("conflict");
+    if (protectRuntime && request.agentProvider && activePersonal !== personal?.homeRef) throw new SupervisorError("busy");
     const provider = protectRuntime ? running?.labels[LABEL.provider] : request.agentProvider;
     const version = protectRuntime ? running?.labels[LABEL.providerVersion] : request.agentVersion;
     const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version) : undefined;
     if (provider && !release) throw new SupervisorError("provider_not_installed");
     if (team && request.profile === "agent" && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    const personalVolume = personal && release ? await options.homes!.resolve(release.id, personal) : undefined;
+    if (personal && !personalVolume) throw new SupervisorError("not_found");
+    const personalHome = personal && personalVolume ? { volume: personalVolume, ref: personal.homeRef } : undefined;
+    const joiningPersonal = Boolean(protectRuntime && activePersonal && !personal);
     const skillPlan = protectRuntime ? undefined : planSkillMounts(config, request.ownerKey, botId, release?.id, request.skills);
     if (release) {
       const volumes = providerVolumeNames(config.deployment, release);
-      for (const kind of ["runtime", "home"] as const) {
+      for (const kind of personal || joiningPersonal ? ["runtime"] as const : ["runtime", "home"] as const) {
         const found = await engine.inspectVolume(volumes[kind]);
         if (!found) throw new SupervisorError(kind === "runtime" ? "provider_not_installed" : "unavailable");
         if (!labelsMatch(found.labels, providerVolumeLabels(config.deployment, release.id, kind))) throw new SupervisorError("conflict");
@@ -385,7 +396,7 @@ export function createComputerService(options: {
     }
 
     const spec = computerSpec(config, { ownerKey: request.ownerKey, botId, generation: request.generation,
-      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop, proxyAddress });
+      profile: request.profile, release, personalHome, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop, proxyAddress });
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
     const verifyMounts = async () => {
       if (providerConfig) {
@@ -427,7 +438,7 @@ export function createComputerService(options: {
       if (!protectRuntime && providerConfig && release) {
         await ensureReadOnlyVolumes(engine, config.image, `${names.container}-provider-config`,
           ownerLabels(config, request.ownerKey, botId, "provider-config"), providerConfig,
-          team ? cliStateVolume(names, release.id) : providerVolumeNames(config.deployment, release).home, names.volume).catch(() => { throw new ProviderConfigError(); });
+          team ? cliStateVolume(names, release.id) : personalVolume ?? providerVolumeNames(config.deployment, release).home, names.volume).catch(() => { throw new ProviderConfigError(); });
       }
       volumesMs = Math.round(performance.now() - volumesStart);
       if (fresh) {
@@ -657,7 +668,10 @@ export function createComputerService(options: {
   return {
     ensure(botId, request, boot) {
       return serial(botId, () => guarded(() => {
-        if (!request.teamKey) return ensure(botId, request, boot === undefined ? "lazy" : boot.desktop ? "now" : "off");
+        if (!request.teamKey) {
+          const start = () => ensure(botId, request, boot === undefined ? "lazy" : boot.desktop ? "now" : "off");
+          return request.personalProviderHome && options.homes ? options.homes.serialize(request.personalProviderHome, start) : start();
+        }
         return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, "lazy", team));
       }));
     },
@@ -753,7 +767,7 @@ async function waitReady(request: typeof fetch, host: string, port: number, sign
 }
 
 /** Polls a TCP connect to host:port until it is accepted, or `signal` ends. */
-async function waitListening(host: string, port: number, signal: AbortSignal): Promise<boolean> {
+export async function waitListening(host: string, port: number, signal: AbortSignal): Promise<boolean> {
   while (!signal.aborted) {
     const accepted = await new Promise<boolean>((resolve) => {
       const socket = connect({ host, port, timeout: 1_000 });

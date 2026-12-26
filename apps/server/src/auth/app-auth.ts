@@ -24,6 +24,7 @@ declare module "hono" {
     actor: Actor;
     credential: "single_user" | "browser" | "device";
     hostMember: boolean;
+    authCredentialId: string | undefined;
     browserSessionId: string | undefined;
     deviceId: string | undefined;
     checkCredential: () => Promise<boolean>;
@@ -103,6 +104,7 @@ export function requireUser(auth: AppAuth, db: Db, checkBudget: CheckRequestBudg
         : null;
       const device = allowsDeviceKeys ? await findAuthorizedDevice(db, authorization) : undefined;
       const user = credential === "device" ? device : browser?.user;
+      c.set("authCredentialId", browser ? `browser:${browser.session.id}` : device ? `device:${device.deviceId}` : undefined);
       c.set("browserSessionId", allowsDeviceKeys ? browser?.session.id : undefined);
       if (!user || (browser && !await isCurrentBrowserSession(db, user.id, browser.session.id))) {
         checkBudget(c);

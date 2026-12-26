@@ -1,3 +1,6 @@
+import { createLocalProviderHomeStore, type ProviderHomeStore } from "./provider-home-store.ts";
+import type { PersonalProviderHome } from "../../../packages/contracts/src/personal-providers.ts";
+import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
@@ -14,7 +17,7 @@ import { ProviderRefusal, type ProviderStorage } from "./providers.ts";
 import type { InstallStage } from "./provider-update-state.ts";
 import { CHECK_READ_ONLY_MOUNTS, ensureReadOnlyVolumes, readOnlyMountChecks, type ReadOnlyMount } from "./read-only-volumes.ts";
 import { emptySkillSnapshot } from "./skills.ts";
-import { labelsMatch, ownerLabels, type SupervisorConfig } from "./spec.ts";
+import { labelsMatch, ownerLabels, resourceNames, type SupervisorConfig } from "./spec.ts";
 
 type Release = Parameters<ProviderStorage["install"]>[0];
 const VERIFIED = `${PROVIDER_RUNTIME}/.ownbot-verified`;
@@ -105,7 +108,7 @@ function checkMountsBefore(args: string[], mounts: readonly ReadOnlyMount[]): st
     CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks(mounts), ...args] : args;
 }
 
-export function createDockerProviderStorage(config: SupervisorConfig, engine: DockerEngine, computers: ComputerService, docker = new Docker()): ProviderStorage & { discard(release: Release): Promise<void>; prepareTeamLogin(release: Release): Promise<boolean> } {
+export function createDockerProviderStorage(config: SupervisorConfig, engine: DockerEngine, computers: ComputerService, docker = new Docker(), homes: ProviderHomeStore = createLocalProviderHomeStore(config.deployment, engine)): ProviderStorage & { personalReady(release: Release, volume: string): Promise<boolean>; personalModels(release: Release, home: PersonalProviderHome): ReturnType<ProviderStorage["models"]>; discard(release: Release): Promise<void>; prepareTeamLogin(release: Release): Promise<boolean> } {
   const names = (release: Release) => providerVolumeNames(config.deployment, release);
   const env = (release: Release) => [`HOME=${PROVIDER_HOME}`, ...release.home];
   const cli = (release: Release) => `${PROVIDER_RUNTIME}/${release.entry}`;
@@ -131,11 +134,21 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     }
   }
 
-  function accountComputer(release: Release) {
-    const hash = createHash("sha256").update(`ownbot.provider-login|${config.deployment}|${release.id}`).digest("hex");
+  function accountComputer(release: Release, home?: PersonalProviderHome) {
+    const hash = createHash("sha256").update(`ownbot.provider-login|${config.deployment}|${release.id}${home ? `|${home.homeRef}` : ""}`).digest("hex");
     const botId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-    const scope = { ownerKey: hash, generation: 1, fence: 1 };
-    const remove = () => computers.stop(botId, scope).catch(() => {});
+    const scope = { ownerKey: home ? computerOwnerKey(config.deployment, home.userId, botId) : hash, generation: 1, fence: 1 };
+    const remove = () => {
+      const stopped = computers.stop(botId, scope);
+      if (!home) return stopped.catch(() => {});
+      return stopped.then(async () => {
+        const resources = resourceNames(config, botId);
+        for (const [name, kind] of [[resources.volume, "workspace"], [resources.browserProfile, "browser-profile"]] as const) {
+          const found = await engine.inspectVolume(name);
+          if (found && labelsMatch(found.labels, ownerLabels(config, scope.ownerKey, botId, kind))) await engine.removeVolume(name);
+        }
+      });
+    };
     return {
       remove,
       async ensure(desktop = true) {
@@ -143,6 +156,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         const skills = emptySkillSnapshot(release.id);
         const ref = await computers.ensure(botId, {
           ...scope, profile: "agent", agentProvider: release.id, agentVersion: release.version,
+          ...(home ? { personalProviderHome: home } : {}),
           egress: { revision: 1, hosts: [...release.hosts] }, ...(skills ? { skills } : {}),
         }, { desktop });
         return docker.getContainer(ref.providerRef);
@@ -151,6 +165,13 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
   }
 
   async function volume(release: Release, kind: "home" | "runtime", create: boolean): Promise<boolean> {
+    if (kind === "home") {
+      try {
+        return (await homes.resolveOwner(release.id, create)) !== undefined;
+      } catch {
+        throw new ProviderRefusal("conflict");
+      }
+    }
     const name = names(release)[kind];
     const labels = providerVolumeLabels(config.deployment, release.id, kind);
     let found = await engine.inspectVolume(name);
@@ -163,7 +184,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     return true;
   }
 
-  function offline(release: Release, args: string[], settings: { root?: boolean; install?: string; key?: string; writable?: boolean; scratch?: boolean; protectedMounts?: readonly ReadOnlyMount[] } = {}): Promise<number> {
+  function offline(release: Release, args: string[], settings: { root?: boolean; install?: string; key?: string; writable?: boolean; scratch?: boolean; home?: string; protectedMounts?: readonly ReadOnlyMount[] } = {}): Promise<number> {
     const volumes = names(release);
     // An install step writes the runtime volume and never sees the home volume.
     const installing = Boolean(settings.install || settings.writable);
@@ -172,7 +193,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     const container = `ownbot-${config.deployment}-provider-op-${crypto.randomUUID()}`;
     const mounts = [
       "--mount", `type=volume,src=${volumes.runtime},dst=${PROVIDER_RUNTIME}${installing ? "" : ",readonly"}`,
-      ...(scratch ? [] : ["--mount", `type=volume,src=${volumes.home},dst=${PROVIDER_HOME}`]),
+      ...(scratch ? [] : ["--mount", `type=volume,src=${settings.home ?? volumes.home},dst=${PROVIDER_HOME}`]),
       ...mountFlags(protectedMounts),
     ];
     const command = [
@@ -344,8 +365,46 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     }
   }
 
+  async function models(release: Release, home?: PersonalProviderHome) {
+    const account = accountComputer(release, home);
+    try {
+      const { protocol, args, headless, settleMs } = release.catalog;
+      const container = await account.ensure(!home && !headless);
+      const command = await container.exec({
+        Cmd: ["/usr/bin/timeout", "--kill-after=2s", "60s", "/usr/local/bin/node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
+        WorkingDir: "/opt/ownbot",
+        Env: [...env(release), ...PROXY_ENV, ...(settleMs === undefined ? [] : [`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`])],
+        AttachStdout: true, AttachStderr: false, AttachStdin: false, Tty: true,
+      });
+      const stream = await command.start({ hijack: true, stdin: false, Tty: true }) as Duplex;
+      const timer = setTimeout(() => stream.destroy(new ProviderRefusal("failed")), 60_000);
+      try {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        for await (const data of stream) {
+          const chunk = Buffer.from(data);
+          bytes += chunk.length;
+          if (bytes > 2 * 1024 * 1024) throw new ProviderRefusal("failed");
+          chunks.push(chunk);
+        }
+        if ((await command.inspect()).ExitCode !== 0) throw new ProviderRefusal("failed");
+        return ProviderModelsSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } finally {
+        clearTimeout(timer);
+        stream.destroy();
+      }
+    } catch {
+      throw new ProviderRefusal("failed");
+    } finally {
+      await account.remove();
+    }
+  }
+
   return {
     installed,
+    async personalReady(release, home) {
+      return Boolean(release.status && await offline(release, ["-c", 'exec "$@"', "ownbot", cli(release), ...release.status], { home }) === 0);
+    },
     async prepareTeamLogin(release) {
       const code = await offline(release, ["-ec", TEAM_LOGIN_COMMAND, "ownbot", PROVIDER_HOME, "prepare", TEAM_LOGIN_SUBPATH]);
       if (code === 3) return false;
@@ -423,7 +482,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         const container = await account.ensure();
         const command = await container.exec({
           // Account helpers and their children start outside the writable workspace.
-          Cmd: login, WorkingDir: "/opt/ownbot",
+          Cmd: ["/usr/bin/timeout", "--kill-after=2s", `${LOGIN_TIMEOUT_MS / 1000}s`, ...login], WorkingDir: "/opt/ownbot",
           Env: [...env(release), ...(release.loginEnv ?? []), ...PROXY_ENV],
           AttachStdout: true, AttachStderr: true, AttachStdin: true, Tty: true,
         });
@@ -447,40 +506,8 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         throw new ProviderRefusal("failed");
       }
     },
-    async models(release) {
-      const account = accountComputer(release);
-      try {
-        const { protocol, args, headless, settleMs } = release.catalog;
-        const container = await account.ensure(!headless);
-        const command = await container.exec({
-          Cmd: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
-          WorkingDir: "/opt/ownbot",
-          Env: [...env(release), ...PROXY_ENV, ...(settleMs === undefined ? [] : [`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`])],
-          AttachStdout: true, AttachStderr: false, AttachStdin: false, Tty: true,
-        });
-        const stream = await command.start({ hijack: true, stdin: false, Tty: true }) as Duplex;
-        const timer = setTimeout(() => stream.destroy(new ProviderRefusal("failed")), 60_000);
-        try {
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          for await (const data of stream) {
-            const chunk = Buffer.from(data);
-            bytes += chunk.length;
-            if (bytes > 2 * 1024 * 1024) throw new ProviderRefusal("failed");
-            chunks.push(chunk);
-          }
-          if ((await command.inspect()).ExitCode !== 0) throw new ProviderRefusal("failed");
-          return ProviderModelsSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-        } finally {
-          clearTimeout(timer);
-          stream.destroy();
-        }
-      } catch {
-        throw new ProviderRefusal("failed");
-      } finally {
-        await account.remove();
-      }
-    },
+    models: (release) => models(release),
+    personalModels: models,
     async disconnect(release) {
       if (release.teamKeyOnly) {
         if (await offline(release, ["-ec", TEAM_LOGIN_COMMAND, "ownbot", PROVIDER_HOME, "disconnect", TEAM_LOGIN_SUBPATH]) !== 0) throw new ProviderRefusal("failed");

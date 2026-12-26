@@ -23,6 +23,10 @@ export const ExecutionIntentSchema = z.object({
     runtimeKind: z.enum(RUNTIME_KINDS), runtimeEndpointUrl: z.string().nullable(),
     remoteSurfaceEpoch: z.number().int().nonnegative().safe().optional(),
     provider: ProviderIdSchema.nullable().optional(),
+    personalProvider: z.object({
+      mode: z.literal("own_sign_in"),
+      revision: z.number().int().positive().nullable(),
+    }).strict().optional(),
     name: z.string().optional(), richUi: RichUiModeSchema.optional(), memberEdited: z.boolean().optional(),
     thinkingLevel: ThinkingLevelSchema.nullable(), reasoningDisplay: z.enum(["on", "off"]),
   }).strict(),

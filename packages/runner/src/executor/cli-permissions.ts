@@ -201,7 +201,7 @@ export function cliPermissions(options: RunPermissionContext & {
   waitForComputer?: () => () => void;
   onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean };
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -322,7 +322,7 @@ class NativePathRefusedError extends Error {}
 export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; hostShared?: boolean; ownSignIn?: number; hostAccount?: boolean };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;
@@ -351,7 +351,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs, runLease: lease, lane, hostShared: sandbox.hostShared,
+          skills, agentVersion, waitMs, runLease: lease, lane, hostShared: sandbox.hostShared, ownSignIn: sandbox.ownSignIn, hostAccount: sandbox.hostAccount,
           onProvisioned(ensureMs, fresh) {
             if (timings && timings.ensureMs === undefined) {
               timings.ensureMs = ensureMs;
@@ -362,7 +362,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             if (waiting) resumeIdle = waitForComputer?.();
             else { resumeIdle?.(); resumeIdle = undefined; }
           },
-        }, permit, async ({ computer, provider, context, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
+        }, permit, async ({ computer, provider, context, personalProviderHome, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
           onComputerReady?.();
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
@@ -380,7 +380,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             // A running computer is reused without provisioning, so no ensure time was reported.
             if (timings) timings.warm ??= true;
             const spawnStart = performance.now();
-            const stdio = await provider.openAgentStdio(computer, { profile: sandbox.provider, args, ...(relay ? { relay: true } : {}) }, permit, context);
+            const stdio = await provider.openAgentStdio(computer, { profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}) }, permit, context);
             keepAgentAlive?.(stdio);
             const process = await openProviderProcess(stdio, relay);
             if (timings) timings.spawnMs ??= Math.round(performance.now() - spawnStart);

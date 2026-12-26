@@ -5,6 +5,7 @@ export const ProviderIdSchema = z.enum([
   "copilot", "mistral", "hermes", "grok", "acp", "pi", "inception", "deepseek", "openrouter", "muse",
 ]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
+export const PERSONAL_SIGN_IN_PROVIDERS: readonly ProviderId[] = ["claude", "codex"];
 
 export interface SharedProviderAccess {
   /** The key the owner saves for Team use in Settings, Providers. */
@@ -94,17 +95,19 @@ export const ProvidersResponseSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
 });
 
-export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "pending", "unavailable"]);
+export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "pending", "unavailable"]);
 export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;
 export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, string> = {
   host: "Host account",
   shared: "Shared access",
+  own_sign_in: "Personal account",
   pending: "Pending workspace access",
   unavailable: "No workspace access",
 };
 export const WorkspaceProvidersSchema = z.object({
-  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema })),
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional() })),
 });
+export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
 
 /** Codex config the locked CLI always gets (sign-in and runs): no analytics, telemetry or update check, file credentials. */
 export const CODEX_CONFIG_FLAGS: readonly string[] = [

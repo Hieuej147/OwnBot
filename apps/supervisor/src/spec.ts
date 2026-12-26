@@ -1,3 +1,4 @@
+import { PERSONAL_HOME_LABEL } from "./provider-home-store.ts";
 import { createHash, createHmac } from "node:crypto";
 import { type EgressPolicy, type SandboxProfile, SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_EGRESS_PROXY_URL, TEAM_CLI_LOGIN, TEAM_COMPUTER_BOTS, TEAM_COMPUTER_SHARED } from "../../../packages/contracts/src/sandbox.ts";
 import { PROVIDER_HOME, PROVIDER_RUNTIME, TEAM_LOGIN_SUBPATH, type ProviderRelease, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
@@ -177,6 +178,7 @@ interface ComputerSpecInput {
   generation: number;
   profile?: SandboxProfile;
   release?: ProviderRelease;
+  personalHome?: { volume: string; ref: string };
   webAccess?: boolean;
   skillMounts?: readonly ReadOnlyMount[];
   names?: ReturnType<typeof resourceNames>;
@@ -241,7 +243,7 @@ export function runtimeProfile(runtime: ComputerRuntime = "runc"): RuntimeProfil
 
 export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
-    skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress } = input;
+    personalHome, skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress } = input;
   const runtime = runtimeProfile(config.runtime);
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
@@ -251,12 +253,13 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   if (team) mounts.push({ Type: "volume", Source: names.volume, Target: `${TEAM_COMPUTER_BOTS}/${botId.toLowerCase()}`, ReadOnly: false, VolumeOptions: { NoCopy: true } });
   if (team?.sharedVolume) mounts.push({ Type: "volume", Source: team.sharedVolume, Target: TEAM_COMPUTER_SHARED, ReadOnly: false });
   let credentialMount: ReadOnlyMount | undefined;
+  if (personalHome && (team || !release)) throw new Error("Invalid personal provider mount");
   if (release) {
     const volumes = providerVolumeNames(config.deployment, release);
     if (team && !supportsTeamLogin(release)) throw new Error("Provider is Private-only");
     mounts.push(
       { Type: "volume", Source: volumes.runtime, Target: PROVIDER_RUNTIME, ReadOnly: true },
-      { Type: "volume", Source: team ? cliStateVolume(names, release.id) : volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
+      { Type: "volume", Source: team ? cliStateVolume(names, release.id) : personalHome?.volume ?? volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
     );
     if (team) {
       credentialMount = readOnlyMount(volumes.home, TEAM_CLI_LOGIN, TEAM_LOGIN_SUBPATH);
@@ -315,7 +318,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   const signedInFile = team ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const shellIsolation = config.shellIsolation ?? "best-effort";
+  const shellIsolation = personalHome ? "required" : config.shellIsolation ?? "best-effort";
   const extraHosts = runtime.computerHosts(proxyAddress);
   const specHash = createHash("sha256").update(JSON.stringify({
     ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
@@ -358,6 +361,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         [LABEL.profile]: profile, [LABEL.workspace]: names.volume, [LABEL.image]: config.image,
         [LABEL.webAccess]: String(webAccess),
         ...(release ? { [LABEL.provider]: release.id, [LABEL.providerVersion]: release.version } : {}),
+        ...(personalHome ? { [PERSONAL_HOME_LABEL]: personalHome.ref } : {}),
         ...(team ? { [LABEL.team]: team.key } : {}),
         ...(team?.sharedVolume ? { [LABEL.teamWorkspace]: team.sharedVolume } : {}),
       },

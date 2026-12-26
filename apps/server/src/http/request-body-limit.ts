@@ -16,6 +16,7 @@ const apiCaps = new Map([
   ["/api/admin/voice/test", 16 * 1024],
   ["/api/me/devices/sign-in/request", 1024],
   ["/api/me/devices/sign-in/decision", 1024],
+  ["/api/me/providers/:provider/login/:flowId/answer", 4096],
 ]);
 
 type BodySource = Pick<ReadableStream<Uint8Array>, "cancel">;

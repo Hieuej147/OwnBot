@@ -37,7 +37,7 @@ test("the shell shows provider usage and chat can install a pinned update", asyn
   const fakeComputer = async (): Promise<never> => { throw new Error("Unexpected computer action"); };
   const supervisor = createSupervisorApp({
     providers, token, healthy: async () => true,
-    computers: { ensure: fakeComputer, stop: fakeComputer, list: async () => [] },
+    computers: { ensure: fakeComputer, stop: fakeComputer, list: async () => [], listTeams: async () => [] },
   });
   await page.route(/\/api\/provider-settings(?:\/|$)/, async (route) => {
     const request = route.request();

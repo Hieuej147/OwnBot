@@ -1,8 +1,80 @@
-import { WORKSPACE_PROVIDER_ACCESS_LABELS } from "@ownbot/contracts";
+import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { useEffect, useState } from "react";
+import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../api/providers";
 import { usePageSidebar } from "../../app/use-page-sidebar";
 import PageShell from "../../components/layout/page-shell";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 import { SettingsGroup, SettingsRow } from "../../components/ui/settings-rows";
 import { useWorkspaceProviders } from "../../lib/providers/queries";
+
+function PersonalProviderRow({ provider, changed }: { provider: WorkspaceProvider; changed: () => Promise<unknown> }) {
+  const { id, name, personal } = provider;
+  const [flow, setFlow] = useState<PersonalProviderFlow>();
+  const [code, setCode] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const connecting = flow?.state === "connecting";
+  const connected = personal === "ready" || flow?.state === "ready";
+
+  useEffect(() => {
+    if (!connecting || pending) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void pollPersonalProvider(id, flow.id, controller.signal).then(async (result) => {
+        if (controller.signal.aborted) return;
+        setFlow(result);
+        if (result.state !== "connecting") await changed();
+      }).catch(() => {
+        if (controller.signal.aborted) return;
+        setFlow(undefined);
+        setError("Could not check sign-in. Resume sign-in to try again.");
+      });
+    }, 1500);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [changed, connecting, flow, id, pending]);
+
+  async function act(action: () => Promise<PersonalProviderFlow | void>) {
+    setPending(true);
+    setError("");
+    try {
+      const next = await action();
+      setFlow(next || undefined);
+      if (next?.state !== "connecting") await changed();
+    } catch {
+      setError("Could not update your account. Try again when the provider is idle.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const challenge = connecting ? flow.challenge : undefined;
+  return <SettingsRow label={name} control={<>
+    <span className="text-sm text-muted-foreground">{connected ? "Signed in" : connecting ? "Signing in" : "Signed out"}</span>
+    {connecting ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => cancelPersonalProvider(id, flow.id))}>Cancel sign-in</Button>
+      : connected ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => disconnectPersonalProvider(id))}>Disconnect</Button>
+        : <Button size="sm" disabled={pending} onClick={() => void act(() => startPersonalProvider(id))}>{personal === "connecting" ? "Resume sign-in" : "Connect account"}</Button>}
+  </>}>
+    {connected && PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">This provider’s native tools can access its account files.</p>}
+    {connecting && !challenge && <p role="status" className="text-sm text-muted-foreground">Waiting for sign-in instructions…</p>}
+    {challenge && <div className="space-y-2 pt-2 text-sm">
+      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {name} sign-in</a>
+      {challenge.kind === "device" && <p>Device code <code>{challenge.code}</code></p>}
+      {flow?.nonce && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        if (pending || !code.trim() || !flow.nonce) return;
+        const nonce = flow.nonce;
+        void act(() => answerPersonalProvider(id, flow.id, nonce, code.trim()));
+        setCode("");
+      }}>
+        <Input type="password" aria-label={`${name} sign-in code`} placeholder="Sign-in code" autoComplete="off"
+          value={code} maxLength={2048} onChange={(event) => setCode(event.target.value)} className="w-60" />
+        <Button size="sm" type="submit" disabled={pending || !code.trim()}>Submit code</Button>
+      </form>}
+    </div>}
+    {(error || flow?.state === "failed") && <p role="alert" className="text-sm text-destructive">{error || "Sign-in ended. Connect again to retry."}</p>}
+  </SettingsRow>;
+}
 
 export default function WorkspaceProvidersPage() {
   const { openSidebar } = usePageSidebar();
@@ -10,7 +82,9 @@ export default function WorkspaceProvidersPage() {
   return <PageShell title="Providers" description="Provider access for your workspace." onOpenSidebar={openSidebar}>
     {providers.isPending ? <p role="status">Loading providers…</p> : providers.isError ? <p role="alert">Could not load providers.</p> :
       <SettingsGroup label="Workspace providers">
-        {providers.data.map(({ id, name, access }) => <SettingsRow key={id} label={name} control={WORKSPACE_PROVIDER_ACCESS_LABELS[access]} />)}
+        {providers.data.map((provider) => provider.personal && provider.personal !== "unavailable"
+          ? <PersonalProviderRow key={provider.id} provider={provider} changed={providers.refetch} />
+          : <SettingsRow key={provider.id} label={provider.name} control={WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]} />)}
       </SettingsGroup>}
   </PageShell>;
 }

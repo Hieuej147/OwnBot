@@ -133,7 +133,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
           })
           : undefined;
         if (!state || state.stopRequested || !bot || bot.archivedAt ||
-            (hostOwner && access !== "host" && access !== "shared")) {
+            (hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in")) {
           deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
         }
       } catch {
@@ -181,7 +181,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
         actorId: scope.userId, thread, runId: scope.runId, bot: intent.bot, userMessages: intent.userMessages,
         initiator: intent.initiator, botMessage: intent.botMessage, thinkingLevel: intent.thinkingLevel, untrustedPayload: intent.untrustedPayload,
         continuesRoutine: intent.continuesRoutine, backgroundWork: intent.backgroundWork, admitted: intent.admitted, resume: intent.resume,
-        compactContext: intent.compactContext, webChat: intent.webChat,
+        compactContext: intent.compactContext, webChat: intent.webChat, personalProvider: intent.bot.personalProvider,
         taskReports: intent.taskReports,
         vaultResult: intent.vaultResult,
         surfaceAction: intent.surfaceAction,

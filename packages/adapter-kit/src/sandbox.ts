@@ -66,6 +66,7 @@ export interface ProvisionRequest {
   profile?: SandboxProfile;
   /** Agent profile only: the provider whose locked runtime and sign-in the computer mounts. */
   agentProvider?: string;
+  personalProviderHome?: import("@ownbot/contracts").PersonalProviderHome;
   /** Reuse the locked version already selected for this run. */
   agentVersion?: string;
   skills?: NativeSkillSnapshot;
@@ -145,7 +146,7 @@ export interface SandboxProvider {
   commandJob?(botId: string, request: SupervisorJobRequest, permit: ActionPermit, signal: AbortSignal): Promise<CommandJobStatus>;
   workspaceOperation?(botId: string, request: WorkspaceRequest, signal: AbortSignal): Promise<Response>;
   /** Opens the image's named CLI entry point in an agent-profile computer. */
-  openAgentStdio?(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean }, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
+  openAgentStdio?(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean; personalProviderHome?: ProvisionRequest["personalProviderHome"] }, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
   listFiles(computer: ComputerRef, path: string, permit: ActionPermit, context: SandboxContext): Promise<{ entries: FileEntry[]; truncated: boolean }>;
   /** Metadata-only containment check on the CLI session's computer. */
   verifyNativePath?(computer: ComputerRef, path: string, allowMissing: boolean, context: SandboxContext): Promise<void>;

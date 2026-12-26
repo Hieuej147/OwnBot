@@ -1,7 +1,7 @@
 import {
   BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
-  PeopleResponseSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
+  PeopleResponseSchema, PersonalProviderFlowSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
@@ -68,3 +68,15 @@ export async function readBotSkills(request: HostRequest, botId: string, signal:
   return { skills: library.skills, bindings: bindings.skills };
 }
 export const setBotSkill = (request: HostRequest, botId: string, skillId: string, body: SetBotSkill) => hostEmpty(request, `${bot(botId)}/skills/${id(skillId)}`, jsonInit("PUT", body));
+
+const personalPath = (provider: ProviderId) => `/api/me/providers/${provider}`;
+export const startPersonalProvider = (request: HostRequest, provider: ProviderId) =>
+  hostJson(request, `${personalPath(provider)}/login`, PersonalProviderFlowSchema, { method: "POST", cache: "no-store" });
+export const pollPersonalProvider = (request: HostRequest, provider: ProviderId, flow: string, signal: AbortSignal) =>
+  hostJson(request, `${personalPath(provider)}/login/${flow}`, PersonalProviderFlowSchema, { signal, cache: "no-store" });
+export const answerPersonalProvider = (request: HostRequest, provider: ProviderId, flow: string, nonce: string, code: string) =>
+  hostJson(request, `${personalPath(provider)}/login/${flow}/answer`, PersonalProviderFlowSchema, { ...jsonInit("POST", { nonce, code }), cache: "no-store" });
+export const cancelPersonalProvider = (request: HostRequest, provider: ProviderId, flow: string) =>
+  hostEmpty(request, `${personalPath(provider)}/login/${flow}/cancel`, { method: "POST", cache: "no-store" });
+export const disconnectPersonalProvider = (request: HostRequest, provider: ProviderId) =>
+  hostEmpty(request, `${personalPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });

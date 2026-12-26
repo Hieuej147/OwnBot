@@ -138,6 +138,37 @@ export const users = pgTable("users", {
   authEpoch: integer("auth_epoch").notNull().default(0),
 });
 
+/** Provider credentials live in the supervisor's home store. */
+export const providerAccounts = pgTable("provider_accounts", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider", { enum: ProviderIdSchema.options }).notNull(),
+  homeRef: uuid("home_ref").notNull().unique(),
+  homeGeneration: integer("home_generation").notNull(),
+  revision: integer("revision").notNull(),
+  state: text("state", { enum: ["signed_out", "connecting", "ready"] }).notNull(),
+  writer: uuid("writer"),
+  writerExpiresAt: timestamp("writer_expires_at", { withTimezone: true }),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.provider] }),
+  check("provider_accounts_generation", sql`${t.homeGeneration} > 0 and ${t.revision} > 0`),
+  check("provider_accounts_state", sql`${t.state} in ('signed_out', 'connecting', 'ready')`),
+  check("provider_accounts_writer", sql`(${t.writer} is null) = (${t.writerExpiresAt} is null)`),
+]);
+
+export const providerLoginFlows = pgTable("provider_login_flows", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull(),
+  provider: text("provider", { enum: ProviderIdSchema.options }).notNull(),
+  credentialId: text("credential_id").notNull(),
+  homeGeneration: integer("home_generation").notNull(),
+  accountRevision: integer("account_revision").notNull(),
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (t) => [
+  foreignKey({ columns: [t.userId, t.provider], foreignColumns: [providerAccounts.userId, providerAccounts.provider] }).onDelete("cascade"),
+  unique("provider_login_flows_account").on(t.userId, t.provider),
+]);
+
 /**
  * better-auth's sessions: an opaque token in an HttpOnly cookie, looked up on every request (no
  * cookie cache, so deleting the row signs the person out at once: sign-out, revoke).

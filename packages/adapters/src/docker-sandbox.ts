@@ -154,6 +154,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       `/computers/${encodeURIComponent(request.botId)}/ensure`,
       { ownerKey: request.ownerKey, generation: request.generation, fence: request.fence, egress: request.egress,
         ...(request.profile ? { profile: request.profile } : {}), ...(request.agentProvider ? { agentProvider: request.agentProvider } : {}),
+        ...(request.personalProviderHome ? { personalProviderHome: request.personalProviderHome } : {}),
         ...(request.agentVersion ? { agentVersion: request.agentVersion } : {}),
         ...(request.skills ? { skills: request.skills } : {}),
         ...(request.sharedWorkspace ? { sharedWorkspace: true } : {}), ...(request.teamKey ? { teamKey: request.teamKey } : {}),
@@ -333,8 +334,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (!exited) throw new SandboxUnavailableError();
   }
 
-  async openAgentStdio(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean }, _permit: unknown, context: SandboxContext): Promise<AgentStdioSession> {
+  async openAgentStdio(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean; personalProviderHome?: ProvisionRequest["personalProviderHome"] }, _permit: unknown, context: SandboxContext): Promise<AgentStdioSession> {
     const { endpoint, token } = this.known(computer);
+    const { personalProviderHome, ...agentRequest } = request;
     const signal = context.signal;
     signal.throwIfAborted();
     const sessionStartedAt = Date.now();
@@ -345,7 +347,9 @@ export class DockerSandboxProvider implements SandboxProvider {
       const windows = [...usage.values()];
       usage.clear();
       nextReportAt = Date.now() + 5000;
-      void this.supervisor(`/providers/${encodeURIComponent(request.profile)}/usage`, { sessionStartedAt, windows }, 3000, AbortSignal.timeout(3000))
+      const report = { sessionStartedAt, windows };
+      const path = `/providers/${personalProviderHome ? "personal/" : ""}${encodeURIComponent(request.profile)}/usage`;
+      void this.supervisor(path, personalProviderHome ? { home: personalProviderHome, report } : report, 3000, AbortSignal.timeout(3000))
         .then((response) => response.body?.cancel()).catch(() => {});
     };
     const observeUsage = observeProviderUsage(request.profile, (windows) => {
@@ -396,7 +400,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       socket.write(`${JSON.stringify(frame)}\n`, (error) => error ? reject(new AgentStdioError("connection_lost")) : resolve());
     });
     try {
-      await send({ ...request, authority: context.authority, signature: signAuthority(token, context.authority) });
+      await send({ ...agentRequest, authority: context.authority, signature: signAuthority(token, context.authority) });
     } catch (error) {
       stop();
       throw error;

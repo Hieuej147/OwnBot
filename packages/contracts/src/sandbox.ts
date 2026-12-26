@@ -1,3 +1,4 @@
+import { PersonalProviderHomeSchema } from "./personal-providers.ts";
 import { z } from "zod";
 import { ARTIFACT_MAX_BYTES, ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, UI_SHOW_ARGUMENT_MAX_BYTES } from "./a2ui.ts";
@@ -397,6 +398,7 @@ export const EnsureRequestSchema = z.object({
   ...OwnerScope, egress: EgressPolicySchema, profile: SandboxProfileSchema.optional(),
   agentProvider: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).optional(),
   agentVersion: z.string().min(1).max(80).optional(),
+  personalProviderHome: PersonalProviderHomeSchema.optional(),
   skills: NativeSkillSnapshotSchema.optional(),
   sharedWorkspace: z.literal(true).optional(),
   teamKey: TeamComputerKeySchema.optional(),
@@ -404,7 +406,8 @@ export const EnsureRequestSchema = z.object({
   join: z.literal(true).optional(),
 }).strict().refine((request) => (!request.agentProvider || request.profile === "agent") &&
   (!request.agentVersion || request.agentProvider) &&
-  (!request.teamShared || request.teamKey));
+  (!request.teamShared || request.teamKey) &&
+  (!request.personalProviderHome || (request.agentProvider && !request.teamKey && !request.sharedWorkspace)));
 export const StopRequestSchema = z.object({
   ...OwnerScope,
   revoke: z.literal(true).optional(),
@@ -449,6 +452,7 @@ export const EnsureResponseSchema = z
     fresh: z.boolean(),
     sessionCapacity: z.number().int().min(1).max(8).optional(),
     agentVersion: z.string().min(1).max(80).optional(),
+  personalProviderHome: PersonalProviderHomeSchema.optional(),
   })
   .strict();
 export type EnsureResponse = z.infer<typeof EnsureResponseSchema>;

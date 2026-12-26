@@ -13,12 +13,14 @@ export function useWorkspaceProviders(enabled: boolean) {
   return useQuery({ queryKey: ["workspace-providers", userId], queryFn: ({ signal }) => listWorkspaceProviders(signal), enabled: enabled && Boolean(userId) });
 }
 
-export function useProviderModels(id: ProviderId | null) {
+export function useProviderModels(id: ProviderId | null, personal = false) {
+  const userId = useMe().data?.id;
   return useQuery({
-    queryKey: modelsQuery(id),
-    queryFn: ({ signal }) => listProviderModels(id!, signal),
-    enabled: id !== null,
-    staleTime: 60_000,
+    queryKey: personal ? ["workspace-providers", userId, id, "models"] : modelsQuery(id),
+    queryFn: ({ signal }) => listProviderModels(id!, signal, personal),
+    enabled: id !== null && (!personal || !!userId),
+    staleTime: personal ? 0 : 60_000,
+    ...(personal ? { gcTime: 0 } : {}),
     retry: false,
   });
 }

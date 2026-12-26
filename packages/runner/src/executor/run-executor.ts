@@ -1,6 +1,6 @@
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
-import { getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { computerTurnLane } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskNoticeGateway } from "./task-notice-policy.ts";
@@ -172,10 +172,12 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
     botId: scope.botId, restricted, workspacePrivate, allowShared: Boolean(deps.cliRuntime),
   }) : "unavailable";
   const ownerCli = access === "host";
+  const account = provider && access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: scope.userId, provider }) : undefined;
+  const ownSignIn = account?.state === "ready" ? account.revision : undefined;
   const hostShared = access === "shared" && !!deps.cliRuntime;
   const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
   const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
-  return { ownerCli, hostShared, base };
+  return { ownerCli, ownSignIn, hostShared, base };
 }
 
 export interface RunExecutorDeps {
@@ -242,6 +244,8 @@ export interface ExecuteRunInput {
   vaultResult?: import("@ownbot/contracts").ExecutionIntent["vaultResult"];
   /** Validated against a committed, actor-scoped surface at admission. */
   surfaceAction?: A2uiUserAction | undefined;
+  /** Credential revision selected when a private CLI run was admitted. */
+  personalProvider?: import("@ownbot/contracts").ExecutionIntent["bot"]["personalProvider"];
   /** The thread's bot: its runtime, and for a CLI bot the system prompt and the model of this run. */
   // The reasoning settings are required: a caller that forgot them must not get display on by default.
   bot: RuntimeBot & Pick<Bot, "instructions" | "modelId" | "thinkingLevel" | "reasoningDisplay"> & Partial<Pick<Bot, "name" | "richUi">>;
@@ -1297,8 +1301,9 @@ function playRun(
       const restricted = currentBot.memberPrivate || currentBot.memberEdited || input.bot.memberEdited ||
         (!!deps.lease && input.bot.memberEdited === undefined && currentBot.instructions !== input.bot.instructions &&
           await wasBotRestrictionLifted(db, currentBot.id));
-      const { ownerCli, hostShared, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, initiator === "person" && !input.continuesRoutine);
-      if (!remote && !fixtureRuntime && !ownerCli && (!hostShared || currentBot.provider !== input.bot.provider)) {
+      const { ownerCli, ownSignIn, hostShared, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, initiator === "person" && !input.continuesRoutine);
+      const stalePersonal = input.personalProvider && ownSignIn !== input.personalProvider.revision;
+      if (!remote && !fixtureRuntime && (stalePersonal || (!ownerCli && (!(ownSignIn || hostShared) || currentBot.provider !== input.bot.provider)))) {
         await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
         await idle();
         pipeline.close();
@@ -1441,7 +1446,7 @@ function playRun(
           signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, pinnedSkills: Boolean(skills?.length),
           remoteEpoch: remoteSurfaceEpoch, replayingUserTurn: newUserMessages === 0, ...(autoCompact ? { autoCompact } : {}) });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
-        if (richUi && (remote || (!fixtureRuntime && (ownerCli || hostShared))) && baseGateway.allowsPreview) {
+        if (richUi && (remote || (!fixtureRuntime && (ownerCli || ownSignIn || hostShared))) && baseGateway.allowsPreview) {
           const possible = [UI_SHOW_TOOL, ...(attachmentStorage?.store ? [HTML_RENDER_TOOL] : [])];
           const allowed = new Set<string>();
           for (const tool of possible) {
@@ -1507,16 +1512,17 @@ function playRun(
             runInput.instructions = [runInput.instructions, MEMORY_REVIEW_GUIDANCE].filter(Boolean).join("\n\n");
           }
         }
-        if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || hostShared)) {
+        if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || ownSignIn || hostShared)) {
           runInput.cli = {
             ...cliPermissions({
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
               onComputerReady: timings.computerReady,
-              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, hostShared } } : {}),
+              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, hostShared, ownSignIn, hostAccount: ownerCli } } : {}),
             }),
             ...(hostShared ? { hostShared: true } : {}),
+            ...(ownSignIn ? { ownSignIn } : {}),
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),
             fixtureFileWrites,
             ...(preview ? { richUiPreview: preview } : {}),

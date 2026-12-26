@@ -1,4 +1,8 @@
 import {
+  claimHostProviderAccountWriter, listProviderAccounts, lockProviderAccount, releaseProviderAccountWriter, updateProviderAccount,
+  type Db,
+} from "@ownbot/db";
+import {
   PROVIDER_NAMES,
   ProviderIdSchema,
   ProviderModelsSchema,
@@ -6,6 +10,7 @@ import {
   ProviderSettingsSchema,
   ProviderUpdatePreferenceSchema,
   type ProviderCommand,
+  type ProviderId,
   type ProviderSetting,
 } from "@ownbot/contracts";
 
@@ -15,7 +20,44 @@ export class ProviderSettingsError extends Error {
   }
 }
 
-export function createProviderSettings(options?: { url: string; token: string; fetch?: typeof globalThis.fetch }) {
+export function createProviderSettings(options?: {
+  url: string; token: string; fetch?: typeof globalThis.fetch;
+  account?: { db: Db; ownerId: () => Promise<string | undefined> };
+}) {
+  const conflict = () => new ProviderSettingsError("provider_conflict");
+  const unavailable = () => new ProviderSettingsError("provider_unavailable");
+  const authCommands = new Set<ProviderCommand["action"]>(["connect", "answer", "disconnect", "key"]);
+
+  async function ownerCommand(id: ProviderId, command: ProviderCommand, change: () => Promise<ProviderSetting>) {
+    const access = options?.account;
+    const userId = authCommands.has(command.action) && await access?.ownerId();
+    if (!access || !userId) return change();
+    const scope = { userId, provider: id };
+    const outcome = await access.db.transaction(async (tx) => {
+      const account = (await lockProviderAccount(tx, scope, true))!;
+      const active = account.writerExpiresAt && account.writerExpiresAt.getTime() > Date.now();
+      const continuation = account.state === "connecting" && (command.action === "answer" || command.action === "disconnect");
+      if (active && !continuation) throw conflict();
+      const reserved = account.writer && continuation ? account.writer : crypto.randomUUID();
+      const until = account.writerExpiresAt && continuation
+        ? account.writerExpiresAt : new Date(Date.now() + (command.action === "connect" ? 12 * 60_000 : 120_000));
+      const result = await change().then((value) => ({ value }), (error: unknown) => ({ error }));
+      if ("error" in result) {
+        // A timed out supervisor may still be writing to the home.
+        if (!(result.error instanceof ProviderSettingsError) || result.error.code === "provider_unavailable") {
+          await updateProviderAccount(tx, account, { writer: reserved, writerExpiresAt: until });
+        }
+        return result;
+      }
+      const connecting = result.value.status === "connecting";
+      await updateProviderAccount(tx, account, {
+        state: connecting ? "connecting" : "signed_out", writer: connecting ? reserved : null, writerExpiresAt: connecting ? until : null,
+      });
+      return result;
+    });
+    if ("error" in outcome) throw outcome.error;
+    return outcome.value;
+  }
   async function request(path: string, command?: ProviderCommand | { checkForCliUpdates: boolean }): Promise<unknown> {
     if (!options) throw new ProviderSettingsError("provider_unavailable");
     const response = await (options.fetch ?? fetch)(new URL(path, options.url), {
@@ -40,19 +82,46 @@ export function createProviderSettings(options?: { url: string; token: string; f
     },
     async list() {
       if (!options) return { providers: ProviderIdSchema.options.map((id): ProviderSetting => ({ id, version: null, status: "unavailable", versions: [], acceptsKey: false })) };
+      const access = options.account;
+      const id = await access?.ownerId();
+      const before = access && id ? await listProviderAccounts(access.db, id) : [];
       const result = ProviderSettingsSchema.safeParse(await request("/providers"));
-      if (!result.success) throw new ProviderSettingsError("provider_unavailable");
+      if (!result.success) throw unavailable();
+      if (access) await Promise.all(before.filter((account) => account.state === "connecting").map(async (account) => {
+        const setting = result.data.providers.find((provider) => provider.id === account.provider);
+        if (setting?.status !== "signed_out" && setting?.status !== "ready") return;
+        await access.db.transaction(async (tx) => {
+          const current = await lockProviderAccount(tx, account);
+          if (!current || current.revision !== account.revision || current.writer !== account.writer) return;
+          await updateProviderAccount(tx, current, { state: "signed_out", writer: null, writerExpiresAt: null });
+        });
+      }));
       return result.data;
     },
     async models(id: keyof typeof PROVIDER_NAMES) {
-      const result = ProviderModelsSchema.safeParse(await request(`/providers/${id}/models`));
-      if (!result.success) throw new ProviderSettingsError("provider_unavailable");
+      const access = options?.account;
+      const userId = await access?.ownerId();
+      const scope = userId ? { userId, provider: id } : undefined;
+      const claim = access && scope ? await claimHostProviderAccountWriter(access.db, scope, new Date(Date.now() + 180_000)) : undefined;
+      if (scope && !claim) throw conflict();
+      const release = async () => {
+        if (access && scope && claim) await releaseProviderAccountWriter(access.db, scope, claim.writer);
+      };
+      const raw = await request(`/providers/${id}/models`).catch(async (error: unknown) => {
+        if (error instanceof ProviderSettingsError && error.code !== "provider_unavailable") await release();
+        throw error;
+      });
+      const result = ProviderModelsSchema.safeParse(raw);
+      if (!result.success) throw unavailable();
+      await release();
       return result.data;
     },
     async command(id: keyof typeof PROVIDER_NAMES, command: ProviderCommand) {
-      const result = ProviderSettingSchema.safeParse(await request(`/providers/${id}`, command));
-      if (!result.success || result.data.id !== id) throw new ProviderSettingsError("provider_unavailable");
-      return result.data;
+      return ownerCommand(id, command, async () => {
+        const result = ProviderSettingSchema.safeParse(await request(`/providers/${id}`, command));
+        if (!result.success || result.data.id !== id) throw unavailable();
+        return result.data;
+      });
     },
   };
 }

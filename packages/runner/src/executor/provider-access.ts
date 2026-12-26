@@ -1,5 +1,5 @@
-import { supportsSharedProvider, type ProviderId, type WorkspaceProviderAccess } from "@ownbot/contracts";
-import { hasMemberProvider, hasSharedCliAccess } from "@ownbot/db";
+import { PERSONAL_SIGN_IN_PROVIDERS, supportsSharedProvider, type ProviderId, type WorkspaceProviderAccess } from "@ownbot/contracts";
+import { getProviderAccount, hasMemberProvider, hasSharedCliAccess } from "@ownbot/db";
 import type { RunExecutorDeps } from "./run-executor.ts";
 
 /** Resolves credential access independently of which providers may be configured on a bot. */
@@ -10,6 +10,7 @@ export async function resolveProviderAccess(
   bot?: { botId: string; restricted?: boolean; workspacePrivate?: boolean; allowShared?: boolean },
 ): Promise<WorkspaceProviderAccess> {
   if (!bot?.restricted && await deps.cliOwner?.(userId)) return "host";
+  if (PERSONAL_SIGN_IN_PROVIDERS.includes(provider) && (!bot || bot.workspacePrivate) && (await getProviderAccount(deps.db, { userId, provider }))?.state === "ready") return "own_sign_in";
   if (!supportsSharedProvider(provider)) return "unavailable";
   if (bot && !bot.workspacePrivate && bot.allowShared !== false && await hasSharedCliAccess(deps.db, { userId, botId: bot.botId }, provider)) return "shared";
   // Private computers can be opened by their owners. Host keys stay on the existing shared-bot path.
