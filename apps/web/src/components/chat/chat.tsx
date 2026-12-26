@@ -19,7 +19,7 @@ import ThreadActivity from "./thread-activity";
 import BotMailbox from "./bot-mailbox";
 import AwaitingReplies from "./awaiting-replies";
 import LiveSteered from "./live-steered";
-import { TurnStepsProvider } from "./tool-card";
+import { TranscriptPartsProvider } from "./tool-card";
 import WaitingForYou from "../approvals/waiting";
 import SkillQuestionCard from "./skill-question-card";
 import { SecretRequestCard } from "../approvals/secret-request-card";
@@ -71,8 +71,6 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
   // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
   const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
   const skillLearning = data?.skillLearning;
-  const activityMotion = motion === "hatch" || motion === "waiting" || motion === "failed" || motion === "rate-limited"
-    ? motion : undefined;
   return (
     <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root data-chat-drop className="flex min-h-0 flex-1 flex-col">
@@ -89,15 +87,15 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
               {!taskThread && !opening && !data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
                 <EmptyChat bot={bot} motion={motion} />
               </AuiIf>}
-              <TurnStepsProvider bot={bot} motion={activityMotion} waitingApproval={waitingApproval}>
+              <TranscriptPartsProvider waitingApproval={waitingApproval}>
                 <ContextTimeline threadId={threadId} />
                 {threadId && skillLearning?.questions.map((question) => (
                   <SkillQuestionCard key={question.id} question={question} canSave={skillLearning.canSave} threadId={threadId} />
                 ))}
                 <LiveSteered />
                 <BotMailbox />
-                <ThreadActivity threadId={threadId} bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
-              </TurnStepsProvider>
+                <ThreadActivity threadId={threadId} waitingApproval={waitingApproval} />
+              </TranscriptPartsProvider>
               {!taskThread && <RunErrorNotice />}
               {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
               <TurnAnchor viewport={viewport} threadId={threadId} />

@@ -2,7 +2,7 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import { BeginConnectBodySchema, BotConnectionGrantBodySchema, ConnectionCatalogSchema, ConnectionsResponseSchema, ConnectorIdSchema, type ConnectorId } from "@ownbot/contracts";
+import { BeginConnectBodySchema, BotConnectionCatalogSchema, BotConnectionGrantBodySchema, ConnectionCatalogSchema, ConnectionsResponseSchema, ConnectorIdSchema, type ConnectorId } from "@ownbot/contracts";
 import { ConnectionError, type ConnectionService, connectionCallbackPath } from "../services/connections.ts";
 import { parseBody, parseBotId } from "./bots.ts";
 
@@ -52,7 +52,14 @@ export function connectionRoutes(service: ConnectionService): Hono {
   app.get("/", async (c) => c.json(ConnectionsResponseSchema.parse(await service.list(c.get("actorId")))));
 
   /** The allowed apps with the connector's name and logo, for the catalog. */
-  app.get("/catalog", async (c) => c.json(ConnectionCatalogSchema.parse({ apps: await service.catalog(c.req.raw.signal) })));
+  app.get("/catalog", async (c) => {
+    const bot = c.req.query("botId");
+    const signal = c.req.raw.signal;
+    if (bot === undefined) return c.json(ConnectionCatalogSchema.parse({ apps: await service.catalog(signal) }));
+    c.header("cache-control", "private, no-store");
+    const apps = await service.catalogForBot(c.get("actorId"), requireBotId(bot), signal);
+    return c.json(BotConnectionCatalogSchema.parse({ apps }));
+  });
 
   app.post("/connect", async (c) => {
     const body = await parseBody(c, BeginConnectBodySchema);

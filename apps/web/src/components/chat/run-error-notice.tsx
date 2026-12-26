@@ -1,5 +1,6 @@
+// Stopped notice adapted from OpenBot (MIT, Copyright (c) 2026 CopilotKit).
 import { useAuiState } from "@assistant-ui/react";
-import { IconAlertCircle, IconX } from "@tabler/icons-react";
+import { IconX } from "@tabler/icons-react";
 import { IconButton } from "../ui/icon-button";
 import { useRunError, useRunErrorStore } from "../../lib/chat/run-errors";
 
@@ -14,9 +15,8 @@ export default function RunErrorNotice() {
 
   if (!error) return null;
   return (
-    <div role="alert" className="my-3 flex items-start gap-2 rounded-2xl border border-border bg-surface px-4 py-3 text-sm shadow-card">
-      <IconAlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <p className="min-w-0 grow">
+    <div role="alert" data-testid="transcript-stopped" className="my-3 flex items-start gap-2 text-sm text-destructive">
+      <p className="min-w-0">
         <span className="font-semibold">{error.title}.</span> {error.hint}
       </p>
       <IconButton

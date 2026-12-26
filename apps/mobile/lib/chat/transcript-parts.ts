@@ -1,28 +1,43 @@
+import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 import type { DataMessagePart, ReasoningMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
 import {
-  A2UI_PART_NAME, AttachmentsSchema, placedVisualIds, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
+  A2UI_PART_NAME, AttachmentsSchema, InterruptOriginSchema, placedVisualIds, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
   type Attachment, type PlanActivity,
 } from "@ownbot/contracts";
-import { PLAN_PART_NAME, readTaskCreateResult } from "@ownbot/client-core";
+import { ACTIVITY_PART_NAME, browserStepDetails, groupBrowserSteps, liveToolError, PLAN_PART_NAME, storedToolError } from "@ownbot/client-core";
 import { ATTACHMENTS_PART_NAME } from "../content/surface-events";
 
 /** `placed`: the answer of its row places it at a marker, between the parts of its text. */
 export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number; placed?: boolean };
-export type TranscriptStep = {
+type TraceStep = {
   part: ToolCallMessagePart | ReasoningMessagePart;
   id: string;
   status: NonNullable<ThreadMessage["status"]>;
-  breakBefore: boolean;
 };
+type PositionedStep = TraceStep & { index: number; messageId: string };
+type BrowserStep = { item: PositionedStep; details: NonNullable<ReturnType<typeof browserStepDetails>> };
+export type TranscriptPart =
+  | { kind: "text"; index: number; text: string }
+  | { kind: "trace"; index: number; step: TraceStep }
+  | { kind: "browser"; index: number; steps: BrowserStep[] };
 export type TranscriptRow = {
   message: ThreadMessage;
-  steps: readonly TranscriptStep[];
+  parts: readonly TranscriptPart[];
   surfaces: readonly SurfacePart[];
   attachments: readonly Attachment[];
-  tasks: readonly { callId: string; id: string }[];
   /** The latest plan of the turn this row opens (AG-UI PLAN activity). */
   plan?: PlanActivity;
 };
+
+export function linkedInterrupt(part: ToolCallMessagePart, interrupts: readonly AgUiInterrupt[]) {
+  return interrupts.find((item) => item.id === part.approval?.id || item.toolCallId === part.toolCallId ||
+    InterruptOriginSchema.safeParse(item.metadata?.ownbot).data?.toolCallId === part.toolCallId);
+}
+
+export function pendingApproval(part: ToolCallMessagePart, interrupts: readonly AgUiInterrupt[]) {
+  if (part.approval?.resolution || part.approval?.approved !== undefined || part.result !== undefined && !part.isPreliminary) return;
+  return linkedInterrupt(part, interrupts)?.id ?? part.approval?.id;
+}
 
 const none: readonly never[] = [];
 const cachedSurfaces = new WeakMap<DataMessagePart, SurfacePart | null>();
@@ -57,42 +72,58 @@ function attachmentsOf(message: ThreadMessage) {
   return attachments;
 }
 
-export function projectTranscript(messages: readonly ThreadMessage[]): TranscriptRow[] {
+export function projectTranscript(messages: readonly ThreadMessage[], threadId?: string, interrupts: readonly AgUiInterrupt[] = []): TranscriptRow[] {
   const ids = new Set(messages.map(({ id }) => id));
   const picked = new Map<string, { messageId: string; part: SurfacePart }>();
   const attachments = new Map<string, Attachment[]>();
-  const steps = new Map<string, TranscriptStep[]>();
-  const tasks = new Map<string, { callId: string; id: string }[]>();
-  let stepAnchor: string | undefined;
-  let breakBefore = false;
+  const parts = new Map<string, TranscriptPart[]>();
   const plans = new Map<string, PlanActivity>();
+  let planAnchor: string | undefined;
+  let adjacent: PositionedStep[] = [];
+  function add(messageId: string, part: TranscriptPart) {
+    const list = parts.get(messageId) ?? [];
+    list.push(part);
+    parts.set(messageId, list);
+  }
+  function flush() {
+    for (const group of groupBrowserSteps(adjacent, ({ part }) => part.type === "tool-call" && !part.messages?.length && !part.mcp?.app &&
+      !pendingApproval(part, interrupts) ? browserStepDetails(part, liveToolError(threadId, part.toolCallId)) : undefined)) {
+      if (group.kind === "browser" && group.steps.length > 1) {
+        const { item } = group.steps[0]!;
+        add(item.messageId, { kind: "browser", index: item.index, steps: group.steps });
+      } else {
+        for (const step of group.kind === "step" ? [group.item] : group.steps.map(({ item }) => item)) {
+          add(step.messageId, { kind: "trace", index: step.index, step });
+        }
+      }
+    }
+    adjacent = [];
+  }
+
   for (const message of messages) {
     if (message.role === "user") {
-      stepAnchor = undefined;
-      breakBefore = false;
+      flush();
+      planAnchor = undefined;
     }
     for (const [index, part] of message.content.entries()) {
-      if (part.type === "data" && part.name === PLAN_PART_NAME) {
-        const plan = planOf(part);
-        stepAnchor ??= message.id;
-        if (plan) plans.set(stepAnchor, plan);
-      } else if (message.role === "assistant" && (part.type === "tool-call" || part.type === "reasoning")) {
-        const task = part.type === "tool-call" ? readTaskCreateResult(part) : undefined;
-        if (task && part.type === "tool-call") {
-          const cards = tasks.get(message.id) ?? [];
-          cards.push({ callId: part.toolCallId, id: task.taskId });
-          tasks.set(message.id, cards);
-          breakBefore = true;
-          continue;
-        }
-        stepAnchor ??= message.id;
-        // A Claude TodoWrite list is shown as the plan, so its step is not listed again.
-        if (part.type === "tool-call" && part.toolName === PROVIDER_ACTIVITY_TOOL && part.args.tool === CLAUDE_TODO_TOOL) continue;
-        const list = steps.get(stepAnchor) ?? [];
+      if (part.type === "data" && part.name === ACTIVITY_PART_NAME) continue;
+      if (message.role === "assistant" && (part.type === "tool-call" || part.type === "reasoning")) {
+        planAnchor ??= message.id;
+        // TodoWrite is already represented by the plan. The provider's approval has its own card.
+        if (part.type === "tool-call" && part.toolName === PROVIDER_ACTIVITY_TOOL && (part.args.tool === CLAUDE_TODO_TOOL ||
+          (storedToolError(part.artifact) ?? liveToolError(threadId, part.toolCallId)) === "provider_permission_requested")) continue;
         const id = part.type === "tool-call" ? part.toolCallId : `${message.id}:reasoning:${part.id ?? index}`;
-        list.push({ part, id, status: message.status, breakBefore });
-        steps.set(stepAnchor, list);
-        breakBefore = false;
+        adjacent.push({ part, id, status: message.status, index, messageId: message.id });
+        continue;
+      }
+      if (part.type === "text" && !part.text.trim()) continue;
+      flush();
+      if (part.type === "text") {
+        add(message.id, { kind: "text", index, text: part.text });
+      } else if (part.type === "data" && part.name === PLAN_PART_NAME) {
+        const plan = planOf(part);
+        planAnchor ??= message.id;
+        if (plan) plans.set(planAnchor, plan);
       } else if (part.type === "data" && part.name === A2UI_PART_NAME) {
         const surface = surfaceOf(part);
         if (!surface || (picked.get(surface.id)?.part.revision ?? 0) > surface.revision) continue;
@@ -105,9 +136,9 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
         const files = AttachmentsSchema.safeParse(value.attachments);
         if (files.success) attachments.set(value.messageId, files.data);
       }
-      if (part.type === "text" && part.text.trim() || part.type === "data" && (part.name === PLAN_PART_NAME || part.name === A2UI_PART_NAME)) breakBefore = true;
     }
   }
+  flush();
   // A visual the bot placed in a later answer moves to that answer's row.
   for (const message of messages) {
     if (message.role !== "assistant") continue;
@@ -125,8 +156,7 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
     list.push(part);
     surfaces.set(messageId, list);
   }
-  return messages.map((message) => ({ message, steps: steps.get(message.id) ?? none, plan: plans.get(message.id),
-    tasks: tasks.get(message.id) ?? none,
+  return messages.map((message) => ({ message, parts: parts.get(message.id) ?? none, plan: plans.get(message.id),
     surfaces: surfaces.get(message.id) ?? none, attachments: attachments.get(message.id) ?? attachmentsOf(message) }));
 }
 
@@ -135,9 +165,31 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
  * worker picks it up, so that frame says nothing about waiting.
  */
 export function awaitingOutput(messages: readonly ThreadMessage[]) {
-  const newest = messages.at(-1);
-  return newest?.role !== "assistant" || !newest.content.some((part) => part.type === "text" && part.text ||
-    part.type === "tool-call" || part.type === "data");
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.role === "user") break;
+    if (message.role === "assistant" && message.content.some((part) => part.type === "text" && part.text.trim() ||
+      part.type === "tool-call" || part.type === "reasoning" || part.type === "data" && part.name !== ACTIVITY_PART_NAME)) return false;
+  }
+  return true;
+}
+
+function sameStep(left: TraceStep, right: TraceStep) {
+  return left.id === right.id && left.part === right.part && left.status.type === right.status.type;
+}
+
+export function sameTranscriptParts(left: readonly TranscriptPart[], right: readonly TranscriptPart[]) {
+  return left.length === right.length && left.every((part, index) => {
+    const other = right[index];
+    if (!other || part.index !== other.index) return false;
+    if (part.kind === "text") return other.kind === "text" && part.text === other.text;
+    if (part.kind === "trace") return other.kind === "trace" && sameStep(part.step, other.step);
+    return other.kind === "browser" && part.steps.length === other.steps.length && part.steps.every(({ item, details }, stepIndex) => {
+      const next = other.steps[stepIndex]!;
+      return sameStep(item, next.item) && details.href === next.details.href && details.title === next.details.title &&
+        details.pending === next.details.pending && details.failed === next.details.failed && details.visited === next.details.visited;
+    });
+  });
 }
 
 export function sameList<Item>(left: readonly Item[], right: readonly Item[]) {

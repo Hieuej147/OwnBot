@@ -1,3 +1,4 @@
+// Thinking adapted from OpenBot chat-transcript.tsx (MIT, Copyright (c) 2026 CopilotKit).
 import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
@@ -12,9 +13,10 @@ import { Button } from "../shared/button";
 import { ContextMarkers, ContextResetDivider, useEarlierMessages } from "./chat-context-timeline";
 import { createFramedStore } from "../../lib/chat/framed-store";
 import { createViewport } from "../../lib/chat/viewport";
-import { awaitingOutput, projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/transcript-parts";
+import { awaitingOutput, projectTranscript, sameList, sameTranscriptParts, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
+import { ShimmerText } from "./tool-line";
 import { Skeleton } from "../shared/skeleton";
 import { ChatTaskReports } from "../tasks/chat-task-card";
 
@@ -37,7 +39,7 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, ref }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, stopped, ref }: {
   thread: ThreadRuntime;
   threadId: string;
   delivery: BotMailboxEntry | undefined;
@@ -50,6 +52,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   branchSelection: string | undefined;
   onSelectVersion: (id: string) => void;
   onApproval?: ((id: string) => void) | undefined;
+  stopped?: string | undefined;
   ref: Ref<TranscriptHandle>;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
@@ -83,19 +86,13 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   const missingTarget = !!targetMessage && !!history && !targetInCurrent && !loading && !earlier.loading && !earlier.error &&
     (!history.reset || earlier.checked) && !earlier.foundTarget;
   const previous = useRef<ReadonlyMap<string, TranscriptRow>>(new Map());
-  const project = useCallback((branch: readonly ThreadMessage[]) => projectTranscript(branch)
-    .filter(({ message, surfaces, steps, attachments, plan, tasks }) => message.role !== "system" &&
-      (plan || surfaces.length > 0 || steps.length > 0 || attachments.length > 0 || tasks.length > 0 ||
-        message.content.some((part) => part.type === "text" && part.text))).map((row) => {
+  const project = useCallback((branch: readonly ThreadMessage[]) => projectTranscript(branch, threadId, interrupts)
+    .filter(({ message, surfaces, parts, attachments, plan }) => message.role !== "system" &&
+      (plan || surfaces.length > 0 || parts.length > 0 || attachments.length > 0)).map((row) => {
       const old = previous.current.get(row.message.id);
-      return old?.message === row.message && old.steps.length === row.steps.length && old.steps.every((step, index) => {
-        const next = row.steps[index];
-        return next?.part === step.part && next.status.type === step.status.type && next.breakBefore === step.breakBefore;
-      }) && sameList(old.surfaces, row.surfaces)
-        && sameList(old.attachments, row.attachments) && old.plan === row.plan
-        && old.tasks.length === row.tasks.length && old.tasks.every((task, index) =>
-          task.id === row.tasks[index]?.id && task.callId === row.tasks[index]?.callId) ? old : row;
-    }), []);
+      return old?.message === row.message && sameTranscriptParts(old.parts, row.parts) && sameList(old.surfaces, row.surfaces) &&
+        sameList(old.attachments, row.attachments) && old.plan === row.plan ? old : row;
+    }), [threadId, interrupts]);
   const currentRows = useMemo(() => project(current), [current, project]);
   const earlierRows = useMemo(() => project(earlier.messages), [earlier.messages, project]);
   const currentAnchors = useMemo(() => currentRows.map(({ message }) => message), [currentRows]);
@@ -215,7 +212,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
     ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
     ListEmptyComponent={loading && !delivery && !thinking ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
-    ListHeaderComponent={(delivery || thinking || missingTarget) ? <View>
+    ListHeaderComponent={(delivery || thinking || missingTarget || stopped) ? <View>
       {missingTarget && <Text testID="search-message-unavailable" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">
         This message is unavailable in the loaded conversation.
       </Text>}
@@ -223,10 +220,16 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
         <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
         <Text className="text-foreground">{delivery.text}</Text>
       </View>}
-      {thinking && <Thinking label={retry ?? waitingNotice} />}
+      {stopped && !running ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="py-2 text-sm text-destructive">
+        {stopped}
+      </Text> : thinking && <Thinking label={retry ?? waitingNotice} reduceMotion={reduceMotion} />}
     </View> : undefined} />;
 });
 
-function Thinking({ label }: { label: string | undefined }) {
-  return <Text testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">{label ?? "Thinking…"}</Text>;
+function Thinking({ label, reduceMotion }: { label: string | undefined; reduceMotion: boolean }) {
+  return <View testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2">
+    {label || reduceMotion
+      ? <Text className="text-sm text-muted-foreground">{label ?? "Thinking"}</Text>
+      : <ShimmerText label="Thinking" />}
+  </View>;
 }

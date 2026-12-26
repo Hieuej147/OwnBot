@@ -10,6 +10,7 @@ import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
 import { showInitialLoading } from "../../lib/appearance/initial-loading";
 import { useThreadRuntime } from "../../lib/chat/use-thread-runtime";
+import { ToolAppCatalog, useToolAppCatalog } from "../../lib/chat/tool-app-catalog";
 import { useChatRead } from "../../lib/chat/use-chat-read";
 import { useApprovalInbox, useSecretRequests } from "../../lib/approvals/queries";
 import { foregroundRequest } from "../../lib/api/host";
@@ -129,6 +130,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   targetMessage?: string | undefined;
 }) {
   const { changes, saved, attachmentDrafts } = useSessionServices();
+  const apps = useToolAppCatalog(thread.botId, focused);
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
   const threadRuntime = chat.runtime.thread;
   const running = useSyncExternalStore(threadRuntime.subscribe, () => threadRuntime.getState().isRunning);
@@ -193,22 +195,19 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       {calling && <VoiceCallScreen thread={thread} runtime={chat.runtime.thread} ready={chat.ready} historyVersion={chat.historyVersion}
         failed={!!chat.error} onClose={endCall} onSend={onSend} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready && !alternate} onReactions={chat.updateReactions}>
-        <Transcript ref={transcript} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
-          request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
-          branchSelection={alternate} onSelectVersion={selectVersion} onApproval={readOnly ? undefined : openApproval}
-          readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
-          readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
+        <ToolAppCatalog.Provider value={apps}>
+          <Transcript ref={transcript} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
+            request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
+            branchSelection={alternate} onSelectVersion={selectVersion} onApproval={readOnly ? undefined : openApproval}
+            stopped={chat.error && !chat.showingSaved && task?.status !== "failed" ? `${chat.error.title}. ${chat.error.hint}` : undefined}
+            readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
+            readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
+        </ToolAppCatalog.Provider>
       </MessageMenuProvider>
       {chat.missing ? <Text accessibilityRole="alert" className="px-4 py-2 text-destructive">Chat not found.</Text> :
         chat.showingSaved ? <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-muted-foreground">
           {chat.error ? "Showing saved messages. Check your connection to send." : "Showing saved messages while the chat syncs."}
         </Text> : null}
-      {chat.error && !chat.showingSaved && task?.status !== "failed" && (
-        <View accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="gap-2 px-4 py-2">
-          <Text className="font-semibold text-destructive">{chat.error.title}</Text>
-          <Text className="text-foreground">{chat.error.hint}</Text>
-        </View>
-      )}
       {alternate && <View className="gap-2 px-4 py-2">
         <Text className="text-sm text-muted-foreground">Viewing an earlier version.</Text>
         <Button label="Return to current conversation" testID="chat-current-version" secondary

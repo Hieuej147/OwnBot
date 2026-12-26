@@ -27,7 +27,7 @@ vi.mock("./message", () => ({ default: () => {
   const id = useAuiState((state) => state.message.id);
   return <p>{id}</p>;
 } }));
-vi.mock("./tool-card", () => ({ TurnStepsProvider: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("./tool-card", () => ({ TranscriptPartsProvider: ({ children }: { children: React.ReactNode }) => children }));
 
 const message = { id: "Earlier message", role: "user" as const, content: "Earlier message", parentId: null, createdAt: at, reactions: [] };
 const current = rowToThreadMessage({ id: "Current message", role: "user", content: "Current message", createdAt: new Date(at) });

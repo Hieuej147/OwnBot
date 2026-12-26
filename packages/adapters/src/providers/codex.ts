@@ -55,7 +55,10 @@ function stepOf(item: Item) {
     case "fileChange": return { tool: "Edit", input: { paths: item.changes?.map(({ path }) => path) } };
     case "webSearch": return { tool: "webSearch", input: { query: item.query, action: item.action } };
     case "mcpToolCall":
-      if (!OWNBOT_TOOL_NAMESPACES.some((name) => item.server === name) && !isOwnBotMcpTool(item.tool ?? "")) return { tool: item.tool ?? item.type, input: item.arguments };
+      if (!OWNBOT_TOOL_NAMESPACES.some((name) => item.server === name) && !isOwnBotMcpTool(item.tool ?? "")) {
+        const input = item.server ? { kind: "mcp", server: item.server, rawInput: item.arguments } : item.arguments;
+        return { tool: item.tool ?? item.type, input };
+      }
       break;
   }
 }

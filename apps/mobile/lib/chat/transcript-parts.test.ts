@@ -1,8 +1,8 @@
 import type { ThreadMessage } from "@assistant-ui/react-native";
-import { rowToThreadMessage } from "@ownbot/client-core";
+import { readTaskCreateResult, rowToThreadMessage, toolLineContent, toolLineLabel, toolLineOutcome } from "@ownbot/client-core";
 import { A2UI_PART_NAME, PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
 import { expect, test } from "vitest";
-import { awaitingOutput, projectTranscript } from "./transcript-parts";
+import { awaitingOutput, pendingApproval, projectTranscript } from "./transcript-parts";
 
 const plan = (status: "pending" | "in_progress" | "completed") => ({ steps: [{ title: "Đọc ghi chú", status }] });
 const reply = (id: string, content: ThreadMessage["content"]) =>
@@ -17,7 +17,7 @@ test("a turn shows its latest plan on the message that opens it, and a Claude to
   const second = reply("second", [{ type: "data", name: "agui-activity/PLAN", data: plan("completed") }, { type: "text", text: "Xong." }]);
   const rows = projectTranscript([user, first, second]);
   expect(rows.map(({ plan }) => plan)).toEqual([undefined, plan("completed"), undefined]);
-  expect(rows[1]?.steps.map(({ id }) => id)).toEqual(["read"]);
+  expect(rows[1]?.parts).toMatchObject([{ kind: "trace", step: { id: "read" } }]);
 });
 
 test("an accepted turn waits until it shows output", () => {
@@ -26,6 +26,7 @@ test("an accepted turn waits until it shows output", () => {
   expect(awaitingOutput([user, reply("accepted", [])])).toBe(true);
   expect(awaitingOutput([user, reply("text", [{ type: "text", text: "Hello" }])])).toBe(false);
   expect(awaitingOutput([user, reply("tool", [step("read", "Read")])])).toBe(false);
+  expect(awaitingOutput([user, reply("reasoning", [{ type: "reasoning", text: "Check the page." }])])).toBe(false);
 });
 
 test("a malformed plan part shows no plan", () => {
@@ -40,8 +41,12 @@ test("a successful task creation is displayed inline on mobile and pending appro
     { ...part, toolCallId: "done", result: ids },
     { ...part, toolCallId: "pending" },
   ])]);
-  expect(row?.tasks).toEqual([{ id: ids.taskId, callId: "done" }]);
-  expect(row?.steps.map(({ id }) => id)).toEqual(["pending"]);
+  expect(row?.parts).toMatchObject([
+    { kind: "trace", step: { id: "done" } }, { kind: "trace", step: { id: "pending" } },
+  ]);
+  const first = row?.parts[0];
+  expect(first?.kind === "trace" && first.step.part.type === "tool-call" && readTaskCreateResult(first.step.part))
+    .toEqual({ taskId: ids.taskId, threadId: ids.threadId });
 });
 
 test("a visual placed by a marker moves to the answer that places it", () => {
@@ -58,11 +63,34 @@ test("a visual placed by a marker moves to the answer that places it", () => {
 
 test("keeps reasoning timing and browser adjacency across messages in the same turn", () => {
   const thinking = { type: "reasoning" as const, text: "Check the page.", timing: { startedAt: 0, completedAt: 1500 } };
-  const [row] = projectTranscript([
+  const [first, second] = projectTranscript([
     reply("first", [thinking, step("open", "browser_navigate")]),
     reply("second", [step("read", "browser_snapshot"), { type: "text", text: "The page loaded." }, step("click", "browser_act")]),
   ]);
-  expect(row?.steps.map(({ part }) => part.type)).toEqual(["reasoning", "tool-call", "tool-call", "tool-call"]);
-  expect(row?.steps[0]?.part.timing).toEqual(thinking.timing);
-  expect(row?.steps.map(({ breakBefore }) => breakBefore)).toEqual([false, false, false, true]);
+  expect(first?.parts).toMatchObject([
+    { kind: "trace", step: { part: { type: "reasoning", timing: thinking.timing } } },
+    { kind: "browser", steps: [{ item: { id: "open" } }, { item: { id: "read" } }] },
+  ]);
+  expect(second?.parts).toMatchObject([
+    { kind: "text", text: "The page loaded." },
+    { kind: "trace", step: { id: "click" } },
+  ]);
+});
+
+test("keeps a linked approval out of a browser disclosure", () => {
+  const first = step("open", "browser_navigate");
+  const ask = step("ask", "browser_act");
+  const last = step("snapshot", "browser_snapshot");
+  const interrupts = [{ id: "approval", reason: "tool_call", toolCallId: "ask" }];
+  const [row] = projectTranscript([reply("answer", [first, ask, last])], "thread", interrupts);
+  expect(row?.parts.map(({ kind }) => kind)).toEqual(["trace", "trace", "trace"]);
+  expect(pendingApproval(ask, interrupts)).toBe("approval");
+});
+
+test("formats a native command line from input on mobile", () => {
+  const args = { tool: "Bash", input: { command: "cat notes.md" } };
+  const part = { ...step("read", "Bash"), args, argsText: JSON.stringify(args) };
+  expect(toolLineContent(part)).toEqual({ icon: "terminal", label: "Ran a command", detail: "cat notes.md" });
+  const outcome = toolLineOutcome({ status: { type: "complete" }, now: 0, artifact: { error: "refused" }, result: "Denied" });
+  expect(toolLineLabel("Ran a command", outcome)).toBe("Blocked: Ran a command");
 });

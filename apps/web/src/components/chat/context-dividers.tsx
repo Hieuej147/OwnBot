@@ -9,7 +9,7 @@ import { EarlierChatHistoryContext, useChatHistory, useEarlierChatHistory } from
 import { ThreadReactionsProvider } from "../reactions/thread-reactions";
 import BotMailbox from "./bot-mailbox";
 import { RoutineRows, routineRowsByMessage } from "./routine-events";
-import { TurnStepsProvider } from "./tool-card";
+import { TranscriptPartsProvider } from "./tool-card";
 import { ChatTaskReports } from "../tasks/chat-task-card";
 import Message from "./message";
 
@@ -69,7 +69,7 @@ function EarlierMessages({ history, messageId, resetSeq, threadId }: {
   return <ReadonlyThreadProvider messages={messages}>
     <EarlierChatHistoryContext.Provider value={history}>
       <ThreadReactionsProvider earlier={{ threadId, resetSeq, messageId, history }}>
-        <TurnStepsProvider><TimelineMessages data={history} threadId={threadId} target={messageId} /></TurnStepsProvider>
+        <TranscriptPartsProvider><TimelineMessages data={history} threadId={threadId} target={messageId} /></TranscriptPartsProvider>
         <BotMailbox />
       </ThreadReactionsProvider>
     </EarlierChatHistoryContext.Provider>

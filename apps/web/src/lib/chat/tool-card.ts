@@ -1,20 +1,7 @@
-import { MCP_TOOL_PREFIX } from "@ownbot/contracts";
 export { alwaysAllowRule, hostOf } from "@ownbot/client-core";
 
-export { composioToolLabel, storedToolError, toolCardState, TOOL_CARD_STATE_LABELS, toolResultText } from "@ownbot/client-core";
-export type { ToolCardInput, ToolCardState } from "@ownbot/client-core";
-
-/**
- * An MCP tool's name in its parts, or undefined for any other tool. A slug holds no "__" (contracts
- * McpServerSlugSchema), so the first one after the prefix ends it; the tool may hold more.
- */
-export function mcpToolLabel(name: string): { server: string; tool: string } | undefined {
-  if (!name.startsWith(MCP_TOOL_PREFIX)) return undefined;
-  const rest = name.slice(MCP_TOOL_PREFIX.length);
-  const end = rest.indexOf("__");
-  if (end <= 0 || end + 2 >= rest.length) return undefined;
-  return { server: rest.slice(0, end), tool: rest.slice(end + 2) };
-}
+export { composioToolLabel, storedToolError, toolCardState, toolResultText } from "@ownbot/client-core";
+export type { ToolCardInput } from "@ownbot/client-core";
 
 /** Everything the bot will send with the key, so the person approves the content too. */
 export function secretRequestSummary(args: string) {

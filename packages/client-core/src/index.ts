@@ -35,9 +35,10 @@ export * from "./chat-branches.ts";
 export * from "./owner-provider-usage.ts";
 export * from "./personal-provider-row.ts";
 
-export * from "./tool-name.ts";
-export * from "./tool-result.ts";
+export { forDisplay, toolResultText } from "./tool-result.ts";
 export * from "./tool-state.ts";
+export { toolLineContent, toolLineLabel, toolLineOutcome, type ToolIcon } from "./tool-line.ts";
 export * from "./trace-timing.ts";
+export * from "./tool-app.ts";
 export * from "./browser-activity.ts";
 export * from "./live-tool-errors.ts";

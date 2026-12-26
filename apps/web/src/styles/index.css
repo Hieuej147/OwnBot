@@ -360,6 +360,12 @@ html {
   }
 }
 
-.tool-line[open] .tool-line-chevron {
+.tool-line > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Child combinator: browser groups and sub-agents nest tool lines, and a closed inner line must not
+   turn with its open parent. OpenBot (styles.css:240) has no nested lines and uses a descendant. */
+.tool-line[open] > summary .tool-line-chevron {
   transform: rotate(90deg);
 }

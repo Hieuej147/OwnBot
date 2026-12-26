@@ -314,7 +314,7 @@ test("native activity closes output, emits redacted bounded results and records 
   const results = frames.filter((frame) => frame.type === EventType.TOOL_CALL_RESULT);
   expect(results).toEqual([
     expect.objectContaining({ toolCallId: call.toolCallId, metadata: { ownbot: { error: "failed" } } }),
-    expect.objectContaining({ content: "Blocked by policy", metadata: { ownbot: { error: "failed" } } }),
+    expect.objectContaining({ content: "Blocked by policy", metadata: { ownbot: { error: "refused" } } }),
   ]);
   expect(Buffer.byteLength(results[0]!.content!)).toBeLessThanOrEqual(TOOL_RESULT_MAX_BYTES);
   expect(results[0]!.content).toMatch(/^\[redacted\]📝/u);

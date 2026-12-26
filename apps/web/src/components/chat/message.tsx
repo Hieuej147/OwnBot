@@ -9,7 +9,7 @@ import ReactionPills from "../reactions/reaction-pills";
 import BotMessageMarker from "./bot-message-marker";
 import MarkdownText from "./markdown-text";
 import { PlacedVisual } from "./placed-visual";
-import { ToolParts, useMessageActions, useStepOnlyMessage } from "./tool-card";
+import { ToolParts, useMessageActions, useHiddenAssistantMessage } from "./tool-card";
 import { readChannelTaskPacket } from "../../lib/channels/channel-packet";
 import FileChips from "./file-chips";
 import MemoryChanges from "./memory-changes";
@@ -83,14 +83,14 @@ export default function Message() {
   const hasContent = useAuiState((state) =>
     state.message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
-  const stepsMoved = useStepOnlyMessage();
+  const noVisibleParts = useHiddenAssistantMessage();
   const showActions = useMessageActions();
   const teachDraft = useAuiState((state) => state.message.metadata.custom.teachDraft as TeachDraftCard | undefined);
   if (teachDraft) return <DraftSkillCard card={teachDraft} />;
 
   // A run that failed before the model said anything leaves an empty message behind; the run
   // error notice explains it, so the empty bubble is not drawn.
-  if ((!hasContent || stepsMoved) && !attachments?.length) return null;
+  if ((!hasContent || noVisibleParts) && !attachments?.length) return null;
 
   return (
     <MessagePrimitive.Root {...(isUser && !botSender ? { [TURN_ANCHOR_ATTRIBUTE]: messageId } : {})}
@@ -115,7 +115,7 @@ export default function Message() {
           ) : <MessagePrimitive.Parts components={botSender ? { Text: BotSenderText } : undefined} />}
         </div>
       ) : (
-        !stepsMoved && <ToolParts Text={BotText} />
+        !noVisibleParts && <ToolParts Text={BotText} />
       )}
       <FileChips attachments={attachments} inlineImages={!isUser} />
       {!isUser && <MemoryChanges />}

@@ -1,4 +1,4 @@
-import { BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, ConnectBeginSchema, ConnectCheckSchema, ConnectionCatalogSchema, ConnectionToolsSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, type BeginConnectBody, type BotConnectionGrantBody } from "@ownbot/contracts";
+import { BotConnectionCatalogSchema, BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, ConnectBeginSchema, ConnectCheckSchema, ConnectionCatalogSchema, ConnectionToolsSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, type BeginConnectBody, type BotConnectionGrantBody } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 const json = (method: string, body: object): RequestInit => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -10,6 +10,8 @@ export const connectionsConfig = async () => ConnectionsConfigSchema.parse(await
 export const listConnections = async () => ConnectionsResponseSchema.parse(await apiJson("/api/connections"));
 /** The allowed apps with the connector's name and logo (logos load from the connector's CDN). */
 export const connectionCatalog = async () => ConnectionCatalogSchema.parse(await apiJson("/api/connections/catalog")).apps;
+export const botConnectionCatalog = async (botId: string, signal: AbortSignal) =>
+  BotConnectionCatalogSchema.parse(await apiJson(`/api/connections/catalog?botId=${encodeURIComponent(botId)}`, { signal })).apps;
 export const beginConnect = async (body: BeginConnectBody) => ConnectBeginSchema.parse(await apiJson("/api/connections/connect", json("POST", body)));
 /** Reconcile mode: links the one account the connector made since Connect, if there is exactly one. */
 export const checkConnect = async (body: BeginConnectBody) => ConnectCheckSchema.parse(await apiJson("/api/connections/connect/check", json("POST", body)));

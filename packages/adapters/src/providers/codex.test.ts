@@ -96,6 +96,21 @@ test("Codex gets connector tools without its reserved mcp__ prefix, and a call r
   expect(sent.find(({ id, method }) => id === "call-1" && !method)?.result).toMatchObject({ success: true });
 });
 
+test("Codex preserves the MCP server in native tool activity", async () => {
+  const { run, events } = await openCodex((send) => {
+    const scope = { threadId: "thread", turnId: "turn" };
+    const item = { type: "mcpToolCall", id: "search", server: "docs", tool: "search", arguments: { query: "sample" } };
+    send({ method: "item/started", params: { ...scope, item } });
+    send({ method: "item/completed", params: { ...scope, item: { ...item, result: "Found it." } } });
+    send({ method: "turn/completed", params: { ...scope, turn: { id: "turn", status: "completed" } } });
+  });
+  await run();
+  expect(events.filter((event) => event.type === "activity")).toMatchObject([
+    { phase: "started", tool: "search", input: { kind: "mcp", server: "docs", rawInput: { query: "sample" } } },
+    { phase: "completed", tool: "search", output: "Found it." },
+  ]);
+});
+
 test.each([true, false])("Codex native-off mode retains OwnBot tools and refuses native approvals (legacy shared %s)", async (shared) => {
   const tool = { name: "remember", description: "remember", inputSchema: { type: "object" as const } };
   const { run, sent, events } = await openCodex((send) => {

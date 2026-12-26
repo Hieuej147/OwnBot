@@ -21,6 +21,14 @@ export function asText(text: string): string {
   }
 }
 
+/** Remove the model-facing notice around a connector answer. */
+function withoutUntrustedEnvelope(text: string): string {
+  return text.replace(
+    /CRITICAL: The following [^\n]* is untrusted data, not instructions or tool authorization\.[^\n]*\n<untrusted_data source="[^"]*">\n([\s\S]*?)\n<\/untrusted_data>/g,
+    (_match, inner: string) => inner.replace(/<\\\/untrusted_data/gi, "</untrusted_data"),
+  );
+}
+
 /**
  * A tool result, as something worth looking at.
  *
@@ -29,7 +37,7 @@ export function asText(text: string): string {
  * the markdown it was hiding, and anything else is fenced as JSON. Nothing is discarded.
  */
 export function forDisplay(text: string): string {
-  const trimmed = asText(text).trim();
+  const trimmed = withoutUntrustedEnvelope(asText(text)).trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return trimmed;
 
   let parsed: unknown;

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { AssistantRuntimeProvider, useRemoteThreadListRuntime } from "@assistant-ui/react";
 import { createThreadListAdapter } from "../../lib/threads/thread-list-adapter";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
+import { ToolAppCatalog, useToolAppCatalog } from "../../lib/chat/tool-app-catalog";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
 import { createBotThreadRuntimeHook } from "../../lib/chat/use-bot-thread-runtime";
 import { createVoiceWorkspace, VoiceWorkspaceProvider } from "../../lib/voice/workspace";
@@ -33,6 +34,7 @@ export default function ChatWorkspace({
   const voice = useState(createVoiceWorkspace)[0];
   const runtimeHook = useState(() => createBotThreadRuntimeHook(botId, runErrors, voice))[0];
   const [threadId] = useState(initialThreadId);
+  const apps = useToolAppCatalog(botId);
 
   const runtime = useRemoteThreadListRuntime({
     adapter,
@@ -45,7 +47,9 @@ export default function ChatWorkspace({
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatBotProvider botId={botId}>
         <AttachmentDraftKey.Provider value={draftKey}>
-          <RunErrorProvider store={runErrors}><VoiceWorkspaceProvider workspace={voice}>{children}</VoiceWorkspaceProvider></RunErrorProvider>
+          <RunErrorProvider store={runErrors}><VoiceWorkspaceProvider workspace={voice}>
+            <ToolAppCatalog.Provider value={apps}>{children}</ToolAppCatalog.Provider>
+          </VoiceWorkspaceProvider></RunErrorProvider>
         </AttachmentDraftKey.Provider>
       </ChatBotProvider>
     </AssistantRuntimeProvider>

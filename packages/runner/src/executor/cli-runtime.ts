@@ -278,18 +278,18 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
         nativeCalls.clear();
       };
       const observeStep = (step: { tool: string; toolCallId: string }) => access.observe({ ...step, provider: options.provider });
-      const finishStep = async (toolCallId: string, failed: boolean, output: unknown) => {
+      const finishStep = async (toolCallId: string, error: "failed" | "refused" | undefined, output: unknown) => {
         await push(toolResultFrame({
           messageId: crypto.randomUUID(), toolCallId,
-          content: output === undefined ? failed ? "The provider did not complete this step." : "Completed by the provider." : cliToolOutput(output),
-          ...(failed ? { error: "failed" } : {}),
+          content: output === undefined ? error ? "The provider did not complete this step." : "Completed by the provider." : cliToolOutput(output),
+          ...(error ? { error } : {}),
         }));
       };
       const finishUnreportedSteps = async () => {
         for (const [id, step] of steps) {
           steps.delete(id);
           if (!requestedSteps.has(id)) await observeStep(step);
-          if (!signal.aborted) await finishStep(step.toolCallId, true, undefined);
+          if (!signal.aborted) await finishStep(step.toolCallId, "failed", undefined);
         }
       };
       try {
@@ -712,7 +712,8 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
               steps.delete(id);
               finishedSteps.add(id);
               if (phase !== "blocked") await observeStep(step);
-              await finishStep(step.toolCallId, phase !== "completed", event.output);
+              const error = phase === "blocked" ? "refused" : phase === "failed" ? "failed" : undefined;
+              await finishStep(step.toolCallId, error, event.output);
             }
           } else if (event.type === "plan") {
             if (manual) continue;

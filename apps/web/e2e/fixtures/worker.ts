@@ -76,6 +76,9 @@ export async function startFakeWorker() {
             { name: "browser_navigate", input: { url: "https://example.test/" },
               output: JSON.stringify({ ok: true, url: "https://example.test/", title: "Sample page" }) },
             { name: "browser_snapshot", input: {}, output: JSON.stringify({ ok: false, reason: "The page closed." }), failed: true },
+            { name: "Bash", input: { command: "pwd" }, output: "Sample command output" },
+            { name: "Read", input: { file_path: "/workspace/sample.md" }, output: "Sample file content" },
+            { name: "mcp__gmail__send_message", input: {}, output: "Sample message sent" },
             { name: "TraceFixture", input: {}, output: "###### Fixture result heading", failed: true },
           ] };
           if (text.endsWith(TASK_REVIEW_BRIEF)) return { reply: TASK_REVIEW_RESULT };

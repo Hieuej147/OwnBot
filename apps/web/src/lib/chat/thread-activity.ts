@@ -1,3 +1,4 @@
+import { ACTIVITY_PART_NAME } from "@ownbot/client-core";
 import type { ThreadMessage } from "@assistant-ui/react";
 import { ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, storedCallTarget } from "@ownbot/contracts";
 
@@ -19,5 +20,6 @@ export function threadActivityParts(messages: readonly ThreadMessage[], running:
   }));
   const active = waiting ? undefined : pending.at(-1);
   const motion: "waiting" | "working" | "thinking" = waiting ? "waiting" : active || writing ? "working" : "thinking";
-  return { hasParts: parts.length > 0, active, writing, motion, waiting };
+  const hasParts = parts.some((part) => part.type === "text" ? !!part.text.trim() : part.type !== "data" || part.name !== ACTIVITY_PART_NAME);
+  return { hasParts, active, writing, motion, waiting };
 }

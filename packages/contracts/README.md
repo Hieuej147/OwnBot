@@ -67,6 +67,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |
 | `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |
 | `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. `workspaceOwned` identifies bots owned by the signed-in person. The overview includes their `unreadChats` count for each bot. |
+| `GET /api/connections/catalog?botId=<bot-id>` | `BotConnectionCatalogSchema` lists catalog logos for the actor's active connections granted to that bot. |
 | `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
 | `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |

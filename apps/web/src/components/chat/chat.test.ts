@@ -18,7 +18,7 @@ vi.mock("@assistant-ui/react", () => ({
     select({ threadListItem: { remoteId: threadId }, thread: { messages: [] } }),
 }));
 vi.mock("../reactions/thread-reactions", () => ({ ThreadReactionsProvider: passthrough }));
-vi.mock("./tool-card", () => ({ TurnStepsProvider: passthrough }));
+vi.mock("./tool-card", () => ({ TranscriptPartsProvider: passthrough }));
 vi.mock("./chat-skeleton", () => ({ default: () => null }));
 vi.mock("./composer", () => ({ default: () => createElement("textarea", { "aria-label": "Message" }) }));
 vi.mock("./empty-chat", () => ({ default: () => null }));
