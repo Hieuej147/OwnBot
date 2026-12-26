@@ -17,6 +17,7 @@ import {
   ReadRawRequestSchema,
   SANDBOX_BODY_MAX_BYTES,
   type SandboxAuthority,
+  VerifyNativePathRequestSchema,
   WriteRequestSchema,
   WriteRawRequestSchema,
 } from "../../../packages/contracts/src/sandbox.ts";
@@ -399,8 +400,9 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     }
     const readRaw = path === "/files/read-raw";
     const writeRaw = path === "/files/write-raw";
-    if (request.method !== "POST" || !["/exec", "/jobs/start", "/files/list", "/files/read", "/files/write", "/files/read-raw", "/files/write-raw"].includes(path)) return refuse(response, "not_found");
-    const end = path === "/exec" && (executing || jobs.active || jobs.dirty) ? undefined : sessions.startOperation(readRaw);
+    const verifyNativePath = path === "/files/verify-native-path";
+    if (request.method !== "POST" || !["/exec", "/jobs/start", "/files/list", "/files/read", "/files/write", "/files/read-raw", "/files/write-raw", "/files/verify-native-path"].includes(path)) return refuse(response, "not_found");
+    const end = path === "/exec" && (executing || jobs.active || jobs.dirty) ? undefined : sessions.startOperation(readRaw || verifyNativePath);
     if (!end) {
       request.resume();
       return refuse(response, "busy");
@@ -473,6 +475,12 @@ export function createComputerServer(options: ComputerApiOptions): Server {
       if (path === "/files/list") {
         const { path: target } = authorized(ListRequestSchema, body);
         return send(response, 200, options.workspace.list(target));
+      }
+      if (verifyNativePath) {
+        const check = authorized(VerifyNativePathRequestSchema, body);
+        if (!sessions.acceptsRead(check.authority)) return refuse(response, "busy");
+        options.workspace.verifyNativePath(check.path, check.allowMissing);
+        return send(response, 200, { ok: true });
       }
       if (path === "/files/read") {
         const read = authorized(ReadRequestSchema, body);

@@ -40,6 +40,7 @@ import {
   SANDBOX_OUTPUT_MAX_BYTES,
   type SandboxAuthority,
   WriteResponseSchema,
+  VerifyNativePathResponseSchema,
   authorityPayload,
   CommandJobStatusSchema,
   signSupervisorRequest,
@@ -475,6 +476,10 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   listFiles(computer: ComputerRef, path: string, _permit: unknown, context: SandboxContext) {
     return this.call(computer, "/files/list", { path }, ListResponseSchema, context);
+  }
+
+  async verifyNativePath(computer: ComputerRef, path: string, allowMissing: boolean, context: SandboxContext): Promise<void> {
+    await this.call(computer, "/files/verify-native-path", { path, allowMissing }, VerifyNativePathResponseSchema, context);
   }
 
   readFile(computer: ComputerRef, path: string, options: { maxBytes: number }, _permit: unknown, context: SandboxContext) {

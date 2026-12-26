@@ -44,6 +44,7 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
     checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
     workspace: {
+      verifyNativePath: () => {},
       openDirectory: () => openSync(import.meta.dirname, "r"),
       download: () => ({ stream: null, size: 0 }),
       list: () => ({ entries: [], truncated: false }),
@@ -152,6 +153,7 @@ test("a desktop that never attaches retires the computer only after the running 
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
     checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
     workspace: {
+      verifyNativePath: () => {},
       openDirectory: () => openSync(import.meta.dirname, "r"),
       download: () => ({ stream: null, size: 0 }),
       list: () => ({ entries: [], truncated: false }),

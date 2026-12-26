@@ -147,6 +147,8 @@ export interface SandboxProvider {
   /** Opens the image's named CLI entry point in an agent-profile computer. */
   openAgentStdio?(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean }, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
   listFiles(computer: ComputerRef, path: string, permit: ActionPermit, context: SandboxContext): Promise<{ entries: FileEntry[]; truncated: boolean }>;
+  /** Metadata-only containment check on the CLI session's computer. */
+  verifyNativePath?(computer: ComputerRef, path: string, allowMissing: boolean, context: SandboxContext): Promise<void>;
   /** UTF-8 text of a regular file, at most `maxBytes`. */
   readFile(computer: ComputerRef, path: string, options: { maxBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ content: string; truncated: boolean }>;
   writeFile(computer: ComputerRef, file: { path: string; content: string; append: boolean }, permit: ActionPermit, context: SandboxContext): Promise<{ bytes: number }>;
@@ -190,6 +192,7 @@ export {
   SANDBOX_LIST_MAX_ENTRIES,
   SANDBOX_OUTPUT_MAX_BYTES,
   WriteResponseSchema,
+  VerifyNativePathResponseSchema,
   authorityPayload,
   relativePathProblem,
   type EnsureResponse,

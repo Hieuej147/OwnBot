@@ -134,7 +134,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
       const seenMcpStarts = new Set<string>();
       const richBlocks = new Map<number, { callKey: string; tool: string; name: string }>();
       const requested = new Map<string, string>();
-      const nativePermissions = new Map<string, { tool: string; input: unknown; answer: ReturnType<typeof answers.wait> }>();
+      const nativePermissions = new Map<string, { tool: string; input: unknown; cwd?: string; answer: ReturnType<typeof answers.wait> }>();
       const tools = new Map<string, { tool: string; input: unknown }>();
       let release!: () => void;
       const finished = new Promise<void>((resolve) => { release = resolve; });
@@ -149,17 +149,20 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
           yield { type: "user", message: { role: "user", content: message }, parent_tool_use_id: null, priority: "next" };
         }
       }
-      const permission = async (tool: string, input: unknown, id: string, requestSignal: AbortSignal) => {
+      const permission = async (tool: string, input: unknown, id: string, requestSignal: AbortSignal, cwd?: string) => {
         const stop = AbortSignal.any([requestSignal, signal, abort.signal, turnFinished.signal]);
         if (stop.aborted || start.noTools || start.hostShared || manual || hiddenClaudeTool(tool, input)) return { allowed: false };
         const existing = nativePermissions.get(id);
         // The SDK may ask after PreToolUse. Reuse the same decision only for the exact call.
-        if (existing) return existing.tool === tool && isDeepStrictEqual(input, existing.input) ? existing.answer : { allowed: false };
+        if (existing) {
+          return existing.tool === tool && (cwd === undefined || existing.cwd === cwd) && isDeepStrictEqual(input, existing.input)
+            ? existing.answer : { allowed: false };
+        }
         const requestId = `claude-${++sequence}`;
         const answer = answers.wait(requestId, stop);
-        nativePermissions.set(id, { tool, input, answer });
+        nativePermissions.set(id, { tool, input, cwd, answer });
         requested.set(id, requestId);
-        events.push({ type: "permission", request: { requestId, tool, input, activityId: id, reportsResult: true } });
+        events.push({ type: "permission", request: { requestId, tool, input, cwd: cwd ?? "", activityId: id, reportsResult: true } });
         return answer;
       };
       const canUseTool: CanUseTool = async (toolName, input, { signal: toolSignal, toolUseID }) => {
@@ -204,7 +207,7 @@ export const claudeSession: ProviderSessionFactory = async (start) => {
           hooks: { PreToolUse: [{ timeout: CLI_APPROVAL_WAIT_SECONDS + 30, hooks: [async (input, _id, { signal: hookSignal }) => {
             if (input.hook_event_name !== "PreToolUse" || isOwnBotMcpTool(input.tool_name) || input.tool_name === CLAUDE_QUESTION_TOOL) return {};
             const { tool_use_id: id, tool_name: tool, tool_input: args } = input;
-            const { allowed, denialMessage } = await permission(tool, args, id, hookSignal);
+            const { allowed, denialMessage } = await permission(tool, args, id, hookSignal, input.cwd);
             if (allowed && !signal.aborted && !hookSignal.aborted && !abort.signal.aborted) return {};
             const refusal = denialMessage ?? "OwnBot policy did not allow this tool.";
             blocked.add(id);

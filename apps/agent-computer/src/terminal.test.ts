@@ -218,6 +218,7 @@ describe.skipIf(process.platform !== "linux" || !isTerminalUser())("terminal ser
       read: () => ({ content: "x", truncated: false }),
       write: () => ({ bytes: 1 }),
       writeRaw: async () => ({ bytes: 1 }),
+      verifyNativePath: () => {},
       openDirectory: () => openSync(root, constants.O_RDONLY | constants.O_DIRECTORY),
     };
     server = createComputerServer({

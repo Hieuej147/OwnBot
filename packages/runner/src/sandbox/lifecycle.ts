@@ -90,6 +90,7 @@ export interface SandboxLifecycle {
     permit: ActionPermit,
     operation: (session: ComputerSession) => Promise<T>,
   ): Promise<T>;
+  verifyNativePath(scope: Pick<RunScope, "userId" | "botId" | "threadId" | "runId">, path: string, allowMissing: boolean, signal: AbortSignal): Promise<void>;
   start(scope: ComputerScope, action: "start" | "wake"): Promise<void>;
   maintain(scope: ComputerScope, operation: ComputerMaintenance): Promise<void>;
   workspaceFiles(scope: ComputerScope, operation: Exclude<WorkspaceOperation, ComputerMaintenance>, signal: AbortSignal): Promise<{ response: Response; generation: number }>;
@@ -364,6 +365,18 @@ export function createSandboxLifecycle(options: {
 
   return {
     providerKind: provider.kind,
+
+    async verifyNativePath(scope, path, allowMissing, signal) {
+      const active = agentSessions.get(`${scope.userId}:${scope.botId}:${scope.threadId}:${scope.runId}`);
+      if (!active || !provider.verifyNativePath) throw new SandboxUnavailableError();
+      const { computer, context } = active.session;
+      const checkSignal = AbortSignal.any([signal, context.signal]);
+      checkSignal.throwIfAborted();
+      await provider.verifyNativePath(computer, path, allowMissing, {
+        ...context, signal: checkSignal, authority: { ...context.authority, operationId: crypto.randomUUID() },
+      });
+      checkSignal.throwIfAborted();
+    },
 
     async run(scope, permit, operation) {
       const started = performance.now();

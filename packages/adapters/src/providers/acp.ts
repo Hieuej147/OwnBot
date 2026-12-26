@@ -114,20 +114,25 @@ function nativeOf(call: ToolCallUpdate): Native[] {
   const generic = { tool: RUN_AGENT_TOOL, input: { title: call.title, kind: call.kind, rawInput: call.rawInput }, ...identity };
   const web = providerWebTool(call.name ?? "");
   const writes = call.kind === "execute" || call.kind === "edit" || call.kind === "delete" || call.kind === "move";
-  if (web && !writes) return [{ tool: web, input: raw, ...identity }];
-  const paths = (call.locations ?? []).map(({ path }) => path);
-  const path = typeof raw.path === "string" ? raw.path : typeof raw.filePath === "string" ? raw.filePath : typeof raw.file_path === "string" ? raw.file_path : undefined;
-  if (path && !paths.includes(path)) paths.push(path);
+  if (web && !writes && call.kind !== "read") return [{ tool: web, input: raw, ...identity }];
+  const paths = [...new Set([
+    ...(call.locations ?? []).map(({ path }) => path),
+    ...[raw.path, raw.filePath, raw.file_path].filter((path): path is string => typeof path === "string"),
+  ])];
   switch (call.kind) {
     case "execute": {
       const command = [raw.command, raw.CommandLine].find((value): value is string => typeof value === "string" && Boolean(value.trim()))
         ?? (Array.isArray(raw.command) && raw.command.every((part) => typeof part === "string") ? raw.command.join(" ") : undefined);
       return [command?.trim() ? { tool: "Bash", input: { command } } : generic];
     }
-    case "edit": case "delete": case "move":
-      return paths.length ? paths.map((file) => ({ tool: "Edit", input: { file_path: file } })) : [generic];
+    case "move":
+      // A move permission must identify both endpoints.
+      if (paths.length < 2) return [{ tool: "Edit", input: { file_path: "" } }];
+      return paths.map((file) => ({ tool: "Edit", input: { file_path: file } }));
+    case "edit": case "delete":
+      return (paths.length ? paths : [""]).map((file) => ({ tool: "Edit", input: { file_path: file } }));
     case "read":
-      return (paths.length ? paths : ["."]).map((file) => ({ tool: "Read", input: { file_path: file } }));
+      return (paths.length ? paths : [""]).map((file) => ({ tool: "Read", input: { file_path: file } }));
     case "fetch":
       return [typeof raw.url === "string" ? { tool: FETCH_URL_TOOL, input: raw, ...identity }
         : typeof raw.query === "string" ? { tool: WEB_SEARCH_TOOL, input: raw } : generic];

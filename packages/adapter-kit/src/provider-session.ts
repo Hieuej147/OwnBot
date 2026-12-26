@@ -26,6 +26,8 @@ export interface ProviderPermission {
   requestId: string;
   tool: string;
   input: unknown;
+  /** Working directory reported by the CLI hook when it can differ from the workspace root. */
+  cwd?: string;
   /** For mapped permissions, the original tool name or null when the provider supplied none. */
   providerTool?: string | null;
   /** The provider's tool identity when it also sends activity for this step. */

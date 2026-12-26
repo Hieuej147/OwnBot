@@ -1,5 +1,8 @@
 import { createRequire } from "node:module";
 
+/** Linux O_PATH, a metadata-only descriptor flag that Node's fs.constants omits. */
+export const O_PATH = 0o10000000;
+
 /**
  * The native guard (guard/ownbot_guard.c), the only way this API opens a workspace path. Loaded
  * from a root-owned path baked into the image; never from the workspace, never optional: without

@@ -1,8 +1,9 @@
 import { expect, test, vi } from "vitest";
-import { PROVIDER_PERMISSION_MAX_BYTES, type AuditRecord } from "@ownbot/adapter-kit";
+import { PROVIDER_PERMISSION_MAX_BYTES, SandboxRequestError, SandboxUnavailableError, type AuditRecord } from "@ownbot/adapter-kit";
 import { defaultPolicy } from "@ownbot/contracts";
 import { createActionGateway } from "../gateway/gateway.ts";
 import { cliPermissions } from "./cli-permissions.ts";
+import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 
 const scope = { userId: "user", botId: "bot", threadId: "thread", runId: "run", initiator: "person" as const };
 
@@ -37,15 +38,57 @@ test.each([
   { tool: "NotebookEdit", input: { notebook_path: "/workspace/lab.ipynb" }, action: "write_file", target: { path: "lab.ipynb" } },
   { tool: "NotebookRead", input: { notebook_path: "/workspace/lab.ipynb" }, action: "read_file", target: { path: "lab.ipynb" } },
   { tool: "LS", input: { path: "/workspace" }, action: "list_files", target: { path: "." } },
+  { tool: "Read", input: { file_path: "note.txt" }, cwd: "/workspace/subagent", action: "read_file", target: { path: "subagent/note.txt" } },
   { tool: "WebFetch", input: { url: "https://EXAMPLE.com./page" }, action: "fetch_url", target: { host: "example.com" } },
   { tool: "google_web_search", input: { query: "weather" }, action: "web_search", target: {} },
-])("$tool uses the native permission policy and a canonical audit target", async ({ tool, input, action, target }) => {
+])("$tool uses the native permission policy and a canonical audit target", async ({ tool, input, cwd, action, target }) => {
   const append = vi.fn(async (_row: AuditRecord) => ({ id: "audit" }));
   const policy = defaultPolicy({ personalRules: [{ id: "allow", label: "Allow workspace edits", effect: "allow", botId: null, match: { tools: ["write_file"] } }] });
   const gateway = createActionGateway({ policies: { load: async () => policy }, audit: { append }, mode: "always_allow" });
-  const access = cliPermissions({ provider: "claude", db: undefined!, scope, lease: undefined, gateway, push: vi.fn(), signal: new AbortController().signal });
-  expect(await access.permission({ requestId: "one", tool, input })).toMatchObject({ allowed: true });
+  const verifyNativePath = vi.fn(async () => {});
+  const lifecycle = { verifyNativePath } as unknown as SandboxLifecycle;
+  const access = cliPermissions({ provider: "claude", db: undefined!, scope, lease: undefined, gateway, push: vi.fn(),
+    signal: new AbortController().signal, sandbox: { lifecycle, provider: "claude" } });
+  expect(await access.permission({ requestId: "one", tool, input, cwd })).toMatchObject({ allowed: true });
   expect(append).toHaveBeenCalledWith(expect.objectContaining({ action, target, decision: "allow" }));
+  if ("path" in target) {
+    expect(verifyNativePath).toHaveBeenCalledExactlyOnceWith(scope, target.path, action === "write_file", expect.any(AbortSignal));
+  } else {
+    expect(verifyNativePath).not.toHaveBeenCalled();
+  }
+});
+
+test.each([
+  { provider: "claude", tool: "Read", input: { file_path: "/workspace/link" }, error: new SandboxRequestError("path_refused") },
+  { provider: "pi", tool: "Write", input: { file_path: "link/new.txt" }, error: new SandboxRequestError("path_refused") },
+  { provider: "opencode", tool: "Edit", input: { file_path: "link" }, error: new SandboxUnavailableError() },
+  { provider: "codex", tool: "Edit", input: { file_path: "link" }, error: undefined },
+] as const)("$provider $tool fails closed when the computer cannot verify the path", async ({ provider, tool, input, error }) => {
+  const append = vi.fn(async (_row: AuditRecord) => ({ id: "audit" }));
+  const gateway = createActionGateway({ policies: { load: async () => defaultPolicy() }, audit: { append }, mode: "always_allow" });
+  const lifecycle = { verifyNativePath: vi.fn().mockRejectedValue(error) } as unknown as SandboxLifecycle;
+  const access = cliPermissions({ provider, db: undefined!, scope, lease: undefined, gateway, push: vi.fn(),
+    signal: new AbortController().signal, ...(error ? { sandbox: { lifecycle, provider } } : {}) });
+  expect(await access.permission({ requestId: "one", tool, input })).toMatchObject({ allowed: false, reason: "blocked_by_rule" });
+  expect(append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: tool === "Read" ? "read_file" : "write_file", decision: "deny", decisionSource: "safety", carriedOut: false,
+  }));
+});
+
+test("Codex checks a move destination before granting the file change", async () => {
+  const append = vi.fn(async (_row: AuditRecord) => ({ id: "audit" }));
+  const gateway = createActionGateway({ policies: { load: async () => defaultPolicy() }, audit: { append }, mode: "always_allow" });
+  const verifyNativePath = vi.fn<SandboxLifecycle["verifyNativePath"]>()
+    .mockResolvedValueOnce(undefined).mockRejectedValueOnce(new SandboxRequestError("path_refused"));
+  const lifecycle = { verifyNativePath } as unknown as SandboxLifecycle;
+  const access = cliPermissions({ provider: "codex", db: undefined!, scope, lease: undefined, gateway, push: vi.fn(),
+    signal: new AbortController().signal, sandbox: { lifecycle, provider: "codex" } });
+  const input = { file_path: "/workspace/plain", kind: { type: "update", move_path: "/workspace/link/dest" } };
+  expect(await access.permission({ requestId: "move", tool: "Edit", input })).toMatchObject({ allowed: false, reason: "blocked_by_rule" });
+  expect(verifyNativePath.mock.calls.map(([, path]) => path)).toEqual(["plain", "link/dest"]);
+  expect(append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: "write_file", decision: "deny", decisionSource: "safety", carriedOut: false,
+  }));
 });
 
 test.each(["http://127.0.0.1", "http://169.254.169.254", "file:///workspace/notes"])("a native fetch cannot be approved for %s", async (url) => {

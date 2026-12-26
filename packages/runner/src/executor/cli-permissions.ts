@@ -46,7 +46,19 @@ function nativeNetworkAction(tool: typeof FETCH_URL_TOOL | typeof WEB_SEARCH_TOO
   return { tool: RUN_AGENT_TOOL, intent: "write", toolCallId, args: tool === RUN_AGENT_TOOL ? args : { tool, rawInput: args }, target };
 }
 
-function nativeAction(provider: ProviderId, toolName: string, input: unknown, toolCallId: string, skills: readonly EnabledSkill[] = []): (ActionCheck & { args: Record<string, unknown> }) | undefined {
+function nativeWorkspacePath(raw: unknown, provider: ProviderId, cwd?: string): string | undefined {
+  if (typeof raw !== "string" || raw.startsWith("~") || (provider === "pi" && /^[@\s]/u.test(raw))) return;
+  let path = raw === "/workspace" ? "." : raw.replace(/^\/workspace\//, "");
+  if (relativePathProblem(path) !== null) return;
+  if (!raw.startsWith("/") && cwd !== undefined && cwd !== "/workspace") {
+    if (!cwd.startsWith("/workspace/")) return;
+    const base = cwd.slice("/workspace/".length).replace(/\/$/, "");
+    if (base) path = path === "." ? base : `${base}/${path}`;
+  }
+  if (relativePathProblem(path) === null) return path;
+}
+
+function nativeAction(provider: ProviderId, toolName: string, input: unknown, toolCallId: string, cwd?: string, skills: readonly EnabledSkill[] = []): (ActionCheck & { args: Record<string, unknown>; nativePaths?: string[] }) | undefined {
   const web = providerWebTool(toolName);
   const known = native.get(toolName);
   if (!web && !known && !/^[\w.:/-]{1,200}$/.test(toolName)) return;
@@ -71,14 +83,26 @@ function nativeAction(provider: ProviderId, toolName: string, input: unknown, to
   const command = sandboxCommand
     ? typeof args.command === "string" ? args.command : undefined
     : tool.name === RUN_AGENT_TOOL && args.kind === "execute" ? JSON.stringify(args.rawInput ?? null) : undefined;
-  const rawPath = args.file_path ?? args.notebook_path ?? args.path ?? ".";
-  const path = typeof rawPath === "string" ? rawPath === "/workspace" ? "." : rawPath.replace(/^\/workspace\//, "") : "";
   const pathless = sandboxCommand || tool.name === RUN_AGENT_TOOL;
-  if (sandboxCommand ? !command : !pathless && relativePathProblem(path)) return;
+  if (pathless) {
+    if (sandboxCommand && !command) return;
+    return { tool: tool.name, intent: tool.intent, toolCallId, args, command, nativeProviderTool: true, target: {} };
+  }
+  const path = nativeWorkspacePath(args.file_path ?? args.notebook_path ?? args.path ?? (tool.name === "list_files" ? "." : undefined), provider, cwd);
+  if (path === undefined) return;
+  const nativePaths = [path];
+  if (provider === "codex" && toolName === "Edit" && args.kind && typeof args.kind === "object") {
+    const kind = args.kind as Record<string, unknown>;
+    const destination = kind.movePath ?? kind.move_path;
+    if (destination != null) {
+      const destinationPath = nativeWorkspacePath(destination, provider);
+      if (destinationPath === undefined) return;
+      if (destinationPath !== path) nativePaths.push(destinationPath);
+    }
+  }
   return {
-    tool: tool.name, intent: tool.intent, toolCallId, args, command, nativeProviderTool: true,
-    target: pathless ? {} : { path: redactCliOutput(path) },
-    ...(pathless ? {} : { policyPath: path }),
+    tool: tool.name, intent: tool.intent, toolCallId, args, nativeProviderTool: true,
+    target: { path: redactCliOutput(path) }, policyPath: path, nativePaths,
   };
 }
 
@@ -207,7 +231,7 @@ export function cliPermissions(options: RunPermissionContext & {
     async permission(request, requestSignal) {
       const toolCallId = crypto.randomUUID();
       // A tool OwnBot does not know (a coding CLI has many) is asked about as a generic provider tool.
-      const nativeStep = nativeAction(options.provider, request.tool, request.input, toolCallId, options.skills);
+      const nativeStep = nativeAction(options.provider, request.tool, request.input, toolCallId, request.cwd, options.skills);
       if (!nativeStep) {
         await gateway.refuseUnknownTool(scope, { tool: providerWebTool(request.tool) ?? native.get(request.tool)?.name ?? "cli_unknown_tool", toolCallId });
         return { allowed: false, reason: "unknown_tool" };
@@ -217,7 +241,7 @@ export function cliPermissions(options: RunPermissionContext & {
       const qualifier = tool === RUN_AGENT_TOOL && toolName && redactCliOutput(toolName) === toolName
         ? ProviderToolQualifierSchema.safeParse({ provider: options.provider, providerTool: toolName }).data : undefined;
       const identity = tool === RUN_AGENT_TOOL ? { provider: options.provider, ...qualifier } : {};
-      const fullArguments = JSON.stringify({ tool: request.tool, input: request.input });
+      const fullArguments = JSON.stringify({ tool: request.tool, input: request.input, cwd: request.cwd });
       const fullBytes = Buffer.byteLength(fullArguments);
       const data = fullBytes > PROVIDER_PERMISSION_MAX_BYTES ? ""
         : safeCliJson(tool === RUN_AGENT_TOOL ? { ...args, ...identity } : request.input);
@@ -232,9 +256,25 @@ export function cliPermissions(options: RunPermissionContext & {
       const fingerprint = argumentsFingerprint(fullArguments);
       if (!fingerprint) return { allowed: false, reason: "unknown_tool" };
       let anchor = nativeStep.nativeProviderTool === "internal" ? undefined : await showCall(tool, toolCallId, data);
+      const target = { ...nativeStep.target, ...identity };
+      const { nativePaths, ...step } = nativeStep;
       const action: GovernedAction<object, boolean> = {
-        ...nativeStep,
-        target: { ...nativeStep.target, ...identity },
+        ...step,
+        target,
+        // Jailed Bash can create links to paths only the native CLI can open, so lexical
+        // policy paths need a containment check on the CLI's computer, including after approval.
+        ...(nativePaths === undefined ? {} : { prepareTarget: async () => {
+          try {
+            if (!options.sandbox) throw new SandboxUnavailableError();
+            const checkSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+            for (const path of nativePaths) {
+              await options.sandbox.lifecycle.verifyNativePath(scope, path, intent === "write", checkSignal);
+            }
+          } catch {
+            throw new NativePathRefusedError();
+          }
+          return target;
+        } }),
         execute: async (_args, permit) => {
           gateway.redeem(permit);
           signal.throwIfAborted();
@@ -266,13 +306,17 @@ export function cliPermissions(options: RunPermissionContext & {
         return result.status === "completed" && result.result
           ? { allowed: true, toolCallId } : { allowed: false, toolCallId, reason: "blocked_by_rule" };
       } catch (error) {
-        if (error instanceof ActionRefusedError) return { allowed: false, reason: "blocked_by_rule", ...(anchor ? { toolCallId } : {}) };
+        if (error instanceof ActionRefusedError || error instanceof NativePathRefusedError) {
+          return { allowed: false, reason: "blocked_by_rule", ...(anchor ? { toolCallId } : {}) };
+        }
         throw error;
       }
     },
   };
   return access;
 }
+
+class NativePathRefusedError extends Error {}
 
 export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer }: {
   scope: RunActionScope;

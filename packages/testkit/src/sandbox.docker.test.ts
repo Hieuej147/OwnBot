@@ -5,10 +5,14 @@ import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { ActionPermit, ComputerRef, ProcessEvent, ProvisionRequest, SandboxContext } from "@ownbot/adapter-kit";
 import { DockerSandboxProvider } from "@ownbot/adapters";
+import { defaultPolicy } from "@ownbot/contracts";
 import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
 import { DEFAULT_LIMITS, LABEL, computerToken, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { cliPermissions } from "@ownbot/runner/executor/cli-permissions.ts";
+import { createActionGateway } from "@ownbot/runner/gateway/gateway.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 /**
@@ -150,6 +154,44 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     await expect(provider.writeFile(a, { path: "pw", content: "x", append: false }, permit, context(BOT_A, 1))).rejects.toMatchObject({ code: "path_refused" });
     const { stdout } = await sh(a, "head -1 /etc/passwd");
     expect(stdout).toMatch(/^root:/);
+  });
+
+  test("native tool permission denies shell-created symlinks before the CLI opens them", async () => {
+    const seeded = await sh(a, [
+      "printf 'workspace fixture' > /workspace/native-note",
+      "ln -s /etc/passwd /workspace/native-link",
+      "ln -s /etc /workspace/native-parent",
+      "ln -s /proc/self/fd /workspace/native-proc",
+      "ln -s /missing-native-destination /workspace/native-dangling",
+    ].join(" && "));
+    expect(seeded.exit.code).toBe(0);
+
+    const cliContext = context(BOT_A, a.generation);
+    const scope = { userId: USER, botId: BOT_A, threadId: crypto.randomUUID(), runId: cliContext.authority.runId, initiator: "person" as const };
+    const policy = defaultPolicy({ personalRules: [{
+      id: "allow-write", label: "Allow native writes", effect: "allow", botId: null, match: { tools: ["write_file"] },
+    }] });
+    const gateway = createActionGateway({ policies: { load: async () => policy },
+      audit: { append: async () => ({ id: "native-path-test" }) }, mode: "always_allow" });
+    const lifecycle = {
+      verifyNativePath: (_scope, path, allowMissing, signal) =>
+        provider.verifyNativePath(a, path, allowMissing, { ...context(BOT_A, a.generation), signal }),
+    } satisfies Pick<SandboxLifecycle, "verifyNativePath">;
+    const access = cliPermissions({ db: undefined!, lease: undefined, provider: "claude", gateway, scope,
+      signal: cliContext.signal, push: async () => {}, sandbox: { lifecycle: lifecycle as SandboxLifecycle, provider: "claude" } });
+    const permission = (tool: string, file_path: string) =>
+      access.permission({ requestId: crypto.randomUUID(), tool, input: { file_path } });
+
+    expect(await permission("Read", "/workspace/native-note")).toMatchObject({ allowed: true });
+    expect(await provider.readFile(a, "native-note", { maxBytes: 100 }, permit, context(BOT_A, a.generation)))
+      .toMatchObject({ content: "workspace fixture" });
+    expect(await permission("Write", "new-dir/new-file")).toMatchObject({ allowed: true });
+    for (const [tool, path] of [
+      ["Read", "/workspace/native-link"], ["Read", "native-parent/passwd"], ["Read", "native-proc/0"],
+      ["Edit", "native-link"], ["Write", "native-parent/new-file"], ["Write", "native-dangling"],
+    ] as const) {
+      expect(await permission(tool, path), `${tool} ${path}`).toMatchObject({ allowed: false });
+    }
   });
 
   test("Team actors can update the same shared file while their private volumes and file roots stay separate", async () => {
