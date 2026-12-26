@@ -1,8 +1,12 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { writeFile, rename, rm } from "node:fs/promises";
-import { createServer, type ServerResponse } from "node:http";
+import { mkdtemp, readFile, writeFile, rename, rm } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { CODEX_KEY_FLAGS, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, type AgentModelReply, type AgentStdioOutput } from "../../../packages/contracts/src/sandbox.ts";
 import { CODEX_GATEWAY_ACCOUNT_ID as account, type OwnerProviderMode } from "../../../packages/contracts/src/providers.ts";
 
@@ -16,12 +20,45 @@ const MAX_PENDING = 8;
 
 type RelayFrame = Extract<AgentStdioOutput, { type: "model_request" | "model_ack" | "model_cancel" }>;
 
-export async function openModelRelay(send: (frame: RelayFrame) => Promise<void>) {
+const openssl = promisify(execFile);
+
+/**
+ * A throwaway CA and a loopback server certificate for one relay session. The keys exist only in
+ * this process and the computer's /tmp tmpfs while openssl runs. The CA key is discarded, so the CA
+ * can sign nothing else.
+ */
+async function relayCertificate() {
+  const dir = await mkdtemp(join(tmpdir(), "ownbot-relay-"));
+  const file = (name: string) => join(dir, name);
+  const ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
+  try {
+    await openssl("openssl", ["req", "-x509", ...ec, "-keyout", file("ca.key"), "-out", file("ca.pem"), "-days", "2",
+      "-subj", "/CN=OwnBot model relay", "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+      "-addext", "keyUsage=critical,keyCertSign"]);
+    await openssl("openssl", ["req", ...ec, "-keyout", file("leaf.key"), "-out", file("leaf.csr"), "-subj", "/CN=127.0.0.1"]);
+    await writeFile(file("leaf.ext"), "subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=critical,CA:FALSE\n" +
+      "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n");
+    await openssl("openssl", ["x509", "-req", "-in", file("leaf.csr"), "-CA", file("ca.pem"), "-CAkey", file("ca.key"),
+      "-set_serial", "0x" + randomBytes(16).toString("hex"), "-days", "2", "-extfile", file("leaf.ext"), "-out", file("leaf.pem")]);
+    const [key, cert, ca] = await Promise.all(["leaf.key", "leaf.pem", "ca.pem"].map((name) => readFile(file(name), "utf8")));
+    return { key: key!, cert: cert!, ca: ca! };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The loopback endpoint the CLI calls with placeholder credentials. Codex refuses a workspace backend
+ * that is not HTTPS, so its relay serves TLS with a per-session CA that only that CLI trusts.
+ */
+export async function openModelRelay(send: (frame: RelayFrame) => Promise<void>, options: { tls?: boolean } = {}) {
   const nonce = randomBytes(24).toString("hex");
   const pending = new Map<number, ServerResponse>();
   let next = 0;
   let bufferedBytes = 0;
-  const server = createServer({ requestTimeout: 30_000, headersTimeout: 5_000 }, (request, response) => {
+  const certificate = options.tls ? await relayCertificate() : undefined;
+  const settings = { requestTimeout: 30_000, headersTimeout: 5_000 };
+  const handle = (request: IncomingMessage, response: ServerResponse) => {
     const url = request.url ?? "";
     if (!url.startsWith(`/${nonce}/`) || url.length > 1024) { response.writeHead(404).end(); return; }
     const path = url.slice(nonce.length + 1);
@@ -64,14 +101,18 @@ export async function openModelRelay(send: (frame: RelayFrame) => Promise<void>)
         bufferedBytes -= size;
       }
     })();
-  });
+  };
+  const server = certificate
+    ? createTlsServer({ ...settings, key: certificate.key, cert: certificate.cert }, handle)
+    : createServer(settings, handle);
   server.on("upgrade", (_request, socket) => {
     socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject).listen(0, "127.0.0.1", resolve); });
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${nonce}`,
+    url: `${certificate ? "https" : "http"}://127.0.0.1:${(server.address() as AddressInfo).port}/${nonce}`,
     nonce,
+    ...(certificate ? { ca: certificate.ca } : {}),
     answer(frame: AgentModelReply) {
       const response = pending.get(frame.id);
       if (!response) return;
@@ -94,7 +135,18 @@ export async function openModelRelay(send: (frame: RelayFrame) => Promise<void>)
   };
 }
 
-export async function providerGatewayLaunch(profile: string, mode: OwnerProviderMode, home: string, relay: { url: string; nonce: string }) {
+async function writeHomeFile(home: string, name: string, data: string) {
+  const temporary = join(home, ".ownbot-" + randomUUID());
+  try {
+    await writeFile(temporary, data, { mode: 0o600, flag: "wx" });
+    await rename(temporary, join(home, name));
+  } finally { await rm(temporary, { force: true }); }
+  return join(home, name);
+}
+
+export async function providerGatewayLaunch(
+  profile: string, mode: OwnerProviderMode, home: string, relay: { url: string; nonce: string; ca?: string },
+): Promise<{ args: string[]; env: Record<string, string> }> {
   const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
   if (profile === "claude") {
     return { args: [], env: {
@@ -108,18 +160,15 @@ export async function providerGatewayLaunch(profile: string, mode: OwnerProvider
     "-c", `openai_base_url="${relay.url}${mode === "owner_subscription" ? "/backend-api/codex" : "/v1"}"`,
     "-c", "analytics.enabled=false", "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
   ];
-  const file = join(home, "auth.json");
+  // Codex adds this CA to its trust roots; real provider hosts keep the system store.
+  const trust: Record<string, string> = relay.ca ? { CODEX_CA_CERTIFICATE: await writeHomeFile(home, ".ownbot-relay-ca.pem", relay.ca) } : {};
+  const refresh = { ...noProxy, ...trust, CODEX_REFRESH_TOKEN_URL_OVERRIDE: relay.url + "/oauth/token" };
   if (mode === "owner_api_key") {
     return { args: [
       ...CODEX_KEY_FLAGS.map((item) => item.replace("https://api.openai.com/v1", relay.url + "/v1")), ...flags,
-    ], env: { ...noProxy, OPENAI_API_KEY: relay.nonce, CODEX_REFRESH_TOKEN_URL_OVERRIDE: relay.url + "/oauth/token" } };
+    ], env: { ...refresh, OPENAI_API_KEY: relay.nonce } };
   }
-  const temporary = join(home, ".ownbot-auth-" + randomUUID());
-  try {
-    await writeFile(temporary, JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: fakeTokens, last_refresh: new Date().toISOString() }), {
-      mode: 0o600, flag: "wx",
-    });
-    await rename(temporary, file);
-  } finally { await rm(temporary, { force: true }); }
-  return { args: flags, env: { ...noProxy, CODEX_REFRESH_TOKEN_URL_OVERRIDE: relay.url + "/oauth/token" } };
+  await writeHomeFile(home, "auth.json",
+    JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: fakeTokens, last_refresh: new Date().toISOString() }));
+  return { args: flags, env: refresh };
 }

@@ -237,7 +237,7 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     if (relay) await write(socket, frame({ type: "relay", port: relay.port, token: relay.token }));
     // The CLI also finds the relay in its environment (Pi reads it in OwnBot's extension, pi-extension.ts).
     ensureCommandTemp();
-    modelRelay = model ? await openModelRelay((request) => write(socket, frame(request))) : undefined;
+    modelRelay = model ? await openModelRelay((request) => write(socket, frame(request)), { tls: model.profile === "codex" }) : undefined;
     const launch = model && modelRelay ? await providerGatewayLaunch(model.profile, model.mode, PROVIDER_HOME, modelRelay) : undefined;
     const key = launch ? {} : profileKey(executable);
     const env = { ...agentLaunchEnvironment(executable, key), ...launch?.env };
