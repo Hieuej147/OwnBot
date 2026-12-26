@@ -1,9 +1,9 @@
 import { FakeArtifactStore } from "@ownbot/adapters";
 import { cliToolResult } from "@ownbot/runner/tools/governed.ts";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
-import { backgroundJobKey, HostDeviceCreatedSchema, USER_COMPUTER_COMMAND_TOOL, UserComputerFromServerSchema, type UserComputerFrame } from "@ownbot/contracts";
-import { artifacts, createBot, jobOutbox } from "@ownbot/db";
+import { HostDeviceCreatedSchema, USER_COMPUTER_COMMAND_TOOL, UserComputerFromServerSchema, type UserComputerFrame } from "@ownbot/contracts";
+import { artifacts, createBot } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { parseRunInput } from "@ownbot/runner/agui/run-input.ts";
@@ -184,7 +184,7 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       if (grant.status !== 200) throw new Error("Desktop test grant is unavailable");
     }
     if (!executor) throw new Error("Desktop test worker is unavailable");
-    const { handlers } = createRunWorker({ ...executor, userComputers: createHttpUserComputerGateway(socket.url, internalKey) });
+    const { wakeRun } = createRunWorker({ ...executor, userComputers: createHttpUserComputerGateway(socket.url, internalKey) });
     runtime.next(async (input, emit) => {
       const scope = { threadId: input.threadId, runId: input.runId };
       const messageId = crypto.randomUUID();
@@ -233,11 +233,7 @@ export async function desktopFileChatFixture(databaseUrl: string, origin: string
       const response = await app.request(request);
       if (run && response.ok) {
         const scope = { userId, threadId: run.threadId, runId: run.runId };
-        const key = backgroundJobKey({ name: "run.continue", payload: scope });
-        const [job] = await db.select({ revision: jobOutbox.revision }).from(jobOutbox)
-          .where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key)));
-        if (!job) throw new Error("The API did not admit the scripted run");
-        running = Promise.resolve(handlers["run.continue"](scope, { userId, key, revision: job.revision }))
+        running = wakeRun(scope)
           .then(() => undefined).catch((error: unknown) => { runError = error; });
         if (!commandChat) await running;
       }

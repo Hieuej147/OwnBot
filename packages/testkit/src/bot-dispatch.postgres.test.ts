@@ -7,7 +7,7 @@ import { backgroundJobKey, ThreadHistoryResponseSchema } from "@ownbot/contracts
 import { compareProjection } from "@ownbot/core";
 import {
   archiveBot, archiveThread, beginHostDrain, botDeliveries, claimRunLease, countRunningHostRuns, createBot, createDb, createRun, createThread, deferBackgroundJob, deleteUsersByIds, endHostDrain,
-  dispatchBotDelivery, ensureLocalBotInbox, getBotDeliveryForThread, getRunForThreadUser, isCurrentBackgroundJob, jobOutbox,
+  dispatchBotDelivery, ensureLocalBotInbox, getAccessibleBot, getBotDeliveryForThread, getRunForThreadUser, getThreadForUser, isCurrentBackgroundJob, jobOutbox,
   finishRun, listAuditEvents, listLocalBotPeers, listThreadInterrupts, loadExecutionIntent, loadMessages, loadThreadEvents, readHostDrain,
   ensureDefaultPolicy, externalEffects, insertPolicyRule, publishJobOutboxBatch, interruptBotWork, listSteerableDeliveries, queueBotDelivery, readBotDeliveryReceipt, recordEffect, requestRunStop, type DatabaseHandle,
 } from "@ownbot/db";
@@ -89,7 +89,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
   const delivery = (deliveryId: string) => getBotDeliveryForThread(handle.db, { userId, threadId, messageId: deliveryId });
   const worker = (runtime: ReturnType<typeof scriptedRuntime>["runtime"], db = handle.db) => createRunWorker({
     db, runtime, runs: new RunRegistry({ db }), host: { async start() {}, async stop() {}, completion: Promise.resolve() },
-  }).handlers;
+  });
   async function history(target = threadId) {
     const response = await getMessages(app, { userId, threadId: target });
     expect(response.status).toBe(200);
@@ -98,13 +98,16 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
   async function produceRequest(steps: ScriptedStep[]) {
     const emulator = scriptTurns(steps);
     onTestFinished(() => emulator.stop());
-    const handlers = worker(framesOf(emulator.runtime({ model: "emulator", })));
-    return { emulator, handlers };
+    const runner = worker(framesOf(emulator.runtime({ model: "emulator", })));
+    return { emulator, runner, handlers: runner.handlers };
   }
-  async function runThread(handlers: ReturnType<typeof worker>, target: string, runId: string) {
+  async function runThread(runner: ReturnType<typeof worker>, target: string, runId: string) {
     const payload = { userId, threadId: target, runId };
-    const { receipt } = await job(backgroundJobKey({ name: "run.continue", payload }));
-    await handlers["run.continue"](payload, receipt);
+    if ((await getRunForThreadUser(handle.db, payload))?.directDispatch) await runner.wakeRun(payload);
+    else {
+      const { receipt } = await job(backgroundJobKey({ name: "run.continue", payload }));
+      await runner.handlers["run.continue"](payload, receipt);
+    }
   }
   // send_message is deferred, so the model reaches it through tool_call.
   const send = (id: string, args: object): ScriptedStep => ({
@@ -123,7 +126,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
   function allowSend(botId: string) {
     return insertPolicyRule(handle.db, { userId, botId, effect: "allow", match: { tools: ["send_message"] }, label: "Allow private sends" });
   }
-  async function relay(handlers: ReturnType<typeof worker>, deliveryId: string, runId: string) {
+  async function relay(handlers: ReturnType<typeof worker>["handlers"], deliveryId: string, runId: string) {
     const scope = { userId, deliveryId, runId };
     const { receipt } = await job(backgroundJobKey({ name: "bot.reply", payload: scope }));
     await Promise.all([handlers["bot.reply"](scope, receipt), handlers["bot.reply"](scope, receipt)]);
@@ -142,7 +145,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     const script = scriptedRuntime();
     const restarted = createDb(scratch.url);
     onTestFinished(() => restarted.close());
-    const handlers = worker(script.runtime, restarted.db);
+    const { handlers } = worker(script.runtime, restarted.db);
     const wrongScope = { ...scope, userId: crypto.randomUUID() };
     await handlers["bot.delivery"](wrongScope, pending.receipt);
     expect(await delivery(scope.deliveryId)).toMatchObject({ status: "queued" });
@@ -201,7 +204,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
   test("a busy inbox defers delivery for 30 seconds and settlement makes it immediately publishable", async () => {
     const scope = await queue();
     const busy = await createRun(handle.db, { threadId, status: "running" });
-    const handlers = worker(scriptedRuntime().runtime);
+    const { handlers } = worker(scriptedRuntime().runtime);
     const pending = await deliveryJob(scope);
     await handlers["bot.delivery"](scope, pending.receipt);
     const waiting = await deliveryJob(scope);
@@ -260,7 +263,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     await createBot(handle.db, { userId, name: "Remote peer", runtimeKind: "agui_remote", runtimeEndpointUrl: "https://agent.example/agent" });
     const archived = await createBot(handle.db, { userId, name: "Archived peer" });
     await archiveBot(handle.db, { userId, botId: archived.id });
-    const { emulator, handlers } = await produceRequest([
+    const { emulator, runner, handlers } = await produceRequest([
       { response: { kind: "tool-calls", calls: [{ id: "call-roster", name: "tool_call", arguments: JSON.stringify({ id: "list_agents", arguments: {} }) }] } },
       send("call-send", { recipientAgentIds: [recipientId], text: "Check the report", replyToMessageId: null, paths: [] }),
       answer("I asked Recipient."),
@@ -268,7 +271,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       answer("Recipient confirmed the report is ready."),
     ]);
     const started = await submit(senderId, source);
-    await runThread(handlers, source, started.runId);
+    await runThread(runner, source, started.runId);
     const initial = await readSseEvents(started.response);
     const rosterResult = initial.find((event) => event.type === EventType.TOOL_CALL_RESULT &&
       (event as { toolCallId?: string }).toolCallId === "call-roster");
@@ -287,7 +290,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     await handlers["bot.delivery"](deliveryScope, (await deliveryJob(deliveryScope)).receipt);
     const runB = (await delivery(deliveryScope.deliveryId))!.recipientRunId!;
     expect((await history(source)).mailbox).toMatchObject([{ deliveryId: request!.deliveryId, progress: "working" }]);
-    await runThread(handlers, threadId, runB);
+    await runThread(runner, threadId, runB);
     const bTranscript = emulator.requests[3]!.body as { messages: { role: string; content: string }[] };
     expect(bTranscript.messages.some((message) => message.role === "user" && JSON.parse(message.content).senderName === "Sender")).toBe(true);
     await relay(handlers, deliveryScope.deliveryId, runB);
@@ -301,7 +304,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     await handlers["bot.delivery"](replyScope, (await deliveryJob(replyScope)).receipt);
     const received = await getBotDeliveryForThread(handle.db, { userId, threadId: source, messageId: replyScope.deliveryId });
     expect(received).toMatchObject({ status: "admitted", recipientThreadId: source });
-    await runThread(handlers, source, received!.recipientRunId!);
+    await runThread(runner, source, received!.recipientRunId!);
     expect((await history(source)).messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ role: "user", content: "The report is ready.", botMessage: expect.objectContaining({
         senderName: "Recipient", replyToMessageId: deliveryScope.deliveryId, expectsReply: false,
@@ -318,7 +321,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     await allowSend(senderId);
     const checkerId = (await createBot(handle.db, { userId, name: "Checker" })).id;
     const checkerInbox = (await ensureLocalBotInbox(handle.db, { userId, botId: checkerId }))!.id;
-    const { emulator, handlers } = await produceRequest([
+    const { emulator, runner, handlers } = await produceRequest([
       send("call-fan-out", { recipientAgentIds: [recipientId, checkerId, recipientId], text: "Check the report" }),
       answer("I asked both."),
       answer("Recipient: the report is ready."),
@@ -326,7 +329,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       answer("Both answered."),
     ]);
     const started = await submit(senderId, source);
-    await runThread(handlers, source, started.runId);
+    await runThread(runner, source, started.runId);
     const sent = (await readSseEvents(started.response)).find((event) => event.type === EventType.TOOL_CALL_RESULT) as unknown as { content: string };
     // One delivery per teammate, the repeated id counted once.
     expect(JSON.parse(sent.content)).toEqual({ status: "queued", deliveries: expect.arrayContaining([
@@ -345,7 +348,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       return row!;
     };
     const runB = (await dispatch(toRecipient.id)).recipientRunId!;
-    await runThread(handlers, threadId, runB);
+    await runThread(runner, threadId, runB);
     await relay(handlers, toRecipient.id, runB);
     const replyFor = async (requestId: string) => (await handle.db.select().from(botDeliveries)
       .where(and(eq(botDeliveries.userId, userId), eq(botDeliveries.replyToMessageId, requestId))))[0];
@@ -357,7 +360,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
 
     if (other === "answers") {
       const runC = (await dispatch(toChecker.id)).recipientRunId!;
-      await runThread(handlers, checkerInbox, runC);
+      await runThread(runner, checkerInbox, runC);
       // The other teammate's run ended, but its answer is not relayed yet: still held.
       expect(await dispatch(fromRecipient.id)).toMatchObject({ status: "queued" });
       await relay(handlers, toChecker.id, runC);
@@ -375,7 +378,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     } else {
       expect(fromChecker).toBeUndefined();
     }
-    await runThread(handlers, source, joined.recipientRunId!);
+    await runThread(runner, source, joined.recipientRunId!);
     const turn = (emulator.requests.at(-1)!.body as { messages: { role: string; content: string }[] }).messages
       .filter((message) => message.role === "user").slice(other === "answers" ? -2 : -1).map((message) => JSON.parse(message.content));
     expect(turn).toEqual([
@@ -387,7 +390,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
   });
 
   test("interrupt_agent takes back only the caller's own work and tells the teammate once", async () => {
-    const handlers = worker(scriptedRuntime().runtime);
+    const runner = worker(scriptedRuntime().runtime);
+    const { handlers } = runner;
     const first = await queue("Draft the report");
     const second = await queue("Then proofread it", { botId: senderId, threadId: (await createThread(handle.db, { userId, botId: senderId })).id });
     const firstScope = { userId, deliveryId: first.deliveryId };
@@ -439,7 +443,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
 
     // The stopped turn ends with no automatic reply to the caller.
     await requestRunStop(handle.db, { userId, threadId, runId: runB });
-    await runThread(handlers, threadId, runB);
+    await runThread(runner, threadId, runB);
     expect(await getRunForThreadUser(handle.db, { userId, threadId, runId: runB })).toMatchObject({ status: "cancelled" });
     const replyJob = await handle.db.select().from(jobOutbox).where(and(eq(jobOutbox.userId, userId),
       eq(jobOutbox.key, backgroundJobKey({ name: "bot.reply", payload: { userId, deliveryId: first.deliveryId, runId: runB } }))));
@@ -449,13 +453,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
 
   test("a send names only other active teammates, and a reply goes to one sender", async () => {
     await allowSend(senderId);
-    const { handlers } = await produceRequest([
+    const { runner } = await produceRequest([
       send("self", { recipientAgentIds: [recipientId, senderId], text: "Check the report" }),
       send("reply-many", { recipientAgentIds: [recipientId, crypto.randomUUID()], text: "Done", replyToMessageId: crypto.randomUUID() }),
       answer("Nothing sent."),
     ]);
     const started = await submit(senderId, source);
-    await runThread(handlers, source, started.runId);
+    await runThread(runner, source, started.runId);
     const results = (await readSseEvents(started.response)).filter((frame) => frame.type === EventType.TOOL_CALL_RESULT)
       .map((frame) => (frame as unknown as { content: string }).content);
     expect(results).toEqual([expect.stringContaining("another active teammate"), expect.stringContaining("Only the current incoming request")]);
@@ -478,7 +482,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     onTestFinished(async () => { await deleteUsersByIds(scratch.handle.db, [foreignUser]); });
     const foreign = await createBot(handle.db, { userId: foreignUser, name: "Foreign peer" });
     const text = "ệ".repeat(100_000);
-    const { handlers } = await produceRequest([
+    const { runner } = await produceRequest([
       send("multi", { recipientAgentIds: [recipientId, foreign.id], text: "Check the report" }),
       send("files", { recipientAgentIds: [recipientId], text: "Check the report", paths: ["report.md"] }),
       send("foreign", { recipientAgentIds: [foreign.id], text: "Check the report" }),
@@ -486,7 +490,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       answer("Sent."),
     ]);
     const started = await submit(senderId, source);
-    await runThread(handlers, source, started.runId);
+    await runThread(runner, source, started.runId);
     const resultFrames = (await readSseEvents(started.response)).filter((frame) => frame.type === EventType.TOOL_CALL_RESULT);
     expect(resultFrames.map((frame) => (frame as unknown as { content: string }).content)).toEqual([
       expect.stringContaining("recipient is unavailable"), expect.stringContaining("Attachment \"report.md\""),
@@ -504,7 +508,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     vi.stubEnv("TOOL_POLICY_MODE", "always_allow");
     await insertPolicyRule(handle.db, { userId, effect: "allow", match: { intents: ["write"] }, label: "Broad writes" });
     const request = await queue("Please send the result directly");
-    const { handlers, emulator } = await produceRequest([
+    const { runner, handlers, emulator } = await produceRequest([
       send("call-nested", { recipientAgentIds: [senderId], text: "Nested request" }),
       send("call-wrong", { recipientAgentIds: [senderId], text: "Wrong request", replyToMessageId: crypto.randomUUID() }),
       send("call-reply", { recipientAgentIds: [senderId], text: "Explicit reply", replyToMessageId: request.deliveryId }),
@@ -513,7 +517,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     await handlers["bot.delivery"](request, (await deliveryJob(request)).receipt);
     const runId = (await delivery(request.deliveryId))!.recipientRunId!;
     await allowSend(recipientId);
-    await runThread(handlers, threadId, runId);
+    await runThread(runner, threadId, runId);
     expect(emulator.requests).toHaveLength(4);
     const audit = await listAuditEvents(handle.db, { userId, run: { threadId, runId } });
     expect(audit.filter((event) => event.action === "send_message" && event.eventType === "action.failed")).toHaveLength(2);
@@ -547,7 +551,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       });
     };
     // The strictest rule wins: the ask beats the broad allow, and the deny added later beats both.
-    const { handlers } = await produceRequest([
+    const { runner, handlers } = await produceRequest([
       send("call-fyi", { recipientAgentIds: [recipientId], text: "For your information", expectsReply: false }),
       answer("Approved FYI queued."),
       answer("FYI read."),
@@ -555,23 +559,23 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       answer("Did not send."),
     ]);
     const first = await submit(senderId, source);
-    await runThread(handlers, source, first.runId);
+    await runThread(runner, source, first.runId);
     const [interrupt] = await listThreadInterrupts(handle.db, { userId, threadId: source, open: true });
     expect(interrupt).toMatchObject({ status: "pending", toolCallId: "call-fyi" });
     expect((await history(source)).mailbox).toBeUndefined();
     await readSseEvents(first.response);
     const resumed = await submit(senderId, source, { resume: [{ interruptId: interrupt!.id, status: "resolved", payload: { approved: true } }] });
-    await runThread(handlers, source, resumed.runId);
+    await runThread(runner, source, resumed.runId);
     await readSseEvents(resumed.response);
     const [fyi] = (await history(source)).mailbox!;
     const fyiScope = { userId, deliveryId: fyi!.deliveryId };
     await handlers["bot.delivery"](fyiScope, (await deliveryJob(fyiScope)).receipt);
-    await runThread(handlers, threadId, (await delivery(fyiScope.deliveryId))!.recipientRunId!);
+    await runThread(runner, threadId, (await delivery(fyiScope.deliveryId))!.recipientRunId!);
     const [receipt] = await handle.db.select().from(botDeliveries).where(eq(botDeliveries.userId, userId));
     expect(receipt).toMatchObject({ expectsReply: false, originEffectId: interrupt!.effectId });
     await allowSend(senderId);
     const second = await submit(senderId, source);
-    await runThread(handlers, source, second.runId);
+    await runThread(runner, source, second.runId);
     await readSseEvents(second.response);
     expect(await handle.db.select().from(botDeliveries).where(eq(botDeliveries.userId, userId))).toHaveLength(1);
     expect(await listThreadInterrupts(handle.db, { userId, threadId: source, open: true })).toEqual([]);
@@ -582,11 +586,12 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
 
   test("a stopped recipient produces one terminal reply without running its model", async () => {
     const request = await queue();
-    const handlers = worker(scriptedRuntime().runtime);
+    const runner = worker(scriptedRuntime().runtime);
+    const { handlers } = runner;
     await handlers["bot.delivery"](request, (await deliveryJob(request)).receipt);
     const runId = (await delivery(request.deliveryId))!.recipientRunId!;
     expect(await requestRunStop(handle.db, { userId, threadId, runId })).toBe("requested");
-    await runThread(handlers, threadId, runId);
+    await runThread(runner, threadId, runId);
     await archiveThread(handle.db, { userId, threadId: source });
     await relay(handlers, request.deliveryId, runId);
     const fallback = await ensureLocalBotInbox(handle.db, { userId, botId: senderId });
@@ -661,8 +666,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     const entered = deferred();
     const finish = deferred();
     const completed = new Map<string, ReturnType<typeof deferred>>();
-    const responses: Response[] = [];
-    const handlers = worker(script.runtime);
+    const { handlers } = worker(script.runtime);
     const start = () => host.start({
       ...handlers,
       async "run.continue"(payload, receipt) {
@@ -671,8 +675,11 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       },
     });
     const queueChat = async (botId: string, target: string) => {
-      const { runId, response } = await submit(botId, target);
-      responses.push(response);
+      const db = handle.db;
+      const bot = (await getAccessibleBot(db, { userId, botId }))!;
+      const thread = (await getThreadForUser(db, { userId, threadId: target }))!;
+      const runId = crypto.randomUUID();
+      await admitRun(db, { actorId: userId, bot, thread, runId, userMessages: [{ id: crypto.randomUUID(), text: "Hello" }] });
       completed.set(runId, deferred());
       const queuedJob = { name: "run.continue", payload: { userId, threadId: target, runId } } as const;
       const { receipt } = await job(backgroundJobKey(queuedJob));
@@ -719,7 +726,6 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       finish.resolve();
       await host.stop();
       await endHostDrain(handle.db, owner);
-      await Promise.all(responses.map((response) => response.body?.cancel()));
       await publisher.close();
       await pool.end();
     }
@@ -735,7 +741,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     });
     const reconciler = createJobReconciler({ db: handle.db, publisher, leadership: createPostgresReconciliationLeadership(pool) });
     const script = scriptedRuntime();
-    const handlers = worker(script.runtime);
+    const { handlers } = worker(script.runtime);
     const admitted = deferred();
     const completed = deferred();
     script.next(async ({ runId }, sink) => { await sink({ type: "run.completed", payload: { threadId, runId } }); });
@@ -773,7 +779,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
     // The source lease can stop while the committed delivery is waiting. A different thread can send next.
     source = (await createThread(handle.db, { userId, botId: senderId })).id;
     const second = await queue("Second");
-    const handlers = worker(scriptedRuntime().runtime);
+    const { handlers } = worker(scriptedRuntime().runtime);
     await handlers["bot.delivery"](second, (await deliveryJob(second)).receipt);
     expect((await deliveryJob(second)).revision).toBe(2);
     expect(await delivery(second.deliveryId)).toMatchObject({ status: "queued" });
@@ -795,7 +801,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
   test("discards a delivery if its recipient is archived before dispatch", async () => {
     const scope = await queue();
     await archiveBot(handle.db, { userId, botId: recipientId });
-    await worker(scriptedRuntime().runtime)["bot.delivery"](scope, (await deliveryJob(scope)).receipt);
+    await worker(scriptedRuntime().runtime).handlers["bot.delivery"](scope, (await deliveryJob(scope)).receipt);
     expect(await delivery(scope.deliveryId)).toMatchObject({ status: "discarded", discardReason: "recipient_unavailable", recipientRunId: null });
     expect(await history()).toMatchObject({ headId: null, mailbox: [{ status: "discarded", discardReason: "recipient_unavailable" }] });
     expect((await deliveryJob(scope)).operation).toBe("cancel");
@@ -809,7 +815,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("private bot delivery dispa
       { response: { kind: "stream", chunks: ["Done."] } },
     ]);
     onTestFinished(() => emulator.stop());
-    const handlers = worker(framesOf(emulator.runtime({ model: "emulator", })));
+    const { handlers } = worker(framesOf(emulator.runtime({ model: "emulator", })));
     const scope = await queue();
     await handlers["bot.delivery"](scope, (await deliveryJob(scope)).receipt);
     const runId = (await delivery(scope.deliveryId))!.recipientRunId!;

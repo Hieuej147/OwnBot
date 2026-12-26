@@ -60,7 +60,7 @@ export async function startWorker(runtime?: AgentRuntime, sessions = PROVIDER_SE
       isActive: async () => Boolean(await readHostDrain(handle.db)),
       defer: (receipt) => deferBackgroundJob(handle.db, receipt),
     },
-    concurrency: env.routines.maxConcurrent + (sandbox ? 1 : 0),
+    concurrency: env.routines.maxConcurrent,
     onFatal: () => { failed = true; void shutdown(); },
   });
   const messaging = createMessagingDeliveryService({ db: handle.db, secrets, surface: createMessagingSurface(env.messaging), publicUrl: env.publicUrl });

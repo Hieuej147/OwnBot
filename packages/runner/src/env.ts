@@ -301,6 +301,7 @@ export const env = {
   /** How long a tool approval waits for an answer (APPROVAL_TTL_HOURS, default 24). */
   approvalTtlHours: integerSetting(process.env, "APPROVAL_TTL_HOURS", 24, 1),
   runLimits: parseRunLimits(process.env),
+  maxInteractiveRuns: integerSetting(process.env, "RUN_MAX_INTERACTIVE", 64, 1),
   routines: parseRoutineSettings(process.env),
   messaging: parseMessagingSettings(process.env),
   publicUrl: publicAppUrl(read("OWNBOT_PUBLIC_URL")),

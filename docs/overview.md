@@ -79,8 +79,8 @@ Use [Members](members.md) for the UI and the [device key contract](../packages/c
 ## Admit and execute a run
 
 1. The browser submits a chat turn to `POST /api/agents/:botId/runs`. The API validates the request, resolves the thread and bot, and prepares the run input.
-2. Admission commits the run and durable execution intent. The outbox makes work available to the worker. A committed outbox change wakes the worker, which adds the queue job in the same transaction that records the publication. A periodic repair pass recovers missed wakeups and lost queue jobs. The API can then tail stored events for the client.
-3. The worker claims the job and holds a lease while it is current. The runner rebuilds input from the execution intent and authorized state, including conversation history and applicable attachments.
+2. Admission commits the run and durable execution intent. The API then nudges workers through PostgreSQL and tails stored events for the client. Background routines and other background work use the Graphile outbox.
+3. A worker claims the run with a fenced lease. Interactive claims have a separate concurrency limit and require worker memory headroom. The runner rebuilds input from the execution intent and authorized state, including conversation history and applicable attachments.
 4. The runner opens the selected runtime, registers eligible host tools, and processes frames. The event pipeline persists checkpoints and boundary events in order.
 5. The run records a terminal outcome. Usage, waiting state, and messages are available to the API and web app through their respective read paths.
 6. If the client disconnects, it can reconnect and resume reading the stored stream. To stop execution, use the stop operation for that thread and run.
@@ -97,6 +97,8 @@ Use [Members](members.md) for the UI and the [device key contract](../packages/c
 ### Recover abandoned work
 
 Run and job leases constrain who can write progress or perform fenced work. A stop or lost lease invalidates stale execution. Recovery reconciles abandoned work according to the stored run state and recorded effects. The worker can distinguish work that is safe to retry from a run that already emitted output or began an effect.
+
+Workers scan bounded batches at startup and every five seconds. A missed interactive notification leaves the intent queued. If a worker dies before entering execution, an expired lease can be replaced and the original turn started. Once execution may have contacted a provider or performed an effect, recovery settles the run without replaying it.
 
 The event tail reads durable data even after the worker exits. If a process shuts down while running work, it attempts to stop its runs and persist terminal state during the grace period. See [run limits](configuration.md#set-run-and-routine-limits).
 
@@ -302,7 +304,7 @@ Keep Hono in the HTTP layer. Routes call services and avoid direct database or r
 | What the user sees | Where to trace it |
 | --- | --- |
 | Request rejected before output | Start at authentication, the route schema, and the service ownership check. Use the request correlation ID. |
-| A chat submits but does not begin | Check admission, outbox publication, and worker readiness. Use the thread and run IDs. |
+| A chat submits but does not begin | Check worker readiness, the interactive limit, and available memory. Use the thread and run IDs. |
 | A streamed run ends with an error | Check the stored terminal event and correlated runner metadata. |
 | Tool refusal or pending action | Inspect the audit decision and the interrupt for the run. |
 | Screen stops after a computer restart | Check the active generation and issue a fresh scoped session. |

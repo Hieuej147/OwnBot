@@ -84,6 +84,8 @@ On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [hos
 
 See the [updater's wait and apply options](../infra/compose/README.md#update-with-the-host-command) and the [notice for queued messages](troubleshooting.md#a-run-or-routine-appears-stuck).
 
+For a rolling upgrade across the interactive dispatch migration, apply the migration and bring up a new worker before switching the API. Existing queued jobs continue through Graphile.
+
 For a manual upgrade or a custom Compose deployment, follow these steps.
 
 1. Read the change and migration notes for the target version. Back up Postgres, files, and computer volumes before deploying.

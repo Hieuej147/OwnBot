@@ -47,7 +47,7 @@ import {
 } from "@ownbot/db";
 import { approvalInterrupt } from "@ownbot/runner/agui/interrupts.ts";
 import { toWireEvent } from "@ownbot/runner/agui/event-log.ts";
-import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
+import { admitRun, wakeCommittedInteractiveRun } from "@ownbot/runner/executor/admit-run.ts";
 import { argumentsFingerprint } from "@ownbot/runner/tools/fingerprint.ts";
 import { messageText, type RunRequestService } from "./run-history.ts";
 import { exportFilename, transcriptJson, transcriptMarkdown } from "./thread-export.ts";
@@ -326,7 +326,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
       const { idempotencyKey, ...payload } = request;
       const runId = surfaceActionRunId(scope, idempotencyKey);
       const fingerprint = argumentsFingerprint(JSON.stringify({ surfaceId, ...payload }))!;
-      return db.transaction(async (tx) => {
+      const interactive = await db.transaction(async (tx) => {
         await lockThreadForWrite(tx, scope);
         const { thread, bot, surface, currentContext, remoteSurfaceWireId } = await actionSurface(tx, scope);
         if (surface.closed || !currentContext || surface.revision !== request.revision) throw new ThreadError("stale_surface");
@@ -335,7 +335,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
         const existing = await getRunForThreadUser(tx, { ...scope, runId });
         if (existing) {
           if (existing.executionIntent?.surfaceActionFingerprint !== fingerprint) throw new ThreadError("idempotency_conflict");
-          return { runId };
+          return existing.directDispatch;
         }
         const input = readA2uiSurfaceInput(surface);
         if (!input || !("components" in input)) throw new ThreadError("unknown_action");
@@ -347,15 +347,17 @@ export function createThreadService({ db, runRequests, artifacts }: {
           name: action.name, surfaceId: remoteSurfaceWireId ?? surfaceId, sourceComponentId: request.componentId, context: action.context,
           timestamp: new Date().toISOString(),
         } : undefined;
-        await admitRun(tx, { actorId: userId, thread, bot, runId, userMessages: [{ id: crypto.randomUUID(), text }], webChat: true, surfaceAction },
-          { surfaceActionFingerprint: fingerprint });
+        const admittedDirect = await admitRun(tx, { actorId: userId, thread, bot, runId, userMessages: [{ id: crypto.randomUUID(), text }], webChat: true, surfaceAction },
+          { interactive: true, surfaceActionFingerprint: fingerprint });
         await insertAuditEvent(tx, {
           userId, botId: bot.id, threadId, runId, initiatorKind: "person", eventType: "action.observed",
           action: "a2ui.submit", intent: "write", decision: "observed", decisionSource: "user_request", carriedOut: false,
           target: { surfaceId, surfaceRevision: String(surface.revision), surfaceAction: action.name, outcome: "admitted" },
         });
-        return { runId };
+        return admittedDirect;
       });
+      if (interactive) wakeCommittedInteractiveRun(db, { userId, threadId, runId });
+      return { runId };
     },
     async mutable(userId: string, threadId: string): Promise<void> {
       const thread = await ownedThread(userId, threadId);
@@ -375,11 +377,12 @@ export function createThreadService({ db, runRequests, artifacts }: {
         if (bot.archivedAt) return { status: "bot_archived" } as const;
         if (bot.runtimeKind === "cli" && providerCompaction(bot.provider) === "none") return { status: "compaction_unsupported" } as const;
         const runId = crypto.randomUUID();
-        await admitRun(tx, { actorId: userId, thread, bot, runId, userMessages: [], compactContext: true });
-        return { status: "queued", runId, startSeq: await runStartSeq(tx, { ...scope, runId }) } as const;
+        const interactive = await admitRun(tx, { actorId: userId, thread, bot, runId, userMessages: [], compactContext: true }, { interactive: true });
+        return { status: "queued", runId, interactive, startSeq: await runStartSeq(tx, { ...scope, runId }) } as const;
       });
       if (result.status === "thread_busy") throw new ThreadBusyError(threadId);
       if (result.status !== "queued") throw new ThreadError(result.status);
+      if (result.interactive) wakeCommittedInteractiveRun(db, { ...scope, runId: result.runId });
       return { runId: result.runId, startSeq: result.startSeq };
     },
     async enqueue(userId: string, threadId: string, id: string, text: string, voice?: true, artifactIds?: string[]) {

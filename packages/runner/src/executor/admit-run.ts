@@ -1,12 +1,13 @@
 import { reopenTaskForReply } from "@ownbot/db";
 import { EventType } from "@ag-ui/core";
-import { ExecutionIntentSchema, shortThreadTitle } from "@ownbot/contracts";
+import { ExecutionIntentSchema, shortThreadTitle, type RunScope } from "@ownbot/contracts";
 import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, keepChatAttachments, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
 import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
 import { RunRefusedError } from "./run-errors.ts";
-import { getThreadTask, isOrdinaryChatTurn, markTaskReportsAnnounced, pendingTaskNotices, readTaskNoticeResults } from "@ownbot/db";
+import { getThreadTask, isOrdinaryChatTurn, markTaskReportsAnnounced, nudgeInteractiveRun, pendingTaskNotices, readTaskNoticeResults } from "@ownbot/db";
+import { logEvent } from "../logging/logger.ts";
 import { taskNoticeContext } from "./task-context.ts";
 
 export function taskReplyIds(input: Pick<ExecuteRunInput, "initiator" | "botMessage" | "userMessages">): string[] {
@@ -44,9 +45,10 @@ export function executionSnapshot(input: ExecuteRunInput, routine: RoutineContex
   });
 }
 
-/** Admission never invokes a runtime, tool catalog, or external provider. */
-export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { fromChatQueue?: true; fromTaskJob?: true; surfaceActionFingerprint?: string }): Promise<void> {
+/** Admission persists the intent and returns whether the caller should nudge workers after commit. */
+export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, options?: { interactive?: true; fromChatQueue?: true; fromTaskJob?: true; surfaceActionFingerprint?: string }): Promise<boolean> {
   const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
+  let directDispatch = false;
   const begun = await beginRun(db, {
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
     taskReplyIds: options?.fromTaskJob ? [] : taskReplyIds(input),
@@ -103,7 +105,9 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
       if (!options?.fromTaskJob && !options?.fromChatQueue && taskReplyIds(intent).length) {
         await reopenTaskForReply(tx, scope);
       }
-      await storeExecutionIntent(tx, scope, intent);
+      directDispatch = options?.interactive === true && intent.initiator === "person" &&
+        !intent.backgroundWork && !intent.continuesRoutine && admitted.run.taskId === null;
+      await storeExecutionIntent(tx, scope, intent, directDispatch);
       await inheritMessagingRunOrigin(tx, scope, [...admitted.resumed.map((call) => call.interruptedRunId), ...admitted.remote.map((call) => call.interruptedRunId)]);
     },
   });
@@ -111,4 +115,9 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
     if (begun.reason === "thread_busy") throw new ThreadBusyError(scope.threadId);
     throw new RunRefusedError(begun.reason);
   }
+  return directDispatch;
+}
+
+export function wakeCommittedInteractiveRun(db: Db, scope: RunScope): void {
+  void nudgeInteractiveRun(db, scope).catch(() => logEvent({ event: "queue.reconcile_failed" }));
 }

@@ -666,6 +666,8 @@ export const runs = pgTable(
     retryOfRunId: uuid("retry_of_run_id"),
     leaseOwner: uuid("lease_owner"),
     executionIntent: jsonb("execution_intent").$type<import("@ownbot/contracts").ExecutionIntent>(),
+    directDispatch: boolean("direct_dispatch").notNull().default(false),
+    executionStartedAt: timestamp("execution_started_at", { withTimezone: true }),
     botMessage: jsonb("bot_message").$type<import("@ownbot/contracts").BotMessageOrigin>(),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     leaseHeartbeatAt: timestamp("lease_heartbeat_at", { withTimezone: true }),
@@ -690,6 +692,8 @@ export const runs = pgTable(
     check("runs_initiator_check", oneOf(table.initiator, INITIATOR_KINDS)),
     check("runs_lease_check", sql`${table.leaseFence} >= 0 and ((${table.leaseOwner} is null) = (${table.leaseUntil} is null))`),
     index("runs_expired_lease_idx").on(table.leaseUntil).where(sql`${table.status} = 'running' and ${table.leaseOwner} is not null`),
+    index("runs_direct_queued_idx").on(table.createdAt, table.threadId, table.id).where(sql`${table.directDispatch} and ${table.status} = 'queued'`),
+    index("runs_direct_running_idx").on(table.leaseUntil).where(sql`${table.directDispatch} and ${table.status} = 'running'`),
   ],
 );
 

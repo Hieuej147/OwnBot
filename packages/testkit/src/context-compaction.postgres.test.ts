@@ -1,10 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
-import { CONTEXT_COMPACTED_EVENT, CONTEXT_USAGE_EVENT, CompactThreadResponseSchema, ThreadHistoryResponseSchema, backgroundJobKey } from "@ownbot/contracts";
+import { CONTEXT_COMPACTED_EVENT, CONTEXT_USAGE_EVENT, CompactThreadResponseSchema, ThreadHistoryResponseSchema } from "@ownbot/contracts";
 import {
   appendMessages, createBot, createBotMemory, createDb, createRun, createThread, deleteUsersByIds, getRunForThreadUser,
-  getThreadForUser, insertInterrupt, jobOutbox, listContextCompactionMarkers, loadThreadEvents, requestRunStop, transitionRun,
+  getThreadForUser, insertInterrupt, listContextCompactionMarkers, loadThreadEvents, requestRunStop, transitionRun,
 } from "@ownbot/db";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { createCliRuntime } from "@ownbot/runner/executor/cli-runtime.ts";
@@ -101,17 +101,14 @@ pgTest.each(["manual", "auto", "stopped"] as const)("%s rotation respects the wo
     });
     async function play(runId: string, expectedStatus: "completed" | "cancelled" = "completed") {
       const payload = { ...scope, runId };
-      const key = backgroundJobKey({ name: "run.continue", payload });
-      const [job] = await db.select().from(jobOutbox).where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key)));
-      if (!job) throw new Error("Missing queued run job");
-      await makeWorker().handlers["run.continue"](payload, { userId, key, revision: job.revision });
+      await makeWorker().wakeRun(payload);
       expect(await getRunForThreadUser(db, payload)).toMatchObject({ status: expectedStatus });
     }
     async function chatTurn(text: string) {
       const runId = crypto.randomUUID();
       await admitRun(db, {
         actorId: userId, thread, bot, runId, userMessages: [{ id: crypto.randomUUID(), text }],
-      });
+      }, { interactive: true });
       await play(runId);
       return runId;
     }

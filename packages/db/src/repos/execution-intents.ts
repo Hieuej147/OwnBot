@@ -10,15 +10,15 @@ import { wakeBotWaits, wokenWaitsText } from "./bot-waits.ts";
 import { recordTaskThreadActivity } from "./task-activity.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
-/** Called inside admission's transaction; the durable input and queue intent cannot split. */
-export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, value: ExecutionIntent): Promise<void> {
+/** Called inside admission's transaction so the durable input and dispatch lane commit together. */
+export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, value: ExecutionIntent, directDispatch = false): Promise<void> {
   const intent = ExecutionIntentSchema.parse(value);
   await lockThreadForWrite(tx, scope);
-  const [row] = await tx.update(runs).set({ executionIntent: intent }).where(and(
+  const [row] = await tx.update(runs).set({ executionIntent: intent, directDispatch }).where(and(
     eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId), eq(runs.status, "queued"),
   )).returning({ id: runs.id });
   if (!row) throw new Error("Execution intent requires a queued owned run");
-  await stageBackgroundJob(tx, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
+  if (!directDispatch) await stageBackgroundJob(tx, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
   await publishThreadChanges(tx, [scope.threadId]);
   await recordTaskThreadActivity(tx, scope);
 }

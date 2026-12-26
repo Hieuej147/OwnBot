@@ -65,13 +65,14 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `EVENT_BATCH_MAX_BYTES` | `65536` | Integer ≥ `1`. Flush pending event deltas at this byte threshold. |
 | `EVENT_BATCH_MAX_FRAMES` | `512` | Integer ≥ `1`. Flush pending event deltas at this frame threshold. |
 | `RUN_MAX_DURATION_MS` | `14400000` (4 hours) | Integer ≥ `1000`. Total run time, including waits for a person. |
+| `RUN_MAX_INTERACTIVE` | `64` | Integer ≥ `1`. Live interactive runs across all workers. Set the same value on each worker. Workers also check available memory and CLI turns use the computer's session capacity. |
 | `RUN_IDLE_TIMEOUT_MS` | `1800000` (30 minutes) | Integer ≥ `1000`. Maximum time without a run event. Approval, question, and desktop takeover waits suspend the idle timer. |
 | `SHUTDOWN_GRACE_MS` | `10000` | Integer ≥ `0`. Grace period for interrupted runs to persist their terminal events during shutdown. |
 | `RUN_MAX_MESSAGES` | `2000` | Integer ≥ `1`. Caps messages emitted by one run. |
 | `RUN_MAX_TOOL_CALLS` | `1000` | Integer ≥ `1`. Caps tool calls emitted by one run. |
 | `RUN_MAX_SUBAGENTS` | `64` | Integer ≥ `1`. Caps subagents opened by one run. |
 | `ROUTINE_MIN_INTERVAL_MINUTES` | `1` | Integer ≥ `1`. Minimum interval for recurring schedules. |
-| `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap. |
+| `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap and the number of Graphile slots per worker. |
 | `THREAD_TITLES` | `on` | `on` or `off`. Generate a title after the first run when supported. `off` keeps the first-message title. |
 | `THREAD_TITLE_MODEL` | Bot model | Optional model ID override for title generation. |
 
