@@ -16,6 +16,7 @@ events.ts
 interrupts.ts
 mcp.ts
 message-content.ts
+personal-providers.ts
 policy.ts
 provider-settings.ts
 providers.ts

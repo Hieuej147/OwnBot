@@ -22,7 +22,7 @@ describe("createLogger", () => {
   });
 
   test("the process roots and legacy characterization log exactly the typed events", () => {
-    const roots = [fileURLToPath(new URL("..", import.meta.url)), ...["server", "worker", "supervisor"].map((app) =>
+    const roots = [fileURLToPath(new URL("..", import.meta.url)), ...["server", "worker", "supervisor", "model-gateway"].map((app) =>
       fileURLToPath(new URL(`../../../../apps/${app}/src/`, import.meta.url)))];
     const names = new Set<string>();
     for (const root of roots) for (const file of readdirSync(root, { recursive: true, encoding: "utf8" })) {

@@ -1,7 +1,7 @@
 import { PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
 import { ownerUsageText } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
-import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../api/providers";
+import { answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/providers/personal";
 import { usePageSidebar } from "../../app/use-page-sidebar";
 import PageShell from "../../components/layout/page-shell";
 import { Button } from "../../components/ui/button";
