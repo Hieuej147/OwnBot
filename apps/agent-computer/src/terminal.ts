@@ -12,8 +12,8 @@ import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, shellJail, SYSTEM_PATH, t
 const HEARTBEAT_MS = 30_000;
 
 /**
- * Sockets of servers the owner's Terminal starts (tmux) live here. The Terminal is not jailed, so
- * the shell jail hides this directory: a bot command must not reach them to run code outside it.
+ * Sockets of servers the owner's jailed Terminal starts (tmux) live here. The shell jail hides
+ * this directory so bot commands cannot connect to those servers.
  */
 export const TERMINAL_RUN_DIRECTORY = "/run/ownbot-terminal";
 

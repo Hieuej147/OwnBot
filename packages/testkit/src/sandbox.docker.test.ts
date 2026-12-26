@@ -21,8 +21,9 @@ import { dockerTestRuntime } from "./docker-test-runtime.ts";
  * the Docker provider talks to them as the worker does. Opt-in:
  * Images: computer from `INCLUDE_TEST_AGENT=1 bash apps/agent-computer/build-image.sh` (test catalog), proxy from
  * `bash apps/egress-proxy/build-image.sh`.
- *   VERIFY_SANDBOX=1 SANDBOX_TEST_IMAGE=sha256:<computer image id> SANDBOX_PROXY_TEST_IMAGE=sha256:<proxy image id> \
+ *   SANDBOX_TEST_RUNTIME=runc VERIFY_SANDBOX=1 SANDBOX_TEST_IMAGE=sha256:<computer image id> SANDBOX_PROXY_TEST_IMAGE=sha256:<proxy image id> \
  *     pnpm exec vitest run packages/testkit/src/sandbox.docker.test.ts
+ * Repeat with SANDBOX_TEST_RUNTIME=runsc to check gVisor.
  * Nothing is pulled or built here. Every resource carries this run's own deployment label and is
  * removed at the end.
  */
@@ -108,16 +109,35 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     expect(mode).toBe(runtime === "runsc" ? "namespace" : "landlock");
   });
 
-  test("the command cannot open a terminal it did not create, such as the owner's Terminal", async () => {
+  test.runIf(runtime === "runsc")("a gVisor command has a private devpts instance", async () => {
     // A pseudo-terminal held outside the command, as the owner's Terminal holds one.
     const holder = spawnSync("docker", ["exec", "-d", "--user", "1000:1000", a.providerRef,
       "script", "-qc", "sleep 30", "/dev/null"], { encoding: "utf8" });
     expect(holder.status).toBe(0);
     await expect.poll(() => spawnSync("docker", ["exec", a.providerRef, "ls", "/dev/pts"], { encoding: "utf8" }).stdout,
       { timeout: 5_000 }).toMatch(/^\d+$/m);
-    const { stdout } = await sh(a, "for t in /dev/pts/[0-9]*; do [ -e \"$t\" ] || continue; (: > \"$t\") 2>/dev/null && echo OPENED $t || echo CLOSED $t; done; echo done");
-    expect(stdout).not.toContain("OPENED");
-    expect(stdout).toContain("done");
+    const { stdout, stderr, exit } = await sh(a, "ls -1 /dev/pts");
+    expect(exit, stderr).toMatchObject({ code: 0 });
+    expect(stdout.trim()).toBe("ptmx");
+  });
+
+  test("the bot shell can start a tmux session, send input, and capture pane output", async () => {
+    const { stdout, stderr, exit } = await sh(a, [
+      "set -e",
+      "test_dir=$(mktemp -d /tmp/ownbot-tmux.XXXXXX)",
+      'export TMUX_TEST_SOCKET="$test_dir/socket"',
+      'tmux() { command tmux -f /dev/null -S "$TMUX_TEST_SOCKET" "$@"; }',
+      "trap 'tmux kill-server 2>/dev/null || true; rm -f -- \"$TMUX_TEST_SOCKET\"; rmdir -- \"$test_dir\"' EXIT",
+      "tmux new-session -d -s bot 'stty -echo; while IFS= read -r line; do printf \"received: %s\\n\" \"$line\"; done'",
+      // Signal after the marker has passed through the pane so capture-pane can see the output.
+      "tmux pipe-pane -t bot 'grep -m 1 -F \"received: ownbot-tmux\" >/dev/null && tmux -S \"$TMUX_TEST_SOCKET\" wait-for -S output'",
+      "tmux send-keys -t bot -l ownbot-tmux",
+      "tmux send-keys -t bot Enter",
+      "tmux wait-for output",
+      "tmux capture-pane -p -t bot",
+    ].join("\n"));
+    expect(exit, stderr).toMatchObject({ code: 0, timedOut: false });
+    expect(stdout.trim()).toBe("received: ownbot-tmux");
   });
 
   test("the command cannot read the API's token: env, /proc environ, mem and fd are closed", async () => {

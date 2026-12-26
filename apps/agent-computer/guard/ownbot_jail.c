@@ -177,17 +177,17 @@ static void apply_landlock(long abi, int options, int program, char **argv)
     allow_path(ruleset, "/dev/null", write, 0, false);
     allow_path(ruleset, "/dev/urandom", read_exec, 0, false);
     allow_path(ruleset, "/dev/zero", read_exec, 0, false);
-    allow_path(ruleset, "/dev/tty", read_exec, 0, true);
-
     allow_path(ruleset, "/dev/shm", write, O_DIRECTORY, true);
+
+    /* tmux needs the PTY master and slave. Landlock cannot give a command a private devpts,
+     * so a command can also open the owner's jailed Terminal's PTY. */
+    const uint64_t tty = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+                         (attr.handled_access_fs & LANDLOCK_ACCESS_FS_IOCTL_DEV);
+    allow_path(ruleset, "/dev/ptmx", tty, 0, false);
+    allow_path(ruleset, "/dev/pts", tty | LANDLOCK_ACCESS_FS_READ_DIR, O_DIRECTORY, false);
+    allow_path(ruleset, "/dev/tty", tty, 0, true);
+
     if (terminal_mode) {
-        /* The owner's shell and tmux need pseudo-terminals. Bot commands get none: Landlock cannot
-         * limit them to their own, and the same user could then open the owner's Terminal. */
-        const uint64_t tty = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
-                             (attr.handled_access_fs & LANDLOCK_ACCESS_FS_IOCTL_DEV);
-        allow_path(ruleset, "/dev/ptmx", tty, 0, false);
-        allow_path(ruleset, "/dev/pts", tty | LANDLOCK_ACCESS_FS_READ_DIR, O_DIRECTORY, false);
-        allow_path(ruleset, "/dev/tty", tty, 0, true);
         /* A protected path for every other command, so allow_path would refuse it. */
         int sockets = open(terminal_sockets, O_PATH | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
         if (sockets < 0)

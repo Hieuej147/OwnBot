@@ -76,16 +76,23 @@ OwnBot's `run_command`, managed shell jobs, and supported provider shell shims u
 | `namespace` | If Landlock is unavailable, the jail uses user, mount, and PID namespaces. Empty, read-only mounts cover credential and desktop directories, a fresh `/proc` shows only processes in the shell's PID namespace, and a private `/dev/pts` gives the shell its own terminals but none of the computer's others, such as the owner's Terminal. Other file and socket access follows the container's permissions. |
 | `none` | If both mechanisms are unavailable, the shell runs with the computer container's permissions. It may be able to read provider login files and Team credentials. |
 
-The owner's **Terminal** runs in the same jail as bot commands, so it cannot read provider login files or Team credentials, and a program started in it, such as a notebook server, gets no more access than a bot command. The Terminal differs from bot commands in two ways:
+The owner's **Terminal** runs in the same jail as bot commands, so it cannot read provider login files or Team credentials. Servers the Terminal starts, such as tmux, keep their sockets in a directory the jail hides from bot commands. Those servers can keep running after the Terminal closes and are tracked separately from processes left by bot commands.
 
-- It can open terminals, so `tmux`, pagers, and password prompts work. Bot commands cannot open terminals in the `landlock` mode. Landlock cannot limit a command to its own terminals, so access would also reach the owner's Terminal. In the `namespace` mode, each command gets its own private terminals.
-- Servers it starts, such as `tmux`, keep their sockets in a directory the jail hides from bot commands, so a bot command cannot ask them to run anything. They keep running after the Terminal closes and do not count as processes a bot command left running.
+On `runc` with Landlock, bot commands can open `/dev/ptmx`, `/dev/pts`, and `/dev/tty` to use tmux and other PTY-based tools. Landlock grants access to the computer's shared PTYs. A bot command running as the same user can read input from or write to the owner's jailed Terminal PTY. On `runsc`, each command gets a private `/dev/pts`. Start, use, and close a bot's tmux session within one shell invocation.
 
 Closing the Terminal hangs up its shell instead of killing it. In the `landlock` mode with ABI 6 and later, the Terminal cannot signal processes outside its own jail, such as a bot's running command.
 
 Set `SANDBOX_SHELL_ISOLATION` on the supervisor. The default `best-effort` permits all three modes. Set `required` to refuse a command with exit status `126` when neither isolation mechanism is available. An error applying an available Landlock ruleset also returns `126`.
 
 The computer logs the detected mode at startup and reports `shellIsolation` in `/health`. The supervisor logs `supervisor.shell_isolation_unavailable` when a new computer reports `none`. The mode depends on what the runtime supports. Check it on your deployment, especially with `runsc`.
+
+### Native file paths
+
+For supported native CLI file tools, OwnBot verifies paths with `openat2` before approval and again afterward. The check rejects symlinks and mount crossings. A path can still change between verification and the CLI's own open.
+
+Linux 5.10 added `nosymfollow`, which blocks traversal through all symlinks on a mount, including links to files on the same mount. Applied to `/workspace`, it would break npm executable links, pnpm dependency resolution, and symlinked Python virtual environments. OwnBot keeps symlink traversal available in the workspace on both runtimes. [Linux mount flags](https://man7.org/linux/man-pages/man2/mount.2.html), [npm executable links](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#bin), [pnpm dependency layout](https://pnpm.io/symlinked-node-modules-structure), [Python virtual environments](https://docs.python.org/3/library/venv.html).
+
+`runc` accepts `nosymfollow` as an OCI mount option. Docker's named-volume and bind mount settings lack a corresponding per-container option. The local volume driver options configure the host-side mount, and changing the computer's mount from inside its mount namespace requires privileges the CLI lacks. gVisor's OCI mount parser ignores `nosymfollow`, and its mount syscall implementation lacks enforcement for it. [runc mount options](https://github.com/opencontainers/runc/blob/main/libcontainer/specconv/spec_linux.go), [Docker mount types](https://github.com/moby/moby/blob/master/api/types/mount/mount.go), [Docker local volume options](https://docs.docker.com/engine/storage/volumes/#how-mounting-block-devices-works), [gVisor OCI mounts](https://github.com/google/gvisor/blob/master/runsc/boot/vfs.go), [gVisor mount syscall](https://github.com/google/gvisor/blob/master/pkg/sentry/syscalls/linux/sys_mount.go).
 
 ## Set Web access
 
