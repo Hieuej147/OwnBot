@@ -63,6 +63,8 @@ export const AUTH_AUDIT_EVENT_TYPES = [
   "person.member_provider_changed",
   "person.owner_provider_granted",
   "person.owner_provider_revoked",
+  "person.web_access_granted",
+  "person.web_access_revoked",
   "person.mcp_access_changed",
   "session.revoked",
   "session.device_key_created",

@@ -1,8 +1,8 @@
-import { PROVIDER_NAMES, type BotOverview } from "@ownbot/contracts";
+import { PROVIDER_NAMES, type BotOverview, type SandboxEgress } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
-import { archiveBot, updateBot } from "../../lib/bots/api";
+import { archiveBot, getSandboxEgress, setSandboxWebAccess, updateBot } from "../../lib/bots/api";
 import { useBotsChanged, useMember } from "../../lib/bots/queries";
 import { HostResponseError } from "../../lib/api/json";
 import { useSession } from "../../lib/session/session";
@@ -73,6 +73,7 @@ function BotSettings({ bot }: { bot: BotOverview }) {
             onPress={() => router.push({ pathname: "/bot/[botId]/apps", params: { botId: bot.id } })} />
         </>}
       </RowGroup>
+      {workspaceAccess && bot.runtime.kind === "cli" && <WebAccess key={bot.id} bot={bot} />}
       {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
       {workspaceAccess && <>
         <ToggleField label="Pin to the top of chats" testID="bot-pinned" value={bot.pinned} disabled={busy}
@@ -80,5 +81,37 @@ function BotSettings({ bot }: { bot: BotOverview }) {
         <RowGroup><Row icon="close" label="Archive bot" testID="bot-archive" destructive disabled={busy} onPress={archive} /></RowGroup>
       </>}
     </ScrollView>
+  </>;
+}
+
+function WebAccess({ bot }: { bot: BotOverview }) {
+  const { request } = useSession();
+  const [egress, setEgress] = useState<SandboxEgress>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void getSandboxEgress(request, bot.id, controller.signal).then(({ egress }) => {
+      if (!controller.signal.aborted) setEgress(egress);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [request, bot.id]);
+  const toggle = async (webAccess: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      setEgress((await setSandboxWebAccess(request, bot.id, webAccess)).egress);
+    } catch {
+      setFailed(true);
+      const latest = await getSandboxEgress(request, bot.id).catch(() => null);
+      if (latest) setEgress(latest.egress);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <>
+    {egress && (egress.maySetWebAccess ?? !bot.memberPrivate) && <ToggleField label="Web access" testID="bot-web-access"
+      value={egress.webAccess} disabled={busy} onChange={(allowed) => void toggle(allowed)} />}
+    {failed && <Text accessibilityRole="alert" className="text-destructive">Could not complete the Web access request. Try again.</Text>}
   </>;
 }

@@ -1,5 +1,6 @@
-import { type AuthEventsResponse, type PeopleResponse, type UserRole, type OwnerGatewayProvider, type OwnerProviderGrantBody, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
-import { type Db, changePersonRole, changeOwnerProviderGrant, listOwnerProviderUsage, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
+import { type AuthEventsResponse, type PeopleResponse, type UserRole, type OwnerGatewayProvider, type OwnerProviderGrantBody, mayManageHostRole, AuthEventsResponseSchema, PeopleResponseSchema, MemberWebVisitsSchema, type MemberWebVisit } from "@ownbot/contracts";
+import { type Db, changePersonRole, changeOwnerProviderGrant, listOwnerProviderUsage, getAllMembersWebAccess, changeMemberWebAccess, getMemberWebAccess, getUserRole, listAuthEvents, listPeople, restoreUserAccess, revokeUserAccess } from "@ownbot/db";
+import { SandboxEgressError } from "./sandbox-egress.ts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { disconnectRevokedComputers } from "./computer-revocation.ts";
@@ -21,6 +22,10 @@ export class PeopleError extends Error {
 
 export interface PeopleService {
   list(actorId: string): Promise<PeopleResponse>;
+  allMembersWebAccess(actorId: string): Promise<boolean>;
+  memberWebAccess(actorId: string, personId: string): Promise<boolean>;
+  setMemberWebAccess(actorId: string, allowed: boolean, personId?: string): Promise<void>;
+  memberWebVisits(actorId: string, personId: string): Promise<MemberWebVisit[]>;
   ownerProvider(actorId: string, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody): Promise<void>;
   setRole(actorId: string, personId: string, role: Exclude<UserRole, "owner">): Promise<void>;
   revoke(actorId: string, personId: string): Promise<void>;
@@ -34,7 +39,20 @@ export interface PeopleService {
  * changes they may make. Every change and its audit row are one transaction (packages/db auth.ts).
  * The caller checked that the actor is an administrator.
  */
-export function createPeopleService(deps: { db: Db; sandbox?: Pick<SandboxLifecycle, "removeNow"> }): PeopleService {
+export function createPeopleService(deps: {
+  db: Db;
+  sandbox?: Pick<SandboxLifecycle, "removeNow">;
+  supervisor?: { url: string; token: string };
+}): PeopleService {
+  async function requireOwner(actorId: string) {
+    if (await getUserRole(deps.db, actorId) !== "owner") throw new AuthRequestError("forbidden");
+  }
+
+  async function requireMember(personId: string) {
+    const role = await getUserRole(deps.db, personId);
+    if (!role || role === "owner") throw new PeopleError("not_found");
+  }
+
   async function changeable(actorId: string, personId: string): Promise<void> {
     const [actor, target] = await Promise.all([getUserRole(deps.db, actorId), getUserRole(deps.db, personId)]);
     if (!target) throw new PeopleError("not_found");
@@ -57,6 +75,55 @@ export function createPeopleService(deps: { db: Db; sandbox?: Pick<SandboxLifecy
           ...(showProviderGrants && person.role && person.role !== "owner" ? { ownerProviders: await listOwnerProviderUsage(deps.db, person.id) } : {}),
         }))),
       });
+    },
+
+    async allMembersWebAccess(actorId) {
+      await requireOwner(actorId);
+      return getAllMembersWebAccess(deps.db);
+    },
+
+    async memberWebAccess(actorId, personId) {
+      await requireOwner(actorId);
+      await requireMember(personId);
+      return getMemberWebAccess(deps.db, personId);
+    },
+
+    async setMemberWebAccess(actorId, allowed, personId) {
+      const targets = await changeMemberWebAccess(deps.db, actorId, allowed, personId);
+      if (targets === "forbidden") throw new AuthRequestError("forbidden");
+      if (targets === "not_found") throw new PeopleError("not_found");
+      const sandbox = deps.sandbox;
+      if (!targets.length) return;
+      if (!sandbox) throw new SandboxEgressError("sandbox_stop_failed");
+      let failed = false;
+      for (let start = 0; start < targets.length; start += 8) {
+        const outcomes = await Promise.all(targets.slice(start, start + 8).map(async (target) => {
+          const outcome = await sandbox.removeNow(target).catch(() => "failed");
+          if (outcome !== "failed" && outcome !== "busy") return true;
+          logEvent({ event: "sandbox.remove_failed", botId: target.botId, errorName: "SandboxUnavailableError" });
+          return false;
+        }));
+        failed ||= outcomes.includes(false);
+      }
+      if (failed) throw new SandboxEgressError("sandbox_stop_failed");
+    },
+
+    async memberWebVisits(actorId, personId) {
+      await requireOwner(actorId);
+      await requireMember(personId);
+      if (!deps.supervisor) return [];
+      try {
+        const response = await fetch(new URL("/computers/member-web-visits/" + personId, deps.supervisor.url), {
+          headers: { authorization: "Bearer " + deps.supervisor.token },
+          redirect: "error",
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (response.ok) return MemberWebVisitsSchema.parse(await response.json()).visits;
+        await response.body?.cancel();
+      } catch {
+        // Keep supervisor details out of client responses.
+      }
+      throw new SandboxEgressError("web_visits_unavailable");
     },
 
     async ownerProvider(actorId, personId, provider, grant) {

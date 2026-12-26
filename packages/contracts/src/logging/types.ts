@@ -5,6 +5,7 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 export type SupervisorLogEvent =
   | { event: "supervisor.ready"; port: number; deployment: string }
   | { event: "supervisor.start_failed"; error: unknown }
+  | { event: "supervisor.member_web_visits_failed" }
   | { event: "supervisor.request_failed"; action: string; botId: string; code: string; errorName: string }
   | { event: "supervisor.skills_volume_cleanup_failed" | "supervisor.provider_config_volume_cleanup_failed"; botId: string }
   | { event: "supervisor.proxy_started"; botId: string; generation: number; egressRevision: number; hosts: number }

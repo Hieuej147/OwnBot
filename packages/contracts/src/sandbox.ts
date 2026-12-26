@@ -400,7 +400,7 @@ export const EgressHostListSchema = z
   });
 
 /** The policy a bot's proxy enforces, rendered by the supervisor from this validated data only. */
-export const EgressPolicySchema = z.object({ revision: z.number().int().min(1).max(2_147_483_647), hosts: EgressHostListSchema, mode: z.enum(["allowlist", "open"]).optional() }).strict();
+export const EgressPolicySchema = z.object({ revision: z.number().int().min(1).max(2_147_483_647), hosts: EgressHostListSchema, mode: z.enum(["allowlist", "open"]).optional(), memberUserId: z.string().uuid().optional() }).strict();
 export type EgressPolicy = z.infer<typeof EgressPolicySchema>;
 
 const OwnerScope = {

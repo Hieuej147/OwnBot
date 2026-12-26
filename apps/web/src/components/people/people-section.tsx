@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDots } from "@tabler/icons-react";
 import { mayManageHostRole, type Person, type UserRole } from "@ownbot/contracts";
 import { ApiError, listPeople, restorePerson, revokePerson, setPersonRole } from "../../lib/people/management";
+import { AllMembersWebAccess } from "./member-web-access";
 import { PersonAccessSection } from "./host-membership-section";
 import { InvitationsSection } from "./invitations-section";
 import { MemberProvidersSection } from "./member-providers-section";
@@ -53,7 +54,7 @@ export default function PeopleSection({ selfId, role = "admin" }: { selfId: stri
   return (
     <div className="space-y-6">
       <InvitationsSection owner={role === "owner"} />
-      {role === "owner" && <MemberProvidersSection />}
+      {role === "owner" && <><MemberProvidersSection /><AllMembersWebAccess /></>}
       <SettingsGroup title="People" label="People">
         {people.data ? (
           <ul className="divide-y divide-border" aria-label="People">

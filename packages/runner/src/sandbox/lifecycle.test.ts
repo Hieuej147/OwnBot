@@ -14,6 +14,7 @@ const storage = vi.hoisted(() => ({
     id: string; userId: string; webAccess: boolean; runtimeKind: string; provider?: string; memberEdited?: boolean; memberPrivate?: boolean;
   }> => ({ id: scope.botId, userId: "owner", webAccess: false, runtimeKind: "agui_remote" })),
   releaseBotComputer: vi.fn(async (_db: Db, _scope: { botId: string; fence: number }) => true),
+  getMemberWebAccess: vi.fn(async () => false),
   hasSharedCliAccess: vi.fn(async () => false),
 }));
 vi.mock("@ownbot/db", () => ({
@@ -174,4 +175,23 @@ test("a shared run on a member-edited bot uses the Team key without mounting Tea
   await lifecycle.run(request, {} as never, async () => {});
   expect(provision.mock.calls[0]?.[0]).toMatchObject({ teamKey: expect.any(String), agentProvider: "claude" });
   expect(provision.mock.calls[0]?.[0].teamShared).toBeFalsy();
+});
+
+test.each([
+  { grant: false, webAccess: true, mode: undefined },
+  { grant: true, webAccess: false, mode: undefined },
+  { grant: true, webAccess: true, mode: "open" },
+])("private bot Web egress with grant $grant and toggle $webAccess", async ({ grant, webAccess, mode }) => {
+  const userId = "d220bf37-b424-4394-9587-1b5183db6f40";
+  const botId = crypto.randomUUID();
+  storage.getAccessibleBot.mockResolvedValueOnce({ id: botId, userId, webAccess, runtimeKind: "agui_remote", memberPrivate: true });
+  storage.getMemberWebAccess.mockReset().mockResolvedValue(grant);
+  const provider = new FakeSandboxProvider();
+  const provision = vi.spyOn(provider, "provision");
+  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set() });
+  await lifecycle.run({ userId, botId, threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+    signal: new AbortController().signal, ttlMs: 1_000 }, {} as never, async () => {});
+  const egress = provision.mock.calls[0]?.[0].egress;
+  expect(egress).toMatchObject({ memberUserId: userId });
+  expect(egress?.mode).toBe(mode);
 });

@@ -99,9 +99,14 @@ Linux 5.10 added `nosymfollow`, which blocks traversal through all symlinks on a
 | Setting | Network path |
 | --- | --- |
 | **Web access** off | The computer uses an internal network and a proxy. Provider hosts required for its session are allowed. Extra hosts must be in both the bot’s allowlist and the operator’s `SANDBOX_EGRESS_ALLOWED_HOSTS` ceiling. |
-| **Web access** on | The computer uses a routed bridge for public destinations. The supervisor checks that the host firewall protects that bridge before starting it. |
+| **Web access** on for an owner bot | The computer uses a routed bridge for public destinations. The supervisor checks the host firewall before starting it. |
+| **Web access** on for a member’s private bot | The computer stays on its internal bridge. Its proxy reaches public HTTP on port 80 and HTTPS via CONNECT on port 443 through a routed bridge protected by the same host firewall. |
 
-New bot records default to Web access on. The computer boundary blocks the host, private or LAN destinations, cloud metadata, and multicast. The rules apply to network requests made by the browser and shell. Tools and connector calls that execute in the host have their own endpoint checks and policies.
+Owner bots default to Web access on. Private member bots default to off. In **People**, the owner can use **Members may turn on Web access** to apply a default to all members, or open **Access and sessions** to set one member’s permission. Applying the all-members setting replaces individual permissions. A member with permission can use **Web access** in their own bot settings. Revoking permission resets the affected bots to off and stops their running computers.
+
+The owner can review **Visited hosts** for each member in **People**. OwnBot samples allowed proxy requests for private member bots and retains only the destination host and time, up to 2,000 entries per member for up to 30 days. The People view shows the latest 100 entries.
+
+The computer boundary blocks the host, private or LAN destinations, cloud metadata, and multicast. The rules apply to network requests made by the browser and shell. Tools and connector calls that execute in the host have their own endpoint checks and policies.
 
 ## Install the host firewall
 

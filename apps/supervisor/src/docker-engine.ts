@@ -238,7 +238,7 @@ export async function verifyComputerRuntime(docker: Pick<Docker, "info">, { runt
  */
 export function createDockerEngine(
   docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>, reserveBytes?: number,
-  runtime: RuntimeProfile = runtimeProfile(),
+  runtime: RuntimeProfile = runtimeProfile(), beforeProxyRemove?: (container: Docker.Container) => Promise<void>,
 ): DockerEngine {
   return {
     ping: () => engineCall(async () => void (await docker.ping())),
@@ -409,7 +409,11 @@ export function createDockerEngine(
         stream.destroy();
       }
     },
-    removeContainer: async (name) => void (await orNull(() => docker.getContainer(name).remove({ force: true, v: false }))),
+    async removeContainer(name) {
+      const container = docker.getContainer(name);
+      if (beforeProxyRemove && /^ownbot-.*-p-/.test(name)) await beforeProxyRemove(container);
+      await orNull(() => container.remove({ force: true, v: false }));
+    },
     listContainers: (labels) =>
       engineCall(async () =>
         (await docker.listContainers({ all: true, filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) } })).map((entry) => ({

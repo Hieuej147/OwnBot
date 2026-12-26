@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
+import { createMemberWebVisits } from "./member-web-visits.ts";
 import { createComputerMetrics } from "./metrics.ts";
 import { createComputerService } from "./computers.ts";
 import { readSupervisorSettings } from "./config.ts";
@@ -31,8 +32,10 @@ async function main(): Promise<void> {
   const docker = new Docker();
   const computerRuntime = runtimeProfile(settings.runtime);
   await verifyComputerRuntime(docker, computerRuntime);
-  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes, computerRuntime);
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
+  const memberWebVisits = createMemberWebVisits(docker, settings.deployment, join(state, "member-web-visits"));
+  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes, computerRuntime,
+    (container) => memberWebVisits.beforeRemove(container).catch(() => {}));
   const store = createUpdateState(join(state, "provider-updates.json"));
   const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));
   const runtime = createProviderRuntimeCatalog((release): Promise<boolean> => storage.installed(release), undefined, {
@@ -54,6 +57,7 @@ async function main(): Promise<void> {
     token: settings.token,
     metrics: createComputerMetrics(docker, settings.deployment),
     computers,
+    memberWebVisits,
     screens,
     personalProviders,
     providers: createProviderService(storage, runtime, { modelCacheFile: join(state, "provider-models.json") }),
@@ -69,6 +73,7 @@ async function main(): Promise<void> {
   if (settings.screenKey) server.on("upgrade", screens.upgrade);
   const maintain = () => {
     personalProviders.reap();
+    void memberWebVisits.poll().catch(() => logEvent({ event: "supervisor.member_web_visits_failed" }));
     void checks.schedule();
     void runtime.reap().catch(() => {});
   };

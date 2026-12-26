@@ -265,12 +265,13 @@ To [share the desktop between conversations](computers.md#work-in-the-browser-sh
 | --- | --- |
 | Computer with Web access off | Internal bridge and egress proxy. Allow provider destinations and the intersection of operator and bot allowlists for additional hosts. |
 | Computer on the model gateway profile | Internal bridge with no outbound route. The CLI reaches the host gateway through the authenticated worker stdio channel. |
-| Computer with Web access on | Routed bridge and host firewall. The supervisor verifies the host boundary before starting. |
+| Owner computer with Web access on | Routed bridge and host firewall. The supervisor verifies the host boundary before starting. |
+| Member computer with Web access on | Internal bridge to a public HTTP/HTTPS proxy. The supervisor verifies the host firewall on the proxy’s outbound bridge. The host owner grants permission and can revoke the running generation. |
 | Remote agent | Guarded HTTP with per-endpoint validation, public HTTPS by default, and explicit private origin opt-in. |
 | MCP server | Guarded HTTP with exact origin allowlists and an explicit private subset. |
 | Screen and terminal | Separate relay under the app origin. Access is scoped to the computer and operation. |
 
-Both computer network modes keep private network and host destinations out of reach. Host integrations and agents have their own network policies. See [Computers](computers.md#install-the-host-firewall) for the required firewall setup.
+Computer network modes keep private network and host destinations out of reach. Host integrations and agents have their own network policies. See [Computers](computers.md#install-the-host-firewall) for the required firewall setup.
 
 ### Configure independently reachable services
 

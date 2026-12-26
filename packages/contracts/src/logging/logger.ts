@@ -106,6 +106,7 @@ export const EVENT_LEVELS: { readonly [E in ServerLogEventName]: LogLevel } = {
   "supervisor.skills_volume_cleanup_failed": "warn",
   "supervisor.provider_config_volume_cleanup_failed": "warn",
   "supervisor.proxy_started": "info",
+  "supervisor.member_web_visits_failed": "warn",
   "supervisor.computer_replaced": "info",
   "supervisor.computer_not_ready": "warn",
   "supervisor.shell_isolation_unavailable": "warn",

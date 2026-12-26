@@ -82,6 +82,8 @@ export default function SandboxSection({ botId, restricted }: { botId: string; r
       setSaved(await setSandboxWebAccess(botId, { webAccess }));
     } catch {
       setError(true);
+      const latest = await getSandboxEgress(botId).catch(() => undefined);
+      if (latest) setSaved(latest);
     } finally {
       setBusy(false);
     }
@@ -93,7 +95,7 @@ export default function SandboxSection({ botId, restricted }: { botId: string; r
     <section aria-label="Network" className="grid gap-3">
       <h3 className="font-medium">Network</h3>
       {!saved.available && <p className="text-sm text-muted-foreground">The sandbox is off on this server. These settings apply once the operator turns it on.</p>}
-      {!restricted && <>
+      {(saved.maySetWebAccess ?? !restricted) && <>
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"

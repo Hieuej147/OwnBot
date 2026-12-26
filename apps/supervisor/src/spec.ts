@@ -63,6 +63,7 @@ export const LABEL = {
   workspace: "ownbot.workspace",
   image: "ownbot.image",
   webAccess: "ownbot.web-access",
+  memberWebUser: "ownbot.member-web-user",
   teamWorkspace: "ownbot.team-workspace",
   provider: "ownbot.provider",
   providerVersion: "ownbot.provider-version",
@@ -386,7 +387,7 @@ export const PROXY_UID = "65534:65534";
 
 /** The hash of what a proxy enforces: a changed revision or host list replaces the proxy. */
 export function egressPolicyHash(policy: EgressPolicy): string {
-  return createHash("sha256").update(JSON.stringify(["ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist"])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(["ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist", ...(policy.memberUserId ? [policy.memberUserId] : [])])).digest("hex");
 }
 
 /**
@@ -404,13 +405,14 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
     body: {
       Image: config.proxyImage,
       User: PROXY_UID,
-      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({ revision: policy.revision, hosts: policy.hosts, ...(policy.mode === "open" ? { mode: "open" } : {}) })}`],
+      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({ revision: policy.revision, hosts: policy.hosts, ...(policy.mode === "open" ? { mode: "open" } : {}), ...(policy.memberUserId ? { recordVisits: true } : {}) })}`],
       ExposedPorts: { [`${SANDBOX_EGRESS_PROXY_PORT}/tcp`]: {} },
       Labels: {
         ...ownerLabels(config, ownerKey, botId, "proxy"),
         [LABEL.generation]: String(generation),
         [LABEL.egressRevision]: String(policy.revision),
         [LABEL.egress]: policyHash,
+        ...(policy.memberUserId ? { [LABEL.memberWebUser]: policy.memberUserId, [LABEL.webAccess]: String(policy.mode === "open") } : {}),
       },
       HostConfig: {
         Runtime: "runc",
@@ -426,7 +428,9 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
         PidsLimit: PROXY_LIMITS.pids,
         Sysctls: { "net.ipv4.ip_forward": "0" },
         ...(config.egressDns.length > 0 ? { Dns: [...config.egressDns] } : {}),
-        LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } },
+        LogConfig: { Type: "json-file", Config: policy.memberUserId
+          ? { "max-size": "128k", "max-file": "2" }
+          : { "max-size": "10m", "max-file": "3" } },
         RestartPolicy: { Name: "no" },
         PortBindings: {},
         PublishAllPorts: false,

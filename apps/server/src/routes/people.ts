@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { requireAdmin } from "./admin-guard.ts";
-import { OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, PersonRoleBodySchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, PersonRoleBodySchema } from "@ownbot/contracts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { RequestError } from "../http/errors.ts";
 import { PeopleError, type PeopleService } from "../services/people.ts";
@@ -30,6 +30,37 @@ export function peopleRoutes(service: PeopleService): Hono {
     const actor = requireAdmin(c);
     c.header("Cache-Control", "private, no-store");
     return c.json(await service.list(actor));
+  });
+  app.get("/host/member-web-access", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ allowed: await service.allMembersWebAccess(requireAdmin(c)) });
+  });
+  app.put("/host/member-web-access", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const { allowed } = await parseBody(c, MemberWebAccessSettingSchema);
+    await service.setMemberWebAccess(actor, allowed);
+    return c.body(null, 204);
+  });
+  app.get("/people/:personId/web-access", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ allowed: await service.memberWebAccess(actor, personId(c.req.param("personId"))) });
+  });
+  app.put("/people/:personId/web-access", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const member = personId(c.req.param("personId"));
+    const { allowed } = await parseBody(c, MemberWebAccessSettingSchema);
+    await service.setMemberWebAccess(actor, allowed, member);
+    return c.body(null, 204);
+  });
+  app.get("/people/:personId/web-visits", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ visits: await service.memberWebVisits(actor, personId(c.req.param("personId"))) });
   });
   app.on(["PUT", "DELETE"], "/people/:personId/owner-providers/:provider", async (c) => {
     const actor = requireAdmin(c);

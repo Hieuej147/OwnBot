@@ -21,9 +21,10 @@ const maxPolicyBytes = 64 * 1024
 // Policy is what the supervisor renders for one bot's proxy from validated data only:
 // the access mode, allowed hosts and revision.
 type Policy struct {
-	Mode     string   `json:"mode"`
-	Revision int64    `json:"revision"`
-	Hosts    []string `json:"hosts"`
+	Mode         string   `json:"mode"`
+	Revision     int64    `json:"revision"`
+	Hosts        []string `json:"hosts"`
+	RecordVisits bool     `json:"recordVisits,omitempty"`
 }
 
 // ParsePolicy reads OWNBOT_EGRESS_POLICY and validates it again (the supervisor validated it

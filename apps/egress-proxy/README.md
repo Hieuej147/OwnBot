@@ -1,6 +1,6 @@
 # OwnBot egress proxy
 
-The supervisor runs this proxy separately from a computer with Web access off. The proxy enforces a destination allowlist and filters resolved addresses. The computer uses an internal Docker bridge to reach the proxy. See [Computers](../../docs/computers.md#set-web-access).
+Computers on an internal Docker bridge use the egress proxy. It enforces the configured allowlist or permits public Web access for a granted member’s private bot. It filters resolved addresses in both modes. Member visit records contain only the destination host and time and are rate limited at the proxy. Deploy the supervisor and proxy image from the same release. See [Computers](../../docs/computers.md#set-web-access).
 
 | Entry point | Responsibility |
 | --- | --- |

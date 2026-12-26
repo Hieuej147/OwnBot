@@ -225,7 +225,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   }
   if (error instanceof ConnectionError) return json(CONNECTION_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof SandboxEgressError) {
-    const status = { not_found: 404, bot_archived: 409, sandbox_stop_failed: 503 } as const;
+    const status = { not_found: 404, bot_archived: 409, sandbox_stop_failed: 503, web_visits_unavailable: 503 } as const;
     return json(status[error.code], { error: error.code });
   }
   if (error instanceof SandboxScreenError) {

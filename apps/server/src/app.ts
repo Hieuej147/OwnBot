@@ -241,7 +241,9 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/api", userComputerRoutes(userComputers));
   app.route("/api/admin", hostMembershipRoutes(hostMembership));
   app.route("/api/me/devices", deviceRoutes(hostMembership, desktopSessions));
-  const people = createPeopleService({ db: deps.db, sandbox });
+  const people = createPeopleService({ db: deps.db, sandbox,
+    ...(env.sandbox.provider === "docker" ? { supervisor: { url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken! } } : {}),
+  });
   const voice = createVoiceService({
     db: deps.db, encryptionKey: env.secretsKey,
     privateOrigins: parseAllowedOrigins(process.env.VOICE_PRIVATE_ORIGINS, "VOICE_PRIVATE_ORIGINS"),

@@ -12,6 +12,7 @@ import { verifySupervisorRequest } from "../../../packages/contracts/src/sandbox
 import { type ComputerService, SupervisorError } from "./computers.ts";
 import { ProviderCommandSchema, ProviderIdSchema, ProviderUpdatePreferenceSchema, ProviderUsageReportSchema } from "../../../packages/contracts/src/index.ts";
 import { ProviderRefusal, type ProviderService } from "./providers.ts";
+import type { createMemberWebVisits } from "./member-web-visits.ts";
 import type { SupervisorScreens } from "./screens.ts";
 import { DESKTOP_ROUTES, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { SealedTeachInputSchema, TEACH_PROTECTED_INPUT_BYTES } from "../../../packages/contracts/src/teach-task.ts";
@@ -34,7 +35,7 @@ function sameSecret(given: string, expected: string): boolean {
  * envelopes of contracts (no Docker option, image, mount, env or name), at most
  * SUPERVISOR_BODY_MAX_BYTES. The screen, terminal and workspace file routes use scoped capabilities.
  */
-export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; metrics?: () => Promise<string>; providers?: ProviderService; personalProviders?: PersonalProviderLogin; screens?: SupervisorScreens; log?: (event: SupervisorLogEvent) => void }) {
+export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; metrics?: () => Promise<string>; providers?: ProviderService; personalProviders?: PersonalProviderLogin; screens?: SupervisorScreens; memberWebVisits?: Pick<ReturnType<typeof createMemberWebVisits>, "list">; log?: (event: SupervisorLogEvent) => void }) {
   const app = new Hono();
   const log = options.log ?? logEvent;
   const fail = (code: Code) => new Response(JSON.stringify({ error: code }), { status: STATUS[code], headers: { "content-type": "application/json" } });
@@ -102,6 +103,18 @@ export function createSupervisorApp(options: { token: string; computers: Compute
     if (!header.startsWith("Bearer ") || !sameSecret(header.slice(7), options.token)) return fail("unauthorized");
     await next();
   });
+  app.get("/computers/member-web-visits/:userId", async (c) => {
+    const userId = c.req.param("userId");
+    if (!UUID.test(userId)) return fail("not_found");
+    if (!options.memberWebVisits) return fail("unavailable");
+    try {
+      return c.json({ visits: await options.memberWebVisits.list(userId) }, 200, { "cache-control": "no-store" });
+    } catch {
+      log({ event: "supervisor.member_web_visits_failed" });
+      return fail("unavailable");
+    }
+  });
+
   const limits = {
     ensure: bodyLimit({ maxSize: SUPERVISOR_ENSURE_MAX_BYTES, onError: () => fail("invalid_request") }),
     other: bodyLimit({ maxSize: SUPERVISOR_BODY_MAX_BYTES, onError: () => fail("invalid_request") }),

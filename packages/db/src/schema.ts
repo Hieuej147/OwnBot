@@ -138,6 +138,7 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   lastSignedInAt: timestamp("last_signed_in_at", { withTimezone: true }),
   authEpoch: integer("auth_epoch").notNull().default(0),
+  memberWebAccessOverride: boolean("member_web_access_override"),
 });
 
 /** Provider credentials live in the supervisor's home store. */
@@ -430,7 +431,6 @@ export const bots = pgTable(
     index("bots_runtime_secret_id_idx").on(table.runtimeSecretId),
     check("bots_provider_runtime_check", sql`(${table.runtimeKind} = 'cli') or ${table.provider} is null`),
     check("bots_provider_id_check", oneOf(table.provider, ProviderIdSchema.options)),
-    check("bots_private_workspace_egress_check", sql`not ${table.memberPrivate} or not ${table.webAccess}`),
     check("bots_memory_limit_check", sql`${table.memoryLimit} between ${sql.raw(String(BOT_MEMORY_LIMIT_MIN))} and ${sql.raw(String(BOT_MEMORY_LIMIT_MAX))}`),
     check("bots_memory_review_interval_check", sql`${table.memoryReviewInterval} in (${sql.raw(MEMORY_REVIEW_INTERVALS.join(", "))})`),
   ],
@@ -519,6 +519,11 @@ export const threads = pgTable(
     }),
   ],
 );
+
+export const memberWebAccessSettings = pgTable("member_web_access_settings", {
+  singleton: boolean("singleton").primaryKey().default(true),
+  allowed: boolean("allowed").notNull().default(false),
+}, (table) => [check("member_web_access_settings_singleton", sql`${table.singleton}`)]);
 
 export const skillLearningSettings = pgTable("skill_learning_settings", {
   singleton: boolean("singleton").primaryKey().default(true),

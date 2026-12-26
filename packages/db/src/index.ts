@@ -65,6 +65,7 @@ export * from "./repos/host-membership.ts";
 export * from "./repos/bot-computers.ts";
 export { finishComputerResource, type ComputerResourceClaim, type ComputerResourceInUse } from "./repos/bot-computer-resources.ts";
 export * from "./repos/sandbox-egress.ts";
+export * from "./repos/member-web-access.ts";
 export { resetDevelopmentDatabase, validateDevDatabaseUrl } from "./reset-dev-db.ts";
 export * from "./repos/channel-sends.ts";
 export * from "./repos/channel-work.ts";

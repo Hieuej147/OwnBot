@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 
 const PUBLIC = process.env.FIXTURE_PUBLIC;
 const PRIVATE = process.env.FIXTURE_PRIVATE;
+const MEMBER_WEB = process.env.FIXTURE_MEMBER_WEB;
 const ZONE = "ownbot-t7.test";
 
 const counts = { dns: {}, http: {}, tcp: {}, open: 0 };
@@ -22,6 +23,7 @@ let rebind = 0;
 const records = {
   [`allowed.${ZONE}`]: () => [PUBLIC],
   [`other.${ZONE}`]: () => [PUBLIC],
+  ...(MEMBER_WEB ? { [`web.${ZONE}`]: () => [MEMBER_WEB] } : {}),
   [`mixed.${ZONE}`]: () => [PUBLIC, PRIVATE],
   [`private.${ZONE}`]: () => [PRIVATE],
   [`meta.${ZONE}`]: () => ["169.254.169.254"],

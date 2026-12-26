@@ -3,6 +3,7 @@ import type { Db } from "../client.ts";
 import { type BotSandboxEgressRow, botComputers, botSandboxEgress, bots } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { publishBotChanges } from "./host-access.ts";
+import { getMemberWebAccess, lockMemberWebAccess } from "./member-web-access.ts";
 import { invalidateBotComputers } from "./bot-computers.ts";
 
 const where = (scope: { userId: string; botId: string }) => and(eq(botSandboxEgress.userId, scope.userId), eq(botSandboxEgress.botId, scope.botId));
@@ -10,10 +11,13 @@ const where = (scope: { userId: string; botId: string }) => and(eq(botSandboxEgr
 /** Save the mode and invalidate the old computer together, even if stopping it takes a retry. */
 export async function putBotWebAccess(db: Db, input: { userId: string; botId: string; webAccess: boolean }) {
   return db.transaction(async (tx) => {
+    await lockMemberWebAccess(tx, "read");
     const botScope = and(eq(bots.userId, input.userId), eq(bots.id, input.botId));
-    const [bot] = await tx.select({ webAccess: bots.webAccess, archivedAt: bots.archivedAt }).from(bots).where(botScope).for("update");
+    const [bot] = await tx.select({ webAccess: bots.webAccess, memberPrivate: bots.memberPrivate, archivedAt: bots.archivedAt }).from(bots).where(botScope).for("update");
     if (!bot) return { status: "not_found" } as const;
     if (bot.archivedAt !== null) return { status: "bot_archived" } as const;
+
+    if (input.webAccess && bot.memberPrivate && !await getMemberWebAccess(tx, input.userId)) return { status: "forbidden" } as const;
 
     const computerScope = and(eq(botComputers.userId, input.userId), eq(botComputers.botId, input.botId))!;
     if (bot.webAccess === input.webAccess) {

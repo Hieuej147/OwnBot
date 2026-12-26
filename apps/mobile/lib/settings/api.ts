@@ -1,7 +1,7 @@
 import {
   BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
-  PeopleResponseSchema, PersonalProviderFlowSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
+  MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
   type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
@@ -18,6 +18,14 @@ export const commandProvider = (request: HostRequest, provider: ProviderId, comm
 
 const person = (personId: string) => `/api/admin/people/${id(personId)}`;
 export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
+const allMembersWebPath = "/api/admin/host/member-web-access";
+const memberWebPath = (personId?: string) => personId ? `${person(personId)}/web-access` : allMembersWebPath;
+export const getMemberWebAccess = (request: HostRequest, signal: AbortSignal, personId?: string) =>
+  hostJson(request, memberWebPath(personId), MemberWebAccessSettingSchema, { signal });
+export const setMemberWebAccess = (request: HostRequest, allowed: boolean, personId?: string) =>
+  hostEmpty(request, memberWebPath(personId), jsonInit("PUT", { allowed }));
+export const getMemberWebVisits = (request: HostRequest, personId: string, signal: AbortSignal) =>
+  hostJson(request, `${person(personId)}/web-visits`, MemberWebVisitsSchema, { signal });
 export const setPersonRole = (request: HostRequest, personId: string, role: UserRole) => hostEmpty(request, `${person(personId)}/role`, jsonInit("PUT", { role }));
 export const revokePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/revoke`, { method: "POST" });
 export const changeOwnerProvider = (request: HostRequest, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody) =>

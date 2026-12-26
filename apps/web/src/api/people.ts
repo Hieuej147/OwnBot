@@ -1,4 +1,4 @@
-import { type OwnerGatewayProvider, type OwnerProviderGrantBody, type AuthEvent, type Person, type UserRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, MemberWebVisitsSchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type AuthEvent, type Person, type UserRole, AuthEventsResponseSchema, PeopleResponseSchema } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 /** Everybody in the deployment (administrators only). */
@@ -28,4 +28,22 @@ export function changeOwnerProvider(personId: string, provider: OwnerGatewayProv
   return apiNoContent(`/api/admin/people/${encodeURIComponent(personId)}/owner-providers/${provider}`, grant
     ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(grant) }
     : { method: "DELETE" });
+}
+
+const allMembersWebPath = "/api/admin/host/member-web-access";
+
+const memberWebPath = (personId?: string) => personId ? `/api/admin/people/${encodeURIComponent(personId)}/web-access` : allMembersWebPath;
+
+export async function getMemberWebAccess(personId?: string) {
+  return MemberWebAccessSettingSchema.parse(await apiJson(memberWebPath(personId))).allowed;
+}
+
+export function setMemberWebAccess(allowed: boolean, personId?: string) {
+  return apiNoContent(memberWebPath(personId), {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ allowed }),
+  });
+}
+
+export async function getMemberWebVisits(personId: string) {
+  return MemberWebVisitsSchema.parse(await apiJson(`/api/admin/people/${encodeURIComponent(personId)}/web-visits`)).visits;
 }

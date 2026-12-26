@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	stdlog "log"
 	"net"
 	"net/http"
@@ -116,6 +117,10 @@ func main() {
 	if err != nil {
 		logger.Error("cannot listen")
 		os.Exit(1)
+	}
+	if policy.RecordVisits {
+		logger.AddHook(&VisitHook{Output: os.Stdout})
+		logger.SetOutput(io.Discard)
 	}
 	config.Listener = listener
 	smokescreen.StartWithConfig(config, nil)

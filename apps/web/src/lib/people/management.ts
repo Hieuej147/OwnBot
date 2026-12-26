@@ -5,3 +5,4 @@ export {
   listInvitations, createInvitation, revokeInvitation, getPersonAccess, changePersonAccess, getPersonSessions, revokePersonSession,
 } from "../../api/host-membership";
 export { changeHostMemberProvider, listHostMemberProviders } from "../../api/host-membership";
+export { getMemberWebAccess, getMemberWebVisits, setMemberWebAccess } from "../../api/people";

@@ -41,6 +41,7 @@ beforeEach(() => {
   answers = {
     "GET /api/auth-config": { status: 200, body: { mode: "providers", providers: [{ id: "google", name: "Google" }] } },
     "GET /api/me": { status: 200, body: { user: { id: ADMIN, email: "admin@example.com", name: null, role: "admin" } } },
+    "GET /api/admin/host/member-web-access": { status: 200, body: { allowed: false } },
     "GET /api/admin/invitations": { status: 200, body: { invitations: [] } },
     "GET /api/admin/people": {
       status: 200,
@@ -50,6 +51,7 @@ beforeEach(() => {
       status: 200,
       body: { events: [{ id: "44444444-4444-4444-8444-444444444444", type: "person.access_revoked", at, actor: { id: ADMIN, email: "admin@example.com" }, person: { id: MEMBER, email: "member@example.com" }, role: null, reason: null }] },
     },
+    [`GET /api/admin/people/${MEMBER}/web-access`]: { status: 200, body: { allowed: false } },
     [`POST /api/admin/people/${MEMBER}/revoke`]: { status: 204, body: null },
   };
 });

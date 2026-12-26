@@ -6,7 +6,7 @@ import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type A
 import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
 import {
   claimHostProviderAccountWriter, claimProviderAccountWriter, personalProviderHome, releaseProviderAccountWriter, renewProviderAccountWriter, type ProviderAccountScope, type Db, type ComputerClaim, admitBotComputerSession, bootMaintainedBotComputer, claimBotComputer, claimBotComputerForMaintenance, claimBotComputerForRemoval,
-  claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getHostOwnerId, hasSharedCliAccess, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
+  claimIdleBotComputers, finishComputerResource, getBotComputer, getAccessibleBot, getBotSandboxEgress, getMemberWebAccess, getHostOwnerId, hasSharedCliAccess, holdResourceInComputerSession, insertAuditEvent, markSessionWorkspacePending,
   recordBotComputer, releaseBotComputer, renewBotComputerMaintenance, renewBotComputerSession, startBootedBotComputerSession, touchRunningBotComputer,
   type ComputerResourceClaim, type ComputerSessionClaim,
 } from "@ownbot/db";
@@ -270,6 +270,10 @@ export function createSandboxLifecycle(options: {
       }
       if (bot.memberPrivate && run?.agentProvider && !personalHome && !run.modelGateway) throw new Error("the bot provider is unavailable");
       const egress = effectiveEgressPolicy((await getBotSandboxEgress(db, { userId: bot.userId, botId: bot.id })) ?? DEFAULT_EGRESS, options.egressCeiling);
+      const ownsBot = bot.userId === scope.userId;
+      if (ownsBot && bot.memberPrivate) egress.memberUserId = scope.userId;
+      if (ownsBot && bot.webAccess &&
+          (bot.memberPrivate ? await getMemberWebAccess(db, scope.userId) : !bot.memberEdited)) egress.mode = "open";
       const hostOwner = options.computerMode === "team" ? await getHostOwnerId(db) : undefined;
       const startingCli = "action" in source && bot.runtimeKind === "cli" && bot.provider;
       const ownerAgent = startingCli && !bot.memberPrivate && !bot.memberEdited && await options.canUseAgentProfile?.(scope.userId);
@@ -301,7 +305,7 @@ export function createSandboxLifecycle(options: {
         ...(bot.userId !== scope.userId ? { sharedWorkspace: true } : {}),
         ...(teamKey ? { teamKey, ...(teamStorage ? { teamShared: true } : {}) } : {}),
         ...(gatewayAgent ? { modelGateway: true } : {}),
-        egress: bot.webAccess && !bot.memberPrivate && !bot.memberEdited && bot.userId === scope.userId ? { ...egress, mode: "open" } : egress,
+        egress,
         ...(profile ? { profile } : {}), ...(agentProvider ? { agentProvider } : {}),
         ...(personalHome ? { personalProviderHome: personalHome } : {}),
         ...(run?.agentVersion ? { agentVersion: run.agentVersion } : {}),

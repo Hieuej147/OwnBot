@@ -139,6 +139,8 @@ Read each test’s prerequisites before enabling it. Use local images built for 
 | [Provider configuration](../packages/testkit/src/provider-config.docker.test.ts) | `VERIFY_PROVIDER_CONFIG=1` with a built computer image. |
 | [Provider download](../packages/testkit/src/provider-install.docker.test.ts) | `VERIFY_PROVIDER_DOWNLOAD=1` with the built computer image ID. This check downloads pinned provider releases. |
 
+The egress suite also checks that revoking a member’s Web access grant closes a running computer. Set `VERIFY_MEMBER_WEB_ACCESS=1` and `VERIFY_DATABASE=1` alongside the egress flags, configure the guarded Postgres test database, and [install the host firewall](computers.md#install-the-host-firewall).
+
 The computer image, sandbox, egress, and screen tests create computers on `runc`. Set `SANDBOX_TEST_RUNTIME=runsc` to run them on gVisor after [registering it with Docker](computers.md#gvisor-runtime).
 
 After building the computer image, run the image verification with its local ID.

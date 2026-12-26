@@ -22,6 +22,7 @@ export const SandboxEgressSchema = z
     /** Whether this server runs a sandbox at all (SANDBOX_PROVIDER is not none). */
     available: z.boolean(),
     webAccess: z.boolean(),
+    maySetWebAccess: z.boolean().optional(),
     enabled: z.boolean(),
     hosts: z.array(z.string()),
     revision: z.number().int().min(1),
@@ -57,3 +58,12 @@ export function parseEgressCeiling(raw: string | undefined): ReadonlySet<string>
 export const DEFAULT_EGRESS = { enabled: false, hosts: [] as string[], revision: 1 } as const;
 
 export const SandboxEgressResponseSchema = z.object({ egress: SandboxEgressSchema });
+
+export const MemberWebAccessSettingSchema = z.object({ allowed: z.boolean() }).strict();
+export const MEMBER_WEB_VISITS_LIMIT = 100;
+export const MemberWebVisitSchema = z.object({
+  host: z.string().max(253).refine((host) => !egressHostProblem(host) || z.string().ip({ version: "v4" }).safeParse(host).success),
+  at: z.string().datetime(),
+}).strict();
+export type MemberWebVisit = z.infer<typeof MemberWebVisitSchema>;
+export const MemberWebVisitsSchema = z.object({ visits: z.array(MemberWebVisitSchema).max(MEMBER_WEB_VISITS_LIMIT) }).strict();

@@ -1,3 +1,4 @@
+import { SandboxEgressResponseSchema } from "@ownbot/contracts";
 import { BotIdSchema, BotResponseSchema, BotsResponseSchema, ProviderModelsSchema, ProviderSettingsSchema, WorkspaceProvidersSchema,
   RemoteAgentTestResultSchema, SecretResponseSchema, type BotOverview, type CreateBotBody, type ProviderId, type RemoteAgentTestBody,
   type UpdateBotBody } from "@ownbot/contracts";
@@ -50,3 +51,9 @@ export async function saveAgentKey(request: HostRequest, key: { id: string } | {
     : await hostJson(request, "/api/secrets", SecretResponseSchema, jsonInit("POST", { name: key.name, value }));
   return secret.id;
 }
+
+const networkPath = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/sandbox/egress`;
+export const getSandboxEgress = (request: HostRequest, botId: string, signal?: AbortSignal) =>
+  hostJson(request, networkPath(botId), SandboxEgressResponseSchema, signal ? { signal } : undefined);
+export const setSandboxWebAccess = (request: HostRequest, botId: string, webAccess: boolean) =>
+  hostJson(request, networkPath(botId), SandboxEgressResponseSchema, jsonInit("PATCH", { webAccess }));

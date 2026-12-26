@@ -1,10 +1,10 @@
 import { DEFAULT_EGRESS, type SandboxEgress, type SandboxEgressBody, effectiveEgressPolicy, splitByCeiling } from "@ownbot/contracts";
-import { type BotSandboxEgressRow, type Db, getBotForUser, getBotSandboxEgress, putBotSandboxEgress, putBotWebAccess } from "@ownbot/db";
+import { type BotSandboxEgressRow, type Db, getBotForUser, getBotSandboxEgress, getMemberWebAccess, putBotSandboxEgress, putBotWebAccess } from "@ownbot/db";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { AuthRequestError } from "../auth/errors.ts";
 
-export type SandboxEgressErrorCode = "not_found" | "bot_archived" | "sandbox_stop_failed";
+export type SandboxEgressErrorCode = "not_found" | "bot_archived" | "sandbox_stop_failed" | "web_visits_unavailable";
 
 /** A refusal of the sandbox network API; http/errors answers it. not_found covers another user's bot too. */
 export class SandboxEgressError extends Error {
@@ -20,7 +20,7 @@ export interface SandboxEgressServiceDeps {
   ceiling: ReadonlySet<string>;
   /** Whether this server runs a sandbox (SANDBOX_PROVIDER is not none). */
   available: boolean;
-  /** The sandbox lifecycle, when the sandbox is on: removes a bot's computer when its policy changes. */
+  /** Removes a bot’s computer when its network policy changes. */
   sandbox?: Pick<SandboxLifecycle, "removeNow">;
 }
 
@@ -32,11 +32,12 @@ export type SandboxEgressService = ReturnType<typeof createSandboxEgressService>
  * (any other bot id is not_found); the model never can. A change bumps the revision and is audited.
  */
 export function createSandboxEgressService({ db, ceiling, available, sandbox }: SandboxEgressServiceDeps) {
-  const view = (row: Pick<BotSandboxEgressRow, "enabled" | "hosts" | "revision"> & { updatedAt: Date | null }, webAccess: boolean): SandboxEgress => {
+  const view = (row: Pick<BotSandboxEgressRow, "enabled" | "hosts" | "revision"> & { updatedAt: Date | null }, webAccess: boolean, maySetWebAccess?: boolean): SandboxEgress => {
     const { allowed, blocked } = splitByCeiling(row.hosts, ceiling);
     return {
       available,
-      webAccess,
+      webAccess: maySetWebAccess === false ? false : webAccess,
+      ...(maySetWebAccess === undefined ? {} : { maySetWebAccess }),
       enabled: row.enabled,
       hosts: [...row.hosts],
       revision: row.revision,
@@ -52,6 +53,9 @@ export function createSandboxEgressService({ db, ceiling, available, sandbox }: 
     return bot;
   };
 
+  const maySet = (bot: Awaited<ReturnType<typeof requireOwned>>) =>
+    bot.memberPrivate ? getMemberWebAccess(db, bot.userId) : undefined;
+
   return {
     /** Before a body is read: another user's bot is not_found whatever the body says. */
     requireOwned,
@@ -59,12 +63,12 @@ export function createSandboxEgressService({ db, ceiling, available, sandbox }: 
     async get(userId: string, botId: string): Promise<SandboxEgress> {
       const bot = await requireOwned(userId, botId);
       const row = await getBotSandboxEgress(db, { userId, botId });
-      return view(row ?? { ...DEFAULT_EGRESS, updatedAt: null }, bot.webAccess);
+      return view(row ?? { ...DEFAULT_EGRESS, updatedAt: null }, bot.webAccess, await maySet(bot));
     },
 
     async setWebAccess(userId: string, botId: string, webAccess: boolean): Promise<SandboxEgress> {
-      if (webAccess && (await requireOwned(userId, botId)).memberPrivate) throw new AuthRequestError("forbidden");
       const result = await putBotWebAccess(db, { userId, botId, webAccess });
+      if (result.status === "forbidden") throw new AuthRequestError("forbidden");
       if (result.status !== "saved") throw new SandboxEgressError(result.status);
       if (result.generation !== undefined && sandbox) {
         const removed = await sandbox.removeNow({ userId, botId, revokeGeneration: result.generation }).catch(() => "failed");
@@ -72,7 +76,7 @@ export function createSandboxEgressService({ db, ceiling, available, sandbox }: 
       }
       const bot = await requireOwned(userId, botId);
       const row = await getBotSandboxEgress(db, { userId, botId });
-      return view(row ?? { ...DEFAULT_EGRESS, updatedAt: null }, bot.webAccess);
+      return view(row ?? { ...DEFAULT_EGRESS, updatedAt: null }, bot.webAccess, await maySet(bot));
     },
 
     async put(userId: string, botId: string, body: SandboxEgressBody): Promise<SandboxEgress> {
@@ -91,7 +95,8 @@ export function createSandboxEgressService({ db, ceiling, available, sandbox }: 
           });
         }
       }
-      return view(result.row, (await requireOwned(userId, botId)).webAccess);
+      const bot = await requireOwned(userId, botId);
+      return view(result.row, bot.webAccess, await maySet(bot));
     },
   };
 }

@@ -39,6 +39,10 @@ export function describeAuthEvent(event: AuthEvent): string {
       return `${who(event.actor)} granted owner provider access to ${who(event.person)}`;
     case "person.owner_provider_revoked":
       return `${who(event.actor)} revoked owner provider access for ${who(event.person)}`;
+    case "person.web_access_granted":
+      return `${who(event.actor)} allowed ${event.person ? who(event.person) : "all members"} to turn on Web access`;
+    case "person.web_access_revoked":
+      return `${who(event.actor)} revoked Web access permission for ${event.person ? who(event.person) : "all members"}`;
     case "person.mcp_access_changed":
       return `${who(event.actor)} changed MCP access for ${who(event.person)}`;
     case "session.revoked":

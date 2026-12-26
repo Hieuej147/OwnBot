@@ -257,6 +257,11 @@ export function createComputerService(options: {
   const ensure = async (botId: string, request: EnsureRequest, desktopBoot: DesktopBoot, team?: TeamWorkspace): Promise<EnsureResponse> => {
     const ensureStart = performance.now();
     const desktop = desktopBoot !== "off";
+    const memberUserId = request.egress.memberUserId;
+    if (memberUserId && (request.sharedWorkspace || request.ownerKey !== computerOwnerKey(config.deployment, memberUserId, botId))) {
+      throw new SupervisorError("conflict");
+    }
+    const memberWeb = Boolean(memberUserId && request.egress.mode === "open");
     const names = resourceNames(config, botId, request.sharedWorkspace ? request.ownerKey : undefined);
     if (request.generation <= (revokedGenerations.get(`${request.ownerKey}:${botId}`) ?? 0)) throw new SupervisorError("conflict");
     await checkMaintenanceFence(botId, request);
@@ -281,10 +286,13 @@ export function createComputerService(options: {
     const protectRuntime = request.join || runningActivity?.active;
     const runningGateway = running?.labels[LABEL.modelGateway] === "true";
     const modelGateway = request.modelGateway === true || Boolean(protectRuntime && runningGateway && !request.profile);
+    const webAccess = !modelGateway && !memberWeb && request.egress.mode === "open";
+    const proxyOutbound = memberWeb || (!webAccess && !modelGateway);
     if (protectRuntime && running && (
       runningGateway !== modelGateway ||
       running.labels[LABEL.workspace] !== names.volume || running.labels[LABEL.image] !== config.image ||
-      running.labels[LABEL.webAccess] !== String(!modelGateway && request.egress.mode === "open") ||
+      running.labels[LABEL.webAccess] !== String(webAccess) ||
+      (existingProxy?.labels[LABEL.webAccess] === "true") !== memberWeb ||
       running.labels[LABEL.teamWorkspace] !== team?.sharedVolume
     )) throw new SupervisorError("busy");
     if (protectRuntime && (!sameGeneration || !running)) throw new SupervisorError("busy");
@@ -343,7 +351,6 @@ export function createComputerService(options: {
       await engine.removeContainer(names.container);
       await engine.removeContainer(names.proxy);
     };
-    const webAccess = !modelGateway && request.egress.mode === "open";
     const bridgeName = webAccess ? names.routedBridge : names.internalBridge;
     await ensureNetwork(names.network, ownerLabels(config, request.ownerKey, botId, "network"), !webAccess, bridgeName, removeAttached);
     if (webAccess && !(await engine.verifyWebAccessFirewall(names.network, bridgeName, config.image).catch(() => false))) {
@@ -354,7 +361,7 @@ export function createComputerService(options: {
     }
     const outboundLabels = ownerLabels(config, request.ownerKey, botId, "outbound");
     let detachedProxy = false;
-    if (webAccess || modelGateway) {
+    if (!proxyOutbound) {
       const previousOutbound = await engine.inspectNetwork(names.outbound);
       if (previousOutbound && labelsMatch(previousOutbound.labels, outboundLabels)) {
         if (modelGateway && existingProxy) {
@@ -364,15 +371,23 @@ export function createComputerService(options: {
         await engine.removeNetwork(names.outbound);
       }
     } else {
-      await ensureNetwork(names.outbound, outboundLabels, false, names.outboundBridge, removeAttached);
+      // Member computers stay internal. Only their validating proxy uses the firewalled routed bridge.
+      const outboundBridge = memberWeb ? names.routedBridge : names.outboundBridge;
+      await ensureNetwork(names.outbound, outboundLabels, false, outboundBridge, removeAttached);
+      if (memberWeb && !(await engine.verifyWebAccessFirewall(names.outbound, outboundBridge, config.image).catch(() => false))) {
+        await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
+        await engine.removeNetwork(names.outbound).catch(() => {});
+        await cleanSnapshotVolumes(request.ownerKey, botId);
+        throw new SupervisorError("egress_firewall_required");
+      }
     }
 
     // The proxy first: kept only when it is this generation's, enforces this exact policy and runs.
     // An agent computer also reaches its provider's own hosts, whatever the bot's policy. Through the
     // model gateway it needs none: its CLI holds only placeholder credentials and talks over the relay.
-    const egress = webAccess ? { ...request.egress, hosts: [] }
+    const egress = webAccess || memberWeb ? { ...request.egress, hosts: [] }
       : release && !modelGateway ? { ...request.egress, hosts: [...new Set([...request.egress.hosts, ...release.hosts])].sort() }
-      : request.egress;
+      : modelGateway && memberUserId ? { ...request.egress, hosts: [] } : request.egress;
     const proxy = proxySpec(config, request.ownerKey, botId, request.generation, egress, names);
     const currentProxy = replaced || detachedProxy ? null : existingProxy;
     const key = `${request.ownerKey}:${botId}`;
@@ -387,9 +402,9 @@ export function createComputerService(options: {
     const proxyKept =
       currentProxy !== null &&
       currentProxy.running &&
-      (!modelGateway || Object.keys(currentProxy.networks).every((name) => name === names.network)) &&
+      (proxyOutbound || Object.keys(currentProxy.networks).every((name) => name === names.network)) &&
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
-      ((!modelGateway && staleEgress) || currentProxy.labels[LABEL.egress] === proxy.policyHash);
+      ((!memberUserId && !modelGateway && staleEgress) || currentProxy.labels[LABEL.egress] === proxy.policyHash);
     let proxyMs = 0;
     let proxyAddress = proxyKept ? currentProxy.networks[names.network] : undefined;
     if (!proxyKept) {
@@ -397,11 +412,11 @@ export function createComputerService(options: {
       if (currentProxy) await engine.removeContainer(names.proxy);
       const proxyStart = performance.now();
       await engine.createContainer(proxy);
-      if (!webAccess && !modelGateway) await engine.connectNetwork(names.outbound, names.proxy);
+      if (proxyOutbound) await engine.connectNetwork(names.outbound, names.proxy);
       await engine.startContainer(names.proxy);
       const started = await engine.inspectContainer(names.proxy);
       const address = started?.networks[names.network];
-      if (!started?.running || !address || (modelGateway && Object.keys(started.networks).some((name) => name !== names.network)) ||
+      if (!started?.running || !address || (!proxyOutbound && Object.keys(started.networks).some((name) => name !== names.network)) ||
           !(await proxyReady(address, SANDBOX_EGRESS_PROXY_PORT, AbortSignal.timeout(PROXY_READY_TIMEOUT_MS)))) {
         await engine.removeContainer(names.proxy);
         throw new SupervisorError("unavailable");

@@ -212,6 +212,7 @@ export const MEMBER_ROUTES: ReadonlySet<string> = new Set([
   "POST /api/voice/:botId/transcribe",
   "PUT /api/artifacts/uploads/:botId/:uploadId",
   "PUT /api/bots/:botId/connection-grants/:connectionId",
+  "PATCH /api/bots/:botId/sandbox/egress",
   "PUT /api/bots/:botId/sandbox/egress",
   "PUT /api/bots/:botId/sandbox/website-logins/:loginId",
   "PUT /api/bots/:botId/skills/:skillId",
