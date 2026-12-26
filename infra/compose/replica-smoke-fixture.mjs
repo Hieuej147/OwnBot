@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 
 const pending = new Map();
 
+// Listen on both stacks: Docker DNS returns the bridge IPv6 address first, and the guarded client pins it.
 createServer(async (request, response) => {
   if (request.url === "/pending") {
     response.end(String(pending.size));
@@ -35,4 +36,4 @@ createServer(async (request, response) => {
   );
   pending.set(finish, request.socket.remoteAddress);
   response.once("close", () => pending.delete(finish));
-}).listen(8090, "0.0.0.0");
+}).listen(8090, "::");

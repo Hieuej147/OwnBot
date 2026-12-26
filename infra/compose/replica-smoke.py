@@ -172,7 +172,9 @@ def prove(target):
     try:
         target.run(*UP, "--wait-timeout", "240", failure="Replica smoke stack did not become healthy.")
         def edge_context():
-            root = target.run("exec", "-T", "caddy", "cat", "/data/caddy/pki/authorities/local/root.crt",
+            # The launcher drops to the Caddy user, but exec starts as root without capabilities.
+            root = target.run("exec", "-T", "--user", "10001:10001", "caddy", "cat",
+                              "/data/caddy/pki/authorities/local/root.crt",
                               failure="Could not load the disposable edge's TLS trust root.")
             return ssl.create_default_context(cadata=root)
 
