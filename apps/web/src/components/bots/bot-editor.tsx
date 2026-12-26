@@ -5,6 +5,7 @@ import {
   BOT_NAME_MAX_LENGTH,
   BOT_TITLE_MAX_LENGTH,
 } from "@ownbot/contracts";
+import { workspaceBotProviderIds } from "@ownbot/client-core";
 import type { BotInput, BotPatch, BotRecord, NewBotInput } from "../../lib/bots/types";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -121,13 +122,15 @@ export default function BotEditor(props: BotEditorProps) {
   const [error, setError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const workspaceCatalog = member || props.privateWorkspace === true;
+  const runtimeLocked = !creating && member && bot?.workspaceOwned !== true;
   const providerSettings = useProviderSettings(creating && !workspaceCatalog);
-  const workspaceProviders = useWorkspaceProviders(creating && workspaceCatalog);
+  const workspaceProviders = useWorkspaceProviders(workspaceCatalog && runtimeKind === "cli" && !runtimeLocked && (!section || section === "runtime"));
+  const workspaceIds = workspaceProviders.data ? workspaceBotProviderIds(workspaceProviders.data) : [];
   const skillLibrary = useSkills(creating);
   const choice = !creating ? undefined : workspaceCatalog
-    ? { known: true, ids: workspaceProviders.data?.map(({ id }) => id) ?? [] }
+    ? { known: true, ids: workspaceIds }
     : creatableProviders(providerSettings.data?.providers);
-  const providerOptions = choice ? choice.ids : ProviderIdSchema.options;
+  const providerOptions = workspaceCatalog ? workspaceIds : choice?.ids ?? ProviderIdSchema.options;
   const firstReady = choice?.known ? choice.ids[0] : undefined;
   // Select the first provider from the active catalog.
   useEffect(() => {
@@ -137,7 +140,6 @@ export default function BotEditor(props: BotEditorProps) {
   const testedAddress = useRef(endpointUrl);
   testedAddress.current = endpointUrl;
   const remote = runtimeKind === "agui_remote";
-  const runtimeLocked = !creating && member && bot?.workspaceOwned !== true;
   // A saved key follows the bot only while the address stays on the origin it was saved for.
   const sameOrigin = savedRuntime !== null && originOf(endpointUrl) === originOf(savedRuntime.endpointUrl);
   const keptSecret = savedSecretId && sameOrigin ? { secretId: savedSecretId, secretHeader: secretHeader.trim() } : null;
@@ -160,6 +162,9 @@ export default function BotEditor(props: BotEditorProps) {
   // What the server held when the form opened or last saved; not the live `bot`, which a poll may
   // refresh with another tab's save that this form has not shown.
   const [base, setBase] = useState(() => (bot ? storedFields(bot) : fields));
+  const currentProvider = workspaceCatalog ? (!creating && base.runtime.kind === "cli" ? base.runtime.provider : null) : provider;
+  const retainedProvider = currentProvider && !providerOptions.includes(currentProvider) ? currentProvider : null;
+  const selectedProvider = provider && (providerOptions.includes(provider) || provider === retainedProvider) ? provider : "";
   const changed = changedFields(base, fields);
   // A catalog can stop advertising a saved model or effort. Preserve the stored value until
   // the user changes the model, effort, or provider.
@@ -300,7 +305,7 @@ export default function BotEditor(props: BotEditorProps) {
           ) : null}
         </div>
       ) : runtimeKind === "cli" && !runtimeLocked && <Field label="Provider" htmlFor={`${id}-provider`}>
-        <Select id={`${id}-provider`} value={provider ?? ""}
+        <Select id={`${id}-provider`} value={selectedProvider}
           aria-describedby={provider && PROVIDER_NATIVE_APPROVALS[provider] !== "enforced" ? `${id}-provider-approvals` : undefined}
           onChange={(event) => {
             setProvider(ProviderIdSchema.parse(event.target.value));
@@ -310,7 +315,9 @@ export default function BotEditor(props: BotEditorProps) {
             }
           }}>
           <option value="" disabled>Choose a provider</option>
-          {provider && !providerOptions.includes(provider) && <option value={provider}>{PROVIDER_NAMES[provider]}</option>}
+          {retainedProvider && <option value={retainedProvider}>
+            {PROVIDER_NAMES[retainedProvider]}{workspaceCatalog && workspaceProviders.data ? " (unavailable)" : ""}
+          </option>}
           {providerOptions.map((option) => <option key={option} value={option}>{PROVIDER_NAMES[option]}</option>)}
         </Select>
         {provider === null && <p className="text-xs text-muted-foreground">Choose a provider to run this bot.</p>}

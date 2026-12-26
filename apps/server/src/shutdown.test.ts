@@ -1,8 +1,30 @@
 import { once } from "node:events";
 import { createServer, get, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { expect, test } from "vitest";
-import { shutdownServer } from "./shutdown.ts";
+import { expect, test, vi } from "vitest";
+import { createApiDrain, shutdownServer } from "./shutdown.ts";
+
+test("readiness fails before the API stops accepting requests", async () => {
+  vi.useFakeTimers();
+  try {
+    const health = new Request("http://localhost/health");
+    const write = new Request("http://localhost/api/bots", { method: "POST" });
+    const drain = createApiDrain(() => new Response(null, { status: 204 }), () => true);
+    expect((await drain.fetch(health)).status).toBe(204);
+
+    const withdrawn = drain.stopAccepting(4_000);
+    expect(drain.stopAccepting(4_000)).toBeUndefined();
+    expect((await drain.fetch(health)).status).toBe(503);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect((await drain.fetch(write)).status).toBe(204);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await withdrawn;
+    expect((await drain.fetch(write)).status).toBe(503);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 async function openStream() {
   let stream!: ServerResponse;

@@ -1,4 +1,10 @@
-import type { ProviderId, ProviderSetting } from "@ownbot/contracts";
+import type { ProviderId, ProviderSetting, WorkspaceProvider } from "@ownbot/contracts";
+
+/** Use the resolved access reported by the host for workspace bot choices. */
+export function workspaceBotProviderIds(providers: readonly WorkspaceProvider[]): ProviderId[] {
+  return providers.filter(({ access }) => access === "host" || access === "shared" || access === "own_sign_in" ||
+    access === "owner_subscription" || access === "owner_api_key").map(({ id }) => id);
+}
 
 const providerOrder: readonly ProviderId[] = [
   "codex", "claude", "grok", "opencode", "antigravity", "cursor", "cline", "pi", "muse",

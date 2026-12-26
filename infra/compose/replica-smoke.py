@@ -178,18 +178,18 @@ def prove(target):
                               failure="Could not load the disposable edge's TLS trust root.")
             return ssl.create_default_context(cadata=root)
 
-        def edge_ready():
+        def edge_ready(context, method="GET"):
             try:
-                with_connection = HTTPSConnection("localhost", PORT, context=edge_context(), timeout=3)
+                with_connection = HTTPSConnection("localhost", PORT, context=context, timeout=4)
                 try:
-                    with_connection.request("GET", "/health", headers={"Host": "localhost"})
+                    with_connection.request(method, "/health", headers={"Host": "localhost"})
                     return with_connection.getresponse().status == 200
                 finally:
                     with_connection.close()
             except OSError:
                 return False
 
-        wait_for(edge_ready, 30, "The test edge did not become healthy.")
+        wait_for(lambda: edge_ready(edge_context()), 30, "The test edge did not become healthy.")
         context = edge_context()
         token, bot = seed(target)
         old_api, old_worker = (rolling.containers(target, role) for role in rolling.APP_ROLES)
@@ -207,6 +207,9 @@ def prove(target):
                 update = executor.submit(rolling.replace_replicas, target, "api", services["api"], 3)
                 try:
                     wait_for(lambda: draining_api(target, old_api), 45, "The first API never entered its drain.")
+                    for method in ("GET", "HEAD"):
+                        if not edge_ready(context, method):
+                            raise ProofError(f"The edge did not serve {method} /health during the API drain.")
                 finally:
                     fixture(target, "/release", "POST")
                 for run in runs:

@@ -2,6 +2,7 @@ import { SandboxEgressResponseSchema } from "@ownbot/contracts";
 import { BotIdSchema, BotResponseSchema, BotsResponseSchema, ProviderModelsSchema, ProviderSettingsSchema, WorkspaceProvidersSchema,
   RemoteAgentTestResultSchema, SecretResponseSchema, type BotOverview, type CreateBotBody, type ProviderId, type RemoteAgentTestBody,
   type UpdateBotBody } from "@ownbot/contracts";
+import { workspaceBotProviderIds } from "@ownbot/client-core";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
 
@@ -26,11 +27,14 @@ export function archiveBot(request: HostRequest, id: string) {
 }
 
 /**
- * The providers a new bot can use. A host without a provider service reports every provider as
+ * The providers a workspace bot can use. An owner host without a provider service reports every provider as
  * unavailable, so it cannot say which ones work and all of them are offered.
  */
 export async function listBotProviders(request: HostRequest, workspace: boolean, signal: AbortSignal): Promise<ProviderId[]> {
-  if (workspace) return (await hostJson(request, "/api/me/providers", WorkspaceProvidersSchema, { signal })).providers.map(({ id }) => id);
+  if (workspace) {
+    const { providers } = await hostJson(request, "/api/me/providers", WorkspaceProvidersSchema, { signal });
+    return workspaceBotProviderIds(providers);
+  }
   const { providers } = await hostJson(request, "/api/provider-settings", ProviderSettingsSchema, { signal });
   const known = providers.some(({ status }) => status !== "unavailable");
   return providers.filter(({ status }) => !known || status === "ready").map(({ id }) => id);

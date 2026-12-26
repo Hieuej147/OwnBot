@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from deployment import HERE, ProofError
+from deployment import HERE, PRODUCTION, ProofError, Target
 
 sys.path.insert(0, str(HERE.parent / "updater"))
 import rolling
@@ -40,6 +40,28 @@ class ReplicaComposeTests(unittest.TestCase):
         for role in rolling.APP_ROLES:
             self.assertIn("supervisor_socket:/run/ownbot-supervisor:ro", overlay[role]["volumes"])
             self.assertIn("model_gateway_socket:/run/ownbot-model:ro", overlay[role]["volumes"])
+
+    def test_bridge_retries_safe_requests_without_ejecting_on_api_errors(self):
+        edge = (HERE / "Caddyfile.upstream.bridge").read_text()
+        self.assertRegex(edge, r"lb_retries [1-9]\d*")
+        self.assertRegex(edge, r"lb_try_duration [1-9]\d*s")
+        self.assertIn("lb_retry_match method GET HEAD", edge)
+        # The API answers 503 for domain errors such as an unavailable screen or connector. A
+        # status-based passive check would eject a healthy replica, the only one on 1+1 installs.
+        # A draining replica leaves through its failing health probe before it closes instead.
+        self.assertNotIn("unhealthy_status", edge)
+        self.assertNotIn("rp.status_code", edge)
+        self.assertIn("stream_close_delay 60s", edge)
+
+    def test_fresh_target_rejects_existing_wal_spool_volumes(self):
+        target = Target("ownbot-staging", HERE / "unused")
+        for project in (target.project, PRODUCTION):
+            with self.subTest(project=project), patch.object(target, "resources", return_value=False), \
+                    patch.object(target, "volume_names", return_value={f"{project}_wal_spool"}), \
+                    patch("deployment.command") as command:
+                with self.assertRaisesRegex(ProofError, "A destination or production volume already exists"):
+                    target.check_fresh((443,))
+                command.assert_not_called()
 
 
 class RollingUpdaterTests(unittest.TestCase):

@@ -1,9 +1,9 @@
 import { BOT_DESCRIPTION_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH, BOT_NAME_MAX_LENGTH, BOT_TITLE_MAX_LENGTH, BusyMessageModeSchema, CLI_APPROVAL_LIMIT,
-  PROVIDER_NAMES, PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId, type RemoteAgentIdentity } from "@ownbot/contracts";
+  PROVIDER_NATIVE_APPROVALS, ProviderIdSchema, ThinkingLevelSchema, type ProviderId, type RemoteAgentIdentity } from "@ownbot/contracts";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { testRemoteAgent } from "../../lib/bots/api";
-import { agentProblem, type BotForm } from "../../lib/bots/form";
+import { agentProblem, botProviderOptions, type BotForm } from "../../lib/bots/form";
 import { useBotProviders, useMember, useModels, useRefreshModels } from "../../lib/bots/queries";
 import { useSession } from "../../lib/session/session";
 import { useRole } from "../../lib/settings/queries";
@@ -28,10 +28,11 @@ export function InstructionFields({ form, disabled, update, lines }: FieldsProps
     maxLength={BOT_INSTRUCTIONS_MAX_LENGTH} onChangeText={(instructions) => update({ instructions })} />;
 }
 
-export function RuntimeFields({ form, disabled, update, creating, locked, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
+export function RuntimeFields({ form, disabled, update, creating, locked, savedProvider, botId, keyText, setKeyText, keySaved, onIdentity }: FieldsProps & {
   creating: boolean;
   /** The runtime of a granted bot is controlled by its owner. */
   locked: boolean;
+  savedProvider?: ProviderId | null;
   botId?: string; keyText: string; setKeyText: (value: string) => void; keySaved: boolean;
   onIdentity?: ((identity: RemoteAgentIdentity, address: string) => void) | undefined;
 }) {
@@ -42,8 +43,9 @@ export function RuntimeFields({ form, disabled, update, creating, locked, botId,
   const models = useModels(provider);
   const refresh = useRefreshModels();
   const remote = form.kind === "agui_remote";
-  const offered = creating ? providers.data ?? [] : ProviderIdSchema.options;
-  const listed = form.provider && !offered.includes(form.provider) ? [form.provider, ...offered] : offered;
+  const offered = creating || !owner ? providers.data ?? [] : ProviderIdSchema.options;
+  const listed = botProviderOptions(offered, owner ? provider : savedProvider ?? null, !owner && providers.data !== undefined);
+  const selectedProvider = listed.some(({ value }) => value === provider) ? provider ?? "" : "";
   const model = models.data?.find((entry) => form.modelId ? entry.id === form.modelId : entry.isDefault);
   const efforts = models.data?.length ? model?.efforts ?? [] : ThinkingLevelSchema.options;
   // A catalog can stop listing a saved level. Keep showing it until the person changes it.
@@ -59,9 +61,9 @@ export function RuntimeFields({ form, disabled, update, creating, locked, botId,
       options={[{ value: "cli", label: "Provider CLI" }, { value: "agui_remote", label: "External AG-UI agent" }]} />}
     {remote ? !locked && !member && <RemoteFields form={form} disabled={disabled} update={update} botId={botId}
       keyText={keyText} setKeyText={setKeyText} keySaved={keySaved} onIdentity={creating ? onIdentity : undefined} /> : <>
-      {!locked && <SelectField label="Provider" testID="bot-provider" value={form.provider ?? ""} disabled={disabled || (creating && !providers.data?.length)}
-        options={listed.map((id) => ({ value: id as ProviderId | "", label: PROVIDER_NAMES[id] }))}
-        error={creating && providers.isError ? "Could not load providers. Check your connection." : undefined}
+      {!locked && <SelectField label="Provider" testID="bot-provider" value={selectedProvider} disabled={disabled || (creating && !providers.data?.length)}
+        options={listed}
+        error={(creating || !owner) && providers.isError ? "Could not load providers. Check your connection." : undefined}
         note={creating && providers.data?.length === 0
           ? "No provider is available."
           : form.provider && PROVIDER_NATIVE_APPROVALS[form.provider] !== "enforced" ? CLI_APPROVAL_LIMIT : undefined}

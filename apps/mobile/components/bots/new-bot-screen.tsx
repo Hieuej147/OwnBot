@@ -8,6 +8,7 @@ import { useBotProviders, useBotsChanged } from "../../lib/bots/queries";
 import { withStoredKey } from "../../lib/bots/save";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
+import { useRole } from "../../lib/settings/queries";
 import { Disclosure } from "../content/primitives";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
@@ -21,6 +22,7 @@ export function NewBotScreen() {
 
 function NewBot() {
   const router = useRouter();
+  const owner = useRole() === "owner";
   const { request } = useSession();
   const changed = useBotsChanged();
   const [blank] = useState(() => botForm());
@@ -30,8 +32,9 @@ function NewBot() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   // A new bot starts on the first ready provider.
-  const first = useBotProviders(draft.kind === "cli").data?.[0] ?? null;
-  const form = draft.provider ? draft : { ...draft, provider: first };
+  const providers = useBotProviders(draft.kind === "cli").data;
+  const provider = draft.provider ?? providers?.[0] ?? null;
+  const form = { ...draft, provider: owner || (provider && providers?.includes(provider)) ? provider : null };
   const update = (change: Partial<BotForm>) => setDraft((current) => ({ ...current, ...change }));
 
   async function save() {

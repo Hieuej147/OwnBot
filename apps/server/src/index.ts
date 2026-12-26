@@ -14,7 +14,7 @@ import { env } from "@ownbot/runner/env.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { createDbSecretRecords } from "@ownbot/runner/services/secrets.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
-import { shutdownServer } from "./shutdown.ts";
+import { API_HEALTH_WITHDRAWAL_MS, createApiDrain, shutdownServer } from "./shutdown.ts";
 import { computerUpgradeAuth, createComputerSockets } from "./http/user-computer-socket.ts";
 import { readComputerForwarding } from "./http/user-computer-forwarding.ts";
 import { createScreenProxy, readScreenListener } from "./http/screen-proxy.ts";
@@ -123,9 +123,9 @@ async function listenServer(
   const bindAddress = hostname ?? process.env.OWNBOT_API_BIND ?? (process.env.NODE_ENV === "production" ? "127.0.0.1" : undefined);
   if (screen && listener) screen.server.listen(listener.port, process.env.OWNBOT_API_BIND ?? "127.0.0.1", () => logEvent({ event: "server.screen_listening", port: listener.port }));
 
-  let stopping = false;
+  const drain = createApiDrain((request) => app.fetch(request), () => presence.valid());
   const server = serve({
-    fetch: (request) => !stopping && presence.valid() ? app.fetch(request) : new Response(null, { status: 503 }),
+    fetch: drain.fetch,
     port: env.port, hostname: bindAddress,
   }, (info) => {
     logEvent({ event: "server.listening", port: info.port });
@@ -135,13 +135,16 @@ async function listenServer(
     publicUrl ? new URL(publicUrl).origin : undefined, computerUpgradeAuth(handle.db, auth, publicUrl));
 
   const closeMetrics = startMetricsServer("api", metricsPort, () => collectApiMetrics(handle.db));
-  const drainMs = process.env.OWNBOT_API_BIND ? 60_000 : 0;
+  const behindBridge = Boolean(process.env.OWNBOT_API_BIND);
+  const drainMs = behindBridge ? 60_000 : 0;
   const shutdown = (): void => {
-    if (stopping) return;
-    stopping = true;
-    closeComputerSockets();
     const exitCode = presence.valid() ? 0 : 1;
-    void Promise.allSettled([deviceRevocations.unlisten(), screen?.close(), shutdownServer({ server, drainMs }), closeMetrics?.()])
+    const withdrawn = drain.stopAccepting(behindBridge && exitCode === 0 ? API_HEALTH_WITHDRAWAL_MS : 0);
+    if (!withdrawn) return;
+    void withdrawn.then(() => {
+      closeComputerSockets();
+      return Promise.allSettled([deviceRevocations.unlisten(), screen?.close(), shutdownServer({ server, drainMs }), closeMetrics?.()]);
+    })
       .then(() => presence.stop())
       .finally(() => handle.close())
       .finally(() => process.exit(exitCode));

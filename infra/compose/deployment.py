@@ -106,7 +106,7 @@ class Target(Compose):
         existing = self.volume_names("Could not inspect staging volumes.")
         reserved = {f"{project}_{volume}" for project in (self.project, PRODUCTION)
                     for volume in ("postgres", "artifacts", "caddy_data", "supervisor_state", "garage_data",
-                                   "supervisor_socket", "model_gateway_socket")}
+                                   "supervisor_socket", "model_gateway_socket", "wal_spool")}
         if existing.intersection(reserved):
             raise ProofError("A destination or production volume already exists.")
         networks = command((*DOCKER, "network", "ls", "--format", "{{.Name}}"),

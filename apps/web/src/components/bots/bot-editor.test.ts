@@ -1,19 +1,21 @@
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ProviderModels } from "@ownbot/contracts";
+import type { ProviderModels, WorkspaceProvider } from "@ownbot/contracts";
 import { alerts, button, click, field, mount, settled, submit, type, type Mounted } from "./connectors/test-dom";
 import BotEditor from "./bot-editor";
 import type { BotRecord } from "../../api/bots";
 
-const { useProviderModels, useProviderSettings } = vi.hoisted(() => ({
+const { useProviderModels, useProviderSettings, useWorkspaceProviders } = vi.hoisted(() => ({
   useProviderModels: vi.fn<(id: string | null) => { data?: ProviderModels; isPending: boolean; isError: boolean }>(),
   useProviderSettings: vi.fn<(enabled?: boolean) => { data?: { providers: Array<{ id: string; status: string }> } }>(),
+  useWorkspaceProviders: vi.fn<(enabled: boolean) => { data?: WorkspaceProvider[] }>(),
 }));
-vi.mock("../../lib/providers/queries", () => ({ useProviderModels, useProviderSettings, useWorkspaceProviders: () => ({}) }));
+vi.mock("../../lib/providers/queries", () => ({ useProviderModels, useProviderSettings, useWorkspaceProviders }));
 vi.mock("../../lib/skills", () => ({ useSkills: () => ({}) }));
 beforeEach(() => {
   useProviderModels.mockReset().mockReturnValue({ isPending: false, isError: true });
   useProviderSettings.mockReset().mockReturnValue({});
+  useWorkspaceProviders.mockReset().mockReturnValue({});
 });
 
 let mounted: Mounted | undefined;
@@ -220,5 +222,29 @@ test("a new bot with no ready provider shows Connect a provider instead of the p
 test("editing a bot asks for no provider status and keeps every provider", async () => {
   mounted = await mount(createElement(BotEditor, { bot, section: "runtime", onSave: vi.fn(async () => {}) }));
   expect(useProviderSettings).toHaveBeenCalledWith(false);
+  expect(useWorkspaceProviders).toHaveBeenCalledWith(false);
   expect(field<HTMLSelectElement>(mounted.container, "Provider").options.length).toBeGreaterThan(3);
+});
+
+test("a member editing a bot can keep its unavailable provider or switch to one they can use", async () => {
+  useWorkspaceProviders.mockReturnValue({ data: [
+    { id: "claude", name: "Claude Code", access: "unavailable" },
+    { id: "codex", name: "Codex", access: "owner_api_key" },
+    { id: "pi", name: "Pi", access: "pending" },
+  ] });
+  const save = vi.fn(async () => {});
+  const existing: BotRecord = { ...bot, runtime: { kind: "cli", provider: "claude" }, workspaceOwned: true };
+  mounted = await mount(createElement(BotEditor, { bot: existing, member: true, section: "runtime", onSave: save }));
+  const provider = field<HTMLSelectElement>(mounted.container, "Provider");
+  expect(useWorkspaceProviders).toHaveBeenCalledWith(true);
+  expect([...provider.options].map((option) => option.value)).toEqual(["", "claude", "codex"]);
+  expect(provider.selectedOptions[0]?.textContent).toMatch(/unavailable/i);
+  await click(field(mounted.container, "Show reasoning"));
+  await submit(mounted.container);
+  expect(save).toHaveBeenLastCalledWith({ reasoningDisplay: "on" });
+  await type(provider, "codex");
+  expect([...provider.options].find((option) => option.value === "claude")?.textContent).toMatch(/unavailable/i);
+  await submit(mounted.container);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ runtime: { kind: "cli", provider: "codex" } }));
+  expect([...provider.options].map((option) => option.value)).toEqual(["", "codex"]);
 });
