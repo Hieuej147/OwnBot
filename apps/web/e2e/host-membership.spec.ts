@@ -1,7 +1,7 @@
 import { createComputerSockets } from "../../server/src/http/user-computer-socket.ts";
 import { computerSocketFixture } from "../../server/src/http/user-computer.test-helper.ts";
 import { expect, test, type BrowserContext } from "@playwright/test";
-import { createBot, createDb, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
+import { createBot, createDb, DEV_USER_ID, lockProviderAccount, updateProviderAccount, users } from "../../../packages/db/src/index.ts";
 import { asUser, createAgentHarness, signInAs } from "../../../packages/testkit/src/harness.ts";
 import { TEST_AUTH_SECRET } from "../../../packages/testkit/src/test-auth-env.ts";
 import { createAppAuth } from "../../server/src/index.ts";
@@ -162,7 +162,12 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
       await expect(member.getByRole("button", { name: "Revoke Test phone" })).toHaveCount(0);
     });
 
-    await test.step("A member configures a private bot with a provider outside the shared catalog", async () => {
+    await test.step("A member configures a private bot with a provider they signed in to", async () => {
+      // A real sign-in runs the provider CLI in a computer; record its result directly.
+      await db.db.transaction(async (tx) => {
+        const account = await lockProviderAccount(tx, { userId: actor, provider: "opencode" }, true);
+        await updateProviderAccount(tx, account!, { state: "ready" });
+      });
       await member.goto("/settings/workspace-providers");
       await expect(member.getByRole("heading", { name: "Providers" })).toBeVisible();
       await expect(member.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Skills" })).toBeVisible();
@@ -171,9 +176,13 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
       await member.getByRole("button", { name: "New bot or group" }).click();
       await member.getByRole("menuitem", { name: "New bot", exact: true }).click();
       const form = member.getByRole("dialog", { name: "New bot" });
+      const picker = form.getByLabel("Provider", { exact: true });
+      // The picker offers only providers this member can run: OpenCode, but not Cursor.
+      await expect(picker.locator("option", { hasText: "OpenCode" })).toHaveCount(1);
+      await expect(picker.locator("option", { hasText: "Cursor" })).toHaveCount(0);
       const name = `Private ${suffix}`;
       await form.getByLabel("Name", { exact: true }).fill(name);
-      await form.getByLabel("Provider", { exact: true }).selectOption("cursor");
+      await picker.selectOption("opencode");
       await form.getByRole("button", { name: "Create bot" }).click();
       await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name })).toBeVisible();
       await owner.goto("/");
