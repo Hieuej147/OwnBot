@@ -3,7 +3,7 @@ import { useAuiState, type ReasoningMessagePartProps } from "@assistant-ui/react
 import { IconBrain, IconLoader2 } from "@tabler/icons-react";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
 import MarkdownText from "./markdown-text";
-import { reasoningFlags } from "@ownbot/client-core";
+import { formatElapsed, reasoningFlags } from "@ownbot/client-core";
 
 const HEADING_LINE = /^\s{0,3}#{1,6}\s+(.+?)(?:\s+#+)?\s*$/;
 // The whole line is one bold run: "**a** and **b**" is not a title.
@@ -33,12 +33,6 @@ function rememberOpen(key: string, open: boolean) {
   openTurns.delete(key);
   if (open) openTurns.set(key, true);
   if (openTurns.size > MAX_OPEN_TURNS) openTurns.delete(openTurns.keys().next().value!);
-}
-
-function formatElapsed(milliseconds: number) {
-  const seconds = Math.max(0, Math.round(milliseconds / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
 export function TurnStepsDisclosure({ id, running, waiting, activityAvatar, startedAt, endedAt, title, interrupted, stepCount, preserveOpenOnFinish, children }: {
@@ -105,7 +99,7 @@ export function TurnStepsDisclosure({ id, running, waiting, activityAvatar, star
       <TraceLine status={running ? "running" : undefined}>
         {activityAvatar ?? <TraceIcon>{running ? <IconLoader2 className="animate-spin" /> : <IconBrain />}</TraceIcon>}
         <TraceCollapsibleTrigger id={triggerId}>
-          <TraceTitle aria-live="polite">{label}</TraceTitle>
+          <TraceTitle aria-live="polite" className={running ? "tool-line-running" : undefined}>{label}</TraceTitle>
           {(running || stepCount !== undefined) && <span className="shrink-0 whitespace-pre text-xs">
             {running && ` · ${elapsed}`}{stepCount !== undefined && ` · ${stepCount} ${stepCount === 1 ? "step" : "steps"}`}
           </span>}

@@ -1,3 +1,4 @@
+import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
 import { chatBranch, chatBranchHead, chatSiblingVersions, contextMarkersByMessage, providerRetryLabel, subscribeProviderRetry, taskReportsByMessage, type toThreadMessages } from "@ownbot/client-core";
@@ -36,7 +37,7 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, ref }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, ref }: {
   thread: ThreadRuntime;
   threadId: string;
   delivery: BotMailboxEntry | undefined;
@@ -48,12 +49,14 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   targetMessage: string | undefined;
   branchSelection: string | undefined;
   onSelectVersion: (id: string) => void;
+  onApproval?: ((id: string) => void) | undefined;
   ref: Ref<TranscriptHandle>;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
   readSeq: number | undefined;
   onVisibleSeq: (seq: number | undefined) => void;
 }) {
+  const interrupts = useAgUiInterrupts();
   const store = useMemo(() => createFramedStore(() => thread.getState().messages, thread.subscribe, scheduleFrame), [thread]);
   const messages = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const running = useSyncExternalStore(thread.subscribe, () => thread.getState().isRunning);
@@ -85,7 +88,10 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
       (plan || surfaces.length > 0 || steps.length > 0 || attachments.length > 0 || tasks.length > 0 ||
         message.content.some((part) => part.type === "text" && part.text))).map((row) => {
       const old = previous.current.get(row.message.id);
-      return old?.message === row.message && sameList(old.steps, row.steps) && sameList(old.surfaces, row.surfaces)
+      return old?.message === row.message && old.steps.length === row.steps.length && old.steps.every((step, index) => {
+        const next = row.steps[index];
+        return next?.part === step.part && next.status.type === step.status.type && next.breakBefore === step.breakBefore;
+      }) && sameList(old.surfaces, row.surfaces)
         && sameList(old.attachments, row.attachments) && old.plan === row.plan
         && old.tasks.length === row.tasks.length && old.tasks.every((task, index) =>
           task.id === row.tasks[index]?.id && task.callId === row.tasks[index]?.callId) ? old : row;
@@ -187,7 +193,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     const isEarlier = earlierIds.has(id);
     const version = !isEarlier && !running && versions.get(id);
     return <View className={targetMessage === id ? "rounded-xl bg-muted px-1" : undefined}>
-      <MessageRow row={item} historical={isEarlier || !!branchSelection} forms={forms} viewport={viewport} threadId={threadId} reduceMotion={reduceMotion} />
+      <MessageRow row={item} historical={isEarlier || !!branchSelection} forms={forms} viewport={viewport} threadId={threadId} reduceMotion={reduceMotion} interrupts={interrupts} onApproval={onApproval} />
       {version && <View className="my-1 flex-row flex-wrap items-center gap-2">
         <Button label="Previous" accessibilityLabel="Previous version" testID={`version-previous-${id}`} secondary
           disabled={!version.previous} onPress={() => { if (version.previous) onSelectVersion(version.previous); }} />
@@ -198,7 +204,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
       <ContextMarkers markers={(isEarlier ? earlierMarkers : markers).get(id)} />
       <ChatTaskReports reports={(isEarlier ? earlierReports : reports).get(id)} />
     </View>;
-  }, [branchSelection, earlier, earlierIds, earlierMarkers, earlierReports, forms, history?.reset, markers, onSelectVersion, reduceMotion, reports, running, targetMessage, threadId, versions, viewport]);
+  }, [branchSelection, earlier, earlierIds, earlierMarkers, earlierReports, forms, history?.reset, interrupts, markers, onApproval, onSelectVersion, reduceMotion, reports, running, targetMessage, threadId, versions, viewport]);
   return <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
     data={data} renderItem={renderMessage} keyExtractor={messageKey} CellRendererComponent={Cell} inverted windowSize={9}
     viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}

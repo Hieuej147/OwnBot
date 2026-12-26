@@ -1,5 +1,6 @@
 import { useAuiState } from "@assistant-ui/react";
 import { A2UI_PART_NAME, placedVisualIds } from "@ownbot/contracts";
+import { ToolRenderBoundary } from "./tool-boundary";
 import { A2uiSurfacePart } from "./a2ui-surface";
 
 type ThreadMessages = readonly { role: string; content: readonly ({ type: string; text?: string; name?: string; data?: unknown })[] }[];
@@ -26,5 +27,5 @@ function placedSurface(messages: ThreadMessages, surfaceId: string): unknown {
 export function PlacedVisual({ surfaceId }: { surfaceId: string }) {
   const data = useAuiState((state) => placedSurface(state.thread.messages, surfaceId));
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
-  return data === undefined ? null : <A2uiSurfacePart data={data} threadId={threadId} />;
+  return data === undefined ? null : <ToolRenderBoundary key={surfaceId} name="Visual"><A2uiSurfacePart data={data} threadId={threadId} /></ToolRenderBoundary>;
 }

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { providerRetryLabel, subscribeProviderRetry, workerWaitingNotice } from "@ownbot/client-core";
+import { providerRetryLabel, readToolName, subscribeProviderRetry, workerWaitingNotice } from "@ownbot/client-core";
 import { useAuiState } from "@assistant-ui/react";
 import { useQuery } from "@tanstack/react-query";
 import { workerStatus } from "../../api/notifications";
@@ -7,7 +7,7 @@ import { STEP_LABEL_TOOLS, stepLabel, storedCallTarget } from "@ownbot/contracts
 import type { BotRecord } from "../../api/bots";
 import type { AvatarMotionId } from "../../lib/avatar/avatar-motion";
 import { Avatar } from "../bots/bot-avatar";
-import { composioToolLabel, mcpToolLabel } from "../../lib/chat/tool-card";
+import { composioToolLabel } from "../../lib/chat/tool-card";
 import { threadActivityParts } from "../../lib/chat/thread-activity";
 import { useHasActiveTurnSteps } from "./tool-card";
 
@@ -38,16 +38,16 @@ export default function ThreadActivity({ bot, motion, waitingApproval, threadId 
   let label = retry ?? (waiting ? "Waiting for you…" : writing ? "Writing…" : "Thinking…");
   if (!retry && !waiting && active) {
     const target = storedCallTarget({ name: active.toolName, arguments: active.argsText });
-    const mcp = mcpToolLabel(target.name);
+    const name = readToolName(target.name);
     const composio = composioToolLabel(target.name, { result: active.result });
     const [verb, ...words] = target.name.split("_");
     const fallback = VERBS[verb!] && words.length ? `${VERBS[verb!]} ${words.join(" ")}…` : `Running ${target.name.replaceAll("_", " ")}…`;
     label = STEP_LABEL_TOOLS.has(target.name) ? stepLabel(target.name, target.name === active.toolName ? active.args : active.args.arguments)
-      : TOOL_LABELS[target.name] ?? (composio ? `${composio.toolkit} · ${composio.tool}` : mcp ? `${mcp.server} · ${mcp.tool}` : fallback);
+      : TOOL_LABELS[target.name] ?? (composio ? `${composio.toolkit} · ${composio.tool}` : name.detail ? `${name.label} · ${name.detail}` : name.label !== target.name ? name.label : fallback);
   }
   return <div role="status" aria-live="polite" aria-atomic="true" className="my-3 flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
     {!hasActiveSteps && <Avatar bot={bot} size="sm" className="size-6" motion={avatarMotion} />}
-    <span className="min-w-0 break-words font-medium">{label}</span>
+    <span className={`min-w-0 break-words font-medium${running && !waiting && !retry ? " tool-line-running" : ""}`}>{label}</span>
   </div>;
 }
 
@@ -60,6 +60,6 @@ function Waiting({ bot, motion }: { bot: Pick<BotRecord, "id" | "avatar" | "colo
   const notice = workerWaitingNotice(status.data);
   return <div role="status" aria-live="polite" aria-atomic="true" className="my-3 flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
     <Avatar bot={bot} size="sm" className="size-6" motion={motion} waiting={Boolean(notice) || motion === "waiting"} />
-    <span className="min-w-0 break-words font-medium">{notice ?? "Thinking…"}</span>
+    <span className={`min-w-0 break-words font-medium${notice ? "" : " tool-line-running"}`}>{notice ?? "Thinking…"}</span>
   </div>;
 }

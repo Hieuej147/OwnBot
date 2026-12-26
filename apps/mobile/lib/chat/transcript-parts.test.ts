@@ -17,7 +17,7 @@ test("a turn shows its latest plan on the message that opens it, and a Claude to
   const second = reply("second", [{ type: "data", name: "agui-activity/PLAN", data: plan("completed") }, { type: "text", text: "Xong." }]);
   const rows = projectTranscript([user, first, second]);
   expect(rows.map(({ plan }) => plan)).toEqual([undefined, plan("completed"), undefined]);
-  expect(rows[1]?.steps.map(({ toolCallId }) => toolCallId)).toEqual(["read"]);
+  expect(rows[1]?.steps.map(({ id }) => id)).toEqual(["read"]);
 });
 
 test("an accepted turn waits until it shows output", () => {
@@ -41,7 +41,7 @@ test("a successful task creation is displayed inline on mobile and pending appro
     { ...part, toolCallId: "pending" },
   ])]);
   expect(row?.tasks).toEqual([{ id: ids.taskId, callId: "done" }]);
-  expect(row?.steps.map(({ toolCallId }) => toolCallId)).toEqual(["pending"]);
+  expect(row?.steps.map(({ id }) => id)).toEqual(["pending"]);
 });
 
 test("a visual placed by a marker moves to the answer that places it", () => {
@@ -54,4 +54,15 @@ test("a visual placed by a marker moves to the answer that places it", () => {
   ]);
   expect(rows[0]!.surfaces.map(({ id }) => id)).toEqual([looseId]);
   expect(rows[1]!.surfaces).toEqual([expect.objectContaining({ id: placedId, placed: true })]);
+});
+
+test("keeps reasoning timing and browser adjacency across messages in the same turn", () => {
+  const thinking = { type: "reasoning" as const, text: "Check the page.", timing: { startedAt: 0, completedAt: 1500 } };
+  const [row] = projectTranscript([
+    reply("first", [thinking, step("open", "browser_navigate")]),
+    reply("second", [step("read", "browser_snapshot"), { type: "text", text: "The page loaded." }, step("click", "browser_act")]),
+  ]);
+  expect(row?.steps.map(({ part }) => part.type)).toEqual(["reasoning", "tool-call", "tool-call", "tool-call"]);
+  expect(row?.steps[0]?.part.timing).toEqual(thinking.timing);
+  expect(row?.steps.map(({ breakBefore }) => breakBefore)).toEqual([false, false, false, true]);
 });

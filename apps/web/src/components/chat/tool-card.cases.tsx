@@ -15,6 +15,7 @@ vi.mock("@assistant-ui/react", () => ({
     message: { id: "nested", role: "assistant", createdAt: new Date(0), status: { type: "running" },
       content: mocks.nested ? [{ type: "text", text: "Nested work" }] : mocks.content },
   }),
+  TextMessagePartProvider: ({ text }: { text: string }) => <span>{text}</span>,
   useAui: () => ({ threads: () => ({ reload: vi.fn() }) }),
   MessagePartPrimitive: { Messages: ({ children }: { children: (value: unknown) => React.ReactNode }) => mocks.nested ? children({ message: { metadata: { custom: { agui: { name: "Researcher" } } }, status: { type: "running" } } }) : null },
   MessagePrimitive: { PartByIndex: () => <div data-slot="trace">Nested work</div> },

@@ -129,7 +129,7 @@ test("one steps row shows the latest title and opens thoughts and tools in order
   expect(panel.id).toBe(trigger.getAttribute("aria-controls"));
   expect(panel.getAttribute("aria-labelledby")).toBe(trigger.id);
   expect(panel.textContent).toMatch(/Initial thought.*lookup.*Next thought/s);
-  expect(rows[0]?.nextElementSibling?.textContent).toBe("answer");
+  expect(rows[0]?.closest('[data-slot="trace-arriving"]')?.nextElementSibling?.textContent).toBe("answer");
 });
 
 test("keeps three steps when a streamed tool call finalizes as an inline approval", async () => {

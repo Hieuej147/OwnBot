@@ -152,6 +152,8 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   const [options, setOptions] = useState(false);
   const [calling, setCalling] = useState(false);
   const transcript = useRef<TranscriptHandle>(null);
+  const approvalLink = useRef<((id: string) => void) | null>(null);
+  const openApproval = useCallback((id: string) => approvalLink.current?.(id), []);
   const onSend = useCallback(() => transcript.current?.releaseJump(), []);
   const [visibleSeq, setVisibleSeq] = useState<number>();
   const [visibleInterruptId, setVisibleInterruptId] = useState<string>();
@@ -193,7 +195,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready && !alternate} onReactions={chat.updateReactions}>
         <Transcript ref={transcript} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
           request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
-          branchSelection={alternate} onSelectVersion={selectVersion}
+          branchSelection={alternate} onSelectVersion={selectVersion} onApproval={readOnly ? undefined : openApproval}
           readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
           readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
       </MessageMenuProvider>
@@ -214,7 +216,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
       </View>}
       {beforeComposer}
       {!readOnly && <ChatComposer thread={thread} runtime={chat.runtime.thread} ready={chat.ready && !alternate} historyVersion={chat.historyVersion}
-        foreground={foreground} queue={chat.readView?.queue} onSend={onSend}
+        foreground={foreground} queue={chat.readView?.queue} onSend={onSend} approvalLink={approvalLink}
         canStop={chat.canStop} stop={() => { void chat.stop(); }} />}
     </AssistantRuntimeProvider>
   );

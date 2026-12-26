@@ -1,4 +1,4 @@
-import type { DataMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
+import type { DataMessagePart, ReasoningMessagePart, ThreadMessage, ToolCallMessagePart } from "@assistant-ui/react-native";
 import {
   A2UI_PART_NAME, AttachmentsSchema, placedVisualIds, CLAUDE_TODO_TOOL, PlanActivitySchema, PROVIDER_ACTIVITY_TOOL, RichUiPreviewSchema, RichUiSurfaceHeaderSchema,
   type Attachment, type PlanActivity,
@@ -8,9 +8,15 @@ import { ATTACHMENTS_PART_NAME } from "../content/surface-events";
 
 /** `placed`: the answer of its row places it at a marker, between the parts of its text. */
 export type SurfacePart = { id: string; data: unknown; anchor?: string; revision: number; placed?: boolean };
+export type TranscriptStep = {
+  part: ToolCallMessagePart | ReasoningMessagePart;
+  id: string;
+  status: NonNullable<ThreadMessage["status"]>;
+  breakBefore: boolean;
+};
 export type TranscriptRow = {
   message: ThreadMessage;
-  steps: readonly ToolCallMessagePart[];
+  steps: readonly TranscriptStep[];
   surfaces: readonly SurfacePart[];
   attachments: readonly Attachment[];
   tasks: readonly { callId: string; id: string }[];
@@ -55,31 +61,38 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
   const ids = new Set(messages.map(({ id }) => id));
   const picked = new Map<string, { messageId: string; part: SurfacePart }>();
   const attachments = new Map<string, Attachment[]>();
-  const steps = new Map<string, ToolCallMessagePart[]>();
+  const steps = new Map<string, TranscriptStep[]>();
   const tasks = new Map<string, { callId: string; id: string }[]>();
   let stepAnchor: string | undefined;
+  let breakBefore = false;
   const plans = new Map<string, PlanActivity>();
   for (const message of messages) {
-    if (message.role === "user") stepAnchor = undefined;
-    for (const part of message.content) {
+    if (message.role === "user") {
+      stepAnchor = undefined;
+      breakBefore = false;
+    }
+    for (const [index, part] of message.content.entries()) {
       if (part.type === "data" && part.name === PLAN_PART_NAME) {
         const plan = planOf(part);
         stepAnchor ??= message.id;
         if (plan) plans.set(stepAnchor, plan);
-      } else if (part.type === "tool-call") {
-        const task = readTaskCreateResult(part);
-        if (task) {
+      } else if (message.role === "assistant" && (part.type === "tool-call" || part.type === "reasoning")) {
+        const task = part.type === "tool-call" ? readTaskCreateResult(part) : undefined;
+        if (task && part.type === "tool-call") {
           const cards = tasks.get(message.id) ?? [];
           cards.push({ callId: part.toolCallId, id: task.taskId });
           tasks.set(message.id, cards);
+          breakBefore = true;
           continue;
         }
         stepAnchor ??= message.id;
         // A Claude TodoWrite list is shown as the plan, so its step is not listed again.
-        if (part.toolName === PROVIDER_ACTIVITY_TOOL && part.args.tool === CLAUDE_TODO_TOOL) continue;
+        if (part.type === "tool-call" && part.toolName === PROVIDER_ACTIVITY_TOOL && part.args.tool === CLAUDE_TODO_TOOL) continue;
         const list = steps.get(stepAnchor) ?? [];
-        list.push(part);
+        const id = part.type === "tool-call" ? part.toolCallId : `${message.id}:reasoning:${part.id ?? index}`;
+        list.push({ part, id, status: message.status, breakBefore });
         steps.set(stepAnchor, list);
+        breakBefore = false;
       } else if (part.type === "data" && part.name === A2UI_PART_NAME) {
         const surface = surfaceOf(part);
         if (!surface || (picked.get(surface.id)?.part.revision ?? 0) > surface.revision) continue;
@@ -92,6 +105,7 @@ export function projectTranscript(messages: readonly ThreadMessage[]): Transcrip
         const files = AttachmentsSchema.safeParse(value.attachments);
         if (files.success) attachments.set(value.messageId, files.data);
       }
+      if (part.type === "text" && part.text.trim() || part.type === "data" && (part.name === PLAN_PART_NAME || part.name === A2UI_PART_NAME)) breakBefore = true;
     }
   }
   // A visual the bot placed in a later answer moves to that answer's row.

@@ -1,7 +1,8 @@
+// Trace boundary integration and result layout adapted from OpenBot (MIT, Copyright (c) 2026 CopilotKit).
 import { isUserComputerScreenAction, USER_COMPUTER_SCREENSHOT_TOOL, USER_COMPUTER_WINDOWS_TOOL, USER_COMPUTER_UI_TREE_TOOL, UserComputerUiNodesSchema, UserComputerWindowsSchema, A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_TODO_TOOL, isRichUiTool, UI_SHOW_TOOL, USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_FILE_TOOLS, USER_COMPUTER_TOOLS, redactCliOutput } from "@ownbot/contracts";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import { isPlacedVisual } from "./placed-visual";
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { MessageByIndexProvider } from "@assistant-ui/core/react";
 import {
   MessagePartPrimitive,
@@ -22,11 +23,11 @@ import { type BatchOutcome, approvalBatch, asksFromSubagent, isAgentApproval, is
 import { Button } from "../ui/button";
 import { TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "../ui/trace";
 import { CONNECTORS_LOAD_TOOL, CONNECTORS_SEARCH_TOOL, InterruptOriginSchema, PROVIDER_ACTIVITY_TOOL, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type SandboxCommandActivity, SandboxCommandActivitySchema, storedCallTarget } from "@ownbot/contracts";
-import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, readTaskCreateResult, reasoningFlags } from "@ownbot/client-core";
+import { ACTIVITY_PART_NAME, PLAN_PART_NAME, approvalDetails, browserStepDetails, forDisplay, groupBrowserSteps, readTaskCreateResult, reasoningFlags, traceDuration, traceToolName } from "@ownbot/client-core";
 import { ChatTaskCard } from "../tasks/chat-task-card";
 import { PlanPart } from "./plan-card";
 import { ApprovalDetails, FullApprovalArguments } from "../approvals/approval-details";
-import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, composioToolLabel, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
+import { TOOL_CARD_STATE_LABELS, alwaysAllow, alwaysAllowRule, hostOf, mcpToolLabel, secretRequestSummary, storedToolError, toolCardState, toolResultText, type ToolCardState } from "../../lib/chat/tool-card";
 import { useNow } from "../../hooks/use-now";
 import { liveToolError } from "../../lib/chat/live-tool-errors";
 import { useChatBotId } from "../../lib/chat/chat-bot";
@@ -36,14 +37,17 @@ import type { BotRecord } from "../../lib/bots/types";
 import { Avatar } from "../bots/bot-avatar";
 import MarkdownText from "./markdown-text";
 import { Reasoning, reasoningTitle, TurnStepsDisclosure } from "./reasoning";
+import { Arriving, createFirstPaintDelays } from "./arriving";
+import { BrowserActivity } from "./browser-activity";
+import { ToolRenderBoundary } from "./tool-boundary";
+import { CodeBlockCopyButton } from "../ui/code-block";
 import { SkillPackageDetails } from "../skills/skill-package-details";
 
 /** Where react-ag-ui keeps its fields on a message: metadata.custom[AG_UI_METADATA_NAMESPACE]. */
 const AG_UI_NAMESPACE = "agui";
 
 const STATE_ICONS: Record<ToolCardState, ReactNode> = {
-  // The spin stops under reduced motion (styles/index.css): the icon still reads as "in progress".
-  running: <IconLoader2 className="animate-spin" />,
+  running: <IconLoader2 />,
   waiting: <IconShieldQuestion />,
   done: <IconCheck />,
   failed: <IconAlertCircle />,
@@ -106,13 +110,17 @@ function isInlinePart(part: ThreadAssistantMessagePart): boolean {
         (child.type === "tool-call" || child.type === "data") && isInlinePart(child)))));
 }
 
-type TurnStep = { messageId: string; messageIndex: number; partIndex: number };
+type TurnStep = {
+  messageId: string; messageIndex: number; partIndex: number;
+  browser?: ReturnType<typeof browserStepDetails>; breakBefore: boolean;
+};
 type StepGroup = {
   id: string;
   anchorPart?: number;
   startedAt: number;
   endedAt: number;
   steps: TurnStep[];
+  breakBefore?: boolean;
   toolCallIds: Set<string>;
   reasoningIds: Set<string>;
   anonymousReasoningCount: number;
@@ -131,6 +139,7 @@ const TurnStepsContext = createContext<{
   hasActiveSteps: boolean;
   externalSubagents: boolean;
   activityAvatar: ReactNode;
+  delays: ReadonlyMap<string, number>;
 } | null>(null);
 
 function newGroup(id: string, at: number): StepGroup {
@@ -185,9 +194,12 @@ function collectMessageSteps(
     }
     if (inlinePart) {
       inline.push(partIndex);
+      group.breakBefore = true;
       continue;
     }
-    group.steps.push({ messageId: message.id, messageIndex, partIndex });
+    group.steps.push({ messageId: message.id, messageIndex, partIndex, breakBefore: group.breakBefore ?? false,
+      browser: part.type === "tool-call" ? browserStepDetails(part, liveToolError(threadId, part.toolCallId)) : undefined });
+    group.breakBefore = false;
     if (part.type === "reasoning") {
       const id = part.providerMetadata?.agui?.reasoningId;
       if (typeof id === "string") group.reasoningIds.add(id);
@@ -227,7 +239,23 @@ export function TurnStepsProvider({ bot, motion, waitingApproval, children }: {
   const activityAvatar = bot && hasActiveSteps
     ? <Avatar bot={bot} size="sm" className="size-6" motion={avatarMotion} aria-hidden="true" />
     : null;
-  return <TurnStepsContext.Provider value={{ byMessage, hasActiveSteps, activityAvatar, externalSubagents }}>{children}</TurnStepsContext.Provider>;
+  const arrivals = useMemo(() => createFirstPaintDelays(), [threadId]);
+  const ids = messages.flatMap((message) => {
+    if (message.role !== "assistant") return [];
+    const layout = byMessage.get(message.id);
+    if (!layout) return [];
+    const rows = layout.groups.filter((group) => group.steps.length > 0).map((group) => ({
+      id: group.id, index: group.anchorPart!,
+    }));
+    for (const index of layout.inline) {
+      if (message.content[index]?.type !== "text") rows.push({ id: partRowId(message.id, index), index });
+    }
+    return rows.sort((left, right) => left.index - right.index).map(({ id }) => id);
+  });
+  const hasMessages = messages.length > 0;
+  useEffect(() => { if (hasMessages) arrivals.settle(); }, [arrivals, hasMessages]);
+  const delays = new Map(ids.map((id, index) => [id, arrivals.delayFor(id, index, ids.length)]));
+  return <TurnStepsContext.Provider value={{ byMessage, hasActiveSteps, activityAvatar, externalSubagents, delays }}>{children}</TurnStepsContext.Provider>;
 }
 
 export function useHasActiveTurnSteps(): boolean {
@@ -611,7 +639,7 @@ function screenActionSummary(result: Record<string, unknown> | undefined) {
  * Reject while it waits for approval, its command output while it runs, and its result folded away.
  */
 function ToolCard({ part, title, summary, showState }: ToolCardProps) {
-  const now = useNow();
+  const now = useNow(part.timing && part.timing.completedAt === undefined && part.status.type === "running" ? 1000 : undefined);
   const activity = useCommandActivity(part.toolCallId);
   const { name: target, arguments: inputText } = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const desktopCommand = target === USER_COMPUTER_COMMAND_TOOL;
@@ -626,6 +654,7 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const skillPreview = metadata.success ? metadata.data.skillPreview : undefined;
   const state = toolCardState({ ...part, liveError, expiresAt, now });
   const label = TOOL_CARD_STATE_LABELS[state];
+  const duration = traceDuration(part.timing, state === "running", now);
   const canAnswer = state === "waiting" && part.approval !== undefined && part.approval.approved === undefined;
   const needsAttention = canAnswer || (part.messages?.some((message) => message.status?.type === "requires-action") ?? false);
   const [open, setOpen] = useState(needsAttention);
@@ -677,6 +706,9 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
   const visualValidation = target === UI_SHOW_TOOL && ((storedToolError(part.artifact) ?? liveError) === "invalid_arguments"
     || (result && typeof result === "object" && "code" in result && result.code === "invalid_arguments"));
   const search = isWebSearch ? searchResult(part.result) : undefined;
+  const resultText = result === undefined ? undefined : toolResultText(result);
+  const resultCopy = controls ? controls.map(({ name, role }) => name ? `${name} (${role})` : role).join("\n")
+    : diff ?? resultText;
   if (supersededStep(part, liveError)) return null;
 
   return (
@@ -691,10 +723,11 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
     >
       <TraceCollapsibleTrigger aria-label={showState ? title : undefined} className="py-1">
         <TraceLine status={traceStatus(state)}>
-          <TraceIcon>{STATE_ICONS[state]}</TraceIcon>
-          <TraceTitle className="font-normal">{title}</TraceTitle>
+          <TraceIcon>{outputRunning && state === "running" ? <IconLoader2 className="animate-spin" /> : STATE_ICONS[state]}</TraceIcon>
+          <TraceTitle className={state === "running" ? "font-normal tool-line-running" : "font-normal"}>{title}</TraceTitle>
           {USER_COMPUTER_TOOLS.includes(target) && <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">on your computer</span>}
           {!waitingOnComputer && (showState || (state !== "running" && state !== "done" && state !== "waiting")) && <TraceDescription className="text-xs">{label}</TraceDescription>}
+          {duration && <TraceDescription className="shrink-0 text-xs tabular-nums">{duration}</TraceDescription>}
         </TraceLine>
       </TraceCollapsibleTrigger>
       {desktopCommand && command && <div className="ml-6 min-w-0">
@@ -729,16 +762,17 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
           {transferred && /^\d+$/.test(transferred) ? `${Number(transferred).toLocaleString()} bytes ${target === "my_computer_receive_file" ? "sent" : "received"}` : "Transferring…"}
         </span>}
       </p>}
-      {failed && result !== undefined && !visualValidation && <p className="ml-6 truncate text-xs text-muted-foreground">{toolResultText(result).replace(/\s+/g, " ")}</p>}
+      {failed && resultText !== undefined && !visualValidation && <p className="ml-6 truncate text-xs text-muted-foreground">{resultText.replace(/\s+/g, " ")}</p>}
       <TraceCollapsibleContent keepMounted className="ml-6 min-w-0 max-w-[42rem] pb-2">
       {skillPreview && <SkillPackageDetails {...skillPreview} />}
       {canAnswer && <ApprovalActions part={part} onAnswered={() => setOpen(false)} />}
       {part.messages !== undefined && part.messages.length > 0 && <SubagentRuns>{({ message }) => <LegacySubagentRun message={message} />}</SubagentRuns>}
       {summary && <p className="mt-1 break-words text-xs text-muted-foreground">{summary}</p>}
-      {!desktopCommand && !screenInput && !skillPreview && inputText && inputText !== "{}" && <><p className="mt-2 text-xs text-muted-foreground">Input</p><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{inputText}</pre></>}
+      {desktopCommand && command && <TraceField label="Input" value={redactCliOutput(command)} />}
+      {!desktopCommand && !screenInput && !skillPreview && inputText && inputText !== "{}" && <><TraceField label="Input" value={inputText} /><pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">{inputText}</pre></>}
       {activity && !desktopFile && !screenInput && !waitingOnComputer && <CommandOutput activity={activity} />}
-      {part.result !== undefined && <>
-          <p className="mt-2 text-xs text-muted-foreground">{state === "done" ? "Result" : "Details"}</p>
+      {resultText !== undefined && resultCopy !== undefined && <>
+          <TraceField label={state === "done" ? "Result" : "Details"} copyLabel="Result" value={resultCopy} />
           {diff ? <pre aria-label="File diff" className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md bg-accent p-2 font-mono text-xs">
             {diff.split("\n").map((line, index) => <span key={index} className={line.startsWith("+") ? "text-success"
               : line.startsWith("-") ? "text-destructive" : undefined}>{line}{"\n"}</span>)}
@@ -758,13 +792,21 @@ function ToolCard({ part, title, summary, showState }: ToolCardProps) {
                 {name ? <>{name} <span className="text-muted-foreground">({role})</span></> : role}
               </li>)}
             </ul>
-          ) : <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-accent p-2 font-mono text-xs break-words whitespace-pre-wrap">
-            {toolResultText(part.result)}
-          </pre>}
+          ) : <div className="mt-1 max-h-80 overflow-auto border-l pl-3 text-xs [&_h1]:text-sm [&_h2]:text-xs [&_h3]:text-xs [&_h4]:text-xs [&_h1]:font-medium [&_h2]:font-medium [&_h3]:font-medium">
+            <TextMessagePartProvider text={forDisplay(typeof result === "string" ? result : resultText)}>
+              <MarkdownText smooth={false} images="link" />
+            </TextMessagePartProvider>
+          </div>}
       </>}
       </TraceCollapsibleContent>
     </TraceCollapsible>
   );
+}
+
+function TraceField({ label, value, copyLabel = label }: { label: string; value: string; copyLabel?: string }) {
+  return <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+    <span>{label}</span><CodeBlockCopyButton label={copyLabel} value={value} />
+  </div>;
 }
 
 function computerResult(value: unknown) {
@@ -804,7 +846,7 @@ const FetchUrlCard: ToolCallMessagePartComponent = (part) => {
   return <ToolCard part={part} title={stepLabel(part.toolName, part.args)} summary={url ?? "Invalid URL"} showState />;
 };
 
-const StepCard: ToolCallMessagePartComponent = (part) => <ToolCard part={part} title={stepLabel(part.toolName, part.args)} showState />;
+const StepCard: ToolCallMessagePartComponent = (part) => <ToolCard part={part} title={traceToolName(part)} showState />;
 
 const CurrentTimeCard: ToolCallMessagePartComponent = (part) => {
   const timeZone = textArg(part.args, "timeZone");
@@ -826,28 +868,18 @@ const RenameThreadCard: ToolCallMessagePartComponent = (part) => {
   return <ToolCard part={part} title="Rename chat" summary={title ? `New title: “${title}”` : undefined} />;
 };
 
-const argsSummary = (argsText: string | undefined): string | undefined => (argsText && argsText !== "{}" ? argsText : undefined);
-
 const FallbackCard: ToolCallMessagePartComponent = (part) => {
   // A call through the catalog shows as the tool it runs, like a direct call of that tool.
   const target = storedCallTarget({ name: part.toolName, arguments: part.argsText });
   const { interrupts } = useRunState();
   const task = readTaskCreateResult(part);
   if (task) return <ChatTaskCard id={task.taskId} />;
-  const composio = composioToolLabel(target.name, {
-    approvalMetadata: interrupts.find((interrupt) => interrupt.id === part.approval?.id)?.metadata,
-    result: part.result,
-  });
-  const mcp = mcpToolLabel(target.name);
-  const args = argsSummary(target.arguments);
+  const approvalMetadata = interrupts.find((interrupt) => interrupt.id === part.approval?.id)?.metadata;
   // A visual that worked speaks for itself, as part of the answer; running and failed calls keep their step.
   if (isRichUiTool(target.name) && part.result !== undefined && !part.isError) return null;
   if (target.name === SECRET_REQUEST_TOOL) return <ToolCard part={part} title="Call an API with a saved key"
     summary={<span className="block max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere">{secretRequestSummary(target.arguments)}</span>} showState />;
-  if (STEP_LABEL_TOOLS.has(target.name)) return <ToolCard part={part} title={stepLabel(target.name, target.name === part.toolName ? part.args : part.args.arguments)} showState />;
-  if (composio) return <ToolCard part={part} title={`${composio.toolkit} · ${composio.tool}`} summary={args} />;
-  if (!mcp) return <ToolCard part={part} title={target.name} summary={args} />;
-  return <ToolCard part={part} title={`${mcp.server} · ${mcp.tool}`} summary={args} />;
+  return <ToolCard part={part} title={traceToolName(part, approvalMetadata)} showState={STEP_LABEL_TOOLS.has(target.name)} />;
 };
 
 const ConnectorSearchCard: ToolCallMessagePartComponent = (part) => {
@@ -905,10 +937,24 @@ function ThreadPlan({ data }: { data: unknown }) {
 
 const visualParts = { by_name: { [A2UI_PART_NAME]: ThreadVisual, [PLAN_PART_NAME]: ThreadPlan } };
 
+function partRowId(messageId: string, index: number) {
+  return `${messageId}:part:${index}`;
+}
+
+function partBoundaryName(part: ThreadAssistantMessagePart | undefined): string | undefined {
+  if (part?.type === "tool-call") return traceToolName(part);
+  if (part?.type === "data") {
+    if (part.name === A2UI_PART_NAME) return "Visual";
+    if (part.name === PLAN_PART_NAME) return "Plan";
+    return "Activity";
+  }
+}
+
 export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; omitPart?: number | undefined }) {
   const layouts = useContext(TurnStepsContext);
   const message = useAuiState((state) => state.message);
   const threadId = useAuiState((state) => state.threadListItem.remoteId);
+  const messages = useAuiState((state) => state.thread.messages);
   if (message.role !== "assistant") return null;
 
   const shared = layouts?.byMessage.get(message.id);
@@ -918,35 +964,61 @@ export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; 
   const components = { Text, Reasoning, tools: toolCards, data: visualParts };
   const groupAt = new Map(groups.filter((group) => group.steps.length > 0).map((group) => [group.anchorPart!, group]));
   const indices = [...new Set([...groupAt.keys(), ...inline])].sort((a, b) => a - b);
+  const renderPart = (at: number, source: ThreadMessage = message, nested = false) => {
+    const part = source.role === "assistant" ? source.content[at] : undefined;
+    const name = partBoundaryName(part);
+    const drawn = <MessagePrimitive.PartByIndex index={at}
+      components={nested ? { tools: { Fallback: SubagentCards } } : components} />;
+    return name ? <ToolRenderBoundary key={part?.type === "tool-call" ? part.toolCallId : at} name={name}>{drawn}</ToolRenderBoundary> : drawn;
+  };
+  const renderStep = ({ messageId, messageIndex, partIndex }: TurnStep) => {
+    const key = `${messageId}:${partIndex}`;
+    if (messageId === message.id) return <Arriving key={key}>{renderPart(partIndex)}</Arriving>;
+    const source = messages?.[messageIndex];
+    if (!source) return null;
+    return <Arriving key={key}><MessageByIndexProvider index={messageIndex}>
+      {renderPart(partIndex, source)}
+    </MessageByIndexProvider></Arriving>;
+  };
+
   return <>{indices.flatMap((index) => {
     const group = groupAt.get(index);
     const current = group === turn.group;
     const running = current && turn.running;
     const waiting = current && turn.waiting;
+    const id = partRowId(message.id, index);
     return [
-      group && <TurnStepsDisclosure
-        key={`group:${group.id}`}
-        id={group.id}
-        running={running}
-        waiting={waiting}
-        activityAvatar={shared && (running || waiting) ? layouts?.activityAvatar : undefined}
-        startedAt={group.startedAt}
-        endedAt={group.endedAt}
-        title={group.title}
-        interrupted={group.interrupted}
-        preserveOpenOnFinish={!current}
-        stepCount={group.toolCallIds.size > 0 ? group.toolCallIds.size + group.reasoningIds.size + group.anonymousReasoningCount : undefined}
-      >
-        {group.steps.map(({ messageId, messageIndex, partIndex }) =>
-          messageId === message.id
-            ? <MessagePrimitive.PartByIndex key={partIndex} index={partIndex} components={components} />
-            : <MessageByIndexProvider key={`${messageId}:${partIndex}`} index={messageIndex}>
-                <MessagePrimitive.PartByIndex index={partIndex} components={components} />
-              </MessageByIndexProvider>,
-        )}
-      </TurnStepsDisclosure>,
-      inline.includes(index) && <MessagePrimitive.PartByIndex key={`part:${index}`} index={index}
-        components={subagents.includes(index) ? { tools: { Fallback: SubagentCards } } : components} />,
+      group && <Arriving key={`group:${group.id}`} delay={layouts?.delays.get(group.id) ?? 0}>
+        <TurnStepsDisclosure
+          id={group.id}
+          running={running}
+          waiting={waiting}
+          activityAvatar={shared && (running || waiting) ? layouts?.activityAvatar : undefined}
+          startedAt={group.startedAt}
+          endedAt={group.endedAt}
+          title={group.title}
+          interrupted={group.interrupted}
+          preserveOpenOnFinish={!current}
+          stepCount={group.toolCallIds.size > 0 ? group.toolCallIds.size + group.reasoningIds.size + group.anonymousReasoningCount : undefined}
+        >
+          {groupBrowserSteps(group.steps, (step) => step.browser, (step) => step.breakBefore).map((row) => {
+            if (row.kind === "step") return renderStep(row.item);
+            const { item: first } = row.steps[0]!;
+            return <Arriving key={`browser:${first.messageId}:${first.partIndex}`}>
+              <ToolRenderBoundary name="Browser activity">
+                <BrowserActivity steps={row.steps.map(({ item, details }) => ({
+                  id: `${item.messageId}:${item.partIndex}`, details, card: renderStep(item),
+                }))} active={running || waiting} />
+              </ToolRenderBoundary>
+            </Arriving>;
+          })}
+        </TurnStepsDisclosure>
+      </Arriving>,
+      inline.includes(index) && (message.content[index]?.type === "text"
+        ? <MessagePrimitive.PartByIndex key={id} index={index} components={components} />
+        : <Arriving key={id} delay={layouts?.delays.get(id) ?? 0}>
+            {renderPart(index, message, subagents.includes(index))}
+          </Arriving>),
     ];
   })}</>;
 }

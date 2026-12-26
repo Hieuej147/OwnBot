@@ -189,6 +189,15 @@ export function fakeClaude(send, log, argv, { replyOnly, holdTurn, releaseTurn, 
     const script = scriptedTurn?.(text, { pluginDirs, skillAllowlist });
     if (script) {
       let reply = script.reply;
+      for (const [index, { name, input, output, failed }] of (script.trace ?? []).entries()) {
+        const id = `toolu_trace_${index}`;
+        send({ type: "assistant", parent_tool_use_id: null, message: {
+          content: [{ type: "tool_use", id, name, input }],
+        } });
+        send({ type: "user", parent_tool_use_id: null, message: {
+          content: [{ type: "tool_result", tool_use_id: id, content: output, is_error: failed ?? false }],
+        } });
+      }
       if (script.vault) {
         const call = async (name, args, id) => {
           toolStart(`mcp__ownbot__${name}`, `toolu_${name}`);

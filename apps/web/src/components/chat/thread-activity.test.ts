@@ -7,7 +7,7 @@ import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, PROVI
 import { clearProviderRetry, noteProviderRetryFrame } from "@ownbot/client-core";
 import ThreadActivity from "./thread-activity";
 import Message from "./message";
-import { TurnStepsProvider } from "./tool-card";
+import { toolCards, TurnStepsProvider } from "./tool-card";
 import { ThreadReactionsProvider } from "../reactions/thread-reactions";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
@@ -359,4 +359,55 @@ test.each([false, true])("shows a provider retry before output or with an active
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Reconnecting to the provider… (attempt 2)");
   await settled(() => noteProviderRetryFrame("thread", "run", { type: steps ? "TOOL_CALL_RESULT" : "TEXT_MESSAGE_CONTENT" }));
   expect(container.textContent).not.toContain("Reconnecting");
+});
+
+test("isolates a throwing tool renderer from other messages and trace steps", async () => {
+  const renderer = vi.spyOn(toolCards.by_name, "fetch_url").mockImplementation(() => {
+    throw new Error("Fixture tool renderer failure");
+  });
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const container = await render({ renderMessages: true, running: false, status: "complete", parts: [
+      tool({ toolName: "fetch_url", result: "Failed" }),
+      tool({ toolCallId: "other", toolName: "mcp__notes__search_notes", result: "# Notes\n\n**Found it.**",
+        timing: { startedAt: 0, completedAt: 1700 } }),
+      text("The conversation continues."),
+    ] });
+    await click(button(container, "Thought for 2s · 2 steps"));
+    expect(container.textContent).toContain("could not be drawn. The rest of this conversation is unaffected.");
+    expect(container.textContent).toContain("The conversation continues.");
+    const other = container.querySelector<HTMLElement>('[data-tool="mcp__notes__search_notes"]')!;
+    expect(other.querySelector('[data-slot="trace-title"]')?.textContent).toBe("Search notes");
+    expect(other.textContent).toContain("2s");
+    await click(other.querySelector("button")!);
+    expect(other.querySelector("h1")?.textContent).toBe("Notes");
+    expect(other.querySelector("strong")?.textContent).toBe("Found it.");
+    expect(button(other, "Copy input")).toBeTruthy();
+    expect(button(other, "Copy result")).toBeTruthy();
+  } finally {
+    renderer.mockRestore();
+    errors.mockRestore();
+  }
+});
+
+test("shows a browser summary and keeps an approval outside the fold", async () => {
+  const container = await render({ renderMessages: true, running: false, status: "complete", parts: [
+    tool({ toolCallId: "visit", toolName: "browser_navigate", result: { ok: true, url: "https://example.test", title: "Example site" } }),
+    tool({ toolCallId: "read", toolName: "browser_snapshot", result: { ok: false, reason: "Page closed" } }),
+    tool({ toolCallId: "pending", toolName: "browser_act", approval: { id: "pending" } }),
+  ] });
+  const browser = container.querySelector("[data-browser-activity]")!;
+  expect(browser.querySelector("summary")?.textContent).toContain("Browsed 1 page · 1 issue");
+  expect(browser.querySelector("a")?.getAttribute("href")).toBe("https://example.test/");
+  expect(browser.textContent).toContain("Page closed");
+  const pending = container.querySelector('[data-tool="browser_act"]');
+  expect(pending).not.toBeNull();
+  expect(pending?.closest("[data-turn-steps-panel]")).toBeNull();
+});
+
+test("shows the humanised MCP action in the live status", async () => {
+  const container = await render({ parts: [tool({ toolName: "mcp__notes__search_notes" })] });
+  const status = container.querySelector('[role="status"]')!;
+  expect(status.textContent).toBe("Search notes");
+  expect(status.querySelector(".tool-line-running")).not.toBeNull();
 });
