@@ -1,4 +1,4 @@
-import { PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, ProviderNativeToolPreferenceSchema, type ProviderNativeToolMode, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
+import { PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, ProviderNativeToolPreferenceSchema, type ProviderNativeToolMode, type PersonalProviderAnswer, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
 import { apiJson, apiNoContent } from "./client";
 
 export async function listWorkspaceProviders(signal?: AbortSignal) {
@@ -41,9 +41,9 @@ export async function pollPersonalProvider(provider: ProviderId, flow: string, s
   return PersonalProviderFlowSchema.parse(await apiJson<unknown>(`${personalPath(provider)}/login/${flow}`, { signal, cache: "no-store" }));
 }
 
-export async function answerPersonalProvider(provider: ProviderId, flow: string, nonce: string, code: string) {
+export async function answerPersonalProvider(provider: ProviderId, flow: string, answer: PersonalProviderAnswer) {
   return PersonalProviderFlowSchema.parse(await apiJson<unknown>(`${personalPath(provider)}/login/${flow}/answer`, {
-    method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify({ nonce, code }),
+    method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(answer),
   }));
 }
 

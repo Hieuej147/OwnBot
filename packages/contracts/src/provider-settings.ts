@@ -69,6 +69,7 @@ export const ProviderModelsSchema = z.object({
     isDefault: z.boolean().optional(),
   }).strict()).max(1000),
 }).strict();
+export const ProviderApiKeySchema = z.string().trim().min(1).max(4096).regex(/^[!-~]+$/);
 export const ProviderCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("install"), version: z.string().max(80) }).strict(),
   z.object({ action: z.literal("update"), version: z.string().max(80) }).strict(),
@@ -78,7 +79,7 @@ export const ProviderCommandSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("refresh_models") }).strict(),
   z.object({ action: z.literal("connect") }).strict(),
   z.object({ action: z.literal("answer"), code: z.string().trim().min(1).max(2048).regex(/^[!-~]+$/) }).strict(),
-  z.object({ action: z.literal("key"), key: z.string().trim().min(1).max(4096).regex(/^[!-~]+$/) }).strict(),
+  z.object({ action: z.literal("key"), key: ProviderApiKeySchema }).strict(),
   z.object({ action: z.literal("disconnect") }).strict(),
 ]);
 export type ProviderSetting = z.infer<typeof ProviderSettingSchema>;

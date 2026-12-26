@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   OwnerGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
-  type OwnerGatewayProvider, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
+  type OwnerGatewayProvider, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
 } from "@ownbot/contracts";
 import {
   claimProviderAccountWriter, getOwnerProviderGrant, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
@@ -104,7 +104,7 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
     } else if (state === "failed") {
       await remove(tx, account, flow.id);
     }
-    const canAnswer = challenge?.kind === "url" && challenge.acceptsCode && !flow.answeredAt;
+    const canAnswer = !flow.answeredAt && (challenge?.kind === "key" || (challenge?.kind === "url" && challenge.acceptsCode));
     return {
       id: flow.id, expiresAt: flow.expiresAt.getTime(), state,
       ...(state === "connecting" && challenge ? { challenge } : {}),
@@ -172,7 +172,7 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
         return settle(tx, actor, account, flow, result);
       });
     },
-    async flow(actor: Actor, provider: ProviderId, id: string, action: "poll" | "cancel" | { nonce: string; code: string }) {
+    async flow(actor: Actor, provider: ProviderId, id: string, action: "poll" | "cancel" | PersonalProviderAnswer) {
       const result = await db.transaction(async (tx) => {
         const scope = { userId: actor.userId, provider };
         const account = await lockProviderAccount(tx, scope);
@@ -193,7 +193,9 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
         if (!matchesPersonalProviderNonce(flow, nonce(flow), action.nonce)) throw hidden();
         const consumed = await consumeProviderLoginNonce(tx, flow, new Date(now()));
         if (!consumed) throw hidden();
-        const response = await executor.execute(provider, { action: "answer", ...input, code: action.code }).catch(() => null);
+        const response = await executor.execute(provider, "key" in action
+          ? { action: "save_key", ...input, key: action.key }
+          : { action: "answer", ...input, code: action.code }).catch(() => null);
         // The remote process may have received the answer even if the reply was lost.
         return response ? settle(tx, actor, account, consumed, response) : null;
       });

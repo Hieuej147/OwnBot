@@ -94,6 +94,7 @@ export const PROVIDER_RUN_ERROR_MESSAGES = {
   missing: "Choose a provider in this bot's settings before running it.",
   botUnavailable: "This bot is no longer available to you.",
   botProviderUnavailable: "This provider is unavailable for this bot.",
+  nativeToolsRequired: "This provider runs only with its own tools, which the host's settings do not allow for this run.",
   egressFirewallRequired: SANDBOX_EGRESS_FIREWALL_MESSAGE,
   skillsSnapshotInvalid: "The read-only skill snapshot could not be verified or mounted.",
   providerConfigInvalid: "The read-only provider configuration could not be verified or mounted.",

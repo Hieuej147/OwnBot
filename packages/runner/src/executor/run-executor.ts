@@ -1362,7 +1362,7 @@ function playRun(
         }));
       }
       if (cli && input.bot.provider && !hostShared && nativeTools === "ownbot_only" && !supportsOwnBotOnly(input.bot.provider)) {
-        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
+        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired));
         await idle();
         pipeline.close();
         return;

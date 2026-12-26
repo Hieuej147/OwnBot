@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { PersonalProviderFlowSchema, WorkspaceProvidersSchema } from "@ownbot/contracts";
+import { PERSONAL_SIGN_IN_PROVIDERS, PersonalProviderFlowSchema, WorkspaceProvidersSchema } from "@ownbot/contracts";
 import {
   claimHostOwner, claimProviderAccountWriter, createBot, createThread, getProviderAccount, loadExecutionIntent, providerLoginFlows,
   releaseProviderAccountWriter, sessions, users,
@@ -11,9 +11,6 @@ import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { fakePersonalProviderLogin } from "./fixtures/personal-provider-login.ts";
 import { asUser, createAgentHarness, signInAs, type AgentHarness } from "./harness.ts";
-
-const login = "/api/me/providers/claude/login";
-const disconnect = "/api/me/providers/claude/disconnect";
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal provider accounts", () => {
   let scratch: ScratchDatabase;
@@ -58,13 +55,22 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal provider accounts
     await scratch?.drop();
   });
 
-  test("binds the challenge to the actor and browser session and consumes an answer once", async () => {
+  test("Custom ACP has no personal sign-in flow", async () => {
+    const response = await request(a, "POST", "/api/me/providers/acp/login");
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "not_found" });
+  });
+
+  test.each(PERSONAL_SIGN_IN_PROVIDERS)("%s binds sign-in to the actor and session and consumes each answer once", async (provider) => {
+    const login = `/api/me/providers/${provider}/login`;
     const response = await request(a, "POST", login);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("no-store");
     const flow = PersonalProviderFlowSchema.parse(await response.json());
     const path = `${login}/${flow.id}`;
-    const body = { nonce: flow.nonce, code: "example-rejected-answer" };
+    const nonce = flow.nonce ?? "0".repeat(64);
+    const secret = "example-rejected-answer";
+    const body = flow.challenge?.kind === "key" ? { nonce, key: secret } : { nonce, code: secret };
     const other = await request(b, "GET", path);
     expect(other.status).toBe(404);
     expect(await other.json()).toEqual({ error: "not_found" });
@@ -72,11 +78,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal provider accounts
     expect((await request(b, "POST", `${path}/answer`, body)).status).toBe(404);
 
     const answer = await request(a, "POST", `${path}/answer`, body);
-    expect(answer.status).toBe(200);
+    expect(answer.status).toBe(flow.nonce ? 200 : 404);
     expect((await request(a, "POST", `${path}/answer`, body)).status).toBe(404);
     const [stored] = await harness.db.select().from(providerLoginFlows).where(eq(providerLoginFlows.id, flow.id));
-    expect(stored?.answeredAt).toBeInstanceOf(Date);
-    for (const secret of [body.code, flow.nonce, flow.challenge?.url]) expect(JSON.stringify(stored)).not.toContain(secret);
+    if (flow.nonce) expect(stored?.answeredAt).toBeInstanceOf(Date);
+    else expect(stored?.answeredAt).toBeNull();
+    expect(JSON.stringify(stored)).not.toContain(secret);
+    if (flow.nonce) expect(JSON.stringify(stored)).not.toContain(flow.nonce);
+    if (flow.challenge && "url" in flow.challenge) expect(JSON.stringify(stored)).not.toContain(flow.challenge.url);
     expect((await request(a, "POST", `${path}/cancel`)).status).toBe(204);
 
     const newFlow = PersonalProviderFlowSchema.parse(await (await request(a, "POST", login)).json());
@@ -89,25 +98,44 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal provider accounts
     expect((await request(a, "POST", `${login}/${replacement.id}/cancel`)).status).toBe(204);
   });
 
-  test("a logout fences stale launches without changing another member's account", async () => {
+  test.each(PERSONAL_SIGN_IN_PROVIDERS)("%s fences stale launches without changing another member's account", async (provider) => {
+    const base = `/api/me/providers/${provider}`;
+    const login = `${base}/login`;
+    const disconnect = `${base}/disconnect`;
     const ready = async (actor: string) => {
       const flow = PersonalProviderFlowSchema.parse(await (await request(actor, "POST", login)).json());
-      const answer = await request(actor, "POST", `${login}/${flow.id}/answer`, { nonce: flow.nonce, code: "example-answer" });
-      expect(PersonalProviderFlowSchema.parse(await answer.json()).state).toBe("ready");
+      const path = `${login}/${flow.id}`;
+      const nonce = flow.nonce;
+      const challenge = flow.challenge;
+      let result: Response;
+      if (!nonce) {
+        fake.approveInBrowser(provider, flow.id);
+        result = await request(actor, "GET", path);
+      } else {
+        const answer = challenge?.kind === "key"
+          ? { nonce, key: challenge.named ? "OPENAI_API_KEY=example-key" : "example-key" }
+          : { nonce, code: "example-answer" };
+        result = await request(actor, "POST", `${path}/answer`, answer);
+      }
+      expect(PersonalProviderFlowSchema.parse(await result.json()).state).toBe("ready");
     };
     await ready(b);
-    expect((await request(a, "GET", "/api/me/providers/claude/models")).status).toBe(404);
-    expect((await request(b, "GET", "/api/me/providers/claude/models")).status).toBe(200);
-    const bot = await createBot(harness.db, { userId: a, name: "Private provider", runtimeKind: "cli", provider: "claude" });
+    expect((await request(a, "GET", `${base}/models`)).status).toBe(404);
+    expect((await request(b, "GET", `${base}/models`)).status).toBe(200);
+    expect((await request(a, "GET", `${base}/usage`)).status).toBe(404);
+    const usage = await request(b, "GET", `${base}/usage`);
+    expect(usage.status).toBe(200);
+    expect(await usage.json()).toEqual({ windows: [] });
+    const bot = await createBot(harness.db, { userId: a, name: "Private provider", runtimeKind: "cli", provider });
     const privateBot = { botId: bot.id, workspacePrivate: bot.memberPrivate };
-    const scope = { userId: a, provider: "claude" as const };
-    expect(await resolveProviderAccess({ db: harness.db }, a, "claude", privateBot)).toBe("unavailable");
+    const scope = { userId: a, provider };
+    expect(await resolveProviderAccess({ db: harness.db }, a, provider, privateBot)).toBe("unavailable");
     const unsigned = await createThread(harness.db, { userId: a, botId: bot.id });
     const unsignedRun = crypto.randomUUID();
     await admitRun(harness.db, { actorId: a, bot, thread: unsigned, runId: unsignedRun, userMessages: [] });
     expect((await loadExecutionIntent(harness.db, { userId: a, threadId: unsigned.id, runId: unsignedRun }))?.bot.personalProvider).toBeUndefined();
     await ready(a);
-    expect(await resolveProviderAccess({ db: harness.db }, a, "claude", privateBot)).toBe("own_sign_in");
+    expect(await resolveProviderAccess({ db: harness.db }, a, provider, privateBot)).toBe("own_sign_in");
     const account = (await getProviderAccount(harness.db, scope))!;
     const thread = await createThread(harness.db, { userId: a, botId: bot.id });
     const runId = crypto.randomUUID();
@@ -138,7 +166,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal provider accounts
     expect(await claimProviderAccountWriter(harness.db, scope, account.revision, until)).toBeUndefined();
     expect((await loadExecutionIntent(harness.db, queuedScope))?.bot.personalProvider?.revision).toBe(account.revision);
     const other = WorkspaceProvidersSchema.parse(await (await request(b, "GET", "/api/me/providers")).json());
-    expect(other.providers.find(({ id }) => id === "claude")).toMatchObject({ access: "own_sign_in", personal: "ready" });
+    expect(other.providers.find(({ id }) => id === provider)).toMatchObject({ access: "own_sign_in", personal: "ready" });
     expect((await getProviderAccount(harness.db, { ...scope, userId: b }))?.homeRef).not.toBe(account.homeRef);
     await request(a, "POST", disconnect);
     await request(b, "POST", disconnect);

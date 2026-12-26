@@ -2,7 +2,7 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
 import * as adapters from "@ownbot/adapters";
-import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, SANDBOX_TOOLS, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, PROVIDER_RUN_ERROR_MESSAGES, SANDBOX_TOOLS, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
 import { projectMessages, toMessageContent, touchedMessageContents, type StoredEvent } from "@ownbot/core";
 import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getOwnerProviderGrant, getProviderNativeToolMode, getProviderAccount, getRemoteThreadSurface, getThreadSurface, getUserRole, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
@@ -112,6 +112,29 @@ test("a ready personal account launches a private bot with the normal CLI permis
   });
   await runs.drain();
   expect(run).toHaveBeenCalledOnce();
+});
+
+test("a member's own sign-in names the owner's native tool setting when the provider cannot run OwnBot-only", async () => {
+  vi.clearAllMocks();
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "OpenCode", headMessageId: null } as Thread;
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({ archivedAt: null, userId: actorId, provider: "opencode", memberPrivate: true } as Bot);
+  const account = {
+    userId: actorId, provider: "opencode", homeRef: crypto.randomUUID(), homeGeneration: 1, revision: 1,
+    state: "ready", writer: null, writerExpiresAt: null,
+  } as const;
+  vi.mocked(getProviderAccount).mockResolvedValueOnce(account).mockResolvedValueOnce(account);
+  vi.mocked(getProviderNativeToolMode).mockResolvedValueOnce("ownbot_only");
+  const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>();
+  await startRun({ db, runs, cliRuntime: () => ({ run }) }, {
+    actorId, thread, runId: crypto.randomUUID(), userMessages: [], admitted: true,
+    bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "opencode", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+  });
+  await runs.drain();
+  expect(run).not.toHaveBeenCalled();
+  expect(JSON.stringify(vi.mocked(finishRun).mock.calls)).toContain(PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired);
 });
 
 test.each([

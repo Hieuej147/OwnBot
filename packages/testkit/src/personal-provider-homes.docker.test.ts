@@ -17,15 +17,15 @@ const verify = process.env.VERIFY_SANDBOX === "1" && Boolean(process.env.SANDBOX
   [image, proxyImage].every((value) => /^sha256:[0-9a-f]{64}$/.test(value));
 const docker = promisify(execFile);
 
-test.skipIf(!verify)(`personal provider homes are isolated on Docker ${runtime}`, { timeout: 120_000 }, async () => {
-  const deployment = `p2-${crypto.randomUUID().slice(0, 8)}`;
+test.skipIf(!verify).each(["claude", "opencode"])(`%s personal provider homes are isolated on Docker ${runtime}`, { timeout: 120_000 }, async (provider) => {
+  const deployment = `personal-${crypto.randomUUID().slice(0, 8)}`;
   const config = { deployment, runtime, image, proxyImage, masterKey: "personal-computer-test-key".repeat(3), limits: DEFAULT_LIMITS, egressDns: [] };
   const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   const homes = createLocalProviderHomeStore(deployment, engine);
   const a = { userId: crypto.randomUUID(), homeRef: crypto.randomUUID(), generation: 1 };
   const b = { userId: crypto.randomUUID(), homeRef: crypto.randomUUID(), generation: 1 };
   const botId = crypto.randomUUID();
-  const release = inspectProviderRelease("claude")!;
+  const release = inspectProviderRelease(provider)!;
   const { home: owner, runtime: pin } = providerVolumeNames(deployment, release);
   const service = createComputerService({ config, engine, homes, resolveProviderRuntime: async () => release });
   const ownerKey = computerOwnerKey(deployment, a.userId, botId);

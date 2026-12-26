@@ -52,6 +52,8 @@ export function PersonalProviderRow({ provider, changed }: { provider: Workspace
   }
 
   const challenge = connecting ? flow.challenge : undefined;
+  const key = challenge?.kind === "key";
+  const answerLabel = key ? challenge.named ? "API key (NAME=value)" : "API key" : "Sign-in code";
   return <SettingsRow label={name} control={<>
     <span className="text-sm text-muted-foreground">{row.status}</span>
     {connecting ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => cancelPersonalProvider(id, flow.id))}>Cancel sign-in</Button>
@@ -64,18 +66,18 @@ export function PersonalProviderRow({ provider, changed }: { provider: Workspace
     {connected && PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">This provider’s native tools can access its account files.</p>}
     {connecting && !challenge && <p role="status" className="text-sm text-muted-foreground">Waiting for sign-in instructions…</p>}
     {challenge && <div className="space-y-2 pt-2 text-sm">
-      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {name} sign-in</a>
+      {challenge.kind !== "key" && <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {name} sign-in</a>}
       {challenge.kind === "device" && <p>Device code <code>{challenge.code}</code></p>}
       {flow?.nonce && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
         event.preventDefault();
         if (pending || !code.trim() || !flow.nonce) return;
         const nonce = flow.nonce;
-        void act(() => answerPersonalProvider(id, flow.id, nonce, code.trim()));
+        void act(() => answerPersonalProvider(id, flow.id, key ? { nonce, key: code.trim() } : { nonce, code: code.trim() }));
         setCode("");
       }}>
-        <Input type="password" aria-label={`${name} sign-in code`} placeholder="Sign-in code" autoComplete="off"
-          value={code} maxLength={2048} onChange={(event) => setCode(event.target.value)} className="w-60" />
-        <Button size="sm" type="submit" disabled={pending || !code.trim()}>Submit code</Button>
+        <Input type="password" aria-label={key ? `${name} API key` : `${name} sign-in code`} placeholder={answerLabel} autoComplete="off"
+          value={code} maxLength={key ? 4096 : 2048} onChange={(event) => setCode(event.target.value)} className="w-60" />
+        <Button size="sm" type="submit" disabled={pending || !code.trim()}>{key ? "Save key" : "Submit code"}</Button>
       </form>}
     </div>}
     {(error || flow?.state === "failed") && <p role="alert" className="text-sm text-destructive">{error || "Sign-in ended. Connect again to retry."}</p>}

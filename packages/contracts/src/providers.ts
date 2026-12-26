@@ -21,7 +21,8 @@ export function supportsOwnBotOnly(provider: ProviderId): boolean {
 export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use their own sign-in or your shared account; your own runs keep the provider's tools. Native calls the provider runs on its own lack per-call approval and may not appear in the OwnBot audit, so runs that require per-call enforcement use OwnBot tools only. Claude checks each native call with OwnBot and keeps its tools.";
 export const OWNBOT_ONLY_UNAVAILABLE_NOTICE = "This provider cannot currently run in OwnBot-only mode.";
 
-export const PERSONAL_SIGN_IN_PROVIDERS: readonly ProviderId[] = ["claude", "codex"];
+// Custom ACP uses a separate connection and has no managed sign-in or provider home.
+export const PERSONAL_SIGN_IN_PROVIDERS: readonly ProviderId[] = ProviderIdSchema.options.filter((id) => id !== "acp");
 
 export interface SharedProviderAccess {
   /** The key the owner saves for Team use in Settings, Providers. */

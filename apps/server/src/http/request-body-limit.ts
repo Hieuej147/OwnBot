@@ -1,4 +1,4 @@
-import { SKILL_UPLOAD_MAX_BYTES } from "@ownbot/contracts";
+import { PERSONAL_PROVIDER_ANSWER_BODY_MAX_BYTES, SKILL_UPLOAD_MAX_BYTES } from "@ownbot/contracts";
 import type { MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { RequestError } from "./errors.ts";
@@ -16,7 +16,7 @@ const apiCaps = new Map([
   ["/api/admin/voice/test", 16 * 1024],
   ["/api/me/devices/sign-in/request", 1024],
   ["/api/me/devices/sign-in/decision", 1024],
-  ["/api/me/providers/:provider/login/:flowId/answer", 4096],
+  ["/api/me/providers/:provider/login/:flowId/answer", PERSONAL_PROVIDER_ANSWER_BODY_MAX_BYTES],
 ]);
 
 type BodySource = Pick<ReadableStream<Uint8Array>, "cancel">;

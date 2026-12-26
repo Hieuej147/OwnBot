@@ -5,9 +5,10 @@ import {
 } from "../../../packages/contracts/src/personal-providers.ts";
 import { type ProviderModels, type ProviderUsageReport, type ProviderUsageWindow } from "../../../packages/contracts/src/provider-settings.ts";
 import { PERSONAL_SIGN_IN_PROVIDERS, reportsProviderUsage, type ProviderId } from "../../../packages/contracts/src/providers.ts";
-import { SANDBOX_EGRESS_PROXY_PORT, SANDBOX_EGRESS_PROXY_URL } from "../../../packages/contracts/src/sandbox.ts";
+import { AGENT_NAMED_KEY, parseNamedAgentKey, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_EGRESS_PROXY_URL } from "../../../packages/contracts/src/sandbox.ts";
 import { waitListening } from "./computers.ts";
 import type { DockerEngine } from "./engine.ts";
+import { providerLoginCommand } from "./provider-docker.ts";
 import { PERSONAL_HOME_LABEL, type ProviderHomeStore } from "./provider-home-store.ts";
 import { PROVIDER_HOME, PROVIDER_RUNTIME, providerVolumeLabels, providerVolumeNames, type ProviderRelease } from "./provider-lock.ts";
 import type { ProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
@@ -16,9 +17,27 @@ import { labelsMatch, ownerLabels, proxySpec, resourceNames, runtimeProfile, typ
 
 type Flow = Exclude<PersonalProviderExecutorCommand, { action: "remove" }>;
 type Attempt = { home: PersonalProviderHome; provider: ProviderId; flowId: string; expiresAt: number;
+  release: ProviderRelease; volume: string;
   result: PersonalProviderExecutorResult; stop: () => Promise<void>; stream?: Duplex; timer?: NodeJS.Timeout; answered?: boolean; confirmed?: boolean };
 
-export function createPersonalProviderLogin({ config, homes, engine, runtime, docker, listModels, verifyReady, now = Date.now }: {
+const publicChallengeFields = new Set([
+  "access_type", "audience", "challenge", "client_id", "code_challenge", "code_challenge_method",
+  "mode", "nonce", "prompt", "redirectTarget", "redirect_uri", "response_mode", "response_type",
+  "scope", "state", "uuid",
+]);
+
+export function personalLoginPrompt(release: ProviderRelease, output: string) {
+  const challenge = loginPrompt(release, output);
+  if (!challenge || challenge.url.length > 2048) return undefined;
+  // Claude and Codex have stricter provider-specific parsing in loginPrompt.
+  if (release.id === "claude" || release.id === "codex") return challenge;
+  const { searchParams } = new URL(challenge.url);
+  if ([...searchParams].every(([name, value]) => publicChallengeFields.has(name) ||
+      (challenge.kind === "device" && (name === "code" || name === "user_code") &&
+        /^[A-Za-z0-9-]{3,32}$/.test(value)))) return challenge;
+}
+
+export function createPersonalProviderLogin({ config, homes, engine, runtime, docker, listModels, verifyReady, saveKey, now = Date.now }: {
   config: SupervisorConfig;
   homes: ProviderHomeStore;
   engine: DockerEngine;
@@ -26,6 +45,7 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
   docker: Docker;
   listModels: (release: ProviderRelease, home: PersonalProviderHome) => Promise<ProviderModels>;
   verifyReady: (release: ProviderRelease, volume: string) => Promise<boolean>;
+  saveKey: (release: ProviderRelease, volume: string, key: string) => Promise<void>;
   now?: () => number;
 }) {
   const usage = new Map<string, { provider: ProviderId; home: PersonalProviderHome; windows: Map<ProviderUsageWindow["kind"], ProviderUsageWindow> }>();
@@ -55,12 +75,12 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
     return { names, labels, stop };
   }
 
-  async function launch(attempt: Attempt, release: ProviderRelease, volume: string) {
-    const { home, flowId, expiresAt, provider } = attempt;
+  async function launch(attempt: Attempt, login: string[]) {
+    const { home, flowId, expiresAt, provider, release, volume } = attempt;
     const { names, labels } = resources(provider, flowId, home);
     const runtimeVolume = providerVolumeNames(config.deployment, release).runtime;
     const installed = await engine.inspectVolume(runtimeVolume);
-    if (!release.login || !installed || !labelsMatch(installed.labels, providerVolumeLabels(config.deployment, provider, "runtime"))) {
+    if (!installed || !labelsMatch(installed.labels, providerVolumeLabels(config.deployment, provider, "runtime"))) {
       throw new ProviderRefusal("unavailable");
     }
     await engine.createNetwork(names.network, { ...ownerLabels(config, home.homeRef, flowId, "network"), ...labels },
@@ -78,10 +98,10 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
       throw new ProviderRefusal("unavailable");
     }
     const container = await docker.createContainer({
-      name: names.container, Image: config.image, User: "1000:1000", WorkingDir: "/tmp",
-      Entrypoint: ["/usr/bin/timeout", "--kill-after=2s", `${Math.ceil((expiresAt - now()) / 1000)}s`, `${PROVIDER_RUNTIME}/${release.entry}`],
-      Cmd: [...release.login], OpenStdin: true, Tty: true,
-      Env: [`HOME=${PROVIDER_HOME}`, ...release.home, ...(release.loginEnv ?? []), "BROWSER=true",
+      name: names.container, Image: config.image, User: "1000:1000", WorkingDir: "/opt/ownbot",
+      Entrypoint: ["/usr/bin/timeout", "--kill-after=2s", `${Math.ceil((expiresAt - now()) / 1000)}s`],
+      Cmd: login, OpenStdin: true, Tty: true,
+      Env: [`HOME=${PROVIDER_HOME}`, ...release.home, "BROWSER=true", ...(release.loginEnv ?? []),
         ...["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"].map((key) => `${key}=${SANDBOX_EGRESS_PROXY_URL}`),
         "NO_PROXY=", "no_proxy="],
       Labels: labels,
@@ -111,7 +131,7 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
         const output = terminalText(tail);
         const end = output.lastIndexOf("\n");
         if (end >= 0 && !attempt.answered && !attempt.result.challenge) {
-          const challenge = loginPrompt(release, output.slice(0, end + 1));
+          const challenge = personalLoginPrompt(release, output.slice(0, end + 1));
           if (challenge) attempt.result = { state: "connecting", challenge };
         }
       }
@@ -138,7 +158,10 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
     async available() {
       if (catalog && catalog.expiresAt > now()) return catalog.providers;
       const providers = Promise.all(PERSONAL_SIGN_IN_PROVIDERS.map(supportedRelease)).then((releases) =>
-        PERSONAL_SIGN_IN_PROVIDERS.filter((_, i) => Boolean(releases[i]?.login && releases[i]?.status)));
+        PERSONAL_SIGN_IN_PROVIDERS.filter((_, i) => {
+          const release = releases[i];
+          return release && Boolean(providerLoginCommand(release) || release.key);
+        }));
       catalog = { expiresAt: now() + 30_000, providers };
       return providers;
     },
@@ -200,11 +223,13 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
         if (active && !matches(active, provider, command)) throw new ProviderRefusal("not_found");
         if (command.action === "start" && !active) {
           const release = await supportedRelease(provider);
-          if (!release?.login || !release.status) return { state: "failed" };
+          if (!release) return { state: "failed" };
+          const login = providerLoginCommand(release);
+          if (!login && !release.key) return { state: "failed" };
           const volume = await homes.resolve(provider, home, true);
           if (!volume) throw new ProviderRefusal("unavailable");
           const { stop } = resources(provider, command.flowId, home);
-          const attempt: Attempt = { provider, home, flowId: command.flowId, expiresAt: command.expiresAt,
+          const attempt: Attempt = { provider, home, release, volume, flowId: command.flowId, expiresAt: command.expiresAt,
             result: { state: "connecting" }, stop: async () => { attempt.stream?.destroy(); await stop(); } };
           attempts.set(home.homeRef, attempt);
           attempt.timer = setTimeout(() => {
@@ -218,7 +243,8 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
           }, Math.max(0, command.expiresAt - now()));
           attempt.timer.unref();
           try {
-            await launch(attempt, release, volume);
+            if (login) await launch(attempt, login);
+            else attempt.result = { state: "connecting", challenge: { kind: "key", named: release.key === AGENT_NAMED_KEY } };
           } catch {
             attempt.result = { state: "failed" };
             await attempt.stop().catch(() => {});
@@ -241,6 +267,16 @@ export function createPersonalProviderLogin({ config, homes, engine, runtime, do
           active.result = { state: "connecting" };
           await new Promise<void>((resolve, reject) => active.stream!.write(`${command.code}\r`, (error) =>
             error ? reject(new ProviderRefusal("failed")) : resolve()));
+        }
+        if (command.action === "save_key") {
+          const { release, volume } = active;
+          if (active.result.challenge?.kind !== "key" || !release.key || active.answered) throw new ProviderRefusal("conflict");
+          active.answered = true;
+          active.result = { state: "failed" };
+          if (release.key !== AGENT_NAMED_KEY || parseNamedAgentKey(command.key)) {
+            await saveKey(release, volume, command.key);
+            if (now() < active.expiresAt) active.result = { state: "ready" };
+          }
         }
         return active.result;
       });

@@ -52,7 +52,10 @@ async function main(): Promise<void> {
   });
   const storage = createDockerProviderStorage(settings, engine, computers, docker, homes);
   const screens = createSupervisorScreens(settings, engine, settings.screenKey, Date.now, computers.isClosing);
-  const personalProviders = createPersonalProviderLogin({ config: settings, homes, engine, runtime, docker, listModels: storage.personalModels, verifyReady: storage.personalReady });
+  const personalProviders = createPersonalProviderLogin({
+    config: settings, homes, engine, runtime, docker, listModels: storage.personalModels,
+    verifyReady: storage.personalReady, saveKey: storage.personalSetKey,
+  });
   const app = createSupervisorApp({
     token: settings.token,
     metrics: createComputerMetrics(docker, settings.deployment),

@@ -127,6 +127,10 @@ const PROVIDER: ReadonlyMap<string, RunErrorDescription> = new Map([
   [PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, {
     kind: "network", title: "Bot computer disconnected", hint: "Try again.",
   }],
+  [PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired, {
+    kind: "unavailable", title: "Provider tools not allowed",
+    hint: "This provider can only use its own tools. Ask the host owner to turn on Native tools for members in Settings → Providers; runs that need approval for each call cannot use it.",
+  }],
   [PROVIDER_RUN_ERROR_MESSAGES.other, {
     kind: "unavailable", title: "Provider failed",
     hint: "The bot's CLI provider could not finish. Try again; details are in the server log.",

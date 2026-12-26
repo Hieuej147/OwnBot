@@ -49,6 +49,8 @@ function PersonalProvider({ provider, changed }: { provider: WorkspaceProvider; 
   };
   const challenge = connecting ? flow.challenge : undefined;
   const nonce = flow?.nonce;
+  const key = challenge?.kind === "key";
+  const answerLabel = key ? challenge.named ? "API key (NAME=value)" : "API key" : "Sign-in code";
 
   return <View className="gap-2 border-b border-border px-3 py-3">
     <Text className="font-medium text-foreground">{name}</Text>
@@ -57,13 +59,13 @@ function PersonalProvider({ provider, changed }: { provider: WorkspaceProvider; 
     {connected && PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <Text className="text-muted-foreground">This provider’s native tools can access its account files.</Text>}
     {connecting && !challenge && <Text className="text-muted-foreground">Waiting for sign-in instructions…</Text>}
     {challenge && <>
-      <Button label={`Open ${name} sign-in`} onPress={() => openHttp(challenge.url)} />
+      {challenge.kind !== "key" && <Button label={`Open ${name} sign-in`} onPress={() => openHttp(challenge.url)} />}
       {challenge.kind === "device" && <>
         <Text selectable className="font-mono text-foreground">{challenge.code}</Text>
         <Button label="Copy code" secondary onPress={() => copyText(challenge.code)} />
       </>}
-      {flow && nonce && <SecretField label="Sign-in code" action="Send code" busy={busy}
-        onSave={(code) => act(() => answerPersonalProvider(request, id, flow.id, nonce, code))} />}
+      {flow && nonce && <SecretField label={answerLabel} action={key ? "Save key" : "Send code"} busy={busy}
+        onSave={(code) => act(() => answerPersonalProvider(request, id, flow.id, key ? { nonce, key: code } : { nonce, code }))} />}
     </>}
     {connecting ? <Button label="Cancel sign-in" secondary disabled={busy} onPress={() => act(() => cancelPersonalProvider(request, id, flow.id))} />
       : connected ? <Button label="Disconnect" secondary disabled={busy} onPress={() => act(() => disconnectPersonalProvider(request, id))} />

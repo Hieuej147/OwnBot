@@ -115,6 +115,12 @@ describe("describeRunError", () => {
     }
   });
 
+  it("tells a member why a provider that needs its own tools could not start", () => {
+    expect(describeRunError(PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired)).toMatchObject({
+      kind: "unavailable", title: "Provider tools not allowed", hint: expect.stringContaining("Native tools for members"),
+    });
+  });
+
   it("prefers the specific status over a generic 5xx match", () => {
     expect(describeRunError("provider error: 429 server error").title).toBe("Rate limited");
   });

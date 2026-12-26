@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { PersonalProviderAnswerSchema, PersonalProviderFlowIdSchema, ProviderIdSchema } from "@ownbot/contracts";
+import { PERSONAL_SIGN_IN_PROVIDERS, PersonalProviderAnswerSchema, PersonalProviderFlowIdSchema, ProviderIdSchema } from "@ownbot/contracts";
 import { RequestError } from "../http/errors.ts";
 import type { PersonalProviders } from "../services/personal-providers.ts";
 import { parseBody } from "./bots.ts";
@@ -29,6 +29,7 @@ export function personalProviderRoutes(service: PersonalProviders) {
   });
   app.post("/:provider/login", async (c) => {
     const { provider, actor } = scope(c);
+    if (!PERSONAL_SIGN_IN_PROVIDERS.includes(provider)) throw new RequestError("not_found");
     return c.json(await service.start(actor, provider));
   });
   app.get("/:provider/login/:flowId", async (c) => {

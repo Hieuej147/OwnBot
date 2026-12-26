@@ -25,21 +25,23 @@ The [supervisor provider lock](../apps/supervisor/src/provider-lock.ts) fixes re
 | `cursor` | `2026.09.28-64d2043` | Sign-in link |
 | `cline` | `3.0.68` | Device sign-in |
 | `kimi` | `1.52.0` | Device sign-in |
-| `devin` | `3000.14.30821` | CLI sign-in |
+| `devin` | `3000.14.30821` | Browser sign-in with a pasted callback URL |
 | `copilot` | `1.0.105` | Device sign-in |
-| `mistral` | `3.1.0` | API key |
+| `mistral` | `3.1.0` | Browser sign-in with a pasted callback URL, or API key |
 | `grok` | `1.0.22` | Device sign-in |
 | `antigravity` | `1.5.4` | Paste flow or API key |
 | `pi` | `1.1.0` | Named API key |
 | `inception`, `deepseek`, `openrouter` | Pi `1.1.0` | API key |
 | `hermes` | `0.23.2` | Device sign-in |
-| `muse` | `1.4.4-R5419.1` | API key |
+| `muse` | `1.4.4-R5419.1` | Device sign-in or API key |
 
 ## Keep provider state isolated
 
 The supervisor starts login processes in dedicated Docker operations and exposes only the connection prompt the UI needs. CLI login material lives in the provider home volume. Installed binaries live in versioned runtime volumes. OwnBot does not put provider CLI login tokens in its Postgres chat store.
 
-Members can connect a personal Claude Code or Codex account from **Settings → Providers** when the host has that CLI installed. Private bots use the signed-in person's account. A connection attempt expires after ten minutes and can be resumed from the same browser session or mobile device. Private bots using a personal sign-in or an owner provider grant have the same governed computer tools as owner bots. Private member computers require shell isolation. Disconnect after the provider finishes any active run.
+Members can connect a personal account from **Settings → Providers** on web or mobile when the host has the provider installed. Select **Connect account** and follow the provider's device or browser sign-in instructions. Pi accepts a named API key as `NAME=value`. Inception, DeepSeek, and OpenRouter each ask for their own API key. Custom ACP has no managed sign-in.
+
+Private bots use the signed-in person's account. A connection attempt expires after ten minutes and can be resumed from the same browser session or mobile device. Private bots using a personal sign-in or an owner provider grant have the same governed computer tools as owner bots. A computer that mounts a personal provider home requires shell isolation. Disconnect after the provider finishes any active run.
 
 The host owner can set **Native tools for members** for each provider. It applies to members who use their own sign-in or an owner provider grant; the owner's own runs keep the provider's tools. Claude defaults to native tools enabled and keeps them under per-call rules, because its hook checks each native call with OwnBot. Other providers require an explicit opt-in, and a run that requires per-call enforcement uses OwnBot tools only. A provider without a verified way to disable native tools cannot start in that mode. Calls that a provider runs on its own lack per-call approval and may be absent from the OwnBot audit.
 
@@ -47,7 +49,7 @@ When members create or edit a bot, the provider picker lists the providers their
 
 The local provider home store uses Docker volumes on the supervisor's node. Set `PROVIDER_HOME_STORE=local` to select this backend. Provider homes have opaque names and ownership labels, and the supervisor checks them before mounting. Runtime volumes are shared across accounts. The sign-in container mounts the account home and the pinned runtime. On fresh deployments the host account uses the same opaque naming scheme.
 
-The model list in bot settings comes from the provider CLI. The supervisor keeps host account lists across restarts for up to 30 days and fetches it again on the next request after the CLI version or account changes. As the owner, select **Refresh models** on the provider's web settings page or in the mobile bot editor to fetch the list now. Providers that do not need a screen list their models without starting the account computer's desktop. Personal model lists and reported usage windows are scoped to the account generation and cleared on disconnect.
+The model list in bot settings comes from the provider CLI. The supervisor keeps host account lists across restarts for up to 30 days and fetches it again on the next request after the CLI version or account changes. As the owner, select **Refresh models** on the provider's web settings page or in the mobile bot editor to fetch the list now. Providers that do not need a screen list their models without starting the account computer's desktop. Personal model lists and reported usage windows are scoped to the account generation and cleared on disconnect. Claude Code and Codex report account usage windows.
 
 Provider sessions run in the sandbox. The supervisor gives them a scoped workspace, provider configuration, and the destinations required for their provider. OwnBot configures the pinned CLIs to disable telemetry and automatic updates where they expose supported controls. The host manages runtime updates.
 

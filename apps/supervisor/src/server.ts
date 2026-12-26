@@ -1,4 +1,4 @@
-import { PersonalProviderExecutorCommandSchema, PersonalProviderHomeSchema } from "../../../packages/contracts/src/personal-providers.ts";
+import { PERSONAL_PROVIDER_ANSWER_BODY_MAX_BYTES, PersonalProviderExecutorCommandSchema, PersonalProviderHomeSchema } from "../../../packages/contracts/src/personal-providers.ts";
 import type { PersonalProviderLogin } from "./personal-provider-login.ts";
 // Adapted from Rakazo (infra/sandboxes/supervisor/src/routes.ts), Apache-2.0. Modified by OwnBot contributors.
 import { timingSafeEqual } from "node:crypto";
@@ -221,7 +221,7 @@ export function createSupervisorApp(options: { token: string; computers: Compute
       if (!header.startsWith("Bearer ") || !sameSecret(header.slice(7), options.token)) return fail("unauthorized");
       await next();
     });
-    app.use("/providers/*", bodyLimit({ maxSize: 8192, onError: () => fail("invalid_request") }));
+    app.use("/providers/*", bodyLimit({ maxSize: PERSONAL_PROVIDER_ANSWER_BODY_MAX_BYTES, onError: () => fail("invalid_request") }));
     app.get("/providers", async (c) => {
       c.header("Cache-Control", "no-store");
       return c.json(await providers.list());
