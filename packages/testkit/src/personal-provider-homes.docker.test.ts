@@ -7,6 +7,7 @@ import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.t
 import { createLocalProviderHomeStore } from "../../../apps/supervisor/src/provider-home-store.ts";
 import { inspectProviderRelease, PROVIDER_HOME, providerVolumeLabels, providerVolumeNames } from "../../../apps/supervisor/src/provider-lock.ts";
 import { DEFAULT_LIMITS, LABEL, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { emptySkillSnapshot } from "../../../apps/supervisor/src/skills.ts";
 import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 const image = process.env.SANDBOX_TEST_IMAGE ?? "";
@@ -31,6 +32,7 @@ test.skipIf(!verify)(`personal provider homes are isolated on Docker ${runtime}`
   const request = {
     ownerKey, generation: 1, fence: 1, profile: "agent" as const, agentProvider: release.id, agentVersion: release.version,
     egress: { hosts: [], revision: 1 },
+    skills: emptySkillSnapshot(release.id),
   };
   try {
     if (runtime === "runsc") {
