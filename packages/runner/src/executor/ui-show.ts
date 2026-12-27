@@ -23,7 +23,7 @@ function templateImages(input: UiShowTemplateInput) {
     case "comparison": return input.data.items.map(({ image }, index) => ({ image, path: ["data", "items", index, "image"] }));
     case "itinerary": return input.data.stops.map(({ image }, index) => ({ image, path: ["data", "stops", index, "image"] }));
     case "stats": return [{ image: input.data.image, path: ["data", "image"] }];
-    case "chart": return [];
+    case "chart": case "flow": return [];
   }
 }
 
@@ -65,6 +65,10 @@ function artifactFields(input: UiShowInput): ArtifactField[] {
         break;
       case "Stats":
         addImage(component.data.image, [...path, "data", "image"]);
+        break;
+      case "ImageGallery":
+        component.data.items.forEach(({ artifactId }, index) => add(artifactId, "image", [...path, "data", "items", index, "artifactId"]));
+        break;
     }
   }
   return fields;

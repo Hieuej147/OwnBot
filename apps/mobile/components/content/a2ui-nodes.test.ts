@@ -23,6 +23,12 @@ function render(component: A2uiRenderNode["component"]) {
   return A2uiNode({ node: { component, children: [] }, webUrl });
 }
 
+test("shows an event's date and progress in Steps", () => {
+  const view = render({ id: "timeline", component: "Steps", items: [{ label: "Pilot", time: "June 4", status: "current" }] });
+  expect(JSON.stringify(view?.props.children)).toContain("June 4");
+  expect(JSON.stringify(view?.props.children)).toContain("Current");
+});
+
 test.each(["https", "http"])("renders a linked %s image and offers its link if loading fails", (scheme) => {
   state.failed = false;
   const url = `${scheme}://example.test/chart.png`;

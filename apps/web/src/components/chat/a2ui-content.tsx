@@ -9,9 +9,9 @@ import {
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
   a2uiCatalog, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
-  type A2uiImage, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
+  type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
-import { videoEmbedUrl } from "@ownbot/client-core";
+import { layoutFlow, videoEmbedUrl } from "@ownbot/client-core";
 import { artifactContentUrl } from "../../lib/chat/artifacts";
 import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
@@ -20,6 +20,7 @@ import DataTable from "./a2ui-table";
 import { ChatCodeBlock } from "./code-block";
 import { HtmlFrame } from "./html-frame";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
+import { Button } from "../ui/button";
 
 const ChartPlot = lazy(() => import("./a2ui-chart"));
 
@@ -64,6 +65,59 @@ function SurfaceLink({ label, url, className }: { label: string; url: string; cl
     className={`${className} focus-visible:outline-2 focus-visible:outline-ring`}>
     {label} <span className="text-muted-foreground">({new URL(url).hostname})</span>
   </a>;
+}
+
+function FlowView({ data }: { data: A2uiFlow }) {
+  const flow = layoutFlow(data);
+  return <div className="min-w-0 space-y-2 text-sm">
+    <div role="region" aria-label={data.title} tabIndex={0}
+      className="max-h-96 max-w-full overflow-auto rounded-lg focus-visible:outline-2 focus-visible:outline-ring">
+      <div aria-hidden="true" className="relative" style={{ width: flow.width, height: flow.height }}>
+        <svg width={flow.width} height={flow.height} className="absolute inset-0">
+          {flow.edges.map((edge, index) => <path key={index} d={edge.path} className="fill-none stroke-muted-foreground" strokeWidth={1.5} />)}
+        </svg>
+        {flow.nodes.map(({ id, x, y, label, kind, group }) => <div key={id}
+          className="absolute flex flex-col justify-center overflow-hidden rounded-lg border border-border bg-card p-2 text-center text-card-foreground"
+          style={{ left: x, top: y, width: flow.nodeWidth, height: flow.nodeHeight }}>
+          <span className="line-clamp-2 font-medium wrap-anywhere">{label}</span>
+          {(kind || group) && <span className="truncate text-xs text-muted-foreground">{[kind, group].filter(Boolean).join(" · ")}</span>}
+        </div>)}
+        {flow.edges.map((edge, index) => edge.label && <span key={index}
+          className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-border bg-background px-1.5 text-xs"
+          style={{ left: edge.x, top: edge.y }}>{index + 1}</span>)}
+      </div>
+    </div>
+    {flow.edges.some((edge) => edge.label) && <ul className="space-y-1 wrap-anywhere">
+      {flow.edges.map((edge, index) => edge.label && <li key={index}>{index + 1}. {edge.label}</li>)}
+    </ul>}
+    <details className="wrap-anywhere">
+      <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring">Diagram as text</summary>
+      <ul role="list" className="mt-2 list-disc space-y-1 pl-5">
+        {flow.nodes.map(({ id, label, kind, group }) => <li key={id}>{[label, kind, group].filter(Boolean).join(" · ")}</li>)}
+      </ul>
+      {flow.edges.length > 0 && <ol role="list" className="mt-2 list-decimal space-y-1 pl-5">
+        {flow.edges.map((edge, index) => <li key={index}>{edge.from} → {edge.to}{edge.label ? ` (${edge.label})` : ""}</li>)}
+      </ol>}
+    </details>
+  </div>;
+}
+
+function ImageGallery({ data }: { data: A2uiImageGallery }) {
+  const [selected, setSelected] = useState(0);
+  const index = Math.min(selected, data.items.length - 1);
+  const { artifactId, alt, caption, source } = data.items[index]!;
+  return <TitledBlock title={data.title}>
+    <figure className="min-w-0">
+      <Media image={{ artifactId, alt }} link={source} fill />
+      <figcaption className="mt-1 text-sm wrap-anywhere">{caption}</figcaption>
+    </figure>
+    {data.items.length > 1 && <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" aria-label="Previous image" disabled={index === 0} onClick={() => setSelected(index - 1)}>Previous</Button>
+      <span role="status" className="text-sm text-muted-foreground">{index + 1} of {data.items.length}</span>
+      <Button size="sm" variant="outline" aria-label="Next image" disabled={index === data.items.length - 1}
+        onClick={() => setSelected(index + 1)}>Next</Button>
+    </div>}
+  </TitledBlock>;
 }
 
 function ComparisonView({ data }: { data: Comparison }) {
@@ -308,6 +362,8 @@ export const a2uiRenderers: CatalogRenderers = {
   </label>,
   Badge: ({ component }) => <span className="inline-block rounded-full border border-border bg-muted px-2 py-0.5 text-xs wrap-anywhere">{component.label}</span>,
   Itinerary: ({ component: { data } }) => <TitledBlock title={data.title}><ItineraryView data={data} /></TitledBlock>,
+  Flow: ({ component: { data } }) => <TitledBlock title={data.title}><FlowView data={data} /></TitledBlock>,
+  ImageGallery: ({ component: { data } }) => <ImageGallery data={data} />,
   Alert: ({ component }) => {
     const { Icon, label, color } = alertTones[component.tone];
     return <div className={`flex min-w-0 gap-2 rounded-lg border p-3 text-sm ${color}`}>
@@ -319,13 +375,14 @@ export const a2uiRenderers: CatalogRenderers = {
     </div>;
   },
   Steps: ({ component: { items } }) => <ol role="list" className="space-y-2">
-    {items.map(({ label, detail, status }, index) => <li key={index} aria-current={status === "current" ? "step" : undefined}
+    {items.map(({ label, time, detail, status }, index) => <li key={index} aria-current={status === "current" ? "step" : undefined}
       className="flex gap-2 text-sm wrap-anywhere">
       <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs">
         {status === "done" ? <IconCheck className="size-4" /> : index + 1}
       </span>
       <div className="min-w-0">
         <p className="font-medium">{label} <span className="text-xs font-normal text-muted-foreground">{stepLabels[status]}</span></p>
+        {time && <p className="text-muted-foreground">{time}</p>}
         {detail && <p className="whitespace-pre-wrap">{detail}</p>}
       </div>
     </li>)}
@@ -377,7 +434,8 @@ export default function SurfaceContent({ surface, submitAction }: {
   return <><h3 className="break-words text-sm font-semibold">{input.data.title}</h3>
     {input.template === "comparison" ? <ComparisonView data={input.data} />
       : input.template === "chart" ? <ChartView data={input.data} />
-        : input.template === "stats" ? <StatsView data={input.data} /> : <ItineraryView data={input.data} />}
+        : input.template === "stats" ? <StatsView data={input.data} />
+          : input.template === "flow" ? <FlowView data={input.data} /> : <ItineraryView data={input.data} />}
   </>;
 }
 

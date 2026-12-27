@@ -78,12 +78,40 @@ function composedSurface(components: unknown[], data: object = {}, surfaceId: st
   };
 }
 
+test("renders a directed flow and a readable text version", () => {
+  const surface = composedSurface([{ id: "root", component: "Flow", data: {
+    title: "Request path", nodes: [{ id: "client", label: "Client" }, { id: "api", label: "API", group: "Host" }],
+    edges: [{ from: "client", to: "api", label: "HTTPS" }],
+  } }]);
+  const { document } = new JSDOM(renderToStaticMarkup(createElement(SurfaceContent, { surface }))).window;
+  expect(document.querySelector('svg path')?.getAttribute("d")).toMatch(/^M .* C /);
+  expect(document.querySelector("details")?.textContent).toContain("Client → API (HTTPS)");
+  expect(document.querySelector("details")?.textContent).toContain("API · Host");
+});
+
+test("shows gallery captions and sources and advances between owned images", async () => {
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+  const source = { label: "Trail guide", url: "https://example.test/trail" };
+  const surface = composedSurface([{ id: "root", component: "ImageGallery", data: {
+    title: "Trail", items: ids.map((artifactId, index) => ({ artifactId, alt: `Bridge ${index + 1}`, caption: `Stop ${index + 1}`, source })),
+  } }]);
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    expect(view.container.querySelector("img")?.getAttribute("src")).toBe(`/api/artifacts/${ids[0]}/content?inline=1`);
+    expect(view.container.querySelector("figcaption")?.textContent).toBe("Stop 1");
+    expect(view.container.querySelector("figure a")?.getAttribute("href")).toBe(source.url);
+    act(() => view.container.querySelector<HTMLButtonElement>('[aria-label="Next image"]')!.click());
+    expect(view.container.querySelector("img")?.getAttribute("src")).toBe(`/api/artifacts/${ids[1]}/content?inline=1`);
+    expect(view.container.querySelector("figcaption")?.textContent).toBe("Stop 2");
+  } finally { view.unmount(); }
+});
+
 test("renders accessible block status and copies the original code text", async () => {
   const code = "  <example>\n";
   const surface = composedSurface([
     { id: "root", component: "Column", children: ["warning", "steps", "details"] },
     { id: "warning", component: "Alert", tone: "warning", text: "Allow more time." },
-    { id: "steps", component: "Steps", items: [{ label: "Review", status: "current" }] },
+    { id: "steps", component: "Steps", items: [{ label: "Review", time: "June 4", status: "current" }] },
     { id: "details", component: "Collapsible", title: "Example", child: "code" },
     { id: "code", component: "Code", text: code, language: "html" },
   ]);
@@ -94,6 +122,7 @@ test("renders accessible block status and copies the original code text", async 
   try {
     expect(view.container.querySelector(".sr-only")?.textContent).toContain("Warning");
     expect(view.container.querySelector('[aria-current="step"]')?.textContent).toContain("Review");
+    expect(view.container.querySelector('[aria-current="step"]')?.textContent).toContain("June 4");
     expect(view.container.querySelector("details")?.open).toBe(false);
     act(() => view.container.querySelector("summary")!.click());
     expect(view.container.querySelector("details")?.open).toBe(true);

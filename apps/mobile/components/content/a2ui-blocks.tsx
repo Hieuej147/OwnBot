@@ -1,13 +1,19 @@
-import { ARTIFACT_INLINE_MAX_BYTES, comparisonColumns, isArtifactImage, type A2uiImage, type a2uiCatalog } from "@ownbot/contracts";
+import { ARTIFACT_INLINE_MAX_BYTES, comparisonColumns, isArtifactImage, type A2uiFlow, type A2uiImage,
+  type A2uiImageGallery, type a2uiCatalog } from "@ownbot/contracts";
+import { layoutFlow } from "@ownbot/client-core";
 import { useQuery } from "@tanstack/react-query";
-import { Image, Text, View } from "react-native";
+import { useState } from "react";
+import { Image, ScrollView, Text, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import { foregroundRequest } from "../../lib/api/host";
+import { useTheme } from "../../lib/appearance/theme";
 import { base64 } from "../../lib/content/base64";
 import { useSession } from "../../lib/session/session";
 import { Icon } from "../shared/icon";
+import { Button } from "../shared/button";
 import { ChartView, Trend } from "./a2ui-chart";
 import { DataTable } from "./data-table";
-import { WebLink } from "./primitives";
+import { Disclosure, WebLink } from "./primitives";
 
 export function Title({ title }: { title: string }) {
   return <Text accessibilityRole="header" className="text-lg font-semibold text-foreground">{title}</Text>;
@@ -44,6 +50,59 @@ export function Media({ image, link }: { image?: A2uiImage | undefined; link?: {
   </>;
 }
 
+function FlowView({ data }: { data: A2uiFlow }) {
+  const flow = layoutFlow(data);
+  const theme = useTheme();
+  return <View className="gap-2">
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <ScrollView horizontal nestedScrollEnabled>
+        <View style={{ width: flow.width, height: flow.height }}>
+          <Svg width={flow.width} height={flow.height} style={{ position: "absolute" }}>
+            {flow.edges.map((edge, index) => <Path key={index} d={edge.path} fill="none" stroke={theme.secondary} strokeWidth={1.5} />)}
+          </Svg>
+          {flow.nodes.map(({ id, x, y, label, kind, group }) => <View key={id}
+            className="absolute justify-center overflow-hidden rounded-lg border border-border bg-card p-2"
+            style={{ left: x, top: y, width: flow.nodeWidth, height: flow.nodeHeight }}>
+            <Text numberOfLines={2} className="text-center font-medium text-foreground">{label}</Text>
+            {(kind || group) && <Text numberOfLines={1} className="text-center text-xs text-muted-foreground">
+              {[kind, group].filter(Boolean).join(" · ")}
+            </Text>}
+          </View>)}
+          {flow.edges.map((edge, index) => edge.label && <Text key={index}
+            className="absolute rounded-full border border-border bg-background px-1 text-center text-xs text-foreground"
+            style={{ left: edge.x - 9, top: edge.y - 9 }}>{index + 1}</Text>)}
+        </View>
+      </ScrollView>
+    </View>
+    {flow.edges.map((edge, index) => edge.label && <Text key={index} className="text-foreground">{index + 1}. {edge.label}</Text>)}
+    <Disclosure label="Diagram as text">
+      {flow.nodes.map(({ id, label, kind, group }) => <Text key={id} className="text-foreground">
+        {[label, kind, group].filter(Boolean).join(" · ")}
+      </Text>)}
+      {flow.edges.map((edge, index) => <Text key={index} className="text-foreground">
+        {edge.from} → {edge.to}{edge.label ? ` (${edge.label})` : ""}
+      </Text>)}
+    </Disclosure>
+  </View>;
+}
+
+export function ImageGallery({ data }: { data: A2uiImageGallery }) {
+  const [selected, setSelected] = useState(0);
+  const index = Math.min(selected, data.items.length - 1);
+  const { artifactId, alt, caption, source } = data.items[index]!;
+  return <View className="gap-2">
+    <Title title={data.title} />
+    <ArtifactImage id={artifactId} alt={alt} />
+    {source && <WebLink {...source} />}
+    <Text className="text-foreground">{caption}</Text>
+    {data.items.length > 1 && <View className="flex-row flex-wrap items-center gap-2">
+      <Button label="Previous image" secondary disabled={index === 0} onPress={() => setSelected(index - 1)} />
+      <Text accessibilityLiveRegion="polite" className="text-muted-foreground">{index + 1} of {data.items.length}</Text>
+      <Button label="Next image" secondary disabled={index === data.items.length - 1} onPress={() => setSelected(index + 1)} />
+    </View>}
+  </View>;
+}
+
 type Blocks = { [K in keyof typeof a2uiCatalog]: { template: K; data: ReturnType<(typeof a2uiCatalog)[K]["data"]["parse"]> } };
 type Block = Blocks[keyof Blocks];
 const trendArrows = { up: "arrowUp", down: "arrowDown", flat: "arrowRight" } as const;
@@ -56,6 +115,7 @@ export function CatalogBlock({ block }: { block: Block }) {
     {template === "comparison" ? <DataTable title={data.title} columns={comparisonColumns(data)} rows={data.items}
       renderDetail={(index) => <Media {...data.items[index]!} />} />
       : template === "chart" ? <ChartView chart={data} />
+      : template === "flow" ? <FlowView data={data} />
       : template === "stats" ? <>
         <Media {...data} />
         {data.items.map(({ label, value, detail, change, trend }, index) => <View key={index}

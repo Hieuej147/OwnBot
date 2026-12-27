@@ -153,13 +153,24 @@ function previewInput(args: PartialToolJson, wrapped: boolean): UiShowInput | un
     case "itinerary":
       data = { title, stops: list("stops") };
       break;
+    case "flow": {
+      const nodes = list("nodes");
+      if (!Array.isArray(nodes) || !nodes.length) return;
+      data = { title, direction: field("direction"), nodes, edges: list("edges") };
+      break;
+    }
     case "stats":
       data = { title, image: field("image"), link: field("link"), items: list("items") };
       break;
     default:
       return;
   }
-  const result = UiShowPreviewInputSchema.parse({ template, data, width, summary: args.field([...prefix, "summary"]) ?? title });
+  const parsed = UiShowPreviewInputSchema.safeParse({ template, data, width, summary: args.field([...prefix, "summary"]) ?? title });
+  if (!parsed.success) {
+    if (template === "flow") return;
+    throw parsed.error;
+  }
+  const result = parsed.data;
   // Schema normalization can trim an overlong raw value into a valid display string.
   JSON.stringify(result, (_key, value: unknown) => {
     if (typeof value === "string") inspectString(value);

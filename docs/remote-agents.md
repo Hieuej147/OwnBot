@@ -78,6 +78,10 @@ OwnBot also accepts validated reasoning, activity, tool, and interrupt events su
 
 For `ui_show` and `ui_update`, the host can decode JSON text in a top-level object or array field when the decoded arguments pass the same strict tool schema. The normal argument size limit applies.
 
+Use visuals when they make the answer easier to compare, understand, or act on. Respect the person's requested format. Start with one visual and put the `[[visual:<surfaceId>]]` marker on its own line after the text it explains. Use another visual when a separate part benefits from one. If Rich UI is off, use Markdown tables, lists, or Mermaid where supported.
+
+Use `ui_show` with `{"help":true}` for catalog recipes. Flow arranges labeled nodes and directed edges and includes a text view. Steps accepts dates or times alongside statuses. Charts include a Data table with the original values. ImageGallery displays OwnBot image attachments and artifacts with captions and optional source links. The viewer opens source links on request. Use Alert for a highlighted takeaway. Use `html_render` for simulations, animations, or custom interactions and layouts beyond the catalog.
+
 To show a step plan, send an `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`, a stable `messageId`, and `content: {"steps":[{"title":"…","status":"pending"}]}`. A status is `pending`, `in_progress`, `completed`, or `cancelled`. A plan has 1 to 50 steps, and each title has at most 500 characters. Send the whole plan again with the same `messageId` when it changes. OwnBot refuses a `PLAN` delta, and it refuses an invalid plan before the run continues. The chat shows the latest plan at the start of the answer and stores it with the reply.
 
 ## Use OwnBot tools

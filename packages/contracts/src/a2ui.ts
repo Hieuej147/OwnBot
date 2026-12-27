@@ -133,11 +133,42 @@ const itinerary = z.object({
   stops: z.array(z.object({ time: title, label: title, detail: detail.optional(), ...media }).strict()).min(1).max(200),
 }).strict();
 
+const flowId = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const flow = z.object({
+  title,
+  direction: z.enum(["top-down", "left-to-right"]).optional(),
+  nodes: z.array(z.object({
+    id: flowId, label: text(80), kind: text(40).optional(), group: text(40).optional(),
+  }).strict()).min(1).max(24),
+  edges: z.array(z.object({ from: flowId, to: flowId, label: text(80).optional() }).strict()).max(48),
+}).strict();
+export type A2uiFlow = z.infer<typeof flow>;
+
+function checkFlow({ nodes, edges }: A2uiFlow, context: z.RefinementCtx) {
+  const ids = new Set<string>();
+  nodes.forEach(({ id }, index) => {
+    if (ids.has(id)) context.addIssue({ code: "custom", path: ["nodes", index, "id"], message: "Use unique node IDs." });
+    ids.add(id);
+  });
+  edges.forEach(({ from, to }, index) => {
+    for (const [key, id] of [["from", from], ["to", to]] as const) {
+      if (!ids.has(id)) context.addIssue({ code: "custom", path: ["edges", index, key], message: "Reference a diagram node." });
+    }
+  });
+}
+
+const flowData = flow.superRefine(checkFlow);
+// Media resolution belongs to the host. Source URLs below are user-opened citations.
+const galleryImage = z.object({ alt: title, artifactId: uuid, caption: detail, source: link.optional() }).strict();
+const imageGallery = z.object({ title, items: z.array(galleryImage).min(1).max(10) }).strict();
+export type A2uiImageGallery = z.infer<typeof imageGallery>;
+
 export const a2uiCatalog = {
   comparison: { component: "OwnBotComparison", data: comparison },
   chart: { component: "OwnBotChart", data: chart },
   stats: { component: "OwnBotStats", data: stats },
   itinerary: { component: "OwnBotItinerary", data: itinerary },
+  flow: { component: "OwnBotFlow", data: flowData },
 } as const;
 
 function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(name: T, data: D) {
@@ -146,7 +177,7 @@ function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(na
 
 const uiShowInput = z.discriminatedUnion("template", [
   template("comparison", comparison), template("chart", chart),
-  template("stats", stats), template("itinerary", itinerary),
+  template("stats", stats), template("itinerary", itinerary), template("flow", flow),
 ]);
 
 function checkComparisonDimensions({ columns, items }: z.infer<typeof comparison>, context: z.RefinementCtx) {
@@ -172,6 +203,7 @@ function checkDimensions(input: z.infer<typeof uiShowInput>, context: z.Refineme
   const nested = { path: context.path, addIssue: (issue: z.IssueData) => context.addIssue({ ...issue, path: ["data", ...(issue.path ?? [])] }) };
   if (input.template === "comparison") checkComparisonDimensions(input.data, nested);
   if (input.template === "chart") checkChartDimensions(input.data, nested);
+  if (input.template === "flow") checkFlow(input.data, nested);
 }
 
 export const UiShowTemplateInputSchema = uiShowInput.superRefine(checkDimensions);
@@ -187,6 +219,7 @@ export const UiShowPreviewInputSchema = z.discriminatedUnion("template", [
   template("chart", previewChart),
   template("stats", stats.extend({ items: stats.shape.items.min(0) })),
   template("itinerary", itinerary.extend({ stops: itinerary.shape.stops.min(0) })),
+  template("flow", flow),
 ]).superRefine(checkDimensions);
 
 export type UiShowTemplateInput = z.infer<typeof UiShowTemplateInputSchema>;
@@ -216,7 +249,8 @@ const chartData = chart.superRefine(checkChartDimensions);
 const nodeText = text(4_000);
 const blankDisplay = z.literal("");
 const codeText = z.string().min(1).max(16_000).refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
-const steps = z.array(z.object({ label: title, detail: detail.optional(), status: z.enum(["done", "current", "todo"]) }).strict()).min(1).max(200);
+const steps = z.array(z.object({ label: title, time: title.optional(), detail: detail.optional(),
+  status: z.enum(["done", "current", "todo"]) }).strict()).min(1).max(200);
 const progressValue = number.min(0).max(100);
 const actionName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, "Use a named action with letters, digits, underscores, or hyphens.");
 const formPath = pointer.refine((value) => value.startsWith("/"), "Use an absolute data model path.");
@@ -330,6 +364,8 @@ export const a2uiCompositionCatalog = {
     { label: computed(title), value: computed(progressValue) }),
   Badge: declareComponent("Badge", { label: title.or(blankDisplay) }, { label: computed(title) }),
   Itinerary: declareComponent("Itinerary", { data: itinerary }, { data: dynamic(itinerary) }),
+  Flow: declareComponent("Flow", { data: flowData }, { data: dynamic(flowData) }),
+  ImageGallery: declareComponent("ImageGallery", { data: imageGallery }, { data: dynamic(imageGallery) }),
   Alert: declareComponent("Alert", { tone: z.enum(["info", "success", "warning", "error"]), title: title.optional(), text: nodeText.or(blankDisplay) },
     { title: computed(title).optional(), text: computed(nodeText) }),
   Steps: declareComponent("Steps", { items: steps }, { items: dynamic(steps) }),
@@ -496,7 +532,7 @@ const displayProps: Partial<Record<WireComponent["component"], Record<string, z.
   Alert: { text: nodeText, title: title.optional() }, Collapsible: { title },
   Code: { text: codeText, language: title.optional() },
 };
-const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "Custom"]);
+const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "ImageGallery", "Custom"]);
 
 type LocalView = { data: A2uiComposition["data"]; locale: string | undefined };
 
@@ -638,7 +674,7 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
       context?.addIssue({ code: "custom", path, message: issue });
       return null;
     }
-    if (partial && "artifactId" in resolved && resolved.artifactId) return null;
+    if (partial && (resolved.component === "ImageGallery" || ("artifactId" in resolved && resolved.artifactId))) return null;
     bytes += a2uiBytes(resolved);
     if (bytes > A2UI_MAX_BYTES) {
       context?.addIssue({ code: "custom", path, message: "The expanded surface exceeds 256 KiB." });
@@ -1106,6 +1142,7 @@ const wireOperations = z.tuple([
     surfaceId: uuid,
     components: z.tuple([z.object({ id: z.literal("root"), component: z.enum([
       a2uiCatalog.comparison.component, a2uiCatalog.chart.component, a2uiCatalog.stats.component, a2uiCatalog.itinerary.component,
+      a2uiCatalog.flow.component,
     ]), data: rootBinding }).strict()]),
   }).strict() }).strict(),
   z.object({ version: wireVersion, updateDataModel: z.object({
@@ -1141,7 +1178,7 @@ function supportedSurface(surface: A2uiPreviewSurface) {
 
 function readTemplate(surface: A2uiPreviewSurface, schema: typeof UiShowTemplateInputSchema | typeof UiShowPreviewInputSchema): UiShowTemplateInput | null {
   if (!supportedSurface(surface)) return null;
-  // The four templates each emit a single root, at depth one, with a fixed binding.
+  // Templates emit a single root with a fixed binding.
   const ops = wireOperations.safeParse(surface.a2ui_operations);
   if (!ops.success) return null;
   const [create, components, model, ...updates] = ops.data;

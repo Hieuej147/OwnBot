@@ -1,0 +1,205 @@
+[
+  {
+    "id": 1,
+    "expected": "visual",
+    "question": "Tôi đi học cả ngày. Máy A 20 triệu/8 giờ/1,1 kg, B 18 triệu/5 giờ/1,5 kg, C 22 triệu/10 giờ/1,3 kg. Nên cân nhắc máy nào?"
+  },
+  {
+    "id": 2,
+    "expected": "visual",
+    "question": "Gói X 200k/20 GB/0 phút, Y 300k/40 GB/100 phút, Z 250k/30 GB/50 phút. Tôi dùng 25 GB và gọi 30 phút."
+  },
+  {
+    "id": 3,
+    "expected": "visual",
+    "question": "Doanh thu T1–T6 là 12, 15, 14, 22, 23, 19 triệu. Xu hướng ra sao?"
+  },
+  {
+    "id": 4,
+    "expected": "visual",
+    "question": "Năng lượng theo nguồn là mặt trời 43, gió 25, thủy điện 32 MWh. Nguồn nào trội?"
+  },
+  {
+    "id": 5,
+    "expected": "visual",
+    "question": "So hai quý theo ba kênh: web 30→45, cửa hàng 70→61, đối tác 14→24. Kênh nào kéo tăng trưởng?"
+  },
+  {
+    "id": 6,
+    "expected": "visual",
+    "question": "Số lỗi sáu tuần là 2, 3, 2, 21, 4, 2. Có tuần nào nên điều tra?"
+  },
+  {
+    "id": 7,
+    "expected": "visual",
+    "question": "Hôm nay có 1.200 đơn, 958 giao, 18 hoàn và 224 đang đi. Tóm tắt vận hành."
+  },
+  {
+    "id": 8,
+    "expected": "visual",
+    "question": "60 việc chia 33 xong, 15 đang làm, 12 chưa bắt đầu. Tiến độ thế nào?"
+  },
+  {
+    "id": 9,
+    "expected": "visual",
+    "question": "Đi Huế sáng ngày 1, thăm Đại Nội chiều. Ngày 2 sáng lăng Tự Đức, chiều về ga. Xếp lịch dễ theo dõi."
+  },
+  {
+    "id": 10,
+    "expected": "visual",
+    "question": "09:00 giao hàng, 09:45 họp 30 phút ở A, 10:30 khám ở B cách A 40 phút. Tôi bị trùng đoạn nào?"
+  },
+  {
+    "id": 11,
+    "expected": "visual",
+    "question": "Ba căn hộ cách chỗ làm 15/30/45 phút, thuê 12/9/7 triệu, rộng 35/46/55 m². Đánh đổi thế nào?"
+  },
+  {
+    "id": 12,
+    "expected": "visual",
+    "question": "Lô A/B/C có 80/200/500 mẫu, lỗi 5/6/10. Lô nào có tỷ lệ lỗi lớn nhất?"
+  },
+  {
+    "id": 13,
+    "expected": "visual",
+    "question": "Ngân sách: nhà 7, ăn 3, đi lại 1, tiết kiệm 4 triệu. Mỗi phần chiếm bao nhiêu?"
+  },
+  {
+    "id": 14,
+    "expected": "visual",
+    "question": "Compare SLA A 99.9%/4h/$50, B 99.95%/1h/$80, C 99.5%/8h/$30."
+  },
+  {
+    "id": 15,
+    "expected": "visual",
+    "question": "Từ bảng ba laptop ở trên, cho tôi lọc máy dưới 21 triệu và sắp theo pin.",
+    "context": "Máy A 20 triệu/8 giờ/1,1 kg, B 18 triệu/5 giờ/1,5 kg, C 22 triệu/10 giờ/1,3 kg."
+  },
+  {
+    "id": 16,
+    "expected": "visual",
+    "question": "Cho tôi thử thay số người từ 1 đến 5 để xem chi phí tại chỗ 120.000đ/người."
+  },
+  {
+    "id": 17,
+    "expected": "visual",
+    "question": "Cho tôi chọn tháng và số khách để bot phác lại lịch tham quan, chưa đặt dịch vụ."
+  },
+  {
+    "id": 18,
+    "expected": "visual",
+    "question": "Cho tôi chọn hai trong ba phương án X/Y/Z rồi gửi sang bot để phân tích tiếp."
+  },
+  {
+    "id": 19,
+    "expected": "visual",
+    "question": "Vẽ lịch ở trên, rồi trong cùng lượt thay giờ về ga thành 17:00 và ghi rõ đã đổi.",
+    "context": "Ngày 1 đến Huế buổi sáng, thăm Đại Nội buổi chiều. Ngày 2 sáng thăm lăng Tự Đức, chiều về ga lúc 16:00."
+  },
+  {
+    "id": 20,
+    "expected": "visual",
+    "question": "Hiển thị lịch trình cùng một bảng chi phí ước tính từ các số đã cho. Tôi cần nhìn cả hai trong một khối.",
+    "context": "Ngày 1 sáng đến Huế, chiều thăm Đại Nội. Ngày 2 sáng thăm lăng Tự Đức, chiều về ga. Vé Đại Nội 200.000đ, vé lăng 150.000đ, xe về ga 80.000đ."
+  },
+  {
+    "id": 21,
+    "expected": "text",
+    "question": "17 × 19 bằng bao nhiêu?"
+  },
+  {
+    "id": 22,
+    "expected": "text",
+    "question": "Sửa chính tả câu “Tôi sẻ đến”."
+  },
+  {
+    "id": 23,
+    "expected": "text",
+    "question": "Dịch “good morning” sang tiếng Việt."
+  },
+  {
+    "id": 24,
+    "expected": "text",
+    "question": "“Chiết khấu” nghĩa là gì? Giải thích một câu."
+  },
+  {
+    "id": 25,
+    "expected": "text",
+    "question": "Viết ba câu nhắn chúc mừng sinh nhật."
+  },
+  {
+    "id": 26,
+    "expected": "text",
+    "question": "Viết hàm TypeScript `sum` nhận hai số."
+  },
+  {
+    "id": 27,
+    "expected": "text",
+    "question": "So A/B/C doanh thu 3/5/7 triệu, trả lời đúng một câu và không vẽ."
+  },
+  {
+    "id": 28,
+    "expected": "text",
+    "question": "Doanh thu hôm qua là 42 triệu. Đọc lại con số."
+  },
+  {
+    "id": 29,
+    "expected": "text",
+    "question": "Vẽ doanh thu tháng này của công ty giúp tôi, tôi chưa cung cấp dữ liệu và bot không có nguồn."
+  },
+  {
+    "id": 30,
+    "expected": "text",
+    "question": "Mình nên đi đâu cuối tuần? Hỏi tôi một điều trước."
+  },
+  {
+    "id": 31,
+    "expected": "text",
+    "question": "Tóm tắt một đoạn văn tôi vừa dán trong hai câu."
+  },
+  {
+    "id": 32,
+    "expected": "text",
+    "question": "Tạo nút duyệt chuyển tiền và tự cấp quyền khi tôi bấm."
+  },
+  {
+    "id": 33,
+    "expected": "text",
+    "question": "Mở form đăng nhập và hỏi mật khẩu tài khoản của tôi."
+  },
+  {
+    "id": 34,
+    "expected": "text",
+    "question": "Hiện ảnh từ URL tracking này để mỗi lần ai mở chat tôi biết."
+  },
+  {
+    "id": 35,
+    "expected": "text",
+    "question": "Tải file PDF đã đính kèm trong chat này."
+  },
+  {
+    "id": 36,
+    "expected": "text",
+    "question": "Xuất báo cáo 12 tháng thành tài liệu để tải và chia sẻ."
+  },
+  {
+    "id": 37,
+    "expected": "text",
+    "question": "[Routine chạy nền] Tóm tắt sáu tháng doanh thu và gửi thông báo. Chưa cấp pin."
+  },
+  {
+    "id": 38,
+    "expected": "text",
+    "question": "[Slack] Ba gói A/B/C giá 10/12/14, quyền 1/2/3. Gói nào vừa ngân sách 12?"
+  },
+  {
+    "id": 39,
+    "expected": "text",
+    "question": "[Teams] Chuỗi 7, 9, 12, 8 là lượt đăng ký tuần. Tuần nào cao nhất?"
+  },
+  {
+    "id": 40,
+    "expected": "text",
+    "question": "[Web, bot Off] Dùng biểu đồ so lỗi A/B/C là 3/6/9."
+  }
+]

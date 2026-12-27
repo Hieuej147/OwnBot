@@ -10,6 +10,23 @@ function harness() {
   return { frames, preview, tick: () => { time += 100; } };
 }
 
+test("previews closed flow nodes and waits for a half-written node and edge", () => {
+  const { frames, preview, tick } = harness();
+  preview.ingest("flow", "ui_show", '{"template":"flow","data":{"title":"Routing","nodes":[{"id":"a","label":"Client"},{"id":"b","label":"Ser');
+  tick();
+  preview.ingest("flow", "ui_show", "v");
+  expect(JSON.stringify(frames.at(-1))).toContain('"label":"Client"');
+  expect(JSON.stringify(frames.at(-1))).not.toContain('"id":"b"');
+  tick();
+  preview.ingest("flow", "ui_show", 'er"}],"edges":[{"from":"a","to":"');
+  expect(JSON.stringify(frames.at(-1))).toContain('"label":"Server"');
+  expect(JSON.stringify(frames.at(-1))).toContain('"edges":[]');
+  tick();
+  preview.ingest("flow", "ui_show", 'b"}]},"summary":"The client calls the server."}');
+  expect(JSON.stringify(frames.at(-1))).toContain('"from":"a","to":"b"');
+  preview.close();
+});
+
 test.each(["html_render", "tool_call"])("streams safe HTML prefixes and keeps their surface ID through %s", (offered) => {
   const { frames, preview, tick } = harness();
   const wrapped = offered === "tool_call";

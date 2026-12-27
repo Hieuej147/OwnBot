@@ -4,7 +4,7 @@ import { RichUiLinkUrlSchema, type A2uiRenderNode } from "@ownbot/contracts";
 import { useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { Icon, type IconName } from "../shared/icon";
-import { ArtifactImage, CatalogBlock } from "./a2ui-blocks";
+import { ArtifactImage, CatalogBlock, ImageGallery } from "./a2ui-blocks";
 import { ActionButton, FormField, useBoundText, useCustomValue } from "./a2ui-form";
 import { HtmlView } from "./html-view";
 import { CodeBlock, Disclosure, WebLink } from "./primitives";
@@ -150,6 +150,10 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
       return <CatalogBlock block={{ template: "stats", data: component.data }} />;
     case "Itinerary":
       return <CatalogBlock block={{ template: "itinerary", data: component.data }} />;
+    case "Flow":
+      return <CatalogBlock block={{ template: "flow", data: component.data }} />;
+    case "ImageGallery":
+      return <ImageGallery data={component.data} />;
     case "Progress":
       return <View accessible accessibilityRole="progressbar" accessibilityLabel={component.label}
         accessibilityValue={{ min: 0, max: 100, now: component.value }} className="gap-1.5">
@@ -175,10 +179,11 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
     }
     case "Steps":
       return <View className="gap-2">
-        {component.items.map(({ status, label, detail }, index) => <View key={index} className="flex-row gap-2">
+        {component.items.map(({ status, label, time, detail }, index) => <View key={index} className="flex-row gap-2">
           {status === "done" ? <Icon name="check" className="text-muted-foreground" size={18} /> : <Text className="text-muted-foreground">{index + 1}.</Text>}
           <View className="flex-1">
             <Text className="font-semibold text-foreground">{label} <Text className="font-normal text-muted-foreground">{statuses[status]}</Text></Text>
+            {time && <Text className="text-muted-foreground">{time}</Text>}
             {detail && <Text className="text-foreground">{detail}</Text>}
           </View>
         </View>)}

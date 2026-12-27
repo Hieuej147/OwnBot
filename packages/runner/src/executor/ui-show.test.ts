@@ -511,6 +511,35 @@ test("requires artifact access for images resolved through composed bindings", a
   expect(readA2uiSurfaceInput(ui.take(second, true)!.frame.content as A2uiSurface)).toEqual(composed);
 });
 
+test("stages the flow recipe as a template surface", async () => {
+  const ui = run();
+  const flow = uiShowHelp.flow.example;
+  ui.begin("flow", JSON.stringify(flow));
+  expect(await ui.show("flow", crypto.randomUUID(), flow)).toMatchObject({ status: "shown" });
+  expect(readA2uiTemplate(ui.take("flow", true)!.frame.content as A2uiSurface)).toEqual(flow);
+});
+
+test("checks gallery authorization and inline image type before staging", async () => {
+  const gallery = uiShowHelp.gallery.example;
+  const artifactId = gallery.components[0]!.data.items[0]!.artifactId;
+  const where = vi.fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ id: artifactId, mediaType: "text/html" }])
+    .mockResolvedValueOnce([{ id: artifactId, mediaType: "image/png" }]);
+  const db = { select: () => ({ from: () => ({ innerJoin: () => ({ where }) }) }) } as unknown as Db;
+  const ui = createUiShowRun({ db, userId, threadId, botName: "Scout" });
+  for (const id of ["missing", "wrong-type"]) {
+    ui.begin(id, JSON.stringify(gallery));
+    expect(await ui.show(id, crypto.randomUUID(), gallery)).toMatchObject({
+      code: "invalid_arguments", issues: [{ path: ["components", 0, "data", "items", 0, "artifactId"], code: "image_unavailable" }],
+    });
+    expect(ui.take(id, false)).toBeUndefined();
+  }
+  ui.begin("authorized", JSON.stringify(gallery));
+  expect(await ui.show("authorized", crypto.randomUUID(), gallery)).toMatchObject({ status: "shown" });
+  expect(readA2uiSurfaceInput(ui.take("authorized", true)!.frame.content as A2uiSurface)).toEqual(gallery);
+});
+
 test("matches parsed wrapper arguments regardless of key order and rejects ambiguous same-name calls", () => {
   const frames: RichUiPreview[] = [];
   let time = 0;

@@ -141,8 +141,10 @@ Bots can show A2UI surfaces such as cards and forms. When a surface offers an ac
 | Output | Use it for |
 | --- | --- |
 | Text and attachments | Explanations, reports, and downloadable files |
-| A2UI surface | Structured information or a form that sends an action back to the bot |
-| HTML page | A rendered page you can open in the conversation’s viewer |
+| A2UI surface | Comparisons, charts with data tables, flow diagrams, timelines, galleries of attached images, and forms |
+| HTML page | Simulations, animations, and other custom interactive pages in the conversation’s viewer |
+
+Bots choose a visual when it helps explain the answer or makes it easier to compare options or take action. Ask for a specific format in your message. Set a bot's **Rich UI** to **Off** to use chat text and Markdown.
 
 ![A bot reply with a comparison table and a bar chart](docs/images/rich-ui.png)
 

@@ -135,6 +135,8 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 
 The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the desktop chat pane.
 
+The `flow` template and the composed `Flow` block take a title, unique node IDs, and directed edges between existing nodes. Use `top-down` (the default) or `left-to-right` for the layout. Steps items can include a display-ready `time` alongside their status. The composed `ImageGallery` block takes a title and up to ten items with an authorized image `artifactId`, alt text, and a caption. Each may have a `source` link, which is a citation the viewer can open. Image bytes come from the artifact content endpoint after authorization.
+
 ### Device-local interactivity
 
 Set a Button's action to `{"functionCall":{"call":"toggle","args":{"path":"/showDetails"}}}` to update the visual on the viewer's device. Use `action.event` for an explicit submission to the bot. Event context takes the committed defaults and any selected, valid form values shown at submission.

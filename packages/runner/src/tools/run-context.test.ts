@@ -248,7 +248,7 @@ test.each([
   const instructions = cliToolInstructions(provider, tools);
   expect(instructions).toContain("run tool_search");
   expect(instructions).toContain(guidance);
-  expect(cliToolInstructions(provider, [])).toBe("");
+  expect(cliToolInstructions(provider, [])).toContain("Rich UI tools are unavailable");
   expect(cliToolInstructions(provider, [{ name: "browser_snapshot" }])).not.toContain("tool_call");
 });
 
@@ -257,24 +257,24 @@ test("a CLI bot offered the person's computer is told which computer is whose", 
   expect(cliToolInstructions("codex", [{ name: "browser_snapshot" }])).not.toContain("my_computer_");
 });
 
-test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_show without being asked", (provider) => {
+test.each(ProviderIdSchema.options)("%s chooses visuals based on usefulness and format requests", (provider) => {
   const instructions = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
-  expect(instructions).not.toContain("Use text by default");
-  expect(instructions).toContain("even when the person did not ask for a visual");
-  expect(instructions).toContain("Pick the visual by its job");
-  expect(instructions).toContain("standalone text answer");
+  expect(instructions).toContain("Respect explicit format requests");
+  expect(instructions).toContain("easier to compare, understand, or act on");
+  expect(instructions).toContain("Use text for short facts");
+  expect(instructions).toContain("Default to one main visual");
+  expect(instructions).not.toContain("three or more");
 });
 
-test.each(ProviderIdSchema.options)("%s is told to draw explanations with html_render instead of ASCII art", (provider) => {
-  const instructions = cliToolInstructions(provider, [{ name: HTML_RENDER_TOOL }]);
-  expect(instructions).toContain("When you explain how a system, architecture, protocol, flow, or algorithm works, draw it with html_render");
-  expect(instructions).toContain("Never draw diagrams as ASCII art");
-  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).not.toContain("ASCII art");
+test.each(ProviderIdSchema.options)("%s prefers the catalog and gets a Markdown fallback without visual tools", (provider) => {
   const both = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
-  expect(both).toContain("Data to read or compare goes in ui_show");
-  expect(both).toContain("Ideas to understand or play with go in html_render");
+  expect(both).toContain("Prefer ui_show catalog blocks");
+  expect(both).toContain("Reserve html_render for simulations, animations, custom interactions");
+  expect(both).toContain("[[visual:<surfaceId>]]");
   expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("A follow_up action carries the person's next question in context.question");
-  expect(instructions).not.toContain("Pick the visual by its job");
+  const off = cliToolInstructions(provider, [{ name: "browser_snapshot" }]);
+  expect(off).toContain("Use Markdown tables or lists, or Mermaid if the client supports it");
+  expect(off).toContain("Do not build files, run Chromium, or write scripts to make a picture");
 });
 
 test.each(ProviderIdSchema.options)("%s gets discovery guidance when both catalog tools are offered", (provider) => {
