@@ -1,9 +1,13 @@
+import { createLocalProviderHomeStore, type ProviderHomeStore } from "./provider-home-store.ts";
+import type { PersonalProviderHome } from "../../../packages/contracts/src/personal-providers.ts";
+import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import Docker from "dockerode";
 import { SANDBOX_EGRESS_PROXY_URL } from "../../../packages/contracts/src/sandbox.ts";
+import { OwnerSubscriptionProviderSchema } from "../../../packages/contracts/src/providers.ts";
 import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-settings.ts";
 import type { ComputerService } from "./computers.ts";
 import type { DockerEngine } from "./engine.ts";
@@ -14,7 +18,7 @@ import { ProviderRefusal, type ProviderStorage } from "./providers.ts";
 import type { InstallStage } from "./provider-update-state.ts";
 import { CHECK_READ_ONLY_MOUNTS, ensureReadOnlyVolumes, readOnlyMountChecks, type ReadOnlyMount } from "./read-only-volumes.ts";
 import { emptySkillSnapshot } from "./skills.ts";
-import { labelsMatch, ownerLabels, type SupervisorConfig } from "./spec.ts";
+import { labelsMatch, ownerLabels, resourceNames, type SupervisorConfig } from "./spec.ts";
 
 type Release = Parameters<ProviderStorage["install"]>[0];
 const VERIFIED = `${PROVIDER_RUNTIME}/.ownbot-verified`;
@@ -78,6 +82,12 @@ export const HOME_SIGNED_IN = 'test -s "$1" || find "$2" -mindepth 1 -maxdepth 1
 const ACP_SIGN_IN = "/opt/ownbot/apps/agent-computer/src/acp-sign-in.ts";
 /** The Muse device-code sign-in program of the image (apps/agent-computer/src/msp-sign-in.ts). */
 const MSP_SIGN_IN = "/opt/ownbot/apps/agent-computer/src/msp-sign-in.ts";
+export function providerLoginCommand(release: Release): string[] | undefined {
+  const entry = `${PROVIDER_RUNTIME}/${release.entry}`;
+  if (release.login) return [entry, ...release.login];
+  if (release.acpSignIn) return ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", ACP_SIGN_IN, release.acpSignIn.methodId, entry, ...release.acpSignIn.args];
+  if (release.mspSignIn) return ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, entry];
+}
 /** How long a sign-in may wait for the user (ten minutes, within the device code's lifetime). */
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
 const LIST_MODELS = "/opt/ownbot/apps/agent-computer/src/list-models.ts";
@@ -105,7 +115,7 @@ function checkMountsBefore(args: string[], mounts: readonly ReadOnlyMount[]): st
     CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks(mounts), ...args] : args;
 }
 
-export function createDockerProviderStorage(config: SupervisorConfig, engine: DockerEngine, computers: ComputerService, docker = new Docker()): ProviderStorage & { discard(release: Release): Promise<void>; prepareTeamLogin(release: Release): Promise<boolean> } {
+export function createDockerProviderStorage(config: SupervisorConfig, engine: DockerEngine, computers: ComputerService, docker = new Docker(), homes: ProviderHomeStore = createLocalProviderHomeStore(config.deployment, engine)): ProviderStorage & { personalReady(release: Release, volume: string): Promise<boolean>; personalSetKey(release: Release, volume: string, key: string): Promise<void>; personalModels(release: Release, home: PersonalProviderHome): ReturnType<ProviderStorage["models"]>; discard(release: Release): Promise<void>; prepareTeamLogin(release: Release): Promise<boolean> } {
   const names = (release: Release) => providerVolumeNames(config.deployment, release);
   const env = (release: Release) => [`HOME=${PROVIDER_HOME}`, ...release.home];
   const cli = (release: Release) => `${PROVIDER_RUNTIME}/${release.entry}`;
@@ -113,14 +123,14 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
 
   // Status stays offline. It shares the account home, so it needs the same protected home
   // settings as account login and model discovery, which already use the computer service.
-  async function withStatusMounts<T>(release: Release, run: (mounts: readonly ReadOnlyMount[]) => Promise<T>): Promise<T> {
+  async function withStatusMounts<T>(release: Release, run: (mounts: readonly ReadOnlyMount[]) => Promise<T>, home = names(release).home): Promise<T> {
     const botId = crypto.randomUUID();
     const owner = createHash("sha256").update(botId).digest("hex");
     const plan = planProviderConfigMounts(config, owner, botId, release, false);
     if (!plan.mounts.length) return run([]);
     try {
       await ensureReadOnlyVolumes(engine, config.image, `ownbot-${config.deployment}-provider-check-${botId}`,
-        ownerLabels(config, owner, botId, "provider-config"), plan, names(release).home);
+        ownerLabels(config, owner, botId, "provider-config"), plan, home);
     } catch {
       throw new ProviderRefusal("failed");
     }
@@ -131,11 +141,21 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     }
   }
 
-  function accountComputer(release: Release) {
-    const hash = createHash("sha256").update(`ownbot.provider-login|${config.deployment}|${release.id}`).digest("hex");
+  function accountComputer(release: Release, home?: PersonalProviderHome) {
+    const hash = createHash("sha256").update(`ownbot.provider-login|${config.deployment}|${release.id}${home ? `|${home.homeRef}` : ""}`).digest("hex");
     const botId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-    const scope = { ownerKey: hash, generation: 1, fence: 1 };
-    const remove = () => computers.stop(botId, scope).catch(() => {});
+    const scope = { ownerKey: home ? computerOwnerKey(config.deployment, home.userId, botId) : hash, generation: 1, fence: 1 };
+    const remove = () => {
+      const stopped = computers.stop(botId, scope);
+      if (!home) return stopped.catch(() => {});
+      return stopped.then(async () => {
+        const resources = resourceNames(config, botId);
+        for (const [name, kind] of [[resources.volume, "workspace"], [resources.browserProfile, "browser-profile"]] as const) {
+          const found = await engine.inspectVolume(name);
+          if (found && labelsMatch(found.labels, ownerLabels(config, scope.ownerKey, botId, kind))) await engine.removeVolume(name);
+        }
+      });
+    };
     return {
       remove,
       async ensure(desktop = true) {
@@ -143,6 +163,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         const skills = emptySkillSnapshot(release.id);
         const ref = await computers.ensure(botId, {
           ...scope, profile: "agent", agentProvider: release.id, agentVersion: release.version,
+          ...(home ? { personalProviderHome: home } : {}),
           egress: { revision: 1, hosts: [...release.hosts] }, ...(skills ? { skills } : {}),
         }, { desktop });
         return docker.getContainer(ref.providerRef);
@@ -151,6 +172,13 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
   }
 
   async function volume(release: Release, kind: "home" | "runtime", create: boolean): Promise<boolean> {
+    if (kind === "home") {
+      try {
+        return (await homes.resolveOwner(release.id, create)) !== undefined;
+      } catch {
+        throw new ProviderRefusal("conflict");
+      }
+    }
     const name = names(release)[kind];
     const labels = providerVolumeLabels(config.deployment, release.id, kind);
     let found = await engine.inspectVolume(name);
@@ -163,7 +191,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     return true;
   }
 
-  function offline(release: Release, args: string[], settings: { root?: boolean; install?: string; key?: string; writable?: boolean; scratch?: boolean; protectedMounts?: readonly ReadOnlyMount[] } = {}): Promise<number> {
+  function offline(release: Release, args: string[], settings: { root?: boolean; install?: string; key?: string; writable?: boolean; scratch?: boolean; home?: string; protectedMounts?: readonly ReadOnlyMount[] } = {}): Promise<number> {
     const volumes = names(release);
     // An install step writes the runtime volume and never sees the home volume.
     const installing = Boolean(settings.install || settings.writable);
@@ -172,7 +200,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     const container = `ownbot-${config.deployment}-provider-op-${crypto.randomUUID()}`;
     const mounts = [
       "--mount", `type=volume,src=${volumes.runtime},dst=${PROVIDER_RUNTIME}${installing ? "" : ",readonly"}`,
-      ...(scratch ? [] : ["--mount", `type=volume,src=${volumes.home},dst=${PROVIDER_HOME}`]),
+      ...(scratch ? [] : ["--mount", `type=volume,src=${settings.home ?? volumes.home},dst=${PROVIDER_HOME}`]),
       ...mountFlags(protectedMounts),
     ];
     const command = [
@@ -206,17 +234,17 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
   }
 
   /** Runs a local CLI status command without allowing its account details to leave the supervisor. */
-  function offlineOutput(release: Release, args: string[], protectedMounts: readonly ReadOnlyMount[], probe?: { home: string; workspace: string }): Promise<string | undefined> {
+  function offlineOutput(release: Release, args: string[], protectedMounts: readonly ReadOnlyMount[], scope?: { home: string; workspace?: string }): Promise<string | undefined> {
     const volumes = names(release);
     const container = `ownbot-${config.deployment}-provider-status-${crypto.randomUUID()}`;
     const command = [
       "--host=unix:///var/run/docker.sock", "run", "--name", container, "--rm", "--pull=never", "--network=none", "--read-only",
       "--cap-drop=ALL", "--security-opt=no-new-privileges:true", "--pids-limit=64", "--memory=2g",
       "--memory-swap=2g", "--cpus=2", "--log-driver=none", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=128m",
-      `--workdir=${probe ? "/workspace" : "/tmp"}`, "--user", "1000:1000", "--entrypoint=/bin/sh",
+      `--workdir=${scope?.workspace ? "/workspace" : "/tmp"}`, "--user", "1000:1000", "--entrypoint=/bin/sh",
       "--mount", `type=volume,src=${volumes.runtime},dst=${PROVIDER_RUNTIME},readonly`,
-      "--mount", `type=volume,src=${probe?.home ?? volumes.home},dst=${PROVIDER_HOME}`,
-      ...(probe ? ["--mount", `type=volume,src=${probe.workspace},dst=/workspace`] : []),
+      "--mount", `type=volume,src=${scope?.home ?? volumes.home},dst=${PROVIDER_HOME}`,
+      ...(scope?.workspace ? ["--mount", `type=volume,src=${scope.workspace},dst=/workspace`] : []),
       ...mountFlags(protectedMounts),
       ...env(release).flatMap((value) => ["--env", value]),
       "-i", config.image, ...checkMountsBefore(args, protectedMounts),
@@ -344,8 +372,75 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     }
   }
 
+  async function models(release: Release, home?: PersonalProviderHome) {
+    const account = accountComputer(release, home);
+    try {
+      const { protocol, args, headless, settleMs } = release.catalog;
+      const container = await account.ensure(!home && !headless);
+      const command = await container.exec({
+        Cmd: ["/usr/bin/timeout", "--kill-after=2s", "60s", "/usr/local/bin/node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
+        WorkingDir: "/opt/ownbot",
+        Env: [...env(release), ...PROXY_ENV, ...(settleMs === undefined ? [] : [`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`])],
+        AttachStdout: true, AttachStderr: false, AttachStdin: false, Tty: true,
+      });
+      const stream = await command.start({ hijack: true, stdin: false, Tty: true }) as Duplex;
+      const timer = setTimeout(() => stream.destroy(new ProviderRefusal("failed")), 60_000);
+      try {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        for await (const data of stream) {
+          const chunk = Buffer.from(data);
+          bytes += chunk.length;
+          if (bytes > 2 * 1024 * 1024) throw new ProviderRefusal("failed");
+          chunks.push(chunk);
+        }
+        if ((await command.inspect()).ExitCode !== 0) throw new ProviderRefusal("failed");
+        return ProviderModelsSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } finally {
+        clearTimeout(timer);
+        stream.destroy();
+      }
+    } catch {
+      throw new ProviderRefusal("failed");
+    } finally {
+      await account.remove();
+    }
+  }
+
+  async function ready(release: Release, home?: string) {
+    if (release.statusJson) {
+      // A saved key counts as connected too: disconnect removes both, so it must stay reachable.
+      const args = ["-c", 'if test -s "$1"; then echo \'["key"]\'; exit 0; fi; shift; exec "$@"', "ownbot", KEY, cli(release), ...release.statusJson];
+      const output = await withStatusMounts(release, (mounts) => offlineOutput(release, args, mounts, home ? { home } : undefined), home);
+      return output !== undefined && statusJsonSignedIn(output);
+    }
+    const statusArgs = release.signedInFile
+      ? ["-c", 'test -s "$1" || test -s "$2"', "ownbot", KEY, release.signedInFile]
+      : release.status
+      ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, cli(release), ...release.status]
+      // Muse writes its home at every start: its host says whether an account is signed in (account/read).
+      : release.mspSignIn
+      ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, "node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, "--status", cli(release)]
+      // No status command: signed in once the CLI left anything of its own in the home volume.
+      : ["-c", HOME_SIGNED_IN, "ownbot", KEY, PROVIDER_HOME];
+    return (release.status
+      ? await withStatusMounts(release, (protectedMounts) => offline(release, statusArgs, { protectedMounts, home }), home)
+      : await offline(release, statusArgs, { home })) === 0;
+  }
+
+  async function setKey(release: Release, key: string, home?: string) {
+    if (release.teamKeyOnly && !home) {
+      if (await offline(release, ["-ec", TEAM_LOGIN_COMMAND, "ownbot", PROVIDER_HOME, "replace", TEAM_LOGIN_SUBPATH], { key }) !== 0) throw new ProviderRefusal("failed");
+      return;
+    }
+    if (await offline(release, ["-ec", 'umask 077; file=$(mktemp "$1/.key.XXXXXX"); cat > "$file"; mv -T "$file" "$2"', "ownbot", PROVIDER_HOME, KEY], { key, home }) !== 0) {
+      throw new ProviderRefusal("failed");
+    }
+  }
+
   return {
     installed,
+    personalReady: ready,
     async prepareTeamLogin(release) {
       const code = await offline(release, ["-ec", TEAM_LOGIN_COMMAND, "ownbot", PROVIDER_HOME, "prepare", TEAM_LOGIN_SUBPATH]);
       if (code === 3) return false;
@@ -355,26 +450,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     async discard(release) {
       if (await volume(release, "runtime", false)) await engine.removeVolume(names(release).runtime);
     },
-    async ready(release) {
-      if (release.statusJson) {
-        // A saved key counts as connected too: disconnect removes both, so it must stay reachable.
-        const args = ["-c", 'if test -s "$1"; then echo \'["key"]\'; exit 0; fi; shift; exec "$@"', "ownbot", KEY, cli(release), ...release.statusJson];
-        const output = await withStatusMounts(release, (mounts) => offlineOutput(release, args, mounts));
-        return output !== undefined && statusJsonSignedIn(output);
-      }
-      const statusArgs = release.signedInFile
-        ? ["-c", 'test -s "$1" || test -s "$2"', "ownbot", KEY, release.signedInFile]
-        : release.status
-        ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, cli(release), ...release.status]
-        // Muse writes its home at every start: its host says whether an account is signed in (account/read).
-        : release.mspSignIn
-        ? ["-c", 'test -s "$1" || { shift; exec "$@"; }', "ownbot", KEY, "node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, "--status", cli(release)]
-        // No status command: signed in once the CLI left anything of its own in the home volume.
-        : ["-c", HOME_SIGNED_IN, "ownbot", KEY, PROVIDER_HOME];
-      return (release.status
-        ? await withStatusMounts(release, (protectedMounts) => offline(release, statusArgs, { protectedMounts }))
-        : await offline(release, statusArgs)) === 0;
-    },
+    ready,
     async install(release, stage = () => {}, probe = false) {
       if (!arch) throw new ProviderRefusal("unavailable");
       if (await installed(release, !probe)) {
@@ -407,14 +483,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
       }
     },
     async connect(release) {
-      // The CLI's sign-in command, or the ACP sign-in of an agent without one; a key-only provider has neither.
-      const login = release.login
-        ? [cli(release), ...release.login]
-        : release.acpSignIn
-          ? ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", ACP_SIGN_IN, release.acpSignIn.methodId, cli(release), ...release.acpSignIn.args]
-          : release.mspSignIn
-            ? ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", MSP_SIGN_IN, cli(release)]
-            : undefined;
+      const login = providerLoginCommand(release);
       if (!login) throw new ProviderRefusal("unavailable");
       const account = accountComputer(release);
       let stopped: Promise<void> | undefined;
@@ -423,7 +492,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         const container = await account.ensure();
         const command = await container.exec({
           // Account helpers and their children start outside the writable workspace.
-          Cmd: login, WorkingDir: "/opt/ownbot",
+          Cmd: ["/usr/bin/timeout", "--kill-after=2s", `${LOGIN_TIMEOUT_MS / 1000}s`, ...login], WorkingDir: "/opt/ownbot",
           Env: [...env(release), ...(release.loginEnv ?? []), ...PROXY_ENV],
           AttachStdout: true, AttachStderr: true, AttachStdin: true, Tty: true,
         });
@@ -448,39 +517,13 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
       }
     },
     async models(release) {
-      const account = accountComputer(release);
-      try {
-        const { protocol, args, headless, settleMs } = release.catalog;
-        const container = await account.ensure(!headless);
-        const command = await container.exec({
-          Cmd: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", LIST_MODELS, protocol, cli(release), ...args],
-          WorkingDir: "/opt/ownbot",
-          Env: [...env(release), ...PROXY_ENV, ...(settleMs === undefined ? [] : [`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`])],
-          AttachStdout: true, AttachStderr: false, AttachStdin: false, Tty: true,
-        });
-        const stream = await command.start({ hijack: true, stdin: false, Tty: true }) as Duplex;
-        const timer = setTimeout(() => stream.destroy(new ProviderRefusal("failed")), 60_000);
-        try {
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          for await (const data of stream) {
-            const chunk = Buffer.from(data);
-            bytes += chunk.length;
-            if (bytes > 2 * 1024 * 1024) throw new ProviderRefusal("failed");
-            chunks.push(chunk);
-          }
-          if ((await command.inspect()).ExitCode !== 0) throw new ProviderRefusal("failed");
-          return ProviderModelsSchema.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-        } finally {
-          clearTimeout(timer);
-          stream.destroy();
-        }
-      } catch {
-        throw new ProviderRefusal("failed");
-      } finally {
-        await account.remove();
+      // With the model gateway, owner catalogs must not start a CLI against the owner home.
+      if (process.env.MODEL_GATEWAY_ENABLED === "true" && OwnerSubscriptionProviderSchema.safeParse(release.id).success) {
+        throw new ProviderRefusal("unavailable");
       }
+      return models(release);
     },
+    personalModels: models,
     async disconnect(release) {
       if (release.teamKeyOnly) {
         if (await offline(release, ["-ec", TEAM_LOGIN_COMMAND, "ownbot", PROVIDER_HOME, "disconnect", TEAM_LOGIN_SUBPATH]) !== 0) throw new ProviderRefusal("failed");
@@ -490,14 +533,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
         throw new ProviderRefusal("failed");
       }
     },
-    async setKey(release, key) {
-      if (release.teamKeyOnly) {
-        if (await offline(release, ["-ec", TEAM_LOGIN_COMMAND, "ownbot", PROVIDER_HOME, "replace", TEAM_LOGIN_SUBPATH], { key }) !== 0) throw new ProviderRefusal("failed");
-        return;
-      }
-      if (await offline(release, ["-ec", 'umask 077; file=$(mktemp "$1/.key.XXXXXX"); cat > "$file"; mv -T "$file" "$2"', "ownbot", PROVIDER_HOME, KEY], { key }) !== 0) {
-        throw new ProviderRefusal("failed");
-      }
-    },
+    setKey,
+    personalSetKey: (release, home, key) => setKey(release, key, home),
   };
 }

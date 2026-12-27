@@ -6,6 +6,7 @@ const encodedChunkLength = 4 * Math.ceil(USER_COMPUTER_CHUNK_BYTES / 3);
 export const USER_COMPUTER_MAX_MESSAGE_BYTES = encodedChunkLength + 4096;
 export const USER_COMPUTER_CONNECT_PATH = "/api/me/computers/connect";
 export const USER_COMPUTER_INTERNAL_PATH = "/internal/computers/request";
+export const USER_COMPUTER_FORWARD_PATH = "/internal/computers/forward";
 
 export const UserComputerIdSchema = z.string().uuid().transform((id) => id.toLowerCase());
 const name = z.string().trim().min(1).max(80);
@@ -504,6 +505,13 @@ export const UserComputerInternalRequestSchema = z.object({
   computerId: id,
   request: UserComputerWorkerRequestSchema.optional(),
 }).strict();
+export const UserComputerForwardRequestSchema = UserComputerInternalRequestSchema.omit({ nonce: true }).extend({
+  requestId: id,
+  apiInstanceId: id,
+  connectionId: id,
+  deadline: z.number().int().positive(),
+});
+export type UserComputerForwardRequest = z.infer<typeof UserComputerForwardRequestSchema>;
 
 export type UserComputerHello = z.infer<typeof UserComputerHelloSchema>;
 export type UserComputerSystemInfo = z.infer<typeof UserComputerSystemInfoSchema>;

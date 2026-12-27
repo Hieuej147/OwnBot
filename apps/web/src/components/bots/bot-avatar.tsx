@@ -32,6 +32,8 @@ interface AvatarProps
   bot: Pick<BotRecord, "id" | "color" | "avatar">;
   /** The motion that plays; see lib/avatar-motion.ts. */
   motion?: AvatarMotionId;
+  /** Draw a still frame when another avatar is showing the active run. */
+  still?: boolean;
   /**
    * The bot waits for input. Defaults to true for the Waiting motion.
    */
@@ -55,11 +57,12 @@ const phaseOf = (botId: string) => hash01(Number.parseInt(botId.replaceAll("-", 
  * into the new motion. Under prefers-reduced-motion nothing loops: one still frame of the state is
  * drawn, and drawn again only when the state or the look changes.
  */
-export function Avatar({ bot, size, motion = "idle", waiting = motion === "waiting", wiggle = false, replay = false, className, ...props }: AvatarProps) {
+export function Avatar({ bot, size, motion = "idle", waiting = motion === "waiting", wiggle = false, replay = false, still = false, className, ...props }: AvatarProps) {
   const id = `avatar-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const host = useRef<HTMLSpanElement>(null);
   const view = useRef<AvatarView | null>(null);
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const staticAvatar = reduced || still;
   const showWiggle = wiggle && motion !== "waiting" && motion !== "hatch" && motion !== "failed" && motion !== "rate-limited";
   const state: AvatarState = showWiggle ? "new-message" : motion;
   const { shape, face, accessory } = avatarSpec(resolveAvatar(bot));
@@ -86,11 +89,11 @@ export function Avatar({ bot, size, motion = "idle", waiting = motion === "waiti
     const current = live.current;
     const track = !current ? [{ state, at: now }] : current.track.at(-1)!.state === state ? current.track : pushCue(current.track, { state, at: now });
     live.current = { spec, track, phase, replay };
-    view.current!.draw(sample(spec, track, now, { phase, replay, still: reduced }));
-  }, [id, state, shape, face, accessory, bot.color, phase, replay, reduced]);
+    view.current!.draw(sample(spec, track, now, { phase, replay, still: staticAvatar }));
+  }, [id, state, shape, face, accessory, bot.color, phase, replay, staticAvatar]);
 
   useEffect(() => {
-    if (reduced) return;
+    if (staticAvatar) return;
     return register({
       el: host.current!,
       draw: (t) => {
@@ -98,15 +101,15 @@ export function Avatar({ bot, size, motion = "idle", waiting = motion === "waiti
         if (current && view.current) view.current.draw(sample(current.spec, current.track, t, { phase: current.phase, replay: current.replay }));
       },
     });
-  }, [reduced]);
+  }, [staticAvatar]);
 
   return (
-    <span data-motion={motion} data-waiting={waiting} className={cn(avatarVariants({ size }), className)} {...props}>
+    <span data-motion={motion} data-waiting={waiting} data-static={staticAvatar || undefined} className={cn(avatarVariants({ size }), className)} {...props}>
       {waiting && <span role="img" aria-label="Waiting for your input" className="sr-only" />}
       <span
         ref={host}
         aria-hidden="true"
-        className="block size-full transition-transform duration-250 ease-out motion-safe:group-hover/row:-translate-y-[3px] motion-safe:group-hover/row:-rotate-4 motion-safe:hover:-translate-y-[3px] motion-safe:hover:-rotate-4"
+        className={cn("block size-full", !still && "transition-transform duration-250 ease-out motion-safe:group-hover/row:-translate-y-[3px] motion-safe:group-hover/row:-rotate-4 motion-safe:hover:-translate-y-[3px] motion-safe:hover:-rotate-4")}
       />
     </span>
   );

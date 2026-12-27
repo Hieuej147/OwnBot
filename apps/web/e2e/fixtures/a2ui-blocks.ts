@@ -8,7 +8,7 @@ export const CUSTOM_REPLY_TEXT = "Which seats are accessible?";
 export const UPDATE_FORM_PROMPT = "Show the editable plans fixture.";
 export const PLAN_NOTE_REPLY = "The plan note was saved.";
 export const IMAGE_CARD_PROMPT = "Show the mountain photo fixture.";
-export const IMAGE_CARD_URL = "https://images.example/fronalpstock.svg";
+export const IMAGE_CARD_URL = "https://images.example/fronalpstock.png";
 
 export const IMAGE_CARD = {
   summary: "A mountain photo.",
@@ -23,7 +23,7 @@ export const IMAGE_CARD = {
 export const UPDATE_FORM = {
   summary: "Compare plans and add a note.",
   components: [
-    { id: "root", component: "Column", children: ["tabs", "note", "save"] },
+    { id: "root", component: "Column", children: ["tabs", "note", "reviewed", "save", "followups"] },
     { id: "tabs", component: "Tabs", tabs: [{ title: "Overview", child: "intro" }, { title: "Plans", child: "details" }] },
     { id: "intro", component: "Text", text: "Compare current plans." },
     { id: "details", component: "Collapsible", title: "Plan details", child: "plans" },
@@ -31,8 +31,10 @@ export const UPDATE_FORM = {
     { id: "note", component: "TextField", label: "Note", value: { path: "/note" } },
     { id: "save", component: "Button", child: "save-label", action: { event: { name: "save_plan_note", context: { note: { path: "/note" } } } } },
     { id: "save-label", component: "Text", text: "Save plan note" },
+    { id: "reviewed", component: "CheckBox", label: "Reviewed the options", value: { path: "/reviewed" } },
+    { id: "followups", component: "FollowUpChips", items: [{ label: "Compare annual plans", reply: "Which annual plan fits best?" }] },
   ],
-  data: { note: "", plans: { title: "Plans", columns: ["Price"], items: Array.from({ length: 9 }, (_, index) => ({
+  data: { note: "", reviewed: false, plans: { title: "Plans", columns: ["Price"], items: Array.from({ length: 9 }, (_, index) => ({
     label: `Plan ${index + 1}`, values: [`$${index + 1}`],
   })) } },
 } satisfies A2uiComposition;

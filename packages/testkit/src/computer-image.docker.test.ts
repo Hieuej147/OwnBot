@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
-import { computerSpec, DEFAULT_LIMITS, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { computerSpec, DEFAULT_LIMITS, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { computerCgroup, dockerTestRuntime } from "./docker-test-runtime.ts";
 import { authorityPayload } from "../../contracts/src/sandbox.ts";
 import type { DesktopOperation } from "../../contracts/src/sandbox-desktop.ts";
 import { desktopKey, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";
@@ -14,11 +15,13 @@ import { desktopKey, signDesktopOperation } from "../../contracts/src/sandbox-de
 const image = process.env.SANDBOX_TEST_IMAGE || "ownbot-agent-computer:6.2";
 const botId = randomUUID();
 const token = "d".repeat(64);
+const runtime = dockerTestRuntime();
 const config = {
   deployment: `s2${Date.now().toString(36)}`, image, proxyImage: "unused", egressDns: [],
-  masterKey: "m".repeat(48), limits: DEFAULT_LIMITS,
+  masterKey: "m".repeat(48), limits: DEFAULT_LIMITS, runtime,
 };
-const spec = computerSpec(config, { ownerKey: "a".repeat(64), botId, generation: 1 });
+// The offline network has no proxy. A runsc computer still needs an address for its proxy host entry.
+const spec = computerSpec(config, { ownerKey: "a".repeat(64), botId, generation: 1, proxyAddress: "192.0.2.1" });
 const { volume: workspace, browserProfile } = resourceNames(config, botId);
 // The engine accepts only managed network names. An internal network has no route out.
 const offline = `ownbot-offline-${botId}`;
@@ -55,7 +58,7 @@ function request(path: string, body?: object, desktopOperation?: DesktopOperatio
 }
 
 describe.skipIf(process.env.VERIFY_COMPUTER_IMAGE !== "1")("bot computer image on Docker", () => {
-  const engine = createDockerEngine();
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   let attemptedCreate = false;
 
   beforeAll(async () => {
@@ -225,26 +228,26 @@ printf 'workspace install OK\n'`;
       "DISPLAY=:1 XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority wmctrl -l"), { timeout: 12_000 }).toContain("LibreOffice Writer");
     // A document app shares the browser's user. It must not read the profile or start another program.
     const confined = desktop("env", "DISPLAY=:1", "XAUTHORITY=/opt/ownbot/desktop-run/session/Xauthority", "python", "-I", "-c", [
-      "import os, runpy, subprocess, sys",
+      "import os, runpy, socket, subprocess, sys",
       'app = runpy.run_path("/usr/local/bin/ownbot-open-app")',
       'app["confine"]()',
       "def denied(action):",
-      "    try: action()",
-      "    except PermissionError: return True",
-      "    return False",
+      "    try: return action() is False",
+      "    except OSError: return True",
+      // Landlock refuses other programs. On gVisor, which has no Landlock, a program the app
+      // starts gets the app's namespaces, so it cannot read the profile or the workspace either.
+      'started = lambda: subprocess.run(["/bin/sh", "-c", "ls /var/lib/ownbot-desktop/chromium || ls /workspace"], capture_output=True).returncode == 0',
       'print(denied(lambda: os.listdir("/var/lib/ownbot-desktop/chromium")), denied(lambda: os.listdir("/opt/ownbot/desktop-run/session")),',
-      '      denied(lambda: subprocess.run(["/bin/sh", "-c", "true"])), denied(lambda: open("/var/lib/ownbot-desktop/home/x", "w")),',
-      '      denied(lambda: open(os.environ["XAUTHORITY"], "rb").close()))',
+      '      denied(started), denied(lambda: open("/var/lib/ownbot-desktop/home/x", "w")), denied(lambda: os.listdir("/workspace")),',
+      '      denied(lambda: socket.create_connection(("192.0.2.1", 80), timeout=2)), denied(lambda: open(os.environ["XAUTHORITY"], "rb").close()))',
     ].join("\n"));
-    expect(confined.trim()).toBe("True True True True False");
+    expect(confined.trim()).toBe("True True True True True True False");
     for (const label of ["Browser", "Text Editor", "Writer", "Calc", "Impress"]) {
       expect(desktop("cat", "/etc/ownbot/fluxbox/menu")).toContain(`[exec] (${label})`);
     }
-    const usage = docker(["exec", spec.name, "sh", "-ec", [
-      "cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/pids.current",
-      "df -B1 --output=used /dev/shm | tail -1",
-      `awk '$1 == "oom_kill" {print $2}' /sys/fs/cgroup/memory.events`,
-    ].join("\n")]).trim().split(/\s+/).map(Number);
+    const [peak, pids, events] = computerCgroup(spec.name, ["memory.peak", "pids.current", "memory.events"], runtime);
+    const shm = docker(["exec", spec.name, "sh", "-ec", "df -B1 --output=used /dev/shm | tail -1"]);
+    const usage = [peak, pids, shm, /^oom_kill (\d+)$/m.exec(events!)?.[1]].map(Number);
     expect(usage[0]).toBeLessThan(DEFAULT_LIMITS.memoryBytes);
     expect(usage[1]).toBeLessThan(DEFAULT_LIMITS.pids);
     expect(usage[2]).toBeLessThan(spec.body.HostConfig.ShmSize);

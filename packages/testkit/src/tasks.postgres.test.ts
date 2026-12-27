@@ -9,7 +9,7 @@ import {
 import {
   CHANGE_CHANNEL, appendMessages, openBotWait, archiveThread, artifacts, auditEvents, botDeliveries, claimMobilePush, claimRunLease, createBot, createTask, createThread, deleteThread, events, externalEffects, hostDeviceKeys,
   archiveBot, dispatchTaskContinuation, finishRun, getTaskContinuationReceipt, requestTaskContinuation, settleRunningRuns,
-  enqueueChatMessage, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
+  enqueueChatMessage, getRunForThreadUser, getThreadForUser, insertEvents, insertInterrupt, jobOutbox, ensureLocalBotInbox, listTaskReports, listThreadsForUser, lockThreadForWrite, mobilePushEvents, pendingTaskReports,
   hostBotGrants, recoverExpiredRunLeases, registerMobilePush, revokedAccess, runs, setGeneratedTitle, setUserRole, settleInterrupt, stageRunOutcome, tasks, threads, ThreadBusyError, updateBot,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
@@ -40,10 +40,11 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     const bot = await createBot(db, { userId, name: "Writer" });
     const emulator = scriptTurns(steps);
     onTestFinished(() => emulator.stop());
-    const handlers = createRunWorker({
+    const runner = createRunWorker({
       db, runtime: framesOf(emulator.runtime({ model: "emulator" })), remoteRuntime, runs: new RunRegistry({ db }),
       host: { async start() {}, async stop() {}, completion: Promise.resolve() },
-    }).handlers;
+    });
+    const { handlers } = runner;
     const app = createApp({ db, durable: true });
     const call = (method: string, path: string, body?: unknown, actor = userId) =>
       app.request(path, { method, headers: { ...asUser(actor), "content-type": "application/json" },
@@ -62,7 +63,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("personal tasks", () => {
     }
     async function continueRun(threadId: string, runId: string) {
       const payload = { userId, threadId, runId };
-      await handlers["run.continue"](payload, await receipt({ name: "run.continue", payload }));
+      if ((await getRunForThreadUser(db, payload))?.directDispatch) await runner.wakeRun(payload);
+      else await handlers["run.continue"](payload, await receipt({ name: "run.continue", payload }));
     }
     async function start(task: Task, retryOfRunId?: string) {
       const payload = { userId, taskId: task.id, ...(retryOfRunId ? { retryOfRunId } : {}) };

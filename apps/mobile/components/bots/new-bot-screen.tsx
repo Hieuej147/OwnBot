@@ -4,10 +4,11 @@ import { useState } from "react";
 import { ScrollView, Text } from "react-native";
 import { createBot } from "../../lib/bots/api";
 import { botBody, botForm, formProblem, keepsKey, saveProblem, type BotForm } from "../../lib/bots/form";
-import { useBotProviders, useBotsChanged, useMember } from "../../lib/bots/queries";
+import { useBotProviders, useBotsChanged } from "../../lib/bots/queries";
 import { withStoredKey } from "../../lib/bots/save";
 import { useSession } from "../../lib/session/session";
 import { useAuth } from "../../lib/session/session-root";
+import { useRole } from "../../lib/settings/queries";
 import { Disclosure } from "../content/primitives";
 import { ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
@@ -21,8 +22,8 @@ export function NewBotScreen() {
 
 function NewBot() {
   const router = useRouter();
+  const owner = useRole() === "owner";
   const { request } = useSession();
-  const member = useMember();
   const changed = useBotsChanged();
   const [blank] = useState(() => botForm());
   const [draft, setDraft] = useState(blank);
@@ -31,8 +32,9 @@ function NewBot() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   // A new bot starts on the first ready provider.
-  const first = useBotProviders(draft.kind === "cli").data?.[0] ?? null;
-  const form = draft.provider ? draft : { ...draft, provider: first };
+  const providers = useBotProviders(draft.kind === "cli").data;
+  const provider = draft.provider ?? providers?.[0] ?? null;
+  const form = { ...draft, provider: owner || (provider && providers?.includes(provider)) ? provider : null };
   const update = (change: Partial<BotForm>) => setDraft((current) => ({ ...current, ...change }));
 
   async function save() {
@@ -55,7 +57,6 @@ function NewBot() {
   return <SafeArea className="flex-1 bg-background">
     <ScreenHeader title="New bot" back={() => router.back()} />
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerClassName="gap-4 px-5 pb-6">
-      {member && <Text className="text-muted-foreground">Your bot will be visible to you and host administrators.</Text>}
       <GeneralFields form={form} disabled={saving} update={update} />
       <RuntimeFields form={form} disabled={saving} update={update} creating locked={false} keyText={keyText} setKeyText={setKeyText} keySaved={keepsKey(blank, form)}
         onIdentity={(identity, address) => setDraft((current) => current.kind === "agui_remote" && current.endpointUrl.trim() === address

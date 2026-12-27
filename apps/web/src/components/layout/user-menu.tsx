@@ -16,8 +16,8 @@ interface UserMenuProps {
 
 /**
  * The account entry at the foot of the sidebar, after OpenBot's user menu
- * (app/src/components/app-sidebar/app-sidebar.tsx, MIT, © CopilotKit): Admin (administrators only;
- * the server guards it either way), Settings (usage, activity and notifications live there), the theme and sign-out.
+ * (app/src/components/app-sidebar/app-sidebar.tsx, MIT, © CopilotKit): personal Settings for everyone,
+ * Host administration (administrators only; the server guards it either way), the theme and sign-out.
  */
 export default function UserMenu({ label, isAdmin, onSettings, onAdmin }: UserMenuProps) {
   const { theme, toggleTheme } = useTheme();
@@ -32,9 +32,8 @@ export default function UserMenu({ label, isAdmin, onSettings, onAdmin }: UserMe
           <span className="min-w-0 truncate text-sm">{label ?? "Account"}</span>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" side="top" sideOffset={8} className="min-w-56 p-1.5">
-          {isAdmin
-            ? <DropdownMenuItem onClick={onAdmin}><IconShieldLock />Host administration</DropdownMenuItem>
-            : <DropdownMenuItem onClick={onSettings}><IconSettings />Settings</DropdownMenuItem>}
+          <DropdownMenuItem onClick={onSettings}><IconSettings />Settings</DropdownMenuItem>
+          {isAdmin && <DropdownMenuItem onClick={onAdmin}><IconShieldLock />Host administration</DropdownMenuItem>}
           <DropdownMenuItem onClick={toggleTheme}>{dark ? <IconSun /> : <IconMoon />}{dark ? "Light theme" : "Dark theme"}</DropdownMenuItem>
           {config?.mode === "providers" && (
             <DropdownMenuItem onClick={() => setConfirming(true)}><IconLogout />Sign out</DropdownMenuItem>

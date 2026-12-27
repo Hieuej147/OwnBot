@@ -1,4 +1,7 @@
+import { ModelGatewayModeSchema, ModelGatewayProviderSchema, PiGatewayBackendSchema } from "./providers.ts";
+import { PersonalProviderHomeSchema } from "./personal-providers.ts";
 import { z } from "zod";
+import { VisualMediaKindSchema, VISUAL_MEDIA_LIMITS, visualMediaUrl } from "./visual-media.ts";
 import { ARTIFACT_MAX_BYTES, ATTACHMENTS_MAX_COUNT } from "./artifacts.ts";
 import { HTML_RENDER_ARGUMENT_MAX_BYTES, UI_SHOW_ARGUMENT_MAX_BYTES } from "./a2ui.ts";
 import { BOT_MESSAGE_MAX_ARGUMENT_BYTES } from "./bot-messaging.ts";
@@ -176,6 +179,18 @@ const AgentRelayRequestBody = z.string().min(4).max(AGENT_RELAY_BASE64_MAX_LENGT
 const AgentRelayId = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 export const AGENT_RELAY_HEADERS = ["content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"] as const;
 const AgentRelayHeaders = z.record(z.enum(AGENT_RELAY_HEADERS), z.string().max(1024));
+export const MODEL_REQUEST_MAX_BYTES = AGENT_RELAY_REQUEST_MAX_BYTES;
+export const MODEL_REQUEST_HEADERS = [
+  "accept", "content-type", "user-agent", "anthropic-version", "anthropic-beta", "x-app", "openai-beta", "originator",
+] as const;
+const ModelResponseHeaders = z.record(z.enum(["content-type", "retry-after"]), z.string().max(1024));
+export const AgentModelReplySchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("model_head"), id: AgentRelayId, status: z.number().int().min(200).max(599), headers: ModelResponseHeaders }).strict(),
+  z.object({ type: z.literal("model_data"), id: AgentRelayId, data: AgentStdioData }).strict(),
+  z.object({ type: z.literal("model_end"), id: AgentRelayId, failed: z.boolean() }).strict(),
+]);
+export type AgentModelReply = z.infer<typeof AgentModelReplySchema>;
+
 export const AgentStdioRequestSchema = z.object({
   ...Signed,
   profile: z.string().regex(/^[a-z0-9][a-z0-9-]{0,47}$/),
@@ -184,11 +199,14 @@ export const AgentStdioRequestSchema = z.object({
   args: z.array(z.string().max(AGENT_CLI_ARG_MAX_CHARS).refine((arg) => !arg.includes("\0"))).max(64).optional(),
   /** Serve an MCP relay on the computer's loopback for this session; its requests come back as mcp_request frames. */
   relay: z.boolean().optional(),
+  modelGateway: ModelGatewayModeSchema.optional(),
+  piBackend: PiGatewayBackendSchema.optional(),
 }).strict();
 export const AgentStdioInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stdin"), data: AgentStdioData }).strict(),
   z.object({ type: z.literal("eof") }).strict(),
   z.object({ type: z.literal("renew_authority"), ...Signed }).strict(),
+  ...AgentModelReplySchema.options,
   z.object({
     type: z.literal("mcp_response"), id: AgentRelayId, status: z.number().int().min(100).max(599), headers: AgentRelayHeaders,
     body: z.string().min(4).max(AGENT_RELAY_RESPONSE_BASE64_LENGTH)
@@ -208,6 +226,13 @@ export const AgentStdioOutputSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("relay"), port: z.number().int().min(1).max(65_535), token: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
   z.object({ type: z.literal("mcp_request"), id: AgentRelayId, method: z.enum(["GET", "POST", "DELETE"]), namespace: z.enum(OWNBOT_TOOL_NAMESPACES).optional(), headers: AgentRelayHeaders, body: AgentRelayRequestBody.optional() }).strict(),
+  z.object({
+    type: z.literal("model_request"), id: AgentRelayId, method: z.enum(["GET", "POST"]),
+    path: z.string().min(1).max(1024).regex(/^\/(?!\/)[!-~]*$/),
+    headers: z.record(z.enum(MODEL_REQUEST_HEADERS), z.string().max(2048)), body: AgentRelayRequestBody.optional(),
+  }).strict(),
+  z.object({ type: z.literal("model_ack"), id: AgentRelayId }).strict(),
+  z.object({ type: z.literal("model_cancel"), id: AgentRelayId }).strict(),
   z.object({ type: z.literal("error"), code: z.enum(["invalid_request", "authority_refused", "unknown_profile", "busy", "failed"]) }).strict(),
 ]);
 export type AgentStdioOutput = Exclude<z.infer<typeof AgentStdioOutputSchema>, { type: "error" | "authority_renewal" }>;
@@ -254,7 +279,13 @@ export const ExecRequestSchema = z
 export const CommandJobStartSchema = ExecRequestSchema.extend({ timeoutMs: z.number().int().min(SANDBOX_TIMEOUT_MIN_MS).max(SANDBOX_JOB_TIMEOUT_MAX_MS) });
 export const CommandJobControlSchema = CommandJobArgsSchema.extend(Signed).strict();
 export const ListRequestSchema = z.object({ ...Signed, path: SandboxPathSchema }).strict();
+export const VerifyNativePathRequestSchema = ListRequestSchema.extend({ allowMissing: z.boolean() });
+export const VerifyNativePathResponseSchema = z.object({ ok: z.literal(true) }).strict();
 export const ReadRequestSchema = z.object({ ...Signed, path: SandboxPathSchema, maxBytes: z.number().int().min(1).max(SANDBOX_READ_MAX_BYTES) }).strict();
+export const VisualMediaRequestSchema = z.object({
+  ...Signed, url: z.string().refine((url) => !!visualMediaUrl(url)),
+  kind: VisualMediaKindSchema, maxBytes: z.number().int().min(1).max(VISUAL_MEDIA_LIMITS.video),
+}).strict().refine(({ kind, maxBytes }) => maxBytes <= VISUAL_MEDIA_LIMITS[kind]);
 export const ReadRawRequestSchema = z.object({ ...Signed, path: z.string(), maxBytes: z.number().int().min(1).max(ARTIFACT_MAX_BYTES) }).strict();
 export const FileTransferRenewalSchema = z.object({ ...Signed, transferId: SandboxAuthoritySchema.shape.operationId }).strict();
 export const WriteRawRequestSchema = z.object({ ...Signed, path: z.string() }).strict();
@@ -376,7 +407,7 @@ export const EgressHostListSchema = z
   });
 
 /** The policy a bot's proxy enforces, rendered by the supervisor from this validated data only. */
-export const EgressPolicySchema = z.object({ revision: z.number().int().min(1).max(2_147_483_647), hosts: EgressHostListSchema, mode: z.enum(["allowlist", "open"]).optional() }).strict();
+export const EgressPolicySchema = z.object({ revision: z.number().int().min(1).max(2_147_483_647), hosts: EgressHostListSchema, mode: z.enum(["allowlist", "open"]).optional(), memberUserId: z.string().uuid().optional() }).strict();
 export type EgressPolicy = z.infer<typeof EgressPolicySchema>;
 
 const OwnerScope = {
@@ -395,6 +426,9 @@ export const EnsureRequestSchema = z.object({
   ...OwnerScope, egress: EgressPolicySchema, profile: SandboxProfileSchema.optional(),
   agentProvider: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).optional(),
   agentVersion: z.string().min(1).max(80).optional(),
+  personalProviderHome: PersonalProviderHomeSchema.optional(),
+  modelGateway: z.literal(true).optional(),
+  memberComputer: z.literal(true).optional(),
   skills: NativeSkillSnapshotSchema.optional(),
   sharedWorkspace: z.literal(true).optional(),
   teamKey: TeamComputerKeySchema.optional(),
@@ -402,7 +436,12 @@ export const EnsureRequestSchema = z.object({
   join: z.literal(true).optional(),
 }).strict().refine((request) => (!request.agentProvider || request.profile === "agent") &&
   (!request.agentVersion || request.agentProvider) &&
-  (!request.teamShared || request.teamKey));
+  (!request.teamShared || request.teamKey) &&
+  (!request.memberComputer || (!request.teamKey && !request.sharedWorkspace && (!request.agentProvider || request.personalProviderHome || request.modelGateway))) &&
+  (!request.personalProviderHome || (request.agentProvider && !request.teamKey && !request.sharedWorkspace)) &&
+  (!request.modelGateway || ModelGatewayProviderSchema.safeParse(request.agentProvider).success) &&
+  // A computer uses either the member's own home or the owner's account through the gateway, never both.
+  !(request.personalProviderHome && request.modelGateway));
 export const StopRequestSchema = z.object({
   ...OwnerScope,
   revoke: z.literal(true).optional(),
@@ -447,6 +486,7 @@ export const EnsureResponseSchema = z
     fresh: z.boolean(),
     sessionCapacity: z.number().int().min(1).max(8).optional(),
     agentVersion: z.string().min(1).max(80).optional(),
+  personalProviderHome: PersonalProviderHomeSchema.optional(),
   })
   .strict();
 export type EnsureResponse = z.infer<typeof EnsureResponseSchema>;
@@ -472,7 +512,7 @@ export const SupervisorErrorSchema = z.object({ error: z.enum(SUPERVISOR_ERRORS)
 export const COMPUTER_STATES = ["stopped", "booting", "running", "suspending", "suspended", "error"] as const;
 export type ComputerState = (typeof COMPUTER_STATES)[number];
 /** The providers a computer row may name ("none" never makes one). */
-export const COMPUTER_PROVIDER_KINDS = ["docker", "fake"] as const;
+export const COMPUTER_PROVIDER_KINDS = ["docker", "kubernetes", "fake"] as const;
 export type ComputerProviderKind = (typeof COMPUTER_PROVIDER_KINDS)[number];
 export type AgentRelayResponse = Extract<z.infer<typeof AgentStdioInputSchema>, { type: "mcp_response" }>;
 
@@ -496,6 +536,18 @@ export const PI_KEY_VARIABLES: ReadonlySet<string> = new Set([
  */
 export const OPENCODE_GO_KEY = "OPENCODE_CONFIG_CONTENT";
 
+/**
+ * Codex's built-in OpenAI provider reads only its sign-in, never OPENAI_API_KEY. With a saved key,
+ * Codex uses this provider instead: the same API, authenticated by the key in the environment.
+ */
+export const CODEX_KEY_FLAGS: readonly string[] = [
+  "-c", 'model_provider="ownbot_openai_key"',
+  "-c", 'model_providers.ownbot_openai_key.name="OpenAI"',
+  "-c", 'model_providers.ownbot_openai_key.base_url="https://api.openai.com/v1"',
+  "-c", 'model_providers.ownbot_openai_key.env_key="OPENAI_API_KEY"',
+  "-c", 'model_providers.ownbot_openai_key.wire_api="responses"',
+];
+
 /** The environment a provider CLI gets from its stored key: none for a malformed or unknown key. */
 export function agentKeyEnvironment(keyEnv: string, stored: string): Record<string, string> {
   const key = stored.trim();
@@ -504,6 +556,8 @@ export function agentKeyEnvironment(keyEnv: string, stored: string): Record<stri
     const named = parseNamedAgentKey(key);
     return named ? { [named.name]: named.value } : {};
   }
+  // Copilot's named OpenAI key is used by the host model gateway only.
+  if (keyEnv === "COPILOT_GITHUB_TOKEN" && key.startsWith("OPENAI_API_KEY=")) return {};
   if (keyEnv === OPENCODE_GO_KEY) return { [OPENCODE_GO_KEY]: JSON.stringify({ provider: { "opencode-go": { options: { apiKey: key } } } }) };
   return { [keyEnv]: key };
 }

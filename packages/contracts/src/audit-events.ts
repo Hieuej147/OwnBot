@@ -61,6 +61,10 @@ export const AUTH_AUDIT_EVENT_TYPES = [
   "person.invitation_accepted",
   "person.bot_access_changed",
   "person.member_provider_changed",
+  "person.owner_provider_granted",
+  "person.owner_provider_revoked",
+  "person.web_access_granted",
+  "person.web_access_revoked",
   "person.mcp_access_changed",
   "session.revoked",
   "session.device_key_created",
@@ -124,6 +128,7 @@ export const AUDIT_EVENT_TYPES = [
   "user_computer.grant_enabled",
   "user_computer.grant_disabled",
   "user_computer.command_preference_changed",
+  "provider.owner_credential_used",
   ...AUTH_AUDIT_EVENT_TYPES,
 ] as const;
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
@@ -193,6 +198,11 @@ export const AuditTargetSchema = z
     serverId: auditTargetValue.optional(),
     serverRevision: auditTargetValue.optional(),
     credentialRevision: auditTargetValue.optional(),
+    ownerProviderMode: auditTargetValue.optional(),
+    ownerId: auditTargetValue.optional(),
+    termsVersion: auditTargetValue.optional(),
+    dailyRunLimit: auditTargetValue.optional(),
+    concurrentRunLimit: auditTargetValue.optional(),
     /**
      * A Composio tool, and composio.connection_changed: the toolkit, and the id and revision of the
      * connection the call is about, and the tool's own slug, which its name may only start with. Never

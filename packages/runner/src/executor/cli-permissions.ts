@@ -1,12 +1,14 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { EventType, type BaseEvent } from "@ag-ui/core";
-import { AgentStdioError, CLI_APPROVAL_WAIT_SECONDS, PROVIDER_PERMISSION_MAX_BYTES, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
+import { AgentStdioError, ProviderTurnError, CLI_APPROVAL_WAIT_SECONDS, PROVIDER_PERMISSION_MAX_BYTES, type ActionCheck, type ActionGateway, type GovernedAction, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { checkWebUrl, webHost } from "@ownbot/adapters";
-import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type RunLease } from "@ownbot/contracts";
+import { FETCH_URL_TOOL, PROVIDER_SESSION_TOOL, ProviderToolQualifierSchema, READ_SKILL_TOOL, RUN_AGENT_TOOL, SANDBOX_AUTHORITY_MAX_TTL_MS, VAULT_REQUEST_EVENT, WEB_SEARCH_TOOL, isProviderSessionTool, providerWebTool, redactCliOutput, relativePathProblem, type ActionIntent, type ProviderId, type ProviderNativeToolMode, type RunLease } from "@ownbot/contracts";
 import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApproval, createCliQuestion, insertAuditEvent, settleInterruptInTransaction, transitionEffect, withRunLease, type Db, type DbTransaction } from "@ownbot/db";
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
+import { ModelGatewayProviderSchema, type ModelGatewayMode } from "@ownbot/contracts";
+import { openModelGateway } from "./model-gateway.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { ComputerLaunchBusy } from "../sandbox/session-admission.ts";
@@ -46,7 +48,19 @@ function nativeNetworkAction(tool: typeof FETCH_URL_TOOL | typeof WEB_SEARCH_TOO
   return { tool: RUN_AGENT_TOOL, intent: "write", toolCallId, args: tool === RUN_AGENT_TOOL ? args : { tool, rawInput: args }, target };
 }
 
-function nativeAction(provider: ProviderId, toolName: string, input: unknown, toolCallId: string, skills: readonly EnabledSkill[] = []): (ActionCheck & { args: Record<string, unknown> }) | undefined {
+function nativeWorkspacePath(raw: unknown, provider: ProviderId, cwd?: string): string | undefined {
+  if (typeof raw !== "string" || raw.startsWith("~") || (provider === "pi" && /^[@\s]/u.test(raw))) return;
+  let path = raw === "/workspace" ? "." : raw.replace(/^\/workspace\//, "");
+  if (relativePathProblem(path) !== null) return;
+  if (!raw.startsWith("/") && cwd !== undefined && cwd !== "/workspace") {
+    if (!cwd.startsWith("/workspace/")) return;
+    const base = cwd.slice("/workspace/".length).replace(/\/$/, "");
+    if (base) path = path === "." ? base : `${base}/${path}`;
+  }
+  if (relativePathProblem(path) === null) return path;
+}
+
+function nativeAction(provider: ProviderId, toolName: string, input: unknown, toolCallId: string, cwd?: string, skills: readonly EnabledSkill[] = []): (ActionCheck & { args: Record<string, unknown>; nativePaths?: string[] }) | undefined {
   const web = providerWebTool(toolName);
   const known = native.get(toolName);
   if (!web && !known && !/^[\w.:/-]{1,200}$/.test(toolName)) return;
@@ -71,14 +85,26 @@ function nativeAction(provider: ProviderId, toolName: string, input: unknown, to
   const command = sandboxCommand
     ? typeof args.command === "string" ? args.command : undefined
     : tool.name === RUN_AGENT_TOOL && args.kind === "execute" ? JSON.stringify(args.rawInput ?? null) : undefined;
-  const rawPath = args.file_path ?? args.notebook_path ?? args.path ?? ".";
-  const path = typeof rawPath === "string" ? rawPath === "/workspace" ? "." : rawPath.replace(/^\/workspace\//, "") : "";
   const pathless = sandboxCommand || tool.name === RUN_AGENT_TOOL;
-  if (sandboxCommand ? !command : !pathless && relativePathProblem(path)) return;
+  if (pathless) {
+    if (sandboxCommand && !command) return;
+    return { tool: tool.name, intent: tool.intent, toolCallId, args, command, nativeProviderTool: true, target: {} };
+  }
+  const path = nativeWorkspacePath(args.file_path ?? args.notebook_path ?? args.path ?? (tool.name === "list_files" ? "." : undefined), provider, cwd);
+  if (path === undefined) return;
+  const nativePaths = [path];
+  if (provider === "codex" && toolName === "Edit" && args.kind && typeof args.kind === "object") {
+    const kind = args.kind as Record<string, unknown>;
+    const destination = kind.movePath ?? kind.move_path;
+    if (destination != null) {
+      const destinationPath = nativeWorkspacePath(destination, provider);
+      if (destinationPath === undefined) return;
+      if (destinationPath !== path) nativePaths.push(destinationPath);
+    }
+  }
   return {
-    tool: tool.name, intent: tool.intent, toolCallId, args, command, nativeProviderTool: true,
-    target: pathless ? {} : { path: redactCliOutput(path) },
-    ...(pathless ? {} : { policyPath: path }),
+    tool: tool.name, intent: tool.intent, toolCallId, args, nativeProviderTool: true,
+    target: { path: redactCliOutput(path) }, policyPath: path, nativePaths,
   };
 }
 
@@ -172,11 +198,13 @@ export function createRunApproval({ db, scope, lease, push, signal, waitForPerso
 export function cliPermissions(options: RunPermissionContext & {
   gateway: ActionGateway;
   provider: ProviderId;
+  nativeTools?: ProviderNativeToolMode;
   skills?: readonly EnabledSkill[];
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
+  onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewayMode | "auto" };
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -192,6 +220,7 @@ export function cliPermissions(options: RunPermissionContext & {
     return anchorMessageId;
   };
   const access: CliRunAccess = {
+    ...(options.nativeTools ? { nativeTools: options.nativeTools } : {}),
     approve,
     ask,
     async observe({ tool, toolCallId, provider }) {
@@ -203,11 +232,11 @@ export function cliPermissions(options: RunPermissionContext & {
       }), true);
     },
     ...governedProviderLaunch({ scope, gateway, sandbox: options.sandbox, skills: options.skills,
-      lane: options.lane, waitForComputer: options.waitForComputer, lease }),
+      lane: options.lane, waitForComputer: options.waitForComputer, onComputerReady: options.onComputerReady, lease }),
     async permission(request, requestSignal) {
       const toolCallId = crypto.randomUUID();
       // A tool OwnBot does not know (a coding CLI has many) is asked about as a generic provider tool.
-      const nativeStep = nativeAction(options.provider, request.tool, request.input, toolCallId, options.skills);
+      const nativeStep = nativeAction(options.provider, request.tool, request.input, toolCallId, request.cwd, options.skills);
       if (!nativeStep) {
         await gateway.refuseUnknownTool(scope, { tool: providerWebTool(request.tool) ?? native.get(request.tool)?.name ?? "cli_unknown_tool", toolCallId });
         return { allowed: false, reason: "unknown_tool" };
@@ -217,7 +246,7 @@ export function cliPermissions(options: RunPermissionContext & {
       const qualifier = tool === RUN_AGENT_TOOL && toolName && redactCliOutput(toolName) === toolName
         ? ProviderToolQualifierSchema.safeParse({ provider: options.provider, providerTool: toolName }).data : undefined;
       const identity = tool === RUN_AGENT_TOOL ? { provider: options.provider, ...qualifier } : {};
-      const fullArguments = JSON.stringify({ tool: request.tool, input: request.input });
+      const fullArguments = JSON.stringify({ tool: request.tool, input: request.input, cwd: request.cwd });
       const fullBytes = Buffer.byteLength(fullArguments);
       const data = fullBytes > PROVIDER_PERMISSION_MAX_BYTES ? ""
         : safeCliJson(tool === RUN_AGENT_TOOL ? { ...args, ...identity } : request.input);
@@ -232,9 +261,25 @@ export function cliPermissions(options: RunPermissionContext & {
       const fingerprint = argumentsFingerprint(fullArguments);
       if (!fingerprint) return { allowed: false, reason: "unknown_tool" };
       let anchor = nativeStep.nativeProviderTool === "internal" ? undefined : await showCall(tool, toolCallId, data);
+      const target = { ...nativeStep.target, ...identity };
+      const { nativePaths, ...step } = nativeStep;
       const action: GovernedAction<object, boolean> = {
-        ...nativeStep,
-        target: { ...nativeStep.target, ...identity },
+        ...step,
+        target,
+        // Jailed Bash can create links to paths only the native CLI can open, so lexical
+        // policy paths need a containment check on the CLI's computer, including after approval.
+        ...(nativePaths === undefined ? {} : { prepareTarget: async () => {
+          try {
+            if (!options.sandbox) throw new SandboxUnavailableError();
+            const checkSignal = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+            for (const path of nativePaths) {
+              await options.sandbox.lifecycle.verifyNativePath(scope, path, intent === "write", checkSignal);
+            }
+          } catch {
+            throw new NativePathRefusedError();
+          }
+          return target;
+        } }),
         execute: async (_args, permit) => {
           gateway.redeem(permit);
           signal.throwIfAborted();
@@ -266,7 +311,9 @@ export function cliPermissions(options: RunPermissionContext & {
         return result.status === "completed" && result.result
           ? { allowed: true, toolCallId } : { allowed: false, toolCallId, reason: "blocked_by_rule" };
       } catch (error) {
-        if (error instanceof ActionRefusedError) return { allowed: false, reason: "blocked_by_rule", ...(anchor ? { toolCallId } : {}) };
+        if (error instanceof ActionRefusedError || error instanceof NativePathRefusedError) {
+          return { allowed: false, reason: "blocked_by_rule", ...(anchor ? { toolCallId } : {}) };
+        }
         throw error;
       }
     },
@@ -274,15 +321,19 @@ export function cliPermissions(options: RunPermissionContext & {
   return access;
 }
 
-export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer }: {
+class NativePathRefusedError extends Error {}
+
+export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady, modelGatewayProbe = false }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewayMode | "auto" };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;
   waitForComputer?: () => () => void;
+  onComputerReady?: () => void;
   lease?: RunLease;
+  modelGatewayProbe?: boolean;
 }): Pick<CliRunAccess, "launch" | "drain"> {
   /**
    * Starts the provider CLI in the bot's agent computer, decided and audited first (action
@@ -305,7 +356,8 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
         let resumeIdle: (() => void) | undefined;
         await sandbox.lifecycle.run({
           ...ids, signal: launchSignal, ttlMs: SANDBOX_AUTHORITY_MAX_TTL_MS, profile: "agent", agentProvider: sandbox.provider,
-          skills, agentVersion, waitMs, runLease: lease, lane,
+          skills, agentVersion, waitMs, runLease: lease, lane, ownSignIn: sandbox.ownSignIn, hostAccount: sandbox.hostAccount,
+          modelGateway: Boolean(sandbox.modelGateway),
           onProvisioned(ensureMs, fresh) {
             if (timings && timings.ensureMs === undefined) {
               timings.ensureMs = ensureMs;
@@ -316,10 +368,10 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             if (waiting) resumeIdle = waitForComputer?.();
             else { resumeIdle?.(); resumeIdle = undefined; }
           },
-        }, permit, async ({ computer, provider, context, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
+        }, permit, async ({ computer, provider, context, personalProviderHome, markDirty, markUnconfirmed, markWorkspacePending, keepAgentAlive }) => {
+          onComputerReady?.();
           agentVersion ??= computer.agentVersion;
           if (!provider.openAgentStdio) throw new SandboxUnavailableError();
-          await markWorkspacePending();
           const report = (error: unknown) => {
             if (context.signal.aborted || !(error instanceof AgentStdioError || error instanceof SandboxRequestError)) return;
             const detail = error instanceof AgentStdioError ? error.detail : undefined;
@@ -333,9 +385,26 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             // A running computer is reused without provisioning, so no ensure time was reported.
             if (timings) timings.warm ??= true;
             const spawnStart = performance.now();
-            const stdio = await provider.openAgentStdio(computer, { profile: sandbox.provider, args, ...(relay ? { relay: true } : {}) }, permit, context);
+            const mode = sandbox.modelGateway;
+            const inference = mode && await (async () => {
+              if (!lease && !modelGatewayProbe) throw new SandboxUnavailableError();
+              return openModelGateway(ModelGatewayProviderSchema.parse(sandbox.provider), mode, {
+                ...(lease ?? { userId: scope.userId, threadId: scope.threadId, runId: scope.runId,
+                  owner: scope.userId, fence: context.authority.fence }),
+                botId: scope.botId, generation: computer.generation, computerFence: context.authority.fence,
+                sessionId: context.authority.sessionId ?? context.authority.operationId,
+              }, context.signal, modelGatewayProbe).catch(() => {
+                context.signal.throwIfAborted();
+                throw new ProviderTurnError("unavailable", "Model gateway admission refused");
+              });
+            })();
+            await markWorkspacePending();
+            const stdio = await provider.openAgentStdio(computer, {
+              profile: sandbox.provider, args, ...(personalProviderHome ? { personalProviderHome } : {}), ...(relay ? { relay: true } : {}),
+              ...(inference ? { modelGateway: inference.mode, ...(inference.piBackend ? { piBackend: inference.piBackend } : {}) } : {}),
+            }, permit, context);
             keepAgentAlive?.(stdio);
-            const process = await openProviderProcess(stdio, relay);
+            const process = await openProviderProcess(stdio, relay, inference ? inference.forward : undefined);
             if (timings) timings.spawnMs ??= Math.round(performance.now() - spawnStart);
             opened = true;
             // A retry can claim the computer as soon as this launch has released it.
@@ -349,7 +418,7 @@ export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs
             report(exit.failure);
           } catch (error) {
             if (!opened && error instanceof SandboxRequestError && error.code === "busy") throw new ComputerLaunchBusy();
-            markUnconfirmed();
+            if (!(error instanceof ProviderTurnError)) markUnconfirmed();
             report(error);
             throw error;
           }

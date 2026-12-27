@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   type BeginConnectBody,
+  type BotConnectionApp,
   type BotConnectionGrant,
   type BotConnectionGrantBody,
   CONNECTOR_NAMES,
@@ -29,6 +30,7 @@ import {
   getOpenPendingConnect,
   listBotConnectionGrants,
   listConnections,
+  listGrantedConnections,
   listPendingApps,
   putBotConnectionGrant,
   revokeConnection,
@@ -262,6 +264,19 @@ export function createConnectionService({ db, connectors }: ConnectionServiceDep
     /** Every enabled connector's allowed apps with names and logos (rakazo connections.catalog). */
     async catalog(signal: AbortSignal): Promise<ConnectionCatalogItem[]> {
       const lists = await Promise.all(enabled().map(async (id) => (await connectors[id]!.catalog(signal)).map((item) => ({ ...item, connectorId: id }))));
+      return lists.flat();
+    },
+
+    async catalogForBot(userId: string, botId: string, signal: AbortSignal): Promise<BotConnectionApp[]> {
+      if (!(await getBotForUser(db, { userId, botId }))) throw new ConnectionError("not_found");
+      const lists = await Promise.all(enabled().map(async (connectorId) => {
+        const connector = connectors[connectorId]!;
+        const grants = await listGrantedConnections(db, { userId, botId, connectorId });
+        const apps = new Set(grants.map(({ app }) => app).filter((app) => connector.apps.has(app)));
+        if (apps.size === 0) return [];
+        return (await connector.catalog(signal)).filter(({ slug }) => apps.has(slug))
+          .map(({ slug: app, logo }) => ({ connectorId, app, logo }));
+      }));
       return lists.flat();
     },
 

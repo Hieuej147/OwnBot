@@ -11,7 +11,7 @@ declare module "hono" {
   }
 }
 
-function socketPeer(c: Context): string | undefined {
+export function socketPeer(c: Context): string | undefined {
   try { return getConnInfo(c).remote.address; }
   catch { return undefined; } // In-process requests have no socket.
 }
@@ -32,7 +32,7 @@ function parseIp(value: string): string | undefined {
 export function clientIpMiddleware(env: NodeJS.ProcessEnv = process.env): MiddlewareHandler {
   const header = env.CLIENT_IP_HEADER?.trim() || "x-forwarded-for";
   const configured = env.TRUSTED_PROXIES?.split(/[\s,]+/).filter(Boolean);
-  // Caddy shares the host network. Trusting its other interfaces would trust direct clients.
+  // Production Compose supplies the edge address. Local deployments can use loopback.
   const peers = configured?.length ? configured : ["127.0.0.1", "::1"];
   const ranges = new BlockList();
   for (const entry of peers) {

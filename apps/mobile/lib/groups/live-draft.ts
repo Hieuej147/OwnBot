@@ -1,6 +1,6 @@
 import type { BaseEvent } from "@ag-ui/client";
-import { liveDraft, threadReplayPath, type LiveDraft } from "@ownbot/client-core";
-import { useEffect, useState } from "react";
+import { createGroupLiveReplies, liveDraft, threadReplayPath, type LiveDraft, type LiveDraftTarget } from "@ownbot/client-core";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { readSse } from "../api/sse";
 import { animationFrame, type ScheduleFrame } from "../chat/run-stream";
 import { useSession } from "../session/session";
@@ -25,18 +25,16 @@ export async function readLiveDraft(response: Response, signal: AbortSignal, pub
  * the answer is posted. The stream replays the run from its start, so opening the group shows what was already
  * written. A stream that cannot open leaves the draft empty: the working line stays.
  */
-export function useLiveDraft(threadId: string, runId: string): LiveDraft | null {
+export function useGroupLiveReplies(targets: readonly LiveDraftTarget[]) {
   const { request, foreground } = useSession();
-  const [draft, setDraft] = useState<LiveDraft | null>(null);
-  useEffect(() => {
-    setDraft(null);
+  const store = useMemo(() => createGroupLiveReplies(({ executionThreadId, runId }, lifetime, publish) => {
     if (!foreground || foreground.aborted) return;
-    const abort = new AbortController();
-    const signal = AbortSignal.any([abort.signal, foreground]);
-    void request(threadReplayPath(threadId, 1, runId), { signal, headers: { Accept: "text/event-stream" } })
-      .then((response) => readLiveDraft(response, signal, setDraft))
+    const signal = AbortSignal.any([lifetime, foreground]);
+    void request(threadReplayPath(executionThreadId, 1, runId), { signal, headers: { Accept: "text/event-stream" } })
+      .then((response) => readLiveDraft(response, signal, publish))
       .catch(() => undefined);
-    return () => abort.abort();
-  }, [threadId, runId, request, foreground]);
-  return draft;
+  }), [request, foreground]);
+  useEffect(() => store.reset, [store]);
+  useEffect(() => store.update(targets), [store, targets]);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

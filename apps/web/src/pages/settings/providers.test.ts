@@ -8,6 +8,7 @@ const queries = vi.hoisted(() => ({
   isProviderSettingsForbidden: vi.fn(),
   useProviderCommand: vi.fn(),
   useProviderModels: vi.fn(),
+  useProviderNativeTools: vi.fn(() => ({ isPending: false, isError: false, mutate: vi.fn() })),
   useProviderSettings: vi.fn(),
   useProviderUpdatePreference: vi.fn(),
 }));

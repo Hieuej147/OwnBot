@@ -1,3 +1,4 @@
+import { ToolRenderBoundary } from "./tool-boundary";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { MessagePrimitive, ThreadPrimitive, useAui, useAuiState, type ThreadMessage } from "@assistant-ui/react";
 import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
@@ -20,7 +21,7 @@ import WaitingForYou from "../approvals/waiting";
 import { Avatar } from "../bots/bot-avatar";
 import { Button } from "../ui/button";
 import { IconButton } from "../ui/icon-button";
-import { toolCards } from "./tool-card";
+import { toolRenderers } from "./tool-card";
 
 const status = {
   connecting: "Connecting", listening: "Listening", transcribing: "Transcribing",
@@ -38,7 +39,7 @@ function PendingToolCards({ liveIds }: { liveIds: ReadonlySet<string> }) {
   const open = new Set(interrupts.flatMap(({ id }) => liveIds.has(id) ? [] : [id]));
   return message.content.map((part, index) => part.type === "tool-call" &&
     (part.approval && open.has(part.approval.id) || part.messages?.some((child) => child.status?.type === "requires-action"))
-    ? <MessagePrimitive.PartByIndex key={index} index={index} components={{ tools: toolCards }} /> : null);
+    ? <ToolRenderBoundary key={part.toolCallId} name="Tool"><MessagePrimitive.PartByIndex index={index} components={{ tools: toolRenderers }} /></ToolRenderBoundary> : null);
 }
 
 function CallAvatar({ bot, call, phase }: { bot: Bot; call: BrowserCall; phase: keyof typeof status }) {

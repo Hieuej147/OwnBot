@@ -204,7 +204,7 @@ test.each([
   await service.command(id, { action: "disconnect" });
   if (id === "antigravity") {
     const release = inspectProviderRelease(id)!;
-    expect(release.login).toEqual(["acp", "--login", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp"]);
+    expect(release.login).toEqual(["acp", "--login", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp", "--disable-telemetry"]);
     expect(release.acpSignIn).toBeUndefined();
   }
 });

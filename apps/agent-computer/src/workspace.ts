@@ -16,7 +16,7 @@ export function workspaceFreeBytes(path: string) {
 export function workspaceReserveBytes() {
   return fileByteSetting(process.env.FILE_FREE_SPACE_RESERVE_BYTES, DEFAULT_FILE_FREE_SPACE_RESERVE_BYTES, "FILE_FREE_SPACE_RESERVE_BYTES");
 }
-import type { Guard } from "./guard.ts";
+import { O_PATH, type Guard } from "./guard.ts";
 
 /** A refused or failed file request: one of the API's fixed errors, never the system's text. */
 export class WorkspaceError extends Error {
@@ -88,6 +88,7 @@ function utf8Text(bytes: Buffer, cut: boolean): string {
 }
 
 export interface Workspace {
+  verifyNativePath(path: string, allowMissing: boolean): void;
   list(path: string, recursive?: boolean): { entries: FileEntry[]; truncated: boolean };
   read(path: string, maxBytes: number): { content: string; truncated: boolean };
   download(path: string, maxBytes?: number): { size: number; stream: ReturnType<typeof createReadStream> | null };
@@ -134,6 +135,30 @@ export function createWorkspace(guard: Guard, rootFd: number, space: {
   };
 
   return {
+    verifyNativePath(path, allowMissing) {
+      const target = confinedPath(path);
+      let candidate = target;
+      for (;;) {
+        let fd: number;
+        try {
+          fd = open(rootFd, candidate, O_PATH);
+        } catch (error) {
+          // A create may name missing parents. Verify the nearest existing ancestor.
+          if (!allowMissing || !(error instanceof WorkspaceError) || error.code !== "not_found" || candidate === ".") throw error;
+          const slash = candidate.lastIndexOf("/");
+          candidate = slash < 0 ? "." : candidate.slice(0, slash);
+          continue;
+        }
+        return withFd(fd, (opened) => {
+          const info = fstatSync(opened);
+          // O_PATH can describe a final symlink without following it. Reject it and
+          // multiply-linked files, whose other names cannot be confined by openat2.
+          if (info.isDirectory() || (candidate === target && info.isFile() && info.nlink === 1)) return;
+          throw new WorkspaceError("path_refused");
+        });
+      }
+    },
+
     list(path, recursive = true) {
       const entries: FileEntry[] = [];
       let size = 2;

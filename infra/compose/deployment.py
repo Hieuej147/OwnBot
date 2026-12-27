@@ -105,12 +105,14 @@ class Target(Compose):
                 raise ProofError("The target or OwnBot production resources already exist on this host.")
         existing = self.volume_names("Could not inspect staging volumes.")
         reserved = {f"{project}_{volume}" for project in (self.project, PRODUCTION)
-                    for volume in ("postgres", "artifacts", "caddy_data", "supervisor_state")}
+                    for volume in ("postgres", "artifacts", "caddy_data", "supervisor_state", "garage_data",
+                                   "supervisor_socket", "model_gateway_socket", "wal_spool")}
         if existing.intersection(reserved):
             raise ProofError("A destination or production volume already exists.")
         networks = command((*DOCKER, "network", "ls", "--format", "{{.Name}}"),
                            "Could not inspect staging networks.").splitlines()
-        if f"{self.project}_database" in networks:
+        if any(name in networks for name in (f"{self.project}_database", f"{self.project}_application",
+                                             f"{self.project}_object_storage")):
             raise ProofError("The destination network already exists.")
         socket_filter = " or ".join(f"sport = :{port}" for port in ports)
         if command(("ss", "-H", "-ltn", socket_filter), "Could not inspect the staging host's listening ports."):

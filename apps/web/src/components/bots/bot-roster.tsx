@@ -55,7 +55,7 @@ export default function BotRoster({ bots, roster, botHref, motionOf, canManage =
                 </span>
                 <UnreadChatCount count={bot.unreadChats} />
               </Link>
-              {canManage && <BotRosterMenu
+              {(canManage || bot.workspaceOwned) && <BotRosterMenu
                 bot={bot}
                 open={menuId === bot.id}
                 onOpenChange={(open) => setMenuId(open ? bot.id : null)}

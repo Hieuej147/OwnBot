@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { ACP_REASONING_CATEGORIES, acpConfigAfterChange, acpReasoningValues, acpSelectOptions, acpThinkingLevel } from "../../../packages/contracts/src/acp-configuration.ts";
-import { agentKeyEnvironment } from "../../../packages/contracts/src/sandbox.ts";
+import { agentKeyEnvironment, CODEX_KEY_FLAGS } from "../../../packages/contracts/src/sandbox.ts";
 import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-settings.ts";
 import { redactCliOutput } from "../../../packages/contracts/src/step-label.ts";
 import { createInterface } from "node:readline";
@@ -349,7 +349,8 @@ async function main([protocol, cli, ...args]: string[]) {
     throw new Refused(undefined);
   }
   const { env, secrets } = cliEnvironment();
-  const connection = peer(protocol, cli, args, env);
+  // A run with the saved key lists the models that key reaches (agent-stdio.ts passes the same flags).
+  const connection = peer(protocol, cli, protocol === "codex" && secrets.length ? [...CODEX_KEY_FLAGS, ...args] : args, env);
   try {
     const models = new Map<string, Model>();
     for (const entry of await list(connection, protocol, env, secrets)) {

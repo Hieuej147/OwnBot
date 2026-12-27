@@ -18,10 +18,10 @@ export async function computerScreenAsset(request: IncomingMessage, response: Se
   }
 }
 
-export function computerScreenSocket(request: IncomingMessage, socket: Duplex, head: Buffer, routes: Record<ScreenMode, string>): void {
-  const mode = request.url === "/v1/screen/view" ? "view" : request.url === "/v1/screen/control" ? "control" : null;
+export function computerScreenSocket(request: IncomingMessage, socket: Duplex, head: Buffer, routes: Record<ScreenMode, string>, leasedMode?: ScreenMode, signal?: AbortSignal): void {
+  const mode = leasedMode ?? (request.url === "/v1/screen/view" ? "view" : request.url === "/v1/screen/control" ? "control" : null);
   if (!mode) return void socket.destroy();
   const destination = new URL("http://127.0.0.1:6080/websockify");
   destination.searchParams.set("token", routes[mode]);
-  relayScreenSocket(request, socket, head, destination);
+  relayScreenSocket(request, socket, head, destination, undefined, signal);
 }

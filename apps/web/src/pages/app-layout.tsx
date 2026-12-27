@@ -49,7 +49,7 @@ export default function AppLayout() {
   const sidebar = (
     <AppSidebar
       bots={bots}
-      canManage={manager}
+      canManage={Boolean(c.me)}
       botsLoading={c.botList.isPending}
       activeBotId={c.activeBotId}
       activeChannelId={c.activeChannelId}
@@ -80,7 +80,7 @@ export default function AppLayout() {
       </Toaster>
       {c.newBotOpen && (
         <Suspense fallback={<p role="status" className="p-4 text-sm">Loading new bot form…</p>}>
-          <NewBotDialog open={c.newBotOpen} member={c.me?.role === "member"} onOpenChange={c.setNewBotOpen} onCreate={c.frame.createBot} onInstallTemplate={c.frame.installBotTemplate} onConnectProvider={c.frame.openProviderSettings} />
+          <NewBotDialog open={c.newBotOpen} member={c.me?.role === "member"} privateWorkspace={c.me?.role === "admin"} onOpenChange={c.setNewBotOpen} onCreate={c.frame.createBot} onInstallTemplate={c.frame.installBotTemplate} onConnectProvider={c.frame.openProviderSettings} />
         </Suspense>
       )}
       {newGroupOpen && (

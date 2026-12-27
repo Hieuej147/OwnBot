@@ -2,14 +2,15 @@ import { ThreadPrimitive, useAuiState } from "@assistant-ui/react";
 import { ReadonlyThreadProvider } from "@assistant-ui/core/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { chatBranch, contextMarkersByMessage, taskReportsByMessage, toThreadMessages } from "@ownbot/client-core";
-import type { ContextCompactionMarker, ThreadContextReset, ThreadHistoryResponse } from "@ownbot/contracts";
+import { chatBranch, contextMarkersByMessage, taskReportsByMessage, timedItemsByMessage, toThreadMessages } from "@ownbot/client-core";
+import type { BotMailboxEntry, ContextCompactionMarker, SkillQuestion, ThreadContextReset, ThreadHistoryResponse } from "@ownbot/contracts";
 import { chatMessageTarget } from "../../app/routes";
 import { EarlierChatHistoryContext, useChatHistory, useEarlierChatHistory } from "../../lib/threads/queries";
 import { ThreadReactionsProvider } from "../reactions/thread-reactions";
 import BotMailbox from "./bot-mailbox";
+import SkillQuestionCard from "./skill-question-card";
 import { RoutineRows, routineRowsByMessage } from "./routine-events";
-import { TurnStepsProvider } from "./tool-card";
+import { TranscriptPartsProvider } from "./tool-card";
 import { ChatTaskReports } from "../tasks/chat-task-card";
 import Message from "./message";
 
@@ -23,10 +24,30 @@ function Dividers({ markers }: { markers?: readonly ContextCompactionMarker[] })
   ));
 }
 
-function ChatMessage({ markers, routineRows, taskReports, threadId, target }: {
+type TimelineCardGroups = {
+  questions: ReturnType<typeof timedItemsByMessage<SkillQuestion>>;
+  mailbox: ReturnType<typeof timedItemsByMessage<BotMailboxEntry>>;
+  canSave: boolean;
+  unreadDelivery: string | undefined;
+};
+
+function TimelineCards({ cards, anchor, threadId }: {
+  cards: TimelineCardGroups; anchor: string | null; threadId: string | undefined;
+}) {
+  const entries = cards.mailbox.get(anchor);
+  return <>
+    {threadId && cards.questions.get(anchor)?.map((question) => (
+      <SkillQuestionCard key={question.id} question={question} canSave={cards.canSave} threadId={threadId} />
+    ))}
+    {entries && <BotMailbox entries={entries} unreadDelivery={cards.unreadDelivery} />}
+  </>;
+}
+
+function ChatMessage({ markers, routineRows, taskReports, cards, threadId, target }: {
   markers: ReadonlyMap<string | null, ContextCompactionMarker[]>;
   routineRows: ReturnType<typeof routineRowsByMessage>;
   taskReports: ReturnType<typeof taskReportsByMessage>;
+  cards: TimelineCardGroups;
   threadId: string | undefined;
   target: string | undefined;
 }) {
@@ -40,6 +61,7 @@ function ChatMessage({ markers, routineRows, taskReports, threadId, target }: {
     <Dividers markers={markers.get(id)} />
     <RoutineRows rows={routineRows.get(id)} threadId={threadId} />
     <ChatTaskReports reports={taskReports.get(id)} />
+    <TimelineCards cards={cards} anchor={id} threadId={threadId} />
   </div>;
 }
 
@@ -50,12 +72,19 @@ function TimelineMessages({ data, threadId, target }: {
   const routineRows = useMemo(() => routineRowsByMessage(data?.routineEvents, messages, data?.messages), [data, messages]);
   const taskReports = useMemo(() => taskReportsByMessage(data?.taskReports, messages, data?.messages), [data, messages]);
   const markers = useMemo(() => contextMarkersByMessage(data?.contextCompaction?.markers, messages, data?.messages ?? []), [data, messages]);
+  const cards = useMemo(() => ({
+    questions: timedItemsByMessage(data?.skillLearning?.questions, messages),
+    mailbox: timedItemsByMessage(data?.mailbox, messages),
+    canSave: data?.skillLearning?.canSave ?? false,
+    unreadDelivery: data?.readPosition?.unread && data.readTarget?.kind === "delivery" ? data.readTarget.id : undefined,
+  }), [data, messages]);
   return <>
     <Dividers markers={markers.get(null)} />
     <RoutineRows rows={routineRows.get(null)} threadId={threadId} />
     <ChatTaskReports reports={taskReports.get(null)} />
+    <TimelineCards cards={cards} anchor={null} threadId={threadId} />
     <ThreadPrimitive.Messages>{() => <ChatMessage markers={markers} routineRows={routineRows} taskReports={taskReports}
-      threadId={threadId} target={target} />}</ThreadPrimitive.Messages>
+      cards={cards} threadId={threadId} target={target} />}</ThreadPrimitive.Messages>
   </>;
 }
 
@@ -69,8 +98,7 @@ function EarlierMessages({ history, messageId, resetSeq, threadId }: {
   return <ReadonlyThreadProvider messages={messages}>
     <EarlierChatHistoryContext.Provider value={history}>
       <ThreadReactionsProvider earlier={{ threadId, resetSeq, messageId, history }}>
-        <TurnStepsProvider><TimelineMessages data={history} threadId={threadId} target={messageId} /></TurnStepsProvider>
-        <BotMailbox />
+        <TranscriptPartsProvider><TimelineMessages data={history} threadId={threadId} target={messageId} /></TranscriptPartsProvider>
       </ThreadReactionsProvider>
     </EarlierChatHistoryContext.Provider>
   </ReadonlyThreadProvider>;

@@ -62,6 +62,7 @@ test("background dispatch releases the request and signed job control is generat
     token, strays: () => [], checkAuthority: createAuthorityCheck({ token, generation: 7, botId: uuid }),
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
     workspace: {
+      verifyNativePath: () => {},
       openDirectory: () => openSync(cwd, constants.O_RDONLY | constants.O_DIRECTORY), list: () => ({ entries: [], truncated: false }),
       download: () => ({ stream: null, size: 0 }), read: () => ({ content: "", truncated: false }),
       write: () => ({ bytes: 0 }), writeRaw: async () => ({ bytes: 0 }),

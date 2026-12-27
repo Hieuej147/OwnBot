@@ -6,7 +6,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-/* Preserve low-port binding on the host network while changing to an unprivileged identity. */
+/* Preserve low-port binding on the edge network while changing to an unprivileged identity. */
 int main(int argc, char **argv)
 {
     const uid_t caddy_uid = 10001;

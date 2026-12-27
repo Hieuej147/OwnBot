@@ -1,15 +1,18 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   USER_COMPUTER_INTERNAL_PATH, USER_COMPUTER_MAX_MESSAGE_BYTES, UserComputerCommandPreferenceSchema, UserComputerDownloadFrameSchema, UserComputerGrantSchema, UserComputerIdSchema,
-  UserComputerInternalRequestSchema, UserComputerListSchema, type UserComputerFrame,
+  USER_COMPUTER_FORWARD_PATH, UserComputerForwardRequestSchema,
+  UserComputerInternalRequestSchema, UserComputerListSchema, type UserComputerFrame, type UserComputerWorkerRequest,
 } from "@ownbot/contracts";
 import {
   createUserComputerVerifier, userComputerLines, USER_COMPUTER_SIGNATURE_HEADER,
 } from "../../../../packages/contracts/src/user-computer.node.ts";
 import { RequestError } from "../http/errors.ts";
 import { limitRequestBody } from "../http/request-body-limit.ts";
-import type { UserComputerService } from "../services/user-computers.ts";
+import { COMPUTER_FORWARD_START_MS, type UserComputerService } from "../services/user-computers.ts";
+import { isPrivateComputerAddress } from "../http/user-computer-forwarding.ts";
+import { socketPeer } from "../http/client-ip.ts";
 import { parseBody } from "./bots.ts";
 
 function id(raw: string) {
@@ -49,9 +52,39 @@ type ComputerDispatch = (...args: Parameters<UserComputerService["dispatch"]>) =
   AsyncGenerator<UserComputerFrame> | Promise<AsyncGenerator<UserComputerFrame>>;
 
 export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch }, key?: string, now = Date.now) {
+  return computerRpcRoutes({
+    path: USER_COMPUTER_INTERNAL_PATH, key, now, parse: UserComputerInternalRequestSchema.parse,
+    dispatch: ({ scope, computerId, request }, signal, input) => service.dispatch(scope, computerId, request, signal, input),
+  });
+}
+
+export function forwardUserComputerRoutes(service: Pick<UserComputerService, "dispatchForwarded">, key: string) {
+  return computerRpcRoutes({
+    path: USER_COMPUTER_FORWARD_PATH, key, now: Date.now,
+    allow: (c) => isPrivateComputerAddress(socketPeer(c)),
+    parse(value) {
+      const envelope = UserComputerForwardRequestSchema.parse(value);
+      const remaining = envelope.deadline - Date.now();
+      if (remaining <= 0 || remaining > COMPUTER_FORWARD_START_MS + 5_000) throw new RequestError("not_found");
+      return envelope;
+    },
+    dispatch: (envelope, signal, input) => service.dispatchForwarded(envelope, signal, input),
+  });
+}
+
+function computerRpcRoutes<Envelope extends { request?: UserComputerWorkerRequest }>(options: {
+  path: string;
+  key?: string;
+  now: () => number;
+  allow?: (c: Context) => boolean;
+  parse: (body: unknown) => Envelope;
+  dispatch: (envelope: Envelope, signal: AbortSignal, input?: Parameters<ComputerDispatch>[4]) => ReturnType<ComputerDispatch>;
+}) {
   const app = new Hono();
+  const { path, key, now, allow, parse, dispatch } = options;
   const verify = key && createUserComputerVerifier(key, now);
-  app.post(USER_COMPUTER_INTERNAL_PATH, async (c) => {
+  app.post(path, async (c) => {
+    if (allow && !allow(c)) throw new RequestError("not_found");
     const client = c.req.raw.signal;
     const abort = new AbortController();
     const disconnected = () => abort.abort();
@@ -78,10 +111,10 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
         ? (await lines.next()).value
         : await (await limitRequestBody(c.req.raw, USER_COMPUTER_MAX_MESSAGE_BYTES)).text();
       if (typeof body !== "string" || Buffer.byteLength(body) > USER_COMPUTER_MAX_MESSAGE_BYTES ||
-        !verify || !verify(USER_COMPUTER_INTERNAL_PATH, body, c.req.header(USER_COMPUTER_SIGNATURE_HEADER))) {
+        !verify || !verify(path, body, c.req.header(USER_COMPUTER_SIGNATURE_HEADER))) {
         throw new RequestError("not_found");
       }
-      parsed = UserComputerInternalRequestSchema.parse(JSON.parse(body));
+      parsed = parse(JSON.parse(body));
       if (Boolean(lines) !== (parsed.request?.type === "files.download")) throw new RequestError("not_found");
     } catch (error) {
       clean();
@@ -90,7 +123,7 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
     } finally {
       requestBodyIdle?.removeEventListener("abort", expireHeader);
     }
-    const { scope, computerId, request } = parsed;
+    const { request } = parsed;
     const input: Parameters<ComputerDispatch>[4] = lines ? async function* (signal) {
       const stop = () => bodyAbort.abort();
       const timer = setTimeout(stop, 120_000);
@@ -114,7 +147,7 @@ export function internalUserComputerRoutes(service: { dispatch: ComputerDispatch
         signal.removeEventListener("abort", stop);
       }
     } : undefined;
-    const frames = await Promise.resolve().then(() => service.dispatch(scope, computerId, request, abort.signal, input)).catch((error) => {
+    const frames = await Promise.resolve().then(() => dispatch(parsed, abort.signal, input)).catch((error) => {
       clean();
       throw error;
     });

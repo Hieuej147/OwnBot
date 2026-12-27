@@ -2,7 +2,6 @@ import { isHostManager } from "@ownbot/contracts";
 import { useMe } from "../../lib/auth/queries";
 import type { AccountSection } from "../../app/routes";
 import { AccountConnectors } from "../bots/connectors/connectors-section";
-import McpCredentials from "../bots/connectors/mcp-credentials";
 import GeneralSection from "./general-section";
 
 /** Titles and descriptions of the account pages. */
@@ -17,6 +16,5 @@ export default function AccountSettings({ section }: { section: AccountSection }
   const { data } = useMe();
   if (section === "general") return <GeneralSection />;
   if (!data) return null;
-  if (!isHostManager(data.role)) return section === "connections" ? <McpCredentials /> : null;
-  return <AccountConnectors key={section} section={section} owner={data.role === "owner"} />;
+  return <AccountConnectors key={section} section={section} owner={data.role === "owner"} manager={isHostManager(data.role)} />;
 }

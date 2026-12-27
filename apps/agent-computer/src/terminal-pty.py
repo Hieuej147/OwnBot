@@ -1,5 +1,9 @@
-"""Bridge length-prefixed input and resize messages to a Linux PTY."""
+"""Bridge length-prefixed input and resize messages to a Linux PTY.
 
+Usage: terminal-pty.py PATH [LAUNCHER... --]. The shell runs through the launcher (the shell jail).
+"""
+
+import ctypes
 import errno
 import fcntl
 import os
@@ -71,6 +75,9 @@ def bridge(pid, master):
 def main():
     if (os.getuid(), os.getgid(), os.geteuid(), os.getegid()) != (1000, 1000, 1000, 1000):
         raise SystemExit(1)
+    # Daemons the shell starts (tmux new -d) are reparented here, so they stay the Terminal's.
+    if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise SystemExit(1)
     # Block termination across the fork so the parent always installs its cleanup first.
     signal.signal(signal.SIGTERM, stop)
     blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
@@ -78,7 +85,9 @@ def main():
     if pid == 0:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-        os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {**os.environ, "PATH": sys.argv[1]})
+        launcher = sys.argv[2:]
+        command = [*launcher, "/bin/bash", "--noprofile", "--norc", "-i"]
+        os.execve(command[0], command, {**os.environ, "PATH": sys.argv[1]})
     try:
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
         bridge(pid, master)
@@ -89,17 +98,29 @@ def main():
             foreground = os.tcgetpgrp(master)
         except OSError:
             foreground = -1
-        for group in {foreground, pid} - {0, -1}:
+        if foreground not in (0, -1, pid):
             try:
-                os.killpg(group, signal.SIGKILL)
+                os.killpg(foreground, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        try:
-            os.kill(pid, signal.SIGKILL)  # Also covers disconnect before the child has called setsid.
-        except ProcessLookupError:
-            pass
+        # The session's group holds the jail, which relays the hangup to the shell. Killing it
+        # would also end the daemons the owner started in the jail's namespace.
+        for signal_to, target in ((os.killpg, pid), (os.kill, pid)):  # kill: before the child's setsid
+            try:
+                signal_to(target, signal.SIGHUP)
+            except ProcessLookupError:
+                pass
         os.close(master)
-        os.waitpid(pid, 0)
+        # The viewer's terminal ends here. Stay the parent of the shell and its daemons until they exit.
+        os.close(0)
+        os.close(1)
+        while True:
+            try:
+                os.wait()
+            except ChildProcessError:
+                break
+            except InterruptedError:
+                continue
 
 
 if __name__ == "__main__":

@@ -42,7 +42,15 @@ import {
   type BotAccessLevel,
   type AvatarConfig,
   ProviderIdSchema,
+  OwnerGatewayProviderSchema,
+  OwnerSubscriptionProviderSchema,
+  ProviderNativeToolModeSchema,
+  SHARED_CLI_PROVIDERS,
   type ProviderId,
+  type OwnerGatewayProvider,
+  type ModelGatewayProvider,
+  type ModelGatewayMode,
+  type OwnerProviderMode,
   DEFAULT_BOT_COLOR,
   EFFECT_STATUSES,
   type EffectStatus,
@@ -135,7 +143,39 @@ export const users = pgTable("users", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   lastSignedInAt: timestamp("last_signed_in_at", { withTimezone: true }),
   authEpoch: integer("auth_epoch").notNull().default(0),
+  memberWebAccessOverride: boolean("member_web_access_override"),
 });
+
+/** Provider credentials live in the supervisor's home store. */
+export const providerAccounts = pgTable("provider_accounts", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider", { enum: ProviderIdSchema.options }).notNull(),
+  homeRef: uuid("home_ref").notNull().unique(),
+  homeGeneration: integer("home_generation").notNull(),
+  revision: integer("revision").notNull(),
+  state: text("state", { enum: ["signed_out", "connecting", "ready"] }).notNull(),
+  writer: uuid("writer"),
+  writerExpiresAt: timestamp("writer_expires_at", { withTimezone: true }),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.provider] }),
+  check("provider_accounts_generation", sql`${t.homeGeneration} > 0 and ${t.revision} > 0`),
+  check("provider_accounts_state", sql`${t.state} in ('signed_out', 'connecting', 'ready')`),
+  check("provider_accounts_writer", sql`(${t.writer} is null) = (${t.writerExpiresAt} is null)`),
+]);
+
+export const providerLoginFlows = pgTable("provider_login_flows", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull(),
+  provider: text("provider", { enum: ProviderIdSchema.options }).notNull(),
+  credentialId: text("credential_id").notNull(),
+  homeGeneration: integer("home_generation").notNull(),
+  accountRevision: integer("account_revision").notNull(),
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (t) => [
+  foreignKey({ columns: [t.userId, t.provider], foreignColumns: [providerAccounts.userId, providerAccounts.provider] }).onDelete("cascade"),
+  unique("provider_login_flows_account").on(t.userId, t.provider),
+]);
 
 /**
  * better-auth's sessions: an opaque token in an HttpOnly cookie, looked up on every request (no
@@ -310,7 +350,16 @@ export const hostBotGrants = pgTable("host_bot_grants", {
 
 export const hostMemberProviders = pgTable("host_member_providers", {
   provider: text("provider").$type<ProviderId>().primaryKey(),
-}, (table) => [check("host_member_providers_provider_check", oneOf(table.provider, ProviderIdSchema.options))]);
+  enabledAt: timestamp("enabled_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [check("host_member_providers_provider_check", oneOf(table.provider, SHARED_CLI_PROVIDERS))]);
+
+export const providerNativeToolSettings = pgTable("provider_native_tool_settings", {
+  provider: text("provider", { enum: ProviderIdSchema.options }).primaryKey(),
+  mode: text("mode", { enum: ProviderNativeToolModeSchema.options }).notNull(),
+}, (table) => [
+  check("provider_native_tool_settings_provider_check", oneOf(table.provider, ProviderIdSchema.options)),
+  check("provider_native_tool_settings_mode_check", oneOf(table.mode, ProviderNativeToolModeSchema.options)),
+]);
 
 export const hostMcpGrants = pgTable("host_mcp_grants", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -401,6 +450,20 @@ export const bots = pgTable(
   ],
 );
 
+export const memberRequestLimits = pgTable("member_request_limits", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  policy: text("policy").notNull(),
+  count: integer("count").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [primaryKey({ columns: [table.userId, table.policy] })]);
+
+export const memberStreamLeases = pgTable("member_stream_leases", {
+  id: uuid("id").primaryKey(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  pool: text("pool").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [index("member_stream_leases_pool_idx").on(table.userId, table.pool, table.expiresAt)]);
+
 export const userComputers = pgTable("user_computers", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
@@ -412,6 +475,7 @@ export const userComputers = pgTable("user_computers", {
   enabled: boolean("enabled").notNull().default(false),
   apiInstanceId: uuid("api_instance_id"),
   connectionId: uuid("connection_id"),
+  forwardOrigin: text("forward_origin"),
   lastConnectedAt: timestamp("last_connected_at", { withTimezone: true }),
   presenceUntil: timestamp("presence_until", { withTimezone: true }),
 }, (table) => [index("user_computers_user_idx").on(table.userId)]);
@@ -469,6 +533,11 @@ export const threads = pgTable(
     }),
   ],
 );
+
+export const memberWebAccessSettings = pgTable("member_web_access_settings", {
+  singleton: boolean("singleton").primaryKey().default(true),
+  allowed: boolean("allowed").notNull().default(false),
+}, (table) => [check("member_web_access_settings_singleton", sql`${table.singleton}`)]);
 
 export const skillLearningSettings = pgTable("skill_learning_settings", {
   singleton: boolean("singleton").primaryKey().default(true),
@@ -666,6 +735,8 @@ export const runs = pgTable(
     retryOfRunId: uuid("retry_of_run_id"),
     leaseOwner: uuid("lease_owner"),
     executionIntent: jsonb("execution_intent").$type<import("@ownbot/contracts").ExecutionIntent>(),
+    directDispatch: boolean("direct_dispatch").notNull().default(false),
+    executionStartedAt: timestamp("execution_started_at", { withTimezone: true }),
     botMessage: jsonb("bot_message").$type<import("@ownbot/contracts").BotMessageOrigin>(),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     leaseHeartbeatAt: timestamp("lease_heartbeat_at", { withTimezone: true }),
@@ -690,8 +761,55 @@ export const runs = pgTable(
     check("runs_initiator_check", oneOf(table.initiator, INITIATOR_KINDS)),
     check("runs_lease_check", sql`${table.leaseFence} >= 0 and ((${table.leaseOwner} is null) = (${table.leaseUntil} is null))`),
     index("runs_expired_lease_idx").on(table.leaseUntil).where(sql`${table.status} = 'running' and ${table.leaseOwner} is not null`),
+    index("runs_direct_queued_idx").on(table.createdAt, table.threadId, table.id).where(sql`${table.directDispatch} and ${table.status} = 'queued'`),
+    index("runs_direct_running_idx").on(table.leaseUntil).where(sql`${table.directDispatch} and ${table.status} = 'running'`),
   ],
 );
+
+export const ownerProviderGrants = pgTable("owner_provider_grants", {
+  ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<OwnerGatewayProvider>().notNull(),
+  mode: text("mode").$type<OwnerProviderMode>().notNull(),
+  revision: uuid("revision").notNull().defaultRandom(),
+  termsVersion: integer("terms_version").notNull(),
+  dailyRunLimit: integer("daily_run_limit"),
+  concurrentRunLimit: integer("concurrent_run_limit"),
+  grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
+  check("owner_provider_grant_provider", oneOf(table.provider, OwnerGatewayProviderSchema.options)),
+  check("owner_provider_grant_mode", sql`${table.mode} = 'owner_api_key' or (${table.mode} = 'owner_subscription' and ${oneOf(table.provider, OwnerSubscriptionProviderSchema.options)})`),
+  check("owner_provider_grant_quota", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
+]);
+
+export const sharedProviderQuotas = pgTable("shared_provider_quotas", {
+  ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<ModelGatewayProvider>().notNull(),
+  dailyRunLimit: integer("daily_run_limit"),
+  concurrentRunLimit: integer("concurrent_run_limit"),
+}, (table) => [
+  primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
+  check("shared_provider_quota_provider", oneOf(table.provider, SHARED_CLI_PROVIDERS)),
+  check("shared_provider_quota_limits", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
+]);
+
+export const ownerProviderRuns = pgTable("owner_provider_runs", {
+  threadId: uuid("thread_id").notNull(),
+  runId: uuid("run_id").notNull(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  ownerId: uuid("owner_id").references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<ModelGatewayProvider>().notNull(),
+  mode: text("mode").$type<ModelGatewayMode>().notNull(),
+  grantRevision: uuid("grant_revision"),
+  credentialRevision: uuid("credential_revision").notNull(),
+  admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.threadId, table.runId] }),
+  foreignKey({ columns: [table.threadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
+  index("owner_provider_runs_usage_idx").on(table.ownerId, table.userId, table.provider, table.mode, table.admittedAt),
+]);
 
 export const chatQueue = pgTable("chat_queue", {
   id: uuid("id").notNull(),
@@ -978,6 +1096,24 @@ export const routineNotifications = pgTable("routine_notifications", {
   foreignKey({ name: "routine_notifications_thread_context_fk", columns: [table.threadId, table.userId, table.botId], foreignColumns: [threads.id, threads.userId, threads.botId] }).onDelete("cascade"),
   foreignKey({ name: "routine_notifications_run_fk", columns: [table.threadId, table.runId], foreignColumns: [runs.threadId, runs.id] }).onDelete("cascade"),
   index("routine_notifications_user_created_idx").on(table.userId, table.createdAt, table.id),
+]);
+
+const serviceRoles = ["api", "worker", "supervisor"] as const;
+export type ServiceRole = (typeof serviceRoles)[number];
+const serviceArtifactStores = ["local", "s3"] as const;
+export type ServiceArtifactStore = (typeof serviceArtifactStores)[number];
+
+export const serviceInstances = pgTable("service_instances", {
+  id: uuid("id").primaryKey(),
+  role: text("role").$type<ServiceRole>().notNull(),
+  version: text("version").notNull(),
+  artifactStore: text("artifact_store").$type<ServiceArtifactStore>().notNull().default("local"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  lastSeen: timestamp("last_seen", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, (table) => [
+  check("service_instances_role_check", oneOf(table.role, serviceRoles)),
+  check("service_instances_artifact_store_check", oneOf(table.artifactStore, serviceArtifactStores)),
+  index("service_instances_role_last_seen_idx").on(table.role, table.lastSeen),
 ]);
 
 export const workerHeartbeats = pgTable("worker_heartbeats", {
@@ -1295,7 +1431,7 @@ export const auditEvents = pgTable(
       "audit_events_decided_event_check",
       sql`(${oneOf(table.eventType, [
         "action.decided", "action.observed", "secret.changed", "mcp.credential_changed", "mcp.connection_tested",
-        "composio.connection_changed", "audit.exported", "routine.webhook_received", "routine.created", "routine.updated", "routine.paused", "bot.restriction_lifted", "sandbox.egress_changed",
+        "composio.connection_changed", "audit.exported", "provider.owner_credential_used", "routine.webhook_received", "routine.created", "routine.updated", "routine.paused", "bot.restriction_lifted", "sandbox.egress_changed",
         "sandbox.computer_started", "sandbox.computer_stopped", "sandbox.screen_mode_changed",
         "sandbox.terminal_opened", "sandbox.terminal_closed", "sandbox.file_downloaded",
         ...AUTH_AUDIT_EVENT_TYPES, ...USER_COMPUTER_LIFECYCLE_EVENTS, "user_computer.requested",
@@ -2395,6 +2531,7 @@ export const botComputers = pgTable(
     foreignKey({ columns: [table.botId], foreignColumns: [bots.id] }).onDelete("cascade"),
     foreignKey({ columns: [table.userId], foreignColumns: [users.id] }).onDelete("cascade"),
     check("bot_computers_state_check", oneOf(table.state, COMPUTER_STATES)),
+    // Keep persisted provider names aligned with the sandbox lifecycle.
     check("bot_computers_provider_kind_check", oneOf(table.providerKind, COMPUTER_PROVIDER_KINDS)),
     check("bot_computers_generation_check", sql`${table.generation} >= 0 and ${table.fence} >= 0`),
     check("bot_computers_lease_check", sql`(${table.leaseOwner} is null) = (${table.leaseUntil} is null)`),

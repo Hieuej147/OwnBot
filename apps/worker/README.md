@@ -1,6 +1,6 @@
 # OwnBot worker
 
-The worker processes durable runs, routine fires, and background jobs. It uses Postgres and Graphile Worker to claim work, then calls the [runner](../../packages/runner/README.md). The [API](../server/README.md) serves the persisted event stream.
+The worker processes durable runs, routine fires, and background jobs. It claims interactive runs directly in Postgres and takes background jobs from Graphile Worker, then calls the [runner](../../packages/runner/README.md). The [API](../server/README.md) serves the persisted event stream.
 
 | Entry point | Responsibility |
 | --- | --- |
@@ -12,7 +12,7 @@ The worker processes durable runs, routine fires, and background jobs. It uses P
 
 Prepare and migrate Postgres using [Development](../../docs/development.md#start-the-stack). Start the worker with `pnpm --filter @ownbot/worker dev`. Use `pnpm --filter @ownbot/worker start` with explicitly supplied production settings.
 
-Match the API’s database, secrets key, artifact directory, and relevant integration settings. Routine concurrency and event checkpoint settings are in [Configuration](../../docs/configuration.md#set-run-and-routine-limits).
+Match the API’s database, secrets key, artifact directory, and relevant integration settings. Interactive and routine concurrency and event checkpoint settings are in [Configuration](../../docs/configuration.md#set-run-and-routine-limits).
 
 The maintenance sweep removes chat uploads left unsent for at least 24 hours. A queued message keeps its files until it runs or is removed. Files kept by sent messages remain available in chat history.
 

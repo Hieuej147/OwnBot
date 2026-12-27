@@ -1,8 +1,10 @@
+import { recordRunDispatch } from "./run-metrics.ts";
 import { hasActorAccess, lockActorAccess } from "./actor-access.ts";
 import { cancelRunCliApprovals } from "./cli-approvals.ts";
-import { and, asc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
-import { INTERRUPTED_RUN_ERROR_MESSAGE, JobReceiptSchema, backgroundJobKey, RunLeaseSchema, RunScopeSchema, type JobReceipt, type RunLease, type RunScope } from "@ownbot/contracts";
-import type { Db, DbTransaction } from "../client.ts";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql, type SQLWrapper } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { INTERRUPTED_RUN_ERROR_MESSAGE, MESSAGE_LINKED_EVENT, JobReceiptSchema, backgroundJobKey, RunLeaseSchema, RunScopeSchema, type JobReceipt, type RunLease, type RunScope } from "@ownbot/contracts";
+import { INTERACTIVE_RUN_CHANNEL, type Db, type DbTransaction } from "../client.ts";
 import { events, externalEffects, routineTasks, runInterrupts, runs, threads } from "../schema.ts";
 import { lockThreadForWrite } from "./threads.ts";
 import { expireThreadInterrupts } from "./begin-run.ts";
@@ -28,17 +30,56 @@ export { hasRunLease } from "./run-fence.ts";
 export const RUN_EVENT_CHANNEL = "ownbot_events";
 export const RUN_STOP_CHANNEL = "ownbot_stop";
 
+/** Called after admission commits. The queued row is the source of truth. */
+export async function nudgeInteractiveRun(db: Db, { userId, threadId, runId }: RunScope): Promise<void> {
+  await db.execute(sql`select pg_notify(${INTERACTIVE_RUN_CHANNEL}, ${JSON.stringify({ userId, threadId, runId })})`);
+}
+
+const queuedDirect = sql`${runs.directDispatch} and ${runs.status} = 'queued'`;
+const runningDirect = sql`${runs.directDispatch} and ${runs.status} = 'running'`;
+const resumePriority = (intent: SQLWrapper) =>
+  sql`case when ${intent} -> 'resume' <> 'null'::jsonb or ${intent} ? 'vaultResult' then 0 else 1 end`;
+
+/** Only offer thread heads. A busy thread must not fill the recovery batch. */
+export function listQueuedInteractiveRuns(db: Db, options: { stopping: boolean; limit: number }) {
+  const sibling = alias(runs, "sibling");
+  return db.select({ userId: threads.userId, threadId: runs.threadId, runId: runs.id }).from(runs)
+    .innerJoin(threads, eq(threads.id, runs.threadId))
+    .where(and(queuedDirect, options.stopping ? isNotNull(runs.stopRequestedAt) : isNull(runs.stopRequestedAt),
+      sql`not exists (select 1 from ${runs} as "sibling" where ${sibling.threadId} = ${runs.threadId} and ${sibling.status} = 'running')`,
+      options.stopping ? undefined : sql`not exists (select 1 from ${runs} as "sibling"
+        where ${sibling.threadId} = ${runs.threadId} and ${sibling.status} = 'queued' and ${sibling.stopRequestedAt} is null
+          and (${resumePriority(sibling.executionIntent)}, ${sibling.createdAt}, ${sibling.id}) <
+              (${resumePriority(runs.executionIntent)}, ${runs.createdAt}, ${runs.id}))`,
+      options.stopping ? undefined : sql`not exists (select 1 from ${runInterrupts} where ${runInterrupts.threadId} = ${runs.threadId}
+        and ${runInterrupts.userId} = ${threads.userId} and ${runInterrupts.status} = 'pending' and ${runInterrupts.expiresAt} > statement_timestamp())`))
+    .orderBy(asc(runs.createdAt), asc(runs.threadId), asc(runs.id)).limit(options.limit);
+}
+
+/** Fence the transition to work that may contact providers or perform effects. */
+export function markInteractiveExecutionStarted(db: Db, lease: RunLease): Promise<void> {
+  return withRunLease(db, lease, lease, async (tx) => {
+    await tx.update(runs).set({ executionStartedAt: sql`clock_timestamp()` }).where(ownedRun(lease));
+  }, { allowStop: true });
+}
+
 /** Claim only a queued run. Expired running runs must go through conservative recovery first. */
-export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt; maxConcurrent?: number; deferForComputer?: boolean }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
+export async function claimRunLease(db: Db, input: RunScope & { owner: string; durationMs: number; receipt?: JobReceipt; maxConcurrent?: number; maxInteractive?: number }): Promise<RunLease | "busy" | "stopping" | "finished" | undefined> {
   const parsed = RunScopeSchema.safeParse({ userId: input.userId, threadId: input.threadId, runId: input.runId });
   if (!parsed.success) return undefined;
   if (!RunLeaseSchema.shape.owner.safeParse(input.owner).success || !Number.isInteger(input.durationMs) || input.durationMs < 1000 || input.durationMs > 300_000) throw new Error("Invalid run lease options");
   const scope = parsed.data;
   const maxConcurrent = input.maxConcurrent ?? 8;
   if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 1000) throw new Error("Invalid run concurrency limit");
+  const maxInteractive = input.maxInteractive;
+  if (maxInteractive !== undefined && (!Number.isSafeInteger(maxInteractive) || maxInteractive < 1)) throw new Error("Invalid interactive run concurrency limit");
   const receipt = input.receipt ? JobReceiptSchema.parse(input.receipt) : undefined;
+  if (receipt && maxInteractive !== undefined) throw new Error("Interactive claims do not use a job receipt");
   if (receipt && (receipt.userId !== scope.userId || receipt.key !== backgroundJobKey({ name: "run.continue", payload: scope }))) return undefined;
-  return db.transaction(async (tx) => {
+  const dispatched = Date.now();
+  const started = performance.now();
+  let admitted: Date | undefined;
+  const result = await db.transaction(async (tx) => {
     // A single lock covers the aggregate check and claim across every worker and user.
     await lockRunClaims(tx);
     // A Graphile claim already in flight at the drain boundary may reach this transaction.
@@ -57,7 +98,7 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
       return "busy" as const;
     };
     const [run] = await tx.select().from(runs).where(ownedRun(scope)).for("update");
-    if (!run) return undefined;
+    if (!run || run.directDispatch !== (maxInteractive !== undefined)) return undefined;
     if (run.status === "running") return deferForThread();
     if (run.status !== "queued") return "finished";
     if (!sourceAllowed || ((run.initiator === "routine" || run.taskId !== null) && !await hasActiveBotAccess(tx, { ...scope, botId: owned.botId }))) {
@@ -65,16 +106,17 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
       return "stopping";
     }
     if (run.stopRequestedAt) return "stopping";
-    if (receipt && input.deferForComputer) {
-      await deferBackgroundJob(tx, receipt);
-      return "busy";
-    }
     await expireThreadInterrupts(tx, scope);
     const [active] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "running"))).limit(1);
     const [pending] = await tx.select({ id: runInterrupts.id }).from(runInterrupts).where(and(eq(runInterrupts.userId, scope.userId), eq(runInterrupts.threadId, scope.threadId), eq(runInterrupts.status, "pending"))).limit(1);
     const [first] = await tx.select({ id: runs.id }).from(runs).where(and(eq(runs.threadId, scope.threadId), eq(runs.status, "queued"), isNull(runs.stopRequestedAt)))
-      .orderBy(sql`case when ${runs.executionIntent} -> 'resume' <> 'null'::jsonb or ${runs.executionIntent} ? 'vaultResult' then 0 else 1 end`, asc(runs.createdAt), asc(runs.id)).limit(1);
+      .orderBy(resumePriority(runs.executionIntent), asc(runs.createdAt), asc(runs.id)).limit(1);
     if (active || pending || first?.id !== run.id) return deferForThread();
+    if (maxInteractive !== undefined) {
+      const [count] = await tx.select({ total: sql<number>`count(*)::int` }).from(runs)
+        .where(and(runningDirect, gt(runs.leaseUntil, sql`clock_timestamp()`)));
+      if (count!.total >= maxInteractive) return "busy";
+    }
     if (run.initiator === "routine" || run.taskId !== null) {
       const [counts] = await tx.select({
         total: sql<number>`count(*)::int`,
@@ -93,8 +135,13 @@ export async function claimRunLease(db: Db, input: RunScope & { owner: string; d
     const [claimed] = await tx.update(runs).set({ leaseOwner: input.owner, leaseFence: sql`${runs.leaseFence} + 1`, leaseHeartbeatAt: sql`clock_timestamp()`, leaseUntil: sql`clock_timestamp() + ${input.durationMs} * interval '1 millisecond'` }).where(and(ownedRun(scope), eq(runs.status, "running"))).returning();
     if (claimed?.taskId) await tx.update(routineTasks).set({ status: "running" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, claimed.taskId)));
     if (claimed) await publishThreadBotChange(tx, scope);
+    admitted = claimed?.createdAt;
     return claimed ? { ...scope, owner: claimed.leaseOwner!, fence: claimed.leaseFence } : deferForThread();
   });
+  if (result && typeof result === "object" && admitted) {
+    recordRunDispatch(result, admitted, dispatched, performance.now() - started);
+  }
+  return result;
 }
 
 export class RunStopRequestedError extends Error {
@@ -154,11 +201,11 @@ export async function requestRunStop(db: Db | DbTransaction, input: RunScope): P
   if (!parsed.success) return undefined;
   const scope = parsed.data;
   return db.transaction(async (tx) => {
-    const [row] = await tx.select({ status: runs.status }).from(runs).where(ownedRun(scope)).for("update");
+    const [row] = await tx.select({ status: runs.status, directDispatch: runs.directDispatch }).from(runs).where(ownedRun(scope)).for("update");
     if (!row) return undefined;
     if (!(["queued", "leased", "running"] as const).includes(row.status as "queued" | "leased" | "running")) return "finished";
     await tx.update(runs).set({ stopRequestedAt: sql`coalesce(${runs.stopRequestedAt}, clock_timestamp())` }).where(and(ownedRun(scope), inArray(runs.status, ["queued", "leased", "running"])));
-    if (row.status === "queued") await wakeStoppedRoutineWaiter(tx, scope);
+    if (row.status === "queued" && !row.directDispatch) await wakeStoppedRoutineWaiter(tx, scope);
     await tx.execute(sql`select pg_notify(${RUN_STOP_CHANNEL}, ${scope.threadId + ":" + scope.runId})`);
     return "requested";
   });
@@ -175,6 +222,7 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
   const result = { requeued: 0, settled: 0 };
   for (const scope of due) {
     const outcome = await db.transaction(async (tx) => {
+      const actorAllowed = await lockActorAccess(tx, scope.userId);
       const [thread] = await tx.select({ id: threads.id }).from(threads).where(and(eq(threads.id, scope.threadId), eq(threads.userId, scope.userId))).for("update");
       if (!thread) return;
       const [run] = await tx.select().from(runs).where(and(ownedRun(scope), eq(runs.status, "running"), eq(runs.leaseFence, scope.fence), lte(runs.leaseUntil, sql`clock_timestamp()`))).for("update");
@@ -185,14 +233,18 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
       const [time] = await tx.execute<{ now: Date }>(sql`select clock_timestamp() as now`);
       const now = new Date(time!.now);
       const job = { name: "run.continue" as const, payload: { userId: scope.userId, threadId: scope.threadId, runId: scope.runId } };
-      const actorAllowed = await lockActorAccess(tx, scope.userId);
-      if (actorAllowed && !event && !effect && run.executionIntent !== null && !run.stopRequestedAt && run.leaseFence < maxClaims) {
+      // Direct admission already writes the user turn and its start envelope before it is claimed.
+      const [progress] = run.directDispatch && !run.executionStartedAt ? await tx.select({ id: events.id }).from(events)
+        .where(and(eq(events.threadId, scope.threadId), eq(events.runId, scope.runId),
+          notInArray(events.type, ["RUN_STARTED", MESSAGE_LINKED_EVENT]))).orderBy(events.seq).limit(1) : [];
+      const pristine = run.directDispatch ? !run.executionStartedAt && !progress : !event;
+      if (actorAllowed && pristine && !effect && run.executionIntent !== null && !run.stopRequestedAt && run.leaseFence < maxClaims) {
         // running -> leased -> queued follows the existing run state machine.
         await transitionRun(tx, { ...scope, from: ["running"], to: "leased" });
         await transitionRun(tx, { ...scope, from: ["leased"], to: "queued" });
         if (run.taskId) await tx.update(routineTasks).set({ status: "queued" }).where(and(eq(routineTasks.userId, scope.userId), eq(routineTasks.threadId, scope.threadId), eq(routineTasks.id, run.taskId)));
         // A new revision also replaces a Graphile job still locked by the dead worker.
-        await stageBackgroundJob(tx, { job, availableAt: now });
+        if (!run.directDispatch) await stageBackgroundJob(tx, { job, availableAt: now });
         if (run.initiator === "routine" || run.taskId !== null) await wakeRoutineCapacityWaiters(tx, scope.userId);
         await publishThreadBotChange(tx, scope);
         return "requeued" as const;
@@ -215,7 +267,7 @@ export async function recoverExpiredRunLeases(db: Db, options: { batchSize?: num
           : { runId: scope.runId, type: "RUN_ERROR", payload: { type: "RUN_ERROR", code: cancelled ? "cancelled" : "interrupted", message: cancelled ? "The run was cancelled." : INTERRUPTED_RUN_ERROR_MESSAGE } },
       ]) });
       await recordTerminalReply(tx, scope, settled.run, logged);
-      await cancelBackgroundJob(tx, job);
+      if (!run.directDispatch) await cancelBackgroundJob(tx, job);
       if (!protectedRequest) await stageRunOutcome(tx, scope.userId, settled.run, "running");
       else {
         await settleTaskContinuation(tx, scope.userId, settled.run);

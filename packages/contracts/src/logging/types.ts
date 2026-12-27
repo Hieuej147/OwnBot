@@ -5,6 +5,7 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 export type SupervisorLogEvent =
   | { event: "supervisor.ready"; port: number; deployment: string }
   | { event: "supervisor.start_failed"; error: unknown }
+  | { event: "supervisor.member_web_visits_failed" }
   | { event: "supervisor.request_failed"; action: string; botId: string; code: string; errorName: string }
   | { event: "supervisor.skills_volume_cleanup_failed" | "supervisor.provider_config_volume_cleanup_failed"; botId: string }
   | { event: "supervisor.proxy_started"; botId: string; generation: number; egressRevision: number; hosts: number }
@@ -37,6 +38,14 @@ export type ServerLogEvent =
   | { event: "queue.reconcile_failed" }
   | { event: "queue.message" | "queue.failed"; level: string }
   | { event: "worker.ready" }
+  | { event: "model_gateway.ready" | "model_gateway.start_failed" }
+  | { event: "model_gateway.admission"; provider: string; mode: string; runId: string; botId: string; outcome: "allowed" | "refused" }
+  | { event: "model_gateway.inference"; provider: string; mode: string; runId: string; botId: string; probe: boolean;
+      outcome: "completed" | "refused" | "upstream_error" | "cancelled"; status: number; durationMs: number }
+  | { event: "service.registration_failed"; role: "api" | "worker" | "supervisor"; reason: string }
+  | { event: "service.heartbeat_failed"; role: "api" | "worker" | "supervisor" }
+  | { event: "metrics.listening"; role: "api" | "worker"; port: number }
+  | { event: "metrics.failed"; role: "api" | "worker" | "supervisor"; reason: "listen" | "collect" }
   | { event: "audit.retention_purged"; count: number; cutoff: string }
   | { event: "audit.retention_failed" | "audit.retention_invalid" }
   | { event: "event.delta_compaction_failed" | "event.delta_retention_invalid" }
@@ -119,6 +128,7 @@ export type ServerLogEvent =
   | { event: `auth.library_${LogLevel}`; message: string }
   | { event: "effects.marked_uncertain" | "runs.settled_orphans"; count: number }
   | { event: "server.sandbox_terminal_audit_failed" | "server.user_computer_socket_failed" | "server.user_computer_revocation_invalid" }
+  | { event: "server.start_failed"; error: unknown }
   | { event: "server.listening" | "server.screen_listening"; port: number };
 
 export type ServerLogEventName = ServerLogEvent["event"];

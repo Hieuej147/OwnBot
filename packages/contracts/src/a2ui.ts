@@ -4,8 +4,9 @@ import { ownBotCatalogId, TOOL_CALL } from "./tool-catalog.ts";
 import {
   A2UI_MAX_BYTES, A2UI_MAX_FUNCTIONS, a2uiLocalAction, a2uiValueCall, binding, countA2uiCalls, evaluateA2uiValue, hasDataKey,
   invalidA2uiText as invalidText, invalidIdentifier, isA2uiCall, pointer, pointerSegments, readPointer, safeModelValue,
-  setA2uiModelValue, unsafeKey,
+  applyA2uiLocalAction, setA2uiModelValue, unsafeKey, type A2uiLocalAction,
 } from "./a2ui-functions.ts";
+import { VisualMediaKindSchema, VISUAL_MEDIA_LIMITS, visualMediaUrl } from "./visual-media.ts";
 import { holdsCredential, redactCliOutput } from "./step-label.ts";
 
 export { A2UI_MAX_BYTES, A2UI_MAX_FUNCTION_DEPTH, A2UI_MAX_FUNCTIONS, applyA2uiLocalAction, evaluateA2uiValue, type A2uiLocalAction } from "./a2ui-functions.ts";
@@ -133,11 +134,76 @@ const itinerary = z.object({
   stops: z.array(z.object({ time: title, label: title, detail: detail.optional(), ...media }).strict()).min(1).max(200),
 }).strict();
 
+const flowId = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const flow = z.object({
+  title,
+  direction: z.enum(["top-down", "left-to-right"]).optional(),
+  nodes: z.array(z.object({
+    id: flowId, label: text(80), kind: text(40).optional(), group: text(40).optional(),
+  }).strict()).min(1).max(24),
+  edges: z.array(z.object({ from: flowId, to: flowId, label: text(80).optional() }).strict()).max(48),
+}).strict();
+export type A2uiFlow = z.infer<typeof flow>;
+
+function checkFlow({ nodes, edges }: A2uiFlow, context: z.RefinementCtx) {
+  const ids = new Set<string>();
+  nodes.forEach(({ id }, index) => {
+    if (ids.has(id)) context.addIssue({ code: "custom", path: ["nodes", index, "id"], message: "Use unique node IDs." });
+    ids.add(id);
+  });
+  edges.forEach(({ from, to }, index) => {
+    for (const [key, id] of [["from", from], ["to", to]] as const) {
+      if (!ids.has(id)) context.addIssue({ code: "custom", path: ["edges", index, key], message: "Reference a diagram node." });
+    }
+  });
+}
+
+/** Only closed, valid nodes and edges with two visible endpoints enter a preview. */
+export function partialA2uiFlow(value: unknown): A2uiFlow | undefined {
+  if (!value || typeof value !== "object" || !("nodes" in value) || !Array.isArray(value.nodes)) return;
+  const ids = new Set<string>();
+  const visible = value.nodes.slice(0, 24).flatMap((node: unknown) => {
+    const parsed = flow.shape.nodes.element.safeParse(node);
+    if (!parsed.success || ids.has(parsed.data.id)) return [];
+    ids.add(parsed.data.id);
+    return [parsed.data];
+  });
+  const edges = "edges" in value && Array.isArray(value.edges) ? value.edges.slice(0, 48).flatMap((edge: unknown) => {
+    const parsed = flow.shape.edges.element.safeParse(edge);
+    return parsed.success && ids.has(parsed.data.from) && ids.has(parsed.data.to) ? [parsed.data] : [];
+  }) : [];
+  return flow.safeParse({ ...value, nodes: visible, edges }).data;
+}
+
+const flowData = flow.superRefine(checkFlow);
+const galleryFields = { alt: title, caption: detail, source: link.optional() };
+const galleryImage = z.union([
+  z.object({ ...galleryFields, artifactId: uuid }).strict(),
+  z.object({ ...galleryFields, url: RichUiLinkUrlSchema }).strict(),
+]);
+const imageGallery = z.object({ title, items: z.array(galleryImage).min(1).max(10) }).strict();
+export type A2uiImageGallery = z.infer<typeof imageGallery>;
+
+function partialGallery(value: unknown) {
+  if (!value || typeof value !== "object" || !("items" in value) || !Array.isArray(value.items)) return;
+  const items = value.items.slice(0, 10).flatMap((item: unknown) => {
+    const parsed = galleryImage.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+  return imageGallery.safeParse({ ...value, items }).data;
+}
+
+function galleryPreviewText(data: A2uiImageGallery): string {
+  const captions = data.items.map(({ alt, caption }) => `${alt} — ${caption}`.slice(0, 360).replace(/[\uD800-\uDBFF]$/u, ""));
+  return [data.title, ...captions].join("\n");
+}
+
 export const a2uiCatalog = {
   comparison: { component: "OwnBotComparison", data: comparison },
   chart: { component: "OwnBotChart", data: chart },
   stats: { component: "OwnBotStats", data: stats },
   itinerary: { component: "OwnBotItinerary", data: itinerary },
+  flow: { component: "OwnBotFlow", data: flowData },
 } as const;
 
 function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(name: T, data: D) {
@@ -146,7 +212,7 @@ function template<T extends keyof typeof a2uiCatalog, D extends z.ZodTypeAny>(na
 
 const uiShowInput = z.discriminatedUnion("template", [
   template("comparison", comparison), template("chart", chart),
-  template("stats", stats), template("itinerary", itinerary),
+  template("stats", stats), template("itinerary", itinerary), template("flow", flow),
 ]);
 
 function checkComparisonDimensions({ columns, items }: z.infer<typeof comparison>, context: z.RefinementCtx) {
@@ -172,6 +238,7 @@ function checkDimensions(input: z.infer<typeof uiShowInput>, context: z.Refineme
   const nested = { path: context.path, addIssue: (issue: z.IssueData) => context.addIssue({ ...issue, path: ["data", ...(issue.path ?? [])] }) };
   if (input.template === "comparison") checkComparisonDimensions(input.data, nested);
   if (input.template === "chart") checkChartDimensions(input.data, nested);
+  if (input.template === "flow") checkFlow(input.data, nested);
 }
 
 export const UiShowTemplateInputSchema = uiShowInput.superRefine(checkDimensions);
@@ -187,6 +254,7 @@ export const UiShowPreviewInputSchema = z.discriminatedUnion("template", [
   template("chart", previewChart),
   template("stats", stats.extend({ items: stats.shape.items.min(0) })),
   template("itinerary", itinerary.extend({ stops: itinerary.shape.stops.min(0) })),
+  template("flow", flow),
 ]).superRefine(checkDimensions);
 
 export type UiShowTemplateInput = z.infer<typeof UiShowTemplateInputSchema>;
@@ -216,7 +284,8 @@ const chartData = chart.superRefine(checkChartDimensions);
 const nodeText = text(4_000);
 const blankDisplay = z.literal("");
 const codeText = z.string().min(1).max(16_000).refine((value) => !invalidText.test(value), "Use valid Unicode text without null characters.");
-const steps = z.array(z.object({ label: title, detail: detail.optional(), status: z.enum(["done", "current", "todo"]) }).strict()).min(1).max(200);
+const steps = z.array(z.object({ label: title, time: title.optional(), detail: detail.optional(),
+  status: z.enum(["done", "current", "todo"]) }).strict()).min(1).max(200);
 const progressValue = number.min(0).max(100);
 const actionName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, "Use a named action with letters, digits, underscores, or hyphens.");
 const formPath = pointer.refine((value) => value.startsWith("/"), "Use an absolute data model path.");
@@ -330,6 +399,8 @@ export const a2uiCompositionCatalog = {
     { label: computed(title), value: computed(progressValue) }),
   Badge: declareComponent("Badge", { label: title.or(blankDisplay) }, { label: computed(title) }),
   Itinerary: declareComponent("Itinerary", { data: itinerary }, { data: dynamic(itinerary) }),
+  Flow: declareComponent("Flow", { data: flowData }, { data: dynamic(flowData) }),
+  ImageGallery: declareComponent("ImageGallery", { data: imageGallery }, { data: dynamic(imageGallery) }),
   Alert: declareComponent("Alert", { tone: z.enum(["info", "success", "warning", "error"]), title: title.optional(), text: nodeText.or(blankDisplay) },
     { title: computed(title).optional(), text: computed(nodeText) }),
   Steps: declareComponent("Steps", { items: steps }, { items: dynamic(steps) }),
@@ -353,6 +424,9 @@ export const a2uiCompositionCatalog = {
     ...optionalFormLabel, value: formText, enableDate: z.boolean().optional(), enableTime: z.boolean().optional(),
     min: formText.optional(), max: formText.optional(),
   }, { ...boundOptionalForm, min: dynamic(formText).optional(), max: dynamic(formText).optional() }),
+  FollowUpChips: declareComponent("FollowUpChips", {
+    items: z.array(z.object({ label: title, reply: text(HTML_PAGE_REPLY_MAX_CHARS) }).strict()).min(1).max(3),
+  }, {}),
   Button: declareComponent("Button", {
     child: componentId, variant: z.enum(["primary", "default", "borderless"]).optional(), action: resolvedAction,
   }, { action: buttonAction }),
@@ -496,7 +570,7 @@ const displayProps: Partial<Record<WireComponent["component"], Record<string, z.
   Alert: { text: nodeText, title: title.optional() }, Collapsible: { title },
   Code: { text: codeText, language: title.optional() },
 };
-const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "Custom"]);
+const collectionEffects = new Set(["Image", "Video", "AudioPlayer", "Link", "Table", "Chart", "Stats", "Itinerary", "ImageGallery", "FollowUpChips", "Custom"]);
 
 type LocalView = { data: A2uiComposition["data"]; locale: string | undefined };
 
@@ -602,6 +676,8 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
       }));
       values.action = { event: { name, context: resolvedContext } };
     }
+    if (partial && component.component === "Flow") values.data = partialA2uiFlow(values.data);
+    if (partial && component.component === "ImageGallery") values.data = partialGallery(values.data);
     const parsed = a2uiCompositionCatalog[component.component].resolved.safeParse(values);
     if (!parsed.success) {
       for (const issue of parsed.error.issues.slice(0, 8)) context?.addIssue({ ...issue, path: [...path, ...issue.path] });
@@ -639,6 +715,13 @@ function materialize(input: A2uiComposition, partial: boolean, context?: z.Refin
       return null;
     }
     if (partial && "artifactId" in resolved && resolved.artifactId) return null;
+    if (partial && resolved.component === "ImageGallery") {
+      const { id, weight, data } = resolved;
+      const remoteItems = data.items.filter((item) => "url" in item);
+      if (!remoteItems.length) return { component: { id, component: "Text", weight, text: galleryPreviewText(data) }, children: [] };
+      resolved.data = { ...data, items: remoteItems };
+    }
+    if (partial && resolved.component === "FollowUpChips") return null;
     bytes += a2uiBytes(resolved);
     if (bytes > A2UI_MAX_BYTES) {
       context?.addIssue({ code: "custom", path, message: "The expanded surface exceeds 256 KiB." });
@@ -737,6 +820,24 @@ export function resolveA2uiComposition(input: A2uiComposition): A2uiRenderNode |
   return materialize(input, false);
 }
 
+export function a2uiDisplayTitle(input: UiShowInput, resolved?: A2uiRenderNode | null): string | undefined {
+  if ("template" in input) return input.data.title;
+  const root = resolved === undefined ? resolveA2uiComposition(input) : resolved;
+  if (!root) return;
+  const nodes = [root];
+  for (const { component, children } of nodes) {
+    if ("data" in component && component.data && typeof component.data === "object" && "title" in component.data) {
+      const parsed = title.safeParse(component.data.title);
+      if (parsed.success) return parsed.data;
+    }
+    if (component.component === "Text" && component.variant?.startsWith("h")) {
+      const parsed = title.safeParse(component.text);
+      if (parsed.success) return parsed.data;
+    }
+    nodes.push(...children);
+  }
+}
+
 export function hasA2uiLocalFunctions(input: A2uiComposition) {
   return input.components.some((component) => componentFunctionCount(component) > 0);
 }
@@ -789,8 +890,51 @@ export function retainA2uiFormEdits(previous: A2uiRenderNode, next: A2uiRenderNo
   return new Map([...edits].filter(([path, value]) => {
     const oldField = before.get(path);
     const newField = after.get(path);
-    return oldField && newField && sameFormValue(oldField.value, newField.value) && validFormValue(newField, value);
+    return oldField && newField && oldField.id === newField.id && oldField.component === newField.component && validFormValue(newField, value);
   }));
+}
+
+export type A2uiLocalEdits = ReadonlyMap<string, { componentId: string; value: unknown }>;
+
+export function a2uiModelWithLocalEdits(data: A2uiComposition["data"], edits: ReadonlyMap<string, A2uiActionValue>, local: A2uiLocalEdits) {
+  let next = a2uiModelWithEdits(data, edits);
+  for (const [path, { value }] of local) next = setA2uiModelValue(next, path, value) ?? next;
+  return next;
+}
+
+export function editA2uiLocalModel(model: A2uiComposition["data"], edits: A2uiLocalEdits, componentId: string, action: A2uiLocalAction) {
+  const next = applyA2uiLocalAction(action, model);
+  if (next === model || typeof action.args.path !== "string") return edits;
+  const path = action.args.path;
+  return new Map(edits).set(path, { componentId, value: readPointer(path, next, next, false) });
+}
+
+export function retainA2uiLocalEdits(input: A2uiComposition, edits: A2uiLocalEdits, sent: ReadonlySet<string>,
+  previous: A2uiRenderNode, next: A2uiRenderNode): A2uiLocalEdits {
+  if (!edits.size) return edits;
+  const before = formFields(previous);
+  const after = formFields(next);
+  return new Map([...edits].filter(([path, { componentId, value }]) => {
+    const component = input.components.find(({ id }) => id === componentId);
+    const field = after.get(path);
+    return !sent.has(path) && before.get(path)?.id === field?.id && (!field || validFormValue(field, value)) &&
+      component?.component === "Button" && "functionCall" in component.action && component.action.functionCall.args.path === path;
+  }));
+}
+
+export function isLocalA2uiField(input: A2uiComposition, path: string) {
+  return !input.components.some((component) => component.component === "Button" && "event" in component.action &&
+    Object.values(component.action.event.context ?? {}).some((value) => value && typeof value === "object" && "path" in value && value.path === path));
+}
+
+export function readA2uiChecklist(input: A2uiComposition, root: A2uiRenderNode, read: (id: string, path: string) => boolean | undefined) {
+  const checks = new Map<string, A2uiActionValue>();
+  for (const [path, field] of formFields(root)) {
+    if (field.component !== "CheckBox" || !isLocalA2uiField(input, path)) continue;
+    const value = read(field.id, path);
+    if (value !== undefined) checks.set(path, value);
+  }
+  return checks;
 }
 
 export function a2uiActionBindings(input: A2uiComposition, componentId: string) {
@@ -851,6 +995,16 @@ export function buildA2uiCompositionPreview(
         text: label?.success ? `Building ${label.data}…` : "Building custom block…" });
       return placeholder.success ? [placeholder.data] : [];
     }
+    if (node && typeof node === "object" && "component" in node && "data" in node) {
+      if (node.component === "Flow") {
+        const flow = partialA2uiFlow(node.data);
+        if (flow) node = { ...node, data: flow };
+      } else if (node.component === "ImageGallery" && "id" in node) {
+        const gallery = partialGallery(node.data);
+        if (gallery) node = gallery.items.some((item) => "url" in item)
+          ? { ...node, data: gallery } : { id: node.id, component: "Text", text: galleryPreviewText(gallery) };
+      }
+    }
     const parsed = componentSchema.safeParse(node);
     return parsed.success ? [parsed.data] : [];
   });
@@ -861,12 +1015,21 @@ export function buildA2uiCompositionPreview(
   // Close the preview over the parts we can render. Raw model values and unavailable
   // artifact references stay on the tool side until final validation and authorization.
   const flattened: WireComponent[] = [];
+  const emitted = new Set<string>(["root"]);
   function emit(node: A2uiRenderNode, id: string) {
     if (isFormInput(node.component) || node.component.component === "Button") return;
     const component = { ...node.component, id };
     flattened.push(component);
     const children = node.children.map((child) => {
-      const childId = `preview-${flattened.length}`;
+      const original = child.component.id;
+      let childId = original;
+      if (emitted.has(childId)) {
+        let occurrence = 1;
+        do {
+          childId = `${original}:preview-${occurrence++}`;
+        } while (emitted.has(childId) || components.some(({ id }) => id === childId));
+      }
+      emitted.add(childId);
       emit(child, childId);
       return childId;
     });
@@ -1032,29 +1195,51 @@ const a2uiCatalogHeader = surfaceHeader.extend({
   schemaVersion: z.string().min(1).max(24),
   width,
 });
+const visualMediaResolution = z.object({
+  kind: VisualMediaKindSchema, url: RichUiLinkUrlSchema, artifactId: uuid,
+}).strict();
+export type A2uiMediaResolution = z.infer<typeof visualMediaResolution>;
+
+/** Apply the host's rewrite after resolving bindings, so later revisions can still edit the data model. */
+export function a2uiMediaSource(
+  resolutions: readonly A2uiMediaResolution[] | undefined, kind: A2uiMediaResolution["kind"], media: { url?: string | undefined; artifactId?: string | undefined },
+) {
+  const url = media.url && RichUiLinkUrlSchema.safeParse(media.url).data;
+  const canonicalUrl = url && resolutions?.length ? visualMediaUrl(url)?.href : undefined;
+  const artifactId = media.artifactId ?? resolutions?.find((item) => item.kind === kind && item.url === canonicalUrl)?.artifactId;
+  return { artifactId: artifactId || undefined, source: url ? { label: "Source", url } : undefined };
+}
+
 // The header is readable even when a newer catalog needs a renderer this client does not have.
 export const A2uiSurfaceSchema = a2uiCatalogHeader.extend({
   a2ui_operations: z.array(z.unknown()),
+  resolvedMedia: z.array(visualMediaResolution).max(VISUAL_MEDIA_LIMITS.runUrls).optional(),
   closed: z.literal(true).optional(),
   mutationToolCallId: a2uiCatalogHeader.shape.toolCallId.optional(),
 }).strict();
 export type A2uiSurface = z.infer<typeof A2uiSurfaceSchema>;
-const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallId: true, closed: true, mutationToolCallId: true });
+const previewSurface = A2uiSurfaceSchema.omit({ anchorMessageId: true, toolCallId: true, closed: true, mutationToolCallId: true, resolvedMedia: true })
+  .extend({ title: title.optional() });
 export type A2uiPreviewSurface = z.infer<typeof previewSurface>;
 const previewHeader = z.object({ surfaceId: uuid, runId: uuid });
+const previewPresentation = z.object({
+  title: title.optional(), summary: summary.optional(), width,
+  template: z.enum(["comparison", "chart", "stats", "itinerary", "flow", "ImageGallery"]).optional(),
+});
 const previewTool = z.enum([UI_SHOW_TOOL, HTML_RENDER_TOOL]);
 export const HtmlPagePreviewSchema = z.object({ title: title.optional(), width, summary: summary.optional(), html: pageSource }).strict();
 export type HtmlPagePreview = z.infer<typeof HtmlPagePreviewSchema>;
 export const RichUiPreviewSchema = z.discriminatedUnion("status", [
   previewHeader.extend({
-    status: z.literal("building"), tool: previewTool, progressTokens: z.number().int().nonnegative(),
+    ...previewPresentation.shape, status: z.literal("building"), tool: previewTool, progressTokens: z.number().int().nonnegative(),
     surface: previewSurface.optional(), page: HtmlPagePreviewSchema.optional(),
   }).strict(),
   previewHeader.extend({ status: z.literal("retrying"), tool: previewTool }).strict(),
-  previewHeader.extend({ status: z.literal("failed"), tool: previewTool }).strict(),
+  previewHeader.extend({ ...previewPresentation.shape, status: z.literal("failed"), tool: previewTool }).strict(),
   previewHeader.extend({ status: z.literal("removed") }).strict(),
 ]).refine((preview) => preview.status !== "building" || preview.page === undefined || preview.tool === HTML_RENDER_TOOL);
 export type RichUiPreview = z.infer<typeof RichUiPreviewSchema>;
+export const RichUiPreviewPresentationSchema = previewPresentation;
 export const HtmlPageSurfaceSchema = surfaceHeader.extend({
   htmlPage: z.object({ ...htmlPageFields, artifactId: uuid.optional() }).strict(),
   mutationToolCallId: surfaceHeader.shape.toolCallId.optional(),
@@ -1065,7 +1250,7 @@ export type RichUiSurface = z.infer<typeof RichUiSurfaceSchema>;
 
 const a2uiSurfaceHeader = a2uiCatalogHeader.extend({
   closed: z.literal(true).optional(),
-  template: z.enum(["comparison", "chart", "stats", "itinerary"]).optional(),
+  template: z.enum(["comparison", "chart", "stats", "itinerary", "flow"]).optional(),
   title: title.optional(),
 });
 export type A2uiSurfaceHeader = z.infer<typeof a2uiSurfaceHeader>;
@@ -1083,16 +1268,16 @@ const a2uiHeaderFields = z.tuple([
 
 export function richUiSurfaceHeader(surface: RichUiSurface): z.infer<typeof RichUiSurfaceHeaderSchema> {
   if ("htmlPage" in surface) return surface;
-  if (surface.a2ui_operations.length > 3) {
-    const updated = readA2uiTemplate(surface);
-    return a2uiSurfaceHeader.parse(updated ? { ...surface, template: updated.template, title: updated.data.title } : surface);
-  }
   const fields = a2uiHeaderFields.safeParse(surface.a2ui_operations);
-  if (!fields.success) return a2uiSurfaceHeader.parse(surface);
-  const [, { updateComponents }, { updateDataModel }] = fields.data;
-  const template = Object.entries(a2uiCatalog).find(([, entry]) => entry.component === updateComponents.components[0].component)?.[0];
-  if (!template) return a2uiSurfaceHeader.parse(surface);
-  return a2uiSurfaceHeader.parse({ ...surface, template, title: updateDataModel.value.data.title });
+  if (fields.success) {
+    const [, { updateComponents }, { updateDataModel }] = fields.data;
+    const template = Object.entries(a2uiCatalog).find(([, entry]) => entry.component === updateComponents.components[0].component)?.[0];
+    if (template) return a2uiSurfaceHeader.parse({ ...surface, template, title: updateDataModel.value.data.title });
+  }
+  const input = readA2uiSurfaceInput(surface);
+  const title = input && a2uiDisplayTitle(input);
+  return a2uiSurfaceHeader.parse({ ...surface, ...(title ? { title } : {}),
+    ...(input && "template" in input ? { template: input.template } : {}) });
 }
 
 const wireVersion = z.enum(["v0.9", "v0.9.1"]);
@@ -1106,6 +1291,7 @@ const wireOperations = z.tuple([
     surfaceId: uuid,
     components: z.tuple([z.object({ id: z.literal("root"), component: z.enum([
       a2uiCatalog.comparison.component, a2uiCatalog.chart.component, a2uiCatalog.stats.component, a2uiCatalog.itinerary.component,
+      a2uiCatalog.flow.component,
     ]), data: rootBinding }).strict()]),
   }).strict() }).strict(),
   z.object({ version: wireVersion, updateDataModel: z.object({
@@ -1141,7 +1327,7 @@ function supportedSurface(surface: A2uiPreviewSurface) {
 
 function readTemplate(surface: A2uiPreviewSurface, schema: typeof UiShowTemplateInputSchema | typeof UiShowPreviewInputSchema): UiShowTemplateInput | null {
   if (!supportedSurface(surface)) return null;
-  // The four templates each emit a single root, at depth one, with a fixed binding.
+  // Templates emit a single root with a fixed binding.
   const ops = wireOperations.safeParse(surface.a2ui_operations);
   if (!ops.success) return null;
   const [create, components, model, ...updates] = ops.data;

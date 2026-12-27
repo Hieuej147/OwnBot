@@ -1,8 +1,8 @@
 import {
   BotConnectionGrantsResponseSchema, BotConnectionGrantResponseSchema, BotMemoryListSchema, BotMemoryResponseSchema, BotSkillListSchema, ConnectBeginSchema,
   ConnectCheckSchema, ConnectionCatalogSchema, ConnectionsConfigSchema, ConnectionsResponseSchema, HostInviteCreatedSchema, HostInvitesResponseSchema,
-  PeopleResponseSchema, ProviderSettingSchema, ProviderSettingsSchema, SkillListSchema, VaultResponseSchema,
-  type BeginConnectBody, type BotMemoryInclusion, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
+  MemberWebAccessSettingSchema, MemberWebVisitsSchema, PeopleResponseSchema, PersonalProviderFlowSchema, ProviderNativeToolPreferenceSchema, ProviderSettingSchema, ProviderSettingsSchema, type ProviderNativeToolMode, SkillListSchema, VaultResponseSchema, WorkspaceProvidersSchema,
+  type OwnerGatewayProvider, type OwnerProviderGrantBody, type BeginConnectBody, type BotMemoryInclusion, type PersonalProviderAnswer, type ProviderCommand, type ProviderId, type SetBotSkill, type UserRole, type VaultApiKeyUpdate,
 } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
@@ -11,14 +11,28 @@ const id = encodeURIComponent;
 const bot = (botId: string) => `/api/bots/${id(botId)}`;
 const remove = { method: "DELETE" } as const;
 
+export const listWorkspaceProviders = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/me/providers", WorkspaceProvidersSchema, { signal });
 export const listProviderSettings = (request: HostRequest, signal: AbortSignal) => hostJson(request, "/api/provider-settings", ProviderSettingsSchema, { signal });
 export const commandProvider = (request: HostRequest, provider: ProviderId, command: ProviderCommand) =>
   hostJson(request, `/api/provider-settings/${provider}`, ProviderSettingSchema, jsonInit("POST", command));
 
+export const setProviderNativeTools = (request: HostRequest, provider: ProviderId, nativeTools: ProviderNativeToolMode) =>
+  hostJson(request, `/api/provider-settings/${provider}/native-tools`, ProviderNativeToolPreferenceSchema, jsonInit("PATCH", { nativeTools }));
+
 const person = (personId: string) => `/api/admin/people/${id(personId)}`;
 export const listPeople = async (request: HostRequest, signal: AbortSignal) => (await hostJson(request, "/api/admin/people", PeopleResponseSchema, { signal })).people;
+const allMembersWebPath = "/api/admin/host/member-web-access";
+const memberWebPath = (personId?: string) => personId ? `${person(personId)}/web-access` : allMembersWebPath;
+export const getMemberWebAccess = (request: HostRequest, signal: AbortSignal, personId?: string) =>
+  hostJson(request, memberWebPath(personId), MemberWebAccessSettingSchema, { signal });
+export const setMemberWebAccess = (request: HostRequest, allowed: boolean, personId?: string) =>
+  hostEmpty(request, memberWebPath(personId), jsonInit("PUT", { allowed }));
+export const getMemberWebVisits = (request: HostRequest, personId: string, signal: AbortSignal) =>
+  hostJson(request, `${person(personId)}/web-visits`, MemberWebVisitsSchema, { signal });
 export const setPersonRole = (request: HostRequest, personId: string, role: UserRole) => hostEmpty(request, `${person(personId)}/role`, jsonInit("PUT", { role }));
 export const revokePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/revoke`, { method: "POST" });
+export const changeOwnerProvider = (request: HostRequest, personId: string, provider: OwnerGatewayProvider, grant?: OwnerProviderGrantBody) =>
+  hostEmpty(request, `${person(personId)}/owner-providers/${provider}`, grant ? jsonInit("PUT", grant) : remove);
 export const restorePerson = (request: HostRequest, personId: string) => hostEmpty(request, `${person(personId)}/restore`, { method: "POST" });
 export const listInvitations = async (request: HostRequest, signal: AbortSignal) =>
   (await hostJson(request, "/api/admin/invitations", HostInvitesResponseSchema, { signal })).invitations;
@@ -67,3 +81,15 @@ export async function readBotSkills(request: HostRequest, botId: string, signal:
   return { skills: library.skills, bindings: bindings.skills };
 }
 export const setBotSkill = (request: HostRequest, botId: string, skillId: string, body: SetBotSkill) => hostEmpty(request, `${bot(botId)}/skills/${id(skillId)}`, jsonInit("PUT", body));
+
+const personalPath = (provider: ProviderId) => `/api/me/providers/${provider}`;
+export const startPersonalProvider = (request: HostRequest, provider: ProviderId) =>
+  hostJson(request, `${personalPath(provider)}/login`, PersonalProviderFlowSchema, { method: "POST", cache: "no-store" });
+export const pollPersonalProvider = (request: HostRequest, provider: ProviderId, flow: string, signal: AbortSignal) =>
+  hostJson(request, `${personalPath(provider)}/login/${flow}`, PersonalProviderFlowSchema, { signal, cache: "no-store" });
+export const answerPersonalProvider = (request: HostRequest, provider: ProviderId, flow: string, answer: PersonalProviderAnswer) =>
+  hostJson(request, `${personalPath(provider)}/login/${flow}/answer`, PersonalProviderFlowSchema, { ...jsonInit("POST", answer), cache: "no-store" });
+export const cancelPersonalProvider = (request: HostRequest, provider: ProviderId, flow: string) =>
+  hostEmpty(request, `${personalPath(provider)}/login/${flow}/cancel`, { method: "POST", cache: "no-store" });
+export const disconnectPersonalProvider = (request: HostRequest, provider: ProviderId) =>
+  hostEmpty(request, `${personalPath(provider)}/disconnect`, { method: "POST", cache: "no-store" });

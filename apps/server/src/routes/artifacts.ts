@@ -30,6 +30,6 @@ export function artifactRoutes(service: ReturnType<typeof createArtifactService>
     .get("/:id", async (c) => c.json(await service.summary(c.get("actorId"), artifactId(c.req.param("id")))))
     .get("/:id/content", (c) => {
       const mode = c.req.query("preview") === "1" ? "preview" : c.req.query("inline") === "1" ? "inline" : "download";
-      return service.content(c.get("actorId"), artifactId(c.req.param("id")), mode);
+      return service.content(c.get("actorId"), artifactId(c.req.param("id")), mode, c.req.header("range"));
     });
 }

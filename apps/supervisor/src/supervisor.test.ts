@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST, type EnsureRequest } from "../../../packages/contracts/src/sandbox.ts";
+import { OwnerGatewayProviderSchema } from "../../../packages/contracts/src/providers.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -575,6 +576,7 @@ describe("computer isolation and resource settings", () => {
       { Type: "volume", Source: names.browserProfile, Target: "/var/lib/ownbot-desktop", ReadOnly: false },
     ]);
     expect(host.Tmpfs["/opt/ownbot/desktop-run"]).toContain("uid=1001,gid=1001,mode=0711");
+    expect(host.Tmpfs["/run/ownbot-terminal"]).toBe("rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700");
     expect(host.Tmpfs["/tmp"]).toContain("noexec");
     expect(host.Tmpfs["/tmp"]).toContain("nosuid");
     expect(JSON.stringify(spec)).not.toContain("docker.sock");
@@ -604,8 +606,8 @@ describe("computer isolation and resource settings", () => {
     const agent = computerSpec(config, agentTarget);
     expect({ tool: tool.specHash, agent: agent.specHash }).toMatchInlineSnapshot(`
       {
-        "agent": "3d92866db394623c0d3f3bfae007302f8555155989868146abe9bd901e392bc2",
-        "tool": "165a6e4ee845374eda3112967db147aa2ee3ef3ad5c16046011d771251dad8bd",
+        "agent": "c903c6e3743ff35bbaea4fe2485b89bd66c88c0792c2c7df4f78c40442399558",
+        "tool": "74aa56c6f5781b4124f98c454f9cac6fbd1e131c38b93d26f8a5bc19d133696d",
       }
     `);
     for (const [target, existing] of [[specTarget, tool], [agentTarget, agent]] as const) {
@@ -639,6 +641,44 @@ test.each(["none", "namespace", "landlock", undefined] as const)("warns once for
   expect(warnings).toEqual(shellIsolation === "none" ? [
     { event: "supervisor.shell_isolation_unavailable", botId: BOT, generation: 1 },
   ] : []);
+});
+
+test("a private member computer fails closed without a registered runsc runtime", async () => {
+  const { engine, containers } = memoryEngine();
+  engine.hasRunsc = async () => false;
+  const computers = createComputerService({ config, engine, proxyReady: async () => true });
+  await expect(computers.ensure(BOT, { ...ensureOf(1, 1), memberComputer: true })).rejects.toMatchObject({ code: "unavailable" });
+  expect(containers.size).toBe(0);
+});
+
+test.each(OwnerGatewayProviderSchema.options)("a member's model-gateway computer starts %s without the owner home", async (id) => {
+  const { engine, containers, volumes } = memoryEngine();
+  const release = PROVIDER_RELEASES.find((candidate) => candidate.id === id)!;
+  const provider = providerVolumeNames(config.deployment, release);
+  volumes.set(provider.home, providerVolumeLabels(config.deployment, release.id, "home"));
+  volumes.set(provider.runtime, providerVolumeLabels(config.deployment, release.id, "runtime"));
+  engine.hasRunsc = async () => true;
+  const health = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/health")
+    ? Response.json({ ready: true, guard: true, offline: true, proxy: true, workspace: true, shellIsolation: "namespace" })
+    : Response.json({ active: false }));
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, fetch: health, proxyReady: async () => true });
+  const ref = await computers.ensure(BOT, { ...ensureOf(1, 1, STRANGER), memberComputer: true, modelGateway: true,
+    profile: "agent", agentProvider: release.id, skills: emptySkillSnapshot(release.id) });
+  const body = (containers.get(ref.providerRef)!.spec as ComputerSpec).body;
+  expect(body.Env).toContain("OWNBOT_AGENT_MODEL_GATEWAY=1");
+  expect(body.HostConfig.Mounts.some(({ Source }) => Source === provider.home)).toBe(false);
+});
+
+test("the member computer spec hashes its required runtime and selects the namespace jail on runsc", () => {
+  const target = { ...specTarget, memberComputer: true, proxyAddress: "172.30.0.2" };
+  const runsc = computerSpec(config, target);
+  const runc = computerSpec({ ...config, memberRuntime: "runc" }, target);
+  expect(runsc.body.HostConfig.Runtime).toBe("runsc");
+  expect(runsc.body.Env).toContain("SANDBOX_SHELL_ISOLATION=required");
+  expect(runsc.body.Env).toContain("SANDBOX_SHELL_JAIL=namespace");
+  expect(runc.body.HostConfig.Runtime).toBe("runc");
+  expect(runc.body.Env).toContain("SANDBOX_SHELL_ISOLATION=required");
+  expect(runc.specHash).not.toBe(runsc.specHash);
 });
 
 test("startup logs only phase durations and identifiers once across reuse", async () => {
@@ -1460,18 +1500,23 @@ describe("Team Computer", () => {
     const computers = createComputerService({ ...DESKTOP_UP, config, engine, prepareTeamLogin, ready: async () => true, proxyReady: async () => true });
     const cli = { ...request, profile: "agent" as const, agentProvider: release.id, skills: emptySkillSnapshot(release.id) };
     const first = await computers.ensure(BOT, cli);
-    const second = await computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true });
+    // A member's Team-key agent never gets the key mounted. Without the model gateway it is refused.
+    await expect(computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true })).rejects.toMatchObject({ code: "provider_private_only" });
+    const second = await computers.ensure(BOT, { ...cli, ownerKey: STRANGER, sharedWorkspace: true, modelGateway: true });
     const owner = (containers.get(first.providerRef)!.spec as ComputerSpec).body;
     const member = (containers.get(second.providerRef)!.spec as ComputerSpec).body;
     const login = { Type: "volume", Source: provider.home, Target: "/opt/ownbot/team-login", ReadOnly: true, VolumeOptions: { NoCopy: true, Subpath: TEAM_LOGIN_SUBPATH } };
+    expect(owner.HostConfig.Mounts.filter(({ Source }) => Source === provider.home)).toEqual([login]);
+    expect(owner.Env).toContain("OWNBOT_AGENT_TEAM_KEY=1");
+    expect(member.HostConfig.Mounts.some(({ Source }) => Source === provider.home)).toBe(false);
+    expect(member.Env).not.toContain("OWNBOT_AGENT_TEAM_KEY=1");
+    expect(member.Env).toContain("OWNBOT_AGENT_MODEL_GATEWAY=1");
     for (const spec of [owner, member]) {
-      expect(spec.HostConfig.Mounts.filter(({ Source }) => Source === provider.home)).toEqual([login]);
-      expect(spec.Env).toContain("OWNBOT_AGENT_TEAM_KEY=1");
       expect(spec.Env.some((entry) => entry.startsWith("OWNBOT_AGENT_SIGNED_IN_FILE="))).toBe(false);
       expect(spec.HostConfig).toMatchObject({ Memory: 2 * 1024 ** 3, NanoCpus: 2_000_000_000, PidsLimit: 2048, ShmSize: 256 * 1024 ** 2, IpcMode: "private" });
     }
-    expect(prepareTeamLogin).toHaveBeenCalledTimes(2);
-    expect(verify).toHaveBeenCalledWith(second.providerRef, [{ ...login, directory: true }]);
+    expect(prepareTeamLogin).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(verify.mock.calls.filter(([ref]) => ref === second.providerRef))).not.toContain(TEAM_LOGIN_SUBPATH);
     const shared = { Type: "volume", Source: `ownbot-${config.deployment}-team-${teamKey}`, Target: "/team/shared", ReadOnly: false };
     expect(owner.HostConfig.Mounts).toContainEqual(shared);
     expect(member.HostConfig.Mounts).toContainEqual(shared);
@@ -1491,9 +1536,8 @@ describe("Team Computer", () => {
     const computers = service(engine);
     const owner = await computers.ensure(BOT, request);
     const ownerRuntime = containers.get(owner.providerRef);
-    const legacyMember = await computers.ensure(BOT, { ...peer, sharedWorkspace: true, teamShared: undefined });
+    await expect(computers.ensure(BOT, { ...peer, sharedWorkspace: true, teamShared: undefined })).rejects.toMatchObject({ code: "provider_private_only" });
     const member = await computers.ensure(BOT, { ...peer, sharedWorkspace: true, fence: 2 });
-    expect(member.token).not.toBe(legacyMember.token);
     const memberRuntime = containers.get(member.providerRef)!;
     expect((memberRuntime.spec as ComputerSpec).body.HostConfig.Mounts).toContainEqual(expect.objectContaining({ Target: "/team/shared", ReadOnly: false }));
     await computers.stop(BOT, { ownerKey: peer.ownerKey, generation: 1, fence: 3, revoke: true });
@@ -1666,7 +1710,7 @@ describe("Team Computer", () => {
     const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
     const ensure = (body: unknown) => app.request(`/computers/${BOT}/ensure`, { method: "POST", headers, body: JSON.stringify(body) });
     expect((await app.request("/computers/teams")).status).toBe(401);
-    const refused = await ensure({ ...request, profile: "agent", agentProvider: "codex" });
+    const refused = await ensure({ ...request, profile: "agent", agentProvider: "cursor" });
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: "provider_private_only" });
     expect((await ensure(request)).status).toBe(200);
@@ -1722,6 +1766,31 @@ describe("egress proxy and networks", () => {
     expect(spec.body.Labels).toMatchObject({ [LABEL.owner]: OWNER, [LABEL.kind]: "proxy", [LABEL.generation]: "3", [LABEL.egressRevision]: "2", [LABEL.egress]: egressPolicyHash(EGRESS) });
     expect(JSON.stringify(spec)).not.toContain(config.masterKey);
     expect(proxySpec({ ...config, egressDns: [] }, OWNER, BOT, 3, EGRESS).body.HostConfig).not.toHaveProperty("Dns");
+  });
+
+  test("a runsc computer resolves its proxy from a hosts entry, drops Docker's seccomp profile and hashes its runtime", () => {
+    const runsc = { ...config, runtime: "runsc" } as const;
+    const spec = computerSpec(runsc, { ...specTarget, proxyAddress: "172.30.0.2" });
+    expect(spec.body.HostConfig.ExtraHosts).toEqual([`${SANDBOX_EGRESS_PROXY_HOST}:172.30.0.2`]);
+    expect(spec.body.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true", "seccomp=unconfined"]);
+    expect(spec.specHash).toMatchInlineSnapshot(`"7992e0834863b91dc0f38787bcd2156583e6397a9349db1333f8c841e9146255"`);
+    const runc = computerSpec(config, { ...specTarget, proxyAddress: "172.30.0.2" });
+    expect(runc.body.HostConfig).not.toHaveProperty("ExtraHosts");
+    expect(runc.body.HostConfig.SecurityOpt).toEqual(["no-new-privileges:true"]);
+    expect(() => computerSpec(runsc, specTarget)).toThrow("A runsc computer needs its proxy address");
+  });
+
+  test("a runsc deployment gives a bot's proxy one fixed MAC so a replaced proxy stays reachable from gVisor", () => {
+    const runsc = { ...config, runtime: "runsc" } as const;
+    const endpoint = (spec: ContainerSpec) => (spec.body.NetworkingConfig as { EndpointsConfig: Record<string, { MacAddress?: string }> })
+      .EndpointsConfig[resourceNames(config, BOT).network];
+    const mac = endpoint(proxySpec(runsc, OWNER, BOT, 3, EGRESS))?.MacAddress;
+    // gVisor keeps the old neighbor entry for about 30 seconds; the recreated proxy keeps its address and MAC.
+    expect(mac).toMatch(/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/);
+    expect(Number.parseInt(mac!.slice(0, 2), 16) & 0b11).toBe(0b10);
+    expect(endpoint(proxySpec(runsc, OWNER, BOT, 4, { revision: 3, hosts: [] }))?.MacAddress).toBe(mac);
+    expect(endpoint(proxySpec(runsc, OWNER, OTHER_BOT, 3, EGRESS))?.MacAddress).not.toBe(mac);
+    expect(endpoint(proxySpec(config, OWNER, BOT, 3, EGRESS))).not.toHaveProperty("MacAddress");
   });
 
   test("bridge names are fixed per bot for the host firewall and fit Linux's 15 characters", () => {
@@ -1898,6 +1967,71 @@ test("Web access uses a routed bridge and an open proxy, and switching off resto
   await computers.ensure(BOT, ensureOf(2, 3));
   expect(memory.networks.get(names.network)).toMatchObject({ internal: true, bridgeName: names.internalBridge });
   expect(memory.containers.get(names.proxy)?.spec.body.Env).toEqual(['OWNBOT_EGRESS_POLICY={"revision":2,"hosts":["api.example.com"]}']);
+});
+
+describe("owner model gateway egress", () => {
+  const names = resourceNames(config, BOT);
+  const request = {
+    ...ensureOf(1, 1), modelGateway: true, profile: "agent", agentProvider: "codex", skills: emptySkillSnapshot("codex"),
+  } satisfies EnsureRequest;
+  const open = { revision: 2, hosts: [], mode: "open" as const };
+
+  function setup(firewall = true) {
+    const memory = memoryEngine({ firewall });
+    const release = inspectProviderRelease("codex")!;
+    const provider = providerVolumeNames(config.deployment, release);
+    memory.volumes.set(provider.runtime, providerVolumeLabels(config.deployment, release.id, "runtime"));
+    return { ...memory, computers: service(memory.engine) };
+  }
+
+  test.each([
+    { policy: "open", egress: open, routed: true },
+    { policy: "empty allowlist", egress: { revision: 2, hosts: [] }, routed: false },
+    { policy: "non-empty allowlist", egress: EGRESS, routed: true },
+  ])("keeps the computer internal and applies the $policy proxy policy", async ({ egress, routed }) => {
+    const { computers, networks, containers, calls } = setup(routed);
+    await computers.ensure(BOT, { ...request, egress });
+
+    expect(networks.get(names.network)).toMatchObject({ internal: true, bridgeName: names.internalBridge });
+    const computer = containers.get(names.container)!;
+    expect(computer.networks).toEqual([names.network]);
+    expect((computer.spec as ComputerSpec).body.Env.some((entry) => entry.startsWith("OWNBOT_WEB_ACCESS="))).toBe(false);
+    expect(containers.get(names.proxy)!.networks).toEqual(routed ? [names.network, names.outbound] : [names.network]);
+    expect(containers.get(names.proxy)!.spec.body.Env).toEqual([`OWNBOT_EGRESS_POLICY=${JSON.stringify(egress)}`]);
+    const firewallCall = `verifyWebAccessFirewall ${names.outbound} ${names.routedBridge}`;
+    if (routed) {
+      expect(networks.get(names.outbound)).toMatchObject({ internal: false, bridgeName: names.routedBridge });
+      expect(calls).toContain(firewallCall);
+      expect(calls.indexOf(firewallCall)).toBeLessThan(calls.indexOf(`connectNetwork ${names.outbound} ${names.proxy}`));
+    } else {
+      expect(networks.has(names.outbound)).toBe(false);
+      expect(calls.some((call) => call.startsWith("verifyWebAccessFirewall "))).toBe(false);
+    }
+  });
+
+  test("attaches a retained proxy that lacks its outbound route", async () => {
+    const { computers, networks, containers } = setup();
+    const first = await computers.ensure(BOT, { ...request, egress: open });
+    const proxy = containers.get(names.proxy)!;
+    const computer = containers.get(names.container)!;
+    networks.delete(names.outbound);
+    proxy.networks = [names.network];
+
+    const next = await computers.ensure(BOT, { ...request, fence: 2, egress: open });
+
+    expect(next).toMatchObject({ generation: first.generation, specHash: first.specHash, fresh: false });
+    expect(containers.get(names.container)).toBe(computer);
+    expect(containers.get(names.proxy)).toBe(proxy);
+    expect(proxy.networks).toEqual([names.network, names.outbound]);
+  });
+
+  test("fails closed without the host firewall", async () => {
+    const { computers, networks, containers, calls } = setup(false);
+    await expect(computers.ensure(BOT, { ...request, egress: open })).rejects.toMatchObject({ code: "egress_firewall_required" });
+    expect(networks.has(names.outbound)).toBe(false);
+    expect(containers.size).toBe(0);
+    expect(calls.some((call) => call.startsWith("connectNetwork "))).toBe(false);
+  });
 });
 
 test("a revoked generation cannot make a delayed first ensure", async () => {

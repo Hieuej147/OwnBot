@@ -1,7 +1,7 @@
 import { recordTaskThreadActivity } from "./task-activity.ts";
 import { actorAccessCondition } from "./actor-access.ts";
 import { and, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
-import { SHARED_CLI_PROVIDERS, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
+import { SHARED_CLI_PROVIDERS, supportsSharedProvider, type BotAccessLevel, type ProviderId } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
 import { bots, hostBotGrants, hostMcpGrants, hostMemberProviders, mcpServers, revokedAccess, threads, userRoles, users } from "../schema.ts";
 import { threadChange } from "./thread-changes.ts";
@@ -31,14 +31,10 @@ export function hostManagerCondition(userId: string | SQLWrapper) {
   return sql`(${hasOwner()} and ${hasRole(userId, true)})`;
 }
 
-/** Hosted channel routes are manager-only. Standalone routes still use owner scope. */
-export function channelReaderCondition(userId: string) {
-  return and(actorAccessCondition(userId), sql`(not ${hasOwner()} or ${hasRole(userId, true)})`);
-}
-
 /** Standalone installations retain the existing owner-scoped bot hooks. */
-export function botHookActorCondition(userId: string | SQLWrapper, botOwnerId: string | SQLWrapper = bots.userId) {
-  return sql`(${hostManagerCondition(userId)} or (not ${hasOwner()} and ${botOwnerId} = ${userId} and ${actorAccessCondition(userId)}))`;
+export function botHookActorCondition(userId: string | SQLWrapper, botOwnerId: string | SQLWrapper = bots.userId, privateBot: boolean | SQLWrapper = bots.memberPrivate) {
+  return sql`((${hostManagerCondition(userId)} and (not ${privateBot} or ${botOwnerId} = ${userId}))
+    or (not ${hasOwner()} and ${botOwnerId} = ${userId} and ${actorAccessCondition(userId)}))`;
 }
 
 function hasBotGrant(userId: string | SQLWrapper, level: "chat" | "manage" = "chat") {
@@ -51,7 +47,7 @@ function hasBotGrant(userId: string | SQLWrapper, level: "chat" | "manage" = "ch
 export function botAccessCondition(userId: string | SQLWrapper, level: "chat" | "manage" = "chat") {
   return sql`(
     (${hasOwner()} and (
-      ${hasRole(userId, true)}
+      (not ${bots.memberPrivate} and ${hasRole(userId, true)})
       or (${hasRole(userId, false)} and (
         (${bots.memberPrivate} and ${bots.userId} = ${userId})
         or (not ${bots.memberPrivate} and ${hasBotGrant(userId, level)})
@@ -83,7 +79,7 @@ export async function publishBotChanges(
     union
     select ${userRoles.userId}
     from ${userRoles} join ${users} on ${users.id} = ${userRoles.userId}
-    where ${hasOwner()} and exists (select 1 from selected_bots)
+    where ${hasOwner()} and exists (select 1 from selected_bots where not selected_bots.member_private)
       and ${isManagerRole()} and ${hostRoleNotRevoked()}
   `) : [];
   await publishChanges(tx, [{ userIds: [...recipients.map(({ userId }) => userId), ...(options.also ?? [])], change: { topic: "bots" } }]);
@@ -121,28 +117,25 @@ export async function getAccessibleBot(db: Db | DbTransaction, scope: { userId: 
   return bot;
 }
 
-export async function hasMemberProvider(db: Db | DbTransaction, provider: ProviderId, lock?: "share") {
-  const query = db.select().from(hostMemberProviders).where(eq(hostMemberProviders.provider, provider));
-  const [row] = await (lock ? query.for(lock) : query);
+export async function hasMemberProvider(db: Db | DbTransaction, provider: ProviderId) {
+  if (!supportsSharedProvider(provider)) return false;
+  const [row] = await db.select().from(hostMemberProviders).where(eq(hostMemberProviders.provider, provider));
   return row !== undefined;
 }
 
-function privateBotProviderAllowed() {
-  return sql`exists (select 1 from ${hostMemberProviders} where ${hostMemberProviders.provider} = ${bots.provider})`;
-}
-
-export async function hasSharedCliAccess(db: Db | DbTransaction, scope: { userId: string; botId: string }) {
-  const [bot] = await db.select({ id: bots.id }).from(bots).where(and(
-    eq(bots.id, scope.botId), inArray(bots.provider, SHARED_CLI_PROVIDERS), isNull(bots.archivedAt),
-    hasOwner(), botAccessCondition(scope.userId),
-    sql`case when ${bots.memberPrivate} then ${privateBotProviderAllowed()}
-      else ${hasRole(scope.userId, true)} or ${hasBotGrant(scope.userId)} end`,
-  ));
+export async function hasSharedCliAccess(db: Db | DbTransaction, scope: { userId: string; botId: string }, provider?: ProviderId) {
+  const [bot] = await db.select({ id: bots.id }).from(bots)
+    .innerJoin(hostMemberProviders, eq(hostMemberProviders.provider, bots.provider))
+    .where(and(
+      eq(bots.id, scope.botId), inArray(bots.provider, SHARED_CLI_PROVIDERS), isNull(bots.archivedAt),
+      provider ? eq(bots.provider, provider) : undefined, hasOwner(), botAccessCondition(scope.userId),
+      sql`(${bots.memberPrivate} or ${hasRole(scope.userId, true)} or ${hasBotGrant(scope.userId)})`,
+    ));
   return bot !== undefined;
 }
 
 export function activeBotAccessCondition(userId: string) {
-  return and(isNull(bots.archivedAt), botAccessCondition(userId), sql`(not ${bots.memberPrivate} or ${privateBotProviderAllowed()})`);
+  return and(isNull(bots.archivedAt), botAccessCondition(userId));
 }
 
 export async function hasActiveBotAccess(db: Db | DbTransaction, scope: { userId: string; botId: string }) {

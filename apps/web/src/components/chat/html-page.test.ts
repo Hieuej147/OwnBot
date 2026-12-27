@@ -150,7 +150,7 @@ test("keeps a visible border and the summary when a page is unavailable", async 
   await vi.waitFor(() => {
     const section = mounted!.container.querySelector("section")!;
     expect(section.classList.contains("border")).toBe(true);
-    expect(section.querySelector('[role="alert"]')?.textContent).toContain("Could not load the page.");
+    expect(section.querySelector('[role="alert"]')?.textContent).toContain("Could not show this visual");
     expect(section.textContent).toContain(surface.summary);
     expect(section.querySelector("iframe")).toBeNull();
   });

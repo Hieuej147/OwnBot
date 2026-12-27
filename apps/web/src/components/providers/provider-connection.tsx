@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { PROVIDER_NAMES, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
+import { PROVIDER_NAMES, SHARED_PROVIDER_ACCESS, type ProviderCommand, type ProviderSetting } from "@ownbot/contracts";
 import { isConnected, providerStatus } from "@ownbot/client-core";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -60,6 +60,7 @@ export function ProviderApiKey({ setting, pending, onCommand }: ConnectionProps)
   const [editing, setEditing] = useState(false);
   const [key, setKey] = useState("");
   const name = PROVIDER_NAMES[setting.id];
+  const shared = SHARED_PROVIDER_ACCESS[setting.id];
 
   function close() {
     setEditing(false);
@@ -75,7 +76,7 @@ export function ProviderApiKey({ setting, pending, onCommand }: ConnectionProps)
 
   return (
     <SettingsGroup title="API key">
-      <SettingsRow label={setting.signInOptional ? "Optional for free models" : "Sign in with an API key"} control={
+      <SettingsRow label={shared ? `Use a ${shared.key} for Team access` : setting.signInOptional ? "Optional for free models" : "Sign in with an API key"} control={
         <Button size="sm" variant="outline" aria-expanded={editing} aria-controls={editing ? "provider-key-form" : undefined}
           disabled={pending} onClick={editing ? close : () => setEditing(true)}>
           {editing ? "Cancel" : "Use API key"}
@@ -83,7 +84,7 @@ export function ProviderApiKey({ setting, pending, onCommand }: ConnectionProps)
       }>
         {editing && (
           <form id="provider-key-form" onSubmit={submit} className="flex flex-wrap items-center gap-2 pt-2">
-            <Input type="password" aria-label={`${name} API key`} placeholder="API key" autoComplete="off" maxLength={4096}
+            <Input type="password" aria-label={`${name} API key`} placeholder={setting.id === "copilot" ? "OPENAI_API_KEY=value" : setting.id === "pi" ? "NAME=value" : "API key"} autoComplete="off" maxLength={4096}
               value={key} onChange={(event) => setKey(event.target.value)} className="w-60" />
             <Button type="submit" size="sm" disabled={pending || !key.trim()}>Save API key</Button>
           </form>

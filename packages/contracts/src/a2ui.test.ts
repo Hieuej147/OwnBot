@@ -16,6 +16,36 @@ const comparison = {
 };
 const updateTarget = { surfaceId: crypto.randomUUID(), expectedRevision: 1 };
 
+test("validates flow direction, unique nodes and edge references in templates and composition", () => {
+  const data = { title: "Routing", direction: "left-to-right", nodes: [{ id: "a", label: "Client", group: "Public" },
+    { id: "b", label: "Server", kind: "Service" }], edges: [{ from: "a", to: "b", label: "HTTPS" }] };
+  expect(UiShowInputSchema.safeParse({ template: "flow", data, summary: "The client calls the server." }).success).toBe(true);
+  const composed = (value: unknown) => UiShowCompositionInputSchema.safeParse({
+    components: [{ id: "root", component: "Flow", data: value }], data: {}, summary: "Routing",
+  });
+  expect(composed(data).success).toBe(true);
+  expect(composed({ ...data, direction: "diagonal" }).success).toBe(false);
+  expect(composed({ ...data, nodes: [data.nodes[0], data.nodes[0]] }).success).toBe(false);
+  expect(composed({ ...data, edges: [{ from: "a", to: "missing" }] }).success).toBe(false);
+  expect(composed({ ...data, edges: [{ from: "a", to: "b", html: "<svg />" }] }).success).toBe(false);
+});
+
+test("accepts dated steps and validates gallery media sources", () => {
+  const item = { artifactId: crypto.randomUUID(), alt: "Bridge", caption: "North trail crossing",
+    source: { label: "Trail guide", url: "https://example.test/trail" } };
+  const gallery = (value: unknown) => ({ id: "root", component: "ImageGallery", data: { title: "Photos", items: [value] } });
+  const input = { data: {}, summary: "Trail photos" };
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery(item)] }).success).toBe(true);
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery({ ...item, url: item.source.url })] }).success).toBe(false);
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery({ ...item, artifactId: item.source.url })] }).success).toBe(false);
+  const linked = gallery({ alt: item.alt, caption: item.caption, url: "https://images.example/bridge.png" });
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [linked] }).success).toBe(true);
+  expect(buildA2uiCompositionPreview([linked], {}, input.summary)?.components[0]).toEqual(linked);
+  expect(buildA2uiCompositionPreview([gallery(item)], {}, input.summary)?.components).toHaveLength(1); // Galleries stream a partial preview.
+  expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [{ id: "root", component: "Steps",
+    items: [{ label: "Pilot", time: "June 4", status: "current" }] }] }).success).toBe(true);
+});
+
 test("reads an optional partial HTML page from a building snapshot", () => {
   const placeholder = { status: "building", tool: "html_render", surfaceId: crypto.randomUUID(),
     runId: crypto.randomUUID(), progressTokens: 20 };
@@ -133,7 +163,7 @@ test("validates new blocks and preserves grid placement reading order in the pre
     ["alert", 2], ["steps", 1], ["details", 1],
   ]);
   expect(buildA2uiCompositionPreview(components.slice(0, 3), {}, "Preview", "wide")).toMatchObject({
-    width: "wide", components: [{ children: [{ componentId: "preview-1", colSpan: 2, rowSpan: 2 }, "preview-2"] }, {}, {}],
+    width: "wide", components: [{ children: [{ componentId: "alert", colSpan: 2, rowSpan: 2 }, "steps"] }, {}, {}],
   });
   const grid = components[0]!;
   for (const change of [{ columns: 7 }, { columns: 1 }, { columnsNarrow: 3 }, { gap: "2px" },

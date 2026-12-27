@@ -1,24 +1,28 @@
-import type { ToolCallMessagePart } from "@assistant-ui/react-native";
-import { readTaskCreateResult } from "@ownbot/client-core";
-import { readA2uiActionLabel, splitVisualMarkers, stepLabel, stripVisualMarkers } from "@ownbot/contracts";
-import { lazy, memo, Suspense, useCallback, useMemo, useSyncExternalStore } from "react";
+import type { ReasoningMessagePart, ToolCallMessagePart } from "@assistant-ui/react-native";
+import {
+  browserSummary, forDisplay, liveToolError, readTaskCreateResult, readToolApp, reasoningFlags, reasoningLine,
+  toolLineContent, toolLineOutcome,
+} from "@ownbot/client-core";
+import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
+import {
+  isRichUiTool, isUserComputerScreenAction, readA2uiActionLabel, redactCliOutput, splitVisualMarkers, storedCallTarget, stripVisualMarkers,
+  USER_COMPUTER_COMMAND_TOOL, USER_COMPUTER_UI_TREE_TOOL, USER_COMPUTER_WINDOWS_TOOL, UserComputerUiNodesSchema,
+} from "@ownbot/contracts";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { TranscriptViewport } from "../../lib/chat/viewport";
-import type { SurfacePart, TranscriptRow } from "../../lib/chat/transcript-parts";
+import { ToolAppCatalog } from "../../lib/chat/tool-app-catalog";
+import { linkedInterrupt, pendingApproval, projectTranscript, type SurfacePart, type TranscriptPart, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import { createSurfaceForm, type SurfaceForm } from "../../lib/content/form-state";
 import { BotMarkdown } from "../content/markdown";
-import { copyText, Disclosure } from "../content/primitives";
+import { copyText, openHttp } from "../content/primitives";
 import { Attachments } from "./attachments";
 import { PlanCard } from "./plan-card";
 import { ReactionPills, useMessageMenu } from "./message-menu";
 import { ChatTaskCard } from "../tasks/chat-task-card";
+import { ToolLine } from "./tool-line";
 
 const SurfaceSlot = lazy(async () => ({ default: (await import("../content/a2ui-surface")).SurfaceSlot }));
-
-function labelFor(part: ToolCallMessagePart) {
-  const label = stepLabel(part.toolName, part.args);
-  return label === "Working…" ? part.toolName.replace(/[_-]+/g, " ") : label;
-}
 
 const menuActions = [{ name: "longpress", label: "Message options" }];
 type FormCache = Map<string, SurfaceForm>;
@@ -29,6 +33,8 @@ type Props = {
   threadId: string;
   reduceMotion: boolean;
   historical?: boolean;
+  interrupts: readonly AgUiInterrupt[];
+  onApproval?: ((id: string) => void) | undefined;
 };
 
 function MessageSurfaces({ surfaces, forms, viewport, threadId, messageId }: Pick<Props, "forms" | "viewport" | "threadId"> & {
@@ -50,58 +56,183 @@ function Visual({ id, forms, ...props }: { id: string; forms: FormCache; data: u
   return <Suspense fallback={null}><SurfaceSlot {...props} form={form} /></Suspense>;
 }
 
-function ToolStep({ part, historical }: { part: ToolCallMessagePart; historical?: boolean }) {
+type TraceContext = Pick<Props, "historical" | "interrupts" | "onApproval" | "threadId" | "reduceMotion">;
+type Status = Extract<TranscriptPart, { kind: "trace" }>["step"]["status"];
+
+function useApprovalClock(expiresAt: string | undefined) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!expiresAt) return;
+    setNow(Date.now());
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, Date.parse(expiresAt) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+  return now;
+}
+
+function ToolStep({ part, status, trace }: { part: ToolCallMessagePart; status: Status; trace: TraceContext }) {
+  const apps = useContext(ToolAppCatalog);
+  const { historical, interrupts, onApproval, reduceMotion } = trace;
+  const interrupt = linkedInterrupt(part, interrupts);
+  const now = useApprovalClock(interrupt?.expiresAt);
+  const id = historical ? undefined : pendingApproval(part, interrupts);
+  const approval = part.approval ?? (id ? { id } : undefined);
+  const outcome = toolLineOutcome({ ...part, approval, status, liveError: liveToolError(trace.threadId, part.toolCallId),
+    expiresAt: interrupt?.expiresAt, now });
+  const content = toolLineContent(part, interrupt?.metadata);
   const task = readTaskCreateResult(part);
   if (task) return <ChatTaskCard id={task.taskId} historical={historical} />;
-  const status = part.approval?.resolution === "expired" ? "Expired"
-    : part.approval?.resolution === "cancelled" ? "Cancelled"
-    : part.approval?.approved === false ? "Denied"
-    : part.isError ? "Failed" : part.result !== undefined ? "Done" : undefined;
-  return <View className="gap-1">
-    <Text className="text-muted-foreground">{labelFor(part)}{status ? ` · ${status}` : ""}</Text>
-    {part.messages?.map((message) => <View key={message.id} className="gap-1.5 pl-3">
-      {message.content.map((child, index) => child.type === "tool-call" ? <ToolStep key={child.toolCallId} part={child} historical={historical} />
-        : child.type === "text" && child.text ? <BotMarkdown key={index} text={child.text} copyMessage={() => copyText(child.text)} /> : null)}
-    </View>)}
+  const target = storedCallTarget({ name: part.toolName, arguments: part.argsText });
+  if (isRichUiTool(target.name) && outcome.state === "done" && !outcome.failed && !outcome.refused) return null;
+
+  if (outcome.state === "waiting" && id && onApproval) return <View className="gap-2 rounded-lg border border-border p-3">
+    <Text className="font-medium text-foreground">{content.label}</Text>
+    {content.detail && <Text className="text-muted-foreground" numberOfLines={1}>{content.detail}</Text>}
+    <Pressable accessibilityRole="link" onPress={() => onApproval(id)} className="self-start rounded px-2 py-2 active:bg-muted">
+      <Text className="text-primary underline">Go to pending approval</Text>
+    </Pressable>
+  </View>;
+  if (part.messages?.length) return part.messages.map((message) => {
+    const metadata = message.metadata.custom.agui as { name?: unknown; description?: unknown; result?: unknown } | undefined;
+    const name = typeof metadata?.name === "string" ? metadata.name.replace(/[_-]+/g, " ").trim() : "";
+    const label = name ? name[0]!.toUpperCase() + name.slice(1) : "Subagent";
+    const assignment = content.detail ?? (typeof metadata?.description === "string" ? metadata.description : undefined);
+    const row = projectTranscript([message], trace.threadId, interrupts)[0]!;
+    const childResult = typeof metadata?.result === "string" ? metadata.result
+      : part.messages?.length === 1 ? outcome.result : undefined;
+    return <ToolLine key={message.id} label={label} detail={assignment?.split(/\r?\n/, 1)[0]}
+      icon="robot" running={message.status?.type === "running"} failed={message.status?.type === "incomplete" && message.status.reason === "error"}
+      reveal={!historical && subagentNeedsApproval(message, interrupts)} reduceMotion={reduceMotion} runningToolIds={[part.toolCallId]}>
+      {assignment && <Text className="text-sm text-muted-foreground">{assignment}</Text>}
+      {row.plan && <PlanCard plan={row.plan} />}
+      {row.parts.map((entry) => entry.kind === "text"
+        ? <BotMarkdown key={entry.index} text={entry.text} copyMessage={() => copyText(entry.text)} />
+        : <TracePart key={entry.index} entry={entry} trace={trace} />)}
+      {childResult && !row.parts.some((entry) => entry.kind === "text" && entry.text.trim().startsWith(childResult.trim())) &&
+        <ResultField result={childResult} />}
+    </ToolLine>;
+  });
+
+  const desktopCommand = target.name === USER_COMPUTER_COMMAND_TOOL;
+  const screenInput = target.name === USER_COMPUTER_WINDOWS_TOOL || isUserComputerScreenAction(target.name);
+  const input = target.arguments && target.arguments !== "{}" && !screenInput
+    ? desktopCommand ? redactCliOutput(target.arguments) : target.arguments : undefined;
+  const result = outcome.result;
+  const controls = target.name === USER_COMPUTER_UI_TREE_TOOL ? controlRows(result) : undefined;
+  return <ToolLine {...content} {...outcome} logo={readToolApp(part, apps)?.logo} testID={`tool-${part.toolCallId}`} reduceMotion={reduceMotion} runningToolIds={[part.toolCallId]}>
+    {input || result !== undefined ? <>
+      {input && <TraceField label="Input" value={input}>
+        <Text selectable className="rounded-lg bg-muted p-2 font-mono text-sm text-foreground">{input}</Text>
+      </TraceField>}
+      {controls ? <TraceField label="Result" value={controls.map(({ label }) => label).join("\n")}>
+        {controls.map(({ element, label }) => <Text selectable key={element} className="text-foreground">{label}</Text>)}
+      </TraceField> : result !== undefined && <ResultField result={result} />}
+    </> : undefined}
+  </ToolLine>;
+}
+
+function ResultField({ result }: { result: string }) {
+  return <TraceField label="Result" value={result}>
+    <BotMarkdown text={forDisplay(result)} copyMessage={() => copyText(result)} menuLabel="Copy result" />
+  </TraceField>;
+}
+
+function controlRows(result: string | undefined) {
+  if (!result) return;
+  try {
+    const data = JSON.parse(result) as { nodes?: unknown } | null;
+    return UserComputerUiNodesSchema.safeParse(data?.nodes).data?.map(({ element, name, role }) => ({
+      element, label: name ? `${name} (${role})` : role,
+    }));
+  } catch { return; }
+}
+
+function TraceField({ label, value, children }: { label: string; value: string; children: ReactNode }) {
+  return <View>
+    <View className="flex-row items-center justify-between">
+      <Text className="text-sm text-muted-foreground">{label}</Text>
+      <Pressable accessibilityRole="button" onPress={() => copyText(value)} className="px-3 py-3 active:opacity-70">
+        <Text className="text-sm text-primary">Copy {label.toLowerCase()}</Text>
+      </Pressable>
+    </View>
+    {children}
   </View>;
 }
 
-export const MessageRow = memo(function MessageRow({ row, forms, viewport, threadId, reduceMotion, historical }: Props) {
-  const { message, attachments, surfaces, steps, plan, tasks } = row;
+function ReasoningStep({ part, status, trace }: { part: ReasoningMessagePart; status: Status; trace: TraceContext }) {
+  const { interrupted, truncated } = reasoningFlags(part, trace.threadId);
+  const { label, running } = reasoningLine(part, status, interrupted);
+  return <ToolLine label={label} icon="brain" running={running} reduceMotion={trace.reduceMotion}>
+    <BotMarkdown text={part.text} copyMessage={() => copyText(part.text)} streaming={running} />
+    {truncated && <Text className="text-xs text-muted-foreground">truncated</Text>}
+  </ToolLine>;
+}
+
+type ChildMessage = NonNullable<ToolCallMessagePart["messages"]>[number];
+
+function subagentNeedsApproval(message: ChildMessage, interrupts: readonly AgUiInterrupt[]): boolean {
+  return message.status?.type === "requires-action" || message.content.some((child) => child.type === "tool-call" &&
+    (pendingApproval(child, interrupts) || child.messages?.some((nested) => subagentNeedsApproval(nested, interrupts))));
+}
+
+function TracePart({ entry, trace }: { entry: Exclude<TranscriptPart, { kind: "text" }>; trace: TraceContext }) {
+  function renderStep({ part, id, status }: Extract<TranscriptPart, { kind: "trace" }>["step"]) {
+    return part.type === "reasoning" ? <ReasoningStep key={id} part={part} status={status} trace={trace} />
+      : <ToolStep key={id} part={part} status={status} trace={trace} />;
+  }
+  if (entry.kind === "trace") return renderStep(entry.step);
+  const active = entry.steps.some(({ item }) => item.status.type === "running");
+  const { label, detail, running } = browserSummary(entry.steps.map(({ details }) => details), active);
+  const runningToolIds = entry.steps.flatMap(({ item, details }) =>
+    details.pending && item.status.type === "running" && item.part.type === "tool-call" ? [item.part.toolCallId] : []);
+  return <ToolLine label={label} detail={detail ? `· ${detail}` : undefined} icon="world" running={running}
+    reduceMotion={trace.reduceMotion} runningToolIds={runningToolIds}>
+    {entry.steps.map(({ item, details: { href, title } }) => <View key={item.id}>
+      {renderStep(item)}
+      {href && <Text accessibilityRole="link" className="text-primary underline" onPress={() => openHttp(href)}>{title ?? href}</Text>}
+    </View>)}
+  </ToolLine>;
+}
+
+export const MessageRow = memo(function MessageRow({ row, forms, viewport, threadId, reduceMotion, historical, interrupts, onApproval }: Props) {
+  const { message, attachments, surfaces, parts, plan } = row;
   const paragraphs = useMemo(() => message.content.flatMap((part) => {
     if (part.type !== "text" || !part.text) return [];
     return [message.role === "user" ? readA2uiActionLabel(part.text) ?? part.text : part.text];
   }), [message.content, message.role]);
   const openMenu = useMessageMenu();
   const showMenu = useCallback(() => openMenu(message.id, stripVisualMarkers(paragraphs.join("\n\n"))), [message.id, openMenu, paragraphs]);
-  if (message.role === "system" || (!plan && !paragraphs.length && !steps.length && !surfaces.length && !attachments.length && !tasks.length)) return null;
+  if (message.role === "system" || (!plan && !parts.length && !surfaces.length && !attachments.length)) return null;
   const user = message.role === "user";
   const streaming = message.role === "assistant" && message.status.type === "running";
   const placed = new Map(surfaces.filter((surface) => surface.placed).map((surface) => [surface.id.toLowerCase(), surface]));
-  const loose = placed.size ? surfaces.filter((surface) => !surface.placed) : surfaces;
+  const timeline = [
+    ...parts,
+    ...surfaces.filter((surface) => !surface.placed && !historical).map((surface) => ({
+      kind: "surface" as const, index: surface.index, surface,
+    })),
+  ].sort((a, b) => a.index - b.index);
+  const visual = (surface: SurfacePart) => <MessageSurfaces key={surface.id} surfaces={[surface]} forms={forms}
+    viewport={viewport} threadId={threadId} messageId={message.id} />;
   return <View testID={`message-${message.id}`} className={user ? "my-1.5 max-w-[82%] gap-2 self-end rounded-3xl rounded-br-lg border border-border bg-card px-4 py-2.5" : "gap-2 py-2"}>
     {plan && <PlanCard plan={plan} />}
-    {tasks.map(({ callId, id }) => <ChatTaskCard key={callId} id={id} historical={historical} />)}
-    {steps.length > 0 && <Disclosure label={steps.length === 1 ? labelFor(steps[0]!) : `${steps.length} tool steps · ${labelFor(steps.at(-1)!)}`}>
-      <View className="ml-1.75 gap-2 border-l border-border py-1.5 pl-3">
-        {steps.map((part) => <ToolStep key={part.toolCallId} part={part} historical={historical} />)}
-      </View>
-    </Disclosure>}
     {user ? paragraphs.map((text, index) => <Text key={index} onLongPress={showMenu} accessibilityActions={menuActions}
       onAccessibilityAction={showMenu} className="text-base text-foreground">{text}</Text>)
-      : paragraphs.flatMap((text, index) => splitVisualMarkers(text, { streaming }).map((piece, at) => {
-        // A visual the bot placed sits between the parts of its answer.
-        if (piece.kind === "visual") {
-          const surface = placed.get(piece.surfaceId);
-          return surface && !historical ? <MessageSurfaces key={`${index}-${piece.surfaceId}`} surfaces={[surface]} forms={forms}
-            viewport={viewport} threadId={threadId} messageId={message.id} /> : null;
-        }
-        return <Pressable key={`${index}-${at}`} accessible={false} onLongPress={showMenu}>
-          <BotMarkdown text={piece.text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
-        </Pressable>;
-      }))}
-    {!historical && loose.length > 0 && <MessageSurfaces surfaces={loose} forms={forms} viewport={viewport} threadId={threadId}
-      messageId={message.id} />}
+      : timeline.flatMap((entry) => {
+        if (entry.kind === "surface") return [visual(entry.surface)];
+        if (entry.kind !== "text") return [<TracePart
+          key={entry.kind === "trace" ? entry.step.id : entry.steps[0]!.item.id}
+          entry={entry} trace={{ threadId, interrupts, historical, onApproval, reduceMotion }} />];
+        return splitVisualMarkers(entry.text, { streaming }).map((piece, at) => {
+          if (piece.kind === "visual") {
+            const surface = placed.get(piece.surfaceId);
+            return surface && surface.index === entry.index && !historical ? visual(surface) : null;
+          }
+          return <Pressable key={`${entry.index}-${at}`} accessible={false} onLongPress={showMenu}>
+            <BotMarkdown text={piece.text} copyMessage={showMenu} menuLabel="Message options" streaming={streaming} animate={streaming && !reduceMotion} />
+          </Pressable>;
+        });
+      })}
     {attachments.length > 0 && <Attachments files={attachments} />}
     <ReactionPills messageId={message.id} />
   </View>;

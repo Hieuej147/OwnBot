@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider, focusManager, timeoutManager } from "@tanstack/react-query";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { addressedBots, mentionTag, type ChannelMessage, type ChannelTask, type ChannelWaitingItem } from "@ownbot/contracts";
+import { ONE_SHOT_MS } from "../../lib/avatar/avatar-motion";
 import type { Bot } from "../../lib/bots/types";
 import ChannelView from "./channel-view.tsx";
 
@@ -145,7 +146,7 @@ beforeEach(() => {
   // Avatars ask for reduced motion; jsdom has no matchMedia.
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 });
-afterEach(() => { mounted?.unmount(); mounted = undefined; vi.unstubAllGlobals(); fetchMock.mockClear(); focusManager.setFocused(undefined); });
+afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); fetchMock.mockClear(); focusManager.setFocused(undefined); });
 
 async function flush() { for (let round = 0; round < 6; round++) await settled(() => {}); }
 async function open() {
@@ -562,6 +563,13 @@ function runStream(threadId: string) {
 }
 
 test("a running member's reply shows as it is written and goes when the run ends", async () => {
+  const schedule = globalThis.setTimeout;
+  let finishAnimation: (() => void) | undefined;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+    if (delay !== ONE_SHOT_MS.done) return schedule(callback, delay, ...args);
+    finishAnimation = () => callback(...args);
+    return schedule(() => {}, 0);
+  });
   const asked = person(`${mentionTag(writer.name, writer.id)} plan the launch`);
   messages.push(asked);
   const running = { ...newTask(asked, "op-live", "admitted"), runId: uuid(901) };
@@ -576,15 +584,28 @@ test("a running member's reply shows as it is written and goes when the run ends
   expect(live()?.querySelector("[data-plan-progress]")?.textContent).toBe("1 of 2 done");
   expect([...live()!.querySelectorAll("[data-plan-step]")].map((step) => [step.getAttribute("data-plan-step"), step.textContent])).toEqual([["completed", "Tìm số liệu"], ["in_progress", "Viết kế hoạch"]]);
   await run.send({ type: "TOOL_CALL_START", toolCallId: "call-1", toolCallName: "web_search" });
-  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Using web_search");
+  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Searching the web");
+  const elapsed = live()?.querySelector("[data-run-elapsed]");
+  expect(elapsed?.textContent).toMatch(/^· \d+s$/);
+  expect(elapsed?.getAttribute("aria-hidden")).toBe("true");
+  expect(live()?.querySelector('[data-motion="working"]')?.getAttribute("data-static")).toBe("true");
   await run.send({ type: "TOOL_CALL_RESULT", messageId: "tool-1", toolCallId: "call-1", content: "ok" });
+  await run.send({ type: "TOOL_CALL_START", toolCallId: "call-2", toolCallName: "channel_assign" });
+  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Handing off");
+  expect(container.querySelector('[data-channel-activity] [data-motion="handoff"]')).not.toBeNull();
+  await run.send({ type: "TOOL_CALL_RESULT", messageId: "tool-2", toolCallId: "call-2", content: "ok" });
   await run.send({ type: "TEXT_MESSAGE_START", messageId: "m1", role: "assistant" });
   await run.send({ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Kế hoạch: " });
   await run.send({ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "ra mắt thứ Hai." });
-  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Writing");
+  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Working");
   expect(live()?.querySelector("[data-message-text]")?.textContent).toContain("Kế hoạch: ra mắt thứ Hai.");
   expect(calls.filter((call) => call.url.startsWith(`/api/threads/${uuid(900)}/events`)).map((call) => call.url)).toEqual([`/api/threads/${uuid(900)}/events?after=0&runId=${uuid(901)}`]);
 
   await run.send({ type: "RUN_FINISHED", threadId: uuid(900), runId: uuid(901) });
+  expect(live()?.querySelector("[data-live-step]")?.textContent).toBe("Done");
+  expect(live()?.querySelector('[data-motion="done"]')?.getAttribute("data-static")).toBe("true");
+  expect(live()?.querySelector("[data-run-elapsed]")).toBeNull();
+  expect(finishAnimation).toBeDefined();
+  await settled(() => finishAnimation!());
   expect(live()).toBeNull();
 });

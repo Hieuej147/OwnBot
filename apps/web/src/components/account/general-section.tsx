@@ -7,11 +7,10 @@ import { getMe } from "../../lib/auth/queries";
 import { queryKeys } from "@ownbot/client-core";
 import { Badge, Initial, SettingsGroup, SettingsRow } from "../ui/settings-rows";
 import { Button } from "../ui/button";
-import { isHostManager, OffboardingCleanupPendingSchema } from "@ownbot/contracts";
+import { OffboardingCleanupPendingSchema } from "@ownbot/contracts";
 import { ApiError, leaveHost } from "../../lib/auth/membership";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { useSignOut } from "./use-sign-out";
-import SkillLearningSetting from "./skill-learning-setting";
 
 /**
  * General (rakazo GeneralSettingsPanels' account card): who is signed in, and signing out. The
@@ -77,7 +76,6 @@ export default function GeneralSection({ reload = reloadPage }: { reload?: () =>
         </SettingsGroup>
       )}
       <AccountTimezone />
-      {isHostManager(user.role) && <SkillLearningSetting />}
       <SettingsGroup title="Sign-in" label="Sign-in">
         {config.mode === "single_user" ? (
           <SettingsRow label={<span className="text-muted-foreground">Single-user mode: this deployment has no sign-in.</span>} />

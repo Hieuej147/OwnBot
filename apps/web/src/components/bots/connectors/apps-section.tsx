@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CONNECTOR_NAMES, type BotConnectionGrant, type ConnectCheck, type Connection, type ConnectorId } from "@ownbot/contracts";
 import { beginConnect, checkConnect, connectionCatalog, connectionGrants, connectionTools, connectionsConfig, listConnections, putConnectionGrant, removeConnectionGrant, revokeConnection } from "../../../api/connections";
 import { IconChevronDown, IconChevronLeft, IconChevronUp } from "@tabler/icons-react";
+import { AppIcon } from "../../ui/app-icon";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { connectorErrorMessage } from "../../../lib/bots/connector-text";
@@ -127,7 +128,7 @@ function EnabledApps({ botId, scope }: { botId?: string; scope: Scope }) {
     {connections.isError ? <p role="alert">Could not load connections.</p> : !connections.data ? <p role="status">Loading connections…</p> : open && detail ? <div data-testid="connection-detail" className="grid gap-4">
       <div className="flex items-center gap-2">
         <Button type="button" size="sm" variant="ghost" aria-label="Back to apps" onClick={() => { setOpen(null); setConfirm(null); }}><IconChevronLeft className="size-4" /></Button>
-        <AppIcon item={info(open)} /><span className="min-w-0 flex-1 truncate text-base font-medium">{info(open).name}</span>
+        <CatalogAppIcon item={info(open)} /><span className="min-w-0 flex-1 truncate text-base font-medium">{info(open).name}</span>
         {scope !== "grants" && <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => remove(open, detail)}>{confirm === keyOf(open) ? "Confirm remove" : "Remove"}</Button>}
       </div>
       <div className="grid gap-1 rounded-xl border border-border p-3"><p className="text-sm font-medium">Account</p><p className="text-xs text-muted-foreground">Connected {new Date(detail.createdAt).toLocaleDateString()} through {CONNECTOR_NAMES[detail.connectorId]}.</p></div>
@@ -141,7 +142,7 @@ function EnabledApps({ botId, scope }: { botId?: string; scope: Scope }) {
         const status = connection ? "Connected" : waiting ? "Pending" : "Not connected";
         return <li key={key} data-app={ref.app} data-connector={ref.connectorId} data-status={status} className="grid gap-1 rounded-xl px-2.5 py-2 hover:bg-accent/40">
           <div className="flex min-w-0 items-center gap-3">
-            <AppIcon item={item} />
+            <CatalogAppIcon item={item} />
             <div className="min-w-0 flex-1"><div className="truncate text-sm font-medium">{item.name}</div><div className="truncate text-xs text-muted-foreground">{status}</div></div>
             {connection ? <Button type="button" size="sm" variant="outline" className="rounded-full" aria-label={`Open ${item.name}`} onClick={() => { setOpen(ref); setConfirm(null); }}>Added</Button>
               : scope === "grants" ? null
@@ -158,9 +159,9 @@ function EnabledApps({ botId, scope }: { botId?: string; scope: Scope }) {
 }
 
 /** The app's logo from the connector's catalog, or its first letter (rakazo renderCatalogTile). */
-function AppIcon({ item }: { item: { name: string; logo: string | null } }) {
-  return item.logo ? <img src={item.logo} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="size-9 shrink-0 rounded-xl bg-accent object-contain p-1" />
-    : <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent text-sm font-semibold uppercase">{item.name.slice(0, 1)}</span>;
+function CatalogAppIcon({ item }: { item: { name: string; logo: string | null } }) {
+  return <AppIcon logo={item.logo} className="size-9 shrink-0 rounded-xl bg-accent object-contain p-1"
+    fallback={<span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent text-sm font-semibold uppercase">{item.name.slice(0, 1)}</span>} />;
 }
 
 /** The connection's tools, read when opened (rakazo connection-tools card). */

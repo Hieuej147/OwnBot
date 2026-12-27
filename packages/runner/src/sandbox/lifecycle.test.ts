@@ -11,15 +11,15 @@ const storage = vi.hoisted(() => ({
   endBotComputerSession: vi.fn(),
   markSessionWorkspacePending: vi.fn(),
   getAccessibleBot: vi.fn(async (_db: Db, scope: { userId: string; botId: string }): Promise<{
-    id: string; userId: string; webAccess: boolean; runtimeKind: string; memberEdited?: boolean; memberPrivate?: boolean;
+    id: string; userId: string; webAccess: boolean; runtimeKind: string; provider?: string; memberEdited?: boolean; memberPrivate?: boolean;
   }> => ({ id: scope.botId, userId: "owner", webAccess: false, runtimeKind: "agui_remote" })),
   releaseBotComputer: vi.fn(async (_db: Db, _scope: { botId: string; fence: number }) => true),
+  getMemberWebAccess: vi.fn(async () => false),
 }));
 vi.mock("@ownbot/db", () => ({
   ...storage,
   getBotSandboxEgress: async () => null,
   getHostOwnerId: vi.fn(async () => "owner"),
-  hasSharedCliAccess: vi.fn(async () => false),
   recordBotComputer: async () => true,
 }));
 
@@ -112,7 +112,23 @@ test("an operation with waitMs takes the computer once another one leaves it, st
   }
 });
 
-test("Team mounts shared storage for every admitted actor, including on a member's own bot", async () => {
+test("an OwnBot shell operation joins the member computer without replacing its agent profile", async () => {
+  storage.getAccessibleBot.mockResolvedValueOnce({
+    id: "personal", userId: "member", webAccess: false, runtimeKind: "cli", memberPrivate: true,
+  });
+  const provider = new FakeSandboxProvider();
+  const provision = vi.spyOn(provider, "provision");
+  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set() });
+  await lifecycle.run({
+    userId: "member", botId: "personal", threadId: "thread", runId: "run", ttlMs: 1_000,
+    signal: new AbortController().signal, profile: "tool",
+  }, {} as never, async () => {});
+  const request = provision.mock.calls[0]![0];
+  expect(request).toMatchObject({ join: true, memberComputer: true });
+  expect(request).not.toHaveProperty("profile");
+});
+
+test("Team mounts shared storage only for the owner and keeps personal bot storage private", async () => {
   storage.getAccessibleBot
     .mockResolvedValueOnce({ id: "cli", userId: "owner", webAccess: false, runtimeKind: "cli" })
     .mockResolvedValueOnce({ id: "remote", userId: "owner", webAccess: false, runtimeKind: "agui_remote" })
@@ -127,16 +143,54 @@ test("Team mounts shared storage for every admitted actor, including on a member
   );
   await run("owner", "cli", "pi");
   await run("member", "remote");
-  await run("member", "personal", "pi");
+  await run("member", "personal");
   await run("owner", "edited");
   const [owner, member, personal, edited] = provision.mock.calls.map(([request]) => request);
   expect(owner).toMatchObject({ teamKey: expect.any(String), teamShared: true, agentProvider: "pi" });
-  expect(member).toMatchObject({ teamKey: owner?.teamKey, teamShared: true, sharedWorkspace: true });
-  expect(personal).toMatchObject({ teamKey: owner?.teamKey, teamShared: true, agentProvider: "pi" });
+  expect(member).toMatchObject({ sharedWorkspace: true });
+  for (const request of [member, personal]) {
+    expect(request).not.toHaveProperty("teamKey");
+    expect(request).not.toHaveProperty("teamShared");
+  }
+  expect(personal).not.toHaveProperty("agentProvider");
   expect(edited).not.toHaveProperty("teamKey");
   expect(edited).not.toHaveProperty("teamShared");
 
   storage.admitBotComputerSession.mockResolvedValueOnce("not_found");
   await expect(run("member", "remote")).rejects.toThrow("the bot is gone");
   expect(provision).toHaveBeenCalledTimes(4);
+});
+
+test.each(["private", "team"] as const)("a shared key launch uses the gateway in %s storage mode", async (computerMode) => {
+  storage.getAccessibleBot.mockResolvedValueOnce({
+    id: "shared", userId: "owner", webAccess: false, runtimeKind: "cli", provider: "opencode",
+  });
+  const provider = new FakeSandboxProvider();
+  const provision = vi.spyOn(provider, "provision");
+  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set(), computerMode });
+  await lifecycle.run({
+    userId: "member", botId: "shared", threadId: "thread", runId: "run", signal: new AbortController().signal,
+    ttlMs: 1_000, profile: "agent", agentProvider: "opencode", modelGateway: true, skills: [],
+  }, {} as never, async () => {});
+  expect(provision.mock.calls[0]?.[0]).toMatchObject({ modelGateway: true, agentProvider: "opencode", sharedWorkspace: true });
+  expect(provision.mock.calls[0]?.[0]).not.toHaveProperty("teamKey");
+});
+
+test.each([
+  { grant: false, webAccess: true, mode: undefined },
+  { grant: true, webAccess: false, mode: undefined },
+  { grant: true, webAccess: true, mode: "open" },
+])("private bot Web egress with grant $grant and toggle $webAccess", async ({ grant, webAccess, mode }) => {
+  const userId = "d220bf37-b424-4394-9587-1b5183db6f40";
+  const botId = crypto.randomUUID();
+  storage.getAccessibleBot.mockResolvedValueOnce({ id: botId, userId, webAccess, runtimeKind: "agui_remote", memberPrivate: true });
+  storage.getMemberWebAccess.mockReset().mockResolvedValue(grant);
+  const provider = new FakeSandboxProvider();
+  const provision = vi.spyOn(provider, "provision");
+  const lifecycle = createSandboxLifecycle({ db: {} as Db, provider, deployment: "test", egressCeiling: new Set() });
+  await lifecycle.run({ userId, botId, threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+    signal: new AbortController().signal, ttlMs: 1_000 }, {} as never, async () => {});
+  const egress = provision.mock.calls[0]?.[0].egress;
+  expect(egress).toMatchObject({ memberUserId: userId });
+  expect(egress?.mode).toBe(mode);
 });

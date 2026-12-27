@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { verifyWebAccessFirewall, type EgressProbeTimeouts } from "./egress-probe.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch, type ComputerRuntime } from "./spec.ts";
+import { COMPUTER_UID, DESKTOP_UID, PROXY_UID, labelsMatch, runtimeProfile, type RuntimeProfile } from "./spec.ts";
 import { CHECK_READ_ONLY_MOUNTS, readOnlyMountChecks } from "./read-only-volumes.ts";
 import { WORKSPACE_PREVIEW_MAX_BYTES, OwnerFileListSchema } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { WorkspaceBackupError } from "./workspace-backups.ts";
@@ -105,13 +105,21 @@ async function engineCall<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+function sameOptions(options: string[] | undefined, expected: readonly string[]): boolean {
+  return options?.length === expected.length && options.every((option, index) => option === expected[index]);
+}
+
 /** Defense in depth for the specs created by the computer and proxy services. */
-function checkManagedContainer(options: Docker.ContainerCreateOptions, runtime: ComputerRuntime): void {
+function checkManagedContainer(options: Docker.ContainerCreateOptions, runtime: RuntimeProfile, memberRuntime?: RuntimeProfile): void {
   const host = options.HostConfig;
+  // A bot computer follows the configured runtime, or the member runtime for a private member computer.
+  // The egress proxy always runs on runc.
+  const expected = options.User !== COMPUTER_UID ? runtimeProfile("runc")
+    : memberRuntime && memberRuntime.runtime === host?.Runtime ? memberRuntime : runtime;
   if (!host || (options.User !== COMPUTER_UID && options.User !== PROXY_UID) ||
-    host.Runtime !== (options.User === COMPUTER_UID ? runtime : "runc") ||
+    host.Runtime !== expected.runtime ||
     host.Privileged !== false || host.ReadonlyRootfs !== true || !host.CapDrop?.includes("ALL") || host.CapAdd?.length ||
-    host.SecurityOpt?.length !== 1 || host.SecurityOpt[0] !== "no-new-privileges:true" ||
+    !sameOptions(host.SecurityOpt, expected.securityOpt) ||
     host.Binds?.length || host.VolumesFrom?.length || host.Devices?.length || host.DeviceRequests?.length ||
     host.Mounts?.some((mount) => mount.Type !== "volume" || !/^[a-z0-9][a-z0-9_.-]+$/i.test(mount.Source ?? "") || mount.VolumeOptions?.DriverConfig) ||
     !host.NetworkMode?.startsWith("ownbot-") || host.IpcMode !== "private" ||
@@ -213,16 +221,16 @@ async function workspaceHelper(docker: Docker, image: string, volume: string, si
   }
 }
 
-export async function verifyComputerRuntime(docker: Pick<Docker, "info">, runtime: ComputerRuntime): Promise<void> {
-  if (runtime === "runc") return;
+export async function verifyComputerRuntime(docker: Pick<Docker, "info">, { runtime, mustBeRegistered }: RuntimeProfile): Promise<void> {
+  if (!mustBeRegistered) return;
   let info: { Runtimes?: Record<string, unknown> } | undefined;
   try {
     info = await docker.info();
   } catch {
-    throw new Error("SUPERVISOR_RUNTIME=runsc requires Docker runtime verification, but docker info failed");
+    throw new Error(`SUPERVISOR_RUNTIME=${runtime} requires Docker runtime verification, but docker info failed`);
   }
   if (!Object.hasOwn(info?.Runtimes ?? {}, runtime)) {
-    throw new Error("SUPERVISOR_RUNTIME=runsc requires the Docker daemon to register the runsc runtime");
+    throw new Error(`SUPERVISOR_RUNTIME=${runtime} requires the Docker daemon to register the ${runtime} runtime`);
   }
 }
 
@@ -232,9 +240,11 @@ export async function verifyComputerRuntime(docker: Pick<Docker, "info">, runtim
  */
 export function createDockerEngine(
   docker: Docker = new Docker(), egressProbeTimeouts?: Readonly<EgressProbeTimeouts>, reserveBytes?: number,
-  runtime: ComputerRuntime = "runc",
+  runtime: RuntimeProfile = runtimeProfile(), beforeProxyRemove?: (container: Docker.Container) => Promise<void>,
+  memberRuntime?: RuntimeProfile,
 ): DockerEngine {
   return {
+    hasRunsc: async () => Object.hasOwn((await docker.info()).Runtimes ?? {}, "runsc"),
     ping: () => engineCall(async () => void (await docker.ping())),
     imageExists: async (reference) => (await orNull(() => docker.getImage(reference).inspect())) !== null,
     async inspectVolume(name) {
@@ -351,7 +361,8 @@ export function createDockerEngine(
           },
         })),
       ),
-    verifyWebAccessFirewall: (network, bridgeName, image) => verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts, runtime),
+    verifyWebAccessFirewall: (network, bridgeName, image, computerRuntime) =>
+      verifyWebAccessFirewall(docker, network, bridgeName, image, egressProbeTimeouts, computerRuntime ?? runtime.runtime),
     removeNetwork: async (name) => void (await orNull(() => docker.getNetwork(name).remove())),
     connectNetwork: (network, container) => engineCall(async () => void (await docker.getNetwork(network).connect({ Container: container }))),
     async inspectContainer(name) {
@@ -365,7 +376,7 @@ export function createDockerEngine(
     },
     createContainer: (spec) => engineCall(async () => {
       const options = { name: spec.name, ...spec.body } as Docker.ContainerCreateOptions;
-      checkManagedContainer(options, runtime);
+      checkManagedContainer(options, runtime, memberRuntime);
       await docker.createContainer(options);
     }),
     startContainer: (name, stdin) =>
@@ -403,7 +414,11 @@ export function createDockerEngine(
         stream.destroy();
       }
     },
-    removeContainer: async (name) => void (await orNull(() => docker.getContainer(name).remove({ force: true, v: false }))),
+    async removeContainer(name) {
+      const container = docker.getContainer(name);
+      if (beforeProxyRemove && /^ownbot-.*-p-/.test(name)) await beforeProxyRemove(container);
+      await orNull(() => container.remove({ force: true, v: false }));
+    },
     listContainers: (labels) =>
       engineCall(async () =>
         (await docker.listContainers({ all: true, filters: { label: Object.entries(labels).map(([key, value]) => `${key}=${value}`) } })).map((entry) => ({

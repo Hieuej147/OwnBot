@@ -1,7 +1,7 @@
 // Adapted from Rakazo (apps/api/src/screen-proxy.ts), Apache-2.0. Modified by OwnBot contributors.
 import { createServer } from "node:http";
 import type { Duplex } from "node:stream";
-import { isLoopbackHttpUrl } from "@ownbot/adapters";
+import { KubernetesSandboxProvider, isLoopbackHttpUrl, type SandboxSettings } from "@ownbot/adapters";
 import { isScreenAsset, TERMINAL_SESSION_MS } from "@ownbot/contracts";
 import { relayScreenSocket, screenAsset, screenSocketHandshake, writeScreenResponse } from "../../../../packages/contracts/src/screen-relay.node.ts";
 import { type ScreenClaims, signScreenToken, verifyScreenToken } from "../../../../packages/contracts/src/screen-token.node.ts";
@@ -28,6 +28,13 @@ export function createScreenProxy(
     if (claim?.purpose !== "relay" || !await canRelay(claim)) return null;
     const remaining = claim.expiresAt - Date.now();
     if (remaining <= 0) return null;
+    if (settings.kubernetes) {
+      const signal = AbortSignal.timeout(Math.min(5_000, remaining));
+      const endpoint = await settings.kubernetes.screenTarget(claim, signal);
+      if (!endpoint) return null;
+      return { destination: new URL(upgrade ? (claim.mode === "view" ? "/v1/screen/view" : `/v1/screen/control/${claim.sessionId}`) : `/v1/screen/${asset}`, endpoint.origin),
+        asset, claim, authorization: endpoint.authorization, signal: AbortSignal.timeout(remaining) };
+    }
     const destination = new URL(`/computers/${claim.botId}/screen`, settings.supervisorUrl);
     if (!upgrade) destination.searchParams.set("asset", asset);
     return { destination, asset, claim, authorization: `Bearer ${token}`, signal: AbortSignal.timeout(remaining) };
@@ -85,13 +92,15 @@ export function createScreenProxy(
           !screenSocketHandshake(req)) return reject();
       const claim = verifyScreenToken(settings.key, token);
       if (claim?.purpose !== "terminal") return reject();
-      void canRelay(claim).then((allowed) => {
+      void canRelay(claim).then(async (allowed) => {
+        const endpoint = allowed && settings.kubernetes ? await settings.kubernetes.screenTarget(claim, AbortSignal.timeout(5000)) : undefined;
+        if (settings.kubernetes && !endpoint) return reject();
         const remaining = claim.expiresAt - Date.now();
         if (!allowed || remaining <= 0 || used.has(claim.sessionId) || socket.destroyed || closing.signal.aborted) return reject();
         used.add(claim.sessionId);
         setTimeout(() => used.delete(claim.sessionId), remaining).unref();
-        const destination = new URL(`/computers/${claim.botId}/terminal`, settings.supervisorUrl);
-        const authorization = `Bearer ${signScreenToken(settings.key, { ...claim, purpose: "terminal-relay" })}`;
+        const destination = endpoint ? new URL("/v1/terminal", endpoint.origin) : new URL(`/computers/${claim.botId}/terminal`, settings.supervisorUrl);
+        const authorization = endpoint?.authorization ?? `Bearer ${signScreenToken(settings.key, { ...claim, purpose: "terminal-relay" })}`;
         const disconnected = new Promise<void>((resolve) => socket.once("close", resolve));
         relayScreenSocket(req, socket, head, destination, authorization,
           relayLifetime(claim, socket, AbortSignal.timeout(TERMINAL_SESSION_MS)), () => {
@@ -122,13 +131,15 @@ export function createScreenProxy(
 
 export function readScreenListener(
   source: Record<string, string | undefined>,
-  sandbox: { provider: string; supervisorUrl?: string; supervisorToken?: string; deployment: string },
+  sandbox: Pick<SandboxSettings, "supervisorUrl" | "supervisorToken" | "kubernetes"> & { provider: string; deployment: string },
 ): { settings: SandboxScreenSettings; port: number } | undefined {
   const key = source.SANDBOX_SCREEN_KEY;
   if (!key) return undefined;
-  if (key.length < 32 || key === sandbox.supervisorToken) throw new Error("SANDBOX_SCREEN_KEY must be at least 32 characters and differ from the supervisor token");
-  if (sandbox.provider !== "docker" || !sandbox.supervisorUrl || !isLoopbackHttpUrl(sandbox.supervisorUrl)) {
-    throw new Error("SANDBOX_SCREEN_KEY requires the Docker sandbox and a loopback supervisor URL");
+  if (key.length < 32 || key === sandbox.supervisorToken || key === sandbox.kubernetes?.masterKey) throw new Error("SANDBOX_SCREEN_KEY must be at least 32 characters and differ from the sandbox secrets");
+  const kubernetes = sandbox.provider === "kubernetes" && sandbox.kubernetes
+    ? new KubernetesSandboxProvider(sandbox.kubernetes) : undefined;
+  if (!kubernetes && (sandbox.provider !== "docker" || !sandbox.supervisorUrl || !isLoopbackHttpUrl(sandbox.supervisorUrl))) {
+    throw new Error("SANDBOX_SCREEN_KEY requires Kubernetes or a loopback Docker supervisor");
   }
   const port = Number(source.SANDBOX_SCREEN_PORT || 4301);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("SANDBOX_SCREEN_PORT must be a port from 1024 to 65535");
@@ -145,5 +156,5 @@ export function readScreenListener(
       throw new Error("SANDBOX_SCREEN_ORIGIN in production must use HTTPS and equal the app origin");
     }
   }
-  return { settings: { key, origin: origin.origin, supervisorUrl: sandbox.supervisorUrl, deployment: sandbox.deployment }, port };
+  return { settings: { key, origin: origin.origin, supervisorUrl: sandbox.supervisorUrl, kubernetes, deployment: sandbox.deployment }, port };
 }

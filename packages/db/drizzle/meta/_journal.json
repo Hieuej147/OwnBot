@@ -1450,6 +1450,104 @@
       "when": 1798117566900,
       "tag": "0206_artifacts_source_thread_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1798265669982,
+      "tag": "0207_service_instances",
+      "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "7",
+      "when": 1798267004118,
+      "tag": "0208_direct_interactive_dispatch",
+      "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "7",
+      "when": 1798267065207,
+      "tag": "0209_member_limits_desktop_forwarding",
+      "breakpoints": true
+    },
+    {
+      "idx": 210,
+      "version": "7",
+      "when": 1798267109010,
+      "tag": "0210_member_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1798268047004,
+      "tag": "0211_service_instance_artifact_store",
+      "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1798269515693,
+      "tag": "0212_personal_provider_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1798269972624,
+      "tag": "0213_owner_provider_gateway",
+      "breakpoints": true
+    },
+    {
+      "idx": 214,
+      "version": "7",
+      "when": 1798281181373,
+      "tag": "0214_member_web_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 215,
+      "version": "7",
+      "when": 1798289402023,
+      "tag": "0215_provider_native_tools",
+      "breakpoints": true
+    },
+    {
+      "idx": 216,
+      "version": "7",
+      "when": 1798304087738,
+      "tag": "0216_shared_provider_gateway",
+      "breakpoints": true
+    },
+    {
+      "idx": 217,
+      "version": "7",
+      "when": 1798344489489,
+      "tag": "0217_owner-provider-kimi-mistral",
+      "breakpoints": true
+    },
+    {
+      "idx": 218,
+      "version": "7",
+      "when": 1798348946634,
+      "tag": "0218_owner-provider-copilot-antigravity",
+      "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "7",
+      "when": 1798350190158,
+      "tag": "0219_kubernetes_sandbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "7",
+      "when": 1798359257618,
+      "tag": "0220_visual_media_types",
+      "breakpoints": true
     }
   ]
 }

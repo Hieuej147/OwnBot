@@ -6,7 +6,7 @@ import { EventType, runHttpRequest, transformHttpEventStream, type BaseEvent } f
 import type { QueryClient } from "@tanstack/react-query";
 import { from, mergeMap, tap } from "rxjs";
 import { A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY, readA2uiActivity, readRichUiPreview } from "@ownbot/contracts";
-import { clearProviderRetry, noteProviderRetryFrame, createSnapshotNormalizer, foldResumeEvents, historyRepository, queryKeys } from "@ownbot/client-core";
+import { clearProviderRetry, clearRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, createSnapshotNormalizer, foldResumeEvents, historyRepository, queryKeys } from "@ownbot/client-core";
 import { loadHistory, resumeHistory, storeThreadHistory, type ThreadMessagesResponse } from "../lib/threads/history.js";
 import { clearActiveRun, setActiveRun } from "../lib/chat/active-run.js";
 import { clearLiveSteered, noteSteeredFrame } from "../lib/chat/live-steered.js";
@@ -58,11 +58,13 @@ export function createHistoryAdapter({
       const run = activeRun;
       if (!run) return;
       onResumeStart?.();
+      clearRunCompletion(threadId);
       setActiveRun(threadId, run.runId);
       try {
         yield* resume(run, options.abortSignal);
       } finally {
         clearProviderRetry(threadId, run.runId);
+        releaseRunCompletion(threadId, run.runId);
         clearActiveRun(threadId, run.runId);
         clearLiveSteered(threadId, run.runId);
       }
@@ -96,7 +98,10 @@ export function createHistoryAdapter({
     const notify = () => { wake?.(); wake = undefined; };
     const subscription = transformHttpEventStream(runHttpRequest(async () => response))
       .pipe(
-        tap((event) => noteProviderRetryFrame(threadId, run.runId, event)),
+        tap((event) => {
+          noteProviderRetryFrame(threadId, run.runId, event);
+          if (!abortSignal.aborted) noteRunCompletionFrame(threadId, run.runId, event);
+        }),
         mergeMap((event) => from(normalize(event))),
       )
       .subscribe({

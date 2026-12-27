@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AUTH_AUDIT_EVENT_TYPES } from "./audit-events.ts";
-import { ProviderIdSchema } from "./providers.ts";
+import { OwnerProviderUsageSchema, ProviderIdSchema, SharedProviderUsageSchema } from "./providers.ts";
 
 export const USER_ROLES = ["owner", "admin", "member"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
@@ -52,6 +52,8 @@ export const PersonSchema = z
     /** Compatibility flag for the protected owner record. */
     configuredAdmin: z.boolean(),
     revoked: z.boolean(),
+    ownerProviders: z.array(OwnerProviderUsageSchema).optional(),
+    sharedProviders: z.array(SharedProviderUsageSchema).optional(),
     lastSignedInAt: z.string().nullable(),
     createdAt: z.string(),
   })
@@ -83,7 +85,7 @@ export type AuthEventsResponse = z.infer<typeof AuthEventsResponseSchema>;
 export const SignInResponseSchema = z.object({ url: z.string(), redirect: z.boolean().optional() });
 export const SignOutResponseSchema = z.object({ success: z.boolean(), url: z.string().optional() });
 
-export const CLI_SHARING_TERMS = "This bot uses the host owner’s provider account. Sharing access may be restricted by the provider’s terms.";
+export const CLI_SHARING_TERMS = "Shared CLI runs use Team API keys through the host’s model gateway. I accept the provider terms for shared use.";
 
 export const HostInviteBodySchema = z.object({ email: z.string().trim().email().max(254), role: z.enum(INVITABLE_ROLES) }).strict();
 export const HostInviteCodeSchema = z.object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();

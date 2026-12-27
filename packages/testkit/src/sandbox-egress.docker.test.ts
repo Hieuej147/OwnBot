@@ -1,15 +1,24 @@
 import { spawnSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { ActionPermit, ComputerRef, ProcessEvent, SandboxContext } from "@ownbot/adapter-kit";
+import { createBot, putBotWebAccess } from "@ownbot/db";
+import { createScratchDatabase, migrateScratchDatabase } from "@ownbot/db/migration-test-db";
+import { createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { createPeopleService } from "../../../apps/server/src/services/people.ts";
+import { createMemberWebVisits } from "../../../apps/supervisor/src/member-web-visits.ts";
 import { DockerSandboxProvider } from "@ownbot/adapters";
 import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
-import { DEFAULT_LIMITS, LABEL, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { DEFAULT_LIMITS, LABEL, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 /**
  * The per-bot egress proxy on real Docker: the supervisor (in
@@ -29,6 +38,8 @@ const proxyImage = process.env.SANDBOX_PROXY_TEST_IMAGE ?? "";
 const FIXTURE_IMAGE = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7";
 const enabled = process.env.VERIFY_SANDBOX === "1" && /^sha256:[0-9a-f]{64}$/.test(image) && /^sha256:[0-9a-f]{64}$/.test(proxyImage);
 
+const verifyMemberWeb = process.env.VERIFY_MEMBER_WEB_ACCESS === "1" && process.env.VERIFY_DATABASE === "1";
+const MEMBER_WEB = "11.231.77.10";
 const PUBLIC = "192.88.99.10";
 const PRIVATE = "10.231.77.10";
 const ZONE = "ownbot-t7.test";
@@ -57,10 +68,15 @@ interface Counts {
 
 describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }, () => {
   const deployment = `e${Date.now().toString(36)}`;
-  const nets = { pub: `${deployment}-fixture-pub`, priv: `${deployment}-fixture-priv` };
+  const nets = { pub: `${deployment}-fixture-pub`, priv: `${deployment}-fixture-priv`, web: `${deployment}-fixture-web` };
   const fixture = `${deployment}-fixture`;
-  const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS };
-  const engine = createDockerEngine();
+  const runtime = dockerTestRuntime();
+  const config = { deployment, image, proxyImage, egressDns: [PUBLIC], masterKey: "n".repeat(48), limits: DEFAULT_LIMITS, runtime, memberRuntime: "runsc" as const };
+  let visitsDirectory: string | undefined;
+  let visits: ReturnType<typeof createMemberWebVisits> | undefined;
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime), async (container) => {
+    await visits?.beforeRemove(container).catch(() => {});
+  }, runtimeProfile("runsc"));
   let server: ReturnType<typeof serve>;
   let provider: DockerSandboxProvider;
   let fence = 0;
@@ -74,9 +90,16 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
       "run", "-d", "--pull=never", "--name", fixture, "--network", nets.pub, "--ip", PUBLIC,
       "--cap-drop", "ALL", "--cap-add", "NET_BIND_SERVICE", "--read-only",
       "-e", `FIXTURE_PUBLIC=${PUBLIC}`, "-e", `FIXTURE_PRIVATE=${PRIVATE}`,
+      ...(verifyMemberWeb ? ["-e", `FIXTURE_MEMBER_WEB=${MEMBER_WEB}`] : []),
       "-v", `${FIXTURE_SCRIPT}:/fixture.mjs:ro`, "--entrypoint", "node", FIXTURE_IMAGE, "/fixture.mjs",
     );
     docker("network", "connect", "--ip", PRIVATE, nets.priv, fixture);
+    if (verifyMemberWeb) {
+      docker("network", "create", "--internal", "--subnet", "11.231.77.0/28", "--label", `${LABEL.deployment}=${deployment}`, nets.web);
+      docker("network", "connect", "--ip", MEMBER_WEB, nets.web, fixture);
+      visitsDirectory = await mkdtemp(join(tmpdir(), "ownbot-web-visits-"));
+      visits = createMemberWebVisits(undefined, deployment, visitsDirectory);
+    }
     // Readiness of a separate process: bounded polling of its own ready line.
     for (let attempt = 0; attempt < 100 && !docker("logs", fixture).includes("fixture-ready"); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 100));
     await counts();
@@ -97,6 +120,7 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
     }
     for (const network of Object.values(nets)) spawnSync("docker", ["network", "rm", network], { stdio: "ignore" });
     server?.close();
+    if (visitsDirectory) await rm(visitsDirectory, { recursive: true, force: true });
   }, 120_000);
 
   const context = (botId: string, generation: number): SandboxContext => {
@@ -259,6 +283,78 @@ describe.skipIf(!enabled)("sandbox egress proxy on Docker", { timeout: 180_000 }
     await closed;
     const { stdout } = await sh(a, viaProxy([["revoked", connectRequest(`${ALLOWED}:443`)]]));
     expect(statuses(stdout)).toEqual({ revoked: "407" });
+  });
+
+  test.skipIf(!verifyMemberWeb)("member Web access opens after a grant and revocation removes the running generation", async () => {
+    const scratch = await createScratchDatabase();
+    const { db } = scratch.handle;
+    const { seedActor, signInAs } = await import("./harness.ts");
+    let memberBot: string | undefined;
+    try {
+      await migrateScratchDatabase(scratch);
+      const owner = await seedActor(db);
+      await signInAs(db, owner, "owner");
+      const member = await seedActor(db);
+      const bot = await createBot(db, { userId: member, name: "Member Web fixture" });
+      memberBot = bot.id;
+      const scope = { userId: member, botId: bot.id, threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
+        ttlMs: 90_000, signal: AbortSignal.timeout(120_000) };
+      const lifecycle = createSandboxLifecycle({ db, provider, deployment, egressCeiling: new Set() });
+      const people = createPeopleService({ db, sandbox: lifecycle });
+      const names = resourceNames(config, bot.id);
+      const webHost = `web.${ZONE}`;
+      const probe = async (computer: ComputerRef, sandbox: SandboxContext, destinations: Array<[string, string]>) => {
+        const proxy = await engine.inspectContainer(names.proxy);
+        for (const network of Object.values(nets)) {
+          if (!proxy?.networks[network]) docker("network", "connect", network, names.proxy);
+        }
+        let output = "";
+        const command = viaProxy(destinations.map(([label, host]) => [label, getRequest(`http://${host}/fixture?sample=1`, host)]));
+        for await (const event of provider.execute(computer, { command, timeoutMs: 30_000 }, permit, sandbox)) {
+          if (event.type === "stdout") output += event.data;
+        }
+        return statuses(output);
+      };
+      const checkClosed = () => lifecycle.run(scope, permit, ({ computer, context }) => probe(computer, context, [["web", webHost]]));
+      expect(await checkClosed()).toEqual({ web: "407" });
+      await people.setMemberWebAccess(owner, true, member);
+      const saved = await putBotWebAccess(db, { userId: member, botId: bot.id, webAccess: true });
+      expect(saved.status).toBe("saved");
+      if (saved.status !== "saved" || saved.generation === undefined) throw new Error("Expected a running generation");
+      expect(await lifecycle.removeNow({ userId: member, botId: bot.id, revokeGeneration: saved.generation })).toBe("removed");
+
+      const reached = Promise.withResolvers<Record<string, string>>();
+      const release = Promise.withResolvers<void>();
+      const active = lifecycle.run(scope, permit, async ({ computer, context }) => {
+        reached.resolve(await probe(computer, context, [["web", webHost], ["lan", `private.${ZONE}`], ["metadata", `meta.${ZONE}`]]));
+        await release.promise;
+      });
+      void active.catch(reached.reject);
+      try {
+        const result = await reached.promise;
+        expect(result.web).toBe("200");
+        expect(Number(result.lan)).toBeGreaterThanOrEqual(400);
+        expect(Number(result.metadata)).toBeGreaterThanOrEqual(400);
+        expect((await engine.inspectNetwork(names.network))?.internal).toBe(true);
+        await people.setMemberWebAccess(owner, false, member);
+        expect(await engine.inspectContainer(names.container)).toBeNull();
+        expect(await engine.inspectContainer(names.proxy)).toBeNull();
+        expect(await visits!.list(member)).toEqual([expect.objectContaining({ host: webHost, at: expect.any(String) })]);
+        expect(await visits!.list(owner)).toEqual([]);
+      } finally {
+        release.resolve();
+        await active;
+      }
+      expect(await checkClosed()).toEqual({ web: "407" });
+    } finally {
+      if (memberBot) {
+        const names = resourceNames(config, memberBot);
+        for (const name of [names.container, names.proxy]) await engine.removeContainer(name);
+        for (const name of [names.network, names.outbound]) await engine.removeNetwork(name);
+        for (const name of [names.volume, names.browserProfile]) await engine.removeVolume(name);
+      }
+      await scratch.drop();
+    }
   });
 
   test("a missing proxy means offline: prepare refuses the computer until ensure starts the proxy again", async () => {

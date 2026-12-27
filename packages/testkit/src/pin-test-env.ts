@@ -41,6 +41,10 @@ process.env.TOOL_POLICY_MODE = "rules";
 for (const key of AUTH_ENV_KEYS) delete process.env[key];
 Object.assign(process.env, TEST_AUTH_ENV);
 
+// Realtime listeners must stay on the guarded test database as well.
+delete process.env.REALTIME_DATABASE_URL;
+delete process.env.DB_POOL_MAX;
+
 if (process.env.VERIFY_DATABASE !== "1") {
   delete process.env.DATABASE_URL;
 } else {

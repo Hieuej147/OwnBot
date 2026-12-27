@@ -16,8 +16,8 @@ function timing(value: Animated.Value, duration: number) {
   return Animated.timing(value, { toValue: 1, duration, easing: Easing.linear, useNativeDriver: true, isInteraction: false });
 }
 
-export const BotAvatar = memo(function BotAvatar({ bot, size = 44, motion }: {
-  bot: AvatarBot; size?: number; motion?: LoadingMotion;
+export const BotAvatar = memo(function BotAvatar({ bot, size = 44, motion, duration }: {
+  bot: AvatarBot; size?: number; motion?: LoadingMotion | undefined; duration?: number | undefined;
 }) {
   const theme = useTheme();
   const [breath] = useState(() => new Animated.Value(0));
@@ -43,11 +43,11 @@ export const BotAvatar = memo(function BotAvatar({ bot, size = 44, motion }: {
       return () => animations.forEach((animation) => { animation.stop(); animation.reset(); });
     }
     if (!pose) return;
-    const move = timing(progress, pose.duration);
+    const move = timing(progress, duration ?? pose.duration);
     const animation = pose.loop ? Animated.loop(move) : move;
     animation.start(({ finished }) => { if (finished && motion === "hatch") setHatched(true); });
     return () => { animation.stop(); animation.reset(); };
-  }, [blink, breath, glance, idle, motion, pose, progress]);
+  }, [blink, breath, duration, glance, idle, motion, pose, progress]);
 
   const position = (coordinate: number) => (56 + coordinate * radius) * size / 100;
   const length = (amount: number) => amount * radius * size / 100;

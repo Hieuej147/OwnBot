@@ -1,3 +1,5 @@
+import { createLocalProviderHomeStore } from "./provider-home-store.ts";
+import { createPersonalProviderLogin } from "./personal-provider-login.ts";
 import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
 import Docker from "dockerode";
@@ -6,9 +8,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
+import { createMemberWebVisits } from "./member-web-visits.ts";
+import { createComputerMetrics } from "./metrics.ts";
 import { createComputerService } from "./computers.ts";
 import { readSupervisorSettings } from "./config.ts";
 import { createDockerEngine, verifyComputerRuntime } from "./docker-engine.ts";
+import { runtimeProfile } from "./spec.ts";
 import { createSupervisorApp } from "./server.ts";
 import { createDockerProviderStorage } from "./provider-docker.ts";
 import { createProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
@@ -25,28 +30,39 @@ import { createWorkspaceBackups } from "./workspace-backups.ts";
 async function main(): Promise<void> {
   const settings = readSupervisorSettings(process.env);
   const docker = new Docker();
-  await verifyComputerRuntime(docker, settings.runtime);
-  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes, settings.runtime);
+  const computerRuntime = runtimeProfile(settings.runtime);
+  await verifyComputerRuntime(docker, computerRuntime);
   const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "ownbot", settings.deployment);
+  const memberWebVisits = createMemberWebVisits(docker, settings.deployment, join(state, "member-web-visits"));
+  const engine = createDockerEngine(docker, settings.egressProbeTimeouts, settings.fileFreeSpaceReserveBytes, computerRuntime,
+    (container) => memberWebVisits.beforeRemove(container).catch(() => {}), runtimeProfile(settings.memberRuntime));
   const store = createUpdateState(join(state, "provider-updates.json"));
   const checks = createUpdateChecks(store, (id): Promise<boolean> => runtime.resolveInstalled(id).then(Boolean));
   const runtime = createProviderRuntimeCatalog((release): Promise<boolean> => storage.installed(release), undefined, {
     store, checks, discard: (release) => storage.discard(release),
   });
+  const homes = createLocalProviderHomeStore(settings.deployment, engine);
   const computers = createComputerService({
-    config: settings, engine, fetch,
+    config: settings, engine, fetch, homes,
     backups: createWorkspaceBackups(join(state, "workspace-backups"), { reserveBytes: settings.fileFreeSpaceReserveBytes }),
     resolveProviderRuntime: runtime.resolveInstalled,
     prepareTeamLogin: (release): Promise<boolean> => storage.prepareTeamLogin(release),
     revokeScreen: (_botId, ownerKey) => screens.revokeControl(ownerKey),
     screenInUse: (_botId, generation, activity, ownerKey): boolean => screens.inUse(ownerKey, generation, activity),
   });
-  const storage = createDockerProviderStorage(settings, engine, computers, docker);
+  const storage = createDockerProviderStorage(settings, engine, computers, docker, homes);
   const screens = createSupervisorScreens(settings, engine, settings.screenKey, Date.now, computers.isClosing);
+  const personalProviders = createPersonalProviderLogin({
+    config: settings, homes, engine, runtime, docker, listModels: storage.personalModels,
+    verifyReady: storage.personalReady, saveKey: storage.personalSetKey,
+  });
   const app = createSupervisorApp({
     token: settings.token,
+    metrics: createComputerMetrics(docker, settings.deployment),
     computers,
+    memberWebVisits,
     screens,
+    personalProviders,
     providers: createProviderService(storage, runtime, { modelCacheFile: join(state, "provider-models.json") }),
     healthy: async () => {
       await engine.ping();
@@ -59,6 +75,8 @@ async function main(): Promise<void> {
   limitIdleRequestBodies(server as Server);
   if (settings.screenKey) server.on("upgrade", screens.upgrade);
   const maintain = () => {
+    personalProviders.reap();
+    void memberWebVisits.poll().catch(() => logEvent({ event: "supervisor.member_web_visits_failed" }));
     void checks.schedule();
     void runtime.reap().catch(() => {});
   };

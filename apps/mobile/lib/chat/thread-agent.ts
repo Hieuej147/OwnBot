@@ -2,7 +2,7 @@ import {
   HttpAgent, runHttpRequest, transformHttpEventStream,
   type AgentSubscriber, type RunAgentInput, type RunAgentParameters,
 } from "@ag-ui/client";
-import { agentRunPath, clearProviderRetry, noteProviderRetryFrame, omitChatAttachmentMetadata, threadReplayPath } from "@ownbot/client-core";
+import { agentRunPath, clearProviderRetry, clearRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, noteReasoningFrame, noteToolResult, omitChatAttachmentMetadata, threadReplayPath } from "@ownbot/client-core";
 import { A2UI_ACTIVITY, A2UI_DISPLAY_ACTIVITY, A2UI_PREVIEW_ACTIVITY, ChatArtifactIdsSchema, type ThreadHistoryActiveRun, type ThreadRecord } from "@ownbot/contracts";
 import type { HostRequest } from "../api/host";
 import { ATTACHMENTS_ACTIVITY } from "../content/surface-events";
@@ -44,6 +44,7 @@ export class ThreadAgent extends HttpAgent {
   }
 
   override runAgent(parameters?: RunAgentParameters, subscriber?: AgentSubscriber) {
+    clearRunCompletion(this.thread.id);
     this.completed = false;
     this.submittingArtifactMessageId = undefined;
     const runId = this.createRunId();
@@ -54,6 +55,7 @@ export class ThreadAgent extends HttpAgent {
   override connectAgent(parameters?: RunAgentParameters, subscriber?: AgentSubscriber) {
     if (!this.replay) throw new Error("OwnBot did not report an active run.");
     this.abortController = new AbortController();
+    clearRunCompletion(this.thread.id);
     this.completed = false;
     return super.connectAgent({ ...parameters, runId: this.replay.runId }, subscriber);
   }
@@ -95,8 +97,15 @@ export class ThreadAgent extends HttpAgent {
     const transport = this.transport;
     return frameRunResponse(response, signal, history, this.schedule, () => { this.completed = true; }, (event) => {
       if (!runId) return;
-      if (event) noteProviderRetryFrame(this.thread.id, runId, event);
-      else clearProviderRetry(this.thread.id, runId);
+      if (event) {
+        noteProviderRetryFrame(this.thread.id, runId, event);
+        if (!signal.aborted && !scope?.aborted) noteRunCompletionFrame(this.thread.id, runId, event);
+        noteReasoningFrame(this.thread.id, runId, event);
+        noteToolResult(this.thread.id, event);
+      } else {
+        clearProviderRetry(this.thread.id, runId);
+        releaseRunCompletion(this.thread.id, runId);
+      }
     }, transport && scope && runId
       ? (reading, flush, completed) => transport.frames(response, scope, runId, cursor, reading, flush, completed)
       : undefined);

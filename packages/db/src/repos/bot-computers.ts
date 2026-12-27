@@ -1,5 +1,5 @@
 import { actorAccessCondition, lockActorAccess } from "./actor-access.ts";
-import { activeBotAccessCondition, botAccessCondition, hasMemberProvider } from "./host-access.ts";
+import { activeBotAccessCondition, botAccessCondition } from "./host-access.ts";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import type { ComputerProviderKind, ComputerState, ComputerStopReason, RunLease } from "@ownbot/contracts";
 import { canAdmitComputerSession, type ComputerSessionLane } from "@ownbot/contracts";
@@ -210,10 +210,9 @@ async function lockComputerBotAccess(tx: DbTransaction, input: ComputerAccess, a
   const access = input.teamAccess ? activeBotAccessCondition(input.userId) : input.ownerStart
     ? and(eq(bots.userId, input.userId), isNull(bots.archivedAt))
     : and(botAccessCondition(input.userId), active ? isNull(bots.archivedAt) : undefined);
-  const [bot] = await tx.select({ id: bots.id, memberPrivate: bots.memberPrivate, provider: bots.provider }).from(bots)
+  const [bot] = await tx.select({ id: bots.id }).from(bots)
     .where(and(eq(bots.id, input.botId), access)).for("share");
-  if (!bot) return false;
-  return !input.teamAccess || !bot.memberPrivate || (!!bot.provider && await hasMemberProvider(tx, bot.provider, "share"));
+  return bot !== undefined;
 }
 
 /**
@@ -275,7 +274,7 @@ export async function renewBotComputerSession(db: Db, session: ComputerSessionCl
 
 /** Reserves an existing owner's workspace before any supervisor maintenance can affect it. */
 export async function claimBotComputerForMaintenance(db: Db, input: {
-  userId: string; botId: string; owner: string; leaseMs: number; now: Date;
+  userId: string; botId: string; owner: string; leaseMs: number; now: Date; providerKind?: "docker" | "kubernetes";
 }): Promise<ComputerClaim | "busy" | "not_found"> {
   return db.transaction(async (tx) => {
     if (!await lockActorAccess(tx, input.userId)) return "not_found";
@@ -284,7 +283,7 @@ export async function claimBotComputerForMaintenance(db: Db, input: {
     )).for("share");
     if (!bot) return "not_found";
     const [current] = await tx.select().from(botComputers).where(where(input)).for("update");
-    if (!current || current.providerKind !== "docker") return "not_found";
+    if (!current || current.providerKind !== (input.providerKind ?? "docker")) return "not_found";
     if (current.revocationPending) return "busy";
     if (current.leaseOwner && current.leaseUntil && current.leaseUntil > input.now) return "busy";
     if ((await liveSessions(tx, current, input.now)).length) return "busy";
@@ -497,6 +496,7 @@ export async function claimBotComputerForRemoval(
 export async function claimIdleBotComputers(
   db: Db,
   input: { owner: string; idleBefore: Date; leaseMs: number; limit: number; now?: Date;
+    providerKind?: ComputerProviderKind;
     exited?: readonly { providerRef: string; botId: string; generation: number }[] },
 ): Promise<ComputerClaim[]> {
   const now = input.now ?? new Date();
@@ -511,7 +511,7 @@ export async function claimIdleBotComputers(
         // Expired claims can own a partially launched runtime even before a ref was recorded.
         or(isNotNull(botComputers.leaseOwner), eq(botComputers.dirty, true), eq(botComputers.state, "suspending"),
           ...input.exited?.map(({ providerRef, botId, generation }) => and(
-            eq(botComputers.providerKind, "docker"), eq(botComputers.providerRef, providerRef),
+            eq(botComputers.providerKind, input.providerKind ?? "docker"), eq(botComputers.providerRef, providerRef),
             eq(botComputers.botId, botId), eq(botComputers.generation, generation),
           )) ?? [],
           lte(sql`coalesce(${botComputers.lastUsedAt}, ${botComputers.updatedAt})`, input.idleBefore.toISOString())),

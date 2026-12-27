@@ -13,6 +13,7 @@ const persistence = vi.hoisted(() => ({
   clearUserComputerPresence: vi.fn(async () => {}),
   refreshUserComputerPresence: vi.fn(async () => true),
   pairUserComputer: vi.fn(async (_db: unknown, _socket: { connectionId: string }, _hello?: unknown) => "11111111-1111-4111-8111-111111111111"),
+  sendOnCurrentUserComputer: async (_db: unknown, _socket: unknown, send: () => void) => { send(); },
   setUserComputerState: vi.fn(async () => true),
 }));
 vi.mock("@ownbot/db", async (original) => ({ ...await original<typeof import("@ownbot/db")>(), ...persistence }));

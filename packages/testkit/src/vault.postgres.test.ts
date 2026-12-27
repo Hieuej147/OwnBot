@@ -107,7 +107,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["saved", "rotated", "expi
       messages: [{ id: crypto.randomUUID(), role: "user", content: "Check inventory" }],
     }) });
     expect(stream.status).toBe(200);
-    running.push(work(firstRunId));
+    running.push(worker.wakeRun({ userId, threadId, runId: firstRunId }));
     let answered = false;
     let approved = false;
     const drive = async (response: Response) => {

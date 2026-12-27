@@ -16,7 +16,8 @@ import { createComputerService } from "../../../apps/supervisor/src/computers.ts
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorScreens } from "../../../apps/supervisor/src/screens.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
-import { DEFAULT_LIMITS, LABEL, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { DEFAULT_LIMITS, LABEL, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { computerCgroup, dockerTestRuntime } from "./docker-test-runtime.ts";
 import { DESKTOP_SOCKET, desktopKey, sealDesktopFill, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";
 import { signScreenToken, verifyScreenToken } from "../../contracts/src/screen-token.node.ts";
 
@@ -119,8 +120,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
   const scope = { userId, botId };
   const token = "supervisor-test-token".repeat(3);
   const key = "screen-test-key".repeat(3);
-  const config = { deployment, masterKey: "computer-test-key".repeat(3), limits: DEFAULT_LIMITS, image, proxyImage, egressDns: [fixtureAddress] };
-  const dockerEngine = createDockerEngine();
+  const runtime = dockerTestRuntime();
+  const config = { deployment, masterKey: "computer-test-key".repeat(3), limits: DEFAULT_LIMITS, image, proxyImage, egressDns: [fixtureAddress], runtime };
+  const dockerEngine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   let fixtureDirectory: string;
   let failBrowserClose = false;
   const browserCloseResults: boolean[] = [];
@@ -283,7 +285,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       "! test -r /opt/ownbot/desktop-run/session/screen-targets",
       "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
       "python3 -I -c 'import errno, socket; s=socket.socket(); s.settimeout(1); assert s.connect_ex((\"127.0.0.1\", 9222)) == errno.ECONNREFUSED'",
-      'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
+      // gVisor's namespace jail shows a command only its own PID namespace, so the browser is not even listed.
+      runtime === "runsc" ? "! pgrep -u 1001 -f -- --remote-debugging-pipe"
+        : 'browser_pid=$(pgrep -o -u 1001 -f -- --remote-debugging-pipe) && ! readlink "/proc/$browser_pid/fd/3" && ! test -r "/proc/$browser_pid/mem"',
       // The shell can reach the broker, which refuses it without the signed desktop key.
       `test "$(curl -sS --noproxy '*' --max-time 2 --unix-socket '${DESKTOP_SOCKET}' -o /dev/null -w '%{http_code}' http://localhost/ready)" = 401`,
       "python3 -I -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/tmp/.X11-unix/X1\")' 2>&1 | grep -q PermissionError",
@@ -296,8 +300,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
     const output = await exec.text();
     expect(exec.status, output).toBe(200);
     expect(JSON.parse(output.trim().split("\n").at(-1)!), output).toMatchObject({ type: "exit", clean: true, code: 0 });
-    const usage = await docker("exec", names.container, "sh", "-ec",
-      "printf 'memory.current memory.peak memory.max (bytes)\\n'; cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.max; df -k /dev/shm /tmp");
+    const memory = computerCgroup(names.container, ["memory.current", "memory.peak", "memory.max"], runtime);
+    const usage = `memory.current memory.peak memory.max (bytes)\n${memory.join("\n")}\n${await docker("exec", names.container, "df", "-k", "/dev/shm", "/tmp")}`;
     expect(usage).toContain(String(DEFAULT_LIMITS.memoryBytes));
     expect(usage).toMatch(/262144[^\n]+\/dev\/shm/);
     process.stdout.write(`Sandbox Chromium + desktop resource sample:\n${usage}\n`);
@@ -367,11 +371,9 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
         "\x00test -t 0 && test -z \"$DISPLAY\" && test -z \"$XAUTHORITY\"",
         "! test -r /opt/ownbot/desktop-run/session/Xauthority",
         "! ls /var/lib/ownbot-desktop/chromium >/dev/null 2>&1",
-        "printf 'UID=%s GID=%s SIZE=%s DIR=%s SHELL=%s\\n' \"$(id -u)\" \"$(id -g)\" \"$(stty size)\" \"$PWD\" \"$$\"\n",
+        "printf 'UID=%s GID=%s SIZE=%s DIR=%s\\n' \"$(id -u)\" \"$(id -g)\" \"$(stty size)\" \"$PWD\"\n",
       ].join(" && ")));
-      const ready = /\rUID=1000 GID=1000 SIZE=33 91 DIR=\/workspace SHELL=(\d+)\r\n/;
-      await expect.poll(() => output).toMatch(ready);
-      const shellPid = ready.exec(output)![1]!;
+      await expect.poll(() => output).toMatch(/\rUID=1000 GID=1000 SIZE=33 91 DIR=\/workspace\r\n/);
       const busy = await requestGracefulStop("owner");
       expect(busy.status).toBe(409);
       expect(await busy.json()).toEqual({ error: "busy" });
@@ -382,7 +384,8 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       await expect.poll(() => terminalAudits).toEqual([
         { sessionId: claim.sessionId, action: "open" }, { sessionId: claim.sessionId, action: "close" },
       ]);
-      await expect.poll(() => docker("exec", names.container, "sh", "-c", 'test -d "/proc/$1" && echo alive || echo gone', "sh", shellPid)).toBe("gone");
+      // The jail may give the shell its own PID namespace, so find it by its command line.
+      await expect.poll(() => docker("exec", names.container, "sh", "-c", 'pgrep -fx "/bin/bash --noprofile --norc -i" >/dev/null && echo alive || echo gone')).toBe("gone");
       expect(await opensSocket(new URL(url))).toBe(false);
     } finally {
       socket.close();
@@ -417,6 +420,67 @@ describe.skipIf(!enabled)("Screen relay, browser egress and desktop isolation on
       await closed;
     } finally {
       socket.close();
+    }
+  });
+
+  test("a tmux server started in the owner's Terminal cannot run a bot command outside the jail", async () => {
+    const { url } = await service.terminal(scope);
+    const socket = new WebSocket(url, "binary");
+    socket.binaryType = "arraybuffer";
+    let output = "";
+    socket.addEventListener("message", ({ data }) => { output += Buffer.from(data as ArrayBuffer).toString(); });
+    const exec = async (command: string) => {
+      const authority = { ...scope, runId: randomUUID(), generation, fence: 2, operationId: randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 20_000 };
+      const response = await fetch(`http://${computer.endpoint.host}:${computer.endpoint.port}/exec`, {
+        method: "POST", headers: { authorization: `Bearer ${computer.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ command, timeoutMs: 8_000, authority, signature: signAuthority(computer.token, authority) }),
+      });
+      return (await response.text()).trim().split("\n").map((line) => JSON.parse(line) as { type: string; data?: string })
+        .filter((frame) => frame.type === "stdout").map((frame) => frame.data).join("");
+    };
+    try {
+      await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
+      socket.send(Buffer.from("\x00tmux new -d -s owner 'sleep 60' && echo owner-tmux-ready\n"));
+      await expect.poll(() => output, { timeout: 8_000 }).toContain("owner-tmux-ready");
+      // A tmux server the Terminal started must not run `run-shell` for a bot command.
+      await exec("for socket in /tmp/tmux-1000/* /run/*/tmux-1000/*; do [ -S \"$socket\" ] && tmux -S \"$socket\" run-shell 'ls /opt/ownbot/provider-home > /workspace/escaped 2>&1 && echo yes >> /workspace/escaped'; done; true");
+      expect(await exec("cat /workspace/escaped 2>/dev/null; rm -f /workspace/escaped; echo end")).toBe("end\n");
+      socket.send(Buffer.from("\x00tmux kill-server; exit\n"));
+      await once(socket, "close", { signal: AbortSignal.timeout(8_000) });
+    } finally {
+      socket.close();
+    }
+  });
+
+  test("the owner's Terminal is jailed like bot commands and keeps tmux after it closes", async () => {
+    const open = async () => {
+      const socket = new WebSocket((await service.terminal(scope)).url, "binary");
+      socket.binaryType = "arraybuffer";
+      const state = { output: "" };
+      socket.addEventListener("message", ({ data }) => { state.output += Buffer.from(data as ArrayBuffer).toString(); });
+      await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
+      return { socket, state };
+    };
+    const first = await open();
+    try {
+      // Unjailed, the computer user can list its own 0700 login directory.
+      first.socket.send(Buffer.from("\x00(ls -A /opt/ownbot/provider-home >/dev/null 2>&1 && test \"$(stat -c %a /opt/ownbot/provider-home)\" = 700) && echo readable=$((1 + 1)) || echo hidden=$((40 + 2))\n"));
+      await expect.poll(() => first.state.output, { timeout: 8_000 }).toMatch(/hidden=42|readable=2/);
+      expect(first.state.output).toContain("hidden=42");
+      // tmux attaches inside the Terminal, and the session outlives it.
+      first.socket.send(Buffer.from("\x00tmux new -d -s keep 'sleep 120' && script -qec 'tmux attach -t keep \\; detach-client' /dev/null >/dev/null && echo attach=$((1 + 1)); exit\n"));
+      await once(first.socket, "close", { signal: AbortSignal.timeout(8_000) });
+      expect(first.state.output).toContain("attach=2");
+    } finally {
+      first.socket.close();
+    }
+    const second = await open();
+    try {
+      second.socket.send(Buffer.from("\x00tmux ls; tmux kill-server; exit\n"));
+      await once(second.socket, "close", { signal: AbortSignal.timeout(8_000) });
+      expect(second.state.output).toContain("keep: 1 windows");
+    } finally {
+      second.socket.close();
     }
   });
 

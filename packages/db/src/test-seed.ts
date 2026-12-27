@@ -1,8 +1,8 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { Db } from "./client.ts";
 import { createBot } from "./repos/bots.ts";
 import { ensureDefaultPolicy } from "./repos/policy.ts";
-import { bots, users, type Bot } from "./schema.ts";
+import { bots, type Bot } from "./schema.ts";
 import { DEV_USER_EMAIL, DEV_USER_ID } from "./seed.ts";
 
 /**
@@ -34,7 +34,9 @@ export interface SeedDevUserOptions {
 export async function seedDevUser(db: Db, options: SeedDevUserOptions = {}): Promise<void> {
   const id = options.id ?? DEV_USER_ID;
   const email = options.email ?? DEV_USER_EMAIL;
-  await db.insert(users).values({ id, email }).onConflictDoNothing({ target: users.id });
+  // Name only id and email: upgrade tests seed a database migrated to an older schema, and a
+  // Drizzle insert lists every column of the current users table.
+  await db.execute(sql`insert into users (id, email) values (${id}, ${email}) on conflict (id) do nothing`);
   await seedBot(db, { userId: id });
   await ensureDefaultPolicy(db, { userId: id });
 }

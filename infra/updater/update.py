@@ -6,6 +6,7 @@
 from contextlib import contextmanager
 import fcntl
 import json
+import math
 from pathlib import Path
 import os
 import re
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / "infra/compose"))
 
 from deployment import DOCKER, HERE, HOSTNAME, PRODUCTION, UP, Compose, ProofArguments, ProofError, command, execute
 import release
+import rolling
 
 
 ENV = HERE / ".env"
@@ -95,10 +97,12 @@ def stack(computers):
     return Compose(PRODUCTION, ENV, computers=computers, env=TOOL_ENV)
 
 
-def rendered(target, manifest, computers):
+def rendered(target, manifest, computers, *, settings=None):
     config = json.loads(target.run("config", "--format", "json", failure="Invalid production Compose configuration."))
     services = config["services"]
     expected = {"api": "app", "worker": "app", "migrate": "app", "caddy": "edge"}
+    if "api-discovery" in services:
+        expected["api-discovery"] = "app"
     if computers:
         expected["supervisor"] = "supervisor"
         supervisor = services["supervisor"]["environment"]
@@ -112,6 +116,11 @@ def rendered(target, manifest, computers):
     host = services["caddy"]["environment"]["OWNBOT_HOST"]
     if not HOSTNAME.fullmatch(host):
         raise ProofError("Set a lowercase DNS hostname in OWNBOT_HOST.")
+    if ("api-discovery" in services and rolling.replica_count(services, "api") > 1
+            and services["api"]["environment"].get("ARTIFACT_STORE") != "s3"):
+        raise ProofError("OWNBOT_API_REPLICAS above one requires ARTIFACT_STORE=s3.")
+    if settings is not None:
+        settings.update(services)
     return host
 
 
@@ -177,6 +186,10 @@ def start(manifest, computers):
     host = rendered(target, manifest, computers)
     # The migrate service is a required dependency of the API and worker.
     target.run(*UP, "--wait-timeout", "240", "--remove-orphans", failure="Compose migration or startup failed.")
+    smoke(host, computers)
+
+
+def smoke(host, computers):
     options = ("--computers",) if computers else ()
     command((sys.executable, "-B", str(HERE / "production-smoke.py"), "--live", *options, "--timeout", "60", host),
             "Live production smoke check failed. Inspect Compose service health and HTTPS.", env=TOOL_ENV, timeout=300)
@@ -195,7 +208,7 @@ def checkpoint(current, computers, drain_owner):
         directory.rename(RECOVERY)
 
 
-def rollback(*, clear_drain=True):
+def rollback(*, clear_drain=True, restart=True):
     if not RECOVERY.is_dir():
         raise ProofError("No interrupted update is available to roll back.")
     previous = release.Manifest.parse((RECOVERY / release.ASSET).read_text())
@@ -206,7 +219,8 @@ def rollback(*, clear_drain=True):
         git("switch", "--quiet", "--detach", "--no-overwrite-ignore", previous.commit)
         atomic_write(ENV, (RECOVERY / ".env").read_text())
         atomic_write(MANIFEST, previous.text)
-        start(previous, computers)
+        if restart:
+            start(previous, computers)
     finally:
         if owner:
             end_update_drain(stack(computers), owner)
@@ -270,21 +284,27 @@ def apply(current, candidate, *, now=False, scheduled=False):
         raise ProofError("Use a clean checkout matching the current release manifest.")
     computers = has_computers()
     target = stack(computers)
-    rendered(target, current, computers)
+    services = {}
+    rendered(target, current, computers, settings=services)
     require_cached_release(target, current, computers)
     pins = replace_pins(ENV.read_text(), candidate)
     verify_checkout(candidate)
     # Download first: a failed pull must not quiesce the running release for a backup.
     pull_images(candidate, computers)
+    if rolling.supports_rolling(services):
+        rolling.preflight(target, services)
+        pre_update_backup()
+        switch_release(current, candidate, computers, pins, None, rolling_from=services)
+        print(f"OwnBot updated to {candidate.version}.")
+        return
+
     owner = str(uuid4())
     cleanup_drain = True
     try:
         proceed, cleanup_drain = wait_for_runs(target, owner, now=now, scheduled=scheduled)
         if not proceed:
             return
-        command(("bash", str(ROOT / "apps/server/production/backup.sh"), "--quiesce"),
-                "Pre-update backup failed. Inspect the deployment backup destination and settings.",
-                env={**TOOL_ENV, **BACKUP_ENV, "DOCKER_HOST": DOCKER[2], "OWNBOT_PRE_UPDATE_BACKUP": "1"}, timeout=3600)
+        pre_update_backup("--quiesce")
         switch_release(current, candidate, computers, pins, owner if cleanup_drain else None)
     finally:
         if cleanup_drain:
@@ -293,24 +313,61 @@ def apply(current, candidate, *, now=False, scheduled=False):
     print(f"OwnBot updated to {candidate.version}.")
 
 
-def switch_release(current, candidate, computers, pins, drain_owner):
+def pre_update_backup(*options):
+    command(("bash", str(ROOT / "apps/server/production/backup.sh"), *options),
+            "Pre-update backup failed. Inspect the deployment backup destination and settings.",
+            env={**TOOL_ENV, **BACKUP_ENV, "DOCKER_HOST": DOCKER[2], "OWNBOT_PRE_UPDATE_BACKUP": "1"}, timeout=3600)
+
+
+def update_computer_services(target, services):
+    gateway = docker("container", "ls", "--quiet", "--filter", f"label=com.docker.compose.project={PRODUCTION}",
+                     "--filter", "label=com.docker.compose.service=model-gateway",
+                     failure="Could not inspect the model gateway.")
+    singletons = ("supervisor", "model-gateway") if gateway else ("supervisor",)
+    owner = str(uuid4())
+    duration_ms = int(services["worker"]["environment"].get("RUN_MAX_DURATION_MS") or 14_400_000)
+    wait = min(999_999, math.ceil(duration_ms / 1000) + 120)
+    try:
+        result = drain_command(target, ("exec", "-T"), "begin", "--owner", owner, "--reason", "update",
+                               "--wait", str(wait), timeout=wait + 60)
+        if result != 0:
+            raise ProofError("Could not drain active runs before restarting the computer services.")
+        target.run(*UP, "--no-deps", "--wait-timeout", "240", *singletons,
+                   failure="Could not update the computer services.")
+    finally:
+        end_update_drain(target, owner)
+
+
+def switch_release(current, candidate, computers, pins, drain_owner, *, rolling_from=None):
     with exclusive(BACKUP_LOCK):
         checkpoint(current, computers, drain_owner)
+        restart = False
         try:
             git("switch", "--quiet", "--detach", "--no-overwrite-ignore", candidate.commit)
             atomic_write(ENV, pins)
             target = stack(computers)
-            rendered(target, candidate, computers)
-            target.run("pull", "--policy", "missing", "postgres", failure="Could not pull pinned Postgres.", timeout=900)
-            services = (*APP_SERVICES, "supervisor") if computers else APP_SERVICES
-            target.run("stop", *services, failure="Could not stop the old application services.")
-            start(candidate, computers)
+            services = {}
+            host = rendered(target, candidate, computers, settings=services)
+            if rolling_from:
+                rolling.validate_switch(target, rolling_from, services)
+                restart = True
+                rolling.switch(target, services)
+                if computers:
+                    update_computer_services(target, services)
+                rolling.update_edge(target)
+                smoke(host, computers)
+            else:
+                target.run("pull", "--policy", "missing", "postgres", failure="Could not pull pinned Postgres.", timeout=900)
+                restart = True
+                stop = (*APP_SERVICES, "supervisor") if computers else APP_SERVICES
+                target.run("stop", *stop, failure="Could not stop the old application services.")
+                start(candidate, computers)
             atomic_write(MANIFEST, candidate.text)
         except (ProofError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt) as error:
             if isinstance(error, ProofError):
                 print(str(error), file=sys.stderr)
             try:
-                rollback(clear_drain=False)
+                rollback(clear_drain=False, restart=restart)
             except (ProofError, OSError, ValueError, KeyError, TypeError, KeyboardInterrupt):
                 raise ProofError("Update and rollback failed. The recovery checkpoint and pre-update backup are available.") from None
             raise ProofError("Update failed. The previous release manifest and stack were restored.") from None

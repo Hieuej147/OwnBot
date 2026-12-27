@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { pageShell, readShellMessage, tellPage } from "./page-shell";
+import { drawPagePreview, previewShell, pageShell, readShellMessage, tellPage } from "./page-shell";
 
 const keys = { token: "token-1", media: "media-1", bridge: "bridge-1" };
 const build = (html: string, remoteFiles = false) => pageShell({ html, remoteFiles, scheme: "dark", themeCss: ":root{}", media: undefined, withCustom: false, keys });
@@ -36,4 +36,14 @@ test("the shell takes the app's color scheme so its page frame gets no opaque ba
   const shell = build("<p>Page</p>");
   expect(shell).toContain(":root{color-scheme:dark}");
   expect(shell).not.toContain("light dark");
+});
+
+test("updates a static sandboxed preview without installing the page bridge", () => {
+  expect(previewShell.html).toContain('<iframe sandbox=""');
+  expect(previewShell.html).not.toContain("ReactNativeWebView");
+  const update = drawPagePreview("<h1>Draft chart</h1>", false, ":root{}");
+  expect(update).toContain("Draft chart");
+  expect(update).toContain("connect-src 'none'");
+  expect(update).not.toContain("suggestReply");
+  expect(update).not.toContain("allow-scripts");
 });

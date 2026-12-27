@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconDots } from "@tabler/icons-react";
 import { mayManageHostRole, type Person, type UserRole } from "@ownbot/contracts";
 import { ApiError, listPeople, restorePerson, revokePerson, setPersonRole } from "../../lib/people/management";
+import { AllMembersWebAccess } from "./member-web-access";
 import { PersonAccessSection } from "./host-membership-section";
 import { InvitationsSection } from "./invitations-section";
 import { MemberProvidersSection } from "./member-providers-section";
@@ -53,7 +54,7 @@ export default function PeopleSection({ selfId, role = "admin" }: { selfId: stri
   return (
     <div className="space-y-6">
       <InvitationsSection owner={role === "owner"} />
-      {role === "owner" && <MemberProvidersSection />}
+      {role === "owner" && <><MemberProvidersSection /><AllMembersWebAccess /></>}
       <SettingsGroup title="People" label="People">
         {people.data ? (
           <ul className="divide-y divide-border" aria-label="People">
@@ -85,7 +86,7 @@ function PersonRow({ person, self, role, busy, onChange }: { person: Person; sel
   const label = person.name ?? person.email;
   const manageable = !self && person.role !== null && mayManageHostRole(role, person.role);
   return (
-    <li className="flex items-center gap-3 px-4 py-3">
+    <li className="flex items-start gap-3 px-4 py-3">
       <Initial text={label} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
@@ -100,8 +101,8 @@ function PersonRow({ person, self, role, busy, onChange }: { person: Person; sel
           {person.name ? `${person.email} · ` : ""}
           {person.lastSignedInAt ? `Last sign-in ${formatWhen(person.lastSignedInAt)}` : "Never signed in"}
         </p>
+        {manageable && <div className="pt-2"><PersonAccessSection person={person} owner={role === "owner"} /></div>}
       </div>
-      {manageable && <PersonAccessSection person={person} owner={role === "owner"} />}
       {manageable ? (
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={`Actions for ${label}`} disabled={busy} />}><IconDots /></DropdownMenuTrigger>

@@ -18,7 +18,8 @@ test("a member's streamed run becomes one draft per frame with its text and late
   ]), new AbortController().signal, (draft) => drafts.push(draft), (flush) => { frames.push(flush); return () => undefined; });
   expect(frames).toHaveLength(1);
   frames[0]!();
-  expect(drafts).toEqual([{ text: "Đang viết", step: null, plan: { steps: [{ title: "Viết", status: "in_progress" }] }, finished: false }]);
+  expect(drafts).toEqual([{ text: "Đang viết", plan: { steps: [{ title: "Viết", status: "in_progress" }] },
+    status: { motion: "working", label: "Working" }, visible: true, finished: false }]);
 });
 
 test("a stopped stream publishes nothing more", async () => {

@@ -229,6 +229,7 @@ export default function AvatarStudio({ bot, motion, onChange }: AvatarStudioProp
                     </th>
                     <td className="py-1.5 text-right font-semibold">
                       {row.motion}
+                      <span className="block font-normal text-muted-foreground">{row.where}</span>
                       {!row.live && <span className="block font-normal text-muted-foreground">preview only</span>}
                     </td>
                   </tr>

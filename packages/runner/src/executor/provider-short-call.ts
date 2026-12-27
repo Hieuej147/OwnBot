@@ -1,12 +1,15 @@
 import type { ActionGateway, ProviderSessionFactory } from "@ownbot/adapter-kit";
-import { hasSharedCliAccess } from "@ownbot/db";
-import { redactCliOutput, supportsSharedProvider, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
+import { getAccessibleBot, getProviderAccount } from "@ownbot/db";
+import { redactCliOutput, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
 import type { RunExecutorDeps } from "./run-executor.ts";
 import type { CompleteInput } from "./agent-runtime.ts";
 import { governedProviderLaunch } from "./cli-permissions.ts";
 import type { CliRunAccess } from "./cli-runtime.ts";
+import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
+import { modelGatewayEnabled } from "./model-gateway.ts";
+import { resolveProviderAccess } from "./provider-access.ts";
 
 export interface ProviderShortCallInput extends CompleteInput {
   userId: string;
@@ -40,6 +43,7 @@ export async function runProviderPrompt(
     model: input.modelId,
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     noTools: true,
+    nativeTools: "ownbot_only",
     tools: {
       list: [],
       call: async () => ({ text: "Tools are disabled.", error: true }),
@@ -76,8 +80,17 @@ export function createProviderShortCall(
   return async (input) => {
     const { provider } = input;
     const start = provider ? sessions[provider] : undefined;
-    if (!provider || !start || !deps.cliSandbox || (!await deps.cliOwner?.(input.userId)
-      && !(input.allowSharedReview && supportsSharedProvider(provider) && await hasSharedCliAccess(deps.db, input)))) {
+    if (!provider || !start || !deps.cliSandbox) throw new Error("No CLI provider is available for this short call.");
+    const bot = await getAccessibleBot(deps.db, input);
+    const access = bot && !bot.archivedAt && bot.provider === provider ? await resolveProviderAccess(deps, input.userId, provider, {
+      botId: input.botId, restricted: bot.memberPrivate || bot.memberEdited, workspacePrivate: bot.memberPrivate,
+    }) : "unavailable";
+    const shared = access === "shared";
+    const account = access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: input.userId, provider }) : undefined;
+    const ownSignIn = account?.state === "ready" ? account.revision : undefined;
+    const modelGateway = shared ? "shared" as const
+      : access === "host" && modelGatewayEnabled() && OwnerSubscriptionProviderSchema.safeParse(provider).success ? "auto" as const : undefined;
+    if (access !== "host" && !ownSignIn && !(shared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
       throw new Error("No CLI provider is available for this short call.");
     }
     const timeout = AbortSignal.timeout(input.timeoutMs ?? SHORT_CALL_TIMEOUT_MS);
@@ -96,13 +109,15 @@ export function createProviderShortCall(
         });
       },
     };
-    const access = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider },
+    const launch = governedProviderLaunch({ scope: input, gateway, sandbox: { lifecycle: deps.cliSandbox, provider, ownSignIn,
+      hostAccount: access === "host" && !modelGateway, ...(modelGateway ? { modelGateway } : {}) },
+      ...(modelGateway ? { modelGatewayProbe: true } : {}),
       // A helper call gives way: it never takes the slot kept for chat and never waits for one.
       lane: "background", waitMs: 0 });
     try {
-      return await runProviderPrompt(start, access.launch, input, provider, signal);
+      return await runProviderPrompt(start, launch.launch, input, provider, signal);
     } finally {
-      await access.drain?.();
+      await launch.drain?.();
     }
   };
 }

@@ -1,7 +1,7 @@
 import { EventType, FunctionMiddleware, HttpAgent } from "@ag-ui/client";
 import { catchError, filter, from, map, mergeMap, switchMap, tap, finalize, throwError } from "rxjs";
 import { apiFetch } from "../../api/client.js";
-import { agentRunPath, clearProviderRetry, noteProviderRetryFrame, createSnapshotNormalizer, omitChatAttachmentMetadata } from "@ownbot/client-core";
+import { agentRunPath, clearProviderRetry, clearRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, createSnapshotNormalizer, omitChatAttachmentMetadata } from "@ownbot/client-core";
 import { noteToolResult } from "./live-tool-errors.js";
 import { clearLiveReasoning, createReasoningVisibilityNormalizer, noteReasoningFrame } from "@ownbot/client-core";
 import { clearActiveRun, setActiveRun } from "./active-run.js";
@@ -56,6 +56,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
             ![A2UI_DISPLAY_ACTIVITY, A2UI_ACTIVITY, A2UI_PREVIEW_ACTIVITY].includes(message.activityType)).map(omitChatAttachmentMetadata);
           const last = input.messages.at(-1);
           sent = { threadId, runId, userMessageId: last?.role === "user" ? last.id : undefined };
+          clearRunCompletion(threadId);
           setActiveRun(threadId, runId);
           const normalize = createSnapshotNormalizer(input.messages);
           const visibleReasoning = createReasoningVisibilityNormalizer();
@@ -64,6 +65,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
             tap((event) => {
               admitted = true;
               noteProviderRetryFrame(threadId, runId, event);
+              noteRunCompletionFrame(threadId, runId, event);
               terminal ||= event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR;
               if (event.type === EventType.RUN_ERROR && event.code !== "cancelled") onRunFailure?.(runId);
             }),
@@ -83,6 +85,7 @@ export function createBotAgent({ botId, resolveThreadId, onRunStart, onRunEnd, o
             }),
             finalize(() => {
               clearProviderRetry(threadId, runId);
+              releaseRunCompletion(threadId, runId);
               clearActiveRun(threadId, runId);
               // The run's reasoning flags are kept while its live parts may still be read: every
               // ended run is reloaded from history (which carries them) before they are forgotten.

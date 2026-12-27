@@ -2,7 +2,7 @@ import { ComposerPrimitive, useAuiState, type ThreadRuntime } from "@assistant-u
 import { EnqueueChatMessageSchema, type PendingChatQueueItem, type ThreadRecord } from "@ownbot/contracts";
 import { preparedChatAttachments } from "@ownbot/client-core";
 import { uuid } from "expo";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { Pressable, Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
@@ -21,10 +21,11 @@ import { QueuedChatMessages } from "./queued-chat-messages";
 
 const button = "size-11 items-center justify-center rounded-full bg-primary active:opacity-80 disabled:opacity-40";
 
-export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, stop, foreground, queue, onSend }: {
+export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, stop, foreground, queue, onSend, approvalLink }: {
   thread: ThreadRecord; runtime: ThreadRuntime; ready: boolean; historyVersion: number; canStop: boolean; stop: () => void;
   foreground?: AbortSignal; queue?: readonly PendingChatQueueItem[];
   onSend: () => void;
+  approvalLink?: Ref<(id: string) => void>;
 }) {
   const composer = runtime.composer;
   const running = useAuiState((state) => state.thread.isRunning);
@@ -122,7 +123,7 @@ export function ChatComposer({ thread, runtime, ready, historyVersion, canStop, 
   }
 
   return <View className="shrink gap-2 bg-background px-3 pb-3 pt-1.5">
-    <PendingAnswers key={thread.id} thread={thread} {...pending} running={running} ready={ready} historyVersion={historyVersion} />
+    <PendingAnswers key={thread.id} ref={approvalLink} thread={thread} {...pending} running={running} ready={ready} historyVersion={historyVersion} />
     {voice && dictation && <DictationStatus dictation={dictation} />}
     {queue?.length ? <QueuedChatMessages threadId={thread.id} queue={queue} foreground={foreground} /> : null}
     <ComposerFiles draft={uploads} disabled={!foreground || sending} />

@@ -1,11 +1,12 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { createSchedule, createThread, getRunForThreadUser, getThreadForUser, insertPolicyRule, listScheduleFires, loadEventTailSnapshot, loadMessages, loadThreadEvents, messagingInbound, offerDueSchedule } from "@ownbot/db";
+import { createSchedule, createThread, getAccessibleBot, getRunForThreadUser, getThreadForUser, insertPolicyRule, listScheduleFires, loadEventTailSnapshot, loadMessages, loadThreadEvents, messagingInbound, nudgeInteractiveRun, offerDueSchedule, runs } from "@ownbot/db";
+import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { createEventTail } from "@ownbot/runner/services/event-tail.ts";
 import { nextRoutineRun } from "@ownbot/runner/services/schedule-timing.ts";
 import { type ScratchDatabase, createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
@@ -49,6 +50,8 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("production API and two wor
   let requests: unknown[];
   let release: ReturnType<typeof gate>;
   let entered: ReturnType<typeof gate>;
+  let providerCount: number;
+  let providersEntered: ReturnType<typeof gate>;
   let mode: "text" | "reasoning" | "approval" | "catalog";
   let stopProvider: () => Promise<void>;
   const children: ChildProcess[] = [];
@@ -94,11 +97,11 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("production API and two wor
   }
   const startWorkers = () => Promise.all([processFor("worker"), processFor("worker")]);
   // The signed-in browser: its session cookie and origin on every API call (not on signed ingress).
-  const call = (url: string, init: RequestInit = {}) => fetch(url, { ...init, headers: { ...asUser(userId), ...(init.headers as Record<string, string> | undefined) } });
-  const submit = (runId: string, resume?: unknown[]) => call(`${origin}/api/agents/${botId}/runs`, {
+  const call = (url: string, init: RequestInit = {}, actor = userId) => fetch(url, { ...init, headers: { ...asUser(actor), ...(init.headers as Record<string, string> | undefined) } });
+  const submit = (runId: string, resume?: unknown[], target = { userId, botId, threadId }) => call(`${origin}/api/agents/${target.botId}/runs`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: runBody({ threadId, runId, messages: resume ? [] : [{ id: crypto.randomUUID(), role: "user", content: "Hello" }], resume }),
-  });
+    body: runBody({ threadId: target.threadId, runId, messages: resume ? [] : [{ id: crypto.randomUUID(), role: "user", content: "Hello" }], resume }),
+  }, target.userId);
 
   beforeEach(async () => {
     scratch = await createScratchDatabase(); await migrate(scratch.handle.db, { migrationsFolder });
@@ -106,6 +109,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("production API and two wor
     const bot = await seedBot(scratch.handle.db, { userId }); botId = bot.id;
     threadId = (await createThread(scratch.handle.db, { userId, botId })).id;
     requests = []; release = gate(); entered = gate(); mode = "text";
+    providerCount = 1; providersEntered = gate();
     const server = createServer(async (req, res) => {
       if (req.method === "GET") {
         await release.promise;
@@ -116,6 +120,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("production API and two wor
       for await (const chunk of req) body += String(chunk);
       requests.push(JSON.parse(body));
       entered.open();
+      if (requests.length === providerCount) providersEntered.open();
       const first = requests.length === 1;
       const reply = { kind: "stream", chunks: ["hello", " world"] };
       const tool = mode === "approval"
@@ -136,6 +141,136 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("production API and two wor
     release?.open();
     await Promise.all(children.splice(0).map(stop));
     await stopProvider?.(); await messagingEmulator?.close(); messagingEmulator = undefined; await scratch?.drop();
+  });
+
+  test("the tenth legacy Graphile turn waits while all nine slots hold provider streams", async () => {
+    const db = scratch.handle.db;
+    const bot = (await getAccessibleBot(db, { userId, botId }))!;
+    const turns = await Promise.all(Array.from({ length: 10 }, async () => {
+      const thread = await createThread(db, { userId, botId });
+      const runId = crypto.randomUUID();
+      await admitRun(db, { actorId: userId, bot, thread, runId, userMessages: [{ id: crypto.randomUUID(), text: "Hello" }] });
+      return { userId, threadId: thread.id, runId };
+    }));
+    providerCount = 9;
+    await processFor("worker", { ROUTINE_MAX_CONCURRENT: "9" });
+    await providersEntered.promise;
+    const runs = await Promise.all(turns.map((turn) => getRunForThreadUser(db, turn)));
+    expect(runs.filter((run) => run?.status === "running")).toHaveLength(9);
+    expect(runs.filter((run) => run?.status === "queued")).toHaveLength(1);
+    providersEntered = gate(); providerCount = 10;
+    release.open();
+    await providersEntered.promise;
+  });
+
+  test("50 chat turns reach the fake provider before any streams are released", async () => {
+    providerCount = 50;
+    const db = scratch.handle.db;
+    const members = await Promise.all(Array.from({ length: 10 }, async () => {
+      const actor = await seedActor(db);
+      const bot = await seedBot(db, { userId: actor });
+      return { userId: actor, botId: bot.id };
+    }));
+    const turns = (await Promise.all(members.map(async (member) =>
+      Promise.all(Array.from({ length: 5 }, async () => {
+        const thread = await createThread(db, member);
+        return { ...member, threadId: thread.id, runId: crypto.randomUUID() };
+      }))))).flat();
+    await processFor("worker", { ROUTINE_MAX_CONCURRENT: "9" });
+    const responses = await Promise.all(turns.map((turn) => submit(turn.runId, undefined, turn)));
+    const streams = responses.map(collect);
+    try {
+      expect(responses.every((response) => response.status === 200)).toBe(true);
+      await providersEntered.promise;
+      const stored = await Promise.all(turns.map((turn) => getRunForThreadUser(db, turn)));
+      expect(stored.every((run) => run?.status === "running" && run.directDispatch)).toBe(true);
+    } finally { release.open(); }
+    for (const streamed of await Promise.all(streams)) {
+      expect(streamed).toEqual(expect.arrayContaining([expect.objectContaining({ event: expect.objectContaining({ type: "RUN_FINISHED" }) })]));
+    }
+  }, 45_000);
+
+  test("duplicate nudges across two workers start one provider and write one terminal", async () => {
+    await startWorkers();
+    const turn = scope(crypto.randomUUID());
+    const stream = await submit(turn.runId);
+    const nudge = () => nudgeInteractiveRun(scratch.handle.db, turn);
+    await Promise.all([nudge(), nudge(), nudge()]);
+    await entered.promise;
+    await Promise.all([nudge(), nudge()]);
+    release.open();
+    expect((await collect(stream)).at(-1)?.event.type).toBe("RUN_FINISHED");
+    const events = await loadThreadEvents(scratch.handle.db, turn);
+    expect(events.filter((event) => event.type === "RUN_STARTED")).toHaveLength(1);
+    expect(events.filter((event) => event.type === "RUN_FINISHED" || event.type === "RUN_ERROR").map(({ type }) => type)).toEqual(["RUN_FINISHED"]);
+    expect(requests).toHaveLength(1);
+    expect(await getRunForThreadUser(scratch.handle.db, turn)).toMatchObject({ leaseFence: 1 });
+  });
+
+  test("a queued stop settles while two workers share a full interactive allowance", async () => {
+    const settings = { RUN_MAX_INTERACTIVE: "1" };
+    await Promise.all([processFor("worker", settings), processFor("worker", settings)]);
+    const running = await submit(crypto.randomUUID());
+    await entered.promise;
+    const blocked = { userId, botId, threadId: (await createThread(scratch.handle.db, { userId, botId })).id };
+    const runId = crypto.randomUUID();
+    const queued = await submit(runId, undefined, blocked);
+    expect(await getRunForThreadUser(scratch.handle.db, { ...blocked, runId })).toMatchObject({ status: "queued" });
+    try {
+      expect((await call(`${origin}/api/threads/${blocked.threadId}/runs/${runId}/stop`, { method: "POST" })).status).toBe(202);
+      expect((await collect(queued)).at(-1)?.event).toMatchObject({ type: "RUN_ERROR", code: "cancelled" });
+      expect(requests).toHaveLength(1);
+    } finally { release.open(); }
+    expect((await collect(running)).at(-1)?.event.type).toBe("RUN_FINISHED");
+  });
+
+  async function killAndExpire(child: ChildProcess, runId: string) {
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    expect(await exited).toEqual([null, "SIGKILL"]);
+    await scratch.handle.db.update(runs).set({ leaseUntil: new Date(0) })
+      .where(and(eq(runs.threadId, threadId), eq(runs.id, runId)));
+  }
+
+  test("a killed claimant is replaced after lease expiry without duplicating admitted history", async () => {
+    const turn = scope(crypto.randomUUID());
+    const stream = await submit(turn.runId);
+    const child = fork(fileURLToPath(new URL("../fixtures/interactive-claim-worker.ts", import.meta.url)), [JSON.stringify(turn)], {
+      cwd: root, execArgv: ["--import", "tsx"], env: { PATH: process.env.PATH, DATABASE_URL: scratch.url },
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    children.push(child);
+    expect(await Promise.race([
+      once(child, "message").then(([lease]) => lease),
+      once(child, "exit").then(() => { throw new Error("Claim worker exited before its barrier"); }),
+    ])).toMatchObject({ ...turn, fence: 1 });
+    await killAndExpire(child, turn.runId);
+    release.open();
+    await processFor("worker");
+    expect((await collect(stream)).at(-1)?.event.type).toBe("RUN_FINISHED");
+    expect(await getRunForThreadUser(scratch.handle.db, turn)).toMatchObject({ status: "completed", leaseFence: 2 });
+    const events = await loadThreadEvents(scratch.handle.db, turn);
+    expect(events.filter(({ type }) => type === "RUN_STARTED" || type === "RUN_FINISHED" || type === "RUN_ERROR").map(({ type }) => type))
+      .toEqual(["RUN_STARTED", "RUN_FINISHED"]);
+    expect(requests).toHaveLength(1);
+  });
+
+  test("a killed worker that performed an effect is settled once without replay", async () => {
+    mode = "approval";
+    providerCount = 2;
+    await insertPolicyRule(scratch.handle.db, { userId, botId, effect: "allow", match: { tools: ["rename_thread"] } });
+    const { child } = await processFor("worker");
+    const turn = scope(crypto.randomUUID());
+    const stream = await submit(turn.runId);
+    await providersEntered.promise;
+    await killAndExpire(child, turn.runId);
+    await startWorkers();
+    expect((await collect(stream)).at(-1)?.event).toMatchObject({ type: "RUN_ERROR", code: "interrupted" });
+    const events = await loadThreadEvents(scratch.handle.db, turn);
+    expect(events.filter(({ type }) => type === "RUN_FINISHED" || type === "RUN_ERROR").map(({ type }) => type)).toEqual(["RUN_ERROR"]);
+    expect(events.filter(({ type }) => type === "TOOL_CALL_RESULT")).toHaveLength(1);
+    expect(await getThreadForUser(scratch.handle.db, turn)).toMatchObject({ title: "Approved title" });
+    expect(requests).toHaveLength(2);
   });
 
   test("admission survives without a worker and two workers execute it only once", async () => {

@@ -26,6 +26,7 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
   const tools = new Map<string, ToolCallMessagePart>();
   const reasoning = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number }>();
   const textIndices = new Map<string, number>();
+  const openText = new Map<string, Map<string, number>>();
   const surfaces = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number; revision: number }>();
   const transientParts = new Set<ThreadAssistantMessagePart>();
   const activityParts = new Map<string, { parts: ThreadAssistantMessagePart[]; index: number; content: SandboxCommandActivity }>();
@@ -60,12 +61,22 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
           providerMetadata: { ...part.providerMetadata, ownbot: { truncated: meta?.truncated === true, interrupted: meta?.interrupted === true } } };
         break;
       }
-      case EventType.TEXT_MESSAGE_START:
+      case EventType.TEXT_MESSAGE_START: {
+        textIndices.delete(scope);
+        if (id === undefined) break;
+        // Match live rendering: an open text message keeps its place across intervening tool frames.
+        const positions = openText.get(scope) ?? new Map<string, number>();
+        openText.set(scope, positions);
+        positions.set(id, parts.length);
+        parts.push({ type: "text", text: "" });
+        break;
+      }
       case EventType.TEXT_MESSAGE_END:
+        if (id !== undefined) openText.get(scope)?.delete(id);
         textIndices.delete(scope);
         break;
       case EventType.TEXT_MESSAGE_CONTENT: {
-        let index = textIndices.get(scope);
+        let index = (id === undefined ? undefined : openText.get(scope)?.get(id)) ?? textIndices.get(scope);
         if (index === undefined) { index = parts.length; textIndices.set(scope, index); parts.push({ type: "text", text: "" }); }
         const part = parts[index];
         if (part?.type === "text" && typeof data.delta === "string") parts[index] = { type: "text", text: part.text + data.delta };
@@ -177,6 +188,7 @@ export function foldResumeEvents(events: readonly BaseEvent[]): ChatModelRunResu
     }
   }
   const materialize = (scope: string, seen: ReadonlySet<string>): ThreadAssistantMessagePart[] => partsOf(scope)
+    .filter((part) => part.type !== "text" || part.text !== "")
     .filter((part) => !transientParts.has(part) || (!status && part.type === "data" && objectValue(part.data)?.status !== "removed"))
     .map((part) => {
     if (part.type === "reasoning") return { ...part, text: visibleReasoningText(part.text) };

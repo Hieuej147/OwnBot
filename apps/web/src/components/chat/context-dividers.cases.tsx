@@ -27,7 +27,7 @@ vi.mock("./message", () => ({ default: () => {
   const id = useAuiState((state) => state.message.id);
   return <p>{id}</p>;
 } }));
-vi.mock("./tool-card", () => ({ TurnStepsProvider: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("./tool-card", () => ({ TranscriptPartsProvider: ({ children }: { children: React.ReactNode }) => children }));
 
 const message = { id: "Earlier message", role: "user" as const, content: "Earlier message", parentId: null, createdAt: at, reactions: [] };
 const current = rowToThreadMessage({ id: "Current message", role: "user", content: "Current message", createdAt: new Date(at) });
@@ -43,7 +43,27 @@ let mounted: Mounted | undefined;
 afterEach(() => { mounted?.unmount(); currentHistory.mockReturnValue(history); earlier.mockReset(); client.clear(); });
 
 test("shows one dated reset divider and reveals earlier messages above it on demand", async () => {
-  earlier.mockImplementation((_thread, _reset, _target, enabled) => ({ data: enabled ? { ...history, messages: [message], headId: message.id } : undefined }));
+  const first = { ...message, createdAt: "2026-11-10T00:00:00.000Z" };
+  const last = { ...message, id: "Last earlier message", parentId: first.id };
+  const createdAt = "2026-11-10T12:00:00.000Z";
+  const deliveryId = crypto.randomUUID();
+  const earlierHistory: ThreadHistoryResponse = {
+    ...history, messages: [first, last], headId: last.id,
+    mailbox: [{
+      deliveryId, createdAt, senderBotId: crypto.randomUUID(), senderName: "Ledger",
+      recipientBotId: crypto.randomUUID(), recipientName: "Reviewer", direction: "outbound",
+      status: "queued", progress: "asked", expectsReply: false, text: "Check the totals", discardReason: null,
+    }],
+    skillLearning: { canSave: true, questions: [{
+      id: crypto.randomUUID(), kind: "create", status: "saved", createdAt,
+      draft: {
+        name: "weekly-report", description: "Prepare the weekly report", whenToUse: "On reporting day",
+        steps: ["Verify dates"], checks: [], askFirst: [],
+        source: { threadId: crypto.randomUUID(), turnIds: [crypto.randomUUID()] },
+      },
+    }] },
+  };
+  earlier.mockImplementation((_thread, _reset, _target, enabled) => ({ data: enabled ? earlierHistory : undefined }));
   mounted = await mount(<Timeline />);
   const divider = mounted.container.querySelector('[aria-label="Context cleared"]');
   expect(divider?.querySelector("time")?.dateTime).toBe(at);
@@ -51,7 +71,9 @@ test("shows one dated reset divider and reveals earlier messages above it on dem
   expect(earlier).toHaveBeenLastCalledWith("thread", 7, undefined, false);
   await click(button(mounted.container, "Show earlier messages"));
   expect(earlier).toHaveBeenLastCalledWith("thread", 7, undefined, true);
-  expect(mounted.container.textContent).toMatch(/Earlier message.*Context cleared.*Current message/);
+  expect(mounted.container.textContent).toMatch(/Earlier message.*Skill created.*Bot messages \(1\).*Last earlier message.*Context cleared.*Current message/);
+  expect(mounted.container.querySelector(`[data-chat-delivery-id="${deliveryId}"]`)
+    ?.closest("[data-chat-message-id]")?.getAttribute("data-chat-message-id")).toBe(first.id);
   await click(button(mounted.container, "Hide earlier messages"));
   expect(earlier).toHaveBeenLastCalledWith("thread", 7, undefined, false);
   expect(mounted.container.textContent).not.toContain("Earlier message");

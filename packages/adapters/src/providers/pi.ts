@@ -1,4 +1,4 @@
-import { AgentStdioError, SandboxRequestError, AGENT_CLI_ARG_MAX_CHARS, CliSessionMissingError, contextCompacted, contextUsage, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory, type ThinkingLevel } from "@ownbot/adapter-kit";
+import { AgentStdioError, SandboxRequestError, AGENT_CLI_ARG_MAX_CHARS, CliSessionMissingError, OWNBOT_TOOL_NAMESPACES, contextCompacted, contextUsage, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory, type ThinkingLevel } from "@ownbot/adapter-kit";
 import { isOwnBotMcpTool, streamedRichUiTool } from "../provider-mcp.ts";
 import { jsonLines } from "./json-rpc.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
@@ -9,6 +9,7 @@ const EXTENSION = "/opt/ownbot/apps/agent-computer/src/pi-extension.ts";
 const PERMISSION_TITLE = "ownbot.permission";
 /** Pi's sessions of every bot, in the provider's home volume (one folder, so a file name is the id). */
 const SESSION_DIR = "/opt/ownbot/provider-home/.pi/ownbot-sessions";
+const MCP_TOOLS = OWNBOT_TOOL_NAMESPACES.map((name) => `mcp__${name}__*`).join(",");
 
 /** The id OwnBot saves for a Pi session file: its name without .jsonl, "." as ":" (ids have no dot). */
 export function piSessionId(file: string): string | undefined {
@@ -89,7 +90,7 @@ function piPeer(process: ProviderProcess, onEvent: (record: PiRecord) => void) {
 export function piSession(options: { provider?: string } = {}): ProviderSessionFactory {
   return async (start) => {
     const answers = permissionAnswers(false);
-    const model = start.model && options.provider && !start.model.includes("/") ? `${options.provider}/${start.model}` : start.model;
+    const model = start.model && options.provider && !start.model.startsWith(options.provider + "/") ? `${options.provider}/${start.model}` : start.model;
     const combined = [start.instructions, start.skillInstructions].filter(Boolean).join("\n\n");
     // Keep the bot's system prompt in argv and send an oversized skill catalog over RPC.
     const skillPrompt = combined.length > AGENT_CLI_ARG_MAX_CHARS ? start.skillInstructions : undefined;
@@ -97,7 +98,7 @@ export function piSession(options: { provider?: string } = {}): ProviderSessionF
     const launchArgs = [
       "--mode", "rpc", "--no-extensions", "--no-approve", "--extension", EXTENSION,
       ...(start.noTools ? ["--no-tools", "--no-session", "--no-mcp"]
-        : ["--extension", "builtin:mcp", "--session-dir", SESSION_DIR]),
+        : ["--extension", "builtin:mcp", "--session-dir", SESSION_DIR, ...(start.nativeTools === "ownbot_only" ? ["--tools", MCP_TOOLS] : [])]),
       ...(model ? ["--model", model] : []),
       ...(start.thinkingLevel ? ["--thinking", THINKING[start.thinkingLevel]] : []),
       ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
@@ -170,7 +171,7 @@ export function piSession(options: { provider?: string } = {}): ProviderSessionF
         case "extension_ui_request": {
           const id = typeof record.id === "string" ? record.id : undefined;
           if (!id || !["confirm", "select", "input", "editor"].includes(String(record.method))) break;
-          if (record.method !== "confirm" || record.title !== PERMISSION_TITLE) {
+          if (start.nativeTools === "ownbot_only" || record.method !== "confirm" || record.title !== PERMISSION_TITLE) {
             void peer.send({ type: "extension_ui_response", id, cancelled: true }).catch(() => {});
             break;
           }

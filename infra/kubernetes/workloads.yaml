@@ -1,0 +1,139 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ownbot-api
+  namespace: ownbot
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ownbot-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ownbot-api
+        ownbot.io/computer-client: "true"
+    spec:
+      serviceAccountName: ownbot-controller
+      containers:
+        - name: api
+          image: ownbot-app:configure
+          args: [node, apps/server/src/index.ts]
+          envFrom:
+            - configMapRef: {name: ownbot-config}
+            - secretRef: {name: ownbot-secrets}
+          env:
+            - {name: OWNBOT_API_BIND, value: "0.0.0.0"}
+          ports:
+            - {name: api, containerPort: 3000}
+            - {name: screen, containerPort: 4301}
+          readinessProbe:
+            httpGet: {path: /health, port: api}
+          volumeMounts:
+            - {name: gateway-ca, mountPath: /run/ownbot-gateway-ca, readOnly: true}
+      volumes:
+        - name: gateway-ca
+          configMap: {name: ownbot-gateway-ca, optional: true}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ownbot-api
+  namespace: ownbot
+spec:
+  selector:
+    app.kubernetes.io/name: ownbot-api
+  ports:
+    - {name: api, port: 3000, targetPort: api}
+    - {name: screen, port: 4301, targetPort: screen}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ownbot-worker
+  namespace: ownbot
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ownbot-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ownbot-worker
+        ownbot.io/computer-client: "true"
+    spec:
+      serviceAccountName: ownbot-controller
+      containers:
+        - name: worker
+          image: ownbot-app:configure
+          args: [node, apps/worker/src/index.ts]
+          envFrom:
+            - configMapRef: {name: ownbot-config}
+            - secretRef: {name: ownbot-secrets}
+          volumeMounts:
+            - {name: gateway-ca, mountPath: /run/ownbot-gateway-ca, readOnly: true}
+      volumes:
+        - name: gateway-ca
+          configMap: {name: ownbot-gateway-ca, optional: true}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ownbot-model-gateway
+  namespace: ownbot
+spec:
+  # Scale to one after provisioning its TLS keypair and owner credential mounts.
+  replicas: 0
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ownbot-model-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ownbot-model-gateway
+    spec:
+      serviceAccountName: ownbot-gateway
+      automountServiceAccountToken: false
+      containers:
+        - name: model-gateway
+          image: ownbot-app:configure
+          args: [node, apps/model-gateway/src/main.ts]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: ownbot-secrets, key: DATABASE_URL}
+            - name: MODEL_GATEWAY_KEY
+              valueFrom:
+                secretKeyRef: {name: ownbot-secrets, key: MODEL_GATEWAY_KEY}
+            - {name: MODEL_GATEWAY_ENABLED, value: "true"}
+            - {name: SANDBOX_DEPLOYMENT, value: ownbot}
+            - {name: MODEL_GATEWAY_URL, value: "https://ownbot-model-gateway.ownbot.svc:4443"}
+            - {name: MODEL_GATEWAY_CA_FILE, value: /run/ownbot-gateway-ca/ca.crt}
+          ports:
+            - {name: tls, containerPort: 4443}
+          readinessProbe:
+            tcpSocket: {port: tls}
+          volumeMounts:
+            - {name: tls, mountPath: /run/ownbot-gateway-tls, readOnly: true}
+            - {name: claude, mountPath: /credentials/claude}
+            - {name: codex, mountPath: /credentials/codex}
+      volumes:
+        - name: tls
+          secret: {secretName: ownbot-gateway-tls}
+        - name: claude
+          persistentVolumeClaim: {claimName: ownbot-gateway-claude}
+        - name: codex
+          persistentVolumeClaim: {claimName: ownbot-gateway-codex}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ownbot-model-gateway
+  namespace: ownbot
+spec:
+  selector:
+    app.kubernetes.io/name: ownbot-model-gateway
+  ports:
+    - {name: tls, port: 4443, targetPort: tls}

@@ -281,7 +281,8 @@ export function parseSandboxSettings(source: Record<string, string | undefined>)
   if (!/^[a-z0-9-]{1,24}$/.test(deployment)) throw new Error("SANDBOX_DEPLOYMENT must match [a-z0-9-]{1,24}");
   const computerMode = source.SANDBOX_COMPUTER_MODE?.trim() || "private";
   if (computerMode !== "private" && computerMode !== "team") throw new Error("SANDBOX_COMPUTER_MODE must be private or team");
-  return { ...readSandboxSettings(source), deployment, computerMode, cliLimit: parseComputerSessionLimit(source.SANDBOX_MAX_SESSIONS),
+  const sandbox = readSandboxSettings(source);
+  return { ...sandbox, deployment, computerMode, cliLimit: parseComputerSessionLimit(source.SANDBOX_MAX_SESSIONS),
     idleMs: parseSandboxIdleMs(source.SANDBOX_IDLE_MINUTES),
     egressCeiling: parseEgressCeiling(source.SANDBOX_EGRESS_ALLOWED_HOSTS) };
 }
@@ -301,6 +302,7 @@ export const env = {
   /** How long a tool approval waits for an answer (APPROVAL_TTL_HOURS, default 24). */
   approvalTtlHours: integerSetting(process.env, "APPROVAL_TTL_HOURS", 24, 1),
   runLimits: parseRunLimits(process.env),
+  maxInteractiveRuns: integerSetting(process.env, "RUN_MAX_INTERACTIVE", 64, 1),
   routines: parseRoutineSettings(process.env),
   messaging: parseMessagingSettings(process.env),
   publicUrl: publicAppUrl(read("OWNBOT_PUBLIC_URL")),
@@ -311,7 +313,7 @@ export const env = {
   mcp: parseMcpSettings(process.env),
   /** Composio (COMPOSIO_*); off unless COMPOSIO_API_KEY is set. */
   composio: parseComposioSettings(process.env),
-  /** The sandbox (SANDBOX_*); off unless SANDBOX_PROVIDER is docker or fake. */
+  /** The sandbox (SANDBOX_*); off unless SANDBOX_PROVIDER is docker, kubernetes or fake. */
   sandbox: parseSandboxSettings(process.env),
   /** The passphrase of users' secrets (OWNBOT_SECRETS_KEY); checked against the database at start. */
   secretsKey: parseSecretsKey(process.env),

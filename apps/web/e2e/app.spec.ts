@@ -41,6 +41,19 @@ test("dev sign-in lands in the app as the local user", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Account menu" })).toContainText("dev@ownbot.local");
 });
 
+test("the owner reaches personal settings and host administration from the account menu", async ({ page }) => {
+  await expect(page.getByRole("navigation", { name: "Bots", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings(\/general)?$/);
+  await page.getByRole("link", { name: "Approvals", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/approvals$/);
+  await page.getByRole("link", { name: "Back to app" }).click();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("menuitem", { name: "Host administration", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/host\/people$/);
+});
+
 test("a connector's callback ends on a page, not on JSON", async ({ page }) => {
   await page.goto("/integrations/callback?status=connected");
   await expect(page.getByText("You can close this window.", { exact: true })).toBeVisible();

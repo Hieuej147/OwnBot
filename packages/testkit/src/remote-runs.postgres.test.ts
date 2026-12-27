@@ -4,7 +4,7 @@ import { FakeArtifactStore } from "@ownbot/adapters";
 import { and, asc, eq } from "drizzle-orm";
 import { from, lastValueFrom, toArray } from "rxjs";
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
-import { A2UI_CATALOG, CONTEXT_COMPACTED_EVENT, UI_SHOWN_NOTE, REFUSED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, backgroundJobKey, readA2uiActivity } from "@ownbot/contracts";
+import { A2UI_CATALOG, CONTEXT_COMPACTED_EVENT, UI_SHOWN_NOTE, REFUSED_RUN_ERROR_MESSAGE, REMOTE_RUN_ERROR_MESSAGE, REMOTE_UNREACHABLE_RUN_ERROR_MESSAGE, REMOTE_INTERRUPTED_RUN_ERROR_MESSAGE, readA2uiActivity } from "@ownbot/contracts";
 import {
   type Db,
   bots, createThread, deleteThread, deleteUsersByIds, getThreadForUser,
@@ -184,9 +184,6 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
     expect(response.status).toBe(202);
     const { runId } = await response.json() as { runId: string };
     const scope = { userId, threadId: first.threadId, runId };
-    const key = backgroundJobKey({ name: "run.continue", payload: scope });
-    const [job] = await harness.db.select().from(jobOutbox).where(and(eq(jobOutbox.userId, userId), eq(jobOutbox.key, key)));
-    expect(job).toBeDefined();
     const worker = createRunWorker({ db: harness.db, runs: new RunRegistry({ db: harness.db }),
       host: { async start() {}, async stop() {}, completion: Promise.resolve() },
       remoteRuntime: (bot) => createRemoteAgUiRuntime({ bot, settings: settingsFor(emulator.origin) }),
@@ -194,7 +191,7 @@ describe.skipIf(!enabled)("remote AG-UI runs (Postgres, emulator)", () => {
     emulator.respondWith({ kind: "replay", frames: [
       { type: "RUN_STARTED", threadId: "wire", runId: "wire" }, { type: "RUN_FINISHED", threadId: "wire", runId: "wire" },
     ] });
-    await worker.handlers["run.continue"](scope, { userId, key, revision: job!.revision });
+    await worker.wakeRun(scope);
     expect(emulator.requests.at(-1)?.body?.forwardedProps).toMatchObject({ a2uiAction: { userAction: {
       name: "choose", surfaceId: wire, sourceComponentId: "root", context: { value: "saved" },
     } } });

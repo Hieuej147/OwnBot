@@ -34,6 +34,14 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("durable execution admissio
     expect(await getThreadForUser(handle.db, scope(request.runId))).toMatchObject({ headMessageId: request.userMessages[0]!.id, title: "A durable turn" });
   });
 
+  test("commits an interactive intent without staging a Graphile delivery", async () => {
+    const request = input();
+    expect(await admitRun(handle.db, request, { interactive: true })).toBe(true);
+    expect(await getRunForThreadUser(handle.db, scope(request.runId))).toMatchObject({ status: "queued", directDispatch: true });
+    expect(await loadExecutionIntent(handle.db, scope(request.runId))).toMatchObject({ admitted: true });
+    expect(await handle.db.select().from(jobOutbox).where(eq(jobOutbox.userId, userId))).toEqual([]);
+  });
+
   test("a later admission cannot append a turn into a queued or running chat", async () => {
     const first = input(); await admitRun(handle.db, first);
     await expect(admitRun(handle.db, input())).rejects.toBeInstanceOf(ThreadBusyError);

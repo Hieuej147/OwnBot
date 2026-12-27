@@ -1,7 +1,7 @@
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
-import { getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
-import { computerTurnLane } from "@ownbot/contracts";
+import { getProviderNativeToolMode, getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { VISUAL_MEDIA_LIMITS, computerTurnLane, supportsOwnBotOnly, type ProviderNativeToolMode } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskNoticeGateway } from "./task-notice-policy.ts";
 import { createTaskNoticeReply } from "./task-notice-reply.ts";
@@ -11,6 +11,7 @@ import type { AttachmentStorage } from "../services/attachment-delivery.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
 import { createRunPersistence } from "./run-persistence.ts";
 import { createReplyAttachments } from "./reply-attachments.ts";
+import { createVisualMediaResolver } from "./visual-media.ts";
 import { createUiShowRun } from "./ui-show.ts";
 import { createRichUiPreview } from "./rich-ui-preview.ts";
 import { createFrameGate } from "./frame-gate.ts";
@@ -23,6 +24,7 @@ export { resolveThreadForRun, ThreadBotMismatchError, ThreadArchivedError } from
 export type { ResolveThreadInput } from "./thread-for-run.ts";
 import { RunRefusedError, FrameRefusedError, errorInfo } from "./run-errors.ts";
 export { RunRefusedError, FrameRefusedError } from "./run-errors.ts";
+import { measureRun } from "../metrics/run-metrics.ts";
 import { logRunTerminal } from "./run-logging.ts";
 import { createToolArguments } from "./tool-arguments.ts";
 import { createReasoningGate, type MemoryContext, memoryContextBlock, messagingMemoryContextBlock, ReasoningSequenceError } from "@ownbot/contracts";
@@ -46,9 +48,6 @@ import {
   IDLE_TIMEOUT_RUN_ERROR_MESSAGE,
   PROVIDER_RUN_ERROR_MESSAGES,
   MESSAGE_ATTACHMENTS_EVENT,
-  SHARED_CLI_TOOLS,
-  USER_COMPUTER_TOOLS,
-  supportsSharedProvider,
   HTML_RENDER_TOOL,
   HTML_RENDER_ARGUMENT_MAX_BYTES,
   UI_SHOW_TOOL,
@@ -89,8 +88,6 @@ import {
   appendRunBatch,
   beginRun,
   getAccessibleBot,
-  hasSharedCliAccess,
-  getUserRole,
   wasBotRestrictionLifted,
   loadMessages,
   getRemoteThreadSurface,
@@ -154,6 +151,9 @@ import { type UsageWriter } from "./usage-recorder.ts";
 import { cliPermissions, createRunApproval, createRunQuestion } from "./cli-permissions.ts";
 import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
+import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
+import { modelGatewayEnabled } from "./model-gateway.ts";
+import { resolveProviderAccess } from "./provider-access.ts";
 
 /** A string field of a frame (its producer, the mapper or a remote runtime's ingress, checked it). */
 function fieldOf(frame: BaseEvent, name: string): string {
@@ -165,15 +165,18 @@ function outcomeOf(frame: BaseEvent): string {
   return (frame as { outcome?: { type: string } }).outcome?.type ?? "success";
 }
 
-const memberRoutineTools = new Set(["schedule_create", "schedule_update", "schedule_list", "schedule_cancel"]);
-
-async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, personTurn: boolean) {
-  const ownerCli = !restricted && !!provider && !!await deps.cliOwner?.(scope.userId);
-  const hostShared = !ownerCli && !!provider && supportsSharedProvider(provider) &&
-    !!deps.cliRuntime && await hasSharedCliAccess(deps.db, scope);
-  const canUseRoutineTools = hostShared && personTurn && await getUserRole(deps.db, scope.userId) === "member";
-  const base = hostShared ? (deps.toolRegistry ?? []).filter(({ name }) => SHARED_CLI_TOOLS.includes(name) || (deps.userComputer && USER_COMPUTER_TOOLS.includes(name)) || (canUseRoutineTools && memberRoutineTools.has(name))) : deps.toolRegistry;
-  return { ownerCli, hostShared, base };
+async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, workspacePrivate: boolean) {
+  const access = provider ? await resolveProviderAccess(deps, scope.userId, provider, {
+    botId: scope.botId, restricted, workspacePrivate, allowShared: Boolean(deps.cliRuntime),
+  }) : "unavailable";
+  const ownerCli = access === "host";
+  const account = provider && access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: scope.userId, provider }) : undefined;
+  const ownSignIn = account?.state === "ready" ? account.revision : undefined;
+  // Where the gateway manages the owner's subscription, it must be the only token refresher.
+  const gatewayProvider = OwnerSubscriptionProviderSchema.safeParse(provider);
+  const modelGateway = access === "shared" || access === "owner_api_key" || access === "owner_subscription" ? access
+    : ownerCli && gatewayProvider.success && modelGatewayEnabled() ? "auto" as const : undefined;
+  return { ownerCli, ownSignIn, modelGateway };
 }
 
 export interface RunExecutorDeps {
@@ -240,6 +243,8 @@ export interface ExecuteRunInput {
   vaultResult?: import("@ownbot/contracts").ExecutionIntent["vaultResult"];
   /** Validated against a committed, actor-scoped surface at admission. */
   surfaceAction?: A2uiUserAction | undefined;
+  /** Credential revision selected when a private CLI run was admitted. */
+  personalProvider?: import("@ownbot/contracts").ExecutionIntent["bot"]["personalProvider"];
   /** The thread's bot: its runtime, and for a CLI bot the system prompt and the model of this run. */
   // The reasoning settings are required: a caller that forgot them must not get display on by default.
   bot: RuntimeBot & Pick<Bot, "instructions" | "modelId" | "thinkingLevel" | "reasoningDisplay"> & Partial<Pick<Bot, "name" | "richUi">>;
@@ -386,6 +391,7 @@ function playRun(
   // Set when the run was stopped (fence lost, or a failed write): nothing else is written at all.
   let stopped = false;
   const startTime = Date.now();
+  const timings = measureRun(deps.lease);
   // Original error metadata from runtime.run — used only for logging, never leaks content.
   // `stack` is only for run.internal_error.
   let failureInfo: { errorName: string; stack?: string } | null = null;
@@ -454,13 +460,6 @@ function playRun(
   const { toolArgs, storedArguments, argsStored, argsFit, releaseToolCalls, privateArgs, forgetPrivateArgs } = createToolArguments();
   let preview: ReturnType<typeof createRichUiPreview> | undefined;
   const attachmentStorage = deps.attachmentStorage;
-  const ui = createUiShowRun({
-    db, userId: actorId, threadId: thread.id, botName: input.bot.name ?? "Assistant",
-    ...(attachmentStorage?.store ? { pages: {
-      store: attachmentStorage.store, maxBytes: attachmentStorage.maxBytes, botId: thread.botId, threadId: thread.id, runId,
-      signal: AbortSignal.any([signal, stop.signal]),
-    } } : {}),
-  });
 
   const logged = (frames: readonly BaseEvent[]) => frames.map((frame) => loggedFrame(runId, frame));
   const projectMessages = createRunMessageProjection();
@@ -561,6 +560,25 @@ function playRun(
     redeem: (permit) => baseGateway.redeem(permit),
   } : baseGateway;
   const gateway = taskNotice ? taskNoticeGateway(fencedGateway) : fencedGateway;
+  const mediaComputer = !remote && attachmentStorage?.sandbox;
+  const resolveMedia = mediaComputer && attachmentStorage?.store && deps.lease ? createVisualMediaResolver({
+    db, store: attachmentStorage.store, maxBytes: attachmentStorage.maxBytes, memberMaxBytes: attachmentStorage.memberMaxBytes,
+    scope: actionScope, gateway, signal: toolSignal, lease: deps.lease,
+    fetch: (media, permit, signal, save) => mediaComputer.run({
+      ...actionScope, signal, ttlMs: VISUAL_MEDIA_LIMITS.timeoutMs, reuseAgent: true, runLease: deps.lease,
+    }, permit, async ({ provider, computer, context }) => {
+      if (!provider.fetchVisualMedia) throw new Error("Media downloads are unavailable on this computer.");
+      return save(await provider.fetchVisualMedia(computer, media, permit, context));
+    }),
+  }) : undefined;
+  const ui = createUiShowRun({
+    ...(resolveMedia ? { resolveMedia } : {}),
+    db, userId: actorId, threadId: thread.id, botName: input.bot.name ?? "Assistant",
+    ...(attachmentStorage?.store ? { pages: {
+      store: attachmentStorage.store, maxBytes: attachmentStorage.maxBytes, botId: thread.botId, threadId: thread.id, runId,
+      signal: toolSignal,
+    } } : {}),
+  });
 
   /**
    * Answers the calls the run resumes, each with a TOOL_CALL_RESULT of this run:
@@ -887,7 +905,10 @@ function playRun(
         toolArgs.set(toolCallId, (toolArgs.get(toolCallId) ?? "") + fieldOf(frames[0]!, "delta"));
       }
       if (!frames.some((candidate) => classifyFrame(candidate.type) === "boundary")) {
-        for (const candidate of frames) await pipeline.emit(candidate);
+        for (const candidate of frames) {
+          await pipeline.emit(candidate);
+          if (!pipeline.halted) timings.frame(candidate);
+        }
         return;
       }
       switch (frame.type) {
@@ -906,6 +927,7 @@ function playRun(
             ? await commitFrames(frames)
             : await openMessage(parentMessageId, "assistant", { text: "" }, frames);
           if (written) {
+            timings.frame(frame);
             if (!existing) replyAttachments.recordMessage(parentMessageId, frame);
             storedToolCalls.add(toolCallId);
             toolCalls.set(toolCallId, { name: fieldOf(frame, "toolCallName"), parentMessageId });
@@ -967,7 +989,7 @@ function playRun(
           return;
         }
         case EventType.RUN_FINISHED: {
-          preview?.close();
+          preview?.close(true);
           const reply = await replyAttachments.finish(frames);
           if (outcomeOf(frame) === "interrupt") {
             return await settle("waiting_input", reply, () => {}, { approvals: interruption, remoteApprovals: gate.remoteInterruption });
@@ -1290,17 +1312,19 @@ function playRun(
       const restricted = currentBot.memberPrivate || currentBot.memberEdited || input.bot.memberEdited ||
         (!!deps.lease && input.bot.memberEdited === undefined && currentBot.instructions !== input.bot.instructions &&
           await wasBotRestrictionLifted(db, currentBot.id));
-      const { ownerCli, hostShared, base } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, initiator === "person" && !input.continuesRoutine);
-      if (!remote && !fixtureRuntime && !ownerCli && (!hostShared || currentBot.provider !== input.bot.provider)) {
+      const { ownerCli, ownSignIn, modelGateway } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate);
+      const stalePersonal = input.personalProvider && ownSignIn !== input.personalProvider.revision;
+      if (!remote && !fixtureRuntime && (stalePersonal || (!ownerCli && (!(ownSignIn || modelGateway) || currentBot.provider !== input.bot.provider)))) {
         await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
         await idle();
         pipeline.close();
         return;
       }
-      let registry: ToolRegistry | undefined = remote && restricted ? [] : base;
+      let registry: ToolRegistry | undefined = remote && restricted ? [] : deps.toolRegistry;
       const remoteData = remote && !restricted && currentBot.runtimeEndpointUrl === input.bot.runtimeEndpointUrl
         ? remoteDataAt(deps.remoteAgents ?? env.remoteAgents, input.bot.runtimeEndpointUrl) : undefined;
       remoteMemoryReview = remoteData?.has("memory") === true || remoteData?.has("skills") === true;
+      let nativeTools: ProviderNativeToolMode = "ownbot_only";
       let toolInstructions = "";
       let visibleTools: ReadonlySet<string> = new Set();
       const cli = !remote && !fixtureRuntime && !!input.bot.provider;
@@ -1311,7 +1335,7 @@ function playRun(
       let richUiListed = false;
       const messagingSource = await getMessagingRunSource(db, { ...scope, runId });
       const messagingTurn = messagingSource !== undefined;
-      const skills = taskNotice || hostShared || (remote && !remoteData?.has("skills"))
+      const skills = taskNotice || (remote && !remoteData?.has("skills"))
         ? undefined : await loadEnabledSkills(db, { userId: actorId, botId: thread.botId });
       if (taskNotice) registry = [];
       else {
@@ -1320,6 +1344,12 @@ function playRun(
         const connectors = await connectorTools?.({ userId: actorId, botId: thread.botId, signal: toolSignal }) ?? [];
         await verifyLease?.(actionScope);
         const policy = await loadPolicy(db, { userId: actorId, botId: thread.botId });
+        if (cli && input.bot.provider) {
+          const provider = input.bot.provider;
+          // The owner keeps the provider's own tools; the per-provider setting alone decides for member
+          // accounts. The member computer's sandbox and egress rules contain native calls.
+          nativeTools = ownerCli ? "native_on" : await getProviderNativeToolMode(db, provider);
+        }
         channelTask = (deps.lease || input.webChat) ? await isChannelExecutionThread(db, { userId: actorId, threadId: thread.id }) : false;
         // Keep the CLI list stable for providers that resume with the same tools they started with.
         richUiListed = (cli || remote) && !personalTask && !channelTask && !messagingTurn && input.bot.richUi !== "off";
@@ -1329,9 +1359,15 @@ function playRun(
         remoteRichUi = remote && richUi;
         ({ registry, offered, visible: visibleTools, instructions: toolInstructions } = runTools({
           base: registry, connectors, policy, initiator, mode: policyMode, hasLease: !!deps.lease, channelTask,
-          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, remote, remoteData,
+          taskThread: Boolean(personalTask), personalTask: personalTask?.state === "open" && !personalTask.archivedAt, cli, nativeTools, remote, remoteData,
           fixtureFileWrites, messagingTurn, userComputer: deps.userComputer, richUi: remote ? richUi : richUiListed,
         }));
+      }
+      if (cli && input.bot.provider && nativeTools === "ownbot_only" && !supportsOwnBotOnly(input.bot.provider)) {
+        await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired));
+        await idle();
+        pipeline.close();
+        return;
       }
       tools = governedTools({
         ...(deps.lease ? { lease: deps.lease } : {}),
@@ -1340,6 +1376,7 @@ function playRun(
         db,
         registry,
         cli,
+        nativeTools,
         remote,
         remoteData,
         fixtureFileWrites,
@@ -1434,7 +1471,7 @@ function playRun(
           signal: runtimeSignal, remote, remoteData, tools, offered, toolInstructions, pinnedSkills: Boolean(skills?.length),
           remoteEpoch: remoteSurfaceEpoch, replayingUserTurn: newUserMessages === 0, ...(autoCompact ? { autoCompact } : {}) });
         if (input.vaultResult) runInput.turnInstruction = `Continue the interrupted turn. request_secret returned ${JSON.stringify(input.vaultResult)}.`;
-        if (richUi && (remote || (!fixtureRuntime && (ownerCli || hostShared))) && baseGateway.allowsPreview) {
+        if (richUi && (remote || (!fixtureRuntime && (ownerCli || ownSignIn || modelGateway))) && baseGateway.allowsPreview) {
           const possible = [UI_SHOW_TOOL, ...(attachmentStorage?.store ? [HTML_RENDER_TOOL] : [])];
           const allowed = new Set<string>();
           for (const tool of possible) {
@@ -1446,7 +1483,7 @@ function playRun(
               allowed: (target, source) => allowed.has(target) && offered.has(source) && ui.canPreview(),
               publish: (frame) => pipeline.preview(frame),
             });
-            runtimeSignal.addEventListener("abort", preview.close, { once: true });
+            runtimeSignal.addEventListener("abort", () => preview?.close(), { once: true });
           }
         }
         if (remote) {
@@ -1500,15 +1537,18 @@ function playRun(
             runInput.instructions = [runInput.instructions, MEMORY_REVIEW_GUIDANCE].filter(Boolean).join("\n\n");
           }
         }
-        if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || hostShared)) {
+        if (!remote && input.bot.provider && deps.cliRuntime && (ownerCli || ownSignIn || modelGateway)) {
           runInput.cli = {
             ...cliPermissions({
               db, scope: actionScope, lease: deps.lease, gateway, push, signal: runtimeSignal, skills, provider: input.bot.provider, waitForPerson,
+              nativeTools,
               lane: computerTurnLane(input),
               waitForComputer: () => pipeline.suspendIdle(),
-              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider } } : {}),
+              onComputerReady: timings.computerReady,
+              ...(deps.cliSandbox ? { sandbox: { lifecycle: deps.cliSandbox, provider: input.bot.provider, ownSignIn,
+                hostAccount: ownerCli && !modelGateway, ...(modelGateway ? { modelGateway } : {}) } } : {}),
             }),
-            ...(hostShared ? { hostShared: true } : {}),
+            ...(ownSignIn ? { ownSignIn } : {}),
             newUserMessageIds: new Set(input.userMessages.map(({ id }) => id)),
             fixtureFileWrites,
             ...(preview ? { richUiPreview: preview } : {}),
@@ -1628,7 +1668,7 @@ function playRun(
         ...(input.bot.modelId ? { modelId: input.bot.modelId } : {}),
       });
     }
-  })();
+  })().finally(timings.end);
 
   return { pipeline, done, steer: () => steerHandler?.() };
 }

@@ -91,7 +91,7 @@ A full screenshot defaults to a 1280-pixel long edge. A bot can request a limit 
 
 Activating a window and every input action accept `observe`: `"screenshot"` returns a full screenshot and `"tree"` returns the active window's controls after the action, in the same call. If that read fails, the result keeps the completed action and adds `observeError`.
 
-Listing and activating windows requires KDE Plasma Wayland and uses the screen control session and approval. A bot can list windows, activate the one it needs, and take a fresh screenshot. The window list includes titles from every monitor and can appear in the chat's tool card.
+Listing and activating windows requires KDE Plasma Wayland and uses the screen control session and approval. A bot can list windows, activate the one it needs, and take a fresh screenshot. Expand the **Listed windows** line in chat to see window titles from every monitor.
 
 Reading app controls on KDE Plasma Wayland starts off. To enable it, select **Let bots read app controls** in the OwnBot tray and confirm. While this is on, bots with computer access can read text and controls from every open app and window, including messages and accounts, across all monitors. Each call reads one window, and the result becomes part of the chat's tool history. The desktop enables AT-SPI accessibility while this setting is on and restores the previous system setting when you turn it off or quit OwnBot. Apps already open may need a restart. The available controls and bounds depend on what each app exposes through AT-SPI.
 

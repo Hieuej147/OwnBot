@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, constants, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,13 +9,30 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createComputerServer } from "./server.ts";
-import { COMMAND_ENV, COMMAND_PATH, SYSTEM_PATH, filterStrayProcesses, type ProcessInfo } from "./shell.ts";
-import { isTerminalUser } from "./terminal.ts";
+import { COMMAND_ENV, COMMAND_PATH, SYSTEM_PATH, filterStrayProcesses, readProcesses, type ProcessInfo } from "./shell.ts";
+import { ensureTerminalRunDirectory, isTerminalUser } from "./terminal.ts";
 
 test("only uid and gid 1000 can open a terminal", () => {
   expect(isTerminalUser(1000, 1000)).toBe(true);
   for (const [uid, gid] of [[1001, 1001], [0, 0], [1000, 1001], [1001, 1000]] as const) {
     expect(isTerminalUser(uid, gid)).toBe(false);
+  }
+});
+
+test("the Terminal's run directory is created private to the computer user and refused otherwise", () => {
+  const parent = mkdtempSync(join(tmpdir(), "ownbot-terminal-run-"));
+  try {
+    const uid = process.getuid!();
+    const directory = join(parent, "terminal");
+    ensureTerminalRunDirectory(directory, uid);
+    ensureTerminalRunDirectory(directory, uid);
+    expect(() => ensureTerminalRunDirectory(directory, uid + 1)).toThrow("Terminal run directory is invalid");
+    chmodSync(directory, 0o755);
+    expect(() => ensureTerminalRunDirectory(directory, uid)).toThrow("Terminal run directory is invalid");
+    symlinkSync(parent, join(parent, "link"));
+    expect(() => ensureTerminalRunDirectory(join(parent, "link"), uid)).toThrow("Terminal run directory is invalid");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
   }
 });
 
@@ -81,6 +98,42 @@ test.skipIf(process.platform !== "linux" || !isTerminalUser())("the Python PTY r
   } finally {
     child.stdin.destroy();
     child.kill("SIGTERM");
+  }
+});
+
+test.skipIf(process.platform !== "linux" || !isTerminalUser())("a daemon the Terminal starts (tmux) stays the Terminal's after the shell exits, not a stray", async () => {
+  const script = fileURLToPath(new URL("./terminal-pty.py", import.meta.url));
+  const directory = mkdtempSync(join(tmpdir(), "ownbot-terminal-daemon-"));
+  const pidFile = join(directory, "daemon.pid");
+  const child = spawn("/usr/bin/python3", ["-I", script, COMMAND_PATH], {
+    cwd: import.meta.dirname,
+    env: { ...COMMAND_ENV, PATH: SYSTEM_PATH, TERM: "xterm-256color" },
+  });
+  const exited = once(child, "exit");
+  const outputClosed = once(child.stdout, "close");
+  child.stdout.resume();
+  // Like `tmux new -d`: the server forks, leaves the terminal's session and its parent exits.
+  const command = Buffer.from(`(setsid sleep 30 & echo $! > ${pidFile}); exit\n`);
+  const packet = Buffer.alloc(command.length + 3);
+  packet.writeUInt16BE(command.length + 1, 0);
+  command.copy(packet, 3);
+  child.stdin.write(packet);
+  let daemon = 0;
+  try {
+    // The terminal ends for its viewer once the shell exits.
+    await outputClosed;
+    daemon = Number(readFileSync(pidFile, "utf8"));
+    const processes = readProcesses();
+    expect(processes.find(({ pid }) => pid === daemon)?.ppid).toBe(child.pid);
+    expect(filterStrayProcesses(processes, new Set([child.pid!]), process.pid)).not.toContain(daemon);
+    expect(child.exitCode).toBeNull();
+    process.kill(daemon, "SIGKILL");
+    daemon = 0;
+    expect(await exited).toEqual([0, null]);
+  } finally {
+    if (daemon) process.kill(daemon, "SIGKILL");
+    child.kill("SIGKILL");
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
@@ -165,6 +218,7 @@ describe.skipIf(process.platform !== "linux" || !isTerminalUser())("terminal ser
       read: () => ({ content: "x", truncated: false }),
       write: () => ({ bytes: 1 }),
       writeRaw: async () => ({ bytes: 1 }),
+      verifyNativePath: () => {},
       openDirectory: () => openSync(root, constants.O_RDONLY | constants.O_DIRECTORY),
     };
     server = createComputerServer({

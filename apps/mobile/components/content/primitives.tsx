@@ -19,8 +19,8 @@ export function WebLink({ label, url }: { label: string; url: string }) {
   </Pressable>;
 }
 
-export function Disclosure({ label, children, initiallyOpen = false, testID }: {
-  label: string; children: ReactNode; initiallyOpen?: boolean; testID?: string | undefined;
+export function Disclosure({ label, children, initiallyOpen = false, testID, leading }: {
+  label: string; children: ReactNode; leading?: ReactNode; initiallyOpen?: boolean; testID?: string | undefined;
 }) {
   const [open, setOpen] = useState<boolean>();
   const expanded = open ?? initiallyOpen;
@@ -28,6 +28,7 @@ export function Disclosure({ label, children, initiallyOpen = false, testID }: {
     <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ expanded }}
       onPress={() => setOpen(!expanded)} className="min-h-12 flex-row items-center gap-2 active:opacity-70">
       <Icon name={expanded ? "down" : "right"} size={16} className="text-muted-foreground" />
+      {leading}
       <Text className="shrink font-medium text-muted-foreground">{label}</Text>
     </Pressable>
     {expanded && children}

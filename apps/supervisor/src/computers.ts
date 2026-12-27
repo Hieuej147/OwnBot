@@ -1,10 +1,11 @@
+import { PERSONAL_HOME_LABEL, type ProviderHomeStore } from "./provider-home-store.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { connect } from "node:net";
 import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
+import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames, supportsModelGatewayComputer, supportsTeamLogin } from "./provider-lock.ts";
 import { ProviderConfigError } from "./provider-config.ts";
 import type { ProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
@@ -80,6 +81,7 @@ export function createComputerService(options: {
   prepareTeamLogin?: (release: NonNullable<ReturnType<typeof inspectProviderRelease>>) => Promise<boolean>;
   /** Whether the computer at host:port answers ready (its /health, proxy included); tests replace it. */
   ready?: (host: string, port: number, signal: AbortSignal, team: boolean, desktop: boolean) => Promise<boolean | ComputerHealth>;
+  homes?: ProviderHomeStore;
   /** Whether the proxy at host:port accepts connections; tests replace it. */
   proxyReady?: Probe;
   /** Attaches a desktop started with the computer; tests replace it. */
@@ -255,11 +257,18 @@ export function createComputerService(options: {
   const ensure = async (botId: string, request: EnsureRequest, desktopBoot: DesktopBoot, team?: TeamWorkspace): Promise<EnsureResponse> => {
     const ensureStart = performance.now();
     const desktop = desktopBoot !== "off";
+    const memberUserId = request.egress.memberUserId;
+    if (memberUserId && (request.sharedWorkspace || request.ownerKey !== computerOwnerKey(config.deployment, memberUserId, botId))) {
+      throw new SupervisorError("conflict");
+    }
+    const memberWeb = Boolean(memberUserId && request.egress.mode === "open");
     const names = resourceNames(config, botId, request.sharedWorkspace ? request.ownerKey : undefined);
     if (request.generation <= (revokedGenerations.get(`${request.ownerKey}:${botId}`) ?? 0)) throw new SupervisorError("conflict");
     await checkMaintenanceFence(botId, request);
     names.volume = await selectedWorkspace(botId, request.ownerKey, names.volume);
+    const memberRuntime = request.memberComputer ? config.memberRuntime ?? "runsc" : undefined;
     await engine.ping();
+    if (memberRuntime === "runsc" && !await engine.hasRunsc?.().catch(() => false)) throw new SupervisorError("unavailable");
     if (!(await engine.imageExists(config.image)) || !(await engine.imageExists(config.proxyImage))) throw new SupervisorError("unavailable");
     // An older generation's computer or proxy is never touched by an old worker's request.
     const existing = await owned(names.container, request.ownerKey, botId, "computer");
@@ -268,18 +277,31 @@ export function createComputerService(options: {
     for (const found of [existing, existingProxy]) {
       if (found && !(Number(found.labels[LABEL.generation]) <= request.generation)) throw new SupervisorError("conflict");
     }
-    if (existing && existing.labels[LABEL.generation] === String(request.generation) && existing.labels[LABEL.team] !== team?.key) {
+    // Old member Team computers could hold a mounted key. They cannot be rejoined.
+    const legacyShared = existing?.labels[LABEL.team] && !existing.labels[LABEL.teamWorkspace];
+    if (legacyShared && request.join) throw new SupervisorError("busy");
+    if (!legacyShared && existing && existing.labels[LABEL.generation] === String(request.generation) && existing.labels[LABEL.team] !== team?.key) {
       throw new SupervisorError("conflict");
     }
 
-    const running = existing?.running && existing.ip ? existing : undefined;
+    const running = !legacyShared && existing?.running && existing.ip ? existing : undefined;
     const sameGeneration = running?.labels[LABEL.generation] === String(request.generation);
     // A newer generation means the database retired the old runtime: it is replaced even if it no longer answers.
     const runningActivity = running && sameGeneration ? await runtimeActivity(botId, request.ownerKey, running) : undefined;
     const protectRuntime = request.join || runningActivity?.active;
+    const runningGateway = running?.labels[LABEL.modelGateway] === "true";
+    const modelGateway = request.modelGateway === true || Boolean(protectRuntime && runningGateway && !request.profile);
+    const webAccess = !modelGateway && !memberWeb && request.egress.mode === "open";
+    const gatewayOwnerWeb = modelGateway && !memberUserId && !request.memberComputer && !request.sharedWorkspace &&
+      (request.egress.mode === "open" || request.egress.hosts.length > 0);
+    const firewalledProxy = memberWeb || gatewayOwnerWeb;
+    const proxyOutbound = firewalledProxy || (!webAccess && !modelGateway);
     if (protectRuntime && running && (
+      runningGateway !== modelGateway ||
+      running.labels[LABEL.memberRuntime] !== memberRuntime ||
       running.labels[LABEL.workspace] !== names.volume || running.labels[LABEL.image] !== config.image ||
-      running.labels[LABEL.webAccess] !== String(request.egress.mode === "open") ||
+      running.labels[LABEL.webAccess] !== String(webAccess) ||
+      (existingProxy?.labels[LABEL.webAccess] === "true") !== memberWeb ||
       running.labels[LABEL.teamWorkspace] !== team?.sharedVolume
     )) throw new SupervisorError("busy");
     if (protectRuntime && (!sameGeneration || !running)) throw new SupervisorError("busy");
@@ -287,15 +309,25 @@ export function createComputerService(options: {
         (running.labels[LABEL.profile] !== request.profile || running.labels[LABEL.provider] !== request.agentProvider)) {
       throw new SupervisorError("busy");
     }
+    const personal = request.personalProviderHome;
+    const activePersonal = running?.labels[PERSONAL_HOME_LABEL];
+    if (personal && (!options.homes || team || request.sharedWorkspace ||
+        computerOwnerKey(config.deployment, personal.userId, botId) !== request.ownerKey)) throw new SupervisorError("conflict");
+    if (protectRuntime && request.agentProvider && activePersonal !== personal?.homeRef) throw new SupervisorError("busy");
     const provider = protectRuntime ? running?.labels[LABEL.provider] : request.agentProvider;
     const version = protectRuntime ? running?.labels[LABEL.providerVersion] : request.agentVersion;
     const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version) : undefined;
     if (provider && !release) throw new SupervisorError("provider_not_installed");
-    if (team && request.profile === "agent" && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    if (modelGateway && (!release || !supportsModelGatewayComputer(release))) throw new SupervisorError("provider_private_only");
+    if (!modelGateway && team && request.profile === "agent" && (request.sharedWorkspace || !release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    const personalVolume = personal && release ? await options.homes!.resolve(release.id, personal) : undefined;
+    if (personal && !personalVolume) throw new SupervisorError("not_found");
+    const personalHome = personal && personalVolume ? { volume: personalVolume, ref: personal.homeRef } : undefined;
+    const joiningPersonal = Boolean(protectRuntime && activePersonal && !personal);
     const skillPlan = protectRuntime ? undefined : planSkillMounts(config, request.ownerKey, botId, release?.id, request.skills);
     if (release) {
       const volumes = providerVolumeNames(config.deployment, release);
-      for (const kind of ["runtime", "home"] as const) {
+      for (const kind of personal || joiningPersonal || modelGateway ? ["runtime"] as const : ["runtime", "home"] as const) {
         const found = await engine.inspectVolume(volumes[kind]);
         if (!found) throw new SupervisorError(kind === "runtime" ? "provider_not_installed" : "unavailable");
         if (!labelsMatch(found.labels, providerVolumeLabels(config.deployment, release.id, kind))) throw new SupervisorError("conflict");
@@ -304,7 +336,8 @@ export function createComputerService(options: {
 
     // The two persistent volumes are independently scoped to this owner and bot.
     const persistent: Array<[string, ResourceKind]> = [[names.volume, "workspace"], [names.browserProfile, "browser-profile"]];
-    if (team && release) {
+    if (modelGateway && release) persistent.push([cliStateVolume(names, release.id + "-gateway"), "cli-state"]);
+    else if (team && release) {
       if (!options.prepareTeamLogin) throw new SupervisorError("unavailable");
       if (!await options.prepareTeamLogin(release).catch(() => { throw new ProviderConfigError(); })) {
         throw new SupervisorError("provider_private_only");
@@ -326,30 +359,45 @@ export function createComputerService(options: {
       await engine.removeContainer(names.container);
       await engine.removeContainer(names.proxy);
     };
-    const webAccess = request.egress.mode === "open";
     const bridgeName = webAccess ? names.routedBridge : names.internalBridge;
     await ensureNetwork(names.network, ownerLabels(config, request.ownerKey, botId, "network"), !webAccess, bridgeName, removeAttached);
-    if (webAccess && !(await engine.verifyWebAccessFirewall(names.network, bridgeName, config.image).catch(() => false))) {
+    if (webAccess && !(await engine.verifyWebAccessFirewall(names.network, bridgeName, config.image, memberRuntime).catch(() => false))) {
       await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
       await engine.removeNetwork(names.network).catch(() => {});
       await cleanSnapshotVolumes(request.ownerKey, botId);
       throw new SupervisorError("egress_firewall_required");
     }
     const outboundLabels = ownerLabels(config, request.ownerKey, botId, "outbound");
-    if (webAccess) {
+    let detachedProxy = false;
+    if (!proxyOutbound) {
       const previousOutbound = await engine.inspectNetwork(names.outbound);
-      if (previousOutbound && labelsMatch(previousOutbound.labels, outboundLabels)) await engine.removeNetwork(names.outbound);
+      if (previousOutbound && labelsMatch(previousOutbound.labels, outboundLabels)) {
+        if (modelGateway && existingProxy) {
+          await engine.removeContainer(names.proxy);
+          detachedProxy = true;
+        }
+        await engine.removeNetwork(names.outbound);
+      }
     } else {
-      await ensureNetwork(names.outbound, outboundLabels, false, names.outboundBridge, removeAttached);
+      // Member and model gateway computers stay internal. Only their validating proxy uses the firewalled routed bridge.
+      const outboundBridge = firewalledProxy ? names.routedBridge : names.outboundBridge;
+      await ensureNetwork(names.outbound, outboundLabels, false, outboundBridge, removeAttached);
+      if (firewalledProxy && !(await engine.verifyWebAccessFirewall(names.outbound, outboundBridge, config.image).catch(() => false))) {
+        await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
+        await engine.removeNetwork(names.outbound).catch(() => {});
+        await cleanSnapshotVolumes(request.ownerKey, botId);
+        throw new SupervisorError("egress_firewall_required");
+      }
     }
 
     // The proxy first: kept only when it is this generation's, enforces this exact policy and runs.
-    // An agent computer also reaches its provider's own hosts, whatever the bot's policy.
-    const egress = webAccess ? { ...request.egress, hosts: [] }
-      : release ? { ...request.egress, hosts: [...new Set([...request.egress.hosts, ...release.hosts])].sort() }
-      : request.egress;
-    const proxy = proxySpec(config, request.ownerKey, botId, request.generation, egress, names);
-    const currentProxy = replaced ? null : existingProxy;
+    // An agent computer also reaches its provider's own hosts, whatever the bot's policy. Through the
+    // model gateway it needs none: its CLI holds only placeholder credentials and talks over the relay.
+    const egress = webAccess || memberWeb ? { ...request.egress, hosts: [] }
+      : release && !modelGateway ? { ...request.egress, hosts: [...new Set([...request.egress.hosts, ...release.hosts])].sort() }
+      : modelGateway && memberUserId ? { ...request.egress, hosts: [] } : request.egress;
+    const proxy = proxySpec(config, request.ownerKey, botId, request.generation, egress, names, memberRuntime);
+    const currentProxy = replaced || detachedProxy ? null : existingProxy;
     const key = `${request.ownerKey}:${botId}`;
     const previousEgress = egressRevisions.get(key);
     const currentProxyRevision = currentProxy?.labels[LABEL.generation] === String(request.generation)
@@ -357,13 +405,20 @@ export function createComputerService(options: {
     const enforcedRevision = Math.max(currentProxyRevision, previousEgress?.generation === request.generation ? previousEgress.revision : 0);
     const staleEgress = egress.revision < enforcedRevision;
     // Shared workers send the same lifecycle fence. A delayed ensure must not restore a revoked host.
-    if (staleEgress && (!currentProxy?.running || currentProxyRevision < enforcedRevision)) throw new SupervisorError("unavailable");
+    if (staleEgress && (!currentProxy?.running || currentProxyRevision < enforcedRevision ||
+        currentProxy.labels[LABEL.memberRuntime] !== memberRuntime)) throw new SupervisorError("unavailable");
     if (!staleEgress) egressRevisions.set(key, { generation: request.generation, revision: egress.revision });
     const proxyKept =
       currentProxy !== null &&
       currentProxy.running &&
+      currentProxy.labels[LABEL.memberRuntime] === memberRuntime &&
+      (proxyOutbound || Object.keys(currentProxy.networks).every((name) => name === names.network)) &&
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
-      (staleEgress || currentProxy.labels[LABEL.egress] === proxy.policyHash);
+      ((!memberUserId && !modelGateway && staleEgress) || currentProxy.labels[LABEL.egress] === proxy.policyHash);
+    if (gatewayOwnerWeb && proxyKept && !currentProxy.networks[names.outbound]) {
+      // Existing gateway proxies can gain the verified route without changing their policy or internal address.
+      await engine.connectNetwork(names.outbound, names.proxy);
+    }
     let proxyMs = 0;
     let proxyAddress = proxyKept ? currentProxy.networks[names.network] : undefined;
     if (!proxyKept) {
@@ -371,11 +426,12 @@ export function createComputerService(options: {
       if (currentProxy) await engine.removeContainer(names.proxy);
       const proxyStart = performance.now();
       await engine.createContainer(proxy);
-      if (!webAccess) await engine.connectNetwork(names.outbound, names.proxy);
+      if (proxyOutbound) await engine.connectNetwork(names.outbound, names.proxy);
       await engine.startContainer(names.proxy);
       const started = await engine.inspectContainer(names.proxy);
       const address = started?.networks[names.network];
-      if (!started?.running || !address || !(await proxyReady(address, SANDBOX_EGRESS_PROXY_PORT, AbortSignal.timeout(PROXY_READY_TIMEOUT_MS)))) {
+      if (!started?.running || !address || (!proxyOutbound && Object.keys(started.networks).some((name) => name !== names.network)) ||
+          !(await proxyReady(address, SANDBOX_EGRESS_PROXY_PORT, AbortSignal.timeout(PROXY_READY_TIMEOUT_MS)))) {
         await engine.removeContainer(names.proxy);
         throw new SupervisorError("unavailable");
       }
@@ -385,7 +441,7 @@ export function createComputerService(options: {
     }
 
     const spec = computerSpec(config, { ownerKey: request.ownerKey, botId, generation: request.generation,
-      profile: request.profile, release, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop, proxyAddress });
+      profile: request.profile, release, personalHome, webAccess, skillMounts: skillPlan?.mounts, names, team, desktop, proxyAddress, modelGateway, memberComputer: request.memberComputer });
     const providerConfig = spec.providerConfig?.mounts.length ? spec.providerConfig : undefined;
     const verifyMounts = async () => {
       if (providerConfig) {
@@ -427,7 +483,7 @@ export function createComputerService(options: {
       if (!protectRuntime && providerConfig && release) {
         await ensureReadOnlyVolumes(engine, config.image, `${names.container}-provider-config`,
           ownerLabels(config, request.ownerKey, botId, "provider-config"), providerConfig,
-          team ? cliStateVolume(names, release.id) : providerVolumeNames(config.deployment, release).home, names.volume).catch(() => { throw new ProviderConfigError(); });
+          modelGateway ? cliStateVolume(names, release.id + "-gateway") : team ? cliStateVolume(names, release.id) : personalVolume ?? providerVolumeNames(config.deployment, release).home, names.volume).catch(() => { throw new ProviderConfigError(); });
       }
       volumesMs = Math.round(performance.now() - volumesStart);
       if (fresh) {
@@ -463,8 +519,10 @@ export function createComputerService(options: {
     if (typeof health === "object" && health.shellIsolation === "none") {
       logEvent({ event: "supervisor.shell_isolation_unavailable", botId, generation: request.generation });
     }
+    const memberJailReady = !memberRuntime || (typeof health === "object" &&
+      (health.shellIsolation === "namespace" || (memberRuntime === "runc" && health.shellIsolation === "landlock")));
     const readyMs = Math.round(performance.now() - readyStart);
-    if (!started?.running || !started.ip || (fresh && (!health
+    if (!started?.running || !started.ip || (fresh && (!health || !memberJailReady
         || (desktopBoot === "now" && !(await bootDesktop(started.ip)))))) {
       // It never became ready (guard missing, kernel without openat2, no proxy, ...): nothing is left running.
       await engine.removeContainer(names.container);
@@ -657,8 +715,12 @@ export function createComputerService(options: {
   return {
     ensure(botId, request, boot) {
       return serial(botId, () => guarded(() => {
-        if (!request.teamKey) return ensure(botId, request, boot === undefined ? "lazy" : boot.desktop ? "now" : "off");
-        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, request.teamShared === true, (team) => ensure(botId, request, "lazy", team));
+        if (!request.teamKey) {
+          const start = () => ensure(botId, request, boot === undefined ? "lazy" : boot.desktop ? "now" : "off");
+          return request.personalProviderHome && options.homes ? options.homes.serialize(request.personalProviderHome, start) : start();
+        }
+        if (request.teamShared !== true) throw new SupervisorError("provider_private_only");
+        return withTeam(`${request.ownerKey}:${botId}`, request.teamKey, true, (team) => ensure(botId, request, "lazy", team));
       }));
     },
     stop(botId, request) {
@@ -753,7 +815,7 @@ async function waitReady(request: typeof fetch, host: string, port: number, sign
 }
 
 /** Polls a TCP connect to host:port until it is accepted, or `signal` ends. */
-async function waitListening(host: string, port: number, signal: AbortSignal): Promise<boolean> {
+export async function waitListening(host: string, port: number, signal: AbortSignal): Promise<boolean> {
   while (!signal.aborted) {
     const accepted = await new Promise<boolean>((resolve) => {
       const socket = connect({ host, port, timeout: 1_000 });

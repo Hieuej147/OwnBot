@@ -1,4 +1,4 @@
-import { supportsSharedProvider, type BotRecord, type CreateBotBody, type UpdateBotBody } from "@ownbot/contracts";
+import type { BotRecord, CreateBotBody, UpdateBotBody } from "@ownbot/contracts";
 import {
   type Bot,
   type BotFields,
@@ -8,7 +8,6 @@ import {
   createBot,
   getAccessibleBot,
   getSecretRecord,
-  hasMemberProvider,
   liftBotRestriction,
   listBotActivity,
   listBotRunActivity,
@@ -32,9 +31,10 @@ export class BotError extends Error {
   }
 }
 
-export function botResponse(bot: Bot, accessLevel: "chat" | "manage" = "manage", member = false): BotRecord {
+export function botResponse(bot: Bot, accessLevel: "chat" | "manage" = "manage", member = false, workspaceOwned = true): BotRecord {
   return {
     accessLevel,
+    workspaceOwned,
     memberPrivate: bot.memberPrivate,
     ...(member ? {} : { memberEdited: bot.memberEdited }),
     id: bot.id,
@@ -113,10 +113,10 @@ export type BotService = ReturnType<typeof createBotService>;
 export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins, semanticMemoryEnabled }: { db: Db; remoteAgentPrivateOrigins: ReadonlySet<string>; semanticMemoryEnabled?: boolean }) {
   async function get(userId: string, botId: string, member = false): Promise<BotRecord> {
     const manageable = member ? await getAccessibleBot(db, { botId, userId }, "manage") : undefined;
-    if (manageable) return botResponse(manageable, "manage", true);
+    if (manageable) return botResponse(manageable, "manage", true, manageable.userId === userId);
     const bot = await getAccessibleBot(db, { botId, userId });
     if (!bot) throw new BotError("not_found");
-    return botResponse(bot, member ? "chat" : "manage", member);
+    return botResponse(bot, member ? "chat" : "manage", member, bot.userId === userId);
   }
   async function mutable(userId: string, botId: string): Promise<Bot> {
     const bot = await getAccessibleBot(db, { userId, botId });
@@ -143,7 +143,7 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
         bots: rows.map((bot) => {
           const latest = activityByBot.get(bot.id);
           return {
-            ...botResponse(bot, bot.accessLevel, member),
+            ...botResponse(bot, bot.accessLevel, member, bot.userId === userId),
             lastActivityAt: latest?.lastMessageAt?.toISOString() ?? null,
             lastMessagePreview: botPreview(latest?.lastMessageText ?? null),
             pendingApprovals: pendingByBot.get(bot.id) ?? 0,
@@ -155,13 +155,12 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
     },
     async create(userId: string, body: CreateBotBody, member = false) {
       return db.transaction(async (tx) => {
-        const provider = body.runtime?.kind === "cli" ? body.runtime.provider : undefined;
-        if (member && (body.skillIds?.length || !provider || !supportsSharedProvider(provider) || !await hasMemberProvider(tx, provider, "share"))) {
+        if (member && body.runtime?.kind === "agui_remote") {
           throw new AuthRequestError("forbidden");
         }
         const fields = withThinkingLevel(botFields(body, privateOrigins), null);
         await checkRuntimeSecret(tx, userId, fields);
-        const bot = await createBot(tx, { userId, name: body.name, ...fields, memberPrivate: member });
+        const bot = await createBot(tx, { userId, name: body.name, ...fields });
         const scope = { userId, botId: bot.id };
         for (const skillId of body.skillIds ?? []) {
           const result = await writeBotSkill(tx, { ...scope, skillId }, { enabled: true });
@@ -173,31 +172,30 @@ export function createBotService({ db, remoteAgentPrivateOrigins: privateOrigins
       });
     },
     async update(current: Bot, body: UpdateBotBody, actorId: string, memberActorId?: string) {
-      if (memberActorId && body.runtime) throw new AuthRequestError("forbidden");
-      if (current.memberPrivate && body.runtime) {
-        const provider = body.runtime.kind === "cli" ? body.runtime.provider : undefined;
-        if (!provider || !supportsSharedProvider(provider) || !await hasMemberProvider(db, provider)) throw new AuthRequestError("forbidden");
-      }
+      const workspaceOwned = current.userId === actorId;
+      if (memberActorId && body.runtime && (!workspaceOwned || body.runtime.kind !== "cli")) throw new AuthRequestError("forbidden");
       const fields = withThinkingLevel(botFields(body, privateOrigins), { runtimeKind: current.runtimeKind, thinkingLevel: current.thinkingLevel });
       await checkRuntimeSecret(db, current.userId, fields);
-      const updated = await updateBot(db, { botId: current.id, userId: current.userId, actorId, fields, memberActorId });
+      const updated = await updateBot(db, { botId: current.id, userId: current.userId, actorId, fields,
+        ...(memberActorId && !workspaceOwned ? { memberActorId } : {}) });
       if (!updated && memberActorId) {
         await mutable(memberActorId, current.id);
         throw new BotError("not_found");
       }
       if (!updated) throw new BotError("bot_archived");
-      return { bot: botResponse(updated, "manage", !!memberActorId) };
+      return { bot: botResponse(updated, "manage", !!memberActorId, workspaceOwned) };
     },
-    async archive(userId: string, botId: string): Promise<void> {
+    async archive(userId: string, botId: string, ownedOnly = false): Promise<void> {
       const bot = await getAccessibleBot(db, { userId, botId });
       if (!bot) throw new BotError("not_found");
+      if (ownedOnly && bot.userId !== userId) throw new AuthRequestError("forbidden");
       if (!bot.archivedAt) await archiveBot(db, { botId: bot.id, userId: bot.userId, actorId: userId, semanticMemoryEnabled });
     },
     async liftRestriction(actorId: string, botId: string, updatedAt: string) {
       const bot = await liftBotRestriction(db, { actorId, botId, updatedAt });
       if (!bot) throw new BotError("not_found");
       if (bot === "bot_changed") throw new BotError(bot);
-      return { bot: botResponse(bot) };
+      return { bot: botResponse(bot, "manage", false, bot.userId === actorId) };
     },
   };
 }

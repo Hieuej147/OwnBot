@@ -1,3 +1,4 @@
+import { PERSONAL_HOME_LABEL } from "./provider-home-store.ts";
 import { createHash, createHmac } from "node:crypto";
 import { type EgressPolicy, type SandboxProfile, SANDBOX_EGRESS_PROXY_HOST, SANDBOX_EGRESS_PROXY_PORT, SANDBOX_EGRESS_PROXY_URL, TEAM_CLI_LOGIN, TEAM_COMPUTER_BOTS, TEAM_COMPUTER_SHARED } from "../../../packages/contracts/src/sandbox.ts";
 import { PROVIDER_HOME, PROVIDER_RUNTIME, TEAM_LOGIN_SUBPATH, type ProviderRelease, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
@@ -14,6 +15,7 @@ export type ComputerRuntime = "runc" | "runsc";
 
 export interface SupervisorConfig {
   runtime?: ComputerRuntime;
+  memberRuntime?: ComputerRuntime;
   shellIsolation?: "best-effort" | "required";
   idleMs?: number;
   sessionCapacity?: number;
@@ -62,9 +64,12 @@ export const LABEL = {
   workspace: "ownbot.workspace",
   image: "ownbot.image",
   webAccess: "ownbot.web-access",
+  memberWebUser: "ownbot.member-web-user",
   teamWorkspace: "ownbot.team-workspace",
   provider: "ownbot.provider",
   providerVersion: "ownbot.provider-version",
+  modelGateway: "ownbot.model-gateway",
+  memberRuntime: "ownbot.member-runtime",
   kind: "ownbot.kind",
   /** A proxy's policy: its revision, and the hash of what it enforces. */
   egressRevision: "ownbot.egress-revision",
@@ -150,7 +155,7 @@ export interface ComputerSpec {
       ReadonlyRootfs: true;
       CapDrop: ["ALL"];
       CapAdd: [];
-      SecurityOpt: ["no-new-privileges:true"];
+      SecurityOpt: string[];
       Privileged: false;
       Init: true;
       Tmpfs: Record<string, string>;
@@ -177,6 +182,7 @@ interface ComputerSpecInput {
   generation: number;
   profile?: SandboxProfile;
   release?: ProviderRelease;
+  personalHome?: { volume: string; ref: string };
   webAccess?: boolean;
   skillMounts?: readonly ReadOnlyMount[];
   names?: ReturnType<typeof resourceNames>;
@@ -184,6 +190,8 @@ interface ComputerSpecInput {
   desktop?: boolean;
   /** The egress proxy's address on the computer network. Required with runsc. */
   proxyAddress?: string;
+  modelGateway?: boolean;
+  memberComputer?: boolean;
 }
 
 /**
@@ -192,9 +200,57 @@ interface ComputerSpecInput {
  * and log, only its own bot network, nothing published, no host mount, device or namespace.
  * The token is the only secret it gets, on stdin (the API makes itself undumpable before reading it).
  */
+export interface RuntimeProfile {
+  /** Docker runtime of bot computers. Egress proxies and probes always use runc. */
+  readonly runtime: ComputerRuntime;
+  /** Security options of a bot computer. */
+  readonly securityOpt: readonly string[];
+  /** Whether Docker must list the runtime before the supervisor starts. */
+  readonly mustBeRegistered: boolean;
+  /** Fields the spec hash adds for this runtime. The original hash already represents runc. */
+  readonly specHashFields: { readonly runtime?: ComputerRuntime };
+  /** Hosts entries of a computer, given the address of its bot's proxy. */
+  computerHosts(proxyAddress: string | undefined): string[] | undefined;
+  /** Settings of a bot's proxy on the bot's network. */
+  proxyEndpoint(proxyName: string): { MacAddress?: string };
+}
+
+const RUNTIME_PROFILES: Readonly<Record<ComputerRuntime, RuntimeProfile>> = {
+  runc: {
+    runtime: "runc",
+    securityOpt: ["no-new-privileges:true"],
+    mustBeRegistered: false,
+    specHashFields: {},
+    computerHosts: () => undefined,
+    proxyEndpoint: () => ({}),
+  },
+  runsc: {
+    runtime: "runsc",
+    // gVisor applies a container's seccomp profile inside its own kernel, so the profile does not guard the
+    // host. Docker's default profile there blocks the user namespaces the shell jail needs where Landlock is
+    // missing, and gVisor has no Landlock. The host stays behind gVisor's own syscall filter.
+    securityOpt: ["no-new-privileges:true", "seccomp=unconfined"],
+    mustBeRegistered: true,
+    specHashFields: { runtime: "runsc" },
+    // gVisor's network stack cannot reach Docker's embedded DNS on a user-defined network, so the
+    // proxy name comes from /etc/hosts. A new proxy address replaces the computer through the hash.
+    computerHosts: (proxyAddress) => {
+      if (!proxyAddress) throw new Error("A runsc computer needs its proxy address");
+      return [`${SANDBOX_EGRESS_PROXY_HOST}:${proxyAddress}`];
+    },
+    proxyEndpoint: (proxyName) => ({ MacAddress: proxyMacAddress(proxyName) }),
+  },
+};
+
+/** Everything that differs between runtimes of bot computers, selected from the configured runtime. */
+export function runtimeProfile(runtime: ComputerRuntime = "runc"): RuntimeProfile {
+  return RUNTIME_PROFILES[runtime];
+}
+
 export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput): ComputerSpec & { specHash: string; providerConfig?: ReadOnlyVolumePlan; credentialMount?: ReadOnlyMount } {
   const { ownerKey, botId, generation, profile = "tool", release, webAccess = false,
-    skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress } = input;
+    personalHome, skillMounts = [], names = resourceNames(config, botId), team, desktop = true, proxyAddress, modelGateway = false, memberComputer = false } = input;
+  const runtime = runtimeProfile(memberComputer ? config.memberRuntime ?? "runsc" : config.runtime);
   const memory = profile === "agent" ? Math.max(config.limits.memoryBytes, 2 * 1024 ** 3) : config.limits.memoryBytes;
   const mounts: ComputerSpec["body"]["HostConfig"]["Mounts"] = [
     { Type: "volume", Source: names.volume, Target: "/workspace", ReadOnly: false },
@@ -203,14 +259,15 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   if (team) mounts.push({ Type: "volume", Source: names.volume, Target: `${TEAM_COMPUTER_BOTS}/${botId.toLowerCase()}`, ReadOnly: false, VolumeOptions: { NoCopy: true } });
   if (team?.sharedVolume) mounts.push({ Type: "volume", Source: team.sharedVolume, Target: TEAM_COMPUTER_SHARED, ReadOnly: false });
   let credentialMount: ReadOnlyMount | undefined;
+  if (personalHome && (team || !release)) throw new Error("Invalid personal provider mount");
   if (release) {
     const volumes = providerVolumeNames(config.deployment, release);
-    if (team && !supportsTeamLogin(release)) throw new Error("Provider is Private-only");
+    if (team && !modelGateway && !supportsTeamLogin(release)) throw new Error("Provider is Private-only");
     mounts.push(
       { Type: "volume", Source: volumes.runtime, Target: PROVIDER_RUNTIME, ReadOnly: true },
-      { Type: "volume", Source: team ? cliStateVolume(names, release.id) : volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
+      { Type: "volume", Source: modelGateway ? cliStateVolume(names, release.id + "-gateway") : team ? cliStateVolume(names, release.id) : personalHome?.volume ?? volumes.home, Target: PROVIDER_HOME, ReadOnly: false },
     );
-    if (team) {
+    if (team && !modelGateway) {
       credentialMount = readOnlyMount(volumes.home, TEAM_CLI_LOGIN, TEAM_LOGIN_SUBPATH);
       mounts.push(credentialMount);
     }
@@ -229,7 +286,7 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
       ReadonlyRootfs: true as const,
       CapDrop: ["ALL"] as ["ALL"],
       CapAdd: [] as [],
-      SecurityOpt: ["no-new-privileges:true"] as ["no-new-privileges:true"],
+      SecurityOpt: [...runtime.securityOpt],
       Privileged: false as const,
       // docker-init (tini) at PID 1 reaps orphans a command leaves (they would fill PidsLimit). It holds
       // no secret: the token comes on stdin (startContainer), never in an environment.
@@ -239,6 +296,8 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         "/run": "rw,nosuid,nodev,noexec,size=16m",
         // Browser transfers stage here alongside the desktop's session files.
         "/opt/ownbot/desktop-run": "rw,nosuid,nodev,noexec,size=256m,uid=1001,gid=1001,mode=0711",
+        // Sockets of servers the owner's Terminal starts (tmux). The shell jail hides this path.
+        "/run/ownbot-terminal": "rw,nosuid,nodev,noexec,size=1m,uid=1000,gid=1000,mode=0700",
       },
       ShmSize: 256 * 1024 * 1024,
       Memory: memory,
@@ -262,20 +321,18 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
   ];
   const storageEnv = config.fileFreeSpaceReserveBytes === undefined ? [] : [`FILE_FREE_SPACE_RESERVE_BYTES=${config.fileFreeSpaceReserveBytes}`];
   const webEnv = webAccess ? ["OWNBOT_WEB_ACCESS=true"] : [];
-  const signedInFile = team ? undefined : release?.signedInFile;
+  const signedInFile = team || modelGateway ? undefined : release?.signedInFile;
   const agentEnv = release && [`HOME=${PROVIDER_HOME}`, ...release.home];
   const sessionCapacity = config.sessionCapacity ?? 3;
-  const runtime = config.runtime ?? "runc";
-  const shellIsolation = config.shellIsolation ?? "best-effort";
-  // gVisor's network stack cannot reach Docker's embedded DNS on a user-defined network, so the
-  // proxy name comes from /etc/hosts. A new proxy address replaces the computer through the hash.
-  if (runtime === "runsc" && !proxyAddress) throw new Error("A runsc computer needs its proxy address");
-  const extraHosts = runtime === "runsc" ? [`${SANDBOX_EGRESS_PROXY_HOST}:${proxyAddress}`] : undefined;
-  // The original hash already represents runc. Hash other runtimes explicitly.
+  const shellIsolation = memberComputer || personalHome ? "required" : config.shellIsolation ?? "best-effort";
+  const namespaceJail = memberComputer && runtime.runtime === "runsc";
+  const extraHosts = runtime.computerHosts(proxyAddress);
   const specHash = createHash("sha256").update(JSON.stringify({
     ...base, profile, signedInFile, desktopEnv, webEnv, agentEnv, sessionCapacity,
     ...(storageEnv.length ? { storageEnv } : {}),
-    ...(runtime === "runc" ? {} : { runtime }),
+    ...runtime.specHashFields,
+    ...(modelGateway ? { modelGateway } : {}),
+    ...(memberComputer ? { memberComputer } : {}),
     ...(extraHosts ? { extraHosts } : {}),
     ...(shellIsolation === "best-effort" ? {} : { shellIsolation }),
   })).digest("hex");
@@ -286,10 +343,11 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
     credentialMount,
     body: {
       ...base,
-      HostConfig: { ...base.HostConfig, Runtime: runtime, ...(extraHosts ? { ExtraHosts: extraHosts } : {}) },
+      HostConfig: { ...base.HostConfig, Runtime: runtime.runtime, ...(extraHosts ? { ExtraHosts: extraHosts } : {}) },
       Env: [
         `SANDBOX_MAX_SESSIONS=${sessionCapacity}`,
         `SANDBOX_SHELL_ISOLATION=${shellIsolation}`,
+        ...(namespaceJail ? ["SANDBOX_SHELL_JAIL=namespace"] : []),
         ...storageEnv, ...webEnv, ...desktopEnv, ...(team ? ["OWNBOT_TEAM_COMPUTER=1"] : []),
         ...(team?.sharedVolume ? ["OWNBOT_TEAM_SHARED=1"] : []),
         `OWNBOT_BOT_ID=${botId.toLowerCase()}`, `OWNBOT_GENERATION=${generation}`, ...(profile === "agent" ? ["OWNBOT_SANDBOX_PROFILE=agent"] : []),
@@ -297,7 +355,8 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         ...(release ? [
           `OWNBOT_AGENT_PROVIDER=${release.id}`, `OWNBOT_AGENT_ENTRY=${PROVIDER_RUNTIME}/${release.entry}`,
           `OWNBOT_AGENT_ENV=${JSON.stringify(agentEnv)}`,
-          ...(release.key ? [`OWNBOT_AGENT_KEY_ENV=${release.key}`] : []),
+          ...(modelGateway ? ["OWNBOT_AGENT_MODEL_GATEWAY=1"] : []),
+          ...(release.key && !modelGateway ? [`OWNBOT_AGENT_KEY_ENV=${release.key}`] : []),
           ...(credentialMount ? ["OWNBOT_AGENT_TEAM_KEY=1"] : []),
           ...(signedInFile ? [`OWNBOT_AGENT_SIGNED_IN_FILE=${signedInFile}`] : []),
         ] : []),
@@ -313,6 +372,9 @@ export function computerSpec(config: SupervisorConfig, input: ComputerSpecInput)
         [LABEL.profile]: profile, [LABEL.workspace]: names.volume, [LABEL.image]: config.image,
         [LABEL.webAccess]: String(webAccess),
         ...(release ? { [LABEL.provider]: release.id, [LABEL.providerVersion]: release.version } : {}),
+        ...(personalHome ? { [PERSONAL_HOME_LABEL]: personalHome.ref } : {}),
+        ...(modelGateway ? { [LABEL.modelGateway]: "true" } : {}),
+        ...(memberComputer ? { [LABEL.memberRuntime]: runtime.runtime } : {}),
         ...(team ? { [LABEL.team]: team.key } : {}),
         ...(team?.sharedVolume ? { [LABEL.teamWorkspace]: team.sharedVolume } : {}),
       },
@@ -332,7 +394,7 @@ export const PROXY_UID = "65534:65534";
 
 /** The hash of what a proxy enforces: a changed revision or host list replaces the proxy. */
 export function egressPolicyHash(policy: EgressPolicy): string {
-  return createHash("sha256").update(JSON.stringify(["ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist"])).digest("hex");
+  return createHash("sha256").update(JSON.stringify(["ownbot.egress.v1", policy.revision, policy.hosts, policy.mode ?? "allowlist", ...(policy.memberUserId ? [policy.memberUserId] : [])])).digest("hex");
 }
 
 /**
@@ -342,7 +404,7 @@ export function egressPolicyHash(policy: EgressPolicy): string {
  * dials. Allowlist mode also connects the bot's outbound network before start. Its only input
  * is the policy JSON rendered here from validated data (never raw configuration from a caller).
  */
-export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: EgressPolicy, names = resourceNames(config, botId)): ContainerSpec & { policyHash: string } {
+export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: string, generation: number, policy: EgressPolicy, names = resourceNames(config, botId), memberRuntime?: ComputerRuntime): ContainerSpec & { policyHash: string } {
   const policyHash = egressPolicyHash(policy);
   return {
     name: names.proxy,
@@ -350,13 +412,15 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
     body: {
       Image: config.proxyImage,
       User: PROXY_UID,
-      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({ revision: policy.revision, hosts: policy.hosts, ...(policy.mode === "open" ? { mode: "open" } : {}) })}`],
+      Env: [`OWNBOT_EGRESS_POLICY=${JSON.stringify({ revision: policy.revision, hosts: policy.hosts, ...(policy.mode === "open" ? { mode: "open" } : {}), ...(policy.memberUserId ? { recordVisits: true } : {}) })}`],
       ExposedPorts: { [`${SANDBOX_EGRESS_PROXY_PORT}/tcp`]: {} },
       Labels: {
         ...ownerLabels(config, ownerKey, botId, "proxy"),
         [LABEL.generation]: String(generation),
         [LABEL.egressRevision]: String(policy.revision),
         [LABEL.egress]: policyHash,
+        ...(policy.memberUserId ? { [LABEL.memberWebUser]: policy.memberUserId, [LABEL.webAccess]: String(policy.mode === "open") } : {}),
+        ...(memberRuntime ? { [LABEL.memberRuntime]: memberRuntime } : {}),
       },
       HostConfig: {
         Runtime: "runc",
@@ -372,14 +436,30 @@ export function proxySpec(config: SupervisorConfig, ownerKey: string, botId: str
         PidsLimit: PROXY_LIMITS.pids,
         Sysctls: { "net.ipv4.ip_forward": "0" },
         ...(config.egressDns.length > 0 ? { Dns: [...config.egressDns] } : {}),
-        LogConfig: { Type: "json-file", Config: { "max-size": "10m", "max-file": "3" } },
+        LogConfig: { Type: "json-file", Config: policy.memberUserId
+          ? { "max-size": "128k", "max-file": "2" }
+          : { "max-size": "10m", "max-file": "3" } },
         RestartPolicy: { Name: "no" },
         PortBindings: {},
         PublishAllPorts: false,
         IpcMode: "private",
         Devices: [],
       },
-      NetworkingConfig: { EndpointsConfig: { [names.network]: { Aliases: [SANDBOX_EGRESS_PROXY_HOST] } } },
+      NetworkingConfig: { EndpointsConfig: { [names.network]: {
+        Aliases: [SANDBOX_EGRESS_PROXY_HOST],
+        ...runtimeProfile(memberRuntime ?? config.runtime).proxyEndpoint(names.proxy),
+      } } },
     },
   };
+}
+
+/**
+ * A replaced proxy gets the same address but, from Docker, a new random MAC. gVisor's network stack keeps
+ * the old neighbor entry for about 30 seconds, so a runsc computer could not reach its new proxy. A fixed,
+ * locally administered MAC per bot proxy keeps the entry valid. Each bot has its own internal network.
+ */
+function proxyMacAddress(proxyName: string): string {
+  const bytes = createHash("sha256").update(proxyName).digest().subarray(0, 6);
+  bytes[0] = (bytes[0]! & 0xfc) | 0x02;
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join(":");
 }

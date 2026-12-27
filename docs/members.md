@@ -22,6 +22,12 @@ The owner signs in with the verified address listed first in `INITIAL_ADMIN_EMAI
 
 If sign-in says an invitation is required, check the email returned by the provider, the link’s validity, and the deployment’s [sign-in settings](self-hosting.md#configure-sign-in).
 
+## Use your workspace
+
+Invited members and administrators each get a workspace for their bots, chats, files, groups, computers, routines, vault, and skills. Open **Settings** for personal options. Owners and administrators can also open **Host administration** to manage the deployment.
+
+You can configure a private bot with any listed CLI provider. **Settings → Providers** shows your workspace’s access. A new private bot needs provider access before it can run. When the owner enables a Team key through the model gateway, members can use it for private bots and eligible host bots they have been granted access to.
+
 ## Grant bot access
 
 Open a person’s access settings in **People** to manage which bots they can use. A bot grant is separate from host membership. Connection credentials, computer access, and shared provider access have their own authorization. A conversation held by one member stays scoped to that member.

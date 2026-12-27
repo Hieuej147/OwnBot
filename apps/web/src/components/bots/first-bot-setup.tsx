@@ -14,6 +14,7 @@ interface FirstBotSetupProps {
   /** "first": the page shown while the user has no bot; "additional": the New bot form. */
   mode: "first" | "additional";
   member?: boolean;
+  privateWorkspace?: boolean | undefined;
   onCreate: (input: NewBot) => Promise<void>;
   onInstallTemplate: (input: InstallBotTemplate) => Promise<void>;
   onCancel?: () => void;
@@ -22,7 +23,7 @@ interface FirstBotSetupProps {
 
 const BLANK: BotDraft = { name: "", description: "", instructions: "" };
 
-export default function FirstBotSetup({ mode, member, onCreate, onInstallTemplate, onCancel, onConnectProvider }: FirstBotSetupProps) {
+export default function FirstBotSetup({ mode, member, privateWorkspace, onCreate, onInstallTemplate, onCancel, onConnectProvider }: FirstBotSetupProps) {
   const [gallery, setGallery] = useState(false);
   const [appearance, setAppearance] = useState(() => appearanceFromSeed(randomAvatarSeed()));
 
@@ -42,7 +43,7 @@ export default function FirstBotSetup({ mode, member, onCreate, onInstallTemplat
               <IconArrowsShuffle />New look
             </Button>
           </div>
-          <BotEditor bot={null} draft={BLANK} member={member} onSave={(input) => onCreate({ ...input, ...appearance, welcome: true })}
+          <BotEditor bot={null} draft={BLANK} member={member} privateWorkspace={privateWorkspace} onSave={(input) => onCreate({ ...input, ...appearance, welcome: true })}
             onCancel={onCancel} onConnectProvider={member ? undefined : onConnectProvider} />
         </div>
       </div>

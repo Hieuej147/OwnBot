@@ -1,5 +1,5 @@
-import { PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
-import type { AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest } from "@ownbot/contracts";
+import { KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
+import type { ComputerProviderKind, AgentRelayResponse, AgentStdioFailure, AgentStdioOutput, ComputerError, EgressPolicy, FileEntry, ProcessFrame, SandboxAuthority, SandboxProfile, StopRequest, VisualMediaKind } from "@ownbot/contracts";
 import type { ActionPermit } from "./interfaces.ts";
 import type { DesktopDispatch, DesktopResult } from "@ownbot/contracts";
 import type { NativeSkillSnapshot } from "@ownbot/contracts";
@@ -10,7 +10,7 @@ import type { CommandJobStatus, SupervisorJobRequest, WorkspaceRequest } from "@
  * preparation. The port streams command results and provides file, desktop and stop operations.
  */
 
-export type ComputerKind = "docker" | "fake" | "none";
+export type ComputerKind = ComputerProviderKind | "none";
 
 /** A bot's computer as the provider knows it. Holds no token or endpoint: it may reach logs and the database. */
 export interface ComputerRef {
@@ -54,7 +54,10 @@ export interface ProvisionRequest {
   botId: string;
   /** sha256 of (deployment, user, bot): what the supervisor labels and checks ownership by. */
   ownerKey: string;
+  /** Kubernetes chooses the owner or member runtime before looking up the pod. */
+  requiredRuntime?: "owner" | "member";
   sharedWorkspace?: true;
+  memberComputer?: true;
   /** Team machine identity and the shared mount authorized by the actor's Team bot access. */
   teamKey?: string;
   teamShared?: true;
@@ -66,10 +69,19 @@ export interface ProvisionRequest {
   profile?: SandboxProfile;
   /** Agent profile only: the provider whose locked runtime and sign-in the computer mounts. */
   agentProvider?: string;
+  personalProviderHome?: import("@ownbot/contracts").PersonalProviderHome;
   /** Reuse the locked version already selected for this run. */
   agentVersion?: string;
+  modelGateway?: true;
   skills?: NativeSkillSnapshot;
 }
+
+export type AgentStdioLaunch = {
+  profile: string; cwd?: string; args?: string[]; relay?: boolean;
+  modelGateway?: import("@ownbot/contracts").ModelGatewayMode;
+  piBackend?: import("@ownbot/contracts").PiGatewayBackend;
+  personalProviderHome?: ProvisionRequest["personalProviderHome"];
+};
 
 export interface AgentStdioSession {
   events: AsyncIterable<AgentStdioOutput>;
@@ -77,6 +89,7 @@ export interface AgentStdioSession {
   closeStdin(): Promise<void>;
   /** Answers one mcp_request frame of the session's relay. */
   answerRelay(response: AgentRelayResponse): Promise<void>;
+  answerModel?(response: import("@ownbot/contracts").AgentModelReply): Promise<void>;
   /** Present only when the computer announces support. Resolves after the computer acknowledges the authority. */
   renewAuthority?(authority: SandboxAuthority): Promise<boolean>;
   stop(): void;
@@ -95,12 +108,14 @@ export class AgentStdioError extends Error {
 
 /** No computer can be reached (provider none, Docker or the supervisor down): nothing ran. Fixed message. */
 export class SandboxUnavailableError extends Error {
-  constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed") {
+  constructor(readonly reason?: "egress_firewall_required" | "skills_snapshot_invalid" | "provider_config_invalid" | "provider_not_installed" | "provider_private_only" | "backup_failed" | "kubernetes_takeover_unavailable" | "kubernetes_cli_signin_unavailable") {
     super(reason === "egress_firewall_required" ? PROVIDER_RUN_ERROR_MESSAGES.egressFirewallRequired
       : reason === "skills_snapshot_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.skillsSnapshotInvalid
       : reason === "provider_config_invalid" ? PROVIDER_RUN_ERROR_MESSAGES.providerConfigInvalid
       : reason === "provider_not_installed" ? PROVIDER_RUN_ERROR_MESSAGES.notInstalled
       : reason === "provider_private_only" ? PROVIDER_RUN_ERROR_MESSAGES.providerPrivateOnly
+      : reason === "kubernetes_takeover_unavailable" ? "Agent-requested desktop takeover is unavailable on Kubernetes."
+      : reason === "kubernetes_cli_signin_unavailable" ? KUBERNETES_CLI_SIGNIN_UNAVAILABLE
       : PROVIDER_RUN_ERROR_MESSAGES.sandboxUnavailable);
     this.name = "SandboxUnavailableError";
   }
@@ -145,11 +160,15 @@ export interface SandboxProvider {
   commandJob?(botId: string, request: SupervisorJobRequest, permit: ActionPermit, signal: AbortSignal): Promise<CommandJobStatus>;
   workspaceOperation?(botId: string, request: WorkspaceRequest, signal: AbortSignal): Promise<Response>;
   /** Opens the image's named CLI entry point in an agent-profile computer. */
-  openAgentStdio?(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean }, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
+  openAgentStdio?(computer: ComputerRef, request: AgentStdioLaunch, permit: ActionPermit, context: SandboxContext): Promise<AgentStdioSession>;
   listFiles(computer: ComputerRef, path: string, permit: ActionPermit, context: SandboxContext): Promise<{ entries: FileEntry[]; truncated: boolean }>;
+  /** Metadata-only containment check on the CLI session's computer. */
+  verifyNativePath?(computer: ComputerRef, path: string, allowMissing: boolean, context: SandboxContext): Promise<void>;
   /** UTF-8 text of a regular file, at most `maxBytes`. */
   readFile(computer: ComputerRef, path: string, options: { maxBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ content: string; truncated: boolean }>;
   writeFile(computer: ComputerRef, file: { path: string; content: string; append: boolean }, permit: ActionPermit, context: SandboxContext): Promise<{ bytes: number }>;
+  fetchVisualMedia?(computer: ComputerRef, input: { url: string; kind: VisualMediaKind; maxBytes: number },
+    permit: ActionPermit, context: SandboxContext): Promise<ReadableStream<Uint8Array>>;
   readFileBytes(computer: ComputerRef, path: string, options: { maxBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ sizeBytes: number; stream: ReadableStream<Uint8Array> }>;
   writeFileBytes(computer: ComputerRef, file: { path: string; bytes: AsyncIterable<Uint8Array>; sizeBytes: number }, permit: ActionPermit, context: SandboxContext): Promise<{ bytes: number }>;
   /** Removes the computer of this generation (processes and container), keeps the workspace. Idempotent. */
@@ -159,6 +178,18 @@ export interface SandboxProvider {
 /** The sandbox wire contracts adapters need (adapters depend on adapter-kit only). */
 export {
   CommandJobStatusSchema,
+  SupervisorJobRequestSchema,
+  WorkspaceRequestSchema,
+  WorkspaceRevisionsSchema,
+  OwnerFileListSchema,
+  WORKSPACE_PREVIEW_MAX_BYTES,
+  TEAM_COMPUTER_BOTS,
+  TEAM_COMPUTER_SHARED,
+  CLAUDE_SKILL_PLUGIN_NAME,
+  CLAUDE_SKILLS_PATH,
+  NativeSkillSnapshotSchema,
+  PROVIDER_SKILLS_MODE,
+  ProviderIdSchema,
   WORKSPACE_OPERATION_TIMEOUT_MS,
   type SupervisorJobRequest,
   type WorkspaceRequest,
@@ -182,6 +213,7 @@ export {
   ComputerHealthSchema,
   SupervisorErrorSchema,
   EnsureResponseSchema,
+  EgressPolicySchema,
   InventoryEntrySchema,
   ListResponseSchema,
   ProcessFrameSchema,
@@ -190,6 +222,7 @@ export {
   SANDBOX_LIST_MAX_ENTRIES,
   SANDBOX_OUTPUT_MAX_BYTES,
   WriteResponseSchema,
+  VerifyNativePathResponseSchema,
   authorityPayload,
   relativePathProblem,
   type EnsureResponse,
@@ -198,8 +231,12 @@ export {
   type SandboxAuthority,
   type ComputerError,
   type ProviderUsageWindow,
+  type VisualMediaKind,
   type DesktopDispatch,
   type DesktopOperation,
 } from "@ownbot/contracts";
-export { signSupervisorRequest } from "../../contracts/src/sandbox-supervisor.node.ts";
+export { logEvent } from "../../contracts/src/logging/logger.ts";
+export { skillContentDigest, skillsDigest, verifySkillPackage } from "../../contracts/src/skills.node.ts";
+export { computerOwnerKey, signSupervisorRequest, teamComputerKey } from "../../contracts/src/sandbox-supervisor.node.ts";
 export { desktopKey, sealDesktopFill, signDesktopOperation } from "../../contracts/src/sandbox-desktop.node.ts";
+export { classifyAddress, hostAddress, type AddressClass } from "../../contracts/src/network-address.node.ts";

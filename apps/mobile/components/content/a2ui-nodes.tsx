@@ -1,15 +1,15 @@
-import Constants from "expo-constants";
 import { videoEmbedUrl } from "@ownbot/client-core";
-import { RichUiLinkUrlSchema, type A2uiRenderNode } from "@ownbot/contracts";
+import { a2uiMediaSource, type A2uiRenderNode } from "@ownbot/contracts";
 import { useState } from "react";
-import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { Icon, type IconName } from "../shared/icon";
-import { ArtifactImage, CatalogBlock } from "./a2ui-blocks";
+import { CatalogBlock, ImageGallery, Media, MediaPlaceholder } from "./a2ui-blocks";
 import { ActionButton, FormField, useBoundText, useCustomValue } from "./a2ui-form";
-import { HtmlView } from "./html-view";
+import { HtmlView, useDraftReply } from "./html-view";
 import { CodeBlock, Disclosure, WebLink } from "./primitives";
+import { ArtifactPlayer } from "./artifact-player";
 import { VideoPlayer } from "./video-player";
-import { useVisualScope } from "./visual-scope";
+import { useVisualMedia, useVisualScope } from "./visual-scope";
 
 // Tailwind finds only complete class names.
 const gaps = { none: "gap-0", small: "gap-2", medium: "gap-3", large: "gap-5" };
@@ -44,6 +44,7 @@ function Tabs({ children, titles, webUrl }: { children: A2uiRenderNode[]; titles
   const [selection, setSelection] = useState<string>();
   const active = nodes.find(({ key }) => key === selection) ?? nodes[0];
   if (!active) return null;
+  if (selection !== undefined && active.key !== selection) setSelection(active.key);
   return <View className="gap-2">
     <ScrollView horizontal keyboardShouldPersistTaps="handled" className="border-b border-border">
       {nodes.map(({ key }, index) => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === active.key }}
@@ -90,20 +91,36 @@ function CustomBlock({ component, path }: { component: Extract<A2uiRenderNode["c
   </View>;
 }
 
-// Image hosts such as Wikimedia refuse the HTTP client's default user agent.
-const IMAGE_HEADERS = { "User-Agent": `OwnBot/${Constants.expoConfig?.version ?? "unknown"}` };
+function FollowUpChips({ items }: Pick<Extract<A2uiRenderNode["component"], { component: "FollowUpChips" }>, "items">) {
+  const draftReply = useDraftReply();
+  return <View accessibilityLabel="Suggested replies" className="flex-row flex-wrap gap-2">
+    {items.map(({ label, reply }, index) => <Pressable key={index} accessibilityRole="button" onPress={() => draftReply(reply)}
+      className="min-h-12 max-w-full justify-center rounded-full border border-border px-3 py-1.5 active:bg-muted">
+      <Text className="text-sm text-foreground">{label}</Text>
+    </Pressable>)}
+  </View>;
+}
 
-function LinkedImage({ url, alt }: { url: string; alt: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <WebLink label={alt || "Open image"} url={url} />;
-  return <Image source={{ uri: url, headers: IMAGE_HEADERS }} accessibilityLabel={alt} accessible accessibilityRole="image"
-    resizeMode="contain" style={{ width: "100%", aspectRatio: 16 / 9, maxHeight: 280 }} onError={() => setFailed(true)} />;
+function PlaybackMedia({ component }: { component: Extract<A2uiRenderNode["component"], { component: "Video" | "AudioPlayer" }> }) {
+  const { resolutions } = useVisualMedia();
+  const kind = component.component === "Video" ? "video" : "audio";
+  const { artifactId, source } = a2uiMediaSource(resolutions, kind, component);
+  const embed = kind === "video" && !artifactId && component.url ? videoEmbedUrl(component.url) : undefined;
+  if (embed && component.url) return <VideoPlayer embed={embed} url={component.url} />;
+  const title = kind === "video" ? "Video" : "Audio";
+  const alt = component.component === "AudioPlayer" ? component.description : undefined;
+  return <View className="gap-1">
+    {artifactId ? <ArtifactPlayer key={artifactId} id={artifactId} kind={kind} title={title} description={alt} />
+      : <MediaPlaceholder title={title} alt={alt} />}
+    {source && <WebLink {...source} />}
+  </View>;
 }
 
 export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: string }) {
   const { component, children } = node;
   const contents = <Children children={children} webUrl={webUrl} />;
   switch (component.component) {
+    case "FollowUpChips": return <FollowUpChips items={component.items} />;
     case "Column":
     case "Row":
       return <View className={[gaps[component.gap ?? "medium"], alignments[component.align ?? "stretch"],
@@ -120,20 +137,12 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
     case "Divider":
       return <View className={component.axis === "vertical" ? "min-h-4 w-px bg-border" : "h-px self-stretch bg-border"} />;
     case "Image": {
-      if (component.artifactId) return <ArtifactImage id={component.artifactId} alt={component.alt} />;
-      const url = RichUiLinkUrlSchema.safeParse(component.url);
-      return url.success ? <LinkedImage key={url.data} url={url.data} alt={component.alt} /> : null;
+      const { alt, artifactId, url } = component;
+      return artifactId ? <Media image={{ artifactId, alt }} /> : url ? <Media image={{ url, alt }} /> : null;
     }
     case "Video":
-    case "AudioPlayer": {
-      const embed = component.component === "Video" && !component.artifactId && component.url ? videoEmbedUrl(component.url) : undefined;
-      if (embed) return <VideoPlayer embed={embed} url={component.url!} />;
-      const label = component.component === "Video" ? "Open video" : "Open audio";
-      return <View>
-        {component.component === "AudioPlayer" && component.description && <Text className="text-foreground">{component.description}</Text>}
-        <WebLink label={component.artifactId ? "Open on the web" : label} url={component.artifactId ? webUrl : component.url ?? webUrl} />
-      </View>;
-    }
+    case "AudioPlayer":
+      return <PlaybackMedia component={component} />;
     case "Icon": {
       const name: IconName = component.name === "warning" ? "alert" : component.name === "error" ? "close" : component.name;
       return <Icon name={name} className="text-muted-foreground" size={20} />;
@@ -150,6 +159,10 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
       return <CatalogBlock block={{ template: "stats", data: component.data }} />;
     case "Itinerary":
       return <CatalogBlock block={{ template: "itinerary", data: component.data }} />;
+    case "Flow":
+      return <CatalogBlock block={{ template: "flow", data: component.data }} />;
+    case "ImageGallery":
+      return <ImageGallery data={component.data} />;
     case "Progress":
       return <View accessible accessibilityRole="progressbar" accessibilityLabel={component.label}
         accessibilityValue={{ min: 0, max: 100, now: component.value }} className="gap-1.5">
@@ -175,10 +188,11 @@ export function A2uiNode({ node, webUrl }: { node: A2uiRenderNode; webUrl: strin
     }
     case "Steps":
       return <View className="gap-2">
-        {component.items.map(({ status, label, detail }, index) => <View key={index} className="flex-row gap-2">
+        {component.items.map(({ status, label, time, detail }, index) => <View key={index} className="flex-row gap-2">
           {status === "done" ? <Icon name="check" className="text-muted-foreground" size={18} /> : <Text className="text-muted-foreground">{index + 1}.</Text>}
           <View className="flex-1">
             <Text className="font-semibold text-foreground">{label} <Text className="font-normal text-muted-foreground">{statuses[status]}</Text></Text>
+            {time && <Text className="text-muted-foreground">{time}</Text>}
             {detail && <Text className="text-foreground">{detail}</Text>}
           </View>
         </View>)}

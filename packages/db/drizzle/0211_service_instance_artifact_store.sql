@@ -1,0 +1,2 @@
+ALTER TABLE "service_instances" ADD COLUMN "artifact_store" text DEFAULT 'local' NOT NULL;--> statement-breakpoint
+ALTER TABLE "service_instances" ADD CONSTRAINT "service_instances_artifact_store_check" CHECK ("service_instances"."artifact_store" in ('local', 's3'));

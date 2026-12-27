@@ -231,8 +231,9 @@ test("remote mailbox and group work tools follow the run origin and lease", () =
   const direct = runTools({ ...options, remote: true, channelTask: false });
   expect(direct.registry.map(({ name }) => name)).toContain(SEND_BOT_MESSAGE_TOOL);
   const group = runTools({ ...options, remote: true, channelTask: true });
+  // Group work reaches other bots through channel_assign, not private messages.
   expect(group.registry.map(({ name }) => name).filter((name) => name.startsWith("channel_") || name === "list_agents")).toEqual([
-    "list_agents", "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
+    "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
     "channel_remember", "channel_forget_memory",
   ]);
   expect(runTools({ ...options, remote: true, hasLease: false }).registry.map(({ name }) => name)).not.toContain(SEND_BOT_MESSAGE_TOOL);
@@ -248,7 +249,7 @@ test.each([
   const instructions = cliToolInstructions(provider, tools);
   expect(instructions).toContain("run tool_search");
   expect(instructions).toContain(guidance);
-  expect(cliToolInstructions(provider, [])).toBe("");
+  expect(cliToolInstructions(provider, [])).toContain("Rich UI tools are unavailable");
   expect(cliToolInstructions(provider, [{ name: "browser_snapshot" }])).not.toContain("tool_call");
 });
 
@@ -257,24 +258,26 @@ test("a CLI bot offered the person's computer is told which computer is whose", 
   expect(cliToolInstructions("codex", [{ name: "browser_snapshot" }])).not.toContain("my_computer_");
 });
 
-test.each(ProviderIdSchema.options)("%s is told to show structured data with ui_show without being asked", (provider) => {
+test.each(ProviderIdSchema.options)("%s chooses visuals based on usefulness and format requests", (provider) => {
   const instructions = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
-  expect(instructions).not.toContain("Use text by default");
-  expect(instructions).toContain("even when the person did not ask for a visual");
-  expect(instructions).toContain("Pick the visual by its job");
-  expect(instructions).toContain("standalone text answer");
+  expect(instructions).toContain("Respect explicit format requests");
+  expect(instructions).toContain("easier to compare, understand, or act on");
+  expect(instructions).toContain("Use text for short facts");
+  expect(instructions).toContain("Default to one main visual");
+  expect(instructions).not.toContain("three or more");
 });
 
-test.each(ProviderIdSchema.options)("%s is told to draw explanations with html_render instead of ASCII art", (provider) => {
-  const instructions = cliToolInstructions(provider, [{ name: HTML_RENDER_TOOL }]);
-  expect(instructions).toContain("When you explain how a system, architecture, protocol, flow, or algorithm works, draw it with html_render");
-  expect(instructions).toContain("Never draw diagrams as ASCII art");
-  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).not.toContain("ASCII art");
+test.each(ProviderIdSchema.options)("%s prefers the catalog and gets a Markdown fallback without visual tools", (provider) => {
   const both = cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }, { name: HTML_RENDER_TOOL }]);
-  expect(both).toContain("Data to read or compare goes in ui_show");
-  expect(both).toContain("Ideas to understand or play with go in html_render");
-  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("A follow_up action carries the person's next question in context.question");
-  expect(instructions).not.toContain("Pick the visual by its job");
+  expect(both).toContain("Prefer ui_show catalog blocks");
+  expect(both).toContain("Draw processes and architecture with a Flow block, never as Mermaid or ASCII art");
+  expect(both).toContain("Reserve html_render for simulations, animations, custom interactions");
+  expect(both).toContain("[[visual:<surfaceId>]]");
+  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("Use FollowUpChips for up to three optional follow-ups that fill an empty draft");
+  const off = cliToolInstructions(provider, [{ name: "browser_snapshot" }]);
+  expect(off).toContain("Use Markdown tables, lists, or numbered steps.");
+  expect(off).not.toContain("Mermaid");
+  expect(off).toContain("Do not build files, run Chromium, or write scripts to make a picture");
 });
 
 test.each(ProviderIdSchema.options)("%s gets discovery guidance when both catalog tools are offered", (provider) => {
@@ -373,7 +376,7 @@ const taskExcludedTools = [
 test.each([
   [{ initiator: "person", channelTask: false }, ["task_create", "history_read", "send_message", "ui_show"], ["channel_history", "report_outcome"]],
   [{ initiator: "routine", channelTask: false }, ["task_create", "report_outcome", "schedule_list"], ["schedule_update", "channel_history"]],
-  [{ initiator: "person", channelTask: true }, ["channel_history", "task_create"], ["history_read", "send_message", "ui_show", "report_outcome"]],
+  [{ initiator: "person", channelTask: true }, ["channel_history"], ["history_read", "send_message", "ui_show", "report_outcome", "task_create", "rename_thread"]],
   [{ initiator: "person", channelTask: false, messagingTurn: true }, ["rename_thread", "schedule_list"], ["history_read", "task_create", "ui_show", "attach_files"]],
 ] as const)("preserves fixed tool eligibility outside personal tasks (%j)", (surface, included, excluded) => {
   const at = runTools({ base: createToolRegistry({ schedules: {} as never }), connectors: [], policy: allow,

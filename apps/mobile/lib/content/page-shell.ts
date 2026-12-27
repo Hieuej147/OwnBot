@@ -1,4 +1,4 @@
-import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument } from "@ownbot/client-core";
+import { HTML_PAGE_SANDBOX, htmlPageCsp, htmlPageDocument, htmlPagePreviewDocument } from "@ownbot/client-core";
 import { HTML_PAGE_MAX_HEIGHT, HTML_PAGE_MIN_HEIGHT, HtmlPageMessageSchema } from "@ownbot/contracts";
 import { z } from "zod";
 
@@ -75,4 +75,16 @@ export function readShellMessage(raw: string, token: string) {
 /** Script for the shell that hands a message to the page. */
 export function tellPage(message: unknown) {
   return `window.ownbotHost?.(${inScript(message)});true;`;
+}
+
+/** A trusted shell with a static iframe. It has no message bridge and allows no iframe scripts. */
+export const previewShell = {
+  baseUrl: "about:blank",
+  html: '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style>html,body,iframe{width:100%;height:100%;margin:0;border:0;overflow:hidden}</style>' +
+    '<iframe sandbox="" referrerpolicy="no-referrer" tabindex="-1" title="Page preview"></iframe>',
+};
+
+export function drawPagePreview(html: string, remoteFiles: boolean, theme: string) {
+  return `document.querySelector("iframe").srcdoc = ${inScript(htmlPagePreviewDocument(html, remoteFiles, theme))};true;`;
 }

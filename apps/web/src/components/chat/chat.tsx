@@ -1,6 +1,6 @@
 import { AuiIf, ThreadPrimitive, useAuiState } from "@assistant-ui/react";
-import { useMemo, useRef } from "react";
-import { historyRepository } from "@ownbot/client-core";
+import { useMemo, useRef, useSyncExternalStore } from "react";
+import { getRunCompletion, historyRepository, subscribeRunCompletion } from "@ownbot/client-core";
 import type { ThreadHistoryResponse } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
 import { STEERABLE_PROVIDERS } from "@ownbot/contracts";
@@ -16,13 +16,13 @@ import ContextTimeline from "./context-dividers";
 import RunErrorNotice from "./run-error-notice";
 import { TurnAnchor } from "./turn-anchor";
 import ThreadActivity from "./thread-activity";
-import BotMailbox from "./bot-mailbox";
 import AwaitingReplies from "./awaiting-replies";
 import LiveSteered from "./live-steered";
-import { TurnStepsProvider } from "./tool-card";
+import { TranscriptPartsProvider } from "./tool-card";
 import WaitingForYou from "../approvals/waiting";
-import SkillQuestionCard from "./skill-question-card";
 import { SecretRequestCard } from "../approvals/secret-request-card";
+import { getActiveRun, subscribeActiveRuns } from "../../lib/chat/active-run";
+import { useRunError } from "../../lib/chat/run-errors";
 import { useSecretRequests } from "../../lib/governance/vault-queries";
 import { useApprovalInboxQuery } from "../../lib/governance/queries";
 import { PageReplyContext, type SuggestPageReply } from "./page-reply";
@@ -54,25 +54,31 @@ function ReadMarker({ id, history }: { id: string; history: ThreadHistoryRespons
 }
 
 /** The open thread of the surrounding ChatWorkspace: its messages and the composer below. */
-export default function Chat({ bot, motion, threadId, waitingApproval, groupChat, taskThread, readOnly, beforeComposer }: {
+export default function Chat({ bot, motion, threadId, waitingApproval, groupChat, taskThread, taskFailure, readOnly }: {
   bot: Bot;
   motion: AvatarMotionId;
   threadId: string | undefined;
   waitingApproval?: boolean | undefined;
   groupChat?: boolean;
   taskThread?: boolean;
+  taskFailure?: React.ReactNode;
   readOnly?: boolean;
-  beforeComposer?: React.ReactNode;
 }) {
   const { data, isFetchedAfterMount, isError } = useChatHistory(threadId, false, true);
+  const threadKey = useAuiState((state) => state.threadListItem.id);
+  const error = useRunError(threadKey);
+  const completed = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion(threadId), () => undefined);
+  const activeRun = useSyncExternalStore(subscribeActiveRuns, () => threadId ? getActiveRun(threadId) : undefined, () => undefined);
+  const source = data?.activeRun && activeRun === data.activeRun.runId ? data.activeRun.source : undefined;
   const secretRequests = useSecretRequests();
   const pageReply = useRef<SuggestPageReply | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   // The runtime shows an empty draft until it has fetched the thread. A message sent there is lost.
   const opening = useAuiState((state) => threadId !== undefined && state.threadListItem.remoteId !== threadId);
-  const skillLearning = data?.skillLearning;
-  const activityMotion = motion === "hatch" || motion === "waiting" || motion === "failed" || motion === "rate-limited"
-    ? motion : undefined;
+  const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
+  const running = useAuiState(({ thread }) => thread.isRunning);
+  const showEmpty = !taskThread && !opening && !data?.reset && !completed?.playing && !error && empty && (!running || motion === "hatch");
+  const showTaskFailure = !!taskFailure && !running && !completed?.playing;
   return (
     <ThreadReactionsProvider><PageReplyContext.Provider value={pageReply}>
       <ThreadPrimitive.Root data-chat-drop className="flex min-h-0 flex-1 flex-col">
@@ -86,19 +92,14 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
                 <ChatSkeleton />
               </AuiIf>
               {opening && <ChatSkeleton />}
-              {!taskThread && !opening && !data?.reset && <AuiIf condition={(state) => state.thread.isEmpty && !state.thread.isLoading}>
-                <EmptyChat bot={bot} motion={motion} />
-              </AuiIf>}
-              <TurnStepsProvider bot={bot} motion={activityMotion} waitingApproval={waitingApproval}>
+              {showEmpty && <EmptyChat bot={bot} motion={motion} />}
+              <TranscriptPartsProvider waitingApproval={waitingApproval}>
                 <ContextTimeline threadId={threadId} />
-                {threadId && skillLearning?.questions.map((question) => (
-                  <SkillQuestionCard key={question.id} question={question} canSave={skillLearning.canSave} threadId={threadId} />
-                ))}
                 <LiveSteered />
-                <BotMailbox />
-                <ThreadActivity threadId={threadId} bot={bot} motion={activityMotion} waitingApproval={waitingApproval} />
-              </TurnStepsProvider>
-              {!taskThread && <RunErrorNotice />}
+                <ThreadActivity bot={bot} threadId={threadId} waitingApproval={waitingApproval}
+                  source={data?.routineThread ? "routine" : source} completed={completed} failed={!!error || showTaskFailure} still={showEmpty} />
+              </TranscriptPartsProvider>
+              {showTaskFailure ? taskFailure : <RunErrorNotice bot={bot} />}
               {threadId && !taskThread && <ReadMarker key={threadId} id={threadId} history={isFetchedAfterMount && !isError ? data : undefined} />}
               <TurnAnchor viewport={viewport} threadId={threadId} />
             </div>
@@ -111,7 +112,6 @@ export default function Chat({ bot, motion, threadId, waitingApproval, groupChat
             <SecretRequestCard key={request.id} request={request} answer={secretRequests.answer} />
           ))}
           <AwaitingReplies />
-          {beforeComposer}
           {!readOnly && <Composer opening={opening} busyMessageMode={bot.busyMessageMode} groupChat={groupChat}
             canSteer={bot.runtime.kind === "agui_remote" || (bot.runtime.provider !== null && STEERABLE_PROVIDERS.includes(bot.runtime.provider))} />}
         </div>

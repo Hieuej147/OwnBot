@@ -45,6 +45,7 @@ export const SkillQuestionSchema = z.object({
   kind: z.enum(["create", "update"]),
   draft: LearnedSkillDraftSchema,
   status: z.enum(SKILL_QUESTION_STATUSES),
+  createdAt: z.string().datetime(),
 }).strict();
 export type SkillQuestion = z.infer<typeof SkillQuestionSchema>;
 export const SkillQuestionsSchema = z.array(SkillQuestionSchema);

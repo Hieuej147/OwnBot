@@ -32,6 +32,7 @@ export * from "./run-requests.ts";
 export * from "./runtime.ts";
 export * from "./providers.ts";
 export * from "./provider-settings.ts";
+export * from "./personal-providers.ts";
 export * from "./secrets.ts";
 export * from "./schedules.ts";
 export * from "./threads.ts";
@@ -77,3 +78,7 @@ export * from "./completion.ts";
 export { untrustedJson } from "./untrusted-json.ts";
 
 export * from "./user-computer.ts";
+export * from "./prometheus.ts";
+
+export * from "./video-embed.ts";
+export * from "./visual-media.ts";

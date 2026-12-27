@@ -10,7 +10,8 @@ test("starts a task from the composer, reviews a plain reply, and resolves it", 
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page.getByText("Ready for review", { exact: true })).toBeVisible();
-  await expect(page.getByText(TASK_REVIEW_RESULT, { exact: true })).toBeVisible();
+  // The sidebar can preview the same reply from an earlier run of this bot.
+  await expect(page.getByRole("main").getByText(TASK_REVIEW_RESULT, { exact: true })).toBeVisible();
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   await page.getByRole("button", { name: "Mark as done" }).click();
   await expect(page.getByText("Resolved", { exact: true })).toBeVisible();

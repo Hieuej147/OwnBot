@@ -175,6 +175,30 @@ OpenBot portions are included in the following files:
 
   apps/web/src/styles/index.css
     from app/src/styles.css
+  apps/web/src/components/chat/arriving.tsx
+    from app/src/components/channels/chat-transcript.tsx, app/src/lib/motion.ts
+  apps/web/src/components/chat/browser-activity.tsx
+    from app/src/components/channels/browser-activity.tsx, app/src/components/channels/tool-line.tsx
+  apps/web/src/components/chat/tool-boundary.tsx
+    from app/src/components/channels/tool-boundary.tsx
+  apps/web/src/components/chat/tool-card.tsx
+    from app/src/components/channels/chat-transcript.tsx
+  apps/web/src/components/chat/tool-line.tsx
+    from app/src/components/channels/tool-line.tsx
+  apps/web/src/components/chat/thread-activity.tsx
+  apps/web/src/components/chat/run-error-notice.tsx
+  apps/mobile/components/chat/transcript.tsx
+    from app/src/components/channels/chat-transcript.tsx
+  apps/mobile/components/chat/tool-line.tsx
+    from app/src/components/channels/tool-line.tsx
+  packages/client-core/src/tool-line.ts
+    from app/src/components/channels/tool-line.tsx, app/src/components/channels/chat-transcript.tsx, app/src/lib/plugins/tool-result.ts
+  packages/client-core/src/browser-activity.ts
+    from app/src/components/channels/browser-activity.tsx
+  packages/client-core/src/tool-name.ts
+    from app/src/lib/plugins/tool-name.ts
+  packages/client-core/src/tool-result.ts
+    from app/src/lib/plugins/tool-result.ts
   apps/web/src/components/ui/button.tsx
     from app/src/components/ui/button.tsx
   apps/web/src/components/ui/dialog.tsx

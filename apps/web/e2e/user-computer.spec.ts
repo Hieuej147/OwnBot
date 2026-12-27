@@ -24,13 +24,11 @@ test("a scripted bot reads the paired computer and chat identifies the result", 
     await page.goto(`/b/${fixture.bot.id}`);
     await sendMessage(page, "List my home directory and read the sample file.");
     const conversation = chat(page);
-    await conversation.getByRole("button", { name: /Thought for.*2 steps/ }).click();
     const card = conversation.locator('[data-tool="my_computer_read_file"]');
-    await expect(card.getByText("on your computer", { exact: true })).toBeVisible();
-    // The summary line names the path; the input and output blocks repeat it.
-    await expect(card.locator("p").filter({ hasText: SAMPLE_PATH })).toBeVisible();
+    await expect(card.locator("summary")).toContainText(SAMPLE_PATH);
+    await expect(card.getByText(SAMPLE_TEXT, { exact: false })).toBeHidden();
+    await card.locator("summary").click();
     await expect(card.getByText(`${Buffer.byteLength(SAMPLE_TEXT)} bytes`, { exact: true })).toBeVisible();
-    await card.getByRole("button", { name: "Read file", exact: true }).click();
     await expect(card.getByText(SAMPLE_TEXT, { exact: false })).toBeVisible();
     expect(fixture.requests).toEqual(["files.list", "files.read"]);
   } finally {
@@ -67,13 +65,13 @@ test("a desktop command waits locally, streams output and shows its exit code", 
     await page.goto(`${fixture.url}/b/${fixture.bot.id}`);
     await sendMessage(page, "Run the sample command on my computer.");
     const card = chat(page).locator('[data-tool="my_computer_run_command"]');
-    await expect(card.getByText("Waiting for approval on your computer…", { exact: true })).toBeVisible();
-    await expect(card.getByText("on your computer", { exact: true })).toBeVisible();
-    await expect(card.getByText(SAMPLE_COMMAND, { exact: true })).toBeVisible();
-    await expect(card.getByText("Working directory ~", { exact: true })).toBeVisible();
+    const localApproval = chat(page).getByText("Waiting for approval on your computer…", { exact: true });
+    await expect(localApproval).toBeVisible();
+    await expect(card.locator("summary")).toContainText(SAMPLE_COMMAND);
+    await card.locator("summary").click();
     fixture.approve();
     await expect(card.getByRole("log", { name: "Command output" })).toContainText(SAMPLE_OUTPUT);
-    await expect(card.getByText("Waiting for approval on your computer…", { exact: true })).toHaveCount(0);
+    await expect(localApproval).toHaveCount(0);
     fixture.finish();
     await expect(card.getByText("Output · Exit code 0", { exact: true })).toBeVisible();
     expect(fixture.requests).toEqual(["command.run"]);
@@ -102,16 +100,15 @@ test("desktop edits show a collapsed diff and search reports the match count", a
     await page.goto(`/b/${fixture.bot.id}`);
     await sendMessage(page, "Edit the sample file and search for sample.");
     const conversation = chat(page);
-    await conversation.getByRole("button", { name: /Thought for.*2 steps/ }).click();
     const edit = conversation.locator('[data-tool="my_computer_edit_file"]');
-    await expect(edit.getByText("on your computer", { exact: true })).toBeVisible();
     const diff = edit.locator('pre[aria-label="File diff"]');
     await expect(diff).toBeHidden();
-    await edit.getByRole("button", { name: "Edit file", exact: true }).click();
+    await edit.locator("summary").click();
     await expect(diff.locator(".text-destructive").filter({ hasText: "-Sample text" })).toBeVisible();
     await expect(diff.locator(".text-success").filter({ hasText: "+Updated sample text." })).toBeVisible();
     const search = conversation.locator('[data-tool="my_computer_search"]');
     await expect(search.getByText("sample", { exact: true })).toBeVisible();
+    await search.locator("summary").click();
     await expect(search.getByText("2 matches", { exact: true })).toBeVisible();
     expect(fixture.requests).toEqual(["files.edit", "files.search"]);
   } finally {
@@ -140,7 +137,9 @@ test("a fake desktop screenshot stays out of the chat and a click shows its coor
     await sendMessage(page, "Take a screenshot and click the sample point.");
     const conversation = chat(page);
     const screenshot = conversation.locator('[data-tool="my_computer_screenshot"]');
-    await expect(conversation.locator('[data-tool="my_computer_click"]').getByText("Clicked at 0, 0")).toBeVisible();
+    const click = conversation.locator('[data-tool="my_computer_click"]');
+    await click.locator("summary").click();
+    await expect(click.getByText("Clicked at 0, 0")).toBeVisible();
     // Only the model sees the screen: the chat shows no image and the host keeps no copy.
     await expect(screenshot).toBeVisible();
     await expect(screenshot.getByRole("img")).toHaveCount(0);
@@ -173,8 +172,10 @@ test("a bot lists windows across monitors before activating one and taking a scr
     await sendMessage(page, "List my windows, activate the calendar, and take a screenshot.");
     const conversation = chat(page);
     const list = conversation.locator('[data-tool="my_computer_windows"]');
+    await list.locator("summary").click();
     for (const { title } of SAMPLE_WINDOWS) await expect(list.getByText(title, { exact: true })).toBeVisible();
     const activate = conversation.locator('[data-tool="my_computer_activate_window"]');
+    await activate.locator("summary").click();
     await expect(activate.getByText("Brought the window to the front")).toBeVisible();
     await expect(list.getByText("Screen control ended", { exact: true })).toBeVisible();
     expect(fixture.requests.filter((type) => type !== "screen.watch"))

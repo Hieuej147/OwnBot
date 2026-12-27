@@ -1,5 +1,5 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { AgentStdioError, CLAUDE_SKILLS_PATH, type ProviderStart } from "@ownbot/adapter-kit";
+import { AgentStdioError, CLAUDE_QUESTION_TOOL, CLAUDE_SKILLS_PATH, type ProviderStart } from "@ownbot/adapter-kit";
 import { expect, test, vi } from "vitest";
 import { claudeSession } from "./claude.ts";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -61,6 +61,20 @@ test.each(cases)("Claude supplies an explicit SDK skill allowlist with $scenario
 });
 
 const withoutTools: ProviderStart["tools"] = { list: [], call: vi.fn(), mcp: { token: "unused", request: vi.fn() } };
+
+test("Claude OwnBot-only mode preserves the MCP bridge and question interrupt", async () => {
+  const signal = new AbortController().signal;
+  const session = await claudeSession({ launch: vi.fn(), tools: withoutTools, signal, nativeTools: "ownbot_only" });
+  try {
+    for await (const _event of session.turn({ text: "Hello", signal })) { /* Drain the turn. */ }
+    expect(vi.mocked(query).mock.lastCall?.[0].options).toMatchObject({
+      tools: [CLAUDE_QUESTION_TOOL], skills: [], mcpServers: { ownbot: { type: "sdk" } },
+      hooks: { PreToolUse: [expect.objectContaining({ hooks: [expect.any(Function)] })] },
+    });
+  } finally {
+    await session.close();
+  }
+});
 
 test("Claude accepts retry notices for the main turn and omits invalid counts", async () => {
   const signal = new AbortController().signal;

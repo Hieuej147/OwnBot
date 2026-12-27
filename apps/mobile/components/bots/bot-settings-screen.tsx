@@ -1,8 +1,8 @@
-import { PROVIDER_NAMES, type BotOverview } from "@ownbot/contracts";
+import { PROVIDER_NAMES, type BotOverview, type SandboxEgress } from "@ownbot/contracts";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
-import { archiveBot, updateBot } from "../../lib/bots/api";
+import { archiveBot, getSandboxEgress, setSandboxWebAccess, updateBot } from "../../lib/bots/api";
 import { useBotsChanged, useMember } from "../../lib/bots/queries";
 import { HostResponseError } from "../../lib/api/json";
 import { useSession } from "../../lib/session/session";
@@ -27,7 +27,8 @@ function BotSettings({ bot }: { bot: BotOverview }) {
   const { request } = useSession();
   const changed = useBotsChanged();
   const member = useMember();
-  const editable = !member || bot.accessLevel === "manage";
+  const workspaceAccess = !member || bot.workspaceOwned === true;
+  const editable = workspaceAccess || bot.accessLevel === "manage";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const runtime = bot.runtime.kind === "agui_remote" ? "External AG-UI agent"
@@ -61,23 +62,56 @@ function BotSettings({ bot }: { bot: BotOverview }) {
       <RowGroup>
         <Row icon="clock" label="Routines" detail="Work the bot does on a schedule" testID="bot-routines"
           onPress={() => router.push({ pathname: "/bot/[botId]/routines", params: { botId: bot.id } })} />
-        {bot.runtime.kind !== "agui_remote" && <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
+        {workspaceAccess && bot.runtime.kind !== "agui_remote" && <Row icon="computer" label="Computer" detail="Screen, files and commands" testID="bot-computer"
           onPress={() => router.push({ pathname: "/bot/[botId]/computer", params: { botId: bot.id } })} />}
-        <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
-          onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />
-        {!member && <>
+        {workspaceAccess && <Row icon="heart" label="Memory" detail="Facts it keeps across chats" testID="bot-memory"
+          onPress={() => router.push({ pathname: "/bot/[botId]/memory", params: { botId: bot.id } })} />}
+        {workspaceAccess && <>
           <Row icon="package" label="Skills" detail="Instructions for special tasks" testID="bot-skills"
             onPress={() => router.push({ pathname: "/bot/[botId]/skills", params: { botId: bot.id } })} />
           <Row icon="link" label="Apps" detail="Connected accounts it may use" testID="bot-apps"
             onPress={() => router.push({ pathname: "/bot/[botId]/apps", params: { botId: bot.id } })} />
         </>}
       </RowGroup>
+      {workspaceAccess && bot.runtime.kind === "cli" && <WebAccess key={bot.id} bot={bot} />}
       {error && <Text accessibilityRole="alert" className="text-destructive">{error}</Text>}
-      {!member && <>
+      {workspaceAccess && <>
         <ToggleField label="Pin to the top of chats" testID="bot-pinned" value={bot.pinned} disabled={busy}
           onChange={(pinned) => { void change(() => updateBot(request, bot.id, { pinned }), "Could not save. Check your connection and try again."); }} />
         <RowGroup><Row icon="close" label="Archive bot" testID="bot-archive" destructive disabled={busy} onPress={archive} /></RowGroup>
       </>}
     </ScrollView>
+  </>;
+}
+
+function WebAccess({ bot }: { bot: BotOverview }) {
+  const { request } = useSession();
+  const [egress, setEgress] = useState<SandboxEgress>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void getSandboxEgress(request, bot.id, controller.signal).then(({ egress }) => {
+      if (!controller.signal.aborted) setEgress(egress);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [request, bot.id]);
+  const toggle = async (webAccess: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      setEgress((await setSandboxWebAccess(request, bot.id, webAccess)).egress);
+    } catch {
+      setFailed(true);
+      const latest = await getSandboxEgress(request, bot.id).catch(() => null);
+      if (latest) setEgress(latest.egress);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <>
+    {egress && (egress.maySetWebAccess ?? !bot.memberPrivate) && <ToggleField label="Web access" testID="bot-web-access"
+      value={egress.webAccess} disabled={busy} onChange={(allowed) => void toggle(allowed)} />}
+    {failed && <Text accessibilityRole="alert" className="text-destructive">Could not complete the Web access request. Try again.</Text>}
   </>;
 }

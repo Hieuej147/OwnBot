@@ -7,8 +7,8 @@ Run the production Compose stack on a trusted Linux host. The stack serves the w
 | Requirement | What to prepare |
 | --- | --- |
 | VPS | Use Ubuntu 24.04 LTS on x86_64 with at least 4 vCPU, 8 GB RAM, and 80 GB disk. Allow extra disk space for computer images and backups. |
-| Docker Engine and Compose | Use a Linux amd64 host with access to the release images and the local Docker socket. The published on-host deployment uses Linux host networking for the app and edge services. |
-| DNS and HTTPS | Point a hostname such as `bot.example.com` at the host. Allow inbound TCP 80 and 443 for Caddy. Reserve host ports 3000 and 15432 for loopback. With computers, also reserve 4300 and 4301. |
+| Docker Engine and Compose | Use a Linux amd64 host with access to the release images and the local Docker socket. Use Docker Engine 28 or newer and Compose. The API and Caddy use a private application bridge. |
+| DNS and HTTPS | Point a hostname such as `bot.example.com` at the host. Allow inbound TCP 80 and 443 for Caddy, plus UDP 443 for HTTP/3 if needed. Reserve host loopback port 15432 for Postgres and port 4300 when using computers. See the [Docker firewall guidance](../infra/compose/README.md#pull-and-start). |
 | Identity provider | Register an OAuth or OpenID Connect application and know the verified email of the initial owner. |
 | Release | Use a successful publish run, its manifest, and a checkout of the same tag. |
 | Storage | Provide space for Postgres, file artifacts, Caddy data, and computer volumes if enabled. Keep backups off the host. |
@@ -80,9 +80,11 @@ To go back, reopen ports 80 and 443 to direct traffic if you restricted them. Se
 
 ## Upgrade
 
-On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, pulls the pinned images, takes a quiesced backup, and lets Compose run the migration before application startup. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
+On a cloud-init deployment or a matching checkout at `/srv/ownbot`, use the [host updater](../infra/compose/README.md#update-with-the-host-command) for stable releases. It verifies a newer manifest, pulls the pinned images, takes a pre-update backup, and runs migrations before starting new replicas. S3-enabled releases with bridge support roll one API or worker at a time. Older releases and single-replica local storage use a maintenance window. If the live smoke check fails, it restores the previous checkout, settings, and release manifest and starts the cached stack. The optional timer sends a notification by default. Set `OWNBOT_UPDATE_AUTO_APPLY=1` to let the timer apply updates.
 
 See the [updater's wait and apply options](../infra/compose/README.md#update-with-the-host-command) and the [notice for queued messages](troubleshooting.md#a-run-or-routine-appears-stuck).
+
+To increase API and worker capacity on one host, use the [Compose replica settings](configuration.md#size-the-production-compose-stack) and [connection budget](../infra/compose/README.md#scale-api-and-worker-replicas).
 
 For a manual upgrade or a custom Compose deployment, follow these steps.
 
@@ -125,6 +127,31 @@ bash apps/server/production/backup.sh --quiesce "$backup_dir"
 | Encrypted or offsite storage | The age identity needed to decrypt snapshots and the configuration needed to retrieve them. |
 
 The optional [backup environment template](../infra/systemd/backup.env.example) covers retention, age encryption, mounted destinations, and rclone. The script requires age encryption for its rclone upload path.
+
+### Back up with Garage
+
+Follow the [Garage provisioning steps](../infra/compose/README.md#run-garage-for-artifact-storage). To send encrypted `backup.sh` snapshots to the same bucket, provision a separate read/write key for the backup job and use the `backups/` prefix. Garage grants permissions at the bucket level. Use a dedicated backup bucket if the two keys need separate access scopes.
+
+As the backup service user, add this remote to a protected rclone config file. Supply the backup key ID and secret through `rclone config`. Use the same endpoint and region as the artifact bucket.
+
+```ini
+[garage]
+type = s3
+provider = Other
+env_auth = false
+endpoint = http://172.30.91.10:3900
+region = garage
+force_path_style = true
+no_check_bucket = true
+```
+
+Set `OWNBOT_BACKUP_REMOTE=garage:ownbot-artifacts/backups`, `OWNBOT_BACKUP_RCLONE_CONFIG` to the absolute config path, and `OWNBOT_BACKUP_AGE_RECIPIENTS_FILE` to the age recipients file in the [backup service environment](../infra/systemd/backup.env.example). The script leaves Garage running and verifies the encrypted upload. Keep another backup copy outside the Garage host's failure domain.
+
+The Postgres dump contains S3 artifact metadata. To capture the object bytes alongside a dump, stop application writes, copy `garage:ownbot-artifacts/artifacts` to protected independent storage with `rclone copy`, and take the database backup in the same maintenance window. Restore that object snapshot to the `artifacts/` prefix before starting the restored application. The regular volume archive and restore drill cover local artifact storage.
+
+### Point-in-time recovery
+
+For a database that can return to any moment, not only the last nightly dump, enable [point-in-time recovery](../infra/compose/README.md#point-in-time-recovery). It archives WAL continuously and takes scheduled base backups to Garage or another S3-compatible store, encrypted on the host. The runbook covers [restoring to a point in time](../infra/compose/README.md#restore-to-a-point-in-time).
 
 ## Monitor backups and health
 

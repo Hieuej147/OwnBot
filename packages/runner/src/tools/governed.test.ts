@@ -155,11 +155,12 @@ function memoryLedger() {
 }
 
 function setup(policy: Policy, registry = spiedRegistry(), offered?: ReadonlySet<string>, cli = false, messagingTurn = false, initiator: InitiatorKind = "person", remote = false,
-  desktop: { userComputer?: ToolCallContext["userComputer"]; taskThread?: boolean; mode?: "rules" | "always_allow" } = {},
+  desktop: { userComputer?: ToolCallContext["userComputer"]; taskThread?: boolean; mode?: "rules" | "always_allow"; beforeAudit?: () => Promise<void> } = {},
 ) {
   const rows: Array<AuditRecord & { id: string }> = [];
   const audit: AuditStore = {
     async append(record) {
+      await desktop.beforeAudit?.();
       const id = `audit-${rows.length + 1}`;
       rows.push({ ...record, id });
       return { id };
@@ -354,6 +355,28 @@ describe("governedTools", () => {
       iso: NOW.toISOString(),
       timeZone: "UTC",
     });
+  });
+
+  test("an allowed effect waits for the audit decision to be stored", async () => {
+    let reachedAudit!: () => void;
+    let releaseAudit!: () => void;
+    const reached = new Promise<void>((resolve) => { reachedAudit = resolve; });
+    const release = new Promise<void>((resolve) => { releaseAudit = resolve; });
+    const registry = spiedRegistry({ rename_thread: { title: "Updated" } });
+    const { rows, tool, spy } = setup(defaultPolicy({ personalRules: [rule("allow", "allow")] }),
+      registry, undefined, false, false, "person", false, {
+        beforeAudit: async () => { reachedAudit(); await release; },
+      });
+    const result = tool("rename_thread").execute({ title: "Updated" }, { toolCallId: "audit-barrier" });
+    try {
+      await Promise.race([reached, result.then(() => { throw new Error("The tool finished before reaching the audit store"); })]);
+      expect(spy("rename_thread")).not.toHaveBeenCalled();
+    } finally {
+      releaseAudit();
+      await result;
+    }
+    expect(rows[0]).toMatchObject({ decision: "allow", toolCallId: "audit-barrier" });
+    expect(spy("rename_thread")).toHaveBeenCalledTimes(1);
   });
 
   test("ask → ApprovalPending (the sentinel), nothing runs; the row is ask with the run's own thread as target", async () => {
@@ -843,6 +866,22 @@ describe("runTools channel tools", () => {
       expect(own.offered).toContain("tool_call");
       expect(group.registry.map(({ name }) => name)).toContain("channel_history");
     }
+  });
+
+  test("group work offers no task, thread rename, or group management tools on any runtime", () => {
+    // A group request already runs in the background and posts its answer, so a task it starts has
+    // nowhere to report; the execution thread is hidden, and groups are managed from a bot's own chat.
+    const policy = defaultPolicy({ personalRules: [rule("allow", "allow")] });
+    const hidden = ["task_create", "task_update", "task_continue", "rename_thread", "create_channel", "update_channel",
+      "list_channels", "send_to_channel", "list_agents", "send_message", "interrupt_agent"];
+    for (const runtime of [{ cli: false }, { cli: true }, { remote: true }]) {
+      const names = runTools({ connectors: [], policy, initiator: "person", hasLease: true, channelTask: true, ...runtime })
+        .registry.map(({ name }) => name);
+      expect(names.filter((name) => hidden.includes(name))).toEqual([]);
+      expect(names).toContain("channel_reply");
+    }
+    const own = runTools({ connectors: [], policy, initiator: "person", hasLease: true, channelTask: false, cli: true }).registry.map(({ name }) => name);
+    expect(own).toEqual(expect.arrayContaining(["task_create", "rename_thread", "create_channel", "list_agents"]));
   });
 
   test("new channel assignments require between one and twenty UUID source messages", () => {

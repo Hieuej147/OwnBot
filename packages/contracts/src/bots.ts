@@ -138,6 +138,7 @@ export const UpdateBotBodySchema = BotBodySchema
 
 
 export const BotRecordSchema = z.object({
+  workspaceOwned: z.boolean().optional(),
   accessLevel: BotAccessLevelSchema.exclude(["none"]).optional(), memberPrivate: z.boolean().optional(), memberEdited: z.boolean().optional(),
   id: z.string(), name: z.string(), title: z.string().optional(), description: z.string(), instructions: z.string(), color: z.string(),
   avatar: AvatarConfigSchema.nullable(), modelId: z.string().nullable(),

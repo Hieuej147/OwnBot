@@ -7,6 +7,7 @@ import { defaultPolicy, PROVIDER_RUN_ERROR_MESSAGES } from "@ownbot/contracts";
 import { cliPermissions } from "@ownbot/runner/executor/cli-permissions.ts";
 import { createActionGateway } from "@ownbot/runner/gateway/gateway.ts";
 import { providerFailureMessage } from "@ownbot/runner/executor/cli-runtime.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { PROVIDER_SESSIONS, createProviderMcpBridge } from "@ownbot/adapters";
 import { openMcpRelay } from "../../../apps/agent-computer/src/mcp-relay.ts";
 import { fakeProviderCli, localLaunch, memoryProviderProcess, recordingTools } from "./provider-fakes.ts";
@@ -184,7 +185,10 @@ test.each([
   const append = vi.fn(async (_row: import("@ownbot/adapter-kit").AuditRecord) => ({ id: "audit" }));
   const gateway = createActionGateway({ policies: { load: async () => policy }, audit: { append }, mode: "always_allow" });
   const scope = { userId: "user", botId: "bot", threadId: "thread", runId: "run", initiator: "person" as const };
-  const access = cliPermissions({ provider: "opencode", db: undefined!, scope, lease: undefined, gateway, push: async () => {}, signal: new AbortController().signal });
+  // The computer confirms the path stays in the workspace (its openat2 guard), so only policy decides.
+  const lifecycle = { verifyNativePath: async () => {} } as unknown as SandboxLifecycle;
+  const access = cliPermissions({ provider: "opencode", db: undefined!, scope, lease: undefined, gateway, push: async () => {},
+    signal: new AbortController().signal, sandbox: { lifecycle, provider: "opencode" } });
   const { log } = await runFakeTurn(scenario, async (request) => access.permission(request).then(({ allowed }) => allowed, () => false));
   expect(append.mock.calls.map(([row]) => [row.action, row.decision])).toEqual([[tool, deny ? "deny" : "allow"]]);
   expect(log).toContainEqual({ permission: { outcome: "selected", optionId: deny ? "no" : "yes" }, tool: null });
@@ -483,7 +487,7 @@ test("Antigravity, which needs sign-in, is signed in once with its key method", 
   const session = await PROVIDER_SESSIONS.antigravity!({ launch: localLaunch(fakeProviderCli("acp"), log, relay), tools, signal: new AbortController().signal });
   await session.close();
   const logged = entries(log);
-  expect((logged[0] as { argv: string[] }).argv).toEqual(["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp"]);
+  expect((logged[0] as { argv: string[] }).argv).toEqual(["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp", "--disable-telemetry"]);
   expect(logged.filter((entry) => "authenticate" in entry)).toEqual([{ authenticate: "gemini-api-key" }]);
   expect(logged).toContainEqual({ "session/new": { sessionId: null, cwd: "/workspace", mcp: true } });
 });

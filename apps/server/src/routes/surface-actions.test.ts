@@ -15,7 +15,7 @@ vi.mock("@ownbot/db", async (load) => ({ ...await load<typeof import("@ownbot/db
   getAccessibleBot: vi.fn(), getRunForThreadUser: vi.fn(), getThreadForUser: vi.fn(), getThreadSurface: vi.fn(),
   insertAuditEvent: vi.fn(), isChannelExecutionThread: vi.fn(), lockThreadForWrite: vi.fn(),
 }));
-vi.mock("@ownbot/runner/executor/admit-run.ts", () => ({ admitRun: vi.fn() }));
+vi.mock("@ownbot/runner/executor/admit-run.ts", () => ({ admitRun: vi.fn(), wakeCommittedInteractiveRun: vi.fn() }));
 
 const owner = crypto.randomUUID();
 const threadId = crypto.randomUUID();
@@ -113,6 +113,7 @@ test("concurrent matching clicks share one run, one structured user turn, and on
   vi.mocked(admitRun).mockImplementation(async (_db, { runId }, options) => {
     vi.mocked(getRunForThreadUser).mockImplementation(async (_tx, scope) => scope.runId === runId
       ? { id: runId, executionIntent: { surfaceActionFingerprint: options?.surfaceActionFingerprint } } as Awaited<ReturnType<typeof getRunForThreadUser>> : undefined);
+    return false;
   });
   const clicks = await Promise.all([post(), post()]);
   expect(clicks.map(({ status }) => status)).toEqual([202, 202]);
@@ -120,7 +121,7 @@ test("concurrent matching clicks share one run, one structured user turn, and on
   expect(first).toEqual(second);
   const [, admitted] = vi.mocked(admitRun).mock.calls[0]!;
   expect(admitRun).toHaveBeenCalledExactlyOnceWith(tx, expect.objectContaining({ actorId: owner, runId: first!.runId, webChat: true }),
-    { surfaceActionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    { interactive: true, surfaceActionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
   expect(admitted.userMessages.map(({ text }) => JSON.parse(text))).toEqual([{
     type: "a2ui_action", surfaceId, revision: 2, componentId: "send", action: "choose_topic", label: "Choose topic",
     context: { topic: "Art history", category: "Reading" },

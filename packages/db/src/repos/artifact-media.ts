@@ -61,17 +61,50 @@ export function matchesArtifactSignature(mediaType: MediaType, head: Uint8Array)
     case "image/png":
     case "image/jpeg":
     case "image/gif":
+    case "image/avif":
     case "image/webp": return sniffArtifactImage(bytes) === mediaType;
     case "audio/wav": return at("RIFF") && at("WAVE", 8);
     case "audio/ogg": return at("OggS");
     case "audio/mpeg": return at("ID3") || (bytes.length >= 4 && bytes[0] === 255 && (bytes[1]! & 0xe6) === 0xe2);
+    case "audio/aac": return bytes.length >= 7 && bytes[0] === 0xff && (bytes[1]! & 0xf6) === 0xf0
+      && ((bytes[2]! >> 2) & 0xf) < 13;
+    case "audio/webm":
+    case "video/webm": return hasWebmHeader(bytes);
     case "audio/mp4":
-    case "video/mp4": return at("ftyp", 4) && bytes.length >= 12 && bytes.readUInt32BE(0) >= 16;
+    case "video/mp4": return at("ftyp", 4) && bytes.length >= 12 && bytes.readUInt32BE(0) >= 16 && sniffArtifactImage(bytes) !== "image/avif";
     case "application/octet-stream": return true;
     case "application/pdf": return at("%PDF-");
     case "application/vnd.ms-excel": return at("d0cf11e0a1b11ae1", 0, "hex");
     default: return at("504b0304", 0, "hex") || (mediaType === "application/zip" && at("504b0506", 0, "hex"));
   }
+}
+
+function hasWebmHeader(bytes: Buffer): boolean {
+  if (!signatureMatcher(bytes)("1a45dfa3", 0, "hex")) return false;
+  let offset = 4;
+  // EBML element sizes use a leading marker bit followed by a variable-width integer.
+  function readSize() {
+    const first = bytes[offset++];
+    if (!first) return;
+    const width = Math.clz32(first) - 23;
+    if (width > 4 || offset + width - 1 > bytes.length) return;
+    let size = first & (0xff >>> width);
+    for (let index = 1; index < width; index++) size = size * 256 + bytes[offset++]!;
+    return size;
+  }
+  const headerSize = readSize();
+  if (headerSize === undefined) return false;
+  const end = Math.min(offset + headerSize, bytes.length);
+  while (offset < end) {
+    const idOffset = offset;
+    if (readSize() === undefined) return false;
+    const isDocType = offset === idOffset + 2 && bytes.readUInt16BE(idOffset) === 0x4282;
+    const length = readSize();
+    if (length === undefined || offset + length > end) return false;
+    if (isDocType) return length === 4 && bytes.toString("ascii", offset, offset + length) === "webm";
+    offset += length;
+  }
+  return false;
 }
 
 function signatureMatcher(bytes: Buffer) {
@@ -87,5 +120,13 @@ function sniffArtifactImage(head: Uint8Array): MediaType | undefined {
   if (at("ffd8ff", 0, "hex")) return "image/jpeg";
   if (at("GIF87a") || at("GIF89a")) return "image/gif";
   if (at("RIFF") && at("WEBP", 8)) return "image/webp";
+  const bytes = Buffer.from(head);
+  if (bytes.length >= 16 && at("ftyp", 4)) {
+    const end = Math.min(bytes.length, bytes.readUInt32BE(0));
+    if (end >= 16 && (at("avif", 8) || at("avis", 8))) return "image/avif";
+    for (let offset = 16; offset + 4 <= end; offset += 4) {
+      if (at("avif", offset) || at("avis", offset)) return "image/avif";
+    }
+  }
   return undefined;
 }

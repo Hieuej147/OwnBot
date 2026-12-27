@@ -10,6 +10,7 @@ import { pauseRoutines } from "./routine-pauses.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { archiveBotApiKeys } from "./api-keys.ts";
+import { getHostOwnerId } from "./auth.ts";
 import { unreadThread } from "./thread-read-state.ts";
 
 export interface BotFields {
@@ -44,10 +45,12 @@ export async function createBot(
   db: Db | DbTransaction,
   input: { userId: string; memberPrivate?: boolean } & Pick<BotFields, "name"> & Partial<BotFields>,
 ): Promise<Bot> {
-  const { userId, ...fields } = input;
+  const { userId, memberPrivate, ...fields } = input;
+  const hostOwner = await getHostOwnerId(db);
+  const privateWorkspace = memberPrivate === true || (hostOwner !== undefined && hostOwner !== userId);
   const [bot] = await db
     .insert(bots)
-    .values({ userId, ...fields })
+    .values({ userId, ...fields, memberPrivate: privateWorkspace, webAccess: !privateWorkspace })
     .returning();
   return bot!;
 }
@@ -257,7 +260,7 @@ export async function updateBot(
 
 export async function liftBotRestriction(db: Db, input: { actorId: string; botId: string; updatedAt: string }): Promise<Bot | "bot_changed" | undefined> {
   return db.transaction(async (tx) => {
-    const scope = and(eq(bots.id, input.botId), isNull(bots.archivedAt), hostManagerCondition(input.actorId));
+    const scope = and(eq(bots.id, input.botId), isNull(bots.archivedAt), hostManagerCondition(input.actorId), botAccessCondition(input.actorId, "manage"));
     const [bot] = await tx.select().from(bots).where(scope).for("update");
     if (!bot?.memberEdited) return bot;
     if (bot.updatedAt.toISOString() !== input.updatedAt) return "bot_changed";

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { COMPUTER_COMMAND_GUIDANCE } from "../sandbox/command-guidance.ts";
 import { withInboundPayload } from "./inbound-payload.ts";
 import { SandboxBusyError } from "../sandbox/session-admission.ts";
@@ -5,8 +6,8 @@ import { SANDBOX_BUSY_RUN_ERROR_MESSAGE } from "@ownbot/contracts";
 import { EventType, type BaseEvent } from "@ag-ui/core";
 import { AgentStdioError, CLI_HAND_OFF_DONE, PROVIDER_PERMISSION_REFUSALS, type ProviderPermissionRefusal, ProviderTurnError, SandboxRequestError, CliSessionMissingError, SandboxUnavailableError, type ProviderEvent, type ProviderPermission, type ProviderProcess, type ProviderSession, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import type { RelayHandler } from "./provider-process.ts";
-import { SANDBOX_BODY_MAX_BYTES, ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, CLI_NATIVE_TOOLS, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
-import { WebsiteLoginNameSchema, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
+import { SANDBOX_BODY_MAX_BYTES, ASK_UI_TOOL, PLAN_ACTIVITY, PlanActivitySchema, BOT_MESSAGE_MAX_ARGUMENT_BYTES, CLAUDE_QUESTION_TOOL, isProviderMcpLoadFailure, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, PROVIDER_RUN_ERROR_MESSAGES, PROVIDER_STATE_MAX_BYTES, SANDBOX_TOOLS, type ProviderNativeToolMode, SEND_BOT_MESSAGE_TOOL, TOOL_ARGUMENTS_MAX_BYTES, TOOL_NAME_MAX_LENGTH, TOOL_RESULT_MAX_BYTES, redactCliOutput, storedCallTarget, type AuditTarget, type BotMessageOrigin, type CliInputResult, type ProviderId, memoryContextBlock } from "@ownbot/contracts";
+import { WebsiteLoginNameSchema, HTML_RENDER_ARGUMENT_MAX_BYTES, HTML_RENDER_TOOL, SKILL_TOOL_ARGUMENT_MAX_BYTES, SKILL_WRITE_TOOLS, UI_SHOW_ARGUMENT_MAX_BYTES, UI_SHOW_TOOL, isA2uiTool, isRichUiTool, safeRichUiArguments, type UiShowFailure } from "@ownbot/contracts";
 import { createAgUiMapper, runErrorFrame, toolResultFrame } from "../agui/mapper.ts";
 import { cliToolFailure, cliToolResult, cliQuestionToolResult, isApprovalPending, isQuestionPending, QuestionPending, safeCliJson, ToolCallError, truncateUtf8, type ApprovalPending, type ToolOutcome } from "../tools/governed.ts";
 import { createProviderMcpBridge, portableToolSchema, providerMcpToolSchema, type ProviderMcpBridge } from "@ownbot/adapters";
@@ -42,7 +43,8 @@ function isComputerBusy(error: unknown): boolean {
 type LaunchTimings = { ensureMs?: number; warm?: boolean; spawnMs?: number };
 
 export interface CliRunAccess {
-  hostShared?: boolean;
+  nativeTools?: ProviderNativeToolMode;
+  ownSignIn?: number;
   permission(request: ProviderPermission, signal?: AbortSignal): Promise<{ allowed: boolean; toolCallId?: string; doneByPerson?: true; reason?: ProviderPermissionRefusal }>;
   observe(step: { tool: string; toolCallId: string; provider: ProviderId }): Promise<void>;
   approve(pending: ApprovalPending, anchorMessageId: string, signal?: AbortSignal): Promise<{
@@ -219,6 +221,8 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
       let messageId = crypto.randomUUID();
       let reasoningId: string | undefined;
       let textOpen = false;
+      let hasText = false;
+      let textItemId: string | undefined;
       let streamBuffer = "";
       const permissionRequests = new Set<string>();
       const nativeCalls = new Map<string, string>();
@@ -249,6 +253,8 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
       };
       const closeOutput = async () => {
         await flush();
+        hasText = false;
+        textItemId = undefined;
         if (reasoningId) {
           const id = reasoningId;
           reasoningId = undefined;
@@ -260,6 +266,18 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           messageId = crypto.randomUUID();
           await emit(mapper.map({ type: "thread.message.ended", payload: { ...scope, messageId: id } }));
         }
+      };
+      const openText = async () => {
+        if (textOpen) return;
+        textOpen = true;
+        await emit(mapper.map({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } }));
+      };
+      const beforeTool = async (richUi = false) => {
+        // An open provider text item owns the whole sentence. The separate tool anchor appears
+        // after it and can be committed while it streams. Successful rich UI calls also hide their
+        // tool card in both clients, so keep unmarked text open for those calls too.
+        if (hasText && (textItemId !== undefined || richUi)) await openText();
+        else await closeOutput();
       };
       const openReasoning = async () => {
         await closeOutput();
@@ -275,30 +293,31 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
         nativeCalls.clear();
       };
       const observeStep = (step: { tool: string; toolCallId: string }) => access.observe({ ...step, provider: options.provider });
-      const finishStep = async (toolCallId: string, failed: boolean, output: unknown) => {
+      const finishStep = async (toolCallId: string, error: "failed" | "refused" | undefined, output: unknown) => {
         await push(toolResultFrame({
           messageId: crypto.randomUUID(), toolCallId,
-          content: output === undefined ? failed ? "The provider did not complete this step." : "Completed by the provider." : cliToolOutput(output),
-          ...(failed ? { error: "failed" } : {}),
+          content: output === undefined ? error ? "The provider did not complete this step." : "Completed by the provider." : cliToolOutput(output),
+          ...(error ? { error } : {}),
         }));
       };
       const finishUnreportedSteps = async () => {
         for (const [id, step] of steps) {
           steps.delete(id);
           if (!requestedSteps.has(id)) await observeStep(step);
-          if (!signal.aborted) await finishStep(step.toolCallId, true, undefined);
+          if (!signal.aborted) await finishStep(step.toolCallId, "failed", undefined);
         }
       };
       try {
         await input.beforeLlmCall?.();
         const ownTools = (input.tools?.tools ?? []).filter(({ name }) =>
-          (name === "write_file" && access.fixtureFileWrites) || !CLI_NATIVE_TOOLS.some((native) => native === name));
+          access.nativeTools === "ownbot_only" || (name === "write_file" && access.fixtureFileWrites) ||
+          !SANDBOX_TOOLS.some((native) => native === name));
         const toolList = ownTools.map((tool) => ({
           name: tool.name, description: tool.description,
           inputSchema: (tool.jsonSchema ? { ...(portableToolSchema(tool.jsonSchema) as Record<string, unknown>), type: "object" } : providerMcpToolSchema(tool.inputSchema)) as Record<string, unknown> & { type: "object" },
         }));
-        const startInputTool = async (toolName: string, toolCallId: string, data: string) => {
-          await closeOutput();
+        const startInputTool = async (toolName: string, toolCallId: string, data: string, richUi = false) => {
+          await beforeTool(richUi);
           const anchorMessageId = crypto.randomUUID();
           await emit(mapper.map({ type: "tool.call.started", payload: { ...scope, parentMessageId: anchorMessageId, toolName, toolCallId } }));
           await emit(mapper.map({ type: "tool.call.args", payload: { ...scope, toolCallId, delta: data } }));
@@ -349,7 +368,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             const visibleArguments = typing
               ? (name === target.name ? "{}" : JSON.stringify({ id: args?.id, arguments: {} }))
               : metadata ?? data;
-            const anchorMessageId = await startInputTool(name, toolCallId, visibleArguments);
+            const anchorMessageId = await startInputTool(name, toolCallId, visibleArguments, isRichUiTool(target.name));
             let outcome: ToolOutcome;
             try {
               const result = await tool.execute(args ?? {}, { toolCallId });
@@ -401,15 +420,22 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           return call;
         };
         const skills = input.skills ?? [];
-        const digest = skillsDigest(skills);
+        const skillSnapshot = skillsDigest(skills);
+        const digest = access.ownSignIn === undefined ? skillSnapshot
+          : createHash("sha256").update(JSON.stringify([options.provider, access.ownSignIn, skillSnapshot])).digest("hex");
         const mode = PROVIDER_SKILLS_MODE[options.provider];
         const latest = [...input.messages].reverse().flatMap((entry) => entry.providerState ?? [])
           .find(({ source }) => source.kind === "cli" && source.provider === options.provider);
-        const skillsKept = !latest || canResumeWithSkills(latest.skillsDigest, digest);
-        let previous = !input.noTools && !access.hostShared && latest && skillsKept ? latest.value : undefined;
+        const skillsKept = access.ownSignIn === undefined
+          ? !latest || canResumeWithSkills(latest.skillsDigest, digest)
+          : latest?.skillsDigest === digest;
+        if (access.ownSignIn !== undefined && !skillsKept) state = null;
+        const canResume = !input.noTools &&
+          !(options.provider === "codex" && access.nativeTools === "ownbot_only");
+        let previous = canResume && latest && skillsKept ? latest.value : undefined;
         // A handoff session waiting for its first prompt was opened with the skills of its time: a changed
         // set starts another session instead.
-        if (!input.noTools && !access.hostShared && state?.handoff && skillsKept) previous = state.sessionId;
+        if (canResume && state?.handoff && skillsKept) previous = state.sessionId;
         if (state && (state.sessionId !== previous || state.model !== model)) {
           state = state.handoff && skillsKept ? { ...newContextState(options.provider, model, state.sessionId), handoff: true } : null;
         }
@@ -423,7 +449,11 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             request.headers.set("authorization", `Bearer ${bridge.token}`);
             return bridge.request(request);
           } : undefined, timings),
-          tools: { list: toolList, call: callTool, mcp: { token: bridge.token, request: (request) => bridge.request(request) } },
+          tools: { list: toolList, call: callTool, onToolStart: (id, name, args) => {
+            if (access.richUiPreview && safeRichUiArguments(name, args) !== null) {
+              access.richUiPreview.ingest(id, name, JSON.stringify(args), true);
+            }
+          }, mcp: { token: bridge.token, request: (request) => bridge.request(request) } },
           ...(input.noTools ? { noTools: true } : {}),
           instructions: [
             input.instructions,
@@ -436,7 +466,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
           ...(skillInstructions ? { skillInstructions } : {}),
           model: input.modelId,
           ...(mode === "plugin" ? { pluginSkillSlugs: skills.map(({ slug }) => slug) } : {}),
-          hostShared: access.hostShared,
+          ...(access.nativeTools ? { nativeTools: access.nativeTools } : {}),
           sessionId, freshSession: state?.handoff === true, thinkingLevel: input.thinkingLevel, signal: turnSignal,
         });
         if (manual && !rotates && !previous) throw new Error("There is no provider session to compact");
@@ -601,10 +631,16 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
             state = next;
             markerBeforeSession = next ? undefined : marker;
             sample = null;
+          } else if (event.type === "text-end") {
+            if (textItemId === event.itemId) await closeOutput();
           } else if (event.type === "text" || event.type === "reasoning") {
             if (manual) continue;
             if (event.type === "reasoning" && !reasoningId) await openReasoning();
-            if (event.type === "text" && reasoningId) await closeOutput();
+            if (event.type === "text") {
+              if (reasoningId || (textItemId !== undefined && event.itemId !== textItemId)) await closeOutput();
+              textItemId = event.itemId;
+              hasText ||= event.delta.length > 0;
+            }
             streamBuffer += event.delta;
             // Keep tokens split across events together. An overlong field is withheld whole.
             if (streamBuffer.length > PROVIDER_STATE_MAX_BYTES) throw new Error("CLI output field too large");
@@ -642,7 +678,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
               requestedSteps.add(activityId);
               steps.delete(activityId);
             }
-            await closeOutput();
+            await beforeTool();
             if (provisional) {
               await push(toolResultFrame({
                 messageId: crypto.randomUUID(), toolCallId: provisional.toolCallId,
@@ -690,7 +726,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
               const toolCallId = crypto.randomUUID();
               step = { tool, toolCallId };
               steps.set(id, step);
-              await closeOutput();
+              await beforeTool();
               const parentMessageId = crypto.randomUUID();
               await emit(mapper.map({ type: "tool.call.started", payload: { ...scope, parentMessageId, toolName: PROVIDER_ACTIVITY_TOOL, toolCallId } }));
               await emit(mapper.map({ type: "tool.call.args", payload: { ...scope, toolCallId, delta: cliToolArgs({ tool, input: event.input }) } }));
@@ -700,7 +736,8 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
               steps.delete(id);
               finishedSteps.add(id);
               if (phase !== "blocked") await observeStep(step);
-              await finishStep(step.toolCallId, phase !== "completed", event.output);
+              const error = phase === "blocked" ? "refused" : phase === "failed" ? "failed" : undefined;
+              await finishStep(step.toolCallId, error, event.output);
             }
           } else if (event.type === "plan") {
             if (manual) continue;
@@ -719,10 +756,7 @@ function cliTurn(options: CliRuntimeOptions, timings: LaunchTimings, output: () 
               } else sample = null;
             }
             if (manual || input.noTools) continue;
-            if (!textOpen) {
-              await emit(mapper.map({ type: "thread.message.created", payload: { ...scope, messageId, role: "assistant" } }));
-              textOpen = true;
-            }
+            await openText();
             await push({
               type: EventType.REASONING_ENCRYPTED_VALUE, subtype: "message", entityId: messageId,
               encryptedValue: event.sessionId, metadata: { ownbot: { source: { kind: "cli", provider: options.provider }, skillsDigest: digest } },

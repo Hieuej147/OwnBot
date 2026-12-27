@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ownbot
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ownbot-sandboxes
+  labels:
+    # RuntimeClass runsc supplies the host isolation for computers using its guest shell jail.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted

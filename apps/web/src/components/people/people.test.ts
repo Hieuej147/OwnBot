@@ -41,8 +41,9 @@ beforeEach(() => {
   answers = {
     "GET /api/auth-config": { status: 200, body: { mode: "providers", providers: [{ id: "google", name: "Google" }] } },
     "GET /api/me": { status: 200, body: { user: { id: ADMIN, email: "admin@example.com", name: null, role: "admin" } } },
+    "GET /api/admin/host/member-web-access": { status: 200, body: { allowed: false } },
     "GET /api/admin/invitations": { status: 200, body: { invitations: [] } },
-    "GET /api/admin/people": {
+    "GET /api/admin/people?teamQuotas=1": {
       status: 200,
       body: { people: [person(ADMIN, "admin@example.com", { role: "admin" }), person(MEMBER, "member@example.com"), person(BOSS, "boss@example.com", { role: "owner", configuredAdmin: true })] },
     },
@@ -50,6 +51,7 @@ beforeEach(() => {
       status: 200,
       body: { events: [{ id: "44444444-4444-4444-8444-444444444444", type: "person.access_revoked", at, actor: { id: ADMIN, email: "admin@example.com" }, person: { id: MEMBER, email: "member@example.com" }, role: null, reason: null }] },
     },
+    [`GET /api/admin/people/${MEMBER}/web-access`]: { status: 200, body: { allowed: false } },
     [`POST /api/admin/people/${MEMBER}/revoke`]: { status: 204, body: null },
   };
 });
@@ -85,14 +87,14 @@ const adminNav = (page: HTMLElement) => [...page.querySelectorAll('nav[aria-labe
 // Activates the trigger the way a browser does for a click or Enter on a button.
 const open = (trigger: HTMLElement) => click(trigger);
 
-test("Host administration includes personal settings and hides host sections from members", async () => {
+test("Host administration and personal settings have separate navigation", async () => {
   const page = await show(settingsPath());
   expect(page.textContent).toContain("admin@example.com");
   expect(button(page, "Sign out")).toBeDefined();
   mounted?.unmount();
   expect(adminNav(await show(adminPath("people")))).toEqual([
     "People", "Sign-in activity", "Boundaries", "Host approvals", "Host audit",
-    "Providers", "Voice", "Skills", "Secrets", "General", "Connections", "Devices", "Vault", "Notifications", "Approvals", "Audit",
+    "Skill learning", "Host providers", "Voice",
   ]);
   mounted?.unmount();
 
@@ -178,4 +180,19 @@ test("the owner can set a member's bot access and private bots stay off the gran
   await type(level, "manage");
   const change = fetchMock.mock.calls.find(([url, init]) => String(url) === `${access}/bots/${botId}` && init?.method === "PUT");
   expect(JSON.parse(String(change?.[1]?.body))).toMatchObject({ level: "manage" });
+});
+
+test("opening a person's access keeps their name and email beside the avatar", async () => {
+  answers["GET /api/me"] = { status: 200, body: { user: { id: BOSS, email: "boss@example.com", name: null, role: "owner" } } };
+  answers["GET /api/admin/member-providers"] = { status: 200, body: { providers: [] } };
+  answers["GET /api/bots"] = { status: 200, body: { bots: [] } };
+  answers["GET /api/mcp-servers"] = { status: 200, body: { servers: [] } };
+  answers[`GET /api/admin/people/${MEMBER}/access`] = { status: 200, body: { bots: [], botLevels: [], mcpServers: [] } };
+  answers[`GET /api/admin/people/${MEMBER}/sessions`] = { status: 200, body: { sessions: [] } };
+  const page = await show(adminPath("people"));
+  const person = [...page.querySelectorAll("li")].find((row) => row.textContent?.includes("member@example.com"))!;
+  await click(button(person, "Access and sessions"));
+  const email = [...person.querySelectorAll("span")].find((span) => span.textContent === "member@example.com")!;
+  // The panel shares the name column, so opening it cannot squeeze the name out of the row.
+  expect(email.closest("div.flex-1")?.contains(button(person, "Access and sessions"))).toBe(true);
 });

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -8,10 +8,10 @@ import {
 } from "@tabler/icons-react";
 import { applyA2uiOperations, convertSurfaceToUISpec } from "@assistant-ui/generative-ui/a2ui";
 import {
-  a2uiCatalog, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
-  type A2uiImage, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
+  a2uiCatalog, a2uiDisplayTitle, a2uiMediaSource, comparisonColumns, readA2uiPreviewInput, readA2uiSurfaceInput, resolveA2uiComposition,
+  type A2uiMediaResolution, type A2uiFlow, type A2uiImage, type A2uiImageGallery, type A2uiPreviewSurface, type A2uiRenderComponent, type A2uiRenderNode, type A2uiSurface,
 } from "@ownbot/contracts";
-import { videoEmbedUrl } from "@ownbot/client-core";
+import { layoutFlow, videoEmbedUrl } from "@ownbot/client-core";
 import { artifactContentUrl } from "../../lib/chat/artifacts";
 import { a2uiFormRenderers, SurfaceComposition, useA2uiBoundText, useA2uiCustomValue, type SubmitSurfaceAction } from "./a2ui-form";
 import { useNearViewport } from "../../lib/chat/use-near-viewport";
@@ -20,6 +20,22 @@ import DataTable from "./a2ui-table";
 import { ChatCodeBlock } from "./code-block";
 import { HtmlFrame } from "./html-frame";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
+import { Button } from "../ui/button";
+import { ToolRenderBoundary } from "./tool-boundary";
+import { PageReplyContext } from "./page-reply";
+import { VisualFallback } from "./visual-fallback";
+
+const MediaContext = createContext<{ resolutions?: A2uiMediaResolution[] | undefined; preview: boolean }>({ preview: false });
+
+function MediaPlaceholder({ title, alt }: { title?: string | undefined; alt?: string | undefined }) {
+  const { preview } = useContext(MediaContext);
+  return <div className="text-sm text-muted-foreground">
+    {title && <p>{title}</p>}
+    {alt && <p>{alt}</p>}
+    {preview ? <div role="status" aria-label="Loading media" className="mt-1 h-24 w-full animate-pulse rounded-md bg-muted" />
+      : <p>Could not load this media</p>}
+  </div>;
+}
 
 const ChartPlot = lazy(() => import("./a2ui-chart"));
 
@@ -35,7 +51,7 @@ type Itinerary = ReturnType<typeof a2uiCatalog.itinerary.data.parse>;
 function SurfaceImage({ image, src, fill }: { image: A2uiImage; src: string; fill: boolean }) {
   const [broken, setBroken] = useState(false);
   const [open, setOpen] = useState(false);
-  if (broken) return <span className="block text-sm font-normal text-muted-foreground">{image.alt}</span>;
+  if (broken) return <MediaPlaceholder alt={image.alt} />;
   return <>
     <button type="button" aria-label={`View larger: ${image.alt}`} onClick={() => setOpen(true)}
       className={`mt-1 block cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring ${fill ? "w-full" : "max-w-full"}`}>
@@ -52,9 +68,12 @@ function SurfaceImage({ image, src, fill }: { image: A2uiImage; src: string; fil
 }
 
 function Media({ image, link, fill = false }: { image?: A2uiImage | undefined; link?: { label: string; url: string } | undefined; fill?: boolean }) {
-  const src = image ? "artifactId" in image ? artifactContentUrl(image.artifactId, true) : image.url : undefined;
+  const { resolutions } = useContext(MediaContext);
+  const { artifactId, source } = a2uiMediaSource(resolutions, "image", image ?? {});
+  const src = artifactId && artifactContentUrl(artifactId, true);
   return <>
-    {image && src && <SurfaceImage key={src} image={image} src={src} fill={fill} />}
+    {image && (src ? <SurfaceImage key={src} image={image} src={src} fill={fill} /> : <MediaPlaceholder alt={image.alt} />)}
+    {source && source.url !== link?.url && <SurfaceLink {...source} className="mt-1 block text-sm underline" />}
     {link && <SurfaceLink {...link} className="mt-1 block break-words text-sm font-normal underline underline-offset-2" />}
   </>;
 }
@@ -64,6 +83,75 @@ function SurfaceLink({ label, url, className }: { label: string; url: string; cl
     className={`${className} focus-visible:outline-2 focus-visible:outline-ring`}>
     {label} <span className="text-muted-foreground">({new URL(url).hostname})</span>
   </a>;
+}
+
+function FlowView({ data }: { data: A2uiFlow }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState<number>();
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    setAvailableWidth(element.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAvailableWidth(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const flow = layoutFlow(data, availableWidth);
+  const scroll = availableWidth !== undefined && flow.width > availableWidth;
+  return <div className="min-w-0 space-y-2 text-sm">
+    <div ref={viewport} role="region" aria-label={data.title} tabIndex={0}
+      className={`w-full min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-ring ${scroll ? "overflow-x-auto" : ""}`}>
+      <div aria-hidden="true" className="relative" style={{ width: flow.width, height: flow.height }}>
+        <svg width={flow.width} height={flow.height} className="absolute inset-0">
+          {flow.edges.map((edge, index) => <path key={index} d={edge.path} className="fill-none stroke-muted-foreground" strokeWidth={1.5} />)}
+        </svg>
+        {flow.nodes.map(({ id, x, y, label, kind, group }) => <div key={id}
+          className="absolute flex flex-col justify-center overflow-hidden rounded-lg border border-border bg-card p-2 text-center text-card-foreground"
+          style={{ left: x, top: y, width: flow.nodeWidth, height: flow.nodeHeight }}>
+          <span className="line-clamp-2 font-medium wrap-anywhere">{label}</span>
+          {(kind || group) && <span className="truncate text-xs text-muted-foreground">{[kind, group].filter(Boolean).join(" · ")}</span>}
+        </div>)}
+        {flow.edges.map(({ pill }, index) => pill && <span key={index}
+          className="absolute flex items-center justify-center rounded-full border border-border bg-background text-center text-[12px] leading-[14px] whitespace-pre"
+          style={{ left: pill.x, top: pill.y, width: pill.width, height: pill.height }}>{pill.text}</span>)}
+      </div>
+    </div>
+    {flow.edges.some((edge) => edge.legendNumber !== undefined) && <ul className="space-y-1 wrap-anywhere">
+      {flow.edges.map(({ label, legendNumber }, index) => legendNumber !== undefined && <li key={index}>{legendNumber}. {label}</li>)}
+    </ul>}
+    <p className="sr-only">{flow.nodes.map(({ label, kind, group }) => [label, kind, group].filter(Boolean).join(", ")).join(". ")}
+      {flow.edges.map((edge) => ` ${edge.from} to ${edge.to}${edge.label ? `, ${edge.label}` : ""}.`)}</p>
+    <details className="wrap-anywhere">
+      <summary className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring">Diagram as text</summary>
+      <ul role="list" className="mt-2 list-disc space-y-1 pl-5">
+        {flow.nodes.map(({ id, label, kind, group }) => <li key={id}>{[label, kind, group].filter(Boolean).join(" · ")}</li>)}
+      </ul>
+      {flow.edges.length > 0 && <ol role="list" className="mt-2 list-decimal space-y-1 pl-5">
+        {flow.edges.map((edge, index) => <li key={index}>{edge.from} → {edge.to}{edge.label ? ` (${edge.label})` : ""}</li>)}
+      </ol>}
+    </details>
+  </div>;
+}
+
+function ImageGallery({ data }: { data: A2uiImageGallery }) {
+  const [selected, setSelected] = useState(0);
+  const index = Math.min(selected, data.items.length - 1);
+  const { caption, source, ...image } = data.items[index]!;
+  return <TitledBlock title={data.title}>
+    <figure className="min-w-0">
+      <Media image={image} link={source} fill />
+      <figcaption className="mt-1 text-sm wrap-anywhere">{caption}</figcaption>
+    </figure>
+    {data.items.length > 1 && <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" aria-label="Previous image" disabled={index === 0} onClick={() => setSelected(index - 1)}>Previous</Button>
+      <span role="status" className="text-sm text-muted-foreground">{index + 1} of {data.items.length}</span>
+      <Button size="sm" variant="outline" aria-label="Next image" disabled={index === data.items.length - 1}
+        onClick={() => setSelected(index + 1)}>Next</Button>
+    </div>}
+  </TitledBlock>;
 }
 
 function ComparisonView({ data }: { data: Comparison }) {
@@ -86,7 +174,10 @@ function ChartView({ data }: { data: Chart }) {
     ? { columns: ["Category", ...data.series.map(({ label, axis }) => `${label}${axis === "secondary" ? ` (${data.secondaryUnit ?? "right axis"})` : unit}`)], rows: data.points }
     : { columns: ["Category", ...data.series.map((label) => `${label}${unit}`)], rows: data.points };
   return <>
-    {rows.length > 0 && <Suspense fallback={null}><ChartPlot chart={data} /></Suspense>}
+    {rows.length > 0 && <ToolRenderBoundary name="Chart" resetKey={data}
+      fallback={<VisualFallback title={data.title} />}>
+      <Suspense fallback={<div aria-hidden="true" className="min-h-48" />}><ChartPlot chart={data} /></Suspense>
+    </ToolRenderBoundary>}
     <details>
       <summary className="cursor-pointer text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">Data</summary>
       <DataTable title={data.title} columns={columns} rows={rows} renderRow={(index, position) => <tr key={index} data-row={index} aria-rowindex={position + 2}>
@@ -278,21 +369,8 @@ export const a2uiRenderers: CatalogRenderers = {
     : <hr className="w-full border-border" />,
   Image: ({ component: { alt, artifactId, url } }) => artifactId
     ? <Media image={{ alt, artifactId }} fill /> : url ? <Media image={{ alt, url }} fill /> : null,
-  Video: ({ component: { url, artifactId } }) => {
-    const embed = !artifactId && url ? videoEmbedUrl(url) : undefined;
-    // The player keeps its own origin; the sandbox only adds what YouTube and Vimeo need to play and go full screen.
-    return embed
-      ? <iframe src={embed} title="Video" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
-        allow="encrypted-media; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
-        className="aspect-video w-full max-w-2xl rounded-md border-0 bg-black" />
-      : <video src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
-        aria-label="Video" className="aspect-video max-h-80 w-full rounded-md object-contain" />;
-  },
-  AudioPlayer: ({ component: { url, artifactId, description } }) => <div className="min-w-0 space-y-1">
-    {description && <p className="wrap-anywhere text-sm">{description}</p>}
-    <audio src={artifactId ? artifactContentUrl(artifactId, true) : url} controls preload="none" crossOrigin="anonymous"
-      aria-label={description ?? "Audio"} className="w-full max-w-full" />
-  </div>,
+  Video: ({ component }) => <PlaybackMedia kind="video" media={component} />,
+  AudioPlayer: ({ component }) => <PlaybackMedia kind="audio" media={component} description={component.description} />,
   Icon: ({ component }) => {
     const Icon = icons[component.name];
     return <Icon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />;
@@ -308,6 +386,8 @@ export const a2uiRenderers: CatalogRenderers = {
   </label>,
   Badge: ({ component }) => <span className="inline-block rounded-full border border-border bg-muted px-2 py-0.5 text-xs wrap-anywhere">{component.label}</span>,
   Itinerary: ({ component: { data } }) => <TitledBlock title={data.title}><ItineraryView data={data} /></TitledBlock>,
+  Flow: ({ component: { data } }) => <TitledBlock title={data.title}><FlowView data={data} /></TitledBlock>,
+  ImageGallery: ({ component: { data } }) => <ImageGallery data={data} />,
   Alert: ({ component }) => {
     const { Icon, label, color } = alertTones[component.tone];
     return <div className={`flex min-w-0 gap-2 rounded-lg border p-3 text-sm ${color}`}>
@@ -319,13 +399,14 @@ export const a2uiRenderers: CatalogRenderers = {
     </div>;
   },
   Steps: ({ component: { items } }) => <ol role="list" className="space-y-2">
-    {items.map(({ label, detail, status }, index) => <li key={index} aria-current={status === "current" ? "step" : undefined}
+    {items.map(({ label, time, detail, status }, index) => <li key={index} aria-current={status === "current" ? "step" : undefined}
       className="flex gap-2 text-sm wrap-anywhere">
       <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-xs">
         {status === "done" ? <IconCheck className="size-4" /> : index + 1}
       </span>
       <div className="min-w-0">
         <p className="font-medium">{label} <span className="text-xs font-normal text-muted-foreground">{stepLabels[status]}</span></p>
+        {time && <p className="text-muted-foreground">{time}</p>}
         {detail && <p className="whitespace-pre-wrap">{detail}</p>}
       </div>
     </li>)}
@@ -341,11 +422,48 @@ export const a2uiRenderers: CatalogRenderers = {
   },
   Code: ({ component }) => <ChatCodeBlock text={component.text} language={component.language} />,
   Custom: CustomView,
+  FollowUpChips: ({ component: { items } }) => {
+    const reply = useContext(PageReplyContext);
+    return <div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2">
+      {items.map(({ label, reply: draft }, index) => <Button key={index} type="button" size="sm" variant="outline"
+        className="h-auto min-h-9 max-w-full rounded-full py-1.5 whitespace-normal wrap-anywhere" disabled={!reply} onClick={() => reply?.current?.(draft)}>{label}</Button>)}
+    </div>;
+  },
   ...a2uiFormRenderers,
 };
 
 function TitledBlock({ title, children }: { title: string; children: ReactNode }) {
   return <div className="min-w-0 space-y-2"><h3 className="text-sm font-semibold wrap-anywhere">{title}</h3>{children}</div>;
+}
+
+function PlaybackMedia({ kind, media, description }: {
+  kind: "video" | "audio"; media: { url?: string | undefined; artifactId?: string | undefined }; description?: string | undefined;
+}) {
+  const { resolutions } = useContext(MediaContext);
+  const { artifactId, source } = a2uiMediaSource(resolutions, kind, media);
+  const embed = kind === "video" && !artifactId && media.url ? videoEmbedUrl(media.url) : undefined;
+  if (embed) return <iframe src={embed} title="Video" loading="lazy" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
+    allow="encrypted-media; fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+    className="aspect-video w-full max-w-2xl rounded-md border-0 bg-black" />;
+  const title = kind === "video" ? "Video" : "Audio";
+  return <div className="min-w-0 space-y-1">
+    {artifactId ? <ArtifactPlayback key={artifactId} kind={kind} id={artifactId} title={title} description={description} />
+      : <MediaPlaceholder title={title} alt={description} />}
+    {source && <SurfaceLink {...source} className="block text-sm underline" />}
+  </div>;
+}
+
+function ArtifactPlayback({ kind, id, title, description }: {
+  kind: "video" | "audio"; id: string; title: string; description?: string | undefined;
+}) {
+  const [broken, setBroken] = useState(false);
+  if (broken) return <MediaPlaceholder title={title} alt={description} />;
+  const Tag = kind;
+  return <>
+    {description && <p className="wrap-anywhere text-sm">{description}</p>}
+    <Tag src={artifactContentUrl(id, true)} controls preload="none" crossOrigin="anonymous" onError={() => setBroken(true)}
+      aria-label={description ?? title} className={kind === "video" ? "aspect-video max-h-80 w-full rounded-md object-contain" : "w-full max-w-full"} />
+  </>;
 }
 
 function A2uiNodeView(node: A2uiRenderNode) {
@@ -354,18 +472,28 @@ function A2uiNodeView(node: A2uiRenderNode) {
   return <Renderer {...node} />;
 }
 
-export default function SurfaceContent({ surface, submitAction }: {
-  surface: A2uiSurface | A2uiPreviewSurface; submitAction?: SubmitSurfaceAction | undefined;
+export default function SurfaceContent({ surface, threadId, viewer, submitAction, fallbackTitle }: {
+  surface: A2uiSurface | A2uiPreviewSurface; fallbackTitle?: string | undefined; threadId?: string | undefined; viewer?: string | undefined; submitAction?: SubmitSurfaceAction | undefined;
 }) {
-  const fallback = <p className="whitespace-pre-wrap break-words text-sm">{surface.summary}</p>;
+  const media = "anchorMessageId" in surface ? { preview: false, resolutions: surface.resolvedMedia } : { preview: true };
+  return <MediaContext.Provider value={media}>
+    <SurfaceBody surface={surface} threadId={threadId} viewer={viewer} submitAction={submitAction} fallbackTitle={fallbackTitle} />
+  </MediaContext.Provider>;
+}
+
+function SurfaceBody({ surface, threadId, viewer, submitAction, fallbackTitle }: Parameters<typeof SurfaceContent>[0]) {
   const input = "anchorMessageId" in surface ? readA2uiSurfaceInput(surface) : readA2uiPreviewInput(surface);
+  const root = input && "components" in input ? resolveA2uiComposition(input) : null;
+  const title = (input && a2uiDisplayTitle(input, root)) || fallbackTitle;
+  const fallback = <VisualFallback title={title} summary={surface.summary} />;
   if (!input) return fallback;
   if ("components" in input) {
-    const root = resolveA2uiComposition(input);
-    return root ? <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
-      submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
-      {(rendered) => <A2uiNodeView {...rendered} />}
-    </SurfaceComposition> : fallback;
+    return root ? <ToolRenderBoundary name="Visual" resetKey={surface} fallback={fallback}>
+      <SurfaceComposition key={surface.surfaceId} input={input} root={root} revision={surface.revision} preview={!("anchorMessageId" in surface)}
+        threadId={threadId} viewer={viewer} surfaceId={surface.surfaceId} submitAction={"anchorMessageId" in surface ? submitAction : undefined}>
+        {(rendered) => <A2uiNodeView key={rendered.component.id} {...rendered} />}
+      </SurfaceComposition>
+    </ToolRenderBoundary> : fallback;
   }
   const { state, warnings } = applyA2uiOperations(new Map(), surface.a2ui_operations);
   const current = state.get(surface.surfaceId);
@@ -377,7 +505,8 @@ export default function SurfaceContent({ surface, submitAction }: {
   return <><h3 className="break-words text-sm font-semibold">{input.data.title}</h3>
     {input.template === "comparison" ? <ComparisonView data={input.data} />
       : input.template === "chart" ? <ChartView data={input.data} />
-        : input.template === "stats" ? <StatsView data={input.data} /> : <ItineraryView data={input.data} />}
+        : input.template === "stats" ? <StatsView data={input.data} />
+          : input.template === "flow" ? <FlowView data={input.data} /> : <ItineraryView data={input.data} />}
   </>;
 }
 

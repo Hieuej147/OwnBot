@@ -28,7 +28,7 @@ export function normalizeHost(raw: string): string | null {
  * ever added by default; the model cannot change this. Saving bumps the revision, which replaces
  * the bot's proxy at its next command.
  */
-export default function SandboxSection({ botId }: { botId: string }) {
+export default function SandboxSection({ botId, restricted }: { botId: string; restricted?: boolean | undefined }) {
   const [saved, setSaved] = useState<SandboxEgress>();
   const [enabled, setEnabled] = useState(false);
   const [hosts, setHosts] = useState<string[]>([]);
@@ -82,6 +82,8 @@ export default function SandboxSection({ botId }: { botId: string }) {
       setSaved(await setSandboxWebAccess(botId, { webAccess }));
     } catch {
       setError(true);
+      const latest = await getSandboxEgress(botId).catch(() => undefined);
+      if (latest) setSaved(latest);
     } finally {
       setBusy(false);
     }
@@ -93,6 +95,7 @@ export default function SandboxSection({ botId }: { botId: string }) {
     <section aria-label="Network" className="grid gap-3">
       <h3 className="font-medium">Network</h3>
       {!saved.available && <p className="text-sm text-muted-foreground">The sandbox is off on this server. These settings apply once the operator turns it on.</p>}
+      {(saved.maySetWebAccess ?? !restricted) && <>
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
@@ -105,6 +108,7 @@ export default function SandboxSection({ botId }: { botId: string }) {
         Web access
       </label>
       <p id={webAccessHelpId} className="text-sm text-muted-foreground">On allows any public internet host. Off allows only provider hosts and the allowed list. LAN, private addresses, and the Docker host are always blocked.</p>
+      </>}
       {error && <p role="alert">The network change could not be completed. Try again.</p>}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} disabled={busy} onChange={(event) => setEnabled(event.currentTarget.checked)} />Use allowed hosts when Web access is off</label>
       <form className="flex gap-2" aria-label="Add host" onSubmit={(event) => { event.preventDefault(); add(); }}>

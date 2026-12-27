@@ -9,17 +9,47 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
 | `DATABASE_URL` | Required. Development template uses `postgres://postgres:postgres@localhost:5432/ownbot_dev`. | Postgres connection URL. Give the API, worker, and migration command the same database. See [development setup](development.md#start-the-stack) for database creation. |
+| `DB_POOL_MAX` | `10` | Positive integer. DML connections per API or worker process. |
+| `REALTIME_DATABASE_URL` | `DATABASE_URL` | Direct or session-capable Postgres URL for LISTEN. It must point to the same database. |
 | `PORT` | `3000` | API listener port. Vite uses the same value to proxy `/api`. |
-| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that holds desktop computer sockets. Production Compose sets `http://api:3000` and maps `api` to loopback for host networking. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
-| `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Artifact bytes live here. The API and worker need the same writable directory. Compose mounts a shared volume. |
+| `OWNBOT_COMPUTER_API_URL` | `http://127.0.0.1:<PORT>` | Worker address for the API that handles desktop computer requests. Production Compose uses the private Caddy listener at `http://caddy:8080`. Keep the internal route off the public proxy. Both processes use the same `OWNBOT_SECRETS_KEY` to authenticate requests. |
+| `LIMIT_STORE` | `postgres` | Shares authenticated member request counters and SSE leases across APIs using the same database. Supports `postgres`. |
+| `USER_DEVICE_FORWARD_ORIGIN` | Unset | Per-API HTTP(S) origin with a loopback or private IP literal and an optional port. It must lead directly to this API instance over the private network. |
+| `USER_DEVICE_FORWARD_SECRET` | Unset | Shared forwarding secret of at least 32 characters. Set the same value on every API when using forwarding. |
+| `ARTIFACT_STORE` | `local` | `local` uses a writable directory. `s3` uses a shared S3-compatible bucket and permits concurrent APIs. Use the same backend and bucket across the deployment. |
+| `ARTIFACTS_DIR` | `data/artifacts` relative to the checkout | Directory shared by API and worker in local mode. Compose mounts a shared volume. |
+| `S3_ENDPOINT` | Required in S3 mode | HTTP(S) endpoint URL without credentials, query string, or fragment. Use HTTPS or an encrypted private network across hosts. |
+| `S3_BUCKET` | Required in S3 mode | Existing private bucket. The key needs read, write, list, and delete access, including multipart uploads. |
+| `S3_REGION` | `us-east-1` | Signing region. Use `garage` with the bundled Garage profile. |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Required in S3 mode | Key credentials from the protected process environment. |
+| `S3_PATH_STYLE` | `false` | Set to `true` with the bundled Garage profile to address the bucket in the request path. |
 | `ARTIFACT_MAX_BYTES` | Unset | Optional positive byte limit for each artifact upload or bot attachment. Unset leaves the operator cap disabled. |
 | `MEMBER_FILE_MAX_BYTES` | `26214400` | Byte limit per artifact for invited members and runs on their behalf. Use `0` to disable the member limit. The owner uses the operator cap if configured. |
-| `FILE_FREE_SPACE_RESERVE_BYTES` | `5368709120` | Minimum free bytes to retain on artifact and computer storage. Apply the same setting to the API, worker, and supervisor. Use `0` to disable the reserve. |
+| `FILE_FREE_SPACE_RESERVE_BYTES` | `5368709120` | Minimum free bytes to retain on local artifact and computer storage. Apply the same setting to the API, worker, and supervisor. Use `0` to disable the reserve. Manage S3 capacity and quotas at the bucket. |
 | `OWNBOT_SECRETS_KEY` | Unset | Stable passphrase with at least 32 characters after trimming. Protects stored secrets. Generate with `openssl rand -base64 32`. Keep the original with your backups. A missing or different key can prevent startup once secrets have been stored. |
 | `AUDIT_RETENTION_DAYS` | Unset or blank keeps audit events indefinitely. | Set a whole number from 1 to 36500 in the worker environment. Each day is 24 hours. The worker removes expired events in bounded batches. See [Audit retention](self-hosting.md#retain-audit-events). |
 | `EVENT_DELTA_RETENTION_DAYS` | Unset or blank disables text delta compaction. | Set a whole number from 1 to 36500 in the worker environment to combine adjacent text deltas from completed runs older than that many days. Full message text and replay cursor positions are preserved. |
 | `ROUTINE_DIGEST_UTC_HOUR` | `8` (08:00 UTC). | Set a whole hour from 0 to 23 in the worker environment. Routines that report a digest appear in a single daily notification per bot. |
 | `LOG_COLOR` | Auto | `on` forces colored level names and `off` disables colors. Otherwise colors depend on whether stdout is a terminal. Compose sets `off`. |
+
+Production Compose derives each API's forwarding origin from its address on `OWNBOT_APP_SUBNET`. It uses `USER_DEVICE_FORWARD_SECRET` if set, otherwise `OWNBOT_SECRETS_KEY`. For other deployments, leave forwarding unset for one API or supply both forwarding settings to each API replica. Configure each origin to reach its instance directly. If the API binds to loopback, a private reverse proxy can expose its forwarding endpoint to peers while keeping `/internal/computers/forward` off the public proxy. Use HTTPS or an encrypted private network when forwarding across hosts. Desktops advertise a route when they connect. If a command times out during forwarding, verify its result before issuing it again.
+
+The shared limits allow 30 sends per member per minute, eight concurrent run streams per member, and four concurrent change-feed streams per member. An API that stops renewing its SSE leases releases its slots within 75 seconds.
+
+S3 artifacts use `artifacts/<user UUID>/<server-issued UUID>` object keys. Postgres holds the bot and thread associations, byte count, and SHA-256. The S3 backend streams multipart uploads in 16 MiB parts up to the service limit of 10,000 parts. See [Run Garage for artifact storage](../infra/compose/README.md#run-garage-for-artifact-storage) for provisioning.
+
+## Size the production Compose stack
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OWNBOT_API_REPLICAS` | `1` | API replica count. Counts above one require `ARTIFACT_STORE=s3`. |
+| `OWNBOT_WORKER_REPLICAS` | `1` | Worker replica count. |
+| `OWNBOT_API_MEMORY_LIMIT`, `OWNBOT_WORKER_MEMORY_LIMIT` | `0` | Per-container Compose memory limits. Zero leaves the limit unset. |
+| `OWNBOT_POSTGRES_MEMORY_LIMIT` | `1g` | Memory limit for bundled Postgres. |
+| `OWNBOT_POSTGRES_MAX_CONNECTIONS` | `100` | Bundled Postgres `max_connections`. |
+| `OWNBOT_APP_SUBNET`, `OWNBOT_EDGE_IP`, `OWNBOT_EDGE_GATEWAY` | `172.30.92.0/24`, `172.30.92.10`, `172.30.92.1` | Private IPv4 subnet, trusted Caddy address, and bridge gateway. Use an unused private subnet and change the three values together. |
+
+Keep the replica count times `DB_POOL_MAX` within Postgres `max_connections`, with room for LISTEN, Graphile, health probes, migrations, administrative access, and the rolling-update surge. See the [capacity budget in the Compose runbook](../infra/compose/README.md#scale-api-and-worker-replicas).
 
 ## Configure sign-in
 
@@ -32,7 +62,7 @@ The tables distinguish values supplied by the template from fallbacks in code. R
 | `SIGNIN_ALLOWED_EMAIL_DOMAINS` | Unset | Optional comma-separated list of exact email domains. With Microsoft sign-in, use a tenant tied to your directory when this restriction is enabled. |
 | `TRUSTED_ORIGINS` | Derived | Comma-separated HTTP(S) origins. Overrides the default for browser writes. Provider mode defaults to the auth origin and adds the Vite origins for local development. Single-user mode defaults to the Vite origins and the public app origin when set. |
 | `OWNBOT_PUBLIC_URL` | Unset. Development template sets `http://localhost:5173/`. | Browser-facing HTTP(S) URL for notification links, device transport checks, and single-user origin checks. Device transport falls back to `BETTER_AUTH_URL`. Omit credentials, query, and fragment. |
-| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP addresses or CIDR ranges, separated by commas, of proxies that may report the visitor’s address. Set `none` to use the connecting address. Keep the default with the bundled Caddy. List only proxies you control, because a trusted peer can choose the address used for request limits. |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IP addresses or CIDR ranges, separated by commas, of proxies that may report the visitor’s address. Set `none` to use the connecting address. Production Compose defaults to the bundled Caddy bridge address. List only proxies you control, because a trusted peer can choose the address used for request limits. |
 | `CLIENT_IP_HEADER` | `x-forwarded-for` | Header the trusted proxies use for the visitor’s address. |
 | `AUTH_RATE_LIMIT_ENABLED` | On in production, otherwise off | `true` or `false`. Limits repeated sign-in requests. The production Compose file always uses the default. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Unset | Set both to enable Google sign-in. |
@@ -65,13 +95,14 @@ Each person turns on push from the mobile app. Expo receives the installation pu
 | `EVENT_BATCH_MAX_BYTES` | `65536` | Integer ≥ `1`. Flush pending event deltas at this byte threshold. |
 | `EVENT_BATCH_MAX_FRAMES` | `512` | Integer ≥ `1`. Flush pending event deltas at this frame threshold. |
 | `RUN_MAX_DURATION_MS` | `14400000` (4 hours) | Integer ≥ `1000`. Total run time, including waits for a person. |
+| `RUN_MAX_INTERACTIVE` | `64` | Integer ≥ `1`. Live interactive runs across all workers. Set the same value on each worker. Workers also check available memory and CLI turns use the computer's session capacity. |
 | `RUN_IDLE_TIMEOUT_MS` | `1800000` (30 minutes) | Integer ≥ `1000`. Maximum time without a run event. Approval, question, and desktop takeover waits suspend the idle timer. |
 | `SHUTDOWN_GRACE_MS` | `10000` | Integer ≥ `0`. Grace period for interrupted runs to persist their terminal events during shutdown. |
 | `RUN_MAX_MESSAGES` | `2000` | Integer ≥ `1`. Caps messages emitted by one run. |
 | `RUN_MAX_TOOL_CALLS` | `1000` | Integer ≥ `1`. Caps tool calls emitted by one run. |
 | `RUN_MAX_SUBAGENTS` | `64` | Integer ≥ `1`. Caps subagents opened by one run. |
 | `ROUTINE_MIN_INTERVAL_MINUTES` | `1` | Integer ≥ `1`. Minimum interval for recurring schedules. |
-| `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap. |
+| `ROUTINE_MAX_CONCURRENT` | `8` | Integer ≥ `1`. Global concurrent routine-run cap and the number of Graphile slots per worker. |
 | `THREAD_TITLES` | `on` | `on` or `off`. Generate a title after the first run when supported. `off` keeps the first-message title. |
 | `THREAD_TITLE_MODEL` | Bot model | Optional model ID override for title generation. |
 
@@ -137,7 +168,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
-| `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `fake` is for tests and startup rejects it in production. |
+| `SANDBOX_PROVIDER` | `none` | `none` disables computer tools. `docker` uses the supervisor. `kubernetes` uses the cluster API. `fake` is for tests and startup rejects it in production. |
 | `SANDBOX_IDLE_MINUTES` | `30` | Integer from `5` to `240`. Sets how long an idle bot computer stays running after use, including screen activity. Set the same value on the worker and supervisor. |
 | `SANDBOX_MAX_SESSIONS` | `3` | Integer from `1` to `8`. Sets the number of concurrent provider CLI sessions on each computer. Set the same value on the API, worker, and supervisor. The container picks it up on its next boot. |
 | `SANDBOX_SHELL_ISOLATION` | `best-effort` | Set on the supervisor. `best-effort` allows shell commands when neither Landlock nor namespace isolation is available. `required` returns exit status `126` in that case. See [Shell command isolation](computers.md#shell-command-isolation). |
@@ -145,12 +176,23 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 | `SANDBOX_SUPERVISOR_TOKEN` | Unset | At least 32 characters for `docker`. Must match the supervisor’s `SUPERVISOR_TOKEN`. |
 | `SANDBOX_DEPLOYMENT` | `dev` | `[a-z0-9-]{1,24}`. Stable namespace matching `SUPERVISOR_DEPLOYMENT`. The Compose overlay sets `production`. |
 | `SANDBOX_EGRESS_ALLOWED_HOSTS` | Empty | Comma-separated exact hosts. Upper bound for additional destinations a bot can allow with Web access off. |
-| `SANDBOX_SCREEN_KEY` | Unset | Shared screen key of at least 32 characters. Set on API and supervisor. Use a value distinct from the supervisor credentials. Enables the relay with Docker and a loopback supervisor. |
+| `SANDBOX_SCREEN_KEY` | Unset | Shared screen key of at least 32 characters. Set on API and supervisor. Use a value distinct from the supervisor credentials. Enables the relay with Docker and a loopback supervisor or with Kubernetes. On Kubernetes set it on the API only and keep it distinct from the sandbox master key. |
 | `SANDBOX_SCREEN_ORIGIN` | `http://127.0.0.1:4301` with the default port | API-only screen origin. HTTPS or loopback HTTP. In production it must be the HTTPS app origin. |
 | `SANDBOX_SCREEN_PORT` | `4301` | API-only loopback relay port from `1024` to `65535`. Proxy `/screen/` including WebSockets. |
 | `SANDBOX_COMPUTER_MODE` | `private` | `private` or `team`. Optional setting forwarded by the production overlay. See [Computer ownership](computers.md#choose-who-uses-the-computer). |
 
 Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
+
+### Route Team keys and owner-account grants through the model gateway
+
+| Variable | Default | Accepted values and effect |
+| --- | --- | --- |
+| `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
+| `MODEL_GATEWAY_KEY` | Unset | At least 32 random bytes, shared by the API, worker and gateway. |
+| `MODEL_GATEWAY_SOCKET` | `/run/ownbot-model/gateway.sock` | Unix socket path. Development defaults to `.dev/model-gateway/gateway.sock` in the checkout. |
+
+See [Model gateway](../apps/model-gateway/README.md) for provider credential mounts and upgrade steps.
+The pinned Vibe browser sign-in uses `VIBE_CLI_OIDC_ENABLED=0` inside its login process so it stores the browser-issued API key. OwnBot sets this flag when launching sign-in.
 
 ### Configure the supervisor
 
@@ -170,6 +212,31 @@ Workspace file operations can share an agent computer with CLI turns. Governed s
 | `SUPERVISOR_EGRESS_PROBE_RESULT_TIMEOUT_MS` | `5000` | Integer milliseconds, at least the default. Time allowed for the started probe to report. Both values together must not exceed `30000`. |
 
 Build or pull both pinned images before startup. See [Computers](computers.md) for host firewall setup.
+
+### Kubernetes computers
+
+Set `SANDBOX_PROVIDER=kubernetes` on the API and worker. The provider uses Kubernetes in-cluster service account credentials or a trusted `KUBECONFIG`. See the [Kubernetes deployment guide](self-host-kubernetes.md).
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `KUBERNETES_SANDBOX_NAMESPACE` | `ownbot-sandboxes` | Namespace for computer and proxy pods, volumes, and policies. |
+| `KUBERNETES_SANDBOX_CONTROL_NAMESPACE` | `ownbot` | Namespace for the authorized API and worker pods. |
+| `KUBERNETES_SANDBOX_COMPUTER_IMAGE`, `KUBERNETES_SANDBOX_PROXY_IMAGE` | Required | Digest-pinned computer and egress proxy images. |
+| `KUBERNETES_SANDBOX_MASTER_KEY` | Required | Shared API and worker secret of at least 32 bytes for per-pod computer keys. |
+| `KUBERNETES_SANDBOX_RUNTIME_CLASS_NAME` | `gvisor` | RuntimeClass selected for `runsc`. |
+| `KUBERNETES_SANDBOX_OWNER_RUNTIME`, `KUBERNETES_SANDBOX_MEMBER_RUNTIME` | `runc`, `runsc` | Owner and member runtime requirements. |
+| `KUBERNETES_SANDBOX_EXCLUDED_CIDRS` | Required | Comma-separated IPv4 pod, Service, LAN and node CIDRs. |
+| `KUBERNETES_SANDBOX_NODE_EGRESS_ISOLATED` | Required | Set to `true` after deploying the node firewall or host-aware CNI policy. |
+| `KUBERNETES_SANDBOX_DNS` | `1.1.1.1` | Up to three comma-separated public IPv4 proxy resolvers. |
+| `KUBERNETES_SANDBOX_STORAGE_CLASS` | Cluster default | Storage class for workspaces, revisions, browser profiles, Team files, and provider homes. |
+| `KUBERNETES_SANDBOX_STORAGE_SIZE`, `KUBERNETES_SANDBOX_HOME_STORAGE_SIZE` | `10Gi`, `2Gi` | Storage requested by each workspace, revision, browser profile, or Team claim and by each provider home. |
+| `KUBERNETES_SANDBOX_CPU_LIMIT`, `KUBERNETES_SANDBOX_MEMORY_LIMIT` | `1`, `1Gi` for tool profiles and `2`, `2Gi` for CLI profiles | Kubernetes resource limits of the computer container. |
+| `KUBERNETES_SANDBOX_READY_TIMEOUT_MS` | `120000` | Maximum time to provision the proxy and wait for computer readiness. The caller's lease can impose an earlier deadline. |
+| `KUBERNETES_SANDBOX_POD_LABELS`, `KUBERNETES_SANDBOX_POD_ANNOTATIONS` | `{}` | Additional computer metadata as JSON string maps. |
+| `KUBERNETES_SANDBOX_PROVIDER_RUNTIMES` | `{}` | Operator-prepared provider runtime claims and pinned releases. |
+| `KUBERNETES_SANDBOX_SCREEN` | Off | Set to `true` to add the pod's desktop container for viewing, control, Teach, screenshots, and owner uploads. |
+| `MODEL_GATEWAY_URL`, `MODEL_GATEWAY_CA_FILE` | Unset | Private HTTPS gateway origin and absolute path to its CA certificate. When unset, the gateway uses the Unix socket. |
+
 
 ## Set production-only values
 

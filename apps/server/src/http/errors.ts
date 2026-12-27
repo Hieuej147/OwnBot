@@ -1,3 +1,4 @@
+import { SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { TaskError } from "../services/tasks.ts";
 import { ThreadError } from "../services/threads.ts";
 import { VoiceError } from "../services/voice.ts";
@@ -181,6 +182,9 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
     const status = { not_found: 404, storage_unavailable: 503, insufficient_space: 507, too_large: 413, too_many_files: 400, invalid_name: 400, unsupported_type: 400 } as const;
     return json(status[error.code], { error: error.code });
   }
+  if (error instanceof SandboxUnavailableError && (error.reason === "kubernetes_cli_signin_unavailable" || error.reason === "kubernetes_takeover_unavailable")) {
+    return json(503, { error: error.reason, message: error.message });
+  }
   if (error instanceof ProviderSettingsError) {
     const status = error.code === "not_found" ? 404 : error.code === "provider_conflict" ? 409 : 503;
     return { kind: "json", status, body: { error: error.code } };
@@ -225,7 +229,7 @@ export function mapHttpError(error: unknown): MappedHttpError | null {
   }
   if (error instanceof ConnectionError) return json(CONNECTION_ERROR_STATUS[error.code], { error: error.code });
   if (error instanceof SandboxEgressError) {
-    const status = { not_found: 404, bot_archived: 409, sandbox_stop_failed: 503 } as const;
+    const status = { not_found: 404, bot_archived: 409, sandbox_stop_failed: 503, web_visits_unavailable: 503 } as const;
     return json(status[error.code], { error: error.code });
   }
   if (error instanceof SandboxScreenError) {

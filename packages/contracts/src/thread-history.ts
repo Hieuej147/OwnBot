@@ -64,9 +64,13 @@ const WireInterruptSchema = z.object({
 });
 
 /** A running server-side run that the existing events endpoint can replay from its first frame. */
+export const RunActivitySourceSchema = z.enum(["routine", "handoff"]);
+export type RunActivitySource = z.infer<typeof RunActivitySourceSchema>;
+
 export const ThreadHistoryActiveRunSchema = z.object({
   runId: z.string(),
   startSeq: z.number(),
+  source: RunActivitySourceSchema.optional(),
 });
 
 /** One persisted message row returned by GET /api/threads/:id/messages. */
@@ -122,6 +126,7 @@ export const ThreadHistoryResponseSchema = z.object({
   ]).optional(),
   reset: ClearThreadContextResponseSchema.optional(),
   activeRun: ThreadHistoryActiveRunSchema.nullable().optional(),
+  routineThread: z.literal(true).optional(),
   lastRunError: z.object({ runId: z.string(), message: z.string() }).optional(),
   queue: z.array(PendingChatQueueItemSchema).optional(),
   routineEvents: z.array(RoutineThreadEventSchema).optional(),

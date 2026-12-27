@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { expect, test, vi } from "vitest";
 import { CHANGE_CHANNEL, type DatabaseHandle } from "@ownbot/db";
 import { eventRoutes } from "../routes/events.ts";
+import { testLimitStore } from "./limit-store.test-helper.ts";
 import { createChangeFeed } from "./change-feed.ts";
 
 test("the stream sends a new ready frame after the shared database listener reconnects", async () => {
@@ -16,7 +17,7 @@ test("the stream sends a new ready frame after the shared database listener reco
     c.set("checkCredential", async () => true);
     await next();
   });
-  app.route("/api/events", eventRoutes(createChangeFeed(listen)));
+  app.route("/api/events", eventRoutes(createChangeFeed(listen), testLimitStore()));
 
   const response = await app.request("/api/events");
   const reader = response.body!.getReader();

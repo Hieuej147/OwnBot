@@ -10,6 +10,23 @@ function harness() {
   return { frames, preview, tick: () => { time += 100; } };
 }
 
+test("previews closed flow nodes and waits for a half-written node and edge", () => {
+  const { frames, preview, tick } = harness();
+  preview.ingest("flow", "ui_show", '{"template":"flow","data":{"title":"Routing","nodes":[{"id":"a","label":"Client"},{"id":"b","label":"Ser');
+  tick();
+  preview.ingest("flow", "ui_show", "v");
+  expect(JSON.stringify(frames.at(-1))).toContain('"label":"Client"');
+  expect(JSON.stringify(frames.at(-1))).not.toContain('"id":"b"');
+  tick();
+  preview.ingest("flow", "ui_show", 'er"}],"edges":[{"from":"a","to":"');
+  expect(JSON.stringify(frames.at(-1))).toContain('"label":"Server"');
+  expect(JSON.stringify(frames.at(-1))).toContain('"edges":[]');
+  tick();
+  preview.ingest("flow", "ui_show", 'b"}]},"summary":"The client calls the server."}');
+  expect(JSON.stringify(frames.at(-1))).toContain('"from":"a","to":"b"');
+  preview.close();
+});
+
 test.each(["html_render", "tool_call"])("streams safe HTML prefixes and keeps their surface ID through %s", (offered) => {
   const { frames, preview, tick } = harness();
   const wrapped = offered === "tool_call";
@@ -101,4 +118,57 @@ test("a live page leaves out scripts, finished or still streaming", () => {
   expect(frames.at(-1)).toMatchObject({ page: { html: "<p>One</p><p>Two</p><p>Three</p>" } });
   expect(JSON.stringify(frames)).not.toMatch(/run\(|load\(/);
   preview.close();
+});
+
+test("starts from the first valid block and patches that block by its original ID", () => {
+  const { frames, preview, tick } = harness();
+  preview.ingest("flow", "ui_show", '{"components":[{"id":"root","component":"Column","children":["diagram"]},' +
+    '{"id":"diagram","component":"Flow","data":{"title":"Routing","edges":[{"from":"a","to":"b"}],"nodes":[{"id":"a","label":"Client"},');
+  expect(JSON.stringify(frames.at(-1))).toContain('"id":"diagram"');
+  expect(JSON.stringify(frames.at(-1))).toContain('"edges":[]');
+  const surfaceId = frames.at(-1)!.surfaceId;
+  tick();
+  preview.ingest("flow", "ui_show", '{"id":"b","label":"Server"}]}}],"data":{},"summary":"Request routing."}');
+  expect(frames.at(-1)?.surfaceId).toBe(surfaceId);
+  expect(JSON.stringify(frames.at(-1))).toContain('"id":"diagram"');
+  expect(JSON.stringify(frames.at(-1))).toContain('"from":"a","to":"b"');
+  preview.close();
+});
+
+test("previews completed gallery captions without publishing unverified image references", () => {
+  const { frames, preview, tick } = harness();
+  const artifactId = crypto.randomUUID();
+  preview.ingest("gallery", "ui_show", '{"components":[{"id":"root","component":"ImageGallery","data":{"title":"Trail","items":[' +
+    JSON.stringify({ artifactId, alt: "Bridge", caption: "First stop" }) + ',{"alt":"Unfinished');
+  expect(JSON.stringify(frames.at(-1))).toContain("First stop");
+  expect(JSON.stringify(frames.at(-1))).not.toContain(artifactId);
+  expect(JSON.stringify(frames.at(-1))).not.toContain("Unfinished");
+  tick();
+  preview.ingest("gallery", "ui_show", ' lake","caption":"Second stop","artifactId":"' + crypto.randomUUID() + '"}]}}],"data":{},"summary":"Two stops."}');
+  expect(JSON.stringify(frames.at(-1))).toContain("Second stop");
+  preview.close();
+});
+
+test("a complete tool start opens a sized skeleton and reuses its identity at execution", () => {
+  const { frames, preview } = harness();
+  const input = { title: "Calculator", summary: "Estimate the total.", width: "wide", html: "<p>Calculator</p>" };
+  preview.ingest("codex-item", "html_render", JSON.stringify(input), true);
+  expect(frames).toHaveLength(1);
+  expect(frames[0]).toMatchObject({ status: "building", title: input.title, width: input.width });
+  expect(frames[0]).not.toHaveProperty("page");
+  const surfaceId = preview.claim("html_render", "html_render", input, true);
+  expect(surfaceId).toBe(frames[0]!.surfaceId);
+  preview.finish(surfaceId!, "failed");
+  expect(frames.at(-1)).toMatchObject({ status: "failed", surfaceId, title: input.title, summary: input.summary });
+  preview.close();
+});
+
+test("leaves the fallback when the run finishes without retrying invalid streamed arguments", () => {
+  const { frames, preview } = harness();
+  const input = { template: "flow", data: { title: "Routing", nodes: [], edges: [] }, summary: "Request routing." };
+  preview.ingest("call", "ui_show", JSON.stringify(input));
+  const surfaceId = preview.claim("ui_show", "ui_show", input, true)!;
+  preview.finish(surfaceId, "retrying");
+  preview.close(true);
+  expect(frames.at(-1)).toMatchObject({ status: "failed", surfaceId, title: "Routing", summary: input.summary });
 });

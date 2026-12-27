@@ -58,14 +58,19 @@ Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a va
 `ProviderRetrySchema`. The optional attempt counts describe the provider's retry. Subsequent
 text, reasoning, tool, or terminal frames clear the status for that run.
 
+Current thread history can include `routineThread: true` for a chat used by a routine.
+An active run can include `activeRun.source` of `routine` or `handoff` for its chat status.
+
 | Method and path | Contract |
 | --- | --- |
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode, providers, and optional desktop capabilities. Desktop clients check for `desktop.webSession` and `desktop.computers` before sign-in. |
 | `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
+| `GET /api/me/providers` | `WorkspaceProvidersSchema` lists the CLI catalog and the authenticated workspace’s provider access. The catalog includes providers that can be selected on a bot while access is unavailable. |
 | `POST /api/me/devices/web-session` | Device bearer key and no body. Returns `DesktopSessionCodeSchema` (201). |
 | `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |
 | `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |
-| `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. The overview includes the signed-in person's `unreadChats` count for each bot. |
+| `GET /api/bots`, `GET /api/bots/:id` | `BotsResponseSchema`, `BotResponseSchema`. `workspaceOwned` identifies bots owned by the signed-in person. The overview includes their `unreadChats` count for each bot. |
+| `GET /api/connections/catalog?botId=<bot-id>` | `BotConnectionCatalogSchema` lists catalog logos for the actor's active connections granted to that bot. |
 | `POST /api/remote-agents/test` | Send `RemoteAgentTestBodySchema` and parse `RemoteAgentTestResultSchema`. A successful response includes observed event types and may include sanitized display metadata in `identity`. |
 | `GET /api/bots/:botId/threads`, `POST /api/bots/:botId/threads` | `ThreadsResponseSchema`, or `CreateThreadBodySchema` and `ThreadResponseSchema`. |
 | `GET /api/threads`, `GET /api/threads/:id`, `GET /api/threads/:id/messages` | `ThreadPageSchema`, `ThreadResponseSchema`, and the history contracts in [thread-history.ts](src/thread-history.ts). |
@@ -85,6 +90,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | `GET /api/vault/requests`, `POST /api/vault/requests/:interruptId/answer` | `SecretRequestsResponseSchema` lists protected chat requests. Send `AnswerSecretBodySchema` in a dedicated HTTPS request. A successful answer returns 204. An unavailable request returns 404. Clients without protected input can omit these endpoints. |
 | `GET /api/vault`, `PATCH /api/vault/keys/:id`, `DELETE /api/vault/keys/:id` | `VaultResponseSchema` contains credential metadata only. `VaultApiKeyUpdateSchema` replaces a key value or changes its bot grants. Updates and deletion return 204. |
 | `GET /api/usage` | `UsageQuerySchema` and `UsageResponseSchema`. Pass `provider` to limit the authenticated user's summary to calls recorded for that CLI. |
+| `GET /api/provider-settings`, `PATCH /api/provider-settings/:id/native-tools` | Only the host owner receives the `nativeTools` map of saved overrides in `ProviderSettingsSchema` or can change a provider with `ProviderNativeToolPreferenceSchema`. An absent override means `native_on` for Claude and `ownbot_only` for other providers. |
 | `POST /api/provider-settings/:id`, `GET /api/provider-settings/:id/models` | Send `{ "action": "refresh_models" }` using `ProviderCommandSchema` as the owner to invalidate the saved model list. The command returns `ProviderSettingSchema`. Read the list again with `ProviderModelsSchema`. |
 | `GET /api/bots/:botId/sandbox/activity` | `ComputerActivitySchema`. Each recent shell activity includes the command when recorded, its status and the end of its recorded output. |
 | `GET /api/bots/:botId/sandbox/screen/status?desktop=1` | `ComputerScreenStatusSchema` includes `desktopAttached`. Omit the query parameter to receive `ComputerPanelStatusSchema`. |
@@ -100,6 +106,8 @@ Both chat lists include `unread` on each thread. Current chat history supplies `
 The all-chats list at `GET /api/threads` returns a server `syncedAt` timestamp. Pass it as `changedSince` to receive threads whose last activity is strictly newer. Follow `nextCursor` with the same `changedSince` until the final page, then retain the first delta page's `syncedAt` for the next sync. A delta can include an archived thread so the inbox can remove it. Older hosts omit `syncedAt`.
 
 Thread history can include `taskReports`. Render these host-written events at their `afterMessageId` anchor and link to the task by `taskId`. The reported status is the state at the time of the report. Fetch task detail for live status and actions.
+
+Each entry in `skillLearning.questions` includes an ISO creation timestamp in `createdAt`. Like mailbox deliveries, skill questions appear in the history scope that contains their creation time.
 
 An assistant history entry can list `subagents` anchored to its tool calls by `parentToolCallId`. The optional `description` and textual `result` carry the subagent's assignment and result when available. For external model failures, live and replayed `RUN_ERROR` events still use the host code `remote` and carry a fixed host message.
 
@@ -128,7 +136,9 @@ The bot calls `secret_request` by reference name with an HTTPS URL at the saved 
 
 ## Rich UI
 
-The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the desktop chat pane.
+The [A2UI contracts](src/a2ui.ts) validate stored surfaces, previews, and Button actions. Use `ui_show` with `{"help":true}` for catalog fields and examples. The optional `width` is `normal`, `wide` for the chat column, or `full` for the available chat pane.
+
+The `flow` template and the composed `Flow` block take a title, unique node IDs, and directed edges between existing nodes. Use `top-down` (the default) or `left-to-right` for the layout. Steps items can include a display-ready `time` alongside their status. The composed `ImageGallery` block takes a title and up to ten items with an authorized image `artifactId` or an HTTPS `url`, alt text, and a caption. Each may have a `source` link, which is a citation the viewer can open. File URLs in the A2UI catalog are resolved by the bot’s computer. For bound and repeated components, the committed surface carries a host-generated `resolvedMedia` list of `{kind, url, artifactId}` entries alongside the model. Render the authorized artifact after resolving the media binding and keep the declared URL as an openable source link. See the [download limits](../../docs/computers.md#linked-media-in-chat).
 
 ### Device-local interactivity
 
@@ -152,7 +162,7 @@ Pass a function call directly as a display value. For example, set Text's `text`
 
 Use JSON literals, `{"path":"/field"}` bindings, or nested value calls as inputs. Model paths use safe JSON Pointers, with absolute action targets and relative read bindings available in repeated items. A call may include the v0.9 `returnType` metadata. A surface accepts up to six function levels and 200 calls. Invalid or missing inputs and division by zero yield empty output. Numeric functions accept numeric TextField drafts.
 
-Local actions only change the device's model. Display-only repeated lists can read that model for filtering and revealing more items. Launched links, media sources, and Custom block data use the committed model. The next bot revision replaces local action changes and applies the regular rules for retaining unsent form edits. See `ui_show` help under `local` for a tip calculator and filter example.
+Local actions only change the device's model. Display-only repeated lists can read that model for filtering and revealing more items. Launched links, media sources, and Custom block data use the committed model. Compatible local action changes and unsent form edits survive when their component IDs and bindings stay stable. See `ui_show` help under `local` for a tip calculator and filter example.
 
 ### Update a visual
 
@@ -164,7 +174,9 @@ In the document, `window.ownbot.getData()` and `getValue()` return the latest va
 
 `html_render` pages and Custom blocks inherit the live chat theme, and their own CSS can override the defaults. Call `window.ownbot.suggestReply(text)` inside a click handler to offer 1 to 2000 characters of plain text once per second. An empty composer receives focus and the draft. The person can edit and send it. To replace your `html_render` page in the same thread, pass `replace: { surfaceId, expectedRevision }` from the latest receipt along with the new page content.
 
-Providers that stream tool arguments can send transient `ownbot.surface-preview` building snapshots with a `page` containing partial `html` and optional `title` and `summary`. Web previews use the bot's Remote files in pages setting and display the HTML with scripts disabled. The saved page takes over the same chat slot when it loads.
+`FollowUpChips` is a catalog component with one to three `items`. Each item has a short `label` for the button and plain-text `reply` for the composer. Selecting a chip fills an empty draft for the person to edit and send. A `Button` with a `functionCall` updates local view state. A `Button` with an `event` submits a scoped `a2ui_action`. Only the edits bound by that event are included. Stable component IDs and bindings keep compatible unsent edits through revisions.
+
+Providers that stream tool arguments can send transient `ownbot.surface-preview` building snapshots with a `page` containing partial `html` and optional `title` and `summary`. Web and mobile previews use the bot's Remote files in pages setting and display the HTML with scripts disabled. The saved page takes over the same chat slot when it loads.
 
 ## Plans
 
@@ -210,3 +222,21 @@ Desktops that implement app controls advertise `uiTree: true`. The host supplies
 The `screen.input` kinds `click_element` and `set_value` take opaque `element` and `snapshot` IDs. The latter also takes `text`. Both use the screen grant and acknowledged session handshake. A `ui_stale` error calls for a fresh tree. A `password_entry` error ends control when a text action targets an exposed password field.
 
 A session can report `user_takeover_unavailable` when the compositor lacks idle notifications. Portal refusal and unavailability report `portal_denied` and `portal_unavailable`. Pending input reports `user_took_over` when the person takes control.
+
+## Personal provider accounts
+
+`GET /api/me/providers` includes the current actor's personal connection status when the provider supports personal sign-in on the host. Send `POST /api/me/providers/:provider/login` to begin or resume sign-in, and poll `GET /api/me/providers/:provider/login/:flowId` for the provider challenge. Send `{ nonce, code }` for a paste-code challenge or `{ nonce, key }` for a key challenge by posting to the flow's `/answer` endpoint. A key challenge with `named: true` expects `NAME=value`. A flow belongs to one browser session or device and expires after ten minutes. Use `POST` on the flow's `/cancel` endpoint or the provider's `/disconnect` endpoint to end access. Responses in this API use `Cache-Control: private, no-store`.
+
+Read `GET /api/me/providers/:provider/models` for the personal account's model catalog and `GET /api/me/providers/:provider/usage` for the usage windows reported by that account's CLI. Both require a ready personal account.
+### Owner-shared provider access
+
+With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time.
+
+Copilot and Antigravity owner grants accept `owner_api_key`. Their Team-key access uses the existing shared-provider settings and quota endpoints.
+
+The owner reads or sets the default member Web access permission with `GET` or `PUT /api/admin/host/member-web-access`. For one member, use `GET` or `PUT /api/admin/people/:personId/web-access`. The setting shape is `{ allowed: boolean }` and writes return 204. A global write replaces per-member settings. The owner reads recent host and time records with `GET /api/admin/people/:personId/web-visits`. A granted member uses `PATCH /api/bots/:botId/sandbox/egress` with `{ webAccess: boolean }` for their own bot. The sandbox egress response includes `maySetWebAccess` for private member bots.
+
+
+### Team provider quotas
+
+Members receive `access: "shared"` for a Team-key provider in `GET /api/me/providers`, with `sharedUsage` when a quota is set. Owners can include shared usage in the People response with `GET /api/admin/people?teamQuotas=1`. To set limits, send `PUT /api/admin/people/:personId/team-providers/:provider/quota` with `dailyRunLimit` and `concurrentRunLimit`. Both fields accept `null` for unlimited use.

@@ -9,7 +9,7 @@ const remote = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/bots/remote-agent", () => remote);
 vi.mock("../../lib/providers/queries", () => ({
-  useProviderModels: () => ({ isPending: false, isError: true }), useProviderSettings: () => ({}), useMemberBotProviders: () => ({}),
+  useProviderModels: () => ({ isPending: false, isError: true }), useProviderSettings: () => ({}), useWorkspaceProviders: () => ({}),
 }));
 vi.mock("../../lib/skills", () => ({ useSkills: () => ({}) }));
 

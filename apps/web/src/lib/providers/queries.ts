@@ -1,22 +1,26 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ProviderCommand, ProviderId } from "@ownbot/contracts";
+import type { ProviderCommand, ProviderId, ProviderNativeToolMode } from "@ownbot/contracts";
+import { useMe } from "../auth/queries";
 import { ApiError } from "../../api/client";
-import { listProviders, listProviderModels, listProviderSettings, updateProviderPreference, updateProviderSetting } from "../../api/providers";
+import { listWorkspaceProviders, listProviderModels, listProviderSettings, updateProviderNativeTools, updateProviderPreference, updateProviderSetting } from "../../api/providers";
 
 const providerQuery = ["provider-settings"];
 const commandKey = ["provider-command"];
 const modelsQuery = (id: ProviderId | null) => [...providerQuery, id, "models"];
 
-export function useMemberBotProviders(enabled: boolean) {
-  return useQuery({ queryKey: ["member-bot-providers"], queryFn: ({ signal }) => listProviders(signal), enabled });
+export function useWorkspaceProviders(enabled: boolean) {
+  const userId = useMe().data?.id;
+  return useQuery({ queryKey: ["workspace-providers", userId], queryFn: ({ signal }) => listWorkspaceProviders(signal), enabled: enabled && Boolean(userId) });
 }
 
-export function useProviderModels(id: ProviderId | null) {
+export function useProviderModels(id: ProviderId | null, personal = false) {
+  const userId = useMe().data?.id;
   return useQuery({
-    queryKey: modelsQuery(id),
-    queryFn: ({ signal }) => listProviderModels(id!, signal),
-    enabled: id !== null,
-    staleTime: 60_000,
+    queryKey: personal ? ["workspace-providers", userId, id, "models"] : modelsQuery(id),
+    queryFn: ({ signal }) => listProviderModels(id!, signal, personal),
+    enabled: id !== null && (!personal || !!userId),
+    staleTime: personal ? 0 : 60_000,
+    ...(personal ? { gcTime: 0 } : {}),
     retry: false,
   });
 }
@@ -68,6 +72,14 @@ export function useProviderUpdatePreference() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: updateProviderPreference,
+    onSuccess: () => client.invalidateQueries({ queryKey: providerQuery, exact: true }),
+  });
+}
+
+export function useProviderNativeTools(id: ProviderId) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (mode: ProviderNativeToolMode) => updateProviderNativeTools(id, mode),
     onSuccess: () => client.invalidateQueries({ queryKey: providerQuery, exact: true }),
   });
 }

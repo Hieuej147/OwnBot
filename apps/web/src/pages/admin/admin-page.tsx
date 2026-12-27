@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { type AdminSection, adminPath } from "../../app/routes";
 import { usePageSidebar } from "../../app/use-page-sidebar";
+import SkillLearningSetting from "../../components/account/skill-learning-setting";
 import TeamApprovalSettings from "../../components/approvals/team-approval-settings";
 import AuditTrail from "../../components/audit/audit-trail";
 import BoundariesSection from "../../components/governance/boundaries-section";
@@ -18,6 +19,7 @@ const PAGES: Readonly<Record<AdminSection, { title: string; description: ReactNo
     description: <>What every bot may never do. Rules are checked on every action before it happens, and a refusal is recorded in <Link className="underline" to={adminPath("audit")}>Audit</Link> with the rule that refused it.</>,
   },
   approvals: { title: "Approvals", description: "What members' bots must ask before acting, and rules for everyone." },
+  "skill-learning": { title: "Skill learning", description: "Controls how bots on this host learn from chats." },
   audit: { title: "Audit", description: "Everything every bot did or tried to do, who started it, and what decided it." },
 };
 
@@ -32,6 +34,7 @@ export default function AdminPage({ section }: { section: AdminSection }) {
       case "sign-in-activity": return <SignInActivitySection />;
       case "boundaries": return <BoundariesSection />;
       case "approvals": return <TeamApprovalSettings />;
+      case "skill-learning": return <SkillLearningSetting />;
       case "audit": return <AuditTrail scope="everyone" />;
     }
   })();

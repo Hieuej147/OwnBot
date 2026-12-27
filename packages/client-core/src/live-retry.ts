@@ -23,18 +23,24 @@ function retryLabel({ attempt }: ProviderRetry): string {
 }
 
 /** Fold frames from one run's live or replay stream into its temporary status. */
-export function noteProviderRetryFrame(threadId: string, runId: string, event: {
+export function providerRetryChange(event: {
   type: string; name?: unknown; value?: unknown;
-}): void {
+}): string | null | undefined {
   if (event.type === "CUSTOM" && event.name === PROVIDER_RETRY_EVENT) {
     const retry = ProviderRetrySchema.safeParse(event.value);
-    if (!retry.success) return;
-    const label = retryLabel(retry.data);
-    if (retries.get(threadId)?.runId === runId && retries.get(threadId)?.label === label) return;
-    retries.set(threadId, { runId, label });
-    for (const listener of listeners) listener();
+    if (retry.success) return retryLabel(retry.data);
   } else if (event.type.startsWith("TEXT_MESSAGE_") || event.type.startsWith("REASONING_") ||
     event.type.startsWith("TOOL_CALL_") || event.type === "RUN_ERROR" || event.type === "RUN_FINISHED") {
+    return null;
+  }
+}
+
+export function noteProviderRetryFrame(threadId: string, runId: string, event: Parameters<typeof providerRetryChange>[0]): void {
+  const label = providerRetryChange(event);
+  if (label === null) {
     clearProviderRetry(threadId, runId);
+  } else if (label !== undefined && (retries.get(threadId)?.runId !== runId || retries.get(threadId)?.label !== label)) {
+    retries.set(threadId, { runId, label });
+    for (const listener of listeners) listener();
   }
 }

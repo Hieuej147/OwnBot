@@ -90,7 +90,9 @@ flock -n 9 || { printf '%s\n' 'Another OwnBot backup is in progress.' >&2; exit 
 
 phase='service quiescence'
 running_services() {
-  docker container ls --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}'
+  # Keep the object store reachable for the encrypted snapshot upload, and WAL archiving running.
+  docker container ls --filter "label=com.docker.compose.project=$project" --format '{{.Label "com.docker.compose.service"}}' |
+    awk '$0 != "garage" && $0 != "pitr" && !seen[$0]++'
 }
 running=$(running_services)
 if $quiesce; then
@@ -101,11 +103,12 @@ if $quiesce; then
   active=()
   while IFS= read -r service; do
     case "$service" in
-      caddy|api|worker) active+=("$service") ;;
+      caddy|api|worker|api-discovery) active+=("$service") ;;
       supervisor)
         active+=("$service")
         stack+=(-f "$root/infra/compose/docker-compose.computers.yml")
         ;;
+      model-gateway) active+=("$service") ;;
       postgres|'') ;;
       *) printf '%s\n' 'An unexpected Compose service is running.' >&2; exit 1 ;;
     esac

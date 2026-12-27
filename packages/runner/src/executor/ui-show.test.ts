@@ -176,8 +176,8 @@ test("previews complete composed subtrees while the components array is open", (
     expect(readRichUiPreview(richUiPreviewFrame(last))).toEqual(last);
     expect(last).toMatchObject({ status: "building", surface: {
       a2ui_operations: [expect.anything(), { updateComponents: { components: [
-        { id: "root", component: "Column", children: ["preview-1"] },
-        { id: "preview-1", component: "Text", text: "First metric" },
+        { id: "root", component: "Column", children: ["text"] },
+        { id: "text", component: "Text", text: "First metric" },
       ] } }, { updateDataModel: { value: {} } }],
     } });
     expect(JSON.stringify(last)).not.toContain("artifactId");
@@ -199,8 +199,8 @@ test("previews closed collection items while the composed model is streaming", (
       '{"id":"row","component":"Text","text":{"path":"label"}}],"data":{"items":[{"label":"First item"},{"label":"unfinished');
     expect(frames.at(-1)).toMatchObject({ status: "building", surface: {
       a2ui_operations: [expect.anything(), { updateComponents: { components: [
-        { id: "root", component: "List", children: ["preview-1"] },
-        { id: "preview-1", component: "Text", text: "First item" },
+        { id: "root", component: "List", children: ["row"] },
+        { id: "row", component: "Text", text: "First item" },
       ] } }, expect.anything()],
     } });
     expect(JSON.stringify(frames.at(-1))).not.toContain("unfinished");
@@ -293,15 +293,13 @@ test("stages a composed surface with independent v0.9 component and model operat
   }
 });
 
-test("every documented pattern example is a valid composition and follow-up Buttons carry their question", () => {
+test("documented pattern examples use valid compositions and draft-only follow-ups", () => {
   for (const example of uiShowHelp.patterns.examples) {
     expect(resolveA2uiComposition(UiShowCompositionInputSchema.parse(example))).not.toBeNull();
   }
-  const nodes: { component: string; action?: { event?: unknown } }[] = [];
-  for (const example of uiShowHelp.patterns.examples) nodes.push(...example.components);
-  const followUps = nodes.flatMap((node) => node.component === "Button" && node.action?.event ? [node.action.event] : []);
-  expect(followUps.length).toBeGreaterThan(0);
-  for (const event of followUps) expect(event).toMatchObject({ name: "follow_up", context: { question: expect.any(String) } });
+  expect(uiShowHelp.patterns.examples[0]?.components).toContainEqual(expect.objectContaining({
+    component: "FollowUpChips", items: expect.arrayContaining([{ label: "Sunday hours", reply: "Which one is open on Sunday?" }]),
+  }));
 });
 
 test("checks revision and ownership and validates the resulting surface before staging an update", async () => {
@@ -511,6 +509,35 @@ test("requires artifact access for images resolved through composed bindings", a
   expect(readA2uiSurfaceInput(ui.take(second, true)!.frame.content as A2uiSurface)).toEqual(composed);
 });
 
+test("stages the flow recipe as a template surface", async () => {
+  const ui = run();
+  const flow = uiShowHelp.flow.example;
+  ui.begin("flow", JSON.stringify(flow));
+  expect(await ui.show("flow", crypto.randomUUID(), flow)).toMatchObject({ status: "shown" });
+  expect(readA2uiTemplate(ui.take("flow", true)!.frame.content as A2uiSurface)).toEqual(flow);
+});
+
+test("checks gallery authorization and inline image type before staging", async () => {
+  const gallery = uiShowHelp.gallery.example;
+  const artifactId = gallery.components[0]!.data.items[0]!.artifactId;
+  const where = vi.fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ id: artifactId, mediaType: "text/html" }])
+    .mockResolvedValueOnce([{ id: artifactId, mediaType: "image/png" }]);
+  const db = { select: () => ({ from: () => ({ innerJoin: () => ({ where }) }) }) } as unknown as Db;
+  const ui = createUiShowRun({ db, userId, threadId, botName: "Scout" });
+  for (const id of ["missing", "wrong-type"]) {
+    ui.begin(id, JSON.stringify(gallery));
+    expect(await ui.show(id, crypto.randomUUID(), gallery)).toMatchObject({
+      code: "invalid_arguments", issues: [{ path: ["components", 0, "data", "items", 0, "artifactId"], code: "image_unavailable" }],
+    });
+    expect(ui.take(id, false)).toBeUndefined();
+  }
+  ui.begin("authorized", JSON.stringify(gallery));
+  expect(await ui.show("authorized", crypto.randomUUID(), gallery)).toMatchObject({ status: "shown" });
+  expect(readA2uiSurfaceInput(ui.take("authorized", true)!.frame.content as A2uiSurface)).toEqual(gallery);
+});
+
 test("matches parsed wrapper arguments regardless of key order and rejects ambiguous same-name calls", () => {
   const frames: RichUiPreview[] = [];
   let time = 0;
@@ -713,4 +740,33 @@ test("replaces an owned page with a new artifact under the original anchor and r
   expect(ui.take("stale", false)).toBeUndefined();
   await ui.discard(next.artifact!, false);
   expect(await store.get({ userId, storageKey: artifact.storageKey })).not.toBeNull();
+});
+
+test("resolves bound media on show and update while keeping the source binding available", async () => {
+  const first = "https://media.example/first.png";
+  const second = "https://media.example/second.png";
+  const artifactId = crypto.randomUUID();
+  const resolveMedia = vi.fn<NonNullable<Parameters<typeof createUiShowRun>[0]["resolveMedia"]>>()
+    .mockResolvedValueOnce({ kind: "image", url: first, artifactId })
+    .mockResolvedValueOnce(undefined);
+  const ui = createUiShowRun({ db: {} as Db, userId, threadId, botName: "Scout", resolveMedia });
+  const composed = {
+    components: [{ id: "root", component: "Image", alt: "Trail view", url: { path: "/photo" } }],
+    data: { photo: first }, summary: "A photo from the trail.",
+  };
+  const anchorMessageId = crypto.randomUUID();
+  ui.begin("show", JSON.stringify(composed));
+  expect(await ui.show("show", anchorMessageId, composed)).toMatchObject({ status: "shown" });
+  const surface = ui.take("show", true)!.frame.content as A2uiSurface;
+  expect(surface.resolvedMedia).toEqual([{ kind: "image", url: first, artifactId }]);
+  expect(readA2uiSurfaceInput(surface)).toEqual(composed);
+
+  vi.mocked(getThreadSurface).mockResolvedValueOnce({ anchorMessageId, surface, currentContext: true });
+  const update = { surfaceId: surface.surfaceId, expectedRevision: 1, dataUpdates: [{ path: "/photo", value: second }] };
+  ui.begin("update", JSON.stringify(update));
+  expect(await ui.update("update", update)).toMatchObject({ status: "shown", revision: 2 });
+  const revised = ui.take("update", true)!.frame.content as A2uiSurface;
+  expect(revised.resolvedMedia).toBeUndefined();
+  expect(readA2uiSurfaceInput(revised)).toEqual({ ...composed, data: { photo: second } });
+  expect(resolveMedia.mock.calls).toEqual([[first, "image", "show"], [second, "image", "update"]]);
 });

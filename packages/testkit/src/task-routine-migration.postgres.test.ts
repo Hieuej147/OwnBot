@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { expect, onTestFinished, test } from "vitest";
 import { botWaits, createBot, createTask, createThread, routineTasks, runs, scheduleFires, schedules, tasks, threads } from "@ownbot/db";
@@ -39,8 +39,9 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("retargets task routines and re
   for (const [index, status] of ["completed", "queued"].entries()) {
     const [task] = await db.insert(routineTasks).values({ userId, botId: bot.id, threadId: routine.threadId,
       scheduleId: routine.id, prompt: routine.prompt }).returning();
-    const [run] = await db.insert(runs).values({ threadId: routine.threadId, status: status === "queued" ? "queued" : "completed",
-      initiator: "routine", taskId: task!.id }).returning();
+    // Raw SQL: the current schema has run columns that migration 197 predates.
+    const [run] = await db.execute<{ id: string }>(sql`insert into runs (thread_id, status, initiator, task_id)
+      values (${routine.threadId}, ${status === "queued" ? "queued" : "completed"}, 'routine', ${task!.id}) returning id`);
     runIds.push(run!.id);
     await db.insert(scheduleFires).values({ userId, scheduleId: routine.id, runId: run!.id,
       runThreadId: index === 0 ? null : routine.threadId, scheduledFor: new Date(Date.UTC(2026, 11, 19, index)),

@@ -68,8 +68,8 @@ function Section({ bot, section }: { bot: BotOverview; section: BotSection }) {
       </>}
       {section === "instructions" && <InstructionFields {...fields} lines={16} />}
       {section === "runtime" && <>
-        <RuntimeFields {...fields} creating={false} locked={member || !!bot.memberPrivate} botId={bot.id} keyText={keyText} setKeyText={setKeyText}
-          keySaved={keepsKey(saved.form, form)} />
+        <RuntimeFields {...fields} creating={false} locked={member && bot.workspaceOwned !== true} botId={bot.id} keyText={keyText} setKeyText={setKeyText}
+          savedProvider={saved.form.provider} keySaved={keepsKey(saved.form, form)} />
         <BehaviorFields {...fields} />
       </>}
       {message && <Text accessibilityRole={message.error ? "alert" : undefined} accessibilityLiveRegion="polite"

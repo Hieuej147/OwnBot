@@ -1,4 +1,4 @@
-import type { ContainerSpec } from "./spec.ts";
+import type { ComputerRuntime, ContainerSpec } from "./spec.ts";
 import type { FileEntry, WorkspaceOperation } from "../../../packages/contracts/src/sandbox.ts";
 
 export type WorkspaceRead = Extract<WorkspaceOperation, { action: "list" | "preview" }>;
@@ -48,7 +48,8 @@ export interface DockerEngine {
   /** A bridge without IPv6 for both internal and routed networks. */
   createNetwork(name: string, labels: Record<string, string>, options: NetworkOptions): Promise<void>;
   /** Runs the host firewall canary from a routed bot bridge. */
-  verifyWebAccessFirewall(network: string, bridgeName: string, image: string): Promise<boolean>;
+  verifyWebAccessFirewall(network: string, bridgeName: string, image: string, runtime?: ComputerRuntime): Promise<boolean>;
+  hasRunsc?(): Promise<boolean>;
   removeNetwork(name: string): Promise<void>;
   /** Attaches a created container to one more network (before it starts). */
   connectNetwork(network: string, container: string): Promise<void>;

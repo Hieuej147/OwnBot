@@ -1,4 +1,5 @@
-import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, type ProviderId } from "../../../packages/contracts/src/providers.ts";
+import { ownerProviderHomeLabels, ownerProviderHomeName } from "./provider-home-store.ts";
+import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, OwnerGatewayProviderSchema, type ProviderId } from "../../../packages/contracts/src/providers.ts";
 import { AGENT_NAMED_KEY, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
 import { HERMES_WHEELS } from "./hermes-wheels.ts";
 import { compareProviderVersions } from "./provider-versions.ts";
@@ -133,6 +134,9 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     login: [...codexFlags, "login", "--device-auth"], status: [...codexFlags, "login", "status"],
     hosts: ["auth.openai.com", "chatgpt.com", "api.openai.com"],
     home: [`CODEX_HOME=${PROVIDER_HOME}`],
+    // With the key, Codex uses CODEX_KEY_FLAGS: an OpenAI provider that reads OPENAI_API_KEY.
+    key: "OPENAI_API_KEY",
+    teamKeyOnly: true,
   },
   {
     id: "opencode", version: "2.4.4", entry: "bin/opencode", strip: 1,
@@ -147,7 +151,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       arm64: { url: "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.4.tgz", sha256: "442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45" },
     },
     // Free models work without an account; an account adds the owner's OpenCode models.
-    signInOptional: true, key: OPENCODE_GO_KEY,
+    signInOptional: true, key: OPENCODE_GO_KEY, teamKeyOnly: true,
     login: ["auth", "login", "opencode", "--standalone", "--method", "device"], loginEnv: ["BROWSER=true"], loginFlow: "device",
     statusJson: ["auth", "list", "--standalone", "--format", "json"],
     // OpenCode 2 loads its model catalog from models.opencode.ai at start; blocked, the run never reached the model.
@@ -246,6 +250,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       arm64: { url: "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-aarch64-3.1.0.tar.gz", sha256: "96276b6d7cc49473e48a79f95c397a05dc7f8b1d5c459893562e0dd533112074" },
     },
     acpSignIn: { methodId: "browser-auth", args: ACP_PROVIDER_ARGS.mistral },
+    loginEnv: ["VIBE_CLI_OIDC_ENABLED=0"],
     hosts: ["api.mistral.ai", "console.mistral.ai"],
     home: [`VIBE_HOME=${PROVIDER_HOME}/.vibe`, "VIBE_ENABLE_TELEMETRY=0"],
     key: "MISTRAL_API_KEY",
@@ -279,7 +284,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     signedInFile: `${PROVIDER_HOME}/antigravity-acp/antigravity-oauth-token`,
     // Antigravity 1.5.4 loads its plan and models from daily-cloudcode-pa (its logs: "Request rejected by proxy").
     hosts: ["accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"],
-    home: [`GEMINI_HOME=${PROVIDER_HOME}`, "WSL_DISTRO_NAME=OwnBot"],
+    home: [`GEMINI_HOME=${PROVIDER_HOME}`, "WSL_DISTRO_NAME=OwnBot", "AGY_CLI_DISABLE_AUTO_UPDATE=true"],
     key: "GEMINI_API_KEY",
   },
   // Pi signs in with a key for one of the providers it serves (NAME=value), and
@@ -352,13 +357,25 @@ export function supportsTeamLogin(release: ProviderRelease): boolean {
   return release.teamKeyOnly === true && pinned?.teamKeyOnly === true && release.key !== undefined && release.key === pinned.key;
 }
 
+/**
+ * This release can run in a model-gateway computer: a fresh gateway state home, with the real
+ * credential kept on the host. Team-key releases and pinned owner-grant providers qualify,
+ * including the Copilot and Antigravity pins with their API-key-only relay configuration.
+ */
+export function supportsModelGatewayComputer(release: ProviderRelease): boolean {
+  if (supportsTeamLogin(release)) return true;
+  const pinned = inspectProviderRelease(release.id, release.version);
+  return pinned !== undefined && OwnerGatewayProviderSchema.safeParse(release.id).success;
+}
+
 export function providerVolumeNames(deployment: string, release: ProviderRelease) {
   return {
-    home: `ownbot-${deployment}-provider-home-${release.id}`,
+    home: ownerProviderHomeName(deployment, release.id),
     runtime: `ownbot-${deployment}-provider-runtime-${release.id}-${release.version.replace("+", "_")}`,
   };
 }
 
 export function providerVolumeLabels(deployment: string, id: string, kind: "runtime" | "home") {
-  return { "ownbot.deployment": deployment, "ownbot.provider": id, "ownbot.provider-volume": kind };
+  return kind === "home" ? ownerProviderHomeLabels(deployment, id)
+    : { "ownbot.deployment": deployment, "ownbot.provider": id, "ownbot.provider-volume": kind };
 }

@@ -53,11 +53,27 @@ export function useReadVisibleChat(id: string, position: ThreadReadPosition | un
 
   useEffect(() => {
     if (!rendered || seq === undefined || !end.current || typeof IntersectionObserver === "undefined") return;
-    const anchor = anchorSelector ? end.current.parentElement?.querySelector(anchorSelector) : end.current;
-    if (!anchor) return;
-    const observer = new IntersectionObserver(([entry]) => setVisibleSeq(entry?.isIntersecting ? seq : undefined));
-    observer.observe(anchor);
-    return () => observer.disconnect();
+    const marker = end.current;
+    const transcript = marker.parentElement;
+    let anchor: Element | null = null;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries.find((item) => item.target === anchor);
+      if (entry) setVisibleSeq(entry.isIntersecting ? seq : undefined);
+    });
+    const observeAnchor = () => {
+      const next = anchorSelector ? transcript?.querySelector(anchorSelector) ?? null : marker;
+      if (next === anchor) return;
+      observer.disconnect();
+      anchor = next;
+      setVisibleSeq(undefined);
+      if (anchor) observer.observe(anchor);
+    };
+    observeAnchor();
+    // A delivery can move to a new message row while the read target stays the same.
+    const changes = anchorSelector && transcript && typeof MutationObserver !== "undefined"
+      ? new MutationObserver(observeAnchor) : undefined;
+    if (changes && transcript) changes.observe(transcript, { childList: true, subtree: true });
+    return () => { changes?.disconnect(); observer.disconnect(); };
   }, [anchorSelector, rendered, seq]);
 
   useEffect(() => {

@@ -1,5 +1,13 @@
-import { REMOTE_AGENT_DEFAULT_SECRET_HEADER, type BotRecord, type ProviderId, type UpdateBotBody } from "@ownbot/contracts";
+import { PROVIDER_NAMES, REMOTE_AGENT_DEFAULT_SECRET_HEADER, type BotRecord, type ProviderId, type UpdateBotBody } from "@ownbot/contracts";
 import { HostResponseError } from "../api/json";
+
+export function botProviderOptions(offered: readonly ProviderId[], current: ProviderId | null, workspaceCatalogLoaded: boolean) {
+  const options = offered.map((value) => ({ value, label: PROVIDER_NAMES[value] }));
+  if (current && !offered.includes(current)) {
+    options.unshift({ value: current, label: `${PROVIDER_NAMES[current]}${workspaceCatalogLoaded ? " (unavailable)" : ""}` });
+  }
+  return options;
+}
 
 /** What the bot form edits. Empty text stands for "use the default". */
 export interface BotForm {

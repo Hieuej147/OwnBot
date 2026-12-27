@@ -34,6 +34,7 @@ Browser screen session --> API screen relay --> supervisor --> computer
 | [Runner](../packages/runner/README.md) | Owns run execution, runtime adaptation, tools, and event persistence. |
 | [Database](../packages/db/README.md) | Defines tables, repositories, transactions, migrations, and scoped reads. |
 | [Contracts](../packages/contracts/README.md) | Defines schemas for HTTP, AG-UI extensions, events, sandbox calls, and screens. |
+| [Model gateway](../apps/model-gateway/README.md) | Relays owner-authorized provider inference using host-only credentials and scoped run capabilities. |
 | [Supervisor](../apps/supervisor/README.md) | Controls Docker, prepares provider runtimes, and mediates computer and screen operations. |
 | [Agent computer](../apps/agent-computer/README.md) | Runs the bot workspace, browser, shell, and desktop in a container. |
 | [Egress proxy](../apps/egress-proxy/README.md) | Enforces destination policy for computers in restricted mode. |
@@ -54,7 +55,7 @@ The API resolves the actor from a browser session or an authorized device key. B
 | Deployment settings | Host role. The bootstrap owner is protected. |
 | Thread and messages | Current user and the requested thread. |
 | Run or interrupt | Current user, thread, and run or interrupt identity. |
-| Bot operation | Bot and the actor’s active access to it. |
+| Bot operation | Workspace ownership or active access to a host bot. |
 | Computer | Verified owner key, bot or workspace, operation scope, and generation. |
 
 Routes parse IDs and input before transferring work into a service. Resources that use a hidden 404 return the same `404 {"error":"not_found"}` for malformed, missing, and unauthorized IDs. Domain failures go through [HTTP error mapping](../apps/server/src/http/errors.ts). Once run SSE has opened, the terminal failure is represented as `RUN_ERROR`.
@@ -63,7 +64,7 @@ Public ingress such as routine webhooks and messaging accepts provider-signed de
 
 ### Separate membership from bot access
 
-Provider sign-in establishes the user’s identity. Host membership decides whether that identity may use the deployment. The first configured owner email bootstraps the owner. Other people join through invitations. A successful sign-in does not grant access to someone else’s bot or conversation.
+Provider sign-in establishes the user’s identity. Host membership decides whether that identity may use the deployment. The first configured owner email bootstraps the owner. Other people join through invitations. Accepting an invitation admits the person to their workspace under their existing user ID. Host managers can manage host bots and membership. A person’s private workspace stays scoped to that person.
 
 A host manager can revoke member access or credentials through the API. The authorization checks read current membership and grants, including when resuming a run or streaming changes. The offboarding path cancels or blocks work that depends on revoked access.
 
@@ -79,8 +80,8 @@ Use [Members](members.md) for the UI and the [device key contract](../packages/c
 ## Admit and execute a run
 
 1. The browser submits a chat turn to `POST /api/agents/:botId/runs`. The API validates the request, resolves the thread and bot, and prepares the run input.
-2. Admission commits the run and durable execution intent. The outbox makes work available to the worker. A committed outbox change wakes the worker, which adds the queue job in the same transaction that records the publication. A periodic repair pass recovers missed wakeups and lost queue jobs. The API can then tail stored events for the client.
-3. The worker claims the job and holds a lease while it is current. The runner rebuilds input from the execution intent and authorized state, including conversation history and applicable attachments.
+2. Admission commits the run and durable execution intent. The API then nudges workers through PostgreSQL and tails stored events for the client. Background routines and other background work use the Graphile outbox.
+3. A worker claims the run with a fenced lease. Interactive claims have a separate concurrency limit and require worker memory headroom. The runner rebuilds input from the execution intent and authorized state, including conversation history and applicable attachments.
 4. The runner opens the selected runtime, registers eligible host tools, and processes frames. The event pipeline persists checkpoints and boundary events in order.
 5. The run records a terminal outcome. Usage, waiting state, and messages are available to the API and web app through their respective read paths.
 6. If the client disconnects, it can reconnect and resume reading the stored stream. To stop execution, use the stop operation for that thread and run.
@@ -97,6 +98,8 @@ Use [Members](members.md) for the UI and the [device key contract](../packages/c
 ### Recover abandoned work
 
 Run and job leases constrain who can write progress or perform fenced work. A stop or lost lease invalidates stale execution. Recovery reconciles abandoned work according to the stored run state and recorded effects. The worker can distinguish work that is safe to retry from a run that already emitted output or began an effect.
+
+Workers scan bounded batches at startup and every five seconds. A missed interactive notification leaves the intent queued. If a worker dies before entering execution, an expired lease can be replaced and the original turn started. Once execution may have contacted a provider or performed an effect, recovery settles the run without replaying it.
 
 The event tail reads durable data even after the worker exits. If a process shuts down while running work, it attempts to stop its runs and persist terminal state during the grace period. See [run limits](configuration.md#set-run-and-routine-limits).
 
@@ -166,7 +169,7 @@ Container workspace and browser state live in Docker volumes. Provider CLI insta
 
 ### Scope files and surfaces
 
-Artifact IDs identify stored versions. Postgres records file identity, content type, size, and ownership. Bytes live in the shared artifact directory. Reading metadata or content still requires a scoped lookup. The [artifact contracts](../packages/contracts/src/artifacts.ts) list supported media and enforce the count and size limits.
+Artifact IDs identify stored versions. Postgres records file identity, its SHA-256, content type, size, and ownership. Bytes live in the shared artifact directory by default or in a configured private S3-compatible bucket. The API resolves user, bot, and thread access before opening the server-issued storage key. The [artifact contracts](../packages/contracts/src/artifacts.ts) list supported media and enforce the count and size limits.
 
 | Input or output | How it crosses the boundary |
 | --- | --- |
@@ -196,7 +199,7 @@ Bot memory and pinned skills come from their repositories. Skills are revisioned
 
 The supervisor installs pinned binaries into runtime volumes. It manages login flows and provider routing. Run-time credentials stay with the scoped provider state. Provider-specific adapters translate the CLI’s events and tool permissions. The host exposes permitted OwnBot tools through the provider integration.
 
-The gateway governs the tools exposed by OwnBot. Native tool enforcement varies by provider. The [provider contract](../packages/contracts/src/providers.ts) distinguishes providers with enforced native approval from CLI-controlled providers. Shared Claude sessions disable native tools and retain the host tool bridge.
+The gateway governs the tools exposed by OwnBot. Native tool enforcement varies by provider. The [provider contract](../packages/contracts/src/providers.ts) distinguishes providers with enforced native approval from CLI-controlled providers and lists which CLIs support shared access with a host-saved API key and the governed tool bridge.
 
 Use [Providers](providers.md) to find the approved versions and sign-in paths. The [Adapters package](../packages/adapters/README.md) is the entry point for the concrete provider interfaces.
 
@@ -244,7 +247,7 @@ Approval records preserve the call being approved. A reply can authorize the sto
 
 ### Divide host and computer responsibilities
 
-The API and worker talk to the supervisor over loopback. The supervisor owns access to the Docker socket. The computer receives only its operation credentials and scoped mounts. The runtime has a read-only root filesystem, resource ceilings, and writable workspace and profile volumes.
+The API and worker talk to the supervisor over loopback. Production Compose relays those connections over a private Unix socket to the supervisor on the host. The supervisor owns access to the Docker socket. The computer receives only its operation credentials and scoped mounts. The runtime has a read-only root filesystem, resource ceilings, and writable workspace and profile volumes.
 
 A screen capability binds a computer generation, scope, and expiry. The API checks authorization for the current computer. The relay and supervisor validate the capability and connection target. Control sessions support input. A view session only renders the live screen. A replacement invalidates older-generation capabilities.
 
@@ -260,13 +263,15 @@ To [share the desktop between conversations](computers.md#work-in-the-browser-sh
 
 | Boundary | Enforcement |
 | --- | --- |
-| Computer with Web access off | Internal bridge and egress proxy. Allow provider destinations and the intersection of operator and bot allowlists for additional hosts. |
-| Computer with Web access on | Routed bridge and host firewall. The supervisor verifies the host boundary before starting. |
+| Computer outside the model gateway profile with Web access off | Internal bridge and egress proxy. Allow provider destinations and the intersection of operator and bot allowlists for additional hosts. |
+| Computer on the model gateway profile | Internal bridge. The CLI reaches the host gateway through the authenticated worker stdio channel. For an owner bot with Web access on or a non-empty effective allowlist, only the validating proxy uses a firewalled routed bridge. |
+| Owner computer outside the model gateway profile with Web access on | Routed bridge and host firewall. The supervisor verifies the host boundary before starting. |
+| Member computer with Web access on | Internal bridge to a public HTTP/HTTPS proxy. The supervisor verifies the host firewall on the proxy’s outbound bridge. The host owner grants permission and can revoke the running generation. |
 | Remote agent | Guarded HTTP with per-endpoint validation, public HTTPS by default, and explicit private origin opt-in. |
 | MCP server | Guarded HTTP with exact origin allowlists and an explicit private subset. |
 | Screen and terminal | Separate relay under the app origin. Access is scoped to the computer and operation. |
 
-Both computer network modes keep private network and host destinations out of reach. Host integrations and agents have their own network policies. See [Computers](computers.md#install-the-host-firewall) for the required firewall setup.
+Computer network modes keep private network and host destinations out of reach. Host integrations and agents have their own network policies. See [Computers](computers.md#install-the-host-firewall) for the required firewall setup.
 
 ### Configure independently reachable services
 
@@ -278,7 +283,7 @@ Both computer network modes keep private network and host destinations out of re
 | App integrations | Set exact endpoints and the required credentials for each service. |
 | Agent or model endpoint | Use the remote agent credential for the agent connection. The agent supplies its own model credentials. |
 
-Public deployment keeps the browser at the edge and the internal listeners on loopback. Production uses a configured identity provider. The development single-user mode is intended for a trusted machine.
+Public deployment keeps the browser at the edge and the internal listeners on private bridges, private sockets, or loopback. Production uses a configured identity provider. The development single-user mode is intended for a trusted machine.
 
 ## Package dependency direction
 
@@ -292,6 +297,7 @@ Public deployment keeps the browser at the edge and the internal listeners on lo
 | `worker` | `contracts`, `db`, `adapter-kit`, `adapters`, `runner` |
 | `web`, `mobile` | `contracts`, `client-core` |
 | `supervisor`, `agent-computer` | `contracts` |
+| `model-gateway` | `contracts`, `db`, `runner` |
 
 `testkit` can compose the server, web, runner, and lower-level packages for tests. Python Agent Kit and the egress proxy integrate through wire protocols and containers.
 
@@ -302,7 +308,7 @@ Keep Hono in the HTTP layer. Routes call services and avoid direct database or r
 | What the user sees | Where to trace it |
 | --- | --- |
 | Request rejected before output | Start at authentication, the route schema, and the service ownership check. Use the request correlation ID. |
-| A chat submits but does not begin | Check admission, outbox publication, and worker readiness. Use the thread and run IDs. |
+| A chat submits but does not begin | Check worker readiness, the interactive limit, and available memory. Use the thread and run IDs. |
 | A streamed run ends with an error | Check the stored terminal event and correlated runner metadata. |
 | Tool refusal or pending action | Inspect the audit decision and the interrupt for the run. |
 | Screen stops after a computer restart | Check the active generation and issue a fresh scoped session. |

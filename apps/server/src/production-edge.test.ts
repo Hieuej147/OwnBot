@@ -6,7 +6,10 @@ const read = (file: string) => readFileSync(new URL(file, composeDir), "utf8");
 const caddyfile = read("Caddyfile");
 
 test("the production app routes the screen relay with the default edge config", () => {
-  expect(caddyfile).toMatch(/handle \/screen\/\*\s*\{\s*reverse_proxy 127\.0\.0\.1:4301/);
+  // The screen relay goes to API port 4301 through the upstream snippet; the default edge is loopback.
+  expect(caddyfile).toMatch(/handle \/screen\/\*\s*\{\s*reverse_proxy\s*\{\s*import api_upstream 4301\s*\}/);
+  expect(caddyfile).toContain("import Caddyfile.upstream.{$OWNBOT_EDGE_UPSTREAM:loopback}");
+  expect(read("Caddyfile.upstream.loopback")).toMatch(/\(api_upstream\)\s*\{\s*to 127\.0\.0\.1:\{args\[0\]\}\s*\}/);
   expect(read("docker-compose.computers.yml")).toContain("SANDBOX_SCREEN_ORIGIN: https://${OWNBOT_HOST:?Set OWNBOT_HOST}");
   expect(read("docker-compose.computers.yml")).not.toMatch(/OWNBOT_SCREEN_HOST|^  caddy:/m);
   expect(read("Dockerfile")).not.toContain("Caddyfile.screen");

@@ -5,8 +5,8 @@ import {
   InterruptOriginSchema, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, stepLabel,
   type AnswerApprovalBody, type ApprovalInboxItem, type SecretRequestCard, type ThreadRecord,
 } from "@ownbot/contracts";
-import { useReducer, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { useImperativeHandle, useReducer, useRef, useState, type ComponentRef, type Ref } from "react";
+import { AccessibilityInfo, ScrollView, Text, View } from "react-native";
 import { foregroundRequest } from "../../lib/api/host";
 import { answerPath, createAnswerQueue, decision, isExpired } from "../../lib/approvals/answers";
 import { AnswerError, answerInbox, saveAllowRule } from "../../lib/approvals/api";
@@ -37,9 +37,10 @@ function formatArguments(args: string) {
   catch { return args; }
 }
 
-export function PendingAnswers({ thread, items, interrupts, secrets, running, ready, unavailable, now, historyVersion }: {
+export function PendingAnswers({ thread, items, interrupts, secrets, running, ready, unavailable, now, historyVersion, ref }: {
   thread: ThreadRecord; items: ApprovalInboxItem[]; interrupts: readonly AgUiInterrupt[]; secrets: SecretRequestCard[];
   running: boolean; ready: boolean; unavailable: boolean; now: number; historyVersion: number;
+  ref?: Ref<(id: string) => void>;
 }) {
   const aui = useAui();
   const { request, foreground } = useSession();
@@ -55,13 +56,22 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
   const pending = new Map([...visibleSubmission, ...interrupts].map((entry) => [entry.id, entry]));
   const inbox = new Map(items.map((item) => [item.interruptId, item]));
   const ids = [...new Set([...inbox.keys(), ...pending.keys()])].filter((id) => !hidden.has(id) && !queue.answered(id));
+  const panel = useRef<ComponentRef<typeof ScrollView>>(null);
+  const offsets = useRef(new Map<string, number>());
+  const [focused, setFocused] = useState<string>();
+  useImperativeHandle(ref, () => (id) => {
+    if (!ids.includes(id)) return;
+    panel.current?.scrollTo({ y: offsets.current.get(id) ?? 0, animated: false });
+    setFocused(id);
+    AccessibilityInfo.announceForAccessibility("Pending approval");
+  }, [ids]);
   if (!ids.length && !secrets.length && !unavailable && !error) return null;
 
   function refresh() {
     changes.publish({ topic: "thread", id: thread.id });
   }
 
-  return <ScrollView testID="pending-answers" className="max-h-[50vh] shrink grow-0 rounded-3xl border border-border bg-card shadow-sm"
+  return <ScrollView ref={panel} testID="pending-answers" className="max-h-[50vh] shrink grow-0 rounded-3xl border border-border bg-card shadow-sm"
     contentContainerClassName="gap-5 p-4" nestedScrollEnabled keyboardShouldPersistTaps="handled">
     {unavailable && <Text accessibilityRole="alert" className="text-destructive">Could not check all pending requests.</Text>}
     {error && !ids.includes(error.id) && <Text accessibilityRole="alert" className="text-destructive">{error.message}</Text>}
@@ -125,7 +135,8 @@ export function PendingAnswers({ thread, items, interrupts, secrets, running, re
       const label = name === RUN_AGENT_TOOL ? stepLabel(name, item?.providerTool ? item : tool?.args)
         : tool ? stepLabel(tool.toolName, tool.args) : name;
       const title = name === SECRET_REQUEST_TOOL ? "Call an API with a saved key" : label === "Working…" ? name : label;
-      return <View key={id} className="gap-1.5">
+      return <View key={id} onLayout={({ nativeEvent }) => offsets.current.set(id, nativeEvent.layout.y)}
+        className={focused === id ? "gap-1.5 rounded-lg bg-muted" : "gap-1.5"}>
         {item?.confirmBlock ? <ConfirmCard block={item.confirmBlock} busy={disabled} answer={answer} />
           : item?.question ? <QuestionCard questions={item.question} busy={disabled} answer={answer} />
           : <Card title={handOff ? "The bot asks you to take over" : title} testID={handOff ? "handoff-card" : "approval-card"}>

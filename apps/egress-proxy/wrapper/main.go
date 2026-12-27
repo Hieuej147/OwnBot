@@ -4,10 +4,12 @@ package main
 
 import (
 	"errors"
+	"io"
 	stdlog "log"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -55,7 +57,19 @@ func NewConfig(policy Policy, logger *logrus.Logger) (*smokescreen.Config, error
 	config.UnsafeAllowPrivateRanges = false
 	config.AllowMissingRole = false
 	config.RoleFromRequest = func(*http.Request) (string, error) { return role, nil }
-	config.Resolver = GuardResolver{Next: &net.Resolver{PreferGo: true}, Open: policy.Mode == "open"}
+	deny := append([]string{}, ExtraDenyRanges...)
+	var cluster []*net.IPNet
+	if raw := os.Getenv("OWNBOT_EGRESS_DENY_CIDRS"); raw != "" {
+		for _, item := range strings.Split(raw, ",") {
+			ip, network, err := net.ParseCIDR(item)
+			if err != nil || ip.To4() == nil || !ip.Equal(network.IP) {
+				return nil, errors.New("invalid egress deny CIDR")
+			}
+			deny = append(deny, item)
+			cluster = append(cluster, network)
+		}
+	}
+	config.Resolver = GuardResolver{Next: &net.Resolver{PreferGo: true}, Open: policy.Mode == "open", Deny: cluster}
 	config.PostDecisionRequestHandler = PortGuard
 	config.ConnectTimeout = 10 * time.Second
 	config.DNSTimeout = 5 * time.Second
@@ -65,7 +79,7 @@ func NewConfig(policy Policy, logger *logrus.Logger) (*smokescreen.Config, error
 	config.MaxConcurrentConnectTunnels = 64
 	config.MaxConcurrentRequests = 64
 	config.StatsSocketDir = ""
-	if err := config.SetDenyRanges(ExtraDenyRanges); err != nil {
+	if err := config.SetDenyRanges(deny); err != nil {
 		return nil, err
 	}
 	action := acl.Enforce
@@ -116,6 +130,10 @@ func main() {
 	if err != nil {
 		logger.Error("cannot listen")
 		os.Exit(1)
+	}
+	if policy.RecordVisits {
+		logger.AddHook(&VisitHook{Output: os.Stdout})
+		logger.SetOutput(io.Discard)
 	}
 	config.Listener = listener
 	smokescreen.StartWithConfig(config, nil)

@@ -1,4 +1,5 @@
 import type { A2uiComposition, a2uiCompositionCatalog } from "@ownbot/contracts";
+import { VISUAL_DECISION, VISUAL_PLACEMENT, VISUAL_TOOL_CHOICE } from "../tools/cli-instructions.ts";
 
 const points = [{ label: "Monday", values: [12, 8] }, { label: "Tuesday", values: [18, 10] }];
 const series = ["Online", "In store"];
@@ -12,7 +13,7 @@ function metric(id: string, label: string, value: string) {
 }
 
 export const uiShowHelp = {
-  guidance: "Use real data and a short plain-text summary. Optional width: normal (default), wide (chat column), or full (chat pane). Dense plots sample only drawn marks.",
+  guidance: `${VISUAL_DECISION} ${VISUAL_TOOL_CHOICE} ${VISUAL_PLACEMENT} Include a short plain-text summary. Optional width: normal, wide (chat column), or full (chat pane).`,
   lifecycle: {
     guidance: "Use the latest surfaceId and revision as expectedRevision for ui_update or ui_close on a visual in this thread. Replace components or data, or patch them in order. componentUpdates sets complete components by ID or removes IDs in a composed surface. Keep all child references valid. dataUpdates uses absolute JSON Pointers, starting at /data for templates. Omit op to set, append an array of items, or remove an existing key or index. The update is atomic. Closing preserves the summary.",
     update: { surfaceId: "<surfaceId>", expectedRevision: 1, componentUpdates: [
@@ -37,6 +38,33 @@ export const uiShowHelp = {
     when: "Show timed stops in order.",
     example: { template: "itinerary", data: { title: "Morning route", stops: [{ time: "09:00", label: "Library" }] }, summary: "Start at the library at 09:00." },
   },
+  flow: {
+    when: "Explain a process or architecture with directed connections. Use top-down or left-to-right. Nodes have unique IDs and can include a kind or group. Edges reference node IDs and can include a label. A text version is built in.",
+    example: { template: "flow", data: { title: "Request path", direction: "left-to-right",
+      nodes: [{ id: "client", label: "Client" }, { id: "api", label: "API" }],
+      edges: [{ from: "client", to: "api", label: "HTTPS" }] }, summary: "The client calls the API over HTTPS." },
+  },
+  timeline: {
+    when: "Show dated or ordered events and their status with Steps. Use Itinerary for scheduled stops.",
+    example: { components: [{ id: "root", component: "Steps", items: [
+      { label: "Design review", time: "June 4", status: "done" },
+      { label: "Pilot launch", time: "June 11", status: "current" },
+    ] }], data: {}, summary: "Design review is complete. The pilot is scheduled for June 11." } satisfies A2uiComposition,
+  },
+  gallery: {
+    when: "Show a small image carousel from authorized OwnBot image artifacts or attachments. Use each image's artifactId, alt text, caption, and an optional source link. Source links only open on click.",
+    example: { components: [{ id: "root", component: "ImageGallery", data: { title: "Field photos", items: [
+      { artifactId: "8e1950ad-cf10-4e2e-bdbc-c25165a7e977", alt: "Footbridge", caption: "The north trail crossing",
+        source: { label: "Trail guide", url: "https://example.com/trail" } },
+    ] } }], data: {}, summary: "A footbridge crosses the north trail." } satisfies A2uiComposition,
+  },
+  takeaway: {
+    when: "Use Alert with tone info to highlight a short conclusion inside a visual.",
+    example: { components: [{ id: "root", component: "Alert", tone: "info",
+      title: "Key takeaway", text: "The train offers the shortest door-to-door trip." }],
+      data: {}, summary: "The train is fastest." } satisfies A2uiComposition,
+  },
+  chartData: "Every chart includes a Data table showing the original values, even when the plot samples points.",
   charts: {
     bar: chart("bar", "Compare magnitudes across categories."),
     stackedBar: chart("stackedBar", "Compare totals and their components across categories."),
@@ -55,7 +83,7 @@ export const uiShowHelp = {
     }),
   },
   local: {
-    guidance: "Calculated display values use {call, args}. A local Button uses action: {functionCall: {call, args}} and updates the viewer's model on their device. Use literal arguments, {path} bindings, or nested value calls. Write paths are absolute. Use at most six function levels and 200 calls per surface. A bot revision replaces local action edits.",
+    guidance: "Calculated display values use {call, args}. A local Button uses action: {functionCall: {call, args}} and updates the viewer's model on their device. Use literal arguments, {path} bindings, or nested value calls. Write paths are absolute. Use at most six function levels and 200 calls per surface. Local edits survive bot revisions while component IDs and their bindings stay stable.",
     actions: "setValue(path, value), toggle(path), increment(path, by, min?, max?), appendValue(path, value), removeIndex(path, index).",
     values: "add/subtract/multiply/divide/min/max/equals/greaterThan/lessThan/and/or(a, b), round(value, digits), formatNumber(value, digits?), formatCurrency(value, currency), concat(values), if(condition, then, else), not(value), length(path), sum(path, field?). Use named args and uppercase currency codes.",
     example: {
@@ -81,7 +109,7 @@ export const uiShowHelp = {
     } satisfies A2uiComposition,
   },
   composition: {
-    guidance: "Send a flat components array with ID root, a data object, and a plain-text summary. Reference children by ID. Use {path: '/key'} to bind data or a relative path such as 'name' within a collection item. Mix catalog and Custom blocks freely. Prefer catalog tables and charts for ordinary data and design Custom blocks when they serve the answer better.",
+    guidance: "Send a flat components array with ID root, a data object, and a plain-text summary. Reference children by ID. Use {path: '/key'} to bind data or a relative path such as 'name' within a collection item. Use Custom for a bespoke piece that needs the HTML sandbox.",
     layout: "Row children can set weight from 1 to 12 (relative share, default 1). Gap and padding use none, small, medium or large. Rows and grids collapse to the space available.",
     custom: "Use up to 8 Custom instances with title, inline HTML/CSS/JS (64 KiB), optional height (80–2000), and optional literal or bound JSON data. Repeat one Custom via {componentId, path} with a relative data binding for different instances. In the sandbox, window.ownbot.getData() and getValue() read the latest values. Call window.ownbot.onChange((data, value, editable) => render(data)) for initial data and updates, including ui_update, without reloading. For forms, bind value to an existing absolute path and call window.ownbot.setValue(json) with up to 8 KiB of safe JSON. A separate catalog Button must use that path in its action context to submit. The iframe uses the same Remote files in pages setting as html_render.",
     forms: "Use absolute value bindings to existing data model fields. Place controls outside repeated collections. A Button with action.event sends a new structured user message with type a2ui_action, the action name, surface ID, and resolved context. You can answer that message like any chat turn. Include only the fields the action needs. Never request credentials or payment details. Use the dedicated tools for questions that pause a run or for approvals.",
@@ -93,9 +121,9 @@ export const uiShowHelp = {
       List: "children; optional direction (vertical or horizontal)",
       Text: "text; optional variant (h1–h5, body, caption)",
       Divider: "optional axis (horizontal or vertical)",
-      Image: "alt and either an HTTP(S) url or an authorized artifactId",
-      Video: "Either an HTTP(S) url (a video file, or a YouTube or Vimeo link, which plays in their embedded player) or an authorized video artifactId from this thread",
-      AudioPlayer: "Either an HTTP(S) url or an authorized audio artifactId from this thread, with optional description",
+      Image: "alt and either an HTTPS file url or an authorized artifactId",
+      Video: "An HTTPS video file url, a supported YouTube or Vimeo embed link, or an authorized video artifactId from this thread",
+      AudioPlayer: "Either an HTTPS file url or an authorized audio artifactId from this thread, with optional description",
       Icon: "name (info, star, calendar, chart, map, clock, check, warning, error, user, users, mail, phone, home, search, settings, money, cart, package, truck, file, folder, link, lock, bell, heart)",
       Tabs: "tabs array of {title, child}",
       Link: "label and HTTP(S) url",
@@ -105,8 +133,10 @@ export const uiShowHelp = {
       Progress: "label and value (0–100)",
       Badge: "label",
       Itinerary: "data with the itinerary template shape",
+      Flow: "data with the flow template shape",
+      ImageGallery: "data with title and items containing artifactId or url, alt, caption and optional source {label, url}",
       Alert: "tone (info, success, warning, error), text, optional title",
-      Steps: "items with label, optional detail, and status (done, current, todo)",
+      Steps: "ordered items with label, status (done, current, todo), and optional time and detail",
       Collapsible: "title and child ID, optional open",
       Code: "text with preserved whitespace and optional language",
       Custom: "title and html; optional height, JSON data or data binding, and value binding",
@@ -115,6 +145,7 @@ export const uiShowHelp = {
       CheckBox: "label and bound boolean value",
       Slider: "bound numeric value, max, optional label and min (defaults to 0)",
       DateTimeInput: "bound string value, optional label, enableDate/enableTime and min/max; use YYYY-MM-DD, HH:MM, or YYYY-MM-DDTHH:MM, and an empty string for no value",
+      FollowUpChips: "items [{label, reply}], up to three. A chip fills an empty draft for the person to edit and send.",
       Button: "Text child ID, action {event: {name, context}}, optional variant (primary, default, borderless); context maps names to literal values or {path} bindings",
     } satisfies Record<keyof typeof a2uiCompositionCatalog, string>,
     children: "Use an array of IDs or {componentId, path} to repeat a child for each array item.",
@@ -163,8 +194,8 @@ export const uiShowHelp = {
     ] satisfies A2uiComposition[],
   },
   patterns: {
-    guidance: "Lead with the conclusion in an Alert or h3 Text, then the detail. Pick the recipe that fits the intent and adapt it to the real data. When natural next questions exist, end with up to three borderless Buttons whose label is the question, with action name follow_up and context {question}. The label becomes the person's message.",
-    decision: "Alert with the verdict, Table of the options, Badge on the pick, follow-up Buttons.",
+    guidance: "Lead with the conclusion in an Alert or h3 Text, then the detail. Pick the recipe that fits the intent and adapt it to the real data. When natural next questions exist, add FollowUpChips with up to three draft replies. Use an event Button only for intentional submission or action.",
+    decision: "Alert with the verdict, Table of the options, Badge on the pick, FollowUpChips.",
     howTo: "Steps for the order, a Collapsible per step for detail, Code for commands.",
     research: "Alert with the answer, Stats for key figures, Table of evidence (claim, source, date), Links to the sources.",
     status: "Stats grid, Progress, and an Alert for each problem.",
@@ -178,13 +209,10 @@ export const uiShowHelp = {
           { id: "verdict", component: "Alert", tone: "success", title: "Pick the Library", text: "It is open latest and has quiet rooms." },
           { id: "options", component: "Table", data: { path: "/options" } },
           { id: "pick", component: "Badge", label: "Best for evening study: Library" },
-          { id: "next", component: "Row", wrap: true, children: ["askRooms", "askWeekend"] },
-          { id: "askRooms", component: "Button", variant: "borderless", child: "askRoomsLabel",
-            action: { event: { name: "follow_up", context: { question: "How do I book a quiet room?" } } } },
-          { id: "askRoomsLabel", component: "Text", text: "How do I book a quiet room?" },
-          { id: "askWeekend", component: "Button", variant: "borderless", child: "askWeekendLabel",
-            action: { event: { name: "follow_up", context: { question: "Which one is open on Sunday?" } } } },
-          { id: "askWeekendLabel", component: "Text", text: "Which one is open on Sunday?" },
+          { id: "next", component: "FollowUpChips", items: [
+            { label: "Book a quiet room", reply: "How do I book a quiet room?" },
+            { label: "Sunday hours", reply: "Which one is open on Sunday?" },
+          ] },
         ],
         data: { options: { title: "Study places", columns: ["Closes", "Quiet rooms"], items: [
           { label: "Library", values: ["21:00", "Yes"] }, { label: "Café", values: ["18:00", "No"] },

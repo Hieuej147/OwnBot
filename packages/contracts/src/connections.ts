@@ -68,6 +68,15 @@ export const ConnectionCatalogItemSchema = z.object({
 export const ConnectionCatalogSchema = z.object({ apps: z.array(ConnectionCatalogItemSchema) });
 export type ConnectionCatalogItem = z.infer<typeof ConnectionCatalogItemSchema>;
 
+/** A catalog app granted to the bot. Logos may also be served as same-origin assets. */
+const BotConnectionAppSchema = z.object({
+  connectorId: ConnectorIdSchema,
+  app: ConnectionAppSlugSchema,
+  logo: ConnectionCatalogItemSchema.shape.logo.unwrap().or(z.string().regex(/^\/(?![/\\])[^\\\u0000-\u0020]*$/)).nullable(),
+});
+export const BotConnectionCatalogSchema = z.object({ apps: z.array(BotConnectionAppSchema) });
+export type BotConnectionApp = z.infer<typeof BotConnectionAppSchema>;
+
 /**
  * What "Check connection" found (reconcile): linked, no new account yet, more than one new account (none
  * is linked: Connect again starts a new window), or no open flow (expired, or already used).

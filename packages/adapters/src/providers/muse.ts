@@ -1,5 +1,5 @@
 import { Connection, type ApprovalHandler, type DuplexTransport } from "@muse-code/sdk";
-import { RUN_AGENT_TOOL, CliSessionMissingError, contextCompacted, contextUsage, providerPlan, providerWebTool, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory } from "@ownbot/adapter-kit";
+import { RUN_AGENT_TOOL, CliSessionMissingError, SandboxUnavailableError, contextCompacted, contextUsage, providerPlan, providerWebTool, readContextUsage, type ProviderEvent, type ProviderProcess, type ProviderSessionFactory } from "@ownbot/adapter-kit";
 import { isOwnBotMcpTool, providerMcpEndpoints } from "../provider-mcp.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
 
@@ -79,6 +79,7 @@ function nativeOf(subject: ApprovalSubject | undefined, item?: Item) {
  */
 export const museSession: ProviderSessionFactory = async (start) => {
   const answers = permissionAnswers(false);
+  if (start.nativeTools === "ownbot_only") throw new SandboxUnavailableError();
   const process = await start.launch(["serve", "--trust-workspace", "--disable-sandbox"], start.signal, { relay: !start.noTools });
   let transportFailure: unknown;
   let events = eventQueue<ProviderEvent>();

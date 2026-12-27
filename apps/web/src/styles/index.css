@@ -25,20 +25,19 @@
     .a2ui-grid { --a2ui-grid-columns: var(--a2ui-grid-narrow); }
   }
 
+  :is(.a2ui-visual, .html-page-slot)[data-width="normal"] {
+    max-width: 672px;
+  }
+
   @container chat-pane (width >= 48rem) {
-    .a2ui-visual[data-width="full"] {
-      width: calc(100cqw - 3rem);
-      margin-inline: calc((100% - 100cqw + 3rem) / 2);
+    :is(.a2ui-visual, .html-page-slot):is([data-width="wide"], [data-width="full"]) {
+      --visual-width: calc(100cqw - 3rem);
+      width: var(--visual-width);
+      margin-inline: calc((100% - var(--visual-width)) / 2);
     }
 
-    .html-page-slot:is([data-width="wide"], [data-width="full"]) {
-      --html-page-width: calc(100cqw - 3rem);
-      width: var(--html-page-width);
-      margin-inline: calc((100% - var(--html-page-width)) / 2);
-    }
-
-    .html-page-slot[data-width="wide"] {
-      --html-page-width: min(56rem, 100cqw - 3rem);
+    :is(.a2ui-visual, .html-page-slot)[data-width="wide"] {
+      --visual-width: min(896px, 100cqw - 3rem);
     }
   }
 }
@@ -327,4 +326,45 @@ html {
     opacity: 0;
     transform: translateY(4px);
   }
+}
+
+/* Tool text shimmer from OpenBot (MIT, Copyright (c) 2026 CopilotKit). */
+.tool-line-running {
+  background-image: linear-gradient(
+    100deg,
+    currentColor 40%,
+    color-mix(in oklab, currentColor 25%, transparent) 50%,
+    currentColor 60%
+  );
+  background-size: 250% 100%;
+  background-position: 100% 0;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: tool-line-sweep 1.6s linear infinite;
+}
+
+@keyframes tool-line-sweep {
+  to {
+    background-position: -150% 0;
+  }
+}
+
+/* Preserve running-state text without shimmer for reduced-motion users. */
+@media (prefers-reduced-motion: reduce) {
+  .tool-line-running {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
+.tool-line > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Child combinator: browser groups and sub-agents nest tool lines, and a closed inner line must not
+   turn with its open parent. OpenBot (styles.css:240) has no nested lines and uses a descendant. */
+.tool-line[open] > summary .tool-line-chevron {
+  transform: rotate(90deg);
 }

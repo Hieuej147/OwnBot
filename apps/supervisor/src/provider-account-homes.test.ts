@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { inspectProviderRelease, PROVIDER_HOME, supportsTeamLogin } from "./provider-lock.ts";
+import { SHARED_CLI_PROVIDERS } from "../../../packages/contracts/src/providers.ts";
+import { CODEX_KEY_FLAGS } from "../../../packages/contracts/src/sandbox.ts";
+import { inspectProviderRelease, PROVIDER_HOME, supportsModelGatewayComputer, supportsTeamLogin } from "./provider-lock.ts";
 
 function release(id: string) {
   const found = inspectProviderRelease(id);
@@ -28,6 +30,24 @@ describe("saved CLI accounts", () => {
     expect(supportsTeamLogin(release(id))).toBe(true);
     // Pi writes an empty auth.json at every start. Only the saved key says that it is connected.
     expect(release(id).signedInFile).toBe(`${PROVIDER_HOME}/.ownbot-api-key`);
+  });
+});
+
+describe("providers shared with members", () => {
+  test.each(SHARED_CLI_PROVIDERS)("%s supports Team keys through a model-gateway computer", (id) => {
+    expect(supportsModelGatewayComputer(release(id))).toBe(true);
+  });
+
+  test.each(["copilot", "antigravity"])("%s requires the gateway to use a Team key", (id) => {
+    expect(supportsTeamLogin(release(id))).toBe(false);
+  });
+
+  test("Codex reads the saved key through the provider its key flags select", () => {
+    expect(release("codex").key).toBe("OPENAI_API_KEY");
+    expect(CODEX_KEY_FLAGS).toContain(`model_providers.ownbot_openai_key.env_key="${release("codex").key}"`);
+    // The key provider talks to the API host the release may already reach.
+    expect(release("codex").hosts).toContain("api.openai.com");
+    expect(CODEX_KEY_FLAGS).toContain('model_providers.ownbot_openai_key.base_url="https://api.openai.com/v1"');
   });
 });
 

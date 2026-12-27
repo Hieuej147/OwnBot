@@ -15,9 +15,13 @@ test("provider settings allow host managers to send a login code", async () => {
   }));
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("actor", actor); await next(); });
+  let gatewayManaged = false;
   const models = vi.fn(async () => ({ models: [] }));
   const configureUpdates = vi.fn(async (value: { checkForCliUpdates: boolean }) => value);
-  app.route("/api/provider-settings", providerSettingsRoutes({ command, models, configureUpdates, list: async () => ({ providers: [] }) }));
+  const save = vi.fn(async () => {});
+  app.route("/api/provider-settings", providerSettingsRoutes({
+    command, models, ownerCredentialManaged: () => gatewayManaged, configureUpdates, list: async () => ({ providers: [] }),
+  }, { list: async () => ({ claude: "ownbot_only" }), save }));
   app.onError((error, c) => {
     const mapped = mapHttpError(error);
     if (mapped?.kind !== "json") throw error;
@@ -34,8 +38,21 @@ test("provider settings allow host managers to send a login code", async () => {
   const preferences = () => app.request("/api/provider-settings/preferences", {
     method: "PATCH", headers: { "content-type": "application/json" }, body: '{"checkForCliUpdates":false}',
   });
+  const nativeTools = (id = "claude", mode = "native_on") => app.request(`/api/provider-settings/${id}/native-tools`, {
+    method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ nativeTools: mode }),
+  });
   expect((await preferences()).status).toBe(403);
+  expect((await nativeTools()).status).toBe(403);
   actor = { ...owner, role: "admin" };
+  expect(await (await app.request("/api/provider-settings")).json()).toEqual({ providers: [] });
+  expect((await nativeTools()).status).toBe(403);
+  expect(save).not.toHaveBeenCalled();
+  expect((await app.request("/api/provider-settings/claude/models")).status).toBe(200);
+  models.mockClear();
+  expect((await post()).status).toBe(200);
+  command.mockClear();
+  gatewayManaged = true;
+  expect((await post()).status).toBe(403);
   expect((await preferences()).status).toBe(403);
   expect(configureUpdates).not.toHaveBeenCalled();
   const runtimeActions = [
@@ -48,6 +65,11 @@ test("provider settings allow host managers to send a login code", async () => {
   for (const action of runtimeActions) expect((await runtimeAction(action)).status).toBe(403);
   expect(command).not.toHaveBeenCalled();
   actor = owner;
+  expect(await (await app.request("/api/provider-settings")).json()).toEqual({ providers: [], nativeTools: { claude: "ownbot_only" } });
+  expect((await nativeTools("unknown")).status).toBe(404);
+  expect((await nativeTools("claude", "unexpected")).status).toBe(400);
+  expect(await (await nativeTools()).json()).toEqual({ nativeTools: "native_on" });
+  expect(save).toHaveBeenCalledExactlyOnceWith("claude", "native_on");
   expect(await (await preferences()).json()).toEqual({ checkForCliUpdates: false });
   for (const action of runtimeActions) expect((await runtimeAction(action)).status).toBe(200);
   expect(command.mock.calls).toEqual(runtimeActions.map((action) => ["claude", action]));

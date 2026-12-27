@@ -26,6 +26,8 @@ export interface ProviderPermission {
   requestId: string;
   tool: string;
   input: unknown;
+  /** Working directory reported by the CLI hook when it can differ from the workspace root. */
+  cwd?: string;
   /** For mapped permissions, the original tool name or null when the provider supplied none. */
   providerTool?: string | null;
   /** The provider's tool identity when it also sends activity for this step. */
@@ -50,7 +52,9 @@ export class ProviderTurnError extends Error {
 
 export type ProviderEvent =
   | ({ type: "retrying" } & ProviderRetry)
-  | { type: "text" | "reasoning"; delta: string }
+  | { type: "text"; delta: string; itemId?: string }
+  | { type: "text-end"; itemId: string }
+  | { type: "reasoning"; delta: string }
   | { type: "tool-arguments"; callKey: string; tool: string; delta: string; discarded?: true }
   | { type: "reasoning-start" | "reasoning-end" }
   | { type: "permission"; request: ProviderPermission }
@@ -149,6 +153,8 @@ export interface ProviderToolResult {
 
 export interface ProviderTools {
   list: ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }>;
+  /** A provider announced a complete call before asking the host to execute it. */
+  onToolStart?(id: string, name: string, args: Record<string, unknown>): void;
   call(name: string, args: Record<string, unknown> | undefined): Promise<ProviderToolResult>;
   /** The run's local MCP endpoint handler (bearer `token`), for families that dial MCP over HTTP. */
   mcp: { token: string; request(input: Request): Promise<Response> };
@@ -170,8 +176,7 @@ export interface ProviderStart {
   /** Slugs mounted in Claude's read-only plugin for this turn. */
   pluginSkillSlugs?: readonly string[];
   noTools?: boolean;
-  /** Shared host account: keep governed OwnBot tools and disable native tools and provider history. */
-  hostShared?: boolean;
+  nativeTools?: import("@ownbot/contracts").ProviderNativeToolMode;
   signal: AbortSignal;
 }
 

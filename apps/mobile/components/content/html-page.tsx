@@ -11,6 +11,7 @@ import { Button } from "../shared/button";
 import { Icon } from "../shared/icon";
 import { SafeArea } from "../shared/safe-area";
 import { HtmlView } from "./html-view";
+import { VisualFallback } from "./visual-fallback";
 import { copyText } from "./primitives";
 
 export function HtmlPage({ surface, threadId, botId, near }: { surface: HtmlPageSurface; threadId: string; botId: string | undefined; near: boolean }) {
@@ -41,9 +42,9 @@ export function HtmlPage({ surface, threadId, botId, near }: { surface: HtmlPage
     visible={visible && full === large} fallback={summary} mediaIds={body?.mediaArtifactIds} large={full} onReply={() => setLarge(false)} />;
 
   return <View testID={`page-${surface.surfaceId}`} className={unavailable ? "relative gap-1 rounded-md border border-border p-3 pr-14" : "relative gap-1"}>
-    {unavailable && <Button label="Could not load the page. Try again" secondary onPress={() => { void refetch(); }} />}
-    {view(false)}
-    {htmlPage.title && <Text numberOfLines={1} className="text-xs text-muted-foreground">{htmlPage.title}</Text>}
+    {unavailable && <><VisualFallback title={htmlPage.title} summary={summary} /><Button label="Try again" secondary onPress={() => { void refetch(); }} /></>}
+    {!unavailable && view(false)}
+    {!unavailable && htmlPage.title && <Text numberOfLines={1} className="text-xs text-muted-foreground">{htmlPage.title}</Text>}
     <Pressable accessibilityRole="button" accessibilityLabel="Page options" testID="page-options" onPress={showOptions}
       className="absolute right-1 top-1 z-10 size-11 items-center justify-center rounded-full bg-background/90 active:bg-muted">
       <Icon name="more" className="text-muted-foreground" />

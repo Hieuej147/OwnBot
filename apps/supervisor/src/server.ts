@@ -1,6 +1,9 @@
+import { PERSONAL_PROVIDER_ANSWER_BODY_MAX_BYTES, PersonalProviderExecutorCommandSchema, PersonalProviderHomeSchema } from "../../../packages/contracts/src/personal-providers.ts";
+import type { PersonalProviderLogin } from "./personal-provider-login.ts";
 // Adapted from Rakazo (infra/sandboxes/supervisor/src/routes.ts), Apache-2.0. Modified by OwnBot contributors.
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { PROMETHEUS_CONTENT_TYPE } from "../../../packages/contracts/src/prometheus.ts";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import type { SupervisorLogEvent } from "../../../packages/contracts/src/logging/types.ts";
 import { bodyLimit } from "hono/body-limit";
@@ -9,6 +12,7 @@ import { verifySupervisorRequest } from "../../../packages/contracts/src/sandbox
 import { type ComputerService, SupervisorError } from "./computers.ts";
 import { ProviderCommandSchema, ProviderIdSchema, ProviderUpdatePreferenceSchema, ProviderUsageReportSchema } from "../../../packages/contracts/src/index.ts";
 import { ProviderRefusal, type ProviderService } from "./providers.ts";
+import type { createMemberWebVisits } from "./member-web-visits.ts";
 import type { SupervisorScreens } from "./screens.ts";
 import { DESKTOP_ROUTES, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { SealedTeachInputSchema, TEACH_PROTECTED_INPUT_BYTES } from "../../../packages/contracts/src/teach-task.ts";
@@ -31,12 +35,29 @@ function sameSecret(given: string, expected: string): boolean {
  * envelopes of contracts (no Docker option, image, mount, env or name), at most
  * SUPERVISOR_BODY_MAX_BYTES. The screen, terminal and workspace file routes use scoped capabilities.
  */
-export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; providers?: ProviderService; screens?: SupervisorScreens; log?: (event: SupervisorLogEvent) => void }) {
+export function createSupervisorApp(options: { token: string; computers: ComputerService; healthy: () => Promise<boolean>; metrics?: () => Promise<string>; providers?: ProviderService; personalProviders?: PersonalProviderLogin; screens?: SupervisorScreens; memberWebVisits?: Pick<ReturnType<typeof createMemberWebVisits>, "list">; log?: (event: SupervisorLogEvent) => void }) {
   const app = new Hono();
   const log = options.log ?? logEvent;
   const fail = (code: Code) => new Response(JSON.stringify({ error: code }), { status: STATUS[code], headers: { "content-type": "application/json" } });
 
   app.get("/health", async (c) => c.json({ ready: await options.healthy().catch(() => false) }));
+
+  const metrics = options.metrics;
+  if (metrics) app.get("/metrics", async (c) => {
+    if (!/^127\.0\.0\.1(?::\d+)?$/.test(c.req.header("host") ?? "")) return c.notFound();
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      const body = await Promise.race([metrics(), new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error("Metrics timed out")), 2_000);
+      })]);
+      return c.body(body, 200, { "content-type": PROMETHEUS_CONTENT_TYPE, "cache-control": "no-store" });
+    } catch {
+      logEvent({ event: "metrics.failed", role: "supervisor", reason: "collect" });
+      return c.body(null, 503);
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
 
   if (options.screens) {
     const screens = options.screens;
@@ -82,6 +103,18 @@ export function createSupervisorApp(options: { token: string; computers: Compute
     if (!header.startsWith("Bearer ") || !sameSecret(header.slice(7), options.token)) return fail("unauthorized");
     await next();
   });
+  app.get("/computers/member-web-visits/:userId", async (c) => {
+    const userId = c.req.param("userId");
+    if (!UUID.test(userId)) return fail("not_found");
+    if (!options.memberWebVisits) return fail("unavailable");
+    try {
+      return c.json({ visits: await options.memberWebVisits.list(userId) }, 200, { "cache-control": "no-store" });
+    } catch {
+      log({ event: "supervisor.member_web_visits_failed" });
+      return fail("unavailable");
+    }
+  });
+
   const limits = {
     ensure: bodyLimit({ maxSize: SUPERVISOR_ENSURE_MAX_BYTES, onError: () => fail("invalid_request") }),
     other: bodyLimit({ maxSize: SUPERVISOR_BODY_MAX_BYTES, onError: () => fail("invalid_request") }),
@@ -188,7 +221,7 @@ export function createSupervisorApp(options: { token: string; computers: Compute
       if (!header.startsWith("Bearer ") || !sameSecret(header.slice(7), options.token)) return fail("unauthorized");
       await next();
     });
-    app.use("/providers/*", bodyLimit({ maxSize: 8192, onError: () => fail("invalid_request") }));
+    app.use("/providers/*", bodyLimit({ maxSize: PERSONAL_PROVIDER_ANSWER_BODY_MAX_BYTES, onError: () => fail("invalid_request") }));
     app.get("/providers", async (c) => {
       c.header("Cache-Control", "no-store");
       return c.json(await providers.list());
@@ -198,6 +231,46 @@ export function createSupervisorApp(options: { token: string; computers: Compute
       if (!preferences.success) return fail("invalid_request");
       return c.json(providers.configureUpdates(preferences.data.checkForCliUpdates));
     });
+    if (options.personalProviders) {
+      const personal = options.personalProviders;
+      app.get("/providers/personal", async (c) => {
+        c.header("Cache-Control", "no-store");
+        return c.json(await personal.available());
+      });
+      app.post("/providers/personal/:id/models", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        const home = PersonalProviderHomeSchema.safeParse(await c.req.json().catch(() => null));
+        if (!provider.success || !home.success) return fail("not_found");
+        return c.json(await personal.models(provider.data, home.data));
+      });
+      app.post("/providers/personal/:id/usage", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        const body = await c.req.json().catch(() => null);
+        const home = PersonalProviderHomeSchema.safeParse(body?.home);
+        if (!provider.success || !home.success) return fail("not_found");
+        const report = ProviderUsageReportSchema.safeParse(body?.report);
+        if (!report.success) return fail("invalid_request");
+        await personal.recordUsage(provider.data, home.data, report.data);
+        return c.body(null, 204);
+      });
+      app.post("/providers/personal/:id/usage/read", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        const home = PersonalProviderHomeSchema.safeParse(await c.req.json().catch(() => null));
+        if (!provider.success || !home.success) return fail("not_found");
+        return c.json({ windows: personal.usage(provider.data, home.data) });
+      });
+      app.post("/providers/personal/:id", async (c) => {
+        c.header("Cache-Control", "no-store");
+        const provider = ProviderIdSchema.safeParse(c.req.param("id"));
+        if (!provider.success) return fail("not_found");
+        const command = PersonalProviderExecutorCommandSchema.safeParse(await c.req.json().catch(() => null));
+        if (!command.success) return fail("invalid_request");
+        return c.json(await personal.execute(provider.data, command.data));
+      });
+    }
     app.get("/providers/:id/models", async (c) => {
       const id = ProviderIdSchema.safeParse(c.req.param("id"));
       if (!id.success) return fail("not_found");

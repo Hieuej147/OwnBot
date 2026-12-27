@@ -15,6 +15,7 @@ export * from "./docker-sandbox.ts";
 export * from "./fake-sandbox.ts";
 export * from "./none-sandbox.ts";
 export * from "./sandbox-factory.ts";
+export { KubernetesSandboxProvider } from "./kubernetes-sandbox.ts";
 export { PROVIDER_SESSIONS } from "./providers/index.ts";
 
 export * from "./local-artifact-store.ts";

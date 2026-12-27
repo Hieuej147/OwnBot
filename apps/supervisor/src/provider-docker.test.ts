@@ -261,7 +261,7 @@ test.each([
   expect(scope).toMatchObject({ profile: "agent", agentProvider: provider, egress: { revision: 1, hosts: release.hosts } });
   expect(boot?.desktop ?? true).toBe(desktop);
   expect(exec).toHaveBeenCalledWith(expect.objectContaining({
-    Cmd: ["/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/list-models.ts",
+    Cmd: ["/usr/bin/timeout", "--kill-after=2s", "60s", "/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/ownbot/apps/agent-computer/src/list-models.ts",
       "acp", `/opt/ownbot/provider-runtime/${entry}`, ...release.catalog.args],
     WorkingDir: "/opt/ownbot", AttachStdin: false, AttachStderr: false,
     ...(settleMs === undefined ? {} : { Env: expect.arrayContaining([`OWNBOT_MODEL_CATALOG_SETTLE_MS=${settleMs}`]) }),
@@ -310,7 +310,7 @@ test("an update probes with the release mounts on fresh volumes and rejects unsa
       expect.stringMatching(/provider-probe-.*-home,dst=\/opt\/ownbot\/provider-home/),
       expect.stringContaining("dst=/opt/ownbot/opencode-config,readonly"),
     ]));
-    expect(probe.join(" ")).not.toContain("ownbot-test-provider-home-opencode");
+    expect(probe.join(" ")).not.toContain(providerVolumeNames(config.deployment, pin).home);
     expect(remove).toHaveBeenCalledTimes(3);
   } finally {
     vi.mocked(spawn).mockReset();

@@ -1,8 +1,11 @@
 // Each avatar state has a motion defined by a pure pose(t) function. The engine blends poses
 // between states. All timings and curves are OwnBot's own.
+import { RUN_DONE_MS } from "@ownbot/client-core";
 import { EXPRESSIONS, type FaceParams } from "./faces";
 import { TAU, clamp, easeInCubic, easeOutCubic, hash01, hump, loop, osc, plateau, shake, smootherstep, spring } from "./math";
 import { CIRCLE, type Profile } from "./shapes";
+
+const doneSeconds = RUN_DONE_MS / 1000;
 
 /** What an effect is painted with: the bot's colour or its darker tone. Glyphs use the text colour, badges `primary`. */
 export type Tone = "body" | "dark";
@@ -198,10 +201,10 @@ export const MOTIONS: Readonly<Record<AvatarState, Motion>> = {
   },
   // Hop: crouch, hop, land; happy eyes; sparks in the bot colour.
   done: {
-    once: 1.6,
+    once: doneSeconds,
     still: 0.55,
     pose: (t) => {
-      const u = t / 1.6;
+      const u = t / doneSeconds;
       const crouch = hump(u, 0.08, 0.08);
       const height = arc((u - 0.15) / 0.4, 0.32);
       const land = hump(u, 0.6, 0.06);

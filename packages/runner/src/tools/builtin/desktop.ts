@@ -21,7 +21,7 @@ const SHARED_BROWSER = [
 ].join(" ");
 
 type ToolOperation = Exclude<DesktopDispatch, { command: "act" }> | ({ command: "act" } & z.infer<typeof DesktopBrowserActSchema>);
-type DesktopToolResult = (DesktopResult & { resourceNote?: string }) | { error: "in_use"; message: string };
+type DesktopToolResult = (DesktopResult & { resourceNote?: string; message?: string }) | { error: "in_use"; message: string };
 const HANDOFF_NOTE = "Another conversation may have changed the page. Use a fresh browser snapshot before acting on elements, or computer_observe before using pixel coordinates.";
 
 /**
@@ -109,7 +109,7 @@ export function createDesktopTools(lifecycle: SandboxLifecycle, logins?: Pick<We
       });
     } catch (error) {
       if (error instanceof SandboxBusyError) return { error: "busy" };
-      if (error instanceof SandboxUnavailableError) return { error: "unavailable" };
+      if (error instanceof SandboxUnavailableError) return { error: "unavailable", ...(error.reason ? { message: error.message } : {}) };
       throw error;
     }
   };

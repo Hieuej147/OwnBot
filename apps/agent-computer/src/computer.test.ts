@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { closeSync, constants, lstatSync, truncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, linkSync, lstatSync, truncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
@@ -266,6 +266,23 @@ describe.skipIf(!guardPath)("native workspace path confinement", () => {
   });
   afterEach(() => closeSync(rootFd));
 
+  test("native path verification accepts regular files and create paths under safe parents", () => {
+    const workspace = createWorkspace(guard, rootFd);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "plain.txt"), "fixture");
+    linkSync(join(outside, "secret.txt"), join(root, "hardlink"));
+    symlinkSync(join(outside, "missing"), join(root, "dangling"));
+    symlinkSync(outside, join(root, "outside"));
+    symlinkSync("/proc/self/fd", join(root, "proc"));
+
+    expect(() => workspace.verifyNativePath("src/plain.txt", false)).not.toThrow();
+    expect(() => workspace.verifyNativePath("src/new-dir/new.txt", true)).not.toThrow();
+    expect(() => workspace.verifyNativePath("src/new.txt", false)).toThrow(expect.objectContaining({ code: "not_found" }));
+    for (const path of ["hardlink", "dangling", "outside/new.txt", "proc/0"]) {
+      expect(() => workspace.verifyNativePath(path, true), path).toThrow(expect.objectContaining({ code: "path_refused" }));
+    }
+  });
+
   test("symlinks (final, ancestor, dangling, inside), FIFOs and escapes are refused; regular files work", () => {
     const workspace = createWorkspace(guard, rootFd);
     mkdirSync(join(root, "src"));
@@ -484,7 +501,7 @@ describe("command environment and limits", () => {
 });
 
 describe("computer HTTP", () => {
-  const workspace = { list: () => ({ entries: [], truncated: false }), download: () => ({ stream: null, size: 0 }), read: () => ({ content: "x", truncated: false }), write: () => ({ bytes: 1 }), writeRaw: async () => ({ bytes: 1 }), openDirectory: () => openSync(root, constants.O_RDONLY | constants.O_DIRECTORY) };
+  const workspace = { verifyNativePath: () => {}, list: () => ({ entries: [], truncated: false }), download: () => ({ stream: null, size: 0 }), read: () => ({ content: "x", truncated: false }), write: () => ({ bytes: 1 }), writeRaw: async () => ({ bytes: 1 }), openDirectory: () => openSync(root, constants.O_RDONLY | constants.O_DIRECTORY) };
   async function start(checkAuthority = () => true) {
     const server = createComputerServer({ token: TOKEN, workspace, checkAuthority, health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }), strays: () => [] });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

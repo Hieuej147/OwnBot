@@ -1,7 +1,9 @@
 import { CreateBotBodySchema, UpdateBotBodySchema, type BotRecord } from "@ownbot/contracts";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import type { HostRequest } from "../api/host";
 import { HostResponseError } from "../api/json";
-import { botBody, botForm, botPatch, formProblem, keepsKey, saveProblem } from "./form";
+import { listBotProviders } from "./api";
+import { botBody, botForm, botPatch, botProviderOptions, formProblem, keepsKey, saveProblem } from "./form";
 
 const record: BotRecord = {
   id: "00000000-0000-4000-8000-000000000001", name: "Garden assistant", title: "", description: "Plants", instructions: "Be brief.",
@@ -23,6 +25,28 @@ test("sends only changed fields", () => {
   const patch = botPatch(saved, { ...saved, name: " Garden ", thinkingLevel: "", provider: "codex" });
   expect(patch).toEqual({ name: "Garden", thinkingLevel: null, runtime: { kind: "cli", provider: "codex" } });
   expect(UpdateBotBodySchema.safeParse(patch).error).toBeUndefined();
+});
+
+test("member bot provider choices use the server's workspace access and retain the saved provider on edit", async () => {
+  const request = vi.fn<HostRequest>(async () => Response.json({ providers: [
+    { id: "claude", name: "Claude Code", access: "unavailable" },
+    { id: "mistral", name: "Mistral", access: "owner_subscription" },
+    { id: "pi", name: "Pi", access: "unavailable", personal: "connecting" },
+    { id: "grok", name: "Grok", access: "host" },
+    { id: "opencode", name: "OpenCode", access: "shared" },
+    { id: "cursor", name: "Cursor", access: "own_sign_in", personal: "ready" },
+    { id: "cline", name: "Cline", access: "owner_api_key" },
+  ] }));
+  const signal = new AbortController().signal;
+  const offered = await listBotProviders(request, true, signal);
+  expect(request).toHaveBeenCalledWith("/api/me/providers", expect.objectContaining({ signal }));
+  expect(offered).toEqual(["mistral", "grok", "opencode", "cursor", "cline"]);
+  expect(botProviderOptions(offered, null, true).map(({ value }) => value)).toEqual(offered);
+  const saved = botForm(record);
+  const options = botProviderOptions(offered, saved.provider, true);
+  expect(options.map(({ value }) => value)).toEqual(["claude", ...offered]);
+  expect(options[0]?.label).toMatch(/unavailable/i);
+  expect(botPatch(saved, { ...saved, description: "Updated" })).toEqual({ description: "Updated" });
 });
 
 test("a saved key is kept only for the origin it was saved for", () => {

@@ -155,7 +155,7 @@ export function createWorkerLifecycle(deps: {
         publicationTimer = setInterval(() => { void publish().catch(() => report()); }, 1000);
       })();
     },
-    stop(): Promise<void> {
+    stop(drain = false): Promise<void> {
       return stopping ??= (async () => {
         if (sweepTimer) clearInterval(sweepTimer);
         if (publicationTimer) clearInterval(publicationTimer);
@@ -170,8 +170,9 @@ export function createWorkerLifecycle(deps: {
         await reconcilingRoutines?.catch(() => report());
         await heartbeatWorker(db, workerId, false).catch(() => report());
         await outbox.stop().catch(() => report());
-        messaging.stop();
-        await worker.stop().catch(() => report());
+        if (!drain) messaging.stop();
+        await (drain ? worker.stop(true) : worker.stop()).catch(() => report());
+        if (drain) messaging.stop();
       })();
     },
   };

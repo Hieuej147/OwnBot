@@ -5,12 +5,55 @@ export const ProviderIdSchema = z.enum([
   "copilot", "mistral", "hermes", "grok", "acp", "pi", "inception", "deepseek", "openrouter", "muse",
 ]);
 export type ProviderId = z.infer<typeof ProviderIdSchema>;
+export const ProviderNativeToolModeSchema = z.enum(["ownbot_only", "native_on"]);
+export type ProviderNativeToolMode = z.infer<typeof ProviderNativeToolModeSchema>;
 
-/** These adapters can run with native tools disabled while keeping OwnBot's governed MCP bridge. */
-export const SHARED_CLI_PROVIDERS: readonly ProviderId[] = ["claude"];
+export function defaultProviderNativeToolMode(provider: ProviderId): ProviderNativeToolMode {
+  return provider === "claude" ? "native_on" : "ownbot_only";
+}
+
+// Pins with an isolated native-off configuration that retains the OwnBot bridge.
+export function supportsOwnBotOnly(provider: ProviderId): boolean {
+  return provider === "claude" || provider === "codex" || provider === "pi" ||
+    provider === "inception" || provider === "deepseek" || provider === "openrouter";
+}
+
+export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use a personal sign-in, a Team key, or your shared account. Your own runs keep the provider's tools. When on, the provider's own command and file tools replace OwnBot's and run in the member's computer sandbox. Except with Claude, those calls skip approvals and Boundaries and may not appear in the OwnBot audit. Claude checks each native call with OwnBot.";
+export const OWNBOT_ONLY_UNAVAILABLE_NOTICE = "This provider cannot currently run in OwnBot-only mode.";
+
+// Custom ACP uses a separate connection and has no managed sign-in or provider home.
+export const PERSONAL_SIGN_IN_PROVIDERS: readonly ProviderId[] = ProviderIdSchema.options.filter((id) => id !== "acp");
+
+export interface SharedProviderAccess {
+  /** The key the owner saves for Team use in Settings, Providers. */
+  key: string;
+  terms: string;
+}
+
+/**
+ * Whether members can use a provider through the host. A shared provider runs only on the API key the
+ * owner saved for Team use. The model gateway keeps that key outside the member's computer.
+ */
+export const SHARED_PROVIDER_ACCESS: Readonly<Record<ProviderId, SharedProviderAccess | null>> = {
+  claude: { key: "Anthropic API key", terms: "Anthropic’s API terms apply to shared Claude Code usage." },
+  codex: { key: "OpenAI API key", terms: "OpenAI’s API terms apply to shared Codex usage." },
+  opencode: { key: "OpenCode Go API key", terms: "OpenCode Go’s terms apply to shared usage." },
+  pi: { key: "named model provider API key", terms: "The selected model provider’s API terms apply to shared Pi usage." },
+  inception: { key: "Inception API key", terms: "Inception’s API terms apply to shared usage." },
+  deepseek: { key: "DeepSeek API key", terms: "DeepSeek’s API terms apply to shared usage." },
+  openrouter: { key: "OpenRouter API key", terms: "OpenRouter’s API terms apply to shared usage." },
+  antigravity: { key: "Gemini API key", terms: "Google’s Gemini API terms apply to shared Antigravity usage." },
+  copilot: { key: "OpenAI API key", terms: "GitHub Copilot and OpenAI API terms apply to shared Copilot BYOK usage." },
+  cursor: null, cline: null, kimi: null, devin: null,
+  mistral: null, hermes: null, grok: null, acp: null,
+  muse: null,
+};
+
+/** Providers with Team API-key support. */
+export const SHARED_CLI_PROVIDERS: readonly ProviderId[] = ProviderIdSchema.options.filter((id) => SHARED_PROVIDER_ACCESS[id] !== null);
 
 export function supportsSharedProvider(provider: ProviderId): boolean {
-  return SHARED_CLI_PROVIDERS.includes(provider);
+  return SHARED_PROVIDER_ACCESS[provider] !== null;
 }
 
 /** Whether OwnBot can enforce approval for every native tool of the managed CLI. */
@@ -67,6 +110,110 @@ export const ProvidersResponseSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
 });
 
+export const OwnerSubscriptionProviderSchema = z.enum(["claude", "codex", "kimi", "mistral"]);
+export const OwnerGatewayProviderSchema = z.enum([...OwnerSubscriptionProviderSchema.options, "copilot", "antigravity"]);
+export type OwnerGatewayProvider = z.infer<typeof OwnerGatewayProviderSchema>;
+export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_key"]);
+export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
+export const ModelGatewayProviderSchema = z.enum([...OwnerGatewayProviderSchema.options, "opencode", "pi", "inception", "deepseek", "openrouter"]);
+export type ModelGatewayProvider = z.infer<typeof ModelGatewayProviderSchema>;
+export const ModelGatewayModeSchema = z.enum([...OwnerProviderModeSchema.options, "shared"]);
+export type ModelGatewayMode = z.infer<typeof ModelGatewayModeSchema>;
+
+// Only these Pi backends have gateway routes. The named key and its value stay on the host.
+export const PI_GATEWAY_BACKENDS = {
+  ANTHROPIC_API_KEY: "anthropic",
+  OPENAI_API_KEY: "openai",
+  DEEPSEEK_API_KEY: "deepseek",
+  OPENROUTER_API_KEY: "openrouter",
+  MISTRAL_API_KEY: "mistral",
+  GROQ_API_KEY: "groq",
+  CEREBRAS_API_KEY: "cerebras",
+  XAI_API_KEY: "xai",
+  TOGETHER_API_KEY: "together",
+  FIREWORKS_API_KEY: "fireworks",
+} as const;
+export type PiGatewayBackend = (typeof PI_GATEWAY_BACKENDS)[keyof typeof PI_GATEWAY_BACKENDS];
+const piGatewayBackends: ReadonlySet<unknown> = new Set(Object.values(PI_GATEWAY_BACKENDS));
+export const PiGatewayBackendSchema = z.custom<PiGatewayBackend>((value) => piGatewayBackends.has(value));
+export function piGatewayBackend(name: string): PiGatewayBackend | undefined {
+  return Object.hasOwn(PI_GATEWAY_BACKENDS, name) ? PI_GATEWAY_BACKENDS[name as keyof typeof PI_GATEWAY_BACKENDS] : undefined;
+}
+
+const inceptionModel = (id: string, name: string, contextWindow: number, maxTokens: number) => ({
+  id, name, reasoning: true, input: ["text"], contextWindow, maxTokens,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+});
+// The pinned Pi runtime has no built-in Inception catalog.
+export const INCEPTION_MODELS = [inceptionModel("mercury-3", "Mercury 3", 1_000_000, 131_072),
+  inceptionModel("mercury-2", "Mercury 2", 128_000, 50_000)];
+
+export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
+export const KIMI_GATEWAY_MODEL = "kimi-for-coding";
+export const MISTRAL_GATEWAY_MODEL = "mistral-medium-3.5";
+export const COPILOT_GATEWAY_MODEL = "gpt-5.4-mini";
+export const ANTIGRAVITY_ACP_DATA_DIR = "antigravity-acp";
+export const OWNER_PROVIDER_TERMS_VERSION = 1;
+export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
+  const company = { claude: "Anthropic", codex: "OpenAI", kimi: "Moonshot AI", mistral: "Mistral AI", copilot: "GitHub", antigravity: "Google" }[provider];
+  const acknowledgment = `I have reviewed ${company}’s terms and accept responsibility for this member’s use, charges, and any restrictions on my account.`;
+  if (provider === "kimi") return acknowledgment + " Kimi restricts making an account available to others without authorization.";
+  if (provider === "mistral") return acknowledgment + " Mistral's consumer terms restrict sharing accounts and credentials.";
+  if (provider === "copilot") return acknowledgment + " I accept the OpenAI API terms and charges for Copilot BYOK.";
+  if (provider === "antigravity") return acknowledgment + " I accept the Gemini API terms and charges for Antigravity.";
+  return acknowledgment;
+}
+const ProviderQuota = {
+  dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
+  concurrentRunLimit: z.number().int().min(1).max(100).nullable(),
+};
+export const OwnerProviderGrantBodySchema = z.object({
+  mode: OwnerProviderModeSchema,
+  termsVersion: z.literal(OWNER_PROVIDER_TERMS_VERSION),
+  dailyRunLimit: ProviderQuota.dailyRunLimit.optional(),
+  concurrentRunLimit: ProviderQuota.concurrentRunLimit.optional(),
+}).strict();
+export type OwnerProviderGrantBody = z.infer<typeof OwnerProviderGrantBodySchema>;
+const ProviderUsage = {
+  dailyRuns: z.number().int().nonnegative(),
+  activeRuns: z.number().int().nonnegative(),
+  resetsAt: z.string().datetime(),
+};
+export const SharedProviderQuotaSchema = z.object(ProviderQuota).strict();
+export type SharedProviderQuota = z.infer<typeof SharedProviderQuotaSchema>;
+export const SharedProviderUsageSchema = SharedProviderQuotaSchema.extend({
+  provider: ModelGatewayProviderSchema,
+  mode: z.literal("shared"),
+  ...ProviderUsage,
+}).strict();
+export type SharedProviderUsage = z.infer<typeof SharedProviderUsageSchema>;
+
+export const OwnerProviderUsageSchema = z.object({
+  provider: OwnerGatewayProviderSchema,
+  mode: OwnerProviderModeSchema,
+  ...ProviderQuota,
+  ...ProviderUsage,
+}).strict();
+export type OwnerProviderUsage = z.infer<typeof OwnerProviderUsageSchema>;
+
+export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "owner_subscription", "owner_api_key", "unavailable"]);
+export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;
+export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, string> = {
+  host: "Host account",
+  shared: "Team key (shared)",
+  own_sign_in: "Personal account",
+  owner_subscription: "Owner's subscription",
+  owner_api_key: "Owner's API key",
+  unavailable: "No workspace access",
+};
+export const KUBERNETES_CLI_SIGNIN_UNAVAILABLE = "In-app CLI sign-in is unavailable on Kubernetes. Ask the operator to provision an isolated provider home.";
+export const CliSignInUnavailableReasonSchema = z.literal("kubernetes_cli_signin_unavailable");
+
+export const WorkspaceProvidersSchema = z.object({
+  providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),
+});
+export type WorkspaceProvider = z.infer<typeof WorkspaceProvidersSchema>["providers"][number];
+
 /** Codex config the locked CLI always gets (sign-in and runs): no analytics, telemetry or update check, file credentials. */
 export const CODEX_CONFIG_FLAGS: readonly string[] = [
   "-c", "analytics.enabled=false", "-c", 'otel.metrics_exporter="none"',
@@ -88,5 +235,5 @@ export const ACP_PROVIDER_ARGS = {
   mistral: [],
   hermes: ["acp"],
   grok: ["--no-auto-update", "--permission-mode", "default", "agent", "stdio"],
-  antigravity: ["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp"],
+  antigravity: ["acp", "--gemini-dir=/opt/ownbot/provider-home", `--app-data-dir=${ANTIGRAVITY_ACP_DATA_DIR}`, "--disable-telemetry"],
 } as const satisfies Partial<Record<ProviderId, readonly string[]>>;

@@ -1,15 +1,16 @@
+import { readFileSync } from "node:fs";
+import { getHeapStatistics } from "node:v8";
 import { userComputerForRun, type UserComputerGateway } from "./user-computer-gateway.ts";
-import { ATTACHMENTS_MAX_COUNT, usesUserComputerScreenControl, type Attachment, type UserComputerRun } from "@ownbot/contracts";
-import { COMPUTER_SESSION_POLICY, computerTurnLane } from "@ownbot/contracts";
+import { ATTACHMENTS_MAX_COUNT, DEFAULT_MEMBER_FILE_MAX_BYTES, RunScopeSchema, usesUserComputerScreenControl, type Attachment, type RunScope, type UserComputerRun } from "@ownbot/contracts";
 import { eligibleUserComputerRun, isDirectUserComputerGroupTurn, listUserComputers, dispatchTaskContinuation, dispatchTaskNotice, dispatchTaskStart } from "@ownbot/db";
 import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/adapter-kit";
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, hasActiveBotAccess, hasSharedCliAccess, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, markInteractiveExecutionStarted, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
-import { admitRun } from "../executor/admit-run.ts";
+import { admitRun, wakeCommittedInteractiveRun } from "../executor/admit-run.ts";
 import { RunRefusedError } from "../executor/run-errors.ts";
 import { recoverWorkerLeases } from "../executor/lease-recovery.ts";
 import type { RunRegistry } from "../executor/run-registry.ts";
@@ -25,18 +26,181 @@ import { createMemorySyncHandler } from "./semantic-memory.ts";
 import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
+import { resolveProviderAccess } from "../executor/provider-access.ts";
+
+// Allow room for an attachment and its decoding and copying during startup.
+const INTERACTIVE_MEMORY_RESERVE = DEFAULT_MEMBER_FILE_MAX_BYTES * 4;
+
+function hasPhysicalMemory(): boolean {
+  const available = process.availableMemory();
+  if (available > INTERACTIVE_MEMORY_RESERVE) return true;
+  if (!process.constrainedMemory()) return false;
+  // A cgroup v2 limit counts inactive file cache that the kernel can reclaim.
+  try {
+    const group = /^0::(\/.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+    if (!group) return false;
+    const memory = readFileSync(`/sys/fs/cgroup${group === "/" ? "" : group}/memory.stat`, "utf8");
+    const inactiveFile = Number(/^inactive_file (\d+)$/m.exec(memory)?.[1] ?? 0);
+    return available + inactiveFile > INTERACTIVE_MEMORY_RESERVE;
+  } catch {
+    return false;
+  }
+}
 
 export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; host: JobWorkerHost; listen?: SubscribeRunEvents; owner?: string; shortCall?: ProviderShortCall; messagingDeliver?: BackgroundJobHandlers["messaging.deliver"]; abortMessagingForActor?: (userId: string) => void; memoryEmbedder?: MemoryEmbedder; userComputers?: UserComputerGateway; remoteSecrets?: Pick<SecretStore, "load"> }) {
   const owner = deps.owner ?? crypto.randomUUID();
   const leaseMs = 30_000;
-  let backgroundComputers = 0;
   const active = new Map<string, { userId: string; check(): Promise<void> }>();
   const previews = deps.listen ? createRunPreviewPublisher(deps.db) : undefined;
   let subscription: { unlisten(): Promise<void> } | undefined;
   let recoveryTimer: ReturnType<typeof setInterval> | undefined;
   let recovering: Promise<unknown> | undefined;
+  let stopping = false;
+  const interactive = new Map<string, Promise<void>>();
+  const reportRecoveryFailure = () => logEvent({ event: "queue.reconcile_failed" });
+
+  function hasInteractiveCapacity(): boolean {
+    if (stopping || interactive.size >= env.maxInteractiveRuns) return false;
+    const heap = getHeapStatistics();
+    return heap.heap_size_limit - heap.used_heap_size > INTERACTIVE_MEMORY_RESERVE && hasPhysicalMemory();
+  }
+
+  function wakeRun(scope: RunScope): Promise<void> {
+    const key = `${scope.threadId}:${scope.runId}`;
+    const running = interactive.get(key);
+    if (running) return running;
+    if (!hasInteractiveCapacity()) return Promise.resolve();
+    const execution = execute(scope).finally(() => interactive.delete(key));
+    interactive.set(key, execution);
+    return execution;
+  }
+
+  function receiveWake(payload: string) {
+    try {
+      const scope = RunScopeSchema.safeParse(JSON.parse(payload));
+      if (scope.success) void wakeRun(scope.data).catch(reportRecoveryFailure);
+    } catch { /* Hints are disposable. The recovery scan reads durable intents. */ }
+  }
+
   // Recovery settles runs without finishRun; their held memory changes are dropped after it.
-  const recover = () => recovering ??= recoverWorkerLeases(deps.db).then(() => discardEndedRunMemoryChanges(deps.db)).finally(() => { recovering = undefined; });
+  const recover = () => recovering ??= (async () => {
+    await recoverWorkerLeases(deps.db);
+    const stopped = await listQueuedInteractiveRuns(deps.db, { stopping: true, limit: 100 });
+    for (const scope of stopped) await settleQueuedRunStop(deps.db, scope);
+    if (hasInteractiveCapacity()) {
+      const queued = await listQueuedInteractiveRuns(deps.db, { stopping: false, limit: Math.min(100, env.maxInteractiveRuns) });
+      for (const scope of queued) {
+        if (!hasInteractiveCapacity()) break;
+        void wakeRun(scope).catch(reportRecoveryFailure);
+      }
+    }
+    await discardEndedRunMemoryChanges(deps.db);
+  })().finally(() => { recovering = undefined; });
+  async function execute(scope: RunScope, receipt?: Parameters<BackgroundJobHandlers["run.continue"]>[1]): Promise<void> {
+    const renewInterval = leaseMs / 3;
+    let renewAt = performance.now() + renewInterval;
+    const lease = await claimRunLease(deps.db, {
+      ...scope, owner, durationMs: leaseMs, receipt, maxConcurrent: receipt ? env.routines.maxConcurrent : undefined,
+      maxInteractive: receipt ? undefined : env.maxInteractiveRuns,
+    });
+    if (lease === "busy") return;
+    if (lease === "stopping") {
+      if (await settleQueuedRunStop(deps.db, scope, receipt) && receipt) await retireBackgroundJob(deps.db, receipt);
+      return;
+    }
+    if (!lease || lease === "finished") {
+      if (receipt) await retireBackgroundJob(deps.db, receipt);
+      return;
+    }
+    const intent = await loadExecutionIntent(deps.db, scope);
+    const thread = await getThreadForUser(deps.db, scope);
+    if (!intent || !thread) throw new Error("Claimed execution intent is missing");
+    if (receipt) await markRoutineExecutionStarted(deps.db, lease);
+    let checking: Promise<void> | undefined;
+    const check = () => checking ??= (async () => {
+      try {
+        const now = performance.now();
+        const renew = now >= renewAt;
+        const state = renew ? await heartbeatRunLease(deps.db, lease, leaseMs) : await readRunLease(deps.db, lease);
+        if (renew) renewAt = now + renewInterval;
+        const bot = state && await getAccessibleBot(deps.db, { userId: scope.userId, botId: thread.botId });
+        const provider = intent.bot.provider;
+        const hostOwner = bot && provider ? await getHostOwnerId(deps.db) : undefined;
+        const access = hostOwner && provider && bot && bot.provider === provider
+          ? await resolveProviderAccess(deps, scope.userId, provider, {
+            botId: bot.id, workspacePrivate: bot.memberPrivate,
+            restricted: bot.memberPrivate || bot.memberEdited || intent.bot.memberEdited,
+          })
+          : undefined;
+        if (!state || state.stopRequested || !bot || bot.archivedAt ||
+            (hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in" && access !== "owner_subscription" && access !== "owner_api_key")) {
+          deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
+        }
+      } catch {
+        // An uncertain heartbeat never grants permission to keep calling providers.
+        deps.runs.stop({ ...scope, reason: "shutdown" });
+      }
+    })().finally(() => { checking = undefined; });
+    const key = `${scope.threadId}:${scope.runId}`;
+    active.set(key, { userId: scope.userId, check });
+    const timer = setInterval(() => { void check(); }, receipt ? 500 : 5_000);
+    timer.unref();
+    const titleThread = createThreadTitler({
+      db: deps.db, runtime: deps.runtime, shortCall: deps.shortCall,
+      verify: () => withCompletedRunFence(deps.db, lease, async () => {}),
+      writeUsage: (record) => withCompletedRunFence(deps.db, lease, (tx) => insertUsageRecord(tx, record), { accountForCompletedCall: true }),
+      writeTitle: (job, title) => withCompletedRunFence(deps.db, lease, (tx) => setGeneratedTitle(tx, { userId: job.userId, threadId: job.threadId, title })),
+    });
+    const computerScope = { ...scope, botId: thread.botId };
+    let screenComputerId: string | undefined;
+    try {
+      const desktop = deps.userComputers && !intent.taskReports?.notice && await eligibleUserComputerRun(deps.db, computerScope, true)
+        ? await listUserComputers(deps.db, scope.userId) : [];
+      const computer = desktop.find((device) => device.connected) ?? desktop[0];
+      const computerGateway = deps.userComputers;
+      const gateway = computer && computerGateway && userComputerForRun(computerGateway, computerScope, intent,
+        Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope));
+      const userComputer = computer && gateway ? {
+        id: computer.id,
+        connected: computer.connected,
+        systemInfo: computer.systemInfo,
+        gateway: {
+          ...gateway,
+          request: ((id, request, signal, input) => {
+            if (usesUserComputerScreenControl(request) || request.type === "screen.capture") screenComputerId = id;
+            return gateway.request(id, request, signal, input);
+          }) satisfies typeof gateway.request,
+        },
+      } : undefined;
+      if (!receipt) await markInteractiveExecutionStarted(deps.db, lease);
+      const running = startClaimedRun({
+        ...deps, lease, titleThread, userComputer, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
+        ...(previews ? { publishPreview: previews.publish } : {}),
+        eventPipeline: { checkpointMs: 25, batchMaxBytes: 65_536, batchMaxFrames: 512, ...deps.eventPipeline },
+      }, {
+        actorId: scope.userId, thread, runId: scope.runId, bot: intent.bot, userMessages: intent.userMessages,
+        initiator: intent.initiator, botMessage: intent.botMessage, thinkingLevel: intent.thinkingLevel, untrustedPayload: intent.untrustedPayload,
+        continuesRoutine: intent.continuesRoutine, backgroundWork: intent.backgroundWork, admitted: intent.admitted, resume: intent.resume,
+        compactContext: intent.compactContext, webChat: intent.webChat, personalProvider: intent.bot.personalProvider,
+        taskReports: intent.taskReports,
+        vaultResult: intent.vaultResult,
+        surfaceAction: intent.surfaceAction,
+      }, intent.resumed, intent.remote);
+      if (!receipt) void check();
+      await running;
+    } finally {
+      clearInterval(timer); active.delete(key);
+      if (screenComputerId && deps.userComputers) {
+        try {
+          for await (const _ of deps.userComputers.request(computerScope, screenComputerId, { type: "screen.end" }, AbortSignal.timeout(5_000))) {
+            // Drain the desktop cleanup response.
+          }
+        } catch { /* The API also monitors run eligibility. */ }
+      }
+      await checking;
+    }
+    if (receipt) await retireBackgroundJob(deps.db, receipt);
+  }
   const admitTask: Parameters<typeof dispatchTaskStart>[3] = async (tx, { bot, thread, userMessages, initiator, runId }) => {
     try {
       await admitRun(tx, {
@@ -65,104 +229,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     }),
     "task.start": (scope, receipt) => dispatchTaskStart(deps.db, scope, receipt, admitTask),
     "task.continue": (scope, receipt) => dispatchTaskContinuation(deps.db, scope, receipt, admitTask),
-    "run.continue": async (scope, receipt) => {
-      const queuedIntent = deps.cliSandbox ? await loadExecutionIntent(deps.db, scope) : undefined;
-      const mayWait = queuedIntent?.bot.runtimeKind === "cli" &&
-        COMPUTER_SESSION_POLICY[computerTurnLane(queuedIntent)].waitMs === Infinity;
-      // The worker host supplies one additional slot when computers are enabled.
-      // Keep it available by reoffering excess background work before claiming its run lease.
-      const deferForComputer = mayWait && backgroundComputers >= env.routines.maxConcurrent;
-      const reserved = mayWait && !deferForComputer;
-      if (reserved) backgroundComputers += 1;
-      try {
-        const renewInterval = leaseMs / 3;
-        let renewAt = performance.now() + renewInterval;
-        const lease = await claimRunLease(deps.db, { ...scope, owner, durationMs: leaseMs, receipt, maxConcurrent: env.routines.maxConcurrent, deferForComputer });
-        if (lease === "busy") return;
-        if (lease === "stopping") {
-          if (await settleQueuedRunStop(deps.db, scope, receipt)) await retireBackgroundJob(deps.db, receipt);
-          return;
-        }
-        if (!lease || lease === "finished") { await retireBackgroundJob(deps.db, receipt); return; }
-        const intent = queuedIntent ?? await loadExecutionIntent(deps.db, scope);
-        const thread = await getThreadForUser(deps.db, scope);
-        if (!intent || !thread) throw new Error("Claimed execution intent is missing");
-        await markRoutineExecutionStarted(deps.db, lease);
-        let checking: Promise<void> | undefined;
-        const check = () => checking ??= (async () => {
-          try {
-            const now = performance.now();
-            const renew = now >= renewAt;
-            const state = renew ? await heartbeatRunLease(deps.db, lease, leaseMs) : await readRunLease(deps.db, lease);
-            if (renew) renewAt = now + renewInterval;
-            const access = state && await hasActiveBotAccess(deps.db, { ...scope, botId: thread.botId });
-            const hostOwner = access && intent.bot.provider ? await getHostOwnerId(deps.db) : undefined;
-            const sharedCli = !hostOwner || hostOwner === scope.userId || await hasSharedCliAccess(deps.db, { ...scope, botId: thread.botId });
-            if (!state || state.stopRequested || !access || !sharedCli) deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
-          } catch {
-            // An uncertain heartbeat never grants permission to keep calling providers.
-            deps.runs.stop({ ...scope, reason: "shutdown" });
-          }
-        })().finally(() => { checking = undefined; });
-        const key = `${scope.threadId}:${scope.runId}`;
-        active.set(key, { userId: scope.userId, check });
-        const timer = setInterval(() => { void check(); }, 500);
-        const titleThread = createThreadTitler({
-          db: deps.db, runtime: deps.runtime, shortCall: deps.shortCall,
-          verify: () => withCompletedRunFence(deps.db, lease, async () => {}),
-          writeUsage: (record) => withCompletedRunFence(deps.db, lease, (tx) => insertUsageRecord(tx, record), { accountForCompletedCall: true }),
-          writeTitle: (job, title) => withCompletedRunFence(deps.db, lease, (tx) => setGeneratedTitle(tx, { userId: job.userId, threadId: job.threadId, title })),
-        });
-        const computerScope = { ...scope, botId: thread.botId };
-        let screenComputerId: string | undefined;
-        try {
-          const desktop = deps.userComputers && !intent.taskReports?.notice && await eligibleUserComputerRun(deps.db, computerScope, true)
-            ? await listUserComputers(deps.db, scope.userId) : [];
-          const computer = desktop.find((device) => device.connected) ?? desktop[0];
-          const computerGateway = deps.userComputers;
-          const gateway = computer && computerGateway && userComputerForRun(computerGateway, computerScope, intent,
-            Boolean(intent.backgroundWork) && await isDirectUserComputerGroupTurn(deps.db, computerScope));
-          const userComputer = computer && gateway ? {
-            id: computer.id,
-            connected: computer.connected,
-            systemInfo: computer.systemInfo,
-            gateway: {
-              ...gateway,
-              request: ((id, request, signal, input) => {
-                if (usesUserComputerScreenControl(request) || request.type === "screen.capture") screenComputerId = id;
-                return gateway.request(id, request, signal, input);
-              }) satisfies typeof gateway.request,
-            },
-          } : undefined;
-          await startClaimedRun({
-            ...deps, lease, titleThread, userComputer, semanticMemoryEnabled: deps.memoryEmbedder !== undefined,
-            ...(previews ? { publishPreview: previews.publish } : {}),
-            eventPipeline: { checkpointMs: 25, batchMaxBytes: 65_536, batchMaxFrames: 512, ...deps.eventPipeline },
-          }, {
-            actorId: scope.userId, thread, runId: scope.runId, bot: intent.bot, userMessages: intent.userMessages,
-            initiator: intent.initiator, botMessage: intent.botMessage, thinkingLevel: intent.thinkingLevel, untrustedPayload: intent.untrustedPayload,
-            continuesRoutine: intent.continuesRoutine, backgroundWork: intent.backgroundWork, admitted: intent.admitted, resume: intent.resume,
-            compactContext: intent.compactContext, webChat: intent.webChat,
-            taskReports: intent.taskReports,
-            vaultResult: intent.vaultResult,
-            surfaceAction: intent.surfaceAction,
-          }, intent.resumed, intent.remote);
-        } finally {
-          clearInterval(timer); active.delete(key);
-          if (screenComputerId && deps.userComputers) {
-            try {
-              for await (const _ of deps.userComputers.request(computerScope, screenComputerId, { type: "screen.end" }, AbortSignal.timeout(5_000))) {
-                // Drain the desktop cleanup response.
-              }
-            } catch { /* The API also monitors run eligibility. */ }
-          }
-          await checking;
-        }
-        await retireBackgroundJob(deps.db, receipt);
-      } finally {
-        if (reserved) backgroundComputers -= 1;
-      }
-    },
+    "run.continue": execute,
     "routine.recover": (scope, receipt) => recoverRoutine(deps.db, scope, receipt, nextRoutineRun),
     "routine.wakeup": async (scope, receipt) => {
       const input = { ...scope, scheduledFor: new Date(scope.scheduledFor) };
@@ -173,16 +240,21 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     },
     "messaging.deliver": deps.messagingDeliver ?? (async () => { throw new Error("Messaging delivery is not enabled"); }),
     "bot.reply": (scope, receipt) => relayBotReply(deps.db, scope, receipt),
-    "chat.queue": (scope, receipt) => dispatchChatQueue(deps.db, scope, receipt, async (tx, { bot, thread, messages }) => {
+    "chat.queue": async (scope, receipt) => {
       const runId = crypto.randomUUID();
-      try {
-        await admitRun(tx, { actorId: scope.userId, bot, thread, runId, userMessages: messages, webChat: true }, { fromChatQueue: true });
-        return runId;
-      } catch (error) {
-        if (error instanceof ThreadBusyError || error instanceof RunRefusedError) return undefined;
-        throw error;
-      }
-    }),
+      let interactive = false;
+      await dispatchChatQueue(deps.db, scope, receipt, async (tx, { bot, thread, messages }) => {
+        try {
+          interactive = await admitRun(tx, { actorId: scope.userId, bot, thread, runId, userMessages: messages, webChat: true },
+            { fromChatQueue: true, interactive: true });
+          return runId;
+        } catch (error) {
+          if (error instanceof ThreadBusyError || error instanceof RunRefusedError) return undefined;
+          throw error;
+        }
+      });
+      if (interactive) wakeCommittedInteractiveRun(deps.db, { ...scope, runId });
+    },
     "bot.delivery": (scope, receipt) => dispatchBotDelivery(deps.db, scope, receipt, async (tx, delivery) => {
       const runId = crypto.randomUUID();
       const { bot, thread, messages } = delivery;
@@ -230,7 +302,7 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     "teach.expire": (scope, receipt) => expireTeachSession(deps.db, scope, receipt),
   };
   return {
-    handlers,
+    handlers, wakeRun,
     async userComputerForRun(scope: UserComputerRun) {
       const intent = await loadExecutionIntent(deps.db, scope);
       return deps.userComputers && intent ? userComputerForRun(deps.userComputers, scope, intent) : undefined;
@@ -240,20 +312,44 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
         deps.abortMessagingForActor?.(userId);
         for (const run of active.values()) if (run.userId === userId) void run.check();
       }).catch(() => undefined);
-      const stops = await deps.listen?.("ownbot_stop", (key) => { void active.get(key)?.check(); });
+      const stops = await deps.listen?.(RUN_STOP_CHANNEL, (key) => { void active.get(key)?.check(); });
       const steers = await deps.listen?.(RUN_STEER_CHANNEL, (threadId) => { deps.runs.steer(threadId); });
       const replay = deps.listen && await previews?.receiveRequests(deps.listen, (scope) => deps.runs.latestPreviews(scope)).catch(() => {
         logEvent({ event: "run.preview_subscription_failed" });
       });
-      subscription = { async unlisten() { await Promise.all([stops?.unlisten(), steers?.unlisten(), replay?.unlisten(), revocations?.unlisten()]); } };
+      const wakes = await deps.listen?.(INTERACTIVE_RUN_CHANNEL, receiveWake).catch(() => { reportRecoveryFailure(); return undefined; });
+      subscription = { async unlisten() { await Promise.all([stops?.unlisten(), steers?.unlisten(), replay?.unlisten(), revocations?.unlisten(), wakes?.unlisten()]); } };
       await recover();
       if (deps.memoryEmbedder) await stageMissingBotMemoryEmbeddings(deps.db, deps.memoryEmbedder);
       await deps.host.start(handlers);
-      recoveryTimer = setInterval(() => { void recover().catch(() => logEvent({ event: "queue.reconcile_failed" })); }, 5000);
+      recoveryTimer = setInterval(() => { void recover().catch(reportRecoveryFailure); }, 5_000);
     },
-    async stop() {
+    async stop(drain = false) {
+      stopping = true;
       if (recoveryTimer) clearInterval(recoveryTimer);
-      await deps.runs.shutdown(env.runLimits.shutdownGraceMs);
+      if (drain) {
+        try {
+          const [host] = await Promise.allSettled([deps.host.stop(), ...interactive.values()]);
+          if (host?.status === "rejected") throw host.reason;
+        } finally {
+          await recovering;
+          await subscription?.unlisten();
+        }
+        return;
+      }
+      const graceMs = env.runLimits.shutdownGraceMs;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.all([
+          deps.runs.shutdown(graceMs),
+          Promise.race([
+            Promise.allSettled(interactive.values()),
+            new Promise<void>((resolve) => { timer = setTimeout(resolve, graceMs); }),
+          ]),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       try { await deps.host.stop(); }
       finally { await recovering; await subscription?.unlisten(); }
     },

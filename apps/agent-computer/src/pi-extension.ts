@@ -8,6 +8,7 @@
 // - registers the key-only providers that run on Pi (OWNBOT_PI_PROVIDER, key in OWNBOT_PI_KEY).
 // The variables are removed from the environment before a tool can start a process.
 
+import { INCEPTION_MODELS } from "../../../packages/contracts/src/providers.ts";
 import { OWNBOT_TOOL_NAMESPACES } from "../../../packages/contracts/src/tool-catalog.ts";
 
 export const PERMISSION_TITLE = "ownbot.permission";
@@ -31,11 +32,6 @@ function settings(): Settings {
   return scope[slot];
 }
 
-const inceptionModel = (id: string, name: string, contextWindow: number, maxTokens: number) => ({
-  id, name, reasoning: true, input: ["text"], contextWindow, maxTokens,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-});
-
 // Pi's extension API has no types in this image: the calls below are the documented ones
 // (Pi v1.1.0, docs/extensions.md: registerMcpServer, registerProvider, on("tool_call")).
 export default function ownbot(pi: any): void {
@@ -51,7 +47,7 @@ export default function ownbot(pi: any): void {
       // Inception serves Mercury over OpenAI chat completions; Pi has no built-in provider for it.
       pi.registerProvider("inception", {
         baseUrl: "https://api.inceptionlabs.ai/v1", api: "openai-completions", apiKey,
-        models: [inceptionModel("mercury-3", "Mercury 3", 1_000_000, 131_072), inceptionModel("mercury-2", "Mercury 2", 128_000, 50_000)],
+        models: INCEPTION_MODELS,
       });
     } else if (provider === "deepseek" || provider === "openrouter") {
       // Pi's built-in provider with the key only: its models and endpoint stay Pi's.

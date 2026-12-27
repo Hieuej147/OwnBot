@@ -127,11 +127,21 @@ const PROVIDER: ReadonlyMap<string, RunErrorDescription> = new Map([
   [PROVIDER_RUN_ERROR_MESSAGES.computerDisconnected, {
     kind: "network", title: "Bot computer disconnected", hint: "Try again.",
   }],
+  [PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired, {
+    kind: "unavailable", title: "Provider tools not allowed",
+    hint: "This provider can only use its own tools. Ask the host owner to turn on Native tools for members in Settings → Providers; runs that need approval for each call cannot use it.",
+  }],
   [PROVIDER_RUN_ERROR_MESSAGES.other, {
     kind: "unavailable", title: "Provider failed",
     hint: "The bot's CLI provider could not finish. Try again; details are in the server log.",
   }],
 ] satisfies [string, RunErrorDescription][]);
+
+/** The bot's provider account is no longer available to this person, for example a withdrawn owner grant. */
+const PROVIDER_ACCESS_LOST: RunErrorDescription = {
+  kind: "unavailable", title: "Provider no longer available",
+  hint: "This bot can no longer use its provider account. If the host owner shared their account, they stopped sharing it. Ask them, or connect your own account in Settings → Providers.",
+};
 
 const FALLBACK: RunErrorDescription = { kind: "unknown", title: "Something went wrong", hint: "The run failed. Try again." };
 
@@ -159,6 +169,7 @@ export function describeRunError(message: string | undefined): RunErrorDescripti
   if (message === SANDBOX_BUSY_RUN_ERROR_MESSAGE) return {
     kind: "unavailable", title: "This bot is busy with other work.", hint: "Try again in a moment.",
   };
+  if (message === PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable || /\bprovider_unavailable\b/.test(message)) return PROVIDER_ACCESS_LOST;
   const provider = PROVIDER.get(message);
   if (provider) return provider;
   return RULES.find((rule) => rule.test.test(message))?.description ?? FALLBACK;

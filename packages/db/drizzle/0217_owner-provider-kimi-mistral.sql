@@ -1,0 +1,2 @@
+ALTER TABLE "owner_provider_grants" DROP CONSTRAINT "owner_provider_grant_provider";--> statement-breakpoint
+ALTER TABLE "owner_provider_grants" ADD CONSTRAINT "owner_provider_grant_provider" CHECK ("owner_provider_grants"."provider" in ('claude', 'codex', 'kimi', 'mistral'));

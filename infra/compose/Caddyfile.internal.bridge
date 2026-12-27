@@ -1,0 +1,12 @@
+http://:8080 {
+	@desktop path /internal/computers/request
+	handle @desktop {
+		reverse_proxy {
+			import api_upstream 3000
+			flush_interval 10ms
+		}
+	}
+	handle {
+		respond 404
+	}
+}

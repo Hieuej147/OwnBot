@@ -16,6 +16,8 @@ events.ts
 interrupts.ts
 mcp.ts
 message-content.ts
+network-address.node.ts
+personal-providers.ts
 policy.ts
 provider-settings.ts
 providers.ts
@@ -32,7 +34,7 @@ secrets.ts
 skill-learning.ts
 skills.ts
 step-label.ts
-tasks.ts
 teach-task.ts
 tool-catalog.ts
 user-computer.ts
+visual-media.ts

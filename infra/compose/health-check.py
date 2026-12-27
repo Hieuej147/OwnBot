@@ -70,11 +70,13 @@ def service_failures():
             if one_off.lower() != "true":
                 services.setdefault(service, []).append((container, state, status))
         failures = [
-            f"{service} has no healthy running container."
+            f"{service} has missing or unhealthy replicas."
             for service in ("postgres", "api", "worker", "supervisor")
-            if (service != "supervisor" or service in services) and not any(
-                state == "running" and "(healthy)" in status
-                for _, state, status in services.get(service, [])
+            if (service != "supervisor" or service in services) and (
+                not services.get(service) or not all(
+                    state == "running" and "(healthy)" in status
+                    for _, state, status in services[service]
+                )
             )
         ]
         caddy = next((container for container, state, _ in services.get("caddy", []) if state == "running"), "")

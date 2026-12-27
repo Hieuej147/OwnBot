@@ -43,13 +43,19 @@ struct ruleset_attr {
 
 /* The image account and COMMAND_ENV both use /workspace as their home. */
 static const char workspace[] = "/workspace";
+static const char terminal_sockets[] = "/run/ownbot-terminal";
 static const char *const private_paths[] = {
     "/opt/ownbot/provider-home", /* Private login, API key and Team CLI state. */
     "/opt/ownbot/team-login", /* Team provider credentials. */
     "/var/lib/ownbot-desktop", /* Browser profile and private desktop state. */
+    terminal_sockets, /* Sockets of servers the owner's Terminal starts (tmux): its own only. */
 };
 static const char usage[] =
-    "usage: ownbot-jail --probe | [--script-fd] [--write DIR]... [--read DIR]... -- PROGRAM [ARGS...]";
+    "usage: ownbot-jail --probe | [--terminal] [--script-fd] [--write DIR]... [--read DIR]... -- PROGRAM [ARGS...]";
+
+/* The owner's Terminal reaches its own tmux sockets and keeps the daemons it starts. A nested jail
+ * cannot widen access: Landlock only narrows, and a namespace sees the outer jail's masks. */
+static bool terminal_mode;
 
 static _Noreturn void fail(const char *reason)
 {
@@ -103,7 +109,7 @@ static void allow_path(int ruleset, const char *path, uint64_t access, int flags
             fail("allowlist overlaps a protected path");
         if (!S_ISDIR(st.st_mode))
             access &= LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE |
-                      LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE;
+                      LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE | LANDLOCK_ACCESS_FS_IOCTL_DEV;
         add_rule(ruleset, path_fd, access);
     }
     close(path_fd);
@@ -171,9 +177,24 @@ static void apply_landlock(long abi, int options, int program, char **argv)
     allow_path(ruleset, "/dev/null", write, 0, false);
     allow_path(ruleset, "/dev/urandom", read_exec, 0, false);
     allow_path(ruleset, "/dev/zero", read_exec, 0, false);
-    allow_path(ruleset, "/dev/tty", read_exec, 0, true);
-
     allow_path(ruleset, "/dev/shm", write, O_DIRECTORY, true);
+
+    /* tmux needs the PTY master and slave. Landlock cannot give a command a private devpts,
+     * so a command can also open the owner's jailed Terminal's PTY. */
+    const uint64_t tty = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+                         (attr.handled_access_fs & LANDLOCK_ACCESS_FS_IOCTL_DEV);
+    allow_path(ruleset, "/dev/ptmx", tty, 0, false);
+    allow_path(ruleset, "/dev/pts", tty | LANDLOCK_ACCESS_FS_READ_DIR, O_DIRECTORY, false);
+    allow_path(ruleset, "/dev/tty", tty, 0, true);
+
+    if (terminal_mode) {
+        /* A protected path for every other command, so allow_path would refuse it. */
+        int sockets = open(terminal_sockets, O_PATH | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (sockets < 0)
+            fail("could not open the Terminal socket directory");
+        add_rule(ruleset, sockets, write);
+        close(sockets);
+    }
     /* Landlock denies ptrace-mode access (environ, mem, fd, root) to processes outside the domain. */
     allow_path(ruleset, "/proc", read_only, O_DIRECTORY, false);
     allow_path(ruleset, "/sys", read_only, O_DIRECTORY, true);
@@ -232,6 +253,8 @@ static bool mask_private_mounts(void)
     const unsigned long flags = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC;
     for (size_t i = 0; i < sizeof(private_paths) / sizeof(private_paths[0]); i++) {
         struct stat st;
+        if (terminal_mode && private_paths[i] == terminal_sockets)
+            continue;
         if (beneath(cwd, private_paths[i]) && chdir(workspace) < 0)
             return false;
         if (lstat(private_paths[i], &st) < 0) {
@@ -242,6 +265,13 @@ static bool mask_private_mounts(void)
         if (!S_ISDIR(st.st_mode) || mount("tmpfs", private_paths[i], "tmpfs", flags, "mode=0555,size=4k") < 0)
             return false;
     }
+    /* A private devpts instance: the command gets its own terminals (tmux) and cannot open the
+     * owner's Terminal or any other pseudo-terminal of the computer. */
+    struct stat ptmx;
+    if (mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620") < 0 ||
+        lstat("/dev/ptmx", &ptmx) < 0 ||
+        (!S_ISLNK(ptmx.st_mode) && mount("/dev/pts/ptmx", "/dev/ptmx", NULL, MS_BIND, NULL) < 0))
+        return false;
     return mount("proc", "/proc", "proc", flags, NULL) == 0;
 }
 
@@ -260,6 +290,18 @@ static bool drop_namespace_caps(void)
     struct __user_cap_header_struct header = { .version = _LINUX_CAPABILITY_VERSION_3 };
     struct __user_cap_data_struct empty[_LINUX_CAPABILITY_U32S_3] = { 0 };
     return syscall(SYS_capset, &header, empty) == 0;
+}
+
+/* The Terminal ends for its viewer once only the shell's daemons hold it. The jail's own processes
+ * outlive the shell to keep those daemons, so they let go of the terminal. */
+static bool release_terminal(void)
+{
+    int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (null < 0)
+        return false;
+    bool released = dup2(null, 0) == 0 && dup2(null, 1) == 1 && dup2(null, 2) == 2;
+    close(null);
+    return released;
 }
 
 static const int relayed_signals[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM };
@@ -311,6 +353,8 @@ static int namespace_init(void *data)
     pid_t child = setup->command ? fork() : 0;
     if (child < 0)
         return 126;
+    if (child > 0 && terminal_mode && !release_terminal())
+        return 126;
     if (child == 0) {
         // A dead launcher leaves no pipe reader, including if it died before PDEATHSIG was set.
         if (write(setup->pipe[1], "1", 1) != 1)
@@ -328,7 +372,11 @@ static int namespace_init(void *data)
     close(setup->pipe[1]);
     relay_pid = child;
     sigprocmask(SIG_SETMASK, &setup->signal_mask, NULL);
-    return wait_for(child, true);
+    int status = wait_for(child, true);
+    /* Daemons the owner starts (tmux new -d) end with this namespace, so wait for them too. */
+    while (terminal_mode && (waitpid(-1, NULL, 0) >= 0 || errno == EINTR))
+        continue;
+    return status;
 }
 
 /* The launcher stays outside the new namespaces so even a partial setup can be discarded. */
@@ -359,6 +407,8 @@ static bool try_namespace(char **command, bool script_fd)
         sigprocmask(SIG_SETMASK, &setup.signal_mask, NULL);
         char ready;
         configured = read(setup.pipe[0], &ready, 1) == 1;
+        if (configured && command && terminal_mode && !release_terminal())
+            kill(init, SIGKILL);
         int status = wait_for(init, false);
         if (configured && command)
             exit(status);
@@ -377,8 +427,10 @@ static bool try_namespace(char **command, bool script_fd)
 int main(int argc, char **argv)
 {
     bool probe = argc == 2 && strcmp(argv[1], "--probe") == 0;
-    bool script_fd = argc > 1 && strcmp(argv[1], "--script-fd") == 0;
-    int options = script_fd ? 2 : 1;
+    terminal_mode = argc > 1 && strcmp(argv[1], "--terminal") == 0;
+    int options = terminal_mode ? 2 : 1;
+    bool script_fd = argc > options && strcmp(argv[options], "--script-fd") == 0;
+    options += script_fd;
     int program = options;
     if (!probe) {
         while (program < argc && strcmp(argv[program], "--") != 0) {
@@ -400,7 +452,9 @@ int main(int argc, char **argv)
         }
         fail("could not set no_new_privs");
     }
-    long abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+    const char *jail = getenv("SANDBOX_SHELL_JAIL");
+    long abi = jail && strcmp(jail, "namespace") == 0 ? -1 :
+        syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
     if (probe) {
         puts(abi >= 1 ? "landlock" : try_namespace(NULL, false) ? "namespace" : "none");
         return 0;

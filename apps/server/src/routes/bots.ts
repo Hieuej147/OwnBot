@@ -65,11 +65,7 @@ export function botRoutes(service: BotService, templates: BotTemplateService): H
   });
   app.delete("/:id", async (c) => {
     const id = botId(c.req.param("id"));
-    if (c.get("hostMember")) {
-      await service.get(c.get("actorId"), id, true);
-      requireAdmin(c);
-    }
-    await service.archive(c.get("actorId"), id);
+    await service.archive(c.get("actorId"), id, c.get("hostMember"));
     return c.body(null, 204);
   });
   return app;

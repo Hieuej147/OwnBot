@@ -1,19 +1,27 @@
+import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
-import { chatBranch, chatBranchHead, chatSiblingVersions, contextMarkersByMessage, providerRetryLabel, subscribeProviderRetry, taskReportsByMessage, type toThreadMessages } from "@ownbot/client-core";
+import {
+  chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, contextMarkersByMessage, createRunStatusClock,
+  providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, subscribeRunCompletion, taskReportsByMessage, type toThreadMessages,
+} from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type ComponentProps, type Ref } from "react";
-import { AccessibilityInfo, FlatList, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
+  type ComponentProps, type ReactNode, type Ref } from "react";
+import { AccessibilityInfo, FlatList, Platform, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
+import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
 import { createMessageJump } from "../../lib/chat/message-jump";
 import { useWorkerWaitingNotice } from "../../lib/chat/use-worker-status";
 import { Button } from "../shared/button";
 import { ContextMarkers, ContextResetDivider, useEarlierMessages } from "./chat-context-timeline";
 import { createFramedStore } from "../../lib/chat/framed-store";
 import { createViewport } from "../../lib/chat/viewport";
-import { awaitingOutput, projectTranscript, sameList, type TranscriptRow } from "../../lib/chat/transcript-parts";
+import { projectTranscript, sameList, sameTranscriptParts, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
+import { RunErrorNotice, Thinking } from "./run-status-line";
+import { ToolViewport, useToolVisibility } from "../../lib/chat/tool-visibility";
+import { BotAvatar } from "../shared/bot-avatar";
 import { Skeleton } from "../shared/skeleton";
 import { ChatTaskReports } from "../tasks/chat-task-card";
 
@@ -35,10 +43,13 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
   return undefined;
 }
 
-export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, ref }: {
+export const Transcript = memo(function Transcript({ thread, threadId, runId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, taskFailure, bot, ref }: {
   thread: ThreadRuntime;
+  /** The bot shown beside run status; undefined until the bot list loads. */
+  bot?: ComponentProps<typeof BotAvatar>["bot"] | undefined;
   threadId: string;
+  runId: string | undefined;
   delivery: BotMailboxEntry | undefined;
   loading: boolean;
   history: ThreadHistoryResponse | undefined;
@@ -48,20 +59,45 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   targetMessage: string | undefined;
   branchSelection: string | undefined;
   onSelectVersion: (id: string) => void;
+  onApproval?: ((id: string) => void) | undefined;
+  stopped?: string | undefined;
+  taskFailure?: ReactNode;
+  waitingApproval?: boolean | undefined;
   ref: Ref<TranscriptHandle>;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
   readSeq: number | undefined;
   onVisibleSeq: (seq: number | undefined) => void;
 }) {
+  const interrupts = useAgUiInterrupts();
   const store = useMemo(() => createFramedStore(() => thread.getState().messages, thread.subscribe, scheduleFrame), [thread]);
   const messages = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const running = useSyncExternalStore(thread.subscribe, () => thread.getState().isRunning);
   const retry = useSyncExternalStore(subscribeProviderRetry, () => running ? providerRetryLabel(threadId) : undefined);
-  const beforeOutput = awaitingOutput(messages);
-  const waitingNotice = useWorkerWaitingNotice(running && !retry && !delivery && beforeOutput &&
+  const waitingForInput = waitingApproval || interrupts.length > 0;
+  const activity = useMemo(() => runActivityParts(messages, running, waitingForInput), [messages, running, waitingForInput]);
+  const waitingNotice = useWorkerWaitingNotice(running && !retry && !delivery && !activity.hasParts && !activity.waiting &&
     messages.some(({ role }) => role === "user"), request, foreground);
-  const thinking = running && (retry || beforeOutput);
+  const [clock] = useState(createRunStatusClock);
+  const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot);
+  useLayoutEffect(() => () => clock.reset(), [clock]);
+  useLayoutEffect(() => clock.update(running, threadId, activity.text), [activity.text, clock, running, threadId]);
+  const { container, measure, register, toolInView } = useToolVisibility(activity.active?.toolCallId);
+  const toolViewport = useMemo(() => ({ register, measure }), [register, measure]);
+  const completed = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion(threadId));
+  const source = history?.activeRun && history.activeRun.runId === runId ? history.activeRun.source : undefined;
+  const showTaskFailure = !!taskFailure && !running && !completed?.playing;
+  const failed = !!stopped || showTaskFailure;
+  const status = failed || completed?.playing || (!completed && running && startedAt !== undefined) ? runStatus(activity, {
+    retry, streaming, workerNotice: waitingNotice, toolInView,
+    source: history?.routineThread ? "routine" : source,
+    outcome: failed ? "failed" : completed ? "completed" : undefined,
+  }) : undefined;
+  const statusLabel = status?.label;
+  const visibleStatus = status?.motion === "failed" ? undefined : status;
+  useEffect(() => {
+    if (Platform.OS === "ios" && statusLabel) AccessibilityInfo.announceForAccessibilityWithOptions(statusLabel, { queue: true });
+  }, [statusLabel]);
   const versionEntries = repository?.messages;
   const versions = useMemo(() => chatSiblingVersions(versionEntries ?? []), [versionEntries]);
   const alternate = useMemo(() => !running && branchSelection && versionEntries
@@ -80,16 +116,13 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   const missingTarget = !!targetMessage && !!history && !targetInCurrent && !loading && !earlier.loading && !earlier.error &&
     (!history.reset || earlier.checked) && !earlier.foundTarget;
   const previous = useRef<ReadonlyMap<string, TranscriptRow>>(new Map());
-  const project = useCallback((branch: readonly ThreadMessage[]) => projectTranscript(branch)
-    .filter(({ message, surfaces, steps, attachments, plan, tasks }) => message.role !== "system" &&
-      (plan || surfaces.length > 0 || steps.length > 0 || attachments.length > 0 || tasks.length > 0 ||
-        message.content.some((part) => part.type === "text" && part.text))).map((row) => {
+  const project = useCallback((branch: readonly ThreadMessage[]) => projectTranscript(branch, threadId, interrupts)
+    .filter(({ message, surfaces, parts, attachments, plan }) => message.role !== "system" &&
+      (plan || surfaces.length > 0 || parts.length > 0 || attachments.length > 0)).map((row) => {
       const old = previous.current.get(row.message.id);
-      return old?.message === row.message && sameList(old.steps, row.steps) && sameList(old.surfaces, row.surfaces)
-        && sameList(old.attachments, row.attachments) && old.plan === row.plan
-        && old.tasks.length === row.tasks.length && old.tasks.every((task, index) =>
-          task.id === row.tasks[index]?.id && task.callId === row.tasks[index]?.callId) ? old : row;
-    }), []);
+      return old?.message === row.message && sameTranscriptParts(old.parts, row.parts) && sameList(old.surfaces, row.surfaces) &&
+        sameList(old.attachments, row.attachments) && old.plan === row.plan ? old : row;
+    }), [threadId, interrupts]);
   const currentRows = useMemo(() => project(current), [current, project]);
   const earlierRows = useMemo(() => project(earlier.messages), [earlier.messages, project]);
   const currentAnchors = useMemo(() => currentRows.map(({ message }) => message), [currentRows]);
@@ -150,13 +183,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     if (sent !== lastSent.current && !jumpHold.holding()) list.current?.scrollToOffset({ offset: 0, animated: false });
     lastSent.current = sent;
   }, [jumpHold, sent]);
-  const [reduceMotion, setReduceMotion] = useState(true);
-  useEffect(() => {
-    let active = true;
-    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
-    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => { if (active) setReduceMotion(reduced); }).catch(() => undefined);
-    return () => { active = false; listener.remove(); };
-  }, []);
+  const reduceMotion = useReducedMotion();
   const forms = useMemo(() => new Map<string, SurfaceForm>(), [threadId]);
   const viewport = useMemo(createViewport, []);
   const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -187,7 +214,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     const isEarlier = earlierIds.has(id);
     const version = !isEarlier && !running && versions.get(id);
     return <View className={targetMessage === id ? "rounded-xl bg-muted px-1" : undefined}>
-      <MessageRow row={item} historical={isEarlier || !!branchSelection} forms={forms} viewport={viewport} threadId={threadId} reduceMotion={reduceMotion} />
+      <MessageRow row={item} historical={isEarlier || !!branchSelection} forms={forms} viewport={viewport} threadId={threadId} reduceMotion={reduceMotion} interrupts={interrupts} onApproval={onApproval} />
       {version && <View className="my-1 flex-row flex-wrap items-center gap-2">
         <Button label="Previous" accessibilityLabel="Previous version" testID={`version-previous-${id}`} secondary
           disabled={!version.previous} onPress={() => { if (version.previous) onSelectVersion(version.previous); }} />
@@ -198,29 +225,30 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
       <ContextMarkers markers={(isEarlier ? earlierMarkers : markers).get(id)} />
       <ChatTaskReports reports={(isEarlier ? earlierReports : reports).get(id)} />
     </View>;
-  }, [branchSelection, earlier, earlierIds, earlierMarkers, earlierReports, forms, history?.reset, markers, onSelectVersion, reduceMotion, reports, running, targetMessage, threadId, versions, viewport]);
-  return <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
-    data={data} renderItem={renderMessage} keyExtractor={messageKey} CellRendererComponent={Cell} inverted windowSize={9}
-    viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
-    onLayout={({ nativeEvent }) => { jumpMetrics.current.viewport = nativeEvent.layout.height; followJump(); }}
-    onContentSizeChange={(_width, height) => { jumpMetrics.current.content = height; followJump(); }}
-    scrollEventThrottle={16} onScroll={({ nativeEvent }) => { jumpMetrics.current.offset = nativeEvent.contentOffset.y; followJump(); }}
-    onScrollBeginDrag={jumpHold.release}
-    maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
-    ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
-    ListEmptyComponent={loading && !delivery && !thinking ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
-    ListHeaderComponent={(delivery || thinking || missingTarget) ? <View>
-      {missingTarget && <Text testID="search-message-unavailable" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">
-        This message is unavailable in the loaded conversation.
-      </Text>}
-      {delivery && <View className="gap-1 rounded-2xl border border-border bg-card p-4">
-        <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
-        <Text className="text-foreground">{delivery.text}</Text>
-      </View>}
-      {thinking && <Thinking label={retry ?? waitingNotice} />}
-    </View> : undefined} />;
+  }, [branchSelection, earlier, earlierIds, earlierMarkers, earlierReports, forms, history?.reset, interrupts, markers, onApproval, onSelectVersion, reduceMotion, reports, running, targetMessage, threadId, versions, viewport]);
+  return <ToolViewport.Provider value={toolViewport}>
+    <View ref={container} collapsable={false} className="flex-1">
+      <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
+        data={data} renderItem={renderMessage} keyExtractor={messageKey} CellRendererComponent={Cell} inverted windowSize={9}
+        viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
+        onLayout={({ nativeEvent }) => { jumpMetrics.current.viewport = nativeEvent.layout.height; followJump(); measure(); }}
+        onContentSizeChange={(_width, height) => { jumpMetrics.current.content = height; followJump(); measure(); }}
+        scrollEventThrottle={16} onScroll={({ nativeEvent }) => { jumpMetrics.current.offset = nativeEvent.contentOffset.y; followJump(); measure(); }}
+        onScrollBeginDrag={jumpHold.release}
+        maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
+        ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
+        ListEmptyComponent={loading && !delivery && !running ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
+        ListHeaderComponent={(delivery || visibleStatus || missingTarget || stopped || showTaskFailure) ? <View>
+          {missingTarget && <Text testID="search-message-unavailable" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">
+            This message is unavailable in the loaded conversation.
+          </Text>}
+          {delivery && <View className="gap-1 rounded-2xl border border-border bg-card p-4">
+            <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
+            <Text className="text-foreground">{delivery.text}</Text>
+          </View>}
+          {showTaskFailure ? taskFailure : stopped ? <RunErrorNotice bot={bot} message={stopped} reduceMotion={reduceMotion} />
+            : visibleStatus && <Thinking key={completed?.runId} bot={bot} status={visibleStatus} startedAt={startedAt} reduceMotion={reduceMotion} />}
+        </View> : undefined} />
+    </View>
+  </ToolViewport.Provider>;
 });
-
-function Thinking({ label }: { label: string | undefined }) {
-  return <Text testID="chat-thinking" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">{label ?? "Thinking…"}</Text>;
-}

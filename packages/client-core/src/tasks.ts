@@ -14,10 +14,36 @@ export function readTaskCreateResult(part: { toolName: string; argsText?: string
   return TaskCreateToolResultSchema.safeParse(result).data;
 }
 
+type ShownMessage = { id: string; createdAt: Date };
+
+function messageAtOrBefore(shown: readonly ShownMessage[], createdAt: string): string | null {
+  const time = Date.parse(createdAt);
+  for (let index = shown.length - 1; index >= 0; index--) {
+    const message = shown[index]!;
+    if (message.createdAt.getTime() <= time) return message.id;
+  }
+  return null;
+}
+
+/** Anchor items after the last qualifying message in display order, or before the first at null. */
+export function timedItemsByMessage<T extends { createdAt: string }>(
+  items: readonly T[] | undefined,
+  shown: readonly ShownMessage[],
+) {
+  const groups = new Map<string | null, T[]>();
+  for (const item of items ?? []) {
+    const anchor = messageAtOrBefore(shown, item.createdAt);
+    const group = groups.get(anchor) ?? [];
+    group.push(item);
+    groups.set(anchor, group);
+  }
+  return groups;
+}
+
 /** Follow stored parents when a tool or reasoning row was folded into another message. */
 export function taskReportsByMessage(
   reports: readonly TaskReport[] | undefined,
-  shown: readonly { id: string; createdAt: Date }[],
+  shown: readonly ShownMessage[],
   stored: readonly { id: string; parentId: string | null }[] | undefined,
 ) {
   const groups = new Map<string | null, TaskReport[]>();
@@ -29,8 +55,7 @@ export function taskReportsByMessage(
     const visited = new Set<string>();
     while (anchor && !visible.has(anchor)) {
       if (visited.has(anchor) || !parents.has(anchor)) {
-        const time = Date.parse(report.createdAt);
-        anchor = shown.filter(({ createdAt }) => createdAt.getTime() <= time).at(-1)?.id ?? null;
+        anchor = messageAtOrBefore(shown, report.createdAt);
         break;
       }
       visited.add(anchor);

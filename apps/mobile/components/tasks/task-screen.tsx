@@ -63,8 +63,9 @@ export function TaskScreen() {
     taskWaitingStatus={waiting && <View className="px-4 pb-2">
       <TaskWaitingStatus status={task.status} waiting={waiting} note={note} compact />
     </View>}
-    beforeComposer={<>{error}{task.status === "failed" && !task.archivedAt && task.latestRunId && <TaskFailedNotice reason={task.next}
-      busy={busy} retry={() => apply({ action: "retry", runId: task.latestRunId! })} />}</>} />;
+    beforeComposer={error}
+    taskFailure={task.status === "failed" && !task.archivedAt && task.latestRunId ? (bot) => <TaskFailedNotice bot={bot} reduced={reduced} reason={task.next}
+      busy={busy} retry={() => apply({ action: "retry", runId: task.latestRunId! })} /> : undefined} />;
 }
 
 function TaskControls({ task, busy, reduced, apply, onDelete, details, openChatOptions }: {

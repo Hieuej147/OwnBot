@@ -1,10 +1,11 @@
-import { CODEX_CONFIG_FLAGS, CliSessionMissingError, MCP_TOOL_PREFIX, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
+import { CODEX_CONFIG_FLAGS, CliSessionMissingError, MCP_TOOL_PREFIX, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderToolResult, type ProviderUsage } from "@ownbot/adapter-kit";
 import { createHash } from "node:crypto";
 import { isOwnBotMcpTool } from "../provider-mcp.ts";
 import { RpcError, rpcPeer } from "./json-rpc.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
 
 type Params = Record<string, unknown> & { threadId?: string };
+type CodexEvent = ProviderEvent | { type: "dynamic-tool"; dispatch(): void };
 type Item = {
   type?: string;
   id?: string;
@@ -17,6 +18,7 @@ type Item = {
   action?: unknown;
   server?: string;
   tool?: string;
+  namespace?: string;
   arguments?: unknown;
   result?: unknown;
   error?: unknown;
@@ -55,7 +57,10 @@ function stepOf(item: Item) {
     case "fileChange": return { tool: "Edit", input: { paths: item.changes?.map(({ path }) => path) } };
     case "webSearch": return { tool: "webSearch", input: { query: item.query, action: item.action } };
     case "mcpToolCall":
-      if (!OWNBOT_TOOL_NAMESPACES.some((name) => item.server === name) && !isOwnBotMcpTool(item.tool ?? "")) return { tool: item.tool ?? item.type, input: item.arguments };
+      if (!OWNBOT_TOOL_NAMESPACES.some((name) => item.server === name) && !isOwnBotMcpTool(item.tool ?? "")) {
+        const input = item.server ? { kind: "mcp", server: item.server, rawInput: item.arguments } : item.arguments;
+        return { tool: item.tool ?? item.type, input };
+      }
       break;
   }
 }
@@ -80,10 +85,13 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   })).filter(({ tools }) => tools.length > 0);
   // Saved with the thread id; a thread is resumed only while the bot has the same tools.
   const toolsKey = createHash("sha256").update(JSON.stringify(dynamicTools)).digest("hex").slice(0, 16);
-  const [savedThread, savedTools] = start.sessionId?.split(":") ?? [];
+  const resume = !start.noTools && start.nativeTools !== "ownbot_only" && start.sessionId;
+  const [savedThread, savedTools] = resume ? resume.split(":") : [];
   // thread/resume keeps the tools the thread started with, so a changed tool list needs a new
   // thread. Decided before launch: killing a launched CLI leaves the computer without a clean exit.
-  if (start.sessionId && (!savedThread || savedTools !== toolsKey)) throw new CliSessionMissingError();
+  if (resume && (!savedThread || savedTools !== toolsKey)) throw new CliSessionMissingError();
+  const dynamicTool = (namespace: unknown, tool: unknown) => start.tools.list.find(({ name }) =>
+    ownBotToolNamespace(name) === namespace && codexToolName(name) === tool);
   const answers = permissionAnswers(false);
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -93,7 +101,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
     "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
     "app-server",
   ], start.signal);
-  let events = eventQueue<ProviderEvent>();
+  let events = eventQueue<CodexEvent>();
+  const pendingTools = new Set<() => void>();
   const items = new Map<string, Item>();
   const nativeRequests = new Map<string, string[]>();
   const active = new Set<string>();
@@ -125,6 +134,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
   const peer = rpcPeer(process, {
     async onRequest(method, params) {
       if (!ours(params)) throw new RpcError(-32602, "unknown thread");
+      // A shared run has no native tools; any approval Codex still asks for is refused unseen.
+      if (start.nativeTools === "ownbot_only" && method.endsWith("/requestApproval")) return { decision: "decline" };
       if (method === "item/commandExecution/requestApproval") {
         permissionItems.add(String(params.itemId));
         const command = typeof params.command === "string" ? params.command : "";
@@ -143,10 +154,22 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         return { decision: allowed ? "accept" : "decline" };
       }
       if (method === "item/tool/call") {
-        const tool = start.tools.list.find(({ name }) => ownBotToolNamespace(name) === params.namespace && codexToolName(name) === params.tool);
+        if (operation !== "auto" || (runningTurn && typeof params.turnId === "string" && params.turnId !== runningTurn)) {
+          throw new RpcError(-32602, "unknown turn");
+        }
+        const tool = dynamicTool(params.namespace, params.tool);
         if (!tool) throw new RpcError(-32602, "unknown dynamic tool");
         const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments as Record<string, unknown> : {};
-        const outcome = await start.tools.call(tool.name, args);
+        // Dispatch after earlier text notifications have reached the consumer. The provider can
+        // keep streaming while the tool runs, so only the RPC response waits for its result.
+        const outcome = await new Promise<ProviderToolResult>((resolve, reject) => {
+          const cancel = () => reject(new RpcError(-32602, "turn ended"));
+          pendingTools.add(cancel);
+          events.push({ type: "dynamic-tool", dispatch: () => {
+            pendingTools.delete(cancel);
+            Promise.resolve().then(() => start.tools.call(tool.name, args)).then(resolve, reject);
+          } });
+        });
         return { contentItems: [
           { type: "inputText", text: outcome.text },
           ...(outcome.image ? [{ type: "inputImage", imageUrl: `data:${outcome.image.mimeType};base64,${outcome.image.data}` }] : []),
@@ -189,8 +212,17 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           }
         } else if (item.type === "reasoning") {
           events.push({ type: method === "item/started" ? "reasoning-start" : "reasoning-end" });
+        } else if (item.type === "agentMessage") {
+          if (method === "item/completed" && typeof item.id === "string") events.push({ type: "text-end", itemId: item.id });
         } else if (method === "item/started") {
           items.set(item.id, item);
+          if (operation === "auto" && item.type === "dynamicToolCall") {
+            const tool = dynamicTool(item.namespace, item.tool);
+            const args = item.arguments;
+            if (tool && args && typeof args === "object" && !Array.isArray(args)) {
+              start.tools.onToolStart?.(item.id, tool.name, args as Record<string, unknown>);
+            }
+          }
           // Commands and patches can announce their item before requesting approval.
           const step = stepOf(item);
           if (step && item.type !== "commandExecution" && item.type !== "fileChange") {
@@ -226,7 +258,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         }
       } else if (method === "item/agentMessage/delta") {
         reasoningPart = undefined;
-        events.push({ type: "text", delta: String(params.delta ?? "") });
+        const itemId = typeof params.itemId === "string" && params.itemId ? params.itemId : undefined;
+        events.push({ type: "text", delta: String(params.delta ?? ""), ...(itemId ? { itemId } : {}) });
       } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
         // Each summary part starts with its own heading. Separate parts so the headings stay apart.
         const part = `${String(params.itemId ?? "")}:${String(params.summaryIndex ?? params.contentIndex ?? "")}`;
@@ -291,20 +324,25 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         throw error;
       }
     } else {
-      const config = start.noTools
+      const nativeOff = start.noTools || start.nativeTools === "ownbot_only";
+      const config = nativeOff
         ? (await peer.request<{ config: { mcp_servers?: Record<string, unknown> } }>("config/read", { includeLayers: false })).config
         : undefined;
       threadId = (await peer.request<{ thread: { id: string } }>("thread/start", {
         ...settings,
-        ...(start.noTools ? {
+        // Codex 0.160.1 keeps apply_patch for every model; the read-only sandbox with approvalPolicy
+        // never refuses each patch without asking. Shell, image, web, and agent tools are removed.
+        ...(nativeOff ? {
           ephemeral: true,
           sandbox: "read-only",
           approvalPolicy: "never",
           config: {
+            ...(!start.noTools ? settings.config : {}),
             web_search: "disabled",
             features: {
               shell_tool: false, unified_exec: false, apply_patch_freeform: false, web_search: false, standalone_web_search: false,
               apps: false, plugins: false, hooks: false, image_generation: false, memories: false, memory_tool: false,
+              view_image: false, goals: false,
             },
             agents: { enabled: false },
             mcp_servers: Object.fromEntries(Object.keys(config?.mcp_servers ?? {}).map((name) => [name, { enabled: false }])),
@@ -320,7 +358,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
 
   async function* run(signal: AbortSignal, text?: string): AsyncGenerator<ProviderEvent> {
     signal.throwIfAborted();
-    events = eventQueue<ProviderEvent>();
+    events = eventQueue<CodexEvent>();
     operation = text === undefined ? "manual" : "auto";
     compactionItems.clear();
     legacyCompaction = false;
@@ -349,8 +387,13 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         })).turn.id;
         interrupt();
       }
-      yield* events.drain();
+      for await (const event of events.drain()) {
+        if (event.type === "dynamic-tool") event.dispatch();
+        else yield event;
+      }
     } finally {
+      for (const cancel of pendingTools) cancel();
+      pendingTools.clear();
       operation = undefined;
       runningTurn = undefined;
       interrupt = undefined;

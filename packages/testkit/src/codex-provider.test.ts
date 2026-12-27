@@ -102,7 +102,7 @@ test("Codex streams self-run command and search activity without replaying the a
     { id: "search", tool: "webSearch", input: { query: "news" }, phase: "started" },
     { id: "search", phase: "completed" },
     { id: "silent", tool: "Edit", input: { paths: ["/workspace/local.md"] }, phase: "completed" },
-    { id: "remote", tool: "lookup", input: { name: "note" }, phase: "started" },
+    { id: "remote", tool: "lookup", input: { kind: "mcp", server: "external", rawInput: { name: "note" } }, phase: "started" },
     { id: "remote", phase: "failed", output: { message: "Unavailable" } },
   ]);
 });

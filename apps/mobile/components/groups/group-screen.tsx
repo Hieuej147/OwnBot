@@ -110,7 +110,7 @@ function OpenGroup({ group }: { group: ChannelRecord }) {
       <Text className="text-muted-foreground">This group is archived. Its history is kept.</Text>
       <Button label="Restore group" disabled={busy} onPress={() => { void settle(() => updateGroup(request, group.id, { archived: false })); }} />
     </View> : <>
-      <GroupWork open={open} stopped={stopped} members={workers} busy={busy} nameOf={nameOf}
+      <GroupWork open={open} stopped={stopped} members={workers} bots={bots} busy={busy} nameOf={nameOf}
         openChat={(threadId) => router.push({ pathname: "/chat/[threadId]", params: { threadId } })}
         onResume={(taskId, botId) => { void settle(() => resumeTask(request, group.id, taskId, botId)); }}
         onDrop={(taskId) => { void settle(() => dropTask(request, group.id, taskId)); }} />

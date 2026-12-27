@@ -3,7 +3,8 @@ import { Duplex } from "node:stream";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { ComputerApiOptions } from "./server.ts";
 
-const { spawnSync, createComputerServer } = vi.hoisted(() => ({
+const { spawnSync, createComputerServer, ensureTerminalRunDirectory } = vi.hoisted(() => ({
+  ensureTerminalRunDirectory: vi.fn(),
   spawnSync: vi.fn(() => ({ status: 0, stdout: "namespace\n" })),
   createComputerServer: vi.fn((_options: ComputerApiOptions) => ({
     listen: (_port: number, _host: string, ready: () => void) => ready(),
@@ -23,6 +24,7 @@ vi.mock("node:net", async (original) => ({
 vi.mock("./guard.ts", () => ({ loadGuard: () => ({ isDumpable: () => 0 }), hardenProcess: () => {} }));
 vi.mock("./bootstrap-key.ts", () => ({ readBootstrapKey: async () => "a".repeat(64) }));
 vi.mock("./workspace.ts", () => ({ createWorkspace: () => ({}) }));
+vi.mock("./terminal.ts", () => ({ ensureTerminalRunDirectory }));
 vi.mock("./server.ts", () => ({ createComputerServer, readyFields: () => ({ bootMs: 1, offline: false }) }));
 
 test("startup probes the jail once and publishes its mode in the ready log and health responses", async () => {
@@ -47,6 +49,8 @@ test("startup probes the jail once and publishes its mode in the ready log and h
 
   await import("./main.ts");
   await vi.waitFor(() => expect(createComputerServer).toHaveBeenCalledOnce());
+  // Before any command can run, so every jailed command hides the Terminal's sockets.
+  expect(ensureTerminalRunDirectory).toHaveBeenCalledOnce();
   expect(stderr).toHaveBeenCalledWith(expect.stringContaining('"event":"computer.ready"'), undefined);
   expect(stderr).toHaveBeenCalledWith(expect.stringContaining('"shellIsolation":"namespace"'), undefined);
 

@@ -37,7 +37,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("skill learning migration 0
       steps: ["Verify dates"], checks: [], askFirst: [], source: { threadId: privateThread.id, turnIds: [crypto.randomUUID()] } };
     const proposal = await db.transaction((tx) => stageSkillQuestion(tx, memberScope, draft));
     expect(proposal).toBeDefined();
-    expect(await listSkillQuestions(db, memberScope)).toMatchObject([{ id: proposal!.id }]);
+    expect(await listSkillQuestions(db, memberScope)).toMatchObject([{ id: proposal!.id, createdAt: proposal!.createdAt.toISOString() }]);
     expect(await getSkillQuestion(db, { ...memberScope, id: proposal!.id, userId })).toBeUndefined();
     expect(await canManageLearnedSkill(db, otherId, userId)).toBe(false);
     expect(await installSkillQuestion(db, proposal!, { description: "Report", content: "Report" }, false)).toBe("not_found");

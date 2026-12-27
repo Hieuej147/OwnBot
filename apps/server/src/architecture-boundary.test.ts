@@ -22,6 +22,7 @@ const serverSrc = join(repoRoot, "apps", "server", "src");
 const PACKAGE_DIRS: Record<string, string> = {
   server: "apps/server",
   worker: "apps/worker",
+  "model-gateway": "apps/model-gateway",
   web: "apps/web",
   mobile: "apps/mobile",
   desktop: "apps/desktop",
@@ -47,6 +48,7 @@ const ALLOWED_DEPS: Record<string, readonly string[]> = {
   db: ["contracts"],
   server: ["core", "contracts", "db", "adapter-kit", "adapters", "runner"],
   worker: ["contracts", "db", "adapter-kit", "adapters", "runner"],
+  "model-gateway": ["contracts", "db", "runner"],
   runner: ["core", "contracts", "db", "adapter-kit", "adapters"],
   web: ["contracts", "client-core"],
   mobile: ["contracts", "client-core"],

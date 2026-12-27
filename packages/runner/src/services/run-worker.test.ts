@@ -14,7 +14,7 @@ vi.mock("@ownbot/db", async (original) => ({
   retireBackgroundJob: async () => true,
   heartbeatRunLease: vi.fn(async () => ({ stopRequested: false })),
   readRunLease: vi.fn(async () => ({ stopRequested: false })),
-  hasActiveBotAccess: async () => true,
+  getAccessibleBot: async (_db: unknown, { botId }: { botId: string }) => ({ id: botId, provider: null, archivedAt: null, memberPrivate: false, memberEdited: false }),
 }));
 
 vi.mock("../executor/run-executor.ts", async (original) => ({

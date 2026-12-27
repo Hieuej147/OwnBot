@@ -203,7 +203,7 @@ def restore_workspace(root):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "export":
-            export_workspace("/workspace")
+            export_workspace(sys.argv[2] if len(sys.argv) == 3 else "/workspace")
             emit(dict(end=True))
         elif sys.argv[1] == "restore":
             restore_workspace("/workspace")

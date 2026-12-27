@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { ExecutionIntentSchema, type ExecutionIntent, type RunLease, type RunScope } from "@ownbot/contracts";
+import { ExecutionIntentSchema, PERSONAL_SIGN_IN_PROVIDERS, type ExecutionIntent, type RunLease, type RunScope } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { backgroundJobs, bots, routineTasks, runs, scheduleFires, schedules, threads } from "../schema.ts";
 import { insertEvents } from "./events.ts";
@@ -8,17 +8,28 @@ import { stageBackgroundJob } from "./job-outbox.ts";
 import { withRunLease } from "./run-leases.ts";
 import { wakeBotWaits, wokenWaitsText } from "./bot-waits.ts";
 import { recordTaskThreadActivity } from "./task-activity.ts";
+import { getProviderAccount } from "./provider-accounts.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
-/** Called inside admission's transaction; the durable input and queue intent cannot split. */
-export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, value: ExecutionIntent): Promise<void> {
+/** Called inside admission's transaction so the durable input and dispatch lane commit together. */
+export async function storeExecutionIntent(tx: DbTransaction, scope: RunScope, value: ExecutionIntent, directDispatch = false): Promise<void> {
   const intent = ExecutionIntentSchema.parse(value);
   await lockThreadForWrite(tx, scope);
-  const [row] = await tx.update(runs).set({ executionIntent: intent }).where(and(
+  const provider = intent.bot.provider;
+  if (!intent.bot.personalProvider && intent.bot.runtimeKind === "cli" && provider && PERSONAL_SIGN_IN_PROVIDERS.includes(provider)) {
+    const [owned] = await tx.select({ id: bots.id }).from(bots)
+      .innerJoin(threads, and(eq(threads.botId, bots.id), eq(threads.userId, scope.userId)))
+      .where(and(eq(threads.id, scope.threadId), eq(bots.id, intent.bot.id), eq(bots.userId, scope.userId), eq(bots.memberPrivate, true)));
+    // Pin only a ready account. Without one the run resolves its access when it starts, so an
+    // owner grant through the model gateway can serve it.
+    const account = owned ? await getProviderAccount(tx, { userId: scope.userId, provider }) : undefined;
+    if (account?.state === "ready") intent.bot.personalProvider = { mode: "own_sign_in", revision: account.revision };
+  }
+  const [row] = await tx.update(runs).set({ executionIntent: intent, directDispatch }).where(and(
     eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId), eq(runs.status, "queued"),
   )).returning({ id: runs.id });
   if (!row) throw new Error("Execution intent requires a queued owned run");
-  await stageBackgroundJob(tx, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
+  if (!directDispatch) await stageBackgroundJob(tx, { job: { name: "run.continue", payload: scope }, availableAt: new Date() });
   await publishThreadChanges(tx, [scope.threadId]);
   await recordTaskThreadActivity(tx, scope);
 }

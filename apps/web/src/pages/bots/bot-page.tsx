@@ -35,7 +35,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
   if (!bot) {
     return <PageShell title="Bot not found" description="It may have been archived, or it is not yours." back={back} onOpenSidebar={frame.openSidebar}>{null}</PageShell>;
   }
-  if (!manager) return (
+  if (!manager && !bot.workspaceOwned) return (
     <PageShell title={bot.name} back={back} onOpenSidebar={frame.openSidebar}>
       {bot.description && <p className="whitespace-pre-wrap text-sm">{bot.description}</p>}
       <Button render={<Link to={newChatPath(bot.id)} />}>Chat</Button>
@@ -57,7 +57,7 @@ export default function BotPage({ url }: { url: Extract<BotsUrl, { kind: "bot" }
   }
   return (
     <PageShell title={bot.name} back={back} onOpenSidebar={frame.openSidebar}>
-      {bot.memberEdited && bot.updatedAt && <RestrictionReview key={`${bot.id}:${bot.updatedAt}`} bot={bot} updatedAt={bot.updatedAt} />}
+      {manager && bot.memberEdited && bot.updatedAt && <RestrictionReview key={`${bot.id}:${bot.updatedAt}`} bot={bot} updatedAt={bot.updatedAt} />}
       <BotProfile
         bot={bot}
         motion={frame.motionFor(bot, frame.now)}
@@ -79,7 +79,7 @@ function RestrictionReview({ bot, updatedAt }: { bot: Bot; updatedAt: string }) 
   });
   return <details className="mb-4 rounded-xl border border-border p-3 text-sm">
     <summary className="cursor-pointer font-medium">Review member edits</summary>
-    <p className="mt-2">{bot.memberPrivate ? "Approve the current edits to clear the review flag. Private member bots use the shared provider restrictions." : "Approve the current edits to restore normal CLI access for the host owner."}</p>
+    <p className="mt-2">{bot.memberPrivate ? "Approve the current edits to clear the review flag." : "Approve the current edits to restore normal CLI access for the host owner."}</p>
     {bot.description && <p className="my-2 whitespace-pre-wrap">{bot.description}</p>}
     <h3 className="mt-2 font-medium">Instructions</h3>
     <pre className="my-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-2">{bot.instructions || "No custom instructions"}</pre>

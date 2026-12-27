@@ -106,7 +106,7 @@ export function createToolRegistry({ schedules, sandbox, websiteLogins, secretsK
     ...(attachments?.store && attachments.sandbox ? [createAttachFiles(attachments)] : []),
     ...(schedules ? [...createScheduleTools(schedules), awaitEvent, listWaits, closeWait] : []),
     ...(sandbox ? createSandboxTools(sandbox) : []),
-    ...(sandbox?.providerKind === "docker" ? createDesktopTools(sandbox, websiteLogins, attachments?.memberMaxBytes) : []),
+    ...((sandbox?.providerKind === "docker" || sandbox?.providerKind === "kubernetes") ? createDesktopTools(sandbox, websiteLogins, attachments?.memberMaxBytes) : []),
   ]);
 }
 

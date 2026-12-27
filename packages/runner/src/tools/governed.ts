@@ -13,7 +13,7 @@ import {
   ATTACH_FILES_TOOL,
   AuditTargetSchema,
   CHANNEL_HANDOFF_TOOLS,
-  CLI_NATIVE_TOOLS,
+  SANDBOX_TOOLS,
   type CliInputResult,
   CHANNEL_TOOLS,
   DesktopResultSchema,
@@ -24,7 +24,6 @@ import {
   MESSAGING_MEMORY_TOOLS,
   RECALL_MEMORY_TOOL,
   SEND_BOT_MESSAGE_TOOL,
-  SEND_TO_CHANNEL_TOOL,
   TOOL_DESCRIBE,
   type InitiatorKind,
   isConnectorToolName,
@@ -45,7 +44,7 @@ import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "./fingerprint.ts";
 import { isQuestionPending, type QuestionPending } from "./builtin/ask-user.ts";
 import { createRunToolContext, type RunToolContext } from "./run-context.ts";
-import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_WRITE_TOOLS, type SkillApprovalPreview } from "@ownbot/contracts";
+import { LIST_SKILLS_TOOL, READ_SKILL_TOOL, READ_SKILL_FILE_TOOL, SKILL_WRITE_TOOLS, type ProviderNativeToolMode, type SkillApprovalPreview } from "@ownbot/contracts";
 import type { EnabledSkill } from "@ownbot/db";
 import { visibleToolNames } from "./visibility.ts";
 import type { CommandActivity } from "./activity.ts";
@@ -63,6 +62,7 @@ export { ToolCallError, createComposioToolListing, logComposioFailure, createMcp
  */
 // `channelTask` undefined: the registry was already chosen for the run (runTools), so it is kept.
 const PRIVATE_MESSAGING_TOOLS = [SEND_BOT_MESSAGE_TOOL, LIST_BOT_PEERS_TOOL, INTERRUPT_AGENT_TOOL];
+const RENAME_THREAD_TOOL = "rename_thread";
 type RuntimeToolContext = {
   initiator: InitiatorKind;
   userComputer?: ToolCallContext["userComputer"];
@@ -72,20 +72,23 @@ type RuntimeToolContext = {
   personalTask?: boolean;
   messagingTurn?: boolean;
   cli?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   richUi?: boolean;
   remote?: boolean;
   fixtureFileWrites?: boolean | undefined;
 };
 
-function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, fixtureFileWrites, richUi, remote, userComputer }: RuntimeToolContext): ToolRegistry {
+function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelTask, taskThread, personalTask, messagingTurn, cli, nativeTools, fixtureFileWrites, richUi, remote, userComputer }: RuntimeToolContext): ToolRegistry {
   const surface: ToolSurface = taskThread ? "task" : channelTask ? "group" : initiator === "routine" ? "routine" : "chat";
   const leased = [ATTACH_FILES_TOOL, ...PRIVATE_MESSAGING_TOOLS, ...CHANNEL_TOOLS, ...CHANNEL_HANDOFF_TOOLS];
   const visual = richUi && !channelTask && !messagingTurn;
   const outside: readonly string[] = [
     ...(visual && (cli || remote) ? [] : A2UI_TOOLS),
     ...(visual && (cli || remote) ? [] : [HTML_RENDER_TOOL]),
+    // A group request already runs in the background and posts its answer: a task it started would
+    // have nowhere to report, its thread is hidden, and groups are managed from a bot's own chat.
     ...(channelTask === undefined ? [] : channelTask
-      ? cli || remote ? [SEND_TO_CHANNEL_TOOL, SEND_BOT_MESSAGE_TOOL, ...(cli ? [INTERRUPT_AGENT_TOOL] : [])] : [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS]
+      ? [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS, ...TASK_TOOLS, RENAME_THREAD_TOOL]
       : CHANNEL_TOOLS),
     // Group work reads its history with channel_history, and an outside sender must not read the
     // bot's private chats: both keep the history tools out of the catalog.
@@ -97,8 +100,8 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
     ...(messagingTurn ? [ATTACH_FILES_TOOL, ...SKILL_WRITE_TOOLS] : []),
     ...(messagingTurn ? TASK_TOOLS : personalTask === false ? TASK_TOOLS.slice(1) : []),
     ...(initiator === "routine" && !channelTask && !messagingTurn ? [] : [REPORT_ROUTINE_OUTCOME_TOOL]),
-    // A CLI agent uses its own tools for these; leaving them out keeps the catalog from offering them.
-    ...(cli ? CLI_NATIVE_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : []),
+    // A CLI agent with its own tools uses them for these; OwnBot-only mode offers the OwnBot versions.
+    ...(cli && nativeTools !== "ownbot_only" ? SANDBOX_TOOLS.filter((name) => !fixtureFileWrites || name !== "write_file") : []),
     ...(!cli && !remote ? [ASK_USER_TOOL, ASK_UI_TOOL] : []),
     ...(!cli ? [REQUEST_SECRET_TOOL] : []),
   ];
@@ -137,6 +140,7 @@ export function runTools(input: {
   messagingTurn?: boolean;
   /** The bot runs a CLI agent (a provider), not the API loop. */
   cli?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   /** Lists the rich UI tools; whether a call may run is decided per run (showUi, renderHtml). */
   richUi?: boolean;
   remote?: boolean;
@@ -293,6 +297,7 @@ export interface GovernedToolsOptions {
   canRequestSecret?: boolean;
   lease?: RunLease;
   cli?: boolean;
+  nativeTools?: ProviderNativeToolMode;
   richUi?: boolean;
   remote?: boolean;
   remoteData?: ReadonlySet<RemoteDataKind> | undefined;

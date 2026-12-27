@@ -38,6 +38,8 @@ Run `createdb` once with a fresh Postgres volume. The Compose service initialize
 
 Open the URL Vite prints. Check readiness with `curl -fsS http://localhost:3000/health` if the client cannot load. The template enables single-user mode and leaves computers off. Add a [remote AG-UI agent](remote-agents.md) or enable [local computers](../apps/supervisor/README.md#local-development) for CLI bots.
 
+To try owner-shared provider access, set `MODEL_GATEWAY_ENABLED=true` and a `MODEL_GATEWAY_KEY` of at least 32 random bytes in `.env`, and run `pnpm dev:all` or add `--filter @ownbot/model-gateway` to the command above. Development services meet the gateway at `.dev/model-gateway/gateway.sock` in the checkout unless `MODEL_GATEWAY_SOCKET` is set.
+
 The API and worker need matching database, artifact, and integration settings. Exported values take precedence over `.env`. See [Configuration](configuration.md).
 
 ## Work in a second checkout
@@ -52,7 +54,7 @@ pnpm setup:worktree
 
 `setup:worktree` finds the primary Git checkout. It copies an ignored regular `.env` if one is available, keeps an existing destination, and rejects symlinks. If it has nothing to copy, use the development template. Install workspace dependencies for the new worktree using the frozen lockfile.
 
-The development Compose file uses the fixed container name `ownbot-postgres` and publishes host port `5432`. Reuse the database service intentionally or use a separate database server and URL. Choose a different API `PORT` if two checkouts need to run at once. Vite may pick the next free web port. If browser writes fail there, use the configured origin or add the actual origin to `TRUSTED_ORIGINS`.
+The development Compose file uses the fixed container name `ownbot-postgres` and publishes host port `5432`. Reuse the database service intentionally or use a separate database server and URL. Use a separate database and API `PORT` if two checkouts need to run at once. Local artifact storage permits one live API per database. Vite may pick the next free web port. If browser writes fail there, use the configured origin or add the actual origin to `TRUSTED_ORIGINS`.
 
 ## Look up a pnpm script
 
@@ -81,6 +83,7 @@ The development Compose file uses the fixed container name `ownbot-postgres` and
 | `pnpm --filter @ownbot/worker start` | Background worker under Node in production mode. |
 | `pnpm --filter @ownbot/supervisor dev` | Supervisor with the development supervisor env loader. |
 | `pnpm --filter @ownbot/supervisor start` | Supervisor under Node in production mode. |
+| `pnpm --filter @ownbot/model-gateway dev` | [Model gateway](../apps/model-gateway/README.md) in a container that mounts the owner's provider homes. Exits at once unless `MODEL_GATEWAY_ENABLED=true`. |
 | `pnpm --filter @ownbot/web dev` | Vite development server. |
 | `pnpm --filter @ownbot/web build` | Vite production assets. |
 | `pnpm --filter @ownbot/web preview` | Vite preview of the build. |
@@ -130,15 +133,43 @@ Read each test’s prerequisites before enabling it. Use local images built for 
 | --- | --- |
 | [Computer image](../packages/testkit/src/computer-image.docker.test.ts) | `VERIFY_COMPUTER_IMAGE=1` and `SANDBOX_TEST_IMAGE` set to the pinned local image ID. |
 | [Egress](../packages/testkit/src/sandbox-egress.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and the test’s local fixture image. |
+| [Personal provider homes](../packages/testkit/src/personal-provider-homes.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and `SANDBOX_TEST_RUNTIME=runc\|runsc`. |
 | [Screen](../packages/testkit/src/sandbox-screen.docker.test.ts) | Same sandbox image variables and fixture image. The Web access check also needs `VERIFY_SCREEN_OPEN_EGRESS=1` and host firewall setup. |
+| [Sandbox](../packages/testkit/src/sandbox.docker.test.ts) | Same sandbox image variables. |
 | [Provider configuration](../packages/testkit/src/provider-config.docker.test.ts) | `VERIFY_PROVIDER_CONFIG=1` with a built computer image. |
 | [Provider download](../packages/testkit/src/provider-install.docker.test.ts) | `VERIFY_PROVIDER_DOWNLOAD=1` with the built computer image ID. This check downloads pinned provider releases. |
+
+The egress suite also checks that revoking a member’s Web access grant closes a running computer. Set `VERIFY_MEMBER_WEB_ACCESS=1` and `VERIFY_DATABASE=1` alongside the egress flags, configure the guarded Postgres test database, and [install the host firewall](computers.md#install-the-host-firewall).
+
+The computer image, sandbox, egress, and screen tests create computers on `runc`. Set `SANDBOX_TEST_RUNTIME=runsc` to run them on gVisor after [registering it with Docker](computers.md#gvisor-runtime).
 
 After building the computer image, run the image verification with its local ID.
 
 ```bash
 SANDBOX_TEST_IMAGE="$(docker image inspect ownbot-agent-computer:6.2 --format '{{.Id}}')" \
   VERIFY_COMPUTER_IMAGE=1 pnpm exec vitest run packages/testkit/src/computer-image.docker.test.ts
+```
+
+### Garage artifact integration test
+
+Use a disposable Garage container and a test bucket. From the checkout root, start a local instance with the same image and configuration as the production profile.
+
+```bash
+GARAGE_RPC_SECRET="$(openssl rand -hex 32)" docker run --rm -d \
+  --name ownbot-s3-test --runtime runc --env GARAGE_RPC_SECRET \
+  --publish 127.0.0.1:13900:3900 \
+  --mount "type=bind,source=$PWD/infra/compose/garage.toml,target=/etc/garage.toml,readonly" \
+  --entrypoint /garage dxflrs/garage:v2.3.0 server --single-node
+docker exec ownbot-s3-test /garage status
+```
+
+Create the test bucket and key using the [Garage provisioning commands](../infra/compose/README.md#run-garage-for-artifact-storage). Replace `c --profile garage exec -T garage` with `docker exec ownbot-s3-test` and use `ownbot-s3-test` for the bucket name. Export `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` from the test key in your shell. Run the opt-in test from the checkout root, then stop the disposable container.
+
+```bash
+VERIFY_S3=1 S3_ENDPOINT=http://127.0.0.1:13900 S3_BUCKET=ownbot-s3-test \
+  S3_REGION=garage S3_PATH_STYLE=true \
+  pnpm exec vitest run packages/adapters/src/s3-artifact-store.test.ts
+docker stop ownbot-s3-test
 ```
 
 ## Change the database schema
@@ -175,6 +206,24 @@ Keep transport and Hono logic in API routes. Put authorization and orchestration
 | File upload fails at startup | Shared artifact directory and permissions on both services. |
 
 Use the shared logger. Keep secrets, capability paths, private URLs, request bodies, and real interaction data out of logs. Use request and run IDs to correlate events. Set `LOG_COLOR=off` for collected logs and see [Troubleshooting](troubleshooting.md) before sharing diagnostics.
+
+## Measure local capacity
+
+Set `METRICS_PORT` separately on each process to enable its Prometheus text endpoint. For example, start the API with `METRICS_PORT=9430 pnpm --filter @ownbot/server dev` and the worker with `METRICS_PORT=9431 pnpm --filter @ownbot/worker dev`. Scrape `http://127.0.0.1:9430/metrics` and `http://127.0.0.1:9431/metrics`. Use `127.0.0.1` in scrape targets. The optional supervisor exposes its computer metrics at `http://127.0.0.1:4300/metrics`.
+
+The API reports active run and change SSE connections, queued durable runs, the oldest queued run's age, and submission-to-admission latency. Worker histograms cover run creation to lease claim dispatch, dispatch to committed lease, lease to CLI computer readiness, first visible text, reasoning, or tool call, and total run time. Computer readiness histograms sample sandboxed CLI runs. The separate first-frame measurement in the load harness includes event persistence and SSE delivery. Supervisor RSS sums the cgroup RSS on v1 and anonymous resident memory on v2. Compare `ownbot_computers_rss_samples` with `ownbot_computers_active` for coverage.
+
+DB pool wait measures transaction acquisition through the initial `BEGIN` reply. NOTIFY metrics count calls from OwnBot SQL and the job-outbox trigger per observed commit, including autocommit statements that send notifications. PostgreSQL can coalesce repeated notifications during a commit. Graphile's separate pool is outside these DB metrics.
+
+Run the opt-in S0 harness against a local Postgres server with the dedicated `ownbot_test` database and a test role allowed to create scratch databases.
+
+```sh
+TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/ownbot_test pnpm --filter @ownbot/testkit load:s0
+```
+
+The harness migrates a scratch database and starts local API and worker processes with the existing scripted fake provider. It runs bursts of 50, 100, and 200 turns with separate test members per concurrent turn. Output includes client p50, p95, and p99 first-frame and total timings in milliseconds and per-burst histogram summaries. This profile exercises the API, queue, worker, Postgres, and SSE. Computer resource metrics come from scrapes of a supervisor with computers running.
+
+`DB_POOL_MAX` defaults to 10 per application DML pool. Set `REALTIME_DATABASE_URL` to a direct or session-pooled connection to the same database when separating LISTEN traffic. It defaults to `DATABASE_URL`. Graphile Worker and reconciliation still use `DATABASE_URL` and require session-capable connectivity.
 
 ## Build production images
 

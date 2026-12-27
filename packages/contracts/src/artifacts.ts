@@ -31,9 +31,9 @@ export function fileTransferIdle(parent: AbortSignal, timeoutMs = ARTIFACT_TRANS
   progress();
   return { signal, progress, close };
 }
-export const ARTIFACT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+export const ARTIFACT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"] as const;
 const INLINE_ARTIFACT_MEDIA_TYPES = [
-  ...ARTIFACT_IMAGE_TYPES, "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "video/mp4",
+  ...ARTIFACT_IMAGE_TYPES, "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4", "audio/aac", "audio/webm", "video/mp4", "video/webm",
 ] as const;
 export const ARTIFACT_MEDIA_TYPES = [
   ...INLINE_ARTIFACT_MEDIA_TYPES,
@@ -67,8 +67,9 @@ export const AttachmentsSchema = z.array(AttachmentSchema).max(ATTACHMENTS_MAX_C
 export type Attachment = z.infer<typeof AttachmentSchema>;
 
 const MIME_BY_EXTENSION: Readonly<Record<string, Attachment["mediaType"]>> = {
-  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif",
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", avif: "image/avif",
   mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", m4a: "audio/mp4", mp4: "video/mp4",
+  aac: "audio/aac", weba: "audio/webm", webm: "video/webm",
   pdf: "application/pdf", txt: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv",
   xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",

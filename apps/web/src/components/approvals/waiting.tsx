@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { approvalDetails } from "@ownbot/client-core";
-import { isHostManager, RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
+import { RUN_AGENT_TOOL, SECRET_REQUEST_TOOL, STEP_LABEL_TOOLS, stepLabel, type ApprovalInboxItem } from "@ownbot/contracts";
 import { botComputerPath, chatPath } from "../../app/routes";
 import { useMe } from "../../lib/auth/queries";
 import { alwaysAllow, alwaysAllowRule, secretRequestSummary } from "../../lib/chat/tool-card";
@@ -113,7 +113,7 @@ function Item({ item, botName, recipientName, busy, inChat, onAnswer, allowTool 
 export default function WaitingForYou({ botName, liveThreadId }: { botName: (id: string) => string; liveThreadId?: string }) {
   const { inbox, answer, allowTool } = useApprovalInbox();
   const me = useMe();
-  const showTakeovers = !liveThreadId && isHostManager(me.data?.role);
+  const showTakeovers = !liveThreadId && Boolean(me.data);
   const takeovers = usePendingTakeovers(showTakeovers);
   const completions = useRoutineCompletions(!liveThreadId);
   const proposed = liveThreadId ? [] : completions.pending.data ?? [];

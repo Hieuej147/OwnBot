@@ -11,7 +11,7 @@ import { createSandboxLifecycle } from "../../../../packages/runner/src/sandbox/
 import { CLAUDE_SKILLS_PATH } from "@ownbot/contracts";
 import { HTML_PAGE, HTML_PAGE_PROMPT, HTML_PAGE_REPLY, HTML_REPLY_PROMPT, HTML_REPLY_TEXT,
   STREAM_HTML_PAGE, STREAM_HTML_PAGE_CUT, STREAM_HTML_PAGE_PROMPT, UPDATED_HTML_REPLY, replyPage } from "./html-page.ts";
-import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT, IMAGE_CARD, IMAGE_CARD_PROMPT, PLAN_NOTE_REPLY, UPDATE_FORM, UPDATE_FORM_PROMPT } from "./a2ui-blocks.ts";
+import { CUSTOM, CUSTOM_ACTION_REPLY, CUSTOM_PROMPT, DASHBOARD, DASHBOARD_PROMPT, IMAGE_CARD, IMAGE_CARD_PROMPT, IMAGE_CARD_URL, PLAN_NOTE_REPLY, UPDATE_FORM, UPDATE_FORM_PROMPT } from "./a2ui-blocks.ts";
 import {
   APPROVAL_PROMPT, ASK_PROMPT, ATTACH_FILES_PROMPT, ATTACHMENT_NOTES, ATTACHMENT_PNG, CONFIRM_PROMPT, FAIL_AFTER_ATTACH_PROMPT, FAIL_WELCOME_DESCRIPTION,
   FILE_PROMPT, GREEN_MEMORY, HOLD_CHAT_QUEUE_TURN, HOLD_NATIVE_ANSWER_PROMPT, NATIVE_ASK_PROMPT, NO_COLOUR_MEMORY_REPLY,
@@ -19,12 +19,17 @@ import {
   REPORT_CONTENT, RICH_UI_PROMPT, RICH_UI_TEXT, STREAM_RICH_UI_PROMPT, WELCOME_SETUP,
   CHECK_SKILL_PLUGIN_TURN, SKILL_PLUGIN_ABSENT, SKILL_PLUGIN_LOADED,
   TASK_DELEGATE_PROMPT, TASK_DELEGATE_TITLE, TASK_REVIEW_BRIEF, TASK_REVIEW_RESULT,
-  LOOPBACK, VAULT_ORIGIN, VAULT_PATH, VAULT_PROMPT, VAULT_REPLY, VAULT_VALUE,
+  LOOPBACK, TRACE_PROMPT, TRACE_REPLY, VAULT_ORIGIN, VAULT_PATH, VAULT_PROMPT, VAULT_REPLY, VAULT_VALUE,
 } from "../environment.ts";
 
 /** Seeds the files the attach e2e shares. Runs of one bot can provision at once, so each bot is seeded once. */
 class AttachmentFixtureSandbox extends FakeSandboxProvider {
   private readonly seeded = new Map<string, Promise<void>>();
+
+  async fetchVisualMedia(_computer: unknown, { url, kind }: { url: string; kind: string }) {
+    if (url !== IMAGE_CARD_URL || kind !== "image") throw new Error("Unknown media fixture.");
+    return new Response(Buffer.from(ATTACHMENT_PNG, "base64")).body!;
+  }
 
   override async provision(request: Parameters<FakeSandboxProvider["provision"]>[0]) {
     const computer = await super.provision(request);
@@ -72,6 +77,15 @@ export async function startFakeWorker() {
           ? ["/workspace/screenshot.png", "notes.txt"] : undefined,
         sendFile: (text: string) => text.endsWith(FILE_PROMPT) ? REPORT_CONTENT : undefined,
         scriptedTurn: (text, { pluginDirs, skillAllowlist }) => {
+          if (text.endsWith(TRACE_PROMPT)) return { reply: TRACE_REPLY, trace: [
+            { name: "browser_navigate", input: { url: "https://example.test/" },
+              output: JSON.stringify({ ok: true, url: "https://example.test/", title: "Sample page" }) },
+            { name: "browser_snapshot", input: {}, output: JSON.stringify({ ok: false, reason: "The page closed." }), failed: true },
+            { name: "Bash", input: { command: "pwd" }, output: "Sample command output" },
+            { name: "Read", input: { file_path: "/workspace/sample.md" }, output: "Sample file content" },
+            { name: "mcp__gmail__send_message", input: {}, output: "Sample message sent" },
+            { name: "TraceFixture", input: {}, output: "###### Fixture result heading", failed: true },
+          ] };
           if (text.endsWith(TASK_REVIEW_BRIEF)) return { reply: TASK_REVIEW_RESULT };
           if (text.endsWith(TASK_DELEGATE_PROMPT)) return {
             task: { title: TASK_DELEGATE_TITLE, brief: TASK_REVIEW_BRIEF },

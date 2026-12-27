@@ -2,14 +2,13 @@ import { EventType, type BaseEvent } from "@ag-ui/core";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import type { ProviderEvent } from "@ownbot/adapter-kit";
 import * as adapters from "@ownbot/adapters";
-import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
+import { A2UI_ACTIVITY, A2UI_CATALOG, defaultPolicy, PROVIDER_RUN_ERROR_MESSAGES, SANDBOX_TOOLS, readA2uiActivity, readA2uiSurfaceInput, readRichUiPreview, type MemoryContext } from "@ownbot/contracts";
 import { projectMessages, toMessageContent, touchedMessageContents, type StoredEvent } from "@ownbot/core";
-import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getRemoteThreadSurface, getThreadSurface, getUserRole, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
+import { type Bot, type Db, type Run, type Thread, appendMessages, appendRunBatch, createCliApproval, finishRun, getAccessibleBot, getOwnerProviderGrant, getProviderNativeToolMode, getProviderAccount, getRemoteThreadSurface, getThreadSurface, hasSharedCliAccess, loadMessages, loadPolicy, loadRunEventsThrough, setThreadMemoryDelivered } from "@ownbot/db";
 import { expect, test, vi } from "vitest";
+import { z } from "zod";
 import { toWireEvent } from "../agui/event-log.ts";
 import { createActionGateway } from "../gateway/gateway.ts";
-import { createScheduleService } from "../services/schedules.ts";
-import { createScheduleTools } from "../tools/builtin/schedule.ts";
 import { createCliRuntime } from "./cli-runtime.ts";
 import { createRemoteAgUiRuntime } from "./remote-runtime.ts";
 import { RunRegistry } from "./run-registry.ts";
@@ -23,7 +22,9 @@ const current: MemoryContext = {
 vi.mock("@ownbot/db", async (importOriginal) => ({
   ...await importOriginal<typeof import("@ownbot/db")>(),
   getAccessibleBot: vi.fn(async () => ({ archivedAt: null } as Bot)),
-  getUserRole: vi.fn(async () => "owner"),
+  getProviderAccount: vi.fn(async () => undefined),
+  getOwnerProviderGrant: vi.fn(async () => undefined),
+  getProviderNativeToolMode: vi.fn(async () => "native_on"),
   hasSharedCliAccess: vi.fn(async () => false),
   memoryReviewEnabledForTurn: vi.fn(async () => undefined),
   loadEnabledSkills: vi.fn(async () => []),
@@ -51,7 +52,6 @@ vi.mock("@ownbot/db", async (importOriginal) => ({
 }));
 
 test.each([
-  { botFlags: { memberPrivate: true }, snapshotEdited: false, restricted: true },
   { botFlags: { memberEdited: true }, snapshotEdited: false, restricted: true },
   { botFlags: {}, snapshotEdited: true, restricted: true },
   { botFlags: {}, snapshotEdited: false, restricted: false },
@@ -67,6 +67,7 @@ test.each([
     archivedAt: null, provider: "claude", memberPrivate: false, memberEdited: false, ...botFlags,
   } as Bot);
   if (restricted) vi.mocked(hasSharedCliAccess).mockResolvedValueOnce(true);
+  vi.stubEnv("MODEL_GATEWAY_ENABLED", "true");
   const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>(async (input, push) => {
     expect(input.cli).toBeDefined();
     await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId });
@@ -75,41 +76,155 @@ test.each([
     actorId: "owner", thread, runId, userMessages: [], admitted: true,
     bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "claude", memberEdited: snapshotEdited, instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
   });
-  await runs.drain();
+  await runs.drain().finally(() => vi.unstubAllEnvs());
   expect(run).toHaveBeenCalledOnce();
-  expect(run.mock.calls[0]?.[0].cli?.hostShared).toBe(restricted ? true : undefined);
+  expect(run.mock.calls[0]?.[0].cli?.nativeTools).toBe("native_on");
   expect(cliOwner).toHaveBeenCalledTimes(restricted ? 0 : 1);
   expect(connectorTools).toHaveBeenCalledTimes(restricted ? 0 : 1);
   expect(restrictedConnectorTools).toHaveBeenCalledTimes(restricted ? 1 : 0);
   if (restricted) expect(restrictedConnectorTools).toHaveBeenCalledWith(expect.objectContaining({ userId: "owner", botId: thread.botId }));
 });
 
-test.each([
-  { role: "member", initiator: "person", exposed: true },
-  { role: "member", initiator: "routine", exposed: false },
-  { role: "owner", initiator: "person", exposed: false },
-] as const)("shared CLI schedule tools are scoped to member chat ($role, $initiator)", async ({ role, initiator, exposed }) => {
+test("a ready personal account launches a private bot with the normal CLI permissions", async () => {
   const db = {} as Db;
   const runs = new RunRegistry({ db });
-  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Shared", headMessageId: null } as Thread;
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Private", headMessageId: null } as Thread;
   const runId = crypto.randomUUID();
-  const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>(async (_input, push) => {
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({
+    archivedAt: null, userId: actorId, provider: "claude", memberPrivate: true,
+  } as Bot);
+  const account = {
+    userId: actorId, provider: "claude", homeRef: crypto.randomUUID(), homeGeneration: 2, revision: 3,
+    state: "ready", writer: null, writerExpiresAt: null,
+  } as const;
+  vi.mocked(getProviderAccount).mockResolvedValueOnce(account).mockResolvedValueOnce(account);
+  const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>(async (input, push) => {
+    expect(input.cli).toMatchObject({ ownSignIn: account.revision, permission: expect.any(Function) });
     await push({ type: EventType.RUN_FINISHED, threadId: thread.id, runId });
   });
-  vi.mocked(getAccessibleBot).mockResolvedValueOnce({ archivedAt: null, provider: "claude", memberEdited: true } as Bot);
-  vi.mocked(hasSharedCliAccess).mockResolvedValueOnce(true);
-  if (initiator === "person") vi.mocked(getUserRole).mockResolvedValueOnce(role);
-  vi.mocked(loadPolicy).mockResolvedValueOnce(defaultPolicy({ personalRules: [{
-    id: "schedule-tools", botId: null, label: "Allow schedule discovery", effect: "allow",
-    match: { tools: ["schedule_list", "tool_search", "tool_describe"] },
-  }] }));
-  await startRun({ db, runs, cliRuntime: () => ({ run }), toolRegistry: createScheduleTools(createScheduleService(db)) }, {
-    actorId: role, thread, runId, initiator, userMessages: [], admitted: true,
+  await startRun({ db, runs, cliRuntime: () => ({ run }) }, {
+    actorId, thread, runId, userMessages: [], admitted: true,
     bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "claude", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
   });
   await runs.drain();
   expect(run).toHaveBeenCalledOnce();
-  expect(run.mock.calls[0]?.[0].tools?.tools.some((tool) => tool.name === "tool_call") ?? false).toBe(exposed);
+});
+
+test("a member's own sign-in names the owner's native tool setting when the provider cannot run OwnBot-only", async () => {
+  vi.clearAllMocks();
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "OpenCode", headMessageId: null } as Thread;
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({ archivedAt: null, userId: actorId, provider: "opencode", memberPrivate: true } as Bot);
+  const account = {
+    userId: actorId, provider: "opencode", homeRef: crypto.randomUUID(), homeGeneration: 1, revision: 1,
+    state: "ready", writer: null, writerExpiresAt: null,
+  } as const;
+  vi.mocked(getProviderAccount).mockResolvedValueOnce(account).mockResolvedValueOnce(account);
+  vi.mocked(getProviderNativeToolMode).mockResolvedValueOnce("ownbot_only");
+  const run = vi.fn<NonNullable<Parameters<typeof startRun>[0]["runtime"]>["run"]>();
+  await startRun({ db, runs, cliRuntime: () => ({ run }) }, {
+    actorId, thread, runId: crypto.randomUUID(), userMessages: [], admitted: true,
+    bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "opencode", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+  });
+  await runs.drain();
+  expect(run).not.toHaveBeenCalled();
+  expect(JSON.stringify(vi.mocked(finishRun).mock.calls)).toContain(PROVIDER_RUN_ERROR_MESSAGES.nativeToolsRequired);
+});
+
+test.each([
+  "host", "shared", "own_sign_in", "owner_subscription", "owner_api_key",
+] as const)("computer tools reach the CLI catalog for %s access", async (access) => {
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const privateBot = access !== "host" && access !== "shared";
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Computer", headMessageId: null } as Thread;
+  const saved = process.env.MODEL_GATEWAY_ENABLED;
+  process.env.MODEL_GATEWAY_ENABLED = access === "shared" || access === "owner_subscription" || access === "owner_api_key" ? "true" : "false";
+  try {
+    vi.mocked(getAccessibleBot).mockResolvedValueOnce({
+      archivedAt: null, userId: actorId, provider: "claude", memberPrivate: privateBot,
+    } as Bot);
+    if (access === "shared") vi.mocked(hasSharedCliAccess).mockResolvedValueOnce(true);
+    if (access === "own_sign_in") {
+      const account = { userId: actorId, provider: "claude", revision: 1, state: "ready" } as const;
+      vi.mocked(getProviderAccount).mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>)
+        .mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>);
+    }
+    if (access === "owner_subscription" || access === "owner_api_key") {
+      vi.mocked(getOwnerProviderGrant).mockResolvedValueOnce({ mode: access } as NonNullable<Awaited<ReturnType<typeof getOwnerProviderGrant>>>);
+    }
+    // The owner turned native tools off for members on this provider. Team keys follow the same switch.
+    if (access !== "host") vi.mocked(getProviderNativeToolMode).mockResolvedValueOnce("ownbot_only");
+    const names = [...SANDBOX_TOOLS, "browser_navigate"];
+    const start = vi.fn<Parameters<typeof createCliRuntime>[0]["start"]>(async () => ({
+      async *turn() { yield { type: "done" }; },
+      async answerPermission() {},
+      async close() {},
+    }));
+    await startRun({
+      db, runs, cliOwner: async () => access === "host",
+      cliRuntime: () => createCliRuntime({ provider: "claude", start }),
+      toolRegistry: names.map((name) => ({
+        name, area: "computer", description: name, intent: "read", recordsEffect: false, inputSchema: z.object({}),
+        describe: () => ({}), execute: async () => ({}),
+      })),
+    }, {
+      actorId, thread, runId: crypto.randomUUID(), userMessages: [], admitted: true,
+      bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "claude", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+    });
+    await runs.drain();
+    expect(start).toHaveBeenCalledOnce();
+    const started = start.mock.calls[0]![0];
+    const catalog = started.tools.list.map(({ name }) => name).filter((name) => names.includes(name));
+    if (access === "host") {
+      // The owner keeps the provider's own command and file tools.
+      expect(catalog).toEqual(["browser_navigate"]);
+      expect(started.nativeTools).toBe("native_on");
+    } else {
+      expect(catalog).toEqual(expect.arrayContaining(["run_command", "cancel_command_job", "browser_navigate"]));
+      expect(started.nativeTools).toBe("ownbot_only");
+    }
+  } finally {
+    if (saved === undefined) delete process.env.MODEL_GATEWAY_ENABLED;
+    else process.env.MODEL_GATEWAY_ENABLED = saved;
+  }
+});
+
+test("a member's native tools stay on when approvals and boundaries apply", async () => {
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Computer", headMessageId: null } as Thread;
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({ archivedAt: null, userId: actorId, provider: "codex", memberPrivate: true } as Bot);
+  const account = { userId: actorId, provider: "codex", revision: 1, state: "ready" } as const;
+  vi.mocked(getProviderAccount).mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>)
+    .mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>);
+  const strict = defaultPolicy({ preferences: { sandboxCommands: "ask", askBeforeChanges: true, autoReview: true } });
+  vi.mocked(loadPolicy).mockResolvedValueOnce({
+    ...strict,
+    boundaries: { mode: "enforce", rules: [{ id: "boundary", label: "Files", expression: 'file.path == "report.txt"' }] },
+    teamRules: [{ id: "ask", botId: null, label: "Shell", effect: "ask", match: { tools: ["run_command"] } }],
+  });
+  const start = vi.fn<Parameters<typeof createCliRuntime>[0]["start"]>(async () => ({
+    async *turn() { yield { type: "done" }; },
+    async answerPermission() {},
+    async close() {},
+  }));
+  await startRun({
+    db, runs, cliOwner: async () => false,
+    cliRuntime: () => createCliRuntime({ provider: "codex", start }),
+    toolRegistry: [],
+  }, {
+    actorId, thread, runId: crypto.randomUUID(), userMessages: [], admitted: true,
+    bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "codex", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+  });
+  await runs.drain();
+  expect(start).toHaveBeenCalledOnce();
+  expect(start.mock.calls[0]![0].nativeTools).toBe("native_on");
 });
 
 test.each([
@@ -463,7 +578,8 @@ test.each(["commit", "compose", "write failure", "cancel", "invalid", "ask", "de
         expect(seen.map((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status)).not.toContain("removed");
       } else {
         expect(projected).toEqual([]);
-        if (snapshotEnabled) expect(seen.some((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status === "removed")).toBe(true);
+        // An invalid call that is never retried keeps its title and summary as a live fallback.
+        if (snapshotEnabled) expect(seen.some((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status === (scenario === "invalid" ? "failed" : "removed"))).toBe(true);
         if (scenario === "invalid") expect(seen.some((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status === "retrying")).toBe(true);
       }
     } finally {

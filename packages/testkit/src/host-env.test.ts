@@ -24,7 +24,7 @@ test.each([
   try {
     const devTools = join(fixture, "packages/dev-tools");
     mkdirSync(devTools, { recursive: true });
-    for (const file of ["host-env.ts", "load-host-env.ts"]) {
+    for (const file of ["host-env.ts", "load-host-env.ts", "model-gateway-docker.ts"]) {
       copyFileSync(join(repoRoot, "packages/dev-tools", file), join(devTools, file));
     }
     mkdirSync(join(fixture, "apps/server"), { recursive: true });

@@ -39,7 +39,7 @@ export function CodeBlockActions({ className, ...props }: ComponentProps<"div">)
   return <div data-slot="code-block-actions" className={cn("-my-1 ms-auto -me-1.5 flex shrink-0 items-center gap-1", className)} {...props} />;
 }
 
-export function CodeBlockCopyButton({ value }: { value: string }) {
+export function CodeBlockCopyButton({ value, label = "Code" }: { value: string; label?: string }) {
   const [result, setResult] = useState<"copied" | "failed">();
 
   useEffect(() => {
@@ -60,12 +60,12 @@ export function CodeBlockCopyButton({ value }: { value: string }) {
 
   return (
     <>
-      {result === "failed" && <span aria-hidden="true" className="text-xs text-destructive">Could not copy code.</span>}
-      <Button data-slot="code-block-copy-button" variant="ghost" size="icon-xs" aria-label="Copy code" onClick={() => void copy()}>
+      {result === "failed" && <span aria-hidden="true" className="text-xs text-destructive">Could not copy {label.toLowerCase()}.</span>}
+      <Button data-slot="code-block-copy-button" variant="ghost" size="icon-xs" aria-label={`Copy ${label.toLowerCase()}`} onClick={() => void copy()}>
         {result === "copied" ? <IconCheck /> : result === "failed" ? <IconX /> : <IconCopy />}
       </Button>
-      <span role="status" className="sr-only">
-        {result === "copied" ? "Code copied." : result === "failed" ? "Could not copy code." : ""}
+      <span role={result ? "status" : undefined} aria-live="polite" className="sr-only">
+        {result === "copied" ? `${label} copied.` : result === "failed" ? `Could not copy ${label.toLowerCase()}.` : ""}
       </span>
     </>
   );

@@ -8,7 +8,7 @@ OwnBot is a self-hosted AI bot host. The owner can invite members. The host keep
 - Keep the same `404 {"error":"not_found"}` for malformed, missing, and unauthorized resource IDs wherever the API uses a hidden 404.
 - Send tool calls through `govern()` for policy, audit, and effect deduplication. Preserve checks that ask before effects, including the approval fallback for eligible host tools requested by remote agents. See [Architecture](docs/overview.md#runs-tools-and-approvals) for the final policy defaults.
 - Keep secrets, private URLs, and real user data out of commits, fixtures, logs, responses, and screenshots. Use the shared logger for redaction and correlation IDs.
-- Add no telemetry or assistant-cloud dependency. Use explicitly configured external endpoints and respect sandbox egress. Disable telemetry and auto-update for provider CLIs. Keep login tokens out of Postgres, logs, and responses.
+- Add no assistant-cloud dependency. Use explicitly configured external endpoints and respect sandbox egress. Telemetry in a library, service, or CLI does not rule it out: turn it off where a setting exists. Disable auto-update for provider CLIs. Keep login tokens out of Postgres, logs, and responses.
 
 ## Architecture and directory rules
 
@@ -19,11 +19,13 @@ Read [Architecture](docs/overview.md) for the system map and [Development](docs/
 | `apps/server` | HTTP, auth, API, and SSE. [Server rules](apps/server/AGENTS.md) |
 | `apps/web` | Web client and E2E. [Web rules](apps/web/AGENTS.md) |
 | `apps/worker` | Job execution and recovery using the runner. |
+| `apps/model-gateway` | Host-only provider credential storage access, refresh, and inference. [Gateway rules](apps/model-gateway/AGENTS.md) |
 | `packages/runner` | Run lifecycle and governed tools. [Runner rules](packages/runner/AGENTS.md) |
 | `packages/db` | Drizzle schema, repositories, and migrations. [Database rules](packages/db/AGENTS.md) |
 | `packages/contracts` | Shared wire schemas. [Contract rules](packages/contracts/AGENTS.md) |
 | `apps/supervisor`, `apps/agent-computer` | Host-side orchestration and the isolated runtime. [Supervisor rules](apps/supervisor/AGENTS.md), [Computer rules](apps/agent-computer/AGENTS.md) |
 | `packages/agent-kit` | Python remote agent library. [Agent Kit rules](packages/agent-kit/AGENTS.md) |
+| `infra/kubernetes` | Kubernetes sandbox and control-plane deployment. [Kubernetes manifests](infra/kubernetes/README.md) |
 | `packages/testkit`, `infra/compose` | Test fixtures and harnesses, and [production deployment](infra/compose/README.md). |
 
 ## Code and tests

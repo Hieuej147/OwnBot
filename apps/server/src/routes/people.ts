@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { requireAdmin } from "./admin-guard.ts";
-import { PersonRoleBodySchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, ModelGatewayProviderSchema, SharedProviderQuotaSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerSubscriptionProviderSchema, PersonRoleBodySchema } from "@ownbot/contracts";
+import { AuthRequestError } from "../auth/errors.ts";
 import { RequestError } from "../http/errors.ts";
 import { PeopleError, type PeopleService } from "../services/people.ts";
 import { parseBody, parseBotId } from "./bots.ts";
@@ -26,8 +27,60 @@ export function memberExitRoutes(service: PeopleService): Hono {
 export function peopleRoutes(service: PeopleService): Hono {
   const app = new Hono();
   app.get("/people", async (c) => {
-    requireAdmin(c);
-    return c.json(await service.list());
+    const actor = requireAdmin(c);
+    c.header("Cache-Control", "private, no-store");
+    return c.json(await service.list(actor, c.req.query("teamQuotas") === "1"));
+  });
+  app.get("/host/member-web-access", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ allowed: await service.allMembersWebAccess(requireAdmin(c)) });
+  });
+  app.put("/host/member-web-access", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const { allowed } = await parseBody(c, MemberWebAccessSettingSchema);
+    await service.setMemberWebAccess(actor, allowed);
+    return c.body(null, 204);
+  });
+  app.get("/people/:personId/web-access", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ allowed: await service.memberWebAccess(actor, personId(c.req.param("personId"))) });
+  });
+  app.put("/people/:personId/web-access", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const member = personId(c.req.param("personId"));
+    const { allowed } = await parseBody(c, MemberWebAccessSettingSchema);
+    await service.setMemberWebAccess(actor, allowed, member);
+    return c.body(null, 204);
+  });
+  app.get("/people/:personId/web-visits", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    c.header("Cache-Control", "private, no-store");
+    return c.json({ visits: await service.memberWebVisits(actor, personId(c.req.param("personId"))) });
+  });
+  app.on(["PUT", "DELETE"], "/people/:personId/owner-providers/:provider", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const member = personId(c.req.param("personId"));
+    const provider = OwnerGatewayProviderSchema.safeParse(c.req.param("provider"));
+    if (!provider.success) throw new PeopleError("not_found");
+    const grant = c.req.method === "PUT" ? await parseBody(c, OwnerProviderGrantBodySchema) : undefined;
+    if (grant?.mode === "owner_subscription" && !OwnerSubscriptionProviderSchema.safeParse(provider.data).success) throw new RequestError("invalid_body");
+    await service.ownerProvider(actor, member, provider.data, grant);
+    return c.body(null, 204);
+  });
+  app.put("/people/:personId/team-providers/:provider/quota", async (c) => {
+    const actor = requireAdmin(c);
+    if (c.get("actor").role !== "owner") throw new AuthRequestError("forbidden");
+    const member = personId(c.req.param("personId"));
+    const provider = ModelGatewayProviderSchema.safeParse(c.req.param("provider"));
+    if (!provider.success) throw new PeopleError("not_found");
+    await service.sharedProviderQuota(actor, member, provider.data, await parseBody(c, SharedProviderQuotaSchema));
+    return c.body(null, 204);
   });
   app.put("/people/:personId/role", async (c) => {
     const actor = requireAdmin(c);

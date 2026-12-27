@@ -1,5 +1,5 @@
 import { useAgUiRuntime } from "@assistant-ui/react-ag-ui";
-import { describeRunError, historyRepository, requestStopRun } from "@ownbot/client-core";
+import { clearLiveReasoning, describeRunError, historyRepository, requestStopRun } from "@ownbot/client-core";
 import type { Reaction, ThreadHistoryResponse, ThreadRecord } from "@ownbot/contracts";
 import { uuid } from "expo";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -76,7 +76,10 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
     setShowingSaved(true);
   }, [importHistory, initial, runtime]);
 
-  useEffect(() => () => agent.abortRun(), [agent]);
+  useEffect(() => () => {
+    agent.abortRun();
+    clearLiveReasoning(thread.id);
+  }, [agent, thread.id]);
 
   useLayoutEffect(() => {
     if (!foreground || foreground.aborted) return;
@@ -147,7 +150,10 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
         }
         setShowingSaved(false);
         setMissing(false);
-        if (imported) setHistoryVersion((version) => version + 1);
+        if (imported) {
+          clearLiveReasoning(thread.id);
+          setHistoryVersion((version) => version + 1);
+        }
         setReadView({ ...view, headId: importedHead.current });
         setReactions(new Map(history.messages.map((message) => [message.id, message.reactions])));
         if (unsent !== undefined) {
@@ -238,5 +244,5 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   }
 
   return { runtime, ready, historyVersion, readView: ready ? readView : undefined, history,
-    refreshContext, reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
+    refreshContext, reactions, updateReactions, error, showingSaved, missing, runId, canStop: !!runId && !stopping, stop };
 }

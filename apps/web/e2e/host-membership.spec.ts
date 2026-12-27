@@ -1,7 +1,7 @@
 import { createComputerSockets } from "../../server/src/http/user-computer-socket.ts";
 import { computerSocketFixture } from "../../server/src/http/user-computer.test-helper.ts";
 import { expect, test, type BrowserContext } from "@playwright/test";
-import { createBot, createDb, DEV_USER_ID, users } from "../../../packages/db/src/index.ts";
+import { createBot, createDb, DEV_USER_ID, lockProviderAccount, updateProviderAccount, users } from "../../../packages/db/src/index.ts";
 import { asUser, createAgentHarness, signInAs } from "../../../packages/testkit/src/harness.ts";
 import { TEST_AUTH_SECRET } from "../../../packages/testkit/src/test-auth-env.ts";
 import { createAppAuth } from "../../server/src/index.ts";
@@ -83,6 +83,9 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await member.getByRole("button", { name: "Join host" }).click();
     await expect(member.getByRole("navigation", { name: "Bots", exact: true })).toBeVisible();
     await expect(member.getByRole("link", { name: shared.name })).toHaveCount(0);
+    await member.goto("/admin/people");
+    await expect(member).toHaveURL(new URL("/", baseURL).href);
+    await expect(member.getByRole("heading", { name: "People" })).toHaveCount(0);
 
     await expect(owner.getByLabel("Invitation link", { exact: false })).toHaveCount(0);
     await expect(pendingInvite).toHaveCount(0);
@@ -102,6 +105,43 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
     await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toHaveCount(1);
     await expect(member.getByRole("link", { name: hidden.name })).toHaveCount(0);
 
+    await test.step("The owner controls the Team keys available to members", async () => {
+      const section = owner.getByRole("region", { name: "Team keys for members" });
+      const names = ["Claude Code", "Codex", "OpenCode", "Gemini (Antigravity)", "GitHub Copilot", "Pi", "Inception", "DeepSeek", "OpenRouter"];
+      const ids = ["claude", "codex", "opencode", "antigravity", "copilot", "pi", "inception", "deepseek", "openrouter"];
+      const terms = section.getByRole("switch", { name: "Acknowledge provider terms" });
+      const toggles = names.map((name) => section.getByRole("switch", { name, exact: true }));
+      const catalog = async () => member.evaluate(async () => {
+        const response = await fetch("/api/providers");
+        if (!response.ok) throw new Error("Could not load member provider catalog");
+        return (await response.json()).providers.map(({ id }: { id: string }) => id);
+      });
+      await expect(section.getByRole("switch", { name: "Cursor", exact: true })).toHaveCount(0);
+      for (const toggle of toggles) await expect(toggle).toBeDisabled();
+      await terms.click();
+      try {
+        for (const toggle of toggles) {
+          await toggle.click();
+          await expect(toggle).toHaveAttribute("aria-checked", "true");
+        }
+        expect(await catalog()).toEqual([...ids].sort());
+        await owner.reload();
+        for (const toggle of toggles) {
+          await expect(toggle).toHaveAttribute("aria-checked", "true");
+          await toggle.click();
+          await expect(toggle).toHaveAttribute("aria-checked", "false");
+        }
+        expect(await catalog()).toEqual([]);
+      } finally {
+        for (const toggle of toggles) {
+          if (await toggle.getAttribute("aria-checked") === "true") {
+            await toggle.click();
+            await expect(toggle).toHaveAttribute("aria-checked", "false");
+          }
+        }
+      }
+    });
+
     await test.step("A member issues and revokes a personal device key", async () => {
       await member.context().grantPermissions(["clipboard-read", "clipboard-write"]);
       await member.goto("/settings/devices");
@@ -120,6 +160,35 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
       await member.getByRole("button", { name: "Revoke Test phone" }).click();
       await member.getByRole("alertdialog").getByRole("button", { name: "Revoke device" }).click();
       await expect(member.getByRole("button", { name: "Revoke Test phone" })).toHaveCount(0);
+    });
+
+    await test.step("A member configures a private bot with a provider they signed in to", async () => {
+      // A real sign-in runs the provider CLI in a computer; record its result directly.
+      await db.db.transaction(async (tx) => {
+        const account = await lockProviderAccount(tx, { userId: actor, provider: "opencode" }, true);
+        await updateProviderAccount(tx, account!, { state: "ready" });
+      });
+      await member.goto("/settings/workspace-providers");
+      await expect(member.getByRole("heading", { name: "Providers" })).toBeVisible();
+      await expect(member.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Skills" })).toBeVisible();
+      await expect(member.getByRole("link", { name: "Host providers" })).toHaveCount(0);
+      await member.getByRole("link", { name: "Back to app" }).click();
+      await member.getByRole("button", { name: "New bot or group" }).click();
+      await member.getByRole("menuitem", { name: "New bot", exact: true }).click();
+      const form = member.getByRole("dialog", { name: "New bot" });
+      const picker = form.getByLabel("Provider", { exact: true });
+      // The picker offers only providers this member can run: OpenCode, but not Cursor.
+      await expect(picker.locator("option", { hasText: "OpenCode" })).toHaveCount(1);
+      await expect(picker.locator("option", { hasText: "Cursor" })).toHaveCount(0);
+      const name = `Private ${suffix}`;
+      await form.getByLabel("Name", { exact: true }).fill(name);
+      await picker.selectOption("opencode");
+      await form.getByRole("button", { name: "Create bot" }).click();
+      await expect(member.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name })).toBeVisible();
+      await owner.goto("/");
+      await expect(owner.getByRole("navigation", { name: "Bots", exact: true }).getByRole("link", { name: shared.name })).toBeVisible();
+      await expect(owner.getByRole("link", { name })).toHaveCount(0);
+      await member.goto("/settings/devices");
     });
 
     await test.step("A member connects and removes their desktop computer", async () => {

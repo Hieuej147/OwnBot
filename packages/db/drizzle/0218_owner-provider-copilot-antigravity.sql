@@ -1,0 +1,8 @@
+ALTER TABLE "host_member_providers" DROP CONSTRAINT "host_member_providers_provider_check";--> statement-breakpoint
+ALTER TABLE "owner_provider_grants" DROP CONSTRAINT "owner_provider_grant_provider";--> statement-breakpoint
+ALTER TABLE "owner_provider_grants" DROP CONSTRAINT "owner_provider_grant_mode";--> statement-breakpoint
+ALTER TABLE "shared_provider_quotas" DROP CONSTRAINT "shared_provider_quota_provider";--> statement-breakpoint
+ALTER TABLE "host_member_providers" ADD CONSTRAINT "host_member_providers_provider_check" CHECK ("host_member_providers"."provider" in ('claude', 'codex', 'opencode', 'antigravity', 'copilot', 'pi', 'inception', 'deepseek', 'openrouter'));--> statement-breakpoint
+ALTER TABLE "owner_provider_grants" ADD CONSTRAINT "owner_provider_grant_provider" CHECK ("owner_provider_grants"."provider" in ('claude', 'codex', 'kimi', 'mistral', 'copilot', 'antigravity'));--> statement-breakpoint
+ALTER TABLE "owner_provider_grants" ADD CONSTRAINT "owner_provider_grant_mode" CHECK ("owner_provider_grants"."mode" = 'owner_api_key' or ("owner_provider_grants"."mode" = 'owner_subscription' and "owner_provider_grants"."provider" in ('claude', 'codex', 'kimi', 'mistral')));--> statement-breakpoint
+ALTER TABLE "shared_provider_quotas" ADD CONSTRAINT "shared_provider_quota_provider" CHECK ("shared_provider_quotas"."provider" in ('claude', 'codex', 'opencode', 'antigravity', 'copilot', 'pi', 'inception', 'deepseek', 'openrouter'));

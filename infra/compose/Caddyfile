@@ -33,16 +33,23 @@
 		max_size 8388608
 	}
 
+	handle /metrics {
+		respond 404
+	}
+
 	@api path /health /api /api/*
 	handle @api {
 		# Caddy flushes SSE immediately and cancels a disconnected client's upstream request.
-		reverse_proxy 127.0.0.1:3000 {
+		reverse_proxy {
+			import api_upstream 3000
 			header_up X-Forwarded-For {client_ip}
 		}
 	}
 
 	handle /screen/* {
-		reverse_proxy 127.0.0.1:4301
+		reverse_proxy {
+			import api_upstream 4301
+		}
 	}
 
 	# The opaque page viewer supplies its own policy for the bot's HTML.
@@ -79,16 +86,18 @@
 
 	# Caddy handles HTTP-01 on port 80 before running site handlers.
 	http://{$OWNBOT_HOST} {
-		@outside not remote_ip 127.0.0.0/8 ::1 {args[:]}
+		@outside not remote_ip 127.0.0.0/8 ::1 {$OWNBOT_EDGE_LOCAL_PEERS:127.0.0.1} {args[:]}
 		abort @outside
 		redir https://{$OWNBOT_HOST}{uri} 308
 	}
 
 	{$OWNBOT_HOST} {
-		@outside not remote_ip 127.0.0.0/8 ::1 {args[:]}
+		@outside not remote_ip 127.0.0.0/8 ::1 {$OWNBOT_EDGE_LOCAL_PEERS:127.0.0.1} {args[:]}
 		abort @outside
 		import application
 	}
 }
 
+import Caddyfile.upstream.{$OWNBOT_EDGE_UPSTREAM:loopback}
 import Caddyfile.{$OWNBOT_EDGE_PROXY:direct}
+import Caddyfile.internal.{$OWNBOT_EDGE_UPSTREAM:loopback}

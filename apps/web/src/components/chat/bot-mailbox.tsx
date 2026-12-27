@@ -1,23 +1,20 @@
-import { useAuiState } from "@assistant-ui/react";
 import { useLayoutEffect, useRef } from "react";
-import type { BotMailboxProgress } from "@ownbot/contracts";
-import { useDisplayedChatHistory } from "../../lib/threads/queries";
+import type { BotMailboxEntry, BotMailboxProgress } from "@ownbot/contracts";
 
 const PROGRESS: Record<BotMailboxProgress, string> = {
   asked: "Queued", working: "Working", delivered: "Delivered", replied: "Replied", stopped: "Stopped", failed: "Recipient unavailable",
 };
 
-/** Delivery receipts stay outside the transcript until the recipient's run is admitted. */
-export default function BotMailbox() {
-  const threadId = useAuiState((state) => state.threadListItem.remoteId);
-  const history = useDisplayedChatHistory(threadId);
-  const entries = history?.mailbox;
+/** A collapsible group of delivery receipts at one point in the transcript. */
+export default function BotMailbox({ entries, unreadDelivery }: {
+  entries: readonly BotMailboxEntry[];
+  unreadDelivery: string | undefined;
+}) {
   const details = useRef<HTMLDetailsElement>(null);
-  const unreadDelivery = history?.readPosition?.unread && history.readTarget?.kind === "delivery" ? history.readTarget.id : undefined;
+  const target = entries.find(({ deliveryId }) => deliveryId === unreadDelivery)?.deliveryId;
   useLayoutEffect(() => {
-    if (unreadDelivery && details.current) details.current.open = true;
-  }, [unreadDelivery]);
-  if (!entries?.length) return null;
+    if (target && details.current) details.current.open = true;
+  }, [target]);
   return (
     <details ref={details} className="mt-3 rounded-lg border border-border px-3 py-2 text-sm">
       <summary className="cursor-pointer font-medium">Bot messages ({entries.length})</summary>

@@ -243,9 +243,11 @@ postgresTest("team actors using the same bot have separate desktops and never re
     .resolves.toEqual({ started: true, changed: false, generation: 1 });
   const ownerRequest = boots.mock.calls.at(-2)?.[0];
   const memberRequest = boots.mock.lastCall?.[0];
-  expect(memberRequest).toMatchObject({ sharedWorkspace: true, teamKey: ownerRequest?.teamKey });
+  // A member's computer stays private in Team mode: its own resources and no Team storage.
+  expect(memberRequest).toMatchObject({ sharedWorkspace: true });
   expect(memberRequest?.ownerKey).not.toBe(ownerRequest?.ownerKey);
-  expect(memberRequest?.teamKey).toBeDefined();
+  expect(ownerRequest?.teamKey).toBeDefined();
+  expect(memberRequest?.teamKey).toBeUndefined();
   await expect(desktop({ ...ownerTurn, userId: member }, use)).rejects.toThrow("the bot is gone");
   expect(await holds()).toHaveLength(2);
 });

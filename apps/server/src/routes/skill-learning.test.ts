@@ -51,7 +51,8 @@ test("only an owner or admin can read or change the host mode", async () => {
 
 test("a shared bot member can dismiss their own draft and cannot save it", async () => {
   const scope = { userId: member.id, threadId: id(2), id: id(3) };
-  const row = { ...scope, botId: id(4), kind: "create", status: "pending", draft: { name: "weekly-report" } };
+  const createdAt = new Date("2026-11-26T10:00:00.000Z");
+  const row = { ...scope, botId: id(4), kind: "create", status: "pending", draft: { name: "weekly-report" }, createdAt };
   const app = appAs(member);
   repo.skillQuestionBot.mockResolvedValue({ id: id(4), userId: id(5) });
   repo.getSkillQuestion.mockResolvedValue(row);
@@ -60,7 +61,9 @@ test("a shared bot member can dismiss their own draft and cannot save it", async
   expect(repo.getSkillQuestion).toHaveBeenCalledWith(db, scope);
   expect(repo.getSkillLearningMode).not.toHaveBeenCalled();
   repo.dismissSkillQuestion.mockResolvedValue({ ...row, status: "dismissed" });
-  expect(await (await app.request(question, json("POST", { decision: "dismiss" }))).json()).toMatchObject({ status: "dismissed" });
+  expect(await (await app.request(question, json("POST", { decision: "dismiss" }))).json()).toMatchObject({
+    status: "dismissed", createdAt: createdAt.toISOString(),
+  });
   expect(repo.dismissSkillQuestion).toHaveBeenCalledExactlyOnceWith(db, scope);
 
   repo.getSkillQuestion.mockResolvedValue(undefined);

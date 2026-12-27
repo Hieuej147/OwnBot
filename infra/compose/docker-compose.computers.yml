@@ -1,16 +1,20 @@
 x-sandbox-env: &sandbox-env
   SANDBOX_PROVIDER: docker
   SANDBOX_DEPLOYMENT: production
+  OWNBOT_SUPERVISOR_TUNNEL: client
   SANDBOX_SUPERVISOR_URL: http://127.0.0.1:4300
   SANDBOX_SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN}
   SANDBOX_EGRESS_ALLOWED_HOSTS:
   SANDBOX_COMPUTER_MODE:
+  MODEL_GATEWAY_ENABLED: ${MODEL_GATEWAY_ENABLED:-false}
+  MODEL_GATEWAY_KEY: ${MODEL_GATEWAY_KEY:-}
   SANDBOX_MAX_SESSIONS: ${SANDBOX_MAX_SESSIONS:-3}
 
 services:
   supervisor:
     image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-supervisor@${OWNBOT_SUPERVISOR_DIGEST:?Set OWNBOT_SUPERVISOR_DIGEST}
     pull_policy: missing
+    command: [node, --import, ./infra/compose/supervisor-tunnel.mjs, apps/supervisor/src/main.ts]
     network_mode: host
     restart: unless-stopped
     init: true
@@ -27,7 +31,11 @@ services:
     environment:
       SUPERVISOR_DEPLOYMENT: production
       SUPERVISOR_PORT: "4300"
+      OWNBOT_SUPERVISOR_TUNNEL: host
+      PROVIDER_HOME_STORE: ${PROVIDER_HOME_STORE:-local}
+      MODEL_GATEWAY_ENABLED: ${MODEL_GATEWAY_ENABLED:-false}
       SUPERVISOR_RUNTIME: ${SUPERVISOR_RUNTIME-runc}
+      SUPERVISOR_MEMBER_RUNTIME: ${SUPERVISOR_MEMBER_RUNTIME-runsc}
       SANDBOX_SHELL_ISOLATION: ${SANDBOX_SHELL_ISOLATION-best-effort}
       SUPERVISOR_TOKEN: ${SANDBOX_SUPERVISOR_TOKEN:?Set SANDBOX_SUPERVISOR_TOKEN}
       SUPERVISOR_MASTER_KEY: ${SUPERVISOR_MASTER_KEY:?Set SUPERVISOR_MASTER_KEY}
@@ -47,13 +55,51 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - supervisor_state:/data/supervisor
+      - supervisor_socket:/run/ownbot-supervisor
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:4300/health').then(r=>r.json()).then(s=>process.exit(s.ready===true?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 12
 
+  model-gateway:
+    profiles: [model-gateway]
+    image: ${OWNBOT_IMAGE_PREFIX:-ghcr.io/hieuej147/ownbot}-app@${OWNBOT_APP_DIGEST:?Set OWNBOT_APP_DIGEST}
+    command: [node, apps/model-gateway/src/main.ts]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      MODEL_GATEWAY_ENABLED: ${MODEL_GATEWAY_ENABLED:-false}
+      MODEL_GATEWAY_KEY: ${MODEL_GATEWAY_KEY:-}
+      SANDBOX_DEPLOYMENT: production
+      DATABASE_URL: postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}@postgres:5432/ownbot
+      DB_POOL_MAX: "4"
+    networks: [database]
+    volumes:
+      - model_gateway_socket:/run/ownbot-model
+      - claude_owner_credentials:/credentials/claude
+      - codex_owner_credentials:/credentials/codex
+      - kimi_owner_credentials:/credentials/kimi
+      - mistral_owner_credentials:/credentials/mistral:ro
+      - copilot_owner_credentials:/credentials/copilot:ro
+      - antigravity_owner_credentials:/credentials/antigravity:ro
+      - opencode_owner_credentials:/credentials/opencode:ro
+      - pi_owner_credentials:/credentials/pi:ro
+      - inception_owner_credentials:/credentials/inception:ro
+      - deepseek_owner_credentials:/credentials/deepseek:ro
+      - openrouter_owner_credentials:/credentials/openrouter:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   api:
+    command: [node, --import, ./infra/compose/supervisor-tunnel.mjs, apps/server/src/index.ts]
+    volumes:
+      - model_gateway_socket:/run/ownbot-model:ro
+      - supervisor_socket:/run/ownbot-supervisor:ro
     environment:
       <<: *sandbox-env
       SANDBOX_SCREEN_ORIGIN: https://${OWNBOT_HOST:?Set OWNBOT_HOST}
@@ -64,6 +110,10 @@ services:
         condition: service_healthy
 
   worker:
+    command: [node, --import, ./infra/compose/supervisor-tunnel.mjs, apps/worker/src/index.ts]
+    volumes:
+      - model_gateway_socket:/run/ownbot-model:ro
+      - supervisor_socket:/run/ownbot-supervisor:ro
     environment: *sandbox-env
     depends_on:
       supervisor:
@@ -71,3 +121,71 @@ services:
 
 volumes:
   supervisor_state:
+  supervisor_socket:
+  model_gateway_socket:
+  claude_owner_credentials:
+    name: ownbot-production-provider-home-claude
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: claude
+      ownbot.provider-volume: home
+  codex_owner_credentials:
+    name: ownbot-production-provider-home-codex
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: codex
+      ownbot.provider-volume: home
+  kimi_owner_credentials:
+    name: ownbot-production-provider-home-kimi
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: kimi
+      ownbot.provider-volume: home
+  mistral_owner_credentials:
+    name: ownbot-production-provider-home-mistral
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: mistral
+      ownbot.provider-volume: home
+  copilot_owner_credentials:
+    name: ownbot-production-provider-home-copilot
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: copilot
+      ownbot.provider-volume: home
+  antigravity_owner_credentials:
+    name: ownbot-production-provider-home-antigravity
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: antigravity
+      ownbot.provider-volume: home
+  opencode_owner_credentials:
+    name: ownbot-production-provider-home-opencode
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: opencode
+      ownbot.provider-volume: home
+  pi_owner_credentials:
+    name: ownbot-production-provider-home-pi
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: pi
+      ownbot.provider-volume: home
+  inception_owner_credentials:
+    name: ownbot-production-provider-home-inception
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: inception
+      ownbot.provider-volume: home
+  deepseek_owner_credentials:
+    name: ownbot-production-provider-home-deepseek
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: deepseek
+      ownbot.provider-volume: home
+  openrouter_owner_credentials:
+    name: ownbot-production-provider-home-openrouter
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: openrouter
+      ownbot.provider-volume: home

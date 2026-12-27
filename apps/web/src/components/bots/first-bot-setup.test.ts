@@ -13,7 +13,11 @@ const { useProviderModels, useProviderSettings } = vi.hoisted(() => ({
 }));
 vi.mock("../../lib/providers/queries", () => ({
   useProviderModels, useProviderSettings,
-  useMemberBotProviders: () => ({ data: [{ id: "claude", name: "Claude Code" }] }),
+  useWorkspaceProviders: () => ({ data: [
+    { id: "codex", name: "Codex", access: "unavailable", personal: "signed_out" },
+    { id: "claude", name: "Claude Code", access: "own_sign_in", personal: "ready" },
+    { id: "pi", name: "Pi", access: "unavailable" },
+  ] }),
 }));
 beforeEach(() => {
   vi.clearAllMocks();
@@ -54,7 +58,9 @@ test("a member creates a private bot from the host's provider choices", async ()
   const onCreate = vi.fn(async () => {});
   mounted = await mountComponent(FirstBotSetup, { mode: "first", member: true, onCreate, onInstallTemplate: vi.fn() });
   expect(() => button(mounted!.container, "Start from a template")).toThrow();
-  expect([...mounted.container.querySelectorAll<HTMLSelectElement>("select")][0]?.options[1]?.value).toBe("claude");
+  const provider = field<HTMLSelectElement>(mounted.container, "Provider");
+  expect([...provider.options].filter((option) => !option.disabled).map((option) => option.value)).toEqual(["claude"]);
+  expect(provider.value).toBe("claude");
   expect(useProviderSettings).toHaveBeenCalledWith(false);
   await type(field(mounted.container, "Name"), "Private bot");
   await submit(mounted.container);

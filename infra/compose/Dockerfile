@@ -7,6 +7,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc .pnpmfile.cjs ./
 RUN corepack enable && corepack install
 COPY apps/agent-computer/package.json apps/agent-computer/
+COPY apps/model-gateway/package.json apps/model-gateway/
 COPY apps/server/package.json apps/server/
 COPY apps/supervisor/package.json apps/supervisor/
 COPY apps/web/package.json apps/web/
@@ -30,13 +31,14 @@ COPY packages/dev-tools/ packages/dev-tools/
 RUN pnpm --filter @ownbot/web build
 
 FROM manifests AS runtime-deps
-RUN --mount=type=cache,target=/pnpm/store pnpm --filter @ownbot/server... --filter @ownbot/worker... --filter @ownbot/supervisor... install --prod --frozen-lockfile --ignore-scripts --store-dir=/pnpm/store
+RUN --mount=type=cache,target=/pnpm/store pnpm --filter @ownbot/model-gateway... --filter @ownbot/server... --filter @ownbot/worker... --filter @ownbot/supervisor... install --prod --frozen-lockfile --ignore-scripts --store-dir=/pnpm/store
 
 FROM ${NODE_RUNTIME} AS app
 WORKDIR /app
 ENV NODE_ENV=production NODE_OPTIONS=--experimental-transform-types
 COPY --from=runtime-deps /app/ /app/
 COPY apps/server/src/ apps/server/src/
+COPY apps/model-gateway/src/ apps/model-gateway/src/
 COPY apps/worker/src/ apps/worker/src/
 COPY packages/adapter-kit/src/ packages/adapter-kit/src/
 COPY packages/adapters/src/ packages/adapters/src/
@@ -46,8 +48,9 @@ COPY packages/runner/src/ packages/runner/src/
 COPY packages/db/src/ packages/db/src/
 COPY packages/db/drizzle/ packages/db/drizzle/
 COPY packages/db/builtin-catalog/ packages/db/builtin-catalog/
+COPY infra/compose/api-discovery.mjs infra/compose/supervisor-tunnel.mjs infra/compose/
 COPY THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /data/artifacts
+RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model /run/ownbot-supervisor
 USER node
 CMD ["node", "apps/server/src/index.ts"]
 
@@ -72,7 +75,7 @@ ENV HOME=/data
 RUN mkdir -p /data/caddy && chown 10001:10001 /data /config /data/caddy && chmod 0700 /data
 COPY --from=edge-launcher /usr/local/bin/ownbot-caddy-start /usr/local/bin/ownbot-caddy-start
 COPY --from=web-build /app/apps/web/dist/ /srv/
-COPY infra/compose/Caddyfile infra/compose/Caddyfile.direct infra/compose/Caddyfile.cloudflare /etc/caddy/
+COPY infra/compose/Caddyfile infra/compose/Caddyfile.direct infra/compose/Caddyfile.cloudflare infra/compose/Caddyfile.upstream.* infra/compose/Caddyfile.internal.* /etc/caddy/
 COPY --chmod=0755 infra/compose/caddy-entrypoint.sh /usr/local/bin/ownbot-caddy-entrypoint
 ENTRYPOINT ["/usr/local/bin/ownbot-caddy-entrypoint"]
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

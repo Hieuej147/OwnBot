@@ -11,6 +11,7 @@ import {
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
 import { button, mount, settled, type } from "../bots/connectors/test-dom";
 import SurfaceContent, { a2uiRenderers } from "./a2ui-content";
+import { PageReplyContext } from "./page-reply";
 import { A2uiSurfacePart } from "./a2ui-surface";
 import DataTable, { tableCsv, tableRowOrder } from "./a2ui-table";
 
@@ -78,12 +79,82 @@ function composedSurface(components: unknown[], data: object = {}, surfaceId: st
   };
 }
 
+test("renders a directed flow and a readable text version", () => {
+  const surface = composedSurface([{ id: "root", component: "Flow", data: {
+    title: "Request path", nodes: [{ id: "client", label: "Client" }, { id: "api", label: "API", group: "Host" }],
+    edges: [{ from: "client", to: "api", label: "HTTPS" }],
+  } }]);
+  const { document } = new JSDOM(renderToStaticMarkup(createElement(SurfaceContent, { surface }))).window;
+  expect(document.querySelector('svg path')?.getAttribute("d")).toMatch(/^M .* C /);
+  expect(document.querySelector("details")?.textContent).toContain("Client → API (HTTPS)");
+  expect(document.querySelector("details")?.textContent).toContain("API · Host");
+});
+
+test("relayouts a flow at the measured width and shows a legend only for long labels", async () => {
+  const long = "Return the saved record to the client application";
+  const surface = composedSurface([{ id: "root", component: "Flow", data: {
+    title: "Request path", direction: "left-to-right",
+    nodes: [{ id: "client", label: "Client" }, { id: "api", label: "API" }],
+    edges: [{ from: "client", to: "api", label: "Truy vấn dữ liệu" }, { from: "api", to: "client", label: long }],
+  } }]);
+  let resize!: (width: number) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) {
+      resize = (width) => callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    observe() {}
+    disconnect = disconnect;
+  });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    const region = view.container.querySelector<HTMLElement>('[role="region"][aria-label="Request path"]')!;
+    const canvas = region.firstElementChild as HTMLElement;
+    act(() => resize(300));
+    expect(region.classList.contains("overflow-x-auto")).toBe(false);
+    expect(parseFloat(canvas.style.width)).toBeLessThanOrEqual(300);
+    expect(canvas.textContent).toContain("Truy vấn\ndữ liệu");
+    expect([...region.parentElement!.querySelectorAll(":scope > ul > li")].map((item) => item.textContent)).toEqual([`1. ${long}`]);
+    expect(region.parentElement?.querySelector("details")?.textContent).toContain(`API → Client (${long})`);
+    act(() => resize(150));
+    expect(region.classList.contains("overflow-x-auto")).toBe(true);
+    act(() => resize(1000));
+    expect(region.classList.contains("overflow-x-auto")).toBe(false);
+    expect(parseFloat(canvas.style.width)).toBeGreaterThan(parseFloat(canvas.style.height));
+  } finally { view.unmount(); }
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+test("shows gallery captions and sources for attached and resolved images", async () => {
+  const ids = [crypto.randomUUID(), crypto.randomUUID()];
+  const source = { label: "Trail guide", url: "https://example.test/trail" };
+  const url = "https://media.example/bridge.png";
+  const surface = composedSurface([{ id: "root", component: "ImageGallery", data: {
+    title: "Trail", items: [
+      { artifactId: ids[0], alt: "Bridge 1", caption: "Stop 1", source },
+      { url, alt: "Bridge 2", caption: "Stop 2" },
+    ],
+  } }]);
+  surface.resolvedMedia = [{ artifactId: ids[1]!, kind: "image", url }];
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    expect(view.container.querySelector("img")?.getAttribute("src")).toBe(`/api/artifacts/${ids[0]}/content?inline=1`);
+    expect(view.container.querySelector("figcaption")?.textContent).toBe("Stop 1");
+    expect(view.container.querySelector("figure a")?.getAttribute("href")).toBe(source.url);
+    act(() => view.container.querySelector<HTMLButtonElement>('[aria-label="Next image"]')!.click());
+    expect(view.container.querySelector("img")?.getAttribute("src")).toBe(`/api/artifacts/${ids[1]}/content?inline=1`);
+    expect(view.container.querySelector("figcaption")?.textContent).toBe("Stop 2");
+    expect(view.container.querySelector("figure a")?.getAttribute("href")).toBe(url);
+  } finally { view.unmount(); }
+});
+
 test("renders accessible block status and copies the original code text", async () => {
   const code = "  <example>\n";
   const surface = composedSurface([
     { id: "root", component: "Column", children: ["warning", "steps", "details"] },
     { id: "warning", component: "Alert", tone: "warning", text: "Allow more time." },
-    { id: "steps", component: "Steps", items: [{ label: "Review", status: "current" }] },
+    { id: "steps", component: "Steps", items: [{ label: "Review", time: "June 4", status: "current" }] },
     { id: "details", component: "Collapsible", title: "Example", child: "code" },
     { id: "code", component: "Code", text: code, language: "html" },
   ]);
@@ -94,6 +165,7 @@ test("renders accessible block status and copies the original code text", async 
   try {
     expect(view.container.querySelector(".sr-only")?.textContent).toContain("Warning");
     expect(view.container.querySelector('[aria-current="step"]')?.textContent).toContain("Review");
+    expect(view.container.querySelector('[aria-current="step"]')?.textContent).toContain("June 4");
     expect(view.container.querySelector("details")?.open).toBe(false);
     act(() => view.container.querySelector("summary")!.click());
     expect(view.container.querySelector("details")?.open).toBe(true);
@@ -125,7 +197,7 @@ test("keeps the normal width, Row sizing, and Card padding for stored surfaces",
   try {
     const visual = view.container.querySelector("section")!;
     expect(visual.dataset.width).toBe("normal");
-    expect(visual.classList.contains("max-w-2xl")).toBe(true);
+    expect(visual.classList.contains("a2ui-visual")).toBe(true);
   } finally { view.unmount(); }
 });
 
@@ -229,14 +301,17 @@ test("renders artifact video and audio through the authenticated content route",
 
 test("a standalone Image fills the card and opens larger in a dialog", async () => {
   const surfaceId = crypto.randomUUID();
+  const artifactId = crypto.randomUUID();
+  const url = "https://images.example/peak.jpg";
   const surface: A2uiSurface = {
     surfaceId, catalogId: A2UI_CATALOG, catalogRevision: 1, schemaVersion: "0.9.1", revision: 1,
     summary: "A mountain view.", botName: "Scout", anchorMessageId: "display-anchor", toolCallId: "show-call",
+    resolvedMedia: [{ kind: "image", url, artifactId }],
     a2ui_operations: [
       { version: "v0.9", createSurface: { surfaceId, catalogId: A2UI_CATALOG } },
       { version: "v0.9", updateComponents: { surfaceId, components: [
         { id: "root", component: "Column", children: ["peak"] },
-        { id: "peak", component: "Image", url: "https://images.example/peak.jpg", alt: "Núi Fronalpstock" },
+        { id: "peak", component: "Image", url, alt: "Núi Fronalpstock" },
       ] } },
       { version: "v0.9", updateDataModel: { surfaceId, path: "/", value: {} } },
     ],
@@ -253,9 +328,32 @@ test("a standalone Image fills the card and opens larger in a dialog", async () 
     expect(shown.className).not.toContain("max-h-48");
     await act(async () => button(mounted.container, "View larger: Núi Fronalpstock").click());
     const large = document.querySelector<HTMLImageElement>("[role='dialog'] img");
-    expect(large?.getAttribute("src")).toBe("https://images.example/peak.jpg");
+    expect(large?.getAttribute("src")).toBe(`/api/artifacts/${artifactId}/content?inline=1`);
     expect(large?.getAttribute("referrerpolicy")).toBe("no-referrer");
   } finally { mounted.unmount(); }
+});
+
+test("unresolved media uses skeletons in a preview and source links on a committed surface", () => {
+  const url = "https://media.example/sample";
+  const surface = composedSurface([
+    { id: "root", component: "Column", children: ["image", "video", "audio", "gallery"] },
+    { id: "image", component: "Image", url, alt: "Peak" },
+    { id: "video", component: "Video", url },
+    { id: "audio", component: "AudioPlayer", url, description: "Narration" },
+    { id: "gallery", component: "ImageGallery", data: { title: "Photos", items: [{ url, alt: "A bridge", caption: "First stop" }] } },
+  ]);
+  const committed = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface })));
+  expect(committed.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
+  expect(committed.querySelectorAll(`a[href="${url}"]`)).toHaveLength(4);
+  expect(committed.textContent?.match(/Could not load this media/g)).toHaveLength(4);
+  expect(committed.textContent).toContain("A bridge");
+  expect(committed.textContent).toContain("Narration");
+
+  const { anchorMessageId: _anchor, toolCallId: _tool, ...preview } = surface;
+  const partial = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface: preview })));
+  expect(partial.querySelectorAll('[aria-label="Loading media"]')).toHaveLength(4);
+  expect(partial.querySelectorAll("img, video, audio, iframe")).toHaveLength(0);
+  expect(partial.textContent).not.toContain("Could not load this media");
 });
 
 test("replays the latest revision in one slot and renders the closed summary", async () => {
@@ -384,9 +482,7 @@ test("updates a computed visual on range input and local Button clicks without r
 
     const revised = { ...composedSurface(components, { ...data, rate: 5 }, initial.surfaceId), revision: 2 };
     await view.rerender(createElement(SurfaceContent, { surface: revised }));
-    expect(contents()).toContain("Total: 10");
-    expect(contents()).not.toContain("Second item");
-    act(() => button(view.container, "Show all").click());
+    expect(contents()).toContain("Total: 26");
     expect(contents()).toContain("Second item");
     expect(fetch).not.toHaveBeenCalled();
   } finally {
@@ -395,7 +491,7 @@ test("updates a computed visual on range input and local Button clicks without r
   }
 });
 
-test("keeps unsent fields that are still valid and uses changed bot values", async () => {
+test("keeps compatible unsent edits when the same component receives new data", async () => {
   const components = [
     { id: "root", component: "Column", children: ["topic", "limit", "choice", "moved"] },
     { id: "topic", component: "TextField", label: "Topic", value: { path: "/topic" } },
@@ -423,12 +519,12 @@ test("keeps unsent fields that are still valid and uses changed bot values", asy
       { ...components[4], value: { path: "/other" } },
     ], { ...data, limit: "3" });
     expect(field("Topic").value).toBe("Unsent topic");
-    expect(field("Limit").value).toBe("3");
+    expect(field("Limit").value).toBe("Unsent limit");
     expect(field("Small").checked).toBe(true);
     expect(field("Moved").value).toBe("Other");
     await update(3, components, data);
     expect(field("Topic").value).toBe("Unsent topic");
-    expect(field("Limit").value).toBe("2");
+    expect(field("Limit").value).toBe("Unsent limit");
     expect(field("Small").checked).toBe(true);
     expect(field("Moved").value).toBe("Original");
   } finally { view.unmount(); }
@@ -569,4 +665,54 @@ test("a wide visual takes its width from the stylesheet, so it breaks out of the
     expect(visual.dataset.width).toBe("full");
     expect(visual.classList.contains("w-full")).toBe(false);
   } finally { view.unmount(); }
+});
+
+test("shows a visual title and summary for invalid operations", () => {
+  const surface = composedSurface([]);
+  const dom = JSDOM.fragment(renderToStaticMarkup(createElement(SurfaceContent, { surface, fallbackTitle: "Plan details" })));
+  expect(dom.textContent).toContain("Plan details");
+  expect(dom.textContent).toContain("Example visual");
+  expect(dom.textContent).toContain("Could not show this visual");
+});
+
+test("follow-up chips use the draft path without calling a surface action", async () => {
+  const surface = composedSurface([{ id: "root", component: "FollowUpChips", items: [{ label: "Compare again", reply: "Compare the annual plans." }] }]);
+  const suggest = vi.fn();
+  const submitAction = vi.fn(async () => {});
+  const view = await mount(createElement(PageReplyContext.Provider, { value: { current: suggest } },
+    createElement(SurfaceContent, { surface, submitAction })));
+  try {
+    act(() => button(view.container, "Compare again").click());
+    expect(suggest).toHaveBeenCalledExactlyOnceWith("Compare the annual plans.");
+    expect(submitAction).not.toHaveBeenCalled();
+  } finally { view.unmount(); }
+});
+
+test("restores local checklist checks in the same thread and scopes them to the component ID", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+  const surfaceId = crypto.randomUUID();
+  const props = (id: string, threadId = "thread", revision = 1) => ({
+    viewer: "viewer", threadId, surface: { ...composedSurface([
+      { id: "root", component: "Column", children: [id] },
+      { id, component: "CheckBox", label: "Reviewed", value: { path: "/checked" } },
+    ], { checked: false }, surfaceId), revision },
+  });
+  const checkbox = (container: HTMLElement) => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  const first = await mount(createElement(SurfaceContent, props("review")));
+  try {
+    act(() => checkbox(first.container).click());
+    expect(checkbox(first.container).checked).toBe(true);
+  } finally { first.unmount(); }
+  const reopened = await mount(createElement(SurfaceContent, props("review")));
+  try {
+    expect(checkbox(reopened.container).checked).toBe(true);
+    await reopened.rerender(createElement(SurfaceContent, props("new-review", "thread", 2)));
+    expect(checkbox(reopened.container).checked).toBe(false);
+    await reopened.rerender(createElement(SurfaceContent, props("review", "other-thread", 3)));
+    expect(checkbox(reopened.container).checked).toBe(false);
+  } finally {
+    reopened.unmount();
+    vi.unstubAllGlobals();
+  }
 });

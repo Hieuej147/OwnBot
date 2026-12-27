@@ -4,6 +4,8 @@ import { sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { databaseUrl } from "./database-url.ts";
+import { readDatabaseSettings } from "./database-settings.ts";
+import { instrumentDatabase } from "./metrics.ts";
 import * as schema from "./schema.ts";
 
 export { databaseUrl } from "./database-url.ts";
@@ -13,13 +15,14 @@ export type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export interface DatabaseHandle {
   db: Db;
-  listen(channel: "ownbot_events" | "ownbot_stop" | "ownbot_actor_revoked" | "ownbot_user_computer_removed" | "ownbot_steer" | typeof CHANGE_CHANNEL | typeof ROUTINE_OUTCOME_CHANNEL | typeof JOB_OUTBOX_CHANNEL | RunPreviewChannel, notify: (payload: string) => void, ready?: () => void): Promise<{ unlisten(): Promise<void> }>;
+  listen(channel: "ownbot_events" | "ownbot_stop" | "ownbot_actor_revoked" | "ownbot_user_computer_removed" | "ownbot_steer" | typeof CHANGE_CHANNEL | typeof ROUTINE_OUTCOME_CHANNEL | typeof JOB_OUTBOX_CHANNEL | typeof INTERACTIVE_RUN_CHANNEL | RunPreviewChannel, notify: (payload: string) => void, ready?: () => void): Promise<{ unlisten(): Promise<void> }>;
   close(): Promise<void>;
 }
 
 export const CHANGE_CHANNEL = "ownbot_changes";
 export const ROUTINE_OUTCOME_CHANNEL = "ownbot_routine_outcomes";
 export const JOB_OUTBOX_CHANNEL = "ownbot_job_outbox";
+export const INTERACTIVE_RUN_CHANNEL = "ownbot_interactive_run";
 const CHANGE_PAYLOAD_MAX_BYTES = 7_000;
 
 export async function publishChanges(tx: DbTransaction, changes: readonly { userIds: readonly string[]; change: ChangeEvent }[]): Promise<void> {
@@ -57,18 +60,27 @@ export async function notifyRunPreview(db: Db, channel: RunPreviewChannel, paylo
   if (payloads.length > 0) await db.execute(sql`select pg_notify(${channel}, payload) from (values ${values}) as batch(payload)`);
 }
 
-export function createDb(connectionString: string = databaseUrl()): DatabaseHandle {
-  const client = postgres(connectionString, {
-    max: 10,
+export function createDb(connectionString?: string, source?: NodeJS.ProcessEnv): DatabaseHandle {
+  const url = connectionString ?? databaseUrl();
+  // Explicit DSNs (including migration scratch databases) do not inherit the host LISTEN DSN.
+  const { poolMax, realtimeUrl } = readDatabaseSettings(url, source ?? (connectionString === undefined
+    ? process.env : { DB_POOL_MAX: process.env.DB_POOL_MAX }));
+  const settings = {
+    max: poolMax,
     idle_timeout: 20,
     connect_timeout: 10,
     onnotice: () => {},
-  });
+  };
+  const client = postgres(url, settings);
+  const realtime = realtimeUrl === url ? client : postgres(realtimeUrl, { ...settings, max: 1 });
+  instrumentDatabase(client);
   const db = drizzle(client, { schema });
   return {
     db,
-    listen: (channel, notify, ready) => client.listen(channel, notify, ready),
-    close: () => client.end({ timeout: 5 }),
+    listen: (channel, notify, ready) => realtime.listen(channel, notify, ready),
+    async close() {
+      await Promise.all([client.end({ timeout: 5 }), ...(realtime === client ? [] : [realtime.end({ timeout: 5 })])]);
+    },
   };
 }
 

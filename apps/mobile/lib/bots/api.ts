@@ -1,6 +1,8 @@
-import { BotIdSchema, BotResponseSchema, BotsResponseSchema, ProviderModelsSchema, ProviderSettingsSchema, ProvidersResponseSchema,
+import { SandboxEgressResponseSchema } from "@ownbot/contracts";
+import { BotIdSchema, BotResponseSchema, BotsResponseSchema, ProviderModelsSchema, ProviderSettingsSchema, WorkspaceProvidersSchema,
   RemoteAgentTestResultSchema, SecretResponseSchema, type BotOverview, type CreateBotBody, type ProviderId, type RemoteAgentTestBody,
   type UpdateBotBody } from "@ownbot/contracts";
+import { workspaceBotProviderIds } from "@ownbot/client-core";
 import type { HostRequest } from "../api/host";
 import { hostEmpty, hostJson, jsonInit } from "../api/json";
 
@@ -25,18 +27,21 @@ export function archiveBot(request: HostRequest, id: string) {
 }
 
 /**
- * The providers a new bot can use. A host without a provider service reports every provider as
+ * The providers a workspace bot can use. An owner host without a provider service reports every provider as
  * unavailable, so it cannot say which ones work and all of them are offered.
  */
-export async function listBotProviders(request: HostRequest, member: boolean, signal: AbortSignal): Promise<ProviderId[]> {
-  if (member) return (await hostJson(request, "/api/providers", ProvidersResponseSchema, { signal })).providers.map(({ id }) => id);
+export async function listBotProviders(request: HostRequest, workspace: boolean, signal: AbortSignal): Promise<ProviderId[]> {
+  if (workspace) {
+    const { providers } = await hostJson(request, "/api/me/providers", WorkspaceProvidersSchema, { signal });
+    return workspaceBotProviderIds(providers);
+  }
   const { providers } = await hostJson(request, "/api/provider-settings", ProviderSettingsSchema, { signal });
   const known = providers.some(({ status }) => status !== "unavailable");
   return providers.filter(({ status }) => !known || status === "ready").map(({ id }) => id);
 }
 
-export async function listModels(request: HostRequest, provider: ProviderId, signal: AbortSignal) {
-  return (await hostJson(request, `/api/provider-settings/${provider}/models`, ProviderModelsSchema, { signal })).models;
+export async function listModels(request: HostRequest, provider: ProviderId, signal: AbortSignal, personal = false) {
+  return (await hostJson(request, `/api/${personal ? "me/providers" : "provider-settings"}/${provider}/models`, ProviderModelsSchema, { signal, ...(personal ? { cache: "no-store" as const } : {}) })).models;
 }
 
 export function testRemoteAgent(request: HostRequest, body: RemoteAgentTestBody) {
@@ -50,3 +55,9 @@ export async function saveAgentKey(request: HostRequest, key: { id: string } | {
     : await hostJson(request, "/api/secrets", SecretResponseSchema, jsonInit("POST", { name: key.name, value }));
   return secret.id;
 }
+
+const networkPath = (botId: string) => `/api/bots/${encodeURIComponent(botId)}/sandbox/egress`;
+export const getSandboxEgress = (request: HostRequest, botId: string, signal?: AbortSignal) =>
+  hostJson(request, networkPath(botId), SandboxEgressResponseSchema, signal ? { signal } : undefined);
+export const setSandboxWebAccess = (request: HostRequest, botId: string, webAccess: boolean) =>
+  hostJson(request, networkPath(botId), SandboxEgressResponseSchema, jsonInit("PATCH", { webAccess }));

@@ -74,6 +74,7 @@ test("agent stdio survives its initial authority with a renewal, refuses another
     checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
     workspace: {
+      verifyNativePath: () => { throw new Error("unexpected path check"); },
       openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
       read: () => { throw new Error("unexpected read"); },
       write: () => { throw new Error("unexpected write"); },
@@ -156,6 +157,7 @@ test("a renewed session gets a new output allowance", async () => {
     checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
     workspace: {
+      verifyNativePath: unexpected,
       openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
       read: unexpected, write: unexpected, writeRaw: unexpected, list: unexpected, download: unexpected,
     },
@@ -224,6 +226,7 @@ test.each([
     checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
     workspace: {
+      verifyNativePath: () => { throw new Error("unexpected path check"); },
       openDirectory: () => openSync(import.meta.dirname, constants.O_RDONLY | constants.O_DIRECTORY),
       read: () => { throw new Error("unexpected read"); },
       write: () => { throw new Error("unexpected write"); },

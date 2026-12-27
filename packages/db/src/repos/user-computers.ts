@@ -11,7 +11,7 @@ import { getThreadTask } from "./task-activity.ts";
 import { getAccessibleBot } from "./host-access.ts";
 
 export const USER_COMPUTER_REMOVED_CHANNEL = "ownbot_user_computer_removed";
-const absent = { apiInstanceId: null, connectionId: null, presenceUntil: null };
+const absent = { apiInstanceId: null, connectionId: null, forwardOrigin: null, presenceUntil: null };
 const presenceDeadline = sql<Date>`clock_timestamp() + interval '75 seconds'`;
 type LifecycleEvent = (typeof USER_COMPUTER_LIFECYCLE_EVENTS)[number];
 type SocketIdentity = { userId: string; deviceId: string; apiInstanceId: string; connectionId: string };
@@ -28,7 +28,7 @@ function socketMatch(socket: SocketIdentity) {
     eq(userComputers.apiInstanceId, socket.apiInstanceId), eq(userComputers.connectionId, socket.connectionId));
 }
 
-export async function pairUserComputer(db: Db, socket: SocketIdentity, hello: UserComputerHello) {
+export async function pairUserComputer(db: Db, socket: SocketIdentity, hello: UserComputerHello, forwardOrigin?: string) {
   return db.transaction(async (tx) => {
     // Serialize registration and removal on the credential row, including the first hello.
     const [device] = await tx.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys).where(and(
@@ -43,6 +43,7 @@ export async function pairUserComputer(db: Db, socket: SocketIdentity, hello: Us
       name: hello.name, platform: hello.platform, appVersion: hello.appVersion, enabled: hello.enabled,
       ...(hello.systemInfo ? { systemInfo: hello.systemInfo } : {}),
       apiInstanceId: socket.apiInstanceId, connectionId: socket.connectionId,
+      forwardOrigin: forwardOrigin ?? null,
       lastConnectedAt: sql<Date>`clock_timestamp()`, presenceUntil: presenceDeadline,
     };
     const [computer] = previous
@@ -79,6 +80,18 @@ export async function refreshUserComputerPresence(db: Db, socket: SocketIdentity
 
 export async function clearUserComputerPresence(db: Db, socket?: SocketIdentity) {
   await db.update(userComputers).set(absent).where(socket ? socketMatch(socket) : isNotNull(userComputers.connectionId));
+}
+
+/** Pairing and removal serialize with the first frame on this generation. */
+export async function sendOnCurrentUserComputer(db: Db, socket: SocketIdentity, send: () => void) {
+  await db.transaction(async (tx) => {
+    const [row] = await tx.select({ id: userComputers.id }).from(userComputers)
+      .innerJoin(hostDeviceKeys, eq(hostDeviceKeys.id, userComputers.deviceId))
+      .where(and(socketMatch(socket), eq(userComputers.enabled, true),
+        gt(userComputers.presenceUntil, sql`clock_timestamp()`), gt(hostDeviceKeys.expiresAt, sql`clock_timestamp()`)))
+      .for("update", { of: userComputers });
+    if (row) send();
+  });
 }
 
 export async function listUserComputers(db: Db, userId: string) {
@@ -211,6 +224,7 @@ export async function eligibleUserComputerRun(db: Db, scope: UserComputerRun, fi
 export async function resolveUserComputer(db: Db, userId: string, id: string) {
   const [row] = await db.select({
     apiInstanceId: userComputers.apiInstanceId, connectionId: userComputers.connectionId,
+    forwardOrigin: userComputers.forwardOrigin,
     sharingOff: sql<boolean>`not ${userComputers.enabled}`,
     connected: sql<boolean>`coalesce(${userComputers.enabled} and ${userComputers.presenceUntil} > clock_timestamp(), false)`,
   }).from(userComputers).innerJoin(hostDeviceKeys, eq(hostDeviceKeys.id, userComputers.deviceId)).where(and(

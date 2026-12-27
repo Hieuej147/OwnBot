@@ -78,6 +78,20 @@ OwnBot also accepts validated reasoning, activity, tool, and interrupt events su
 
 For `ui_show` and `ui_update`, the host can decode JSON text in a top-level object or array field when the decoded arguments pass the same strict tool schema. The normal argument size limit applies.
 
+Use visuals when they make the answer easier to compare, understand, or act on. Respect the person's requested format. Write a useful one-line lead, then show one visual and put the `[[visual:<surfaceId>]]` marker on its own line after the text it explains. Use another visual when a separate part benefits from one. If Rich UI is off, use Markdown tables, lists, or Mermaid where supported.
+
+Use `ui_show` with `{"help":true}` for catalog recipes. Flow arranges labeled nodes and directed edges and includes a text view. Steps accepts dates or times alongside statuses. Charts include a Data table with the original values. ImageGallery displays images with captions and optional source links. The viewer opens source links on request. Use Alert for a highlighted takeaway. Use `html_render` for simulations, animations, or custom interactions and layouts beyond the catalog.
+
+When a bot shows an HTTPS file in Image, Video, AudioPlayer, a gallery, or another catalog image field, OwnBot asks the bot’s computer to fetch it through the audited `fetch_url` policy. The viewer loads the resulting thread artifact from OwnBot. The original URL remains an openable source link. Media still being prepared appears as a skeleton. If access is refused, the computer is unavailable, or the download fails, the visual retains its labels and shows **Could not load this media** with the source link. [Computer network policy and download limits](computers.md#linked-media-in-chat)
+
+Supported YouTube and Vimeo links still use the Video embed player. The viewer’s device connects to the embed provider when displaying the player. With **Remote files in pages** enabled, `html_render` pages keep their existing subresource behavior and can still load permitted remote media from the viewer’s device.
+
+On web and mobile, a marker places its visual at the first matching line. Without a marker the visual stays at its tool. Normal visuals fit the reading column, wide visuals can expand within the chat pane, and full visuals can use the available pane. Tables and Flow scroll inside their own regions. Charts offer the original values under **Data**, Flow offers a text version, and failed visuals retain their title and summary when available.
+
+Claude, Pi, and ACP can preview catalog content as tool arguments stream. Flow draws completed nodes and connects edges once both endpoints are present. ImageGallery previews completed captions and loads images after the host checks access. HTML drafts are static on both clients. The Codex 0.160.1 app-server exposes `item/started` and the dynamic `item/tool/call` request. OwnBot can open a skeleton when a matching dynamic item starts, or when its tool call reaches the host. Codex supplies complete arguments at that point and offers no dynamic tool argument deltas. [Pinned Codex protocol](https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/app-server-protocol/src/protocol/common.rs)
+
+Tabs, filters, sliders, and local functions change the visual in place. Use `FollowUpChips` with up to three `{label, reply}` entries to fill an empty composer. An explicit event button submits through `a2ui_action` and includes only bound edits for that action. Keep component IDs and bindings stable across `ui_update` to preserve compatible local and unsent state. Checklist fields with no event binding persist on the device for that thread.
+
 To show a step plan, send an `ACTIVITY_SNAPSHOT` with `activityType: "PLAN"`, a stable `messageId`, and `content: {"steps":[{"title":"…","status":"pending"}]}`. A status is `pending`, `in_progress`, `completed`, or `cancelled`. A plan has 1 to 50 steps, and each title has at most 500 characters. Send the whole plan again with the same `messageId` when it changes. OwnBot refuses a `PLAN` delta, and it refuses an invalid plan before the run continues. The chat shows the latest plan at the start of the answer and stores it with the reply.
 
 ## Use OwnBot tools
@@ -90,8 +104,8 @@ OwnBot offers a small set of tools. The run surface, lease, data sharing, and po
 | Memory | `remember`, `forget_memory`, `search_memories`, `recall_memory`, `messaging_remember`, `messaging_forget_memory` when sharing permits |
 | Skills | `list_skills`, `read_skill`, `read_skill_file` when sharing permits |
 | Past chats | `history_search`, `history_read` in eligible private chats |
-| Other bots | `list_agents`, `send_message` |
-| Groups | `list_channels`, `send_to_channel`, `channel_history`, `channel_assign`, `channel_result`, `channel_reply`, `channel_transfer`, `channel_cancel`, `channel_remember`, `channel_forget_memory` |
+| Other bots | `list_agents`, `send_message` outside group work; group work reaches other bots with `channel_assign` |
+| Groups | `list_channels` and `send_to_channel` outside group work; inside it, `channel_history`, `channel_assign`, `channel_result`, `channel_reply`, `channel_transfer`, `channel_cancel`, `channel_remember`, `channel_forget_memory` |
 | Routines | `schedule_create`, `schedule_update`, `schedule_list`, `schedule_cancel`, `report_outcome` |
 | Visuals | `ui_show`, `ui_update`, `ui_close`, `html_render` |
 | Catalog and connections | `tool_search`, `tool_describe`, `tool_call`, and granted MCP and app tools |

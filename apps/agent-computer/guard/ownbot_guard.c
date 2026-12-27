@@ -7,11 +7,12 @@
 //   openBeneath(dirfd, path, flags, mode) -> fd
 //                                      openat2 anchored at `dirfd` with RESOLVE_BENEATH |
 //                                      RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV:
-//                                      no `..` escape, no symlink at any component (final included),
+//                                      no `..` escape, no symlinks are followed,
 //                                      no /proc magic link, no other mount. Atomic: the kernel resolves
 //                                      and opens in one step, so a symlink swapped in between a check and
-//                                      the open cannot redirect it. O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
-//                                      are always added (a FIFO never blocks the open).
+//                                      the open cannot redirect it. O_CLOEXEC and O_NOFOLLOW are
+//                                      always added. O_NONBLOCK prevents FIFO opens from blocking
+//                                      unless this is already a metadata-only O_PATH open.
 //   probe() -> boolean                 whether openat2 with these flags works on this kernel.
 // Errors are thrown as Error with `code` = the errno name (ENOENT, ELOOP, EXDEV, ...). Nothing else is
 // exposed: no exec, no chmod/chown, no capabilities. Built by an explicit Dockerfile step, never by an
@@ -30,7 +31,7 @@
 #define GUARD_PATH_MAX 1024
 
 static const uint64_t GUARD_RESOLVE = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV;
-static const int GUARD_ALLOWED_FLAGS = O_RDONLY | O_WRONLY | O_RDWR | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY;
+static const int GUARD_ALLOWED_FLAGS = O_RDONLY | O_WRONLY | O_RDWR | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_PATH;
 
 static napi_value throw_errno(napi_env env, int code) {
   const char* name = "EIO";
@@ -74,7 +75,8 @@ static napi_value is_dumpable(napi_env env, napi_callback_info info) {
 static long guard_openat2(int dirfd, const char* path, int flags, int mode) {
   struct open_how how;
   memset(&how, 0, sizeof how);
-  how.flags = (uint64_t)(flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  how.flags = (uint64_t)(flags | O_CLOEXEC | O_NOFOLLOW);
+  if (!(flags & O_PATH)) how.flags |= O_NONBLOCK;
   how.mode = (flags & O_CREAT) ? (uint64_t)mode : 0;
   how.resolve = GUARD_RESOLVE;
   return syscall(SYS_openat2, dirfd, path, &how, sizeof how);

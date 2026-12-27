@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
-import { createHostDeviceKey, rateLimits, revokeHostSession, revokedAccess, sessions, users } from "@ownbot/db";
+import { createBot, createThread, createHostDeviceKey, memberRequestLimits, memberStreamLeases, rateLimits, reserveMemberStream, revokeHostSession, revokedAccess, sessions, users } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { createApp } from "@ownbot/server";
 import { asUser, seedActor } from "./harness.ts";
@@ -15,6 +15,60 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("public request limits on P
     await migrate(scratch.handle.db, { migrationsFolder });
   });
   afterAll(async () => { await scratch?.drop(); });
+
+  test("two API instances share a member's send budget", async () => {
+    const db = scratch.handle.db;
+    const userId = await seedActor(db);
+    const bot = await createBot(db, { userId, name: "Rate limit test" });
+    const apps = [createApp({ db }), createApp({ db })];
+    const send = (i: number) => apps[i % 2]!.request(`/api/agents/${bot.id}/runs`, {
+      method: "POST", headers: { ...asUser(userId), origin: TEST_ORIGIN, "content-type": "application/json" }, body: "{",
+    });
+    const responses = await Promise.all(Array.from({ length: 31 }, (_, i) => send(i)));
+    expect(responses.filter(({ status }) => status === 400)).toHaveLength(30);
+    const refused = responses.filter(({ status }) => status === 429);
+    expect(refused).toHaveLength(1);
+    await expect(refused[0]!.json()).resolves.toEqual({ error: "rate_limit" });
+    expect((await send(0)).status).toBe(429);
+    expect((await send(1)).status).toBe(429);
+    await db.update(memberRequestLimits).set({ expiresAt: sql`clock_timestamp() - interval '1 second'` })
+      .where(and(eq(memberRequestLimits.userId, userId), eq(memberRequestLimits.policy, "send")));
+    expect((await send(1)).status).toBe(400);
+    const [fresh] = await db.select({ count: memberRequestLimits.count }).from(memberRequestLimits)
+      .where(and(eq(memberRequestLimits.userId, userId), eq(memberRequestLimits.policy, "send")));
+    expect(fresh?.count).toBe(1);
+  });
+
+  test("two API instances share eight run streams and can reuse a released slot", async () => {
+    const db = scratch.handle.db;
+    const userId = await seedActor(db);
+    const bot = await createBot(db, { userId, name: "Stream limit test" });
+    const thread = await createThread(db, { userId, botId: bot.id });
+    const apps = [createApp({ db }), createApp({ db })];
+    const connect = (i: number) => apps[i % 2]!.request(`/api/threads/${thread.id}/events`, { headers: asUser(userId) });
+    const responses = await Promise.all(Array.from({ length: 8 }, (_, i) => connect(i)));
+    try {
+      expect(responses.map(({ status }) => status)).toEqual(Array(8).fill(200));
+      const refused = await connect(1);
+      expect(refused.status).toBe(429);
+      await expect(refused.json()).resolves.toEqual({ error: "rate_limit" });
+      await responses[0]!.body!.cancel();
+      const replacement = await connect(1);
+      expect(replacement.status).toBe(200);
+      await replacement.body!.cancel();
+      // Reserve directly so the abandoned slot has no API heartbeat.
+      const abandoned = crypto.randomUUID();
+      expect(await reserveMemberStream(db, userId, "run", abandoned, 8, 75_000)).toBe(true);
+      expect((await connect(0)).status).toBe(429);
+      await db.update(memberStreamLeases).set({ expiresAt: sql`clock_timestamp() - interval '1 second'` })
+        .where(eq(memberStreamLeases.id, abandoned));
+      const recovered = await connect(0);
+      expect(recovered.status).toBe(200);
+      await recovered.body!.cancel();
+    } finally {
+      await Promise.all(responses.map((response) => response.body?.cancel()));
+    }
+  });
 
   test("auth instances share the database budget for the trusted client and OAuth path", async () => {
     vi.stubEnv("AUTH_RATE_LIMIT_ENABLED", "true");

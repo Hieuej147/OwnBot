@@ -1,0 +1,3 @@
+ALTER TABLE "host_member_providers" DROP CONSTRAINT "host_member_providers_provider_check";--> statement-breakpoint
+ALTER TABLE "bots" ADD CONSTRAINT "bots_private_workspace_egress_check" CHECK (not "bots"."member_private" or not "bots"."web_access");--> statement-breakpoint
+ALTER TABLE "host_member_providers" ADD CONSTRAINT "host_member_providers_provider_check" CHECK ("host_member_providers"."provider" in ('claude', 'codex', 'opencode', 'pi', 'inception', 'deepseek', 'openrouter'));

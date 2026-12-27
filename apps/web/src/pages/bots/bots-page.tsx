@@ -1,4 +1,5 @@
 import { isHostManager } from "@ownbot/contracts";
+import { useMe } from "../../lib/auth/queries";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconPlus } from "@tabler/icons-react";
 import { listRoutines, routineKey } from "../../lib/routines/listing";
@@ -9,15 +10,14 @@ import { ManagedRoutine } from "../../components/bots/routines/routines-section"
 import PageShell from "../../components/layout/page-shell";
 import { Button } from "../../components/ui/button";
 import { Skeleton } from "../../components/ui/skeleton";
-import { useMe } from "../../lib/auth/queries";
 import { useRosterActions } from "../../lib/bots/use-roster-actions";
 import { routinePauseText } from "@ownbot/client-core";
 
 /** `/bots`: the roster (OpenBot `bots.index`), with pin, order and archive. */
 export default function BotsPage() {
   const frame = useAppFrame();
-  const roster = useRosterActions(() => {});
   const manager = isHostManager(useMe().data?.role);
+  const roster = useRosterActions(() => {});
   const client = useQueryClient();
   const routines = useQuery({ queryKey: routineKey, queryFn: listRoutines, enabled: !!frame.bots });
   const activeBotIds = new Set(frame.bots?.map((bot) => bot.id));
@@ -27,7 +27,7 @@ export default function BotsPage() {
   return (
     <PageShell
       title="Bots"
-      description={manager ? "Open a bot to manage its profile and settings." : "Bots you can use on this host."}
+      description="Open a bot to view its profile and settings."
       action={<Button onClick={frame.openNewBot}><IconPlus />New bot</Button>}
       onOpenSidebar={frame.openSidebar}
     >

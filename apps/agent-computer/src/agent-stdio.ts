@@ -6,10 +6,12 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
   AGENT_STDIO_MAX_BYTES,
+  AGENT_NAMED_KEY,
   AGENT_STDIO_MAX_CHUNK,
   AgentStdioInputSchema,
   AgentStdioRequestSchema,
   agentKeyEnvironment,
+  CODEX_KEY_FLAGS,
   OPENCODE_GO_KEY,
   readAgentStdioLines,
   AGENT_STDIO_INPUT_MAX_LINE,
@@ -18,6 +20,8 @@ import {
   type AgentStdioFailure,
   type SandboxAuthority,
 } from "../../../packages/contracts/src/sandbox.ts";
+import { ModelGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
+import { openModelRelay, providerGatewayLaunch } from "./model-relay.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
 import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
@@ -37,8 +41,11 @@ export interface AgentProfile {
   env?: Readonly<Record<string, string>>;
   /** The variable the pasted API key goes in, read from the home volume when the CLI starts. */
   keyEnv?: string;
+  /** Arguments the CLI needs, before any other, to use the key instead of its sign-in. */
+  keyArgs?: readonly string[];
   signedInFile?: string;
   teamKey?: true;
+  modelGateway?: true;
 }
 
 /**
@@ -75,10 +82,12 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
   const pairs = JSON.parse(env.OWNBOT_AGENT_ENV ?? "[]") as unknown;
   const keyEnv = env.OWNBOT_AGENT_KEY_ENV;
   const teamKey = env.OWNBOT_AGENT_TEAM_KEY === "1";
+  const modelGateway = env.OWNBOT_AGENT_MODEL_GATEWAY === "1";
   const signedInFile = env.OWNBOT_AGENT_SIGNED_IN_FILE;
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(provider) || !entry.startsWith("/opt/ownbot/provider-runtime/") || entry.includes("..")
     || !Array.isArray(pairs) || !pairs.every((pair) => typeof pair === "string" && /^[A-Z_][A-Z0-9_]*=/.test(pair))
-    || (keyEnv !== undefined && !/^[A-Z_][A-Z0-9_]*$/.test(keyEnv)) || (teamKey && !keyEnv)
+    || (modelGateway && (keyEnv || teamKey || signedInFile || !ModelGatewayProviderSchema.safeParse(provider).success))
+    || (keyEnv !== undefined && !(provider === "pi" && keyEnv === AGENT_NAMED_KEY) && !/^[A-Z_][A-Z0-9_]*$/.test(keyEnv)) || (teamKey && !keyEnv)
     || (signedInFile !== undefined && (!signedInFile.startsWith(`${PROVIDER_HOME}/`) || signedInFile.includes("..")))) {
     throw new Error("invalid agent provider settings");
   }
@@ -86,7 +95,10 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
   if (provider === "claude") settings.CLAUDE_CODE_SHELL = JAILED_BASH;
   if (provider === "cline" || provider === "mistral") settings.SHELL = JAILED_BASH;
   if (provider === "opencode") {
-    settings[OPENCODE_GO_KEY] = JSON.stringify({ ...JSON.parse(settings[OPENCODE_GO_KEY] ?? "{}"), shell: JAILED_BASH });
+    settings[OPENCODE_GO_KEY] = JSON.stringify({
+      ...JSON.parse(settings[OPENCODE_GO_KEY] ?? "{}"), shell: JAILED_BASH,
+      ...(teamKey ? { enabled_providers: ["opencode-go"] } : {}),
+    });
   }
   // The launcher is absolute. Its children reach these shims through PATH, SHELL, or the
   // passwd login shell, which Codex runs by absolute path.
@@ -94,7 +106,10 @@ export function agentCatalog(base: ReadonlyMap<string, AgentProfile>, env: NodeJ
     settings.PATH = `${SHELL_SHIM_DIR}:${settings.PATH ?? COMMAND_PATH}`;
     settings.SHELL = `${SHELL_SHIM_DIR}/bash`;
   }
-  return new Map<string, AgentProfile>([...base, [provider, { command: entry, args: [], env: settings, keyEnv, signedInFile, ...(teamKey ? { teamKey: true } : {}) }]]);
+  return new Map<string, AgentProfile>([...base, [provider, {
+    command: entry, args: [], env: settings, keyEnv, signedInFile,
+    ...(provider === "codex" && keyEnv ? { keyArgs: CODEX_KEY_FLAGS } : {}), ...(teamKey ? { teamKey: true } : {}), ...(modelGateway ? { modelGateway: true } : {}),
+  }]]);
 }
 
 export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-api-key`): Record<string, string> {
@@ -103,7 +118,10 @@ export function readTeamKey(keyEnv: string, path = `${TEAM_CLI_LOGIN}/.ownbot-ap
     const file = fstatSync(fd);
     if (!file.isFile() || file.size < 1 || file.size > 4096) throw new Error("Invalid Team provider key");
     const key = agentKeyEnvironment(keyEnv, readFileSync(fd, "utf8"));
-    if (!Object.keys(key).length) throw new Error("Invalid Team provider key");
+    // Pi also supports a Copilot subscription token on private computers.
+    if (!Object.keys(key).length || (keyEnv === AGENT_NAMED_KEY && "COPILOT_GITHUB_TOKEN" in key)) {
+      throw new Error("Invalid Team provider key");
+    }
     return key;
   } finally {
     closeSync(fd);
@@ -121,6 +139,10 @@ export function agentLaunchEnvironment(profile: AgentProfile, credentials: Recor
     env[OPENCODE_GO_KEY] = JSON.stringify({ ...managed, provider: { ...managed.provider, ...provider } });
   }
   return env;
+}
+
+export function agentLaunchArguments(profile: AgentProfile, credentials: Record<string, string>): string[] {
+  return Object.keys(credentials).length && profile.keyArgs ? [...profile.keyArgs, ...profile.args] : profile.args;
 }
 
 function profileKey(profile: AgentProfile): Record<string, string> {
@@ -158,17 +180,18 @@ export async function serveAgentStdio(socket: Duplex, options: AgentStdioOptions
     clearTimeout(handshake);
     const request = AgentStdioRequestSchema.safeParse(first.value);
     if (!request.success) { finish(socket, { type: "error", code: "invalid_request" }); return; }
-    const { authority, signature, profile, cwd, args = [], relay = false } = request.data;
+    const { authority, signature, profile, cwd, args = [], relay = false, modelGateway, piBackend } = request.data;
     if (!options.checkAuthority(authority, signature)) { finish(socket, { type: "error", code: "authority_refused" }); return; }
     const executable = options.catalog.get(profile);
-    if (!executable) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
+    if (!executable || Boolean(executable.modelGateway) !== Boolean(modelGateway) ||
+      Boolean(piBackend) !== (profile === "pi" && modelGateway === "shared")) { finish(socket, { type: "error", code: "unknown_profile" }); return; }
     const fd = options.workspace.openDirectory(cwd ?? ".");
     try {
       if (options.onAuthorized?.(authority) === false) { finish(socket, { type: "error", code: "busy" }); return; }
       if (profile === "cursor" && relay && executable.env?.HOME === PROVIDER_HOME) {
         await enableCursorOwnBotMcp(join(PROVIDER_HOME, ".cursor")).catch(() => {});
       }
-      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority, relay, options);
+      await runAgent(socket, lines, { ...executable, args: [...executable.args, ...args] }, `/proc/self/fd/${fd}`, authority, relay, options, modelGateway ? { mode: modelGateway, profile, piBackend } : undefined);
     } finally {
       closeSync(fd);
     }
@@ -186,7 +209,7 @@ function killGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals
   }
 }
 
-async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, initialAuthority: SandboxAuthority, relayed: boolean, options: AgentStdioOptions): Promise<void> {
+async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executable: AgentProfile, cwd: string, initialAuthority: SandboxAuthority, relayed: boolean, options: AgentStdioOptions, model?: { mode: ModelGatewayMode; profile: string; piBackend?: PiGatewayBackend }): Promise<void> {
   if (socket.destroyed) return;
   if (initialAuthority.expiresAt <= Date.now()) { finish(socket, { type: "exit", code: null, clean: true, failure: "authority_expired" }); return; }
   if (executable.signedInFile) {
@@ -195,17 +218,27 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   }
   // The relay is announced before the CLI starts, so the worker can hand its address to the CLI.
   const relay = relayed ? await openMcpRelay((request) => write(socket, frame(request))) : undefined;
+  let modelRelay: Awaited<ReturnType<typeof openModelRelay>> | undefined;
+  let cleanupLaunch: (() => Promise<void>) | undefined;
   let child: ChildProcessWithoutNullStreams;
   try {
     if (relay) await write(socket, frame({ type: "relay", port: relay.port, token: relay.token }));
     // The CLI also finds the relay in its environment (Pi reads it in OwnBot's extension, pi-extension.ts).
     ensureCommandTemp();
-    const env = agentLaunchEnvironment(executable, profileKey(executable));
+    modelRelay = model ? await openModelRelay((request) => write(socket, frame(request)), { tls: model.profile === "codex" }) : undefined;
+    const launch = model && modelRelay ? await providerGatewayLaunch(model.profile, model.mode, PROVIDER_HOME, modelRelay, {
+      piBackend: model.piBackend, opencode: executable.env?.[OPENCODE_GO_KEY],
+    }) : undefined;
+    cleanupLaunch = launch?.cleanup;
+    const key = launch ? {} : profileKey(executable);
+    const env = { ...agentLaunchEnvironment(executable, key), ...launch?.env };
     if (relay) Object.assign(env, { OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token });
-    child = spawn(executable.command, executable.args, { cwd, env, stdio: "pipe", detached: true });
+    child = spawn(executable.command, [...launch?.args ?? [], ...agentLaunchArguments(executable, key)], { cwd, env, stdio: "pipe", detached: true });
     options.onProcessSession?.(child.pid);
   } catch {
     relay?.close();
+    modelRelay?.close();
+    await cleanupLaunch?.().catch(() => {});
     finish(socket, { type: "exit", code: null, clean: true, failure: "spawn_failed" });
     return;
   }
@@ -254,6 +287,10 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
         relay?.answer(parsed);
         continue;
       }
+      if (parsed.type === "model_head" || parsed.type === "model_data" || parsed.type === "model_end") {
+        modelRelay?.answer(parsed);
+        continue;
+      }
       if (ended) throw new Error("stdin already closed");
       if (parsed.type === "eof") {
         ended = true;
@@ -289,8 +326,10 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   clearTimeout(killTimer);
   socket.removeListener("close", stop);
   relay?.close();
+  modelRelay?.close();
   killGroup(child, "SIGKILL");
   await killSession(child.pid);
+  await cleanupLaunch?.().catch(() => {});
   const clean = options.strays().length === 0;
   const result = { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) };
   if (clean) {

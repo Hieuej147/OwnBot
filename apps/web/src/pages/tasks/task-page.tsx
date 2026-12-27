@@ -98,7 +98,7 @@ export function TaskPage({ id }: { id: string }) {
           {task.state === "saved" ? <div className="min-w-0 flex-1 overflow-y-auto p-5">
             <p className="mx-auto max-w-2xl whitespace-pre-wrap break-words text-sm">{task.brief}</p>
           </div> : <Chat bot={bot} motion={motionFor(bot, now)} threadId={task.threadId} taskThread readOnly={!!task.archivedAt}
-            beforeComposer={canEdit && task.status === "failed" && task.latestRunId && <TaskFailedNotice reason={task.next} busy={busy}
+            taskFailure={canEdit && task.status === "failed" && task.latestRunId && <TaskFailedNotice bot={bot} reason={task.next} busy={busy}
               onRetry={() => apply({ action: "retry", runId: task.latestRunId! })} />} />}
           {details && wide && <TaskSidePanel detail={detail.data} panel={panel} wide onClose={() => setDetails(false)} />}
           {!wide && <Sheet open={details} onOpenChange={setDetails}>

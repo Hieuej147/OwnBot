@@ -1,27 +1,35 @@
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { createStreamLimit } from "../http/stream-limits.ts";
+import type { LimitStore } from "../services/limit-store.ts";
+import { bindStreamLease, createStreamLimit } from "../http/stream-limits.ts";
 import { logEvent } from "../logging/context.ts";
+import { trackSseConnection } from "@ownbot/runner/metrics/sse-metrics.ts";
 import type { createChangeFeed } from "../services/change-feed.ts";
 
 const PING_MS = 15_000;
 const MAX_PENDING_CHANGES = 128;
 
-export function eventRoutes(feed: ReturnType<typeof createChangeFeed>): Hono {
+export function eventRoutes(feed: ReturnType<typeof createChangeFeed>, store: LimitStore): Hono {
   const app = new Hono();
   // The change feed is app-wide. Allow a few active tabs or devices per actor.
-  const acquire = createStreamLimit(4);
+  const acquire = createStreamLimit(store, "change_feed", 4);
   app.get("/", async (c) => {
     c.header("X-Accel-Buffering", "no");
     if (c.req.method === "HEAD") return c.body(null, 200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    const signal = c.req.raw.signal;
     const userId = c.get("actorId");
     const checkCredential = c.get("checkCredential");
-    const release = acquire(userId);
-    try { await feed.start(); }
-    catch (error) { release(); throw error; }
-    return streamSSE(c, async (stream) => {
-      if (signal.aborted) { release(); return; }
+    const lease = await acquire(userId);
+    const signal = AbortSignal.any([c.req.raw.signal, lease.expired]);
+    const release = () => { void lease.release(); };
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      if (!signal.aborted) await feed.start();
+    }
+    catch (error) { await lease.release(); throw error; }
+    finally { signal.removeEventListener("abort", release); }
+    const response = streamSSE(c, async (stream) => {
+      if (signal.aborted) { await lease.release(); return; }
+      const close = trackSseConnection();
       const pending = new Set<string>();
       let ready = true;
       let ping = false;
@@ -54,7 +62,8 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>): Hono {
         clearInterval(timer);
         unsubscribe();
         signal.removeEventListener("abort", abort);
-        release();
+        close();
+        void lease.release();
       }
       stream.onAbort(() => { cleanup(); wake?.(); });
       signal.addEventListener("abort", abort, { once: true });
@@ -84,6 +93,7 @@ export function eventRoutes(feed: ReturnType<typeof createChangeFeed>): Hono {
         if (!stream.aborted) cleanup();
       }
     });
+    return bindStreamLease(response, lease);
   });
   return app;
 }

@@ -128,15 +128,15 @@ test.each([undefined, "thread"])("shows all command arguments and only offers Op
   }
 });
 
-test("a member's inbox does not poll for computer takeovers or show a cached takeover", async () => {
+test("a member's inbox shows takeovers for the computers in their own workspace", async () => {
   mocks.pollTakeovers.mockClear();
   mocks.role = "member";
   mocks.items = [];
   mocks.takeovers = [{ botId: "requesting-bot", takeoverId: "takeover" }];
   const mounted = await mount(createElement(MemoryRouter, null, createElement(WaitingForYou, { botName: () => "Bot" })));
   try {
-    expect(mocks.pollTakeovers).toHaveBeenLastCalledWith(false);
-    expect(mounted.container.textContent).toBe("");
+    expect(mocks.pollTakeovers).toHaveBeenLastCalledWith(true);
+    expect(mounted.container.textContent).toContain("Bot asks you to take over its computer.");
   } finally {
     mocks.role = "owner";
     mocks.takeovers = [];

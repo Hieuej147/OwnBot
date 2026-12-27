@@ -1,8 +1,8 @@
 import { recordUserComputerRevocation } from "./user-computers.ts";
 import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from "drizzle-orm";
-import { AUTH_AUDIT_EVENT_TYPES, type AuthAuditEventType, type AuditTarget, type ChangeEvent, type UserRole } from "@ownbot/contracts";
+import { AUTH_AUDIT_EVENT_TYPES, type AuthAuditEventType, type AuditTarget, type UserRole } from "@ownbot/contracts";
 import { publishChanges, type Db, type DbTransaction } from "../client.ts";
-import { accounts, auditEvents, bots, channels, hostDeviceKeys, revokedAccess, schedules, sessions, tasks, threads, userRoles, users } from "../schema.ts";
+import { accounts, auditEvents, bots, hostDeviceKeys, revokedAccess, schedules, sessions, tasks, threads, userRoles, users } from "../schema.ts";
 import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { activeBotAccessCondition } from "./host-access.ts";
@@ -93,22 +93,17 @@ export async function changePersonRole(db: Db, input: { actorId: string; personI
     const [user] = await tx.select({ id: users.id }).from(users).where(eq(users.id, input.personId)).for("no key update");
     if (!user) return false;
     const previous = await getUserRole(tx, input.personId);
-    const losesChannelAccess = input.role === "member" && previous === "admin" && await getHostOwnerId(tx) !== undefined;
+    const losesManagerAccess = input.role === "member" && previous === "admin" && await getHostOwnerId(tx) !== undefined;
     await setUserRole(tx, input.personId, input.role);
-    if (losesChannelAccess) await cancelTaskContinuations(tx, sql`${tasks.userId} = ${input.personId} and not exists (
+    if (losesManagerAccess) await cancelTaskContinuations(tx, sql`${tasks.userId} = ${input.personId} and not exists (
       select 1 from ${bots} where ${bots.id} = ${tasks.botId} and ${activeBotAccessCondition(input.personId)}
     )`);
     if (input.role === "member") await pauseRoutines(tx, sql`${schedules.userId} = ${input.personId} and (
-      ${schedules.webhookEnabled} or ${schedules.githubEnabled} or not exists (
+      ${schedules.webhookEnabled} or ${schedules.githubEnabled} or ${schedules.messageProvider} is not null or not exists (
         select 1 from ${bots} where ${bots.id} = ${schedules.botId} and ${activeBotAccessCondition(input.personId)}
       ))`, input.actorId, "access_revoked");
     await recordAuthEvent(tx, { type: "person.role_changed", userId: input.actorId, personId: input.personId, role: input.role });
-    const changes: ChangeEvent[] = [{ topic: "bots" }];
-    if (losesChannelAccess) {
-      const ownedChannels = await tx.select({ id: channels.id }).from(channels).where(eq(channels.userId, input.personId));
-      for (const { id } of ownedChannels) changes.push({ topic: "channel", id });
-    }
-    await publishChanges(tx, changes.map((change) => ({ userIds: [input.personId], change })));
+    await publishChanges(tx, [{ userIds: [input.personId], change: { topic: "bots" } }]);
     if (previous !== input.role) await publishThreadChangesWhere(tx, eq(threads.userId, input.personId));
     return true;
   });

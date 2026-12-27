@@ -3,6 +3,7 @@ import {
   type CommandRequest,
   type ComputerRef,
   type AgentStdioSession,
+  type AgentStdioLaunch,
   type ProcessEvent,
   type ProvisionRequest,
   type SandboxContext,
@@ -35,7 +36,7 @@ export class FakeSandboxProvider implements SandboxProvider {
   private readonly running = new Set<string>();
 
   /** What an agent-profile computer runs for openAgentStdio; unset, it is unavailable. */
-  agentStdio?: (request: { profile: string; args?: string[]; relay?: boolean }, context: SandboxContext) => Promise<AgentStdioSession>;
+  agentStdio?: (request: AgentStdioLaunch, context: SandboxContext) => Promise<AgentStdioSession>;
 
   constructor(private readonly command: FakeCommand = async function* () {
     yield { type: "exit", code: 0, timedOut: false, truncated: false, clean: true };
@@ -104,7 +105,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     yield* this.command(request, context);
   }
 
-  async openAgentStdio(computer: ComputerRef, request: { profile: string; cwd?: string; args?: string[]; relay?: boolean }, _permit: unknown, context: SandboxContext): Promise<AgentStdioSession> {
+  async openAgentStdio(computer: ComputerRef, request: AgentStdioLaunch, _permit: unknown, context: SandboxContext): Promise<AgentStdioSession> {
     this.calls.push({ method: "openAgentStdio", botId: computer.botId, generation: computer.generation, detail: { profile: request.profile, args: request.args, relay: request.relay } });
     if (!this.agentStdio) throw new SandboxUnavailableError();
     return this.agentStdio(request, context);

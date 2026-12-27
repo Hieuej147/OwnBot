@@ -174,6 +174,8 @@ test("keeps a draft and table controls when the bot patches the open visual", as
   await expect(note).toBeEnabled();
   await expectReady(page);
   await note.fill("Still deciding");
+  const reviewed = visual.getByRole("checkbox", { name: "Reviewed the options" });
+  await reviewed.check();
   const tab = visual.getByRole("tab", { name: "Plans" });
   await tab.click();
   await visual.getByText("Plan details", { exact: true }).click();
@@ -193,6 +195,10 @@ test("keeps a draft and table controls when the bot patches the open visual", as
   await expect(table.getByRole("rowheader").first()).toHaveText("Plan 2");
   await expect(table.getByRole("rowheader", { name: "Plan 10", exact: true })).toBeVisible();
   await expect(note).toHaveValue("Still deciding");
+  await expect(reviewed).toBeChecked();
+  await expectReady(page);
+  await page.reload();
+  await expect(reviewed).toBeChecked();
 });
 
 test("submits the edited value with an idempotency key from a reloaded form", async ({ page }) => {
@@ -201,6 +207,15 @@ test("submits the edited value with an idempotency key from a reloaded form", as
   await expectReady(page);
   await page.reload();
   const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
+  const composer = chat(page).getByRole("textbox", { name: "Message", exact: true });
+  const chip = visual.getByRole("button", { name: "Compare annual plans" });
+  await chip.press("Enter");
+  await expect(composer).toHaveValue("Which annual plan fits best?");
+  await expectReady(page);
+  await composer.fill("Already writing");
+  await chip.click();
+  await expect(composer).toHaveValue("Already writing");
+  await composer.clear();
   await visual.getByRole("textbox", { name: "Note", exact: true }).fill("Annual plan");
   const admission = page.waitForResponse((response) => response.request().method() === "POST" &&
     /\/api\/threads\/[^/]+\/surfaces\/[^/]+\/actions$/.test(new URL(response.url()).pathname));
@@ -213,24 +228,28 @@ test("submits the edited value with an idempotency key from a reloaded form", as
   await expect(chat(page).getByText(PLAN_NOTE_REPLY, { exact: true })).toBeVisible();
 });
 
-test("a card's photo takes the card's width and opens larger", async ({ page }) => {
-  await page.route(IMAGE_CARD_URL, (route) => route.fulfill({ contentType: "image/svg+xml",
-    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"><rect width="1600" height="1000" fill="#4a7a9c"/><path d="M0 1000 L600 300 L1000 700 L1300 450 L1600 1000Z" fill="#2f4f3a"/></svg>' }));
+test("a linked photo comes from OwnBot and opens larger", async ({ page }) => {
+  const remoteRequests: string[] = [];
+  await page.route(IMAGE_CARD_URL, async (route) => {
+    remoteRequests.push(route.request().url());
+    await route.abort();
+  });
   const bot = await openSeededBot(page);
   await sendMessage(page, IMAGE_CARD_PROMPT);
   const visual = chat(page).getByRole("region", { name: `Visual from ${bot.name}`, exact: true });
   const photo = visual.getByRole("img", { name: "View from Fronalpstock", exact: true });
+  await expect(photo).toHaveAttribute("src", /^\/api\/artifacts\/[^/]+\/content\?inline=1$/);
   await expect.poll(() => photo.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  // Was a 192 px thumbnail; now it fills the card up to 480 px high.
-  const shown = (await photo.boundingBox())!;
-  expect(shown.height).toBeGreaterThan(192);
-  expect(shown.height).toBeLessThanOrEqual(480);
+  await expect(visual.getByRole("link", { name: "Source (images.example)" })).toHaveAttribute("href", IMAGE_CARD_URL);
+  // The dialog is modal and hides the chat from the accessibility tree, so read the source first.
+  const source = (await photo.getAttribute("src"))!;
   await visual.getByRole("button", { name: "View larger: View from Fronalpstock", exact: true }).click();
   const large = page.getByRole("dialog").getByRole("img", { name: "View from Fronalpstock", exact: true });
+  await expect(large).toHaveAttribute("src", source);
   await expect(large).toBeVisible();
-  expect((await large.boundingBox())!.width).toBeGreaterThan(shown.width);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(remoteRequests).toEqual([]);
 });
 
 test("sorts and exports a dashboard table and collapses layouts within a narrow container", async ({ page }) => {

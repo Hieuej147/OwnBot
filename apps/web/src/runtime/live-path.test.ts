@@ -18,12 +18,12 @@ import { clearLiveReasoning, reasoningFlags } from "@ownbot/client-core";
 import ChatWorkspace from "../components/chat/chat-workspace";
 import Message from "../components/chat/message";
 import LiveSteered from "../components/chat/live-steered";
-import BotMailbox from "../components/chat/bot-mailbox";
+import ContextTimeline from "../components/chat/context-dividers";
 import { ThreadReactionsProvider } from "../components/reactions/thread-reactions";
 import { A2uiSurfacePart } from "../components/chat/a2ui-surface";
 import SurfaceContent from "../components/chat/a2ui-content";
 import Chat from "../components/chat/chat";
-import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router-dom";
 import type { Bot } from "../lib/bots/types";
 import * as historyAdapter from "./history-adapter";
 
@@ -57,8 +57,7 @@ test("an open idle chat refreshes queued and settled bot messages from history",
     createElement(ChatWorkspace, { botId, initialThreadId: threadId,
       children: createElement(ThreadReactionsProvider, {
         children: [
-          createElement(ThreadPrimitive.Messages, { key: "messages", children: () => createElement(Message) }),
-          createElement(BotMailbox, { key: "mailbox" }),
+          createElement(MemoryRouter, { key: "timeline" }, createElement(ContextTimeline, { threadId })),
           createElement(LiveSteered, { key: "live" }),
         ],
       }),
@@ -185,9 +184,12 @@ test.each([["Video", "video"], ["AudioPlayer", "audio"]] as const)("renders %s w
   surface.a2ui_operations[1] = { version: "v0.9", updateComponents: {
     surfaceId: surface.surfaceId, components: [{ id: "root", component, url }],
   } };
+  // Clients play only the host's stored copy, never the remote URL.
+  const artifactId = crypto.randomUUID();
+  surface.resolvedMedia = [{ kind: tag, url, artifactId }];
   mounted = await mount(createElement(SurfaceContent, { surface }));
   const player = mounted.container.querySelector(tag);
-  expect(player?.getAttribute("src")).toBe(url);
+  expect(player?.getAttribute("src")).toBe(`/api/artifacts/${artifactId}/content?inline=1`);
   expect(player?.hasAttribute("controls")).toBe(true);
   expect(player?.hasAttribute("autoplay")).toBe(false);
   expect(player?.getAttribute("preload")).toBe("none");
@@ -383,6 +385,8 @@ test("a history visual fetches its immutable body only near the viewport and reu
   const surface = testSurface("OwnBotStats", { title: "Orders received", items: [{ label: "Orders", value: "18" }] });
   const { a2ui_operations: _body, ...header } = surface;
   const fetch = vi.fn(async () => Response.json(surface));
+  // The viewer lookup (/api/me) keys checklist state; only the surface body must wait for the viewport.
+  const surfaceCalls = () => fetch.mock.calls.filter((call) => String((call as unknown[])[0]).includes("/surfaces/"));
   restore = configureApiClient({ fetch });
   let setNear!: () => void;
   vi.stubGlobal("IntersectionObserver", class {
@@ -396,16 +400,16 @@ test("a history visual fetches its immutable body only near the viewport and reu
   }) });
   mounted = await mount(view);
   expect(mounted.container.textContent).toContain(surface.summary);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(surfaceCalls()).toHaveLength(0);
   await settled(setNear);
   await vi.waitFor(() => expect(mounted!.container.querySelector("dl")?.textContent).toBe("Orders18"));
-  expect(fetch.mock.calls).toHaveLength(1);
+  expect(surfaceCalls()).toHaveLength(1);
   expect(fetch).toHaveBeenCalledWith(`/api/threads/${threadId}/surfaces/${surface.surfaceId}`, expect.anything());
   mounted.unmount();
   mounted = await mount(view);
   await settled(setNear);
   await vi.waitFor(() => expect(mounted!.container.querySelector("dl")?.textContent).toBe("Orders18"));
-  expect(fetch.mock.calls).toHaveLength(1);
+  expect(surfaceCalls()).toHaveLength(1);
   client.clear();
 });
 
@@ -416,8 +420,12 @@ test.each([
   ["OwnBotStats", { title: "Totals", items: [{ label: "Orders", value: "18" }] }, "dl"],
   ["OwnBotItinerary", { title: "Monday", stops: [{ time: "09:00", label: "Station" }] }, "ol"],
 ] as const)("renders %s as a native attributed visual on the pinned renderer", async (component, data, selector) => {
+  const surface = testSurface(component, data, "v0.9.1");
+  if (component === "OwnBotComparison") {
+    surface.resolvedMedia = [{ kind: "image", url: "https://images.example.test/a.jpg", artifactId: crypto.randomUUID() }];
+  }
   mounted = await mount(createElement("div", { className: "dark", style: { width: 320 } },
-    createElement(A2uiSurfacePart, { data: testSurface(component, data, "v0.9.1") })));
+    createElement(A2uiSurfacePart, { data: surface })));
   await vi.waitFor(() => expect(mounted!.container.querySelector(selector)).not.toBeNull());
   expect(mounted.container.querySelector('section[aria-label="Visual from Atlas"]')).not.toBeNull();
   expect(mounted.container.querySelector("h3")?.textContent).toBe(data.title);
@@ -427,7 +435,7 @@ test.each([
     expect(img.getAttribute("loading")).toBe("lazy");
     expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(img.alt).toBe("Plan illustration");
-    const link = mounted.container.querySelector("a")!;
+    const link = [...mounted.container.querySelectorAll("a")].find((anchor) => anchor.textContent?.includes("plans.example.test"))!;
     expect(link.textContent).toContain("plans.example.test");
     expect(link.rel).toBe("noopener noreferrer");
     expect(mounted.container.querySelector('div[role="region"]')?.getAttribute("tabindex")).toBe("0");

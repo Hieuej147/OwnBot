@@ -5,10 +5,15 @@ import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { ActionPermit, ComputerRef, ProcessEvent, ProvisionRequest, SandboxContext } from "@ownbot/adapter-kit";
 import { DockerSandboxProvider } from "@ownbot/adapters";
+import { defaultPolicy } from "@ownbot/contracts";
 import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { createSupervisorApp } from "../../../apps/supervisor/src/server.ts";
-import { DEFAULT_LIMITS, LABEL, computerToken, resourceNames } from "../../../apps/supervisor/src/spec.ts";
+import { DEFAULT_LIMITS, LABEL, computerToken, resourceNames, runtimeProfile } from "../../../apps/supervisor/src/spec.ts";
+import { cliPermissions } from "@ownbot/runner/executor/cli-permissions.ts";
+import { createActionGateway } from "@ownbot/runner/gateway/gateway.ts";
+import type { SandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
+import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 /**
  * The sandbox on real Docker: the supervisor (in this process, on
@@ -16,8 +21,9 @@ import { DEFAULT_LIMITS, LABEL, computerToken, resourceNames } from "../../../ap
  * the Docker provider talks to them as the worker does. Opt-in:
  * Images: computer from `INCLUDE_TEST_AGENT=1 bash apps/agent-computer/build-image.sh` (test catalog), proxy from
  * `bash apps/egress-proxy/build-image.sh`.
- *   VERIFY_SANDBOX=1 SANDBOX_TEST_IMAGE=sha256:<computer image id> SANDBOX_PROXY_TEST_IMAGE=sha256:<proxy image id> \
+ *   SANDBOX_TEST_RUNTIME=runc VERIFY_SANDBOX=1 SANDBOX_TEST_IMAGE=sha256:<computer image id> SANDBOX_PROXY_TEST_IMAGE=sha256:<proxy image id> \
  *     pnpm exec vitest run packages/testkit/src/sandbox.docker.test.ts
+ * Repeat with SANDBOX_TEST_RUNTIME=runsc to check gVisor.
  * Nothing is pulled or built here. Every resource carries this run's own deployment label and is
  * removed at the end.
  */
@@ -39,8 +45,9 @@ const TOKEN = "s".repeat(48);
 
 describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
   const deployment = `t${Date.now().toString(36)}`;
-  const config = { deployment, image, proxyImage, egressDns: [], masterKey: "m".repeat(48), limits: DEFAULT_LIMITS };
-  const engine = createDockerEngine();
+  const runtime = dockerTestRuntime();
+  const config = { deployment, image, proxyImage, egressDns: [], masterKey: "m".repeat(48), limits: DEFAULT_LIMITS, runtime };
+  const engine = createDockerEngine(undefined, undefined, undefined, runtimeProfile(runtime));
   let server: ReturnType<typeof serve>;
   let provider: DockerSandboxProvider;
   let fence = 0;
@@ -96,6 +103,43 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     expect(stdout).toMatch(/NoNewPrivs:\s+1/);
   });
 
+  test("shell commands are isolated: Landlock on runc, namespaces on gVisor, which has no Landlock", () => {
+    const logs = spawnSync("docker", ["logs", a.providerRef], { encoding: "utf8" });
+    const mode = /"event":"computer\.ready".*"shellIsolation":"(\w+)"/.exec(logs.stdout + logs.stderr)?.[1];
+    expect(mode).toBe(runtime === "runsc" ? "namespace" : "landlock");
+  });
+
+  test.runIf(runtime === "runsc")("a gVisor command has a private devpts instance", async () => {
+    // A pseudo-terminal held outside the command, as the owner's Terminal holds one.
+    const holder = spawnSync("docker", ["exec", "-d", "--user", "1000:1000", a.providerRef,
+      "script", "-qc", "sleep 30", "/dev/null"], { encoding: "utf8" });
+    expect(holder.status).toBe(0);
+    await expect.poll(() => spawnSync("docker", ["exec", a.providerRef, "ls", "/dev/pts"], { encoding: "utf8" }).stdout,
+      { timeout: 5_000 }).toMatch(/^\d+$/m);
+    const { stdout, stderr, exit } = await sh(a, "ls -1 /dev/pts");
+    expect(exit, stderr).toMatchObject({ code: 0 });
+    expect(stdout.trim()).toBe("ptmx");
+  });
+
+  test("the bot shell can start a tmux session, send input, and capture pane output", async () => {
+    const { stdout, stderr, exit } = await sh(a, [
+      "set -e",
+      "test_dir=$(mktemp -d /tmp/ownbot-tmux.XXXXXX)",
+      'export TMUX_TEST_SOCKET="$test_dir/socket"',
+      'tmux() { command tmux -f /dev/null -S "$TMUX_TEST_SOCKET" "$@"; }',
+      "trap 'tmux kill-server 2>/dev/null || true; rm -f -- \"$TMUX_TEST_SOCKET\"; rmdir -- \"$test_dir\"' EXIT",
+      "tmux new-session -d -s bot 'stty -echo; while IFS= read -r line; do printf \"received: %s\\n\" \"$line\"; done'",
+      // Signal after the marker has passed through the pane so capture-pane can see the output.
+      "tmux pipe-pane -t bot 'grep -m 1 -F \"received: ownbot-tmux\" >/dev/null && tmux -S \"$TMUX_TEST_SOCKET\" wait-for -S output'",
+      "tmux send-keys -t bot -l ownbot-tmux",
+      "tmux send-keys -t bot Enter",
+      "tmux wait-for output",
+      "tmux capture-pane -p -t bot",
+    ].join("\n"));
+    expect(exit, stderr).toMatchObject({ code: 0, timedOut: false });
+    expect(stdout.trim()).toBe("received: ownbot-tmux");
+  });
+
   test("the command cannot read the API's token: env, /proc environ, mem and fd are closed", async () => {
     const token = computerToken(config, OWNER_A, BOT_A, 1);
     const { stdout, stderr } = await sh(a, [
@@ -132,13 +176,52 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     expect(stdout).toMatch(/^root:/);
   });
 
+  test("native tool permission denies shell-created symlinks before the CLI opens them", async () => {
+    const seeded = await sh(a, [
+      "printf 'workspace fixture' > /workspace/native-note",
+      "ln -s /etc/passwd /workspace/native-link",
+      "ln -s /etc /workspace/native-parent",
+      "ln -s /proc/self/fd /workspace/native-proc",
+      "ln -s /missing-native-destination /workspace/native-dangling",
+    ].join(" && "));
+    expect(seeded.exit.code).toBe(0);
+
+    const cliContext = context(BOT_A, a.generation);
+    const scope = { userId: USER, botId: BOT_A, threadId: crypto.randomUUID(), runId: cliContext.authority.runId, initiator: "person" as const };
+    const policy = defaultPolicy({ personalRules: [{
+      id: "allow-write", label: "Allow native writes", effect: "allow", botId: null, match: { tools: ["write_file"] },
+    }] });
+    const gateway = createActionGateway({ policies: { load: async () => policy },
+      audit: { append: async () => ({ id: "native-path-test" }) }, mode: "always_allow" });
+    const lifecycle = {
+      verifyNativePath: (_scope, path, allowMissing, signal) =>
+        provider.verifyNativePath(a, path, allowMissing, { ...context(BOT_A, a.generation), signal }),
+    } satisfies Pick<SandboxLifecycle, "verifyNativePath">;
+    const access = cliPermissions({ db: undefined!, lease: undefined, provider: "claude", gateway, scope,
+      signal: cliContext.signal, push: async () => {}, sandbox: { lifecycle: lifecycle as SandboxLifecycle, provider: "claude" } });
+    const permission = (tool: string, file_path: string) =>
+      access.permission({ requestId: crypto.randomUUID(), tool, input: { file_path } });
+
+    expect(await permission("Read", "/workspace/native-note")).toMatchObject({ allowed: true });
+    expect(await provider.readFile(a, "native-note", { maxBytes: 100 }, permit, context(BOT_A, a.generation)))
+      .toMatchObject({ content: "workspace fixture" });
+    expect(await permission("Write", "new-dir/new-file")).toMatchObject({ allowed: true });
+    for (const [tool, path] of [
+      ["Read", "/workspace/native-link"], ["Read", "native-parent/passwd"], ["Read", "native-proc/0"],
+      ["Edit", "native-link"], ["Write", "native-parent/new-file"], ["Write", "native-dangling"],
+    ] as const) {
+      expect(await permission(tool, path), `${tool} ${path}`).toMatchObject({ allowed: false });
+    }
+  });
+
   test("Team actors can update the same shared file while their private volumes and file roots stay separate", async () => {
     const team = { teamKey: TEAM_KEY, teamShared: true as const };
     const owner = await ensure(TEAM_BOT, OWNER_A, 1, team);
     const member = await ensure(TEAM_BOT, OWNER_B, 1, { ...team, sharedWorkspace: true });
     const seeded = await sh(owner, "stat -c '%u:%g %a' /team/shared && echo owner > /team/shared/team.txt && echo private > /workspace/owner.txt");
     expect(seeded.exit.code).toBe(0);
-    expect(seeded.stdout.trim()).toBe("0:0 1777");
+    // gVisor's namespace jail maps only the computer user: root shows as the overflow id.
+    expect(seeded.stdout.trim()).toBe(runtime === "runsc" ? "65534:65534 1777" : "0:0 1777");
 
     const appended = await sh(member, "test ! -e /workspace/owner.txt && echo member >> /team/shared/team.txt && echo own > /workspace/member.txt && ln -s /team/shared/team.txt /workspace/shared-link");
     expect(appended.exit.code).toBe(0);
@@ -179,10 +262,11 @@ describe.skipIf(!enabled)("sandbox on Docker", { timeout: 120_000 }, () => {
     await expect(provider.listFiles(a, ".", permit, stale)).rejects.toMatchObject({ code: "authority_refused" });
   });
 
-  test("a setsid child is reported unclean; stop removes it and keeps the workspace for the next generation", async () => {
+  test("a setsid child is reported unclean, or ends with its command on gVisor; stop keeps the workspace for the next generation", async () => {
     // Barrier: the child writes its pid only after setsid, so it has left the group before bash exits.
     const { exit } = await sh(a, "rm -f /tmp/sid; (setsid sh -c 'echo $$ > /tmp/sid; exec sleep 300' > /dev/null 2>&1 < /dev/null &); while [ ! -s /tmp/sid ]; do :; done; echo started");
-    expect(exit.clean).toBe(false);
+    // gVisor's namespace jail gives each command its own PID namespace, which ends with the command.
+    expect(exit.clean).toBe(runtime === "runsc");
     await provider.stop({ botId: BOT_A, providerRef: a.providerRef, generation: 1 }, { ownerKey: OWNER_A, fence: fence + 1 }, AbortSignal.timeout(30_000));
     expect(await engine.inspectContainer(a.providerRef)).toBeNull();
     a = await ensure(BOT_A, OWNER_A, 2);

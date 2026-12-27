@@ -32,7 +32,7 @@ export default function ChatPage({ chat }: { chat: ChatUrl }) {
           </header>
         )}
         <div className="mx-auto w-full max-w-2xl px-4 py-8">
-          {me.data && <FirstBotSetup mode="first" member={me.data.role === "member"} onCreate={frame.createBot} onInstallTemplate={frame.installBotTemplate} onConnectProvider={frame.openProviderSettings} />}
+          {me.data && <FirstBotSetup mode="first" member={me.data.role === "member"} privateWorkspace={me.data.role === "admin"} onCreate={frame.createBot} onInstallTemplate={frame.installBotTemplate} onConnectProvider={frame.openProviderSettings} />}
         </div>
       </section>
     );

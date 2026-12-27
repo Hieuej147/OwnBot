@@ -1,3 +1,4 @@
+import type { ComputerProviderKind } from "@ownbot/contracts";
 import { createSandboxProvider } from "@ownbot/adapters";
 import type { Db } from "@ownbot/db";
 import { type SandboxLifecycle, createSandboxLifecycle } from "./lifecycle.ts";
@@ -17,7 +18,7 @@ export function sandboxLifecycle(
   const provider = createSandboxProvider(settings);
   if (provider.kind === "none") return undefined;
   return createSandboxLifecycle({
-    db, provider: provider as typeof provider & { kind: "docker" | "fake" },
+    db, provider: provider as typeof provider & { kind: ComputerProviderKind },
     deployment: settings.deployment, egressCeiling: settings.egressCeiling, canUseAgentProfile,
     computerMode: settings.computerMode, cliLimit: settings.cliLimit, idleMs: settings.idleMs,
   });

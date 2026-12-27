@@ -79,3 +79,10 @@ test("known-size transfers compete for the reserve and abort releases the reserv
   expect(await readdir(join(directory, userId))).toEqual([]);
   await expect(store.put({ userId, bytes: chunks(), maxBytes: 3, expectedBytes: 3 })).resolves.toMatchObject({ sizeBytes: 3 });
 });
+
+
+test("local is the default and malformed backend selection fails closed", () => {
+  expect(readArtifactSettings({ ARTIFACT_STORE: "local" })).toEqual(readArtifactSettings({}));
+  expect(() => readArtifactSettings({ ARTIFACT_STORE: "unknown" })).toThrow("ARTIFACT_STORE must be local or s3");
+  expect(() => readArtifactSettings({ ARTIFACT_STORE: "s3" })).toThrow("S3_ENDPOINT");
+});
