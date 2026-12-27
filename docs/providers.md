@@ -43,7 +43,7 @@ Members can connect a personal account from **Settings → Providers** on web or
 
 Private bots use the signed-in person's account. A connection attempt expires after ten minutes and can be resumed from the same browser session or mobile device. Private bots using a personal sign-in or an owner provider grant have the same governed computer tools as owner bots. A computer that mounts a personal provider home requires shell isolation. Disconnect after the provider finishes any active run.
 
-The host owner can set **Native tools for members** for each provider. It applies to members who use their own sign-in or an owner provider grant; the owner's own runs keep the provider's tools. Claude defaults to native tools enabled and keeps them under per-call rules, because its hook checks each native call with OwnBot. Other providers require an explicit opt-in, and a run that requires per-call enforcement uses OwnBot tools only. A provider without a verified way to disable native tools cannot start in that mode. Calls that a provider runs on its own lack per-call approval and may be absent from the OwnBot audit.
+The host owner can set **Native tools for members** for each provider. It applies to members who use their own sign-in or an owner provider grant; the owner's own runs keep the provider's tools. Claude defaults to native tools enabled and keeps them under per-call rules, because its hook checks each native call with OwnBot. Other providers require an explicit opt-in. Once enabled, every member run on that provider keeps its native tools, even when approvals, auto review or Boundaries apply: those calls run in the member's computer sandbox under its egress rules, skip per-call approval and Boundaries, and may be absent from the OwnBot audit. OwnBot's other tools stay available. A provider without a verified way to disable native tools cannot start with them off.
 
 When members create or edit a bot, the provider picker lists the providers their workspace can use. If a bot's saved provider loses access, the picker keeps it visible and labels it **unavailable**.
 
@@ -66,7 +66,7 @@ Members see **Team key (shared)** under **Settings → Providers** on web and mo
 
 The computer sends CLI inference through its loopback relay with placeholder authentication. The gateway reads the Team key on the host and attaches it to requests to the provider. The same setup works for Private and Team computer storage. A disabled gateway, missing key or revoked Team provider makes shared inference unavailable.
 
-Team-key runs follow the provider’s **Native tools for members** setting, just like personal accounts. Boundaries, Approvals and Audit still apply. Providers that cannot enforce per-call policy can use native tools only when the run policy permits it. OpenCode requires native tools to be enabled for member runs.
+Team-key runs follow the provider’s **Native tools for members** setting, just like personal accounts. Boundaries, Approvals and Audit still apply to OwnBot tools and to Claude's native calls. OpenCode requires native tools to be enabled for member runs.
 
 | Shared provider | Key to save |
 | --- | --- |
@@ -86,7 +86,7 @@ Enable the model gateway and connect Claude Code, Codex, Kimi, or Mistral Vibe i
 
 Copilot and Antigravity support **My API key** grants and Team keys. Save the same key format listed above. Copilot uses the named entry to identify an OpenAI key for BYOK. The owner's direct Copilot session uses GitHub sign-in. Antigravity uses the Gemini Developer API for member grants. [Copilot BYOK authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) · [Antigravity Gemini API setup](https://antigravity.google/docs/gemini-api/)
 
-On web or mobile, open **People**, select the member, and choose **Use my provider account** for the relevant provider. Select the credential, review and acknowledge the provider terms, then grant access. Optional daily and concurrent limits default to unlimited. Members see **Owner's subscription** or **Owner's API key** and their run usage under **Settings → Providers**. Revoking the grant stops active runs using it. Kimi, Vibe, Copilot, and Antigravity require **Native tools for members** to be enabled and a run policy that permits those tools.
+On web or mobile, open **People**, select the member, and choose **Use my provider account** for the relevant provider. Select the credential, review and acknowledge the provider terms, then grant access. Optional daily and concurrent limits default to unlimited. Members see **Owner's subscription** or **Owner's API key** and their run usage under **Settings → Providers**. Revoking the grant stops active runs using it. Kimi, Vibe, Copilot, and Antigravity require **Native tools for members** to be enabled.
 
 The Kimi grant offers Kimi for Coding and the Vibe grant offers Mistral Medium 3.5. Provider quotas and billing still apply to the owner's account. Kimi's hosted search and fetch endpoints are outside the inference allowlist.
 

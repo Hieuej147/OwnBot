@@ -18,7 +18,7 @@ export function supportsOwnBotOnly(provider: ProviderId): boolean {
     provider === "inception" || provider === "deepseek" || provider === "openrouter";
 }
 
-export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use a personal sign-in, a Team key, or your shared account. Your own runs keep the provider's tools. Native calls the provider runs on its own lack per-call approval and may not appear in the OwnBot audit, so runs that require per-call enforcement use OwnBot tools only. Claude checks each native call with OwnBot and keeps its tools.";
+export const NATIVE_TOOL_APPROVAL_NOTICE = "Applies to members who use a personal sign-in, a Team key, or your shared account. Your own runs keep the provider's tools. When on, the provider's own command and file tools replace OwnBot's and run in the member's computer sandbox. Except with Claude, those calls skip approvals and Boundaries and may not appear in the OwnBot audit. Claude checks each native call with OwnBot.";
 export const OWNBOT_ONLY_UNAVAILABLE_NOTICE = "This provider cannot currently run in OwnBot-only mode.";
 
 // Custom ACP uses a separate connection and has no managed sign-in or provider home.

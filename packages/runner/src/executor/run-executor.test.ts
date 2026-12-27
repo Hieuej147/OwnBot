@@ -194,6 +194,39 @@ test.each([
   }
 });
 
+test("a member's native tools stay on when approvals and boundaries apply", async () => {
+  const db = {} as Db;
+  const runs = new RunRegistry({ db });
+  const actorId = crypto.randomUUID();
+  const thread = { id: crypto.randomUUID(), botId: crypto.randomUUID(), title: "Computer", headMessageId: null } as Thread;
+  vi.mocked(getAccessibleBot).mockResolvedValueOnce({ archivedAt: null, userId: actorId, provider: "codex", memberPrivate: true } as Bot);
+  const account = { userId: actorId, provider: "codex", revision: 1, state: "ready" } as const;
+  vi.mocked(getProviderAccount).mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>)
+    .mockResolvedValueOnce(account as NonNullable<Awaited<ReturnType<typeof getProviderAccount>>>);
+  const strict = defaultPolicy({ preferences: { sandboxCommands: "ask", askBeforeChanges: true, autoReview: true } });
+  vi.mocked(loadPolicy).mockResolvedValueOnce({
+    ...strict,
+    boundaries: { mode: "enforce", rules: [{ id: "boundary", label: "Files", expression: 'file.path == "report.txt"' }] },
+    teamRules: [{ id: "ask", botId: null, label: "Shell", effect: "ask", match: { tools: ["run_command"] } }],
+  });
+  const start = vi.fn<Parameters<typeof createCliRuntime>[0]["start"]>(async () => ({
+    async *turn() { yield { type: "done" }; },
+    async answerPermission() {},
+    async close() {},
+  }));
+  await startRun({
+    db, runs, cliOwner: async () => false,
+    cliRuntime: () => createCliRuntime({ provider: "codex", start }),
+    toolRegistry: [],
+  }, {
+    actorId, thread, runId: crypto.randomUUID(), userMessages: [], admitted: true,
+    bot: { id: thread.botId, runtimeKind: "cli", runtimeEndpointUrl: null, provider: "codex", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "off" },
+  });
+  await runs.drain();
+  expect(start).toHaveBeenCalledOnce();
+  expect(start.mock.calls[0]![0].nativeTools).toBe("native_on");
+});
+
 test.each([
   ["allow", "snapshot"], ["deny", "snapshot"], ["ask", "snapshot"], ["allow", "tool result"], ["deny", "tool result"],
 ] as const)("governs remote A2UI tools and persists the %s update from a %s", async (decision, source) => {

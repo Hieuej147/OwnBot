@@ -151,7 +151,6 @@ import { cliPermissions, createRunApproval, createRunQuestion } from "./cli-perm
 import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
-import { nativeToolModeForRun } from "./native-tool-mode.ts";
 import { modelGatewayEnabled } from "./model-gateway.ts";
 import { resolveProviderAccess } from "./provider-access.ts";
 
@@ -1334,10 +1333,9 @@ function playRun(
         const policy = await loadPolicy(db, { userId: actorId, botId: thread.botId });
         if (cli && input.bot.provider) {
           const provider = input.bot.provider;
-          // The owner keeps the provider's own tools; the per-provider setting governs member accounts.
-          nativeTools = ownerCli ? "native_on" : nativeToolModeForRun(await getProviderNativeToolMode(db, provider), policy, {
-            provider, initiator, mode: policyMode,
-          });
+          // The owner keeps the provider's own tools; the per-provider setting alone decides for member
+          // accounts. The member computer's sandbox and egress rules contain native calls.
+          nativeTools = ownerCli ? "native_on" : await getProviderNativeToolMode(db, provider);
         }
         channelTask = (deps.lease || input.webChat) ? await isChannelExecutionThread(db, { userId: actorId, threadId: thread.id }) : false;
         // Keep the CLI list stable for providers that resume with the same tools they started with.
