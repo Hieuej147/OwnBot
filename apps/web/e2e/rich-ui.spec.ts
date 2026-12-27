@@ -241,9 +241,11 @@ test("a linked photo comes from OwnBot and opens larger", async ({ page }) => {
   await expect(photo).toHaveAttribute("src", /^\/api\/artifacts\/[^/]+\/content\?inline=1$/);
   await expect.poll(() => photo.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(visual.getByRole("link", { name: "Source (images.example)" })).toHaveAttribute("href", IMAGE_CARD_URL);
+  // The dialog is modal and hides the chat from the accessibility tree, so read the source first.
+  const source = (await photo.getAttribute("src"))!;
   await visual.getByRole("button", { name: "View larger: View from Fronalpstock", exact: true }).click();
   const large = page.getByRole("dialog").getByRole("img", { name: "View from Fronalpstock", exact: true });
-  await expect(large).toHaveAttribute("src", (await photo.getAttribute("src"))!);
+  await expect(large).toHaveAttribute("src", source);
   await expect(large).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
