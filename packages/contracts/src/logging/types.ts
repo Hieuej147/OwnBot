@@ -10,6 +10,7 @@ export type SupervisorLogEvent =
   | { event: "supervisor.skills_volume_cleanup_failed" | "supervisor.provider_config_volume_cleanup_failed"; botId: string }
   | { event: "supervisor.proxy_started"; botId: string; generation: number; egressRevision: number; hosts: number }
   | { event: "supervisor.computer_replaced"; botId: string; from: number; to: number }
+  | { event: "supervisor.computer_tunnel_refused"; status: 403 | 407 | 502; reason: "unauthorized" | "invalid_target" | "not_a_computer" | "computer_unreachable" | "engine_unavailable" }
   | { event: "supervisor.desktop_attached" | "supervisor.desktop_not_ready"; botId: string; generation: number; desktopMs: number }
   | { event: "supervisor.computer_started"; botId: string; generation: number; fresh: boolean; proxyMs: number; volumesMs: number; containerMs: number; readyMs: number; totalMs: number }
   | { event: "supervisor.computer_not_ready" | "supervisor.shell_isolation_unavailable" | "supervisor.browser_close_failed" | "supervisor.computer_removed" | "supervisor.workspace_backup_failed"; botId: string; generation: number }

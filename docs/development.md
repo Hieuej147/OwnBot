@@ -131,6 +131,7 @@ Read each test’s prerequisites before enabling it. Use local images built for 
 
 | Test | Opt-in and images |
 | --- | --- |
+| [Compose computer route](../packages/testkit/src/compose-computer-route.docker.test.ts) | `VERIFY_COMPOSE_ROUTE=1`, optionally `SANDBOX_TEST_RUNTIME=runc\|runsc`, and the test’s local node runtime image. |
 | [Computer image](../packages/testkit/src/computer-image.docker.test.ts) | `VERIFY_COMPUTER_IMAGE=1` and `SANDBOX_TEST_IMAGE` set to the pinned local image ID. |
 | [Egress](../packages/testkit/src/sandbox-egress.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and the test’s local fixture image. |
 | [Personal provider homes](../packages/testkit/src/personal-provider-homes.docker.test.ts) | `VERIFY_SANDBOX=1`, `SANDBOX_TEST_IMAGE`, `SANDBOX_PROXY_TEST_IMAGE`, and `SANDBOX_TEST_RUNTIME=runc\|runsc`. |

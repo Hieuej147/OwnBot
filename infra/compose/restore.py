@@ -21,8 +21,10 @@ CIPHERTEXT = "snapshot.tar.age"
 COMPOSE_PROJECT = "com.docker.compose.project"
 COMPOSE_VOLUME = "com.docker.compose.volume"
 TABLES = ("users", "bots", "threads", "messages", "events")
+PERSONAL_HOME_PREFIX = "ownbot-ph-"
 VOLUME_FILE = re.compile(r"volumes/(ownbot-production(?:_(?:artifacts|caddy_data|supervisor_state)|"
-                         r"-[a-zA-Z0-9][a-zA-Z0-9_.-]*))\.(tgz|labels)")
+                         rf"-[a-zA-Z0-9][a-zA-Z0-9_.-]*)|{PERSONAL_HOME_PREFIX}[0-9a-f]{{64}})\.(tgz|labels)")
+OWNER_HOME = re.compile(rf"{PRODUCTION}-provider-home-([a-z0-9]+)")
 COPY_COUNTS = r"""
   !in_copy && /^COPY public\.[a-z]+ \(/ {
     name = substr($2, 8)
@@ -156,6 +158,20 @@ class Snapshot:
         return expected, labels
 
 
+def personal_home_matches(name, labels):
+    ref = labels.get("ownbot.provider-home-ref", "")
+    generation = labels.get("ownbot.provider-home-generation", "")
+    if (labels.get("ownbot.provider-volume") != "personal-home"
+            or not re.fullmatch(r"[a-z0-9]+", labels.get("ownbot.provider", ""))
+            or not re.fullmatch(r"[0-9a-f]{64}", labels.get("ownbot.provider-owner", ""))
+            or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", ref)
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", generation) or int(generation) > 2_147_483_647):
+        return False
+    # The supervisor hashes this JSON tuple to find the volume for the account's home reference.
+    scope = json.dumps(["personal", "production", ref], separators=(",", ":"))
+    return name == PERSONAL_HOME_PREFIX + hashlib.sha256(scope.encode()).hexdigest()
+
+
 def target_volumes(project, archived):
     volumes = {}
     for prefix, data in archived.items():
@@ -177,8 +193,16 @@ def target_volumes(project, archived):
             # This hash belongs to the source Compose configuration. Compose adopts volumes without it.
             labels.pop("com.docker.compose.config-hash", None)
         else:
-            if labels.get("ownbot.deployment") != "production" or COMPOSE_PROJECT in labels:
+            if labels.get("ownbot.deployment") != "production":
                 raise ProofError("Snapshot computer volume labels do not match the deployment.")
+            if original.startswith(PERSONAL_HOME_PREFIX) and not personal_home_matches(original, labels):
+                raise ProofError("Snapshot personal provider home labels do not match the volume name or scope.")
+            if any(key.startswith("com.docker.compose.") for key in labels):
+                owner_home = OWNER_HOME.fullmatch(original)
+                if (owner_home is None or labels.get("ownbot.provider-volume") != "home"
+                        or labels.get("ownbot.provider") != owner_home[1] or labels.get(COMPOSE_PROJECT) != PRODUCTION
+                        or labels.get(COMPOSE_VOLUME) != f"{owner_home[1]}_owner_credentials"):
+                    raise ProofError("Snapshot Compose labels do not match a production owner provider home.")
             # The supervisor derives these names from the fixed deployment namespace.
             name = original
         volumes[prefix + ".tgz"] = (name, labels)
@@ -244,7 +268,7 @@ def restore(snapshot, target, expected, volumes, drill):
     try:
         for name, labels in volumes.values():
             options = [part for key, value in labels.items() for part in ("--label", f"{key}={value}")]
-            if name.startswith(PRODUCTION + "-"):
+            if name.startswith((PRODUCTION + "-", PERSONAL_HOME_PREFIX)):
                 managed.append(name)
             command((*DOCKER, "volume", "create", *options, name), "Could not create a fresh destination volume.")
         target.run(*UP, "--wait-timeout", "120", "postgres", failure="Fresh Postgres failed to become ready.")

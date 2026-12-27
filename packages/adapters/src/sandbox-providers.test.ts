@@ -1,8 +1,9 @@
 import { createHmac } from "node:crypto";
-import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import { type AddressInfo, connect as netConnect } from "node:net";
+import { type Duplex, Readable } from "node:stream";
 import { afterEach, describe, expect, test } from "vitest";
-import { type ActionPermit, type ComputerRef, type SandboxContext, type SandboxProvider, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
+import { type ActionPermit, type AgentStdioLaunch, type ComputerRef, type SandboxContext, type SandboxProvider, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
 import { type SandboxAuthority, authorityPayload } from "@ownbot/adapter-kit";
 import { PROVIDER_RUN_ERROR_MESSAGES } from "../../contracts/src/event-log.ts";
 import { DockerSandboxProvider, isLoopbackHttpUrl } from "./docker-sandbox.ts";
@@ -303,5 +304,61 @@ describe("docker provider over HTTP", () => {
     const ref: ComputerRef = { id: "", botId: BOT, kind: "docker", providerRef: "ownbot-c-1", generation: 1, fresh: false };
     await expect(provider.listFiles(ref, ".", permit, context())).rejects.toBeInstanceOf(SandboxUnavailableError);
     expect(server.requests).toEqual([]);
+  });
+});
+
+describe("docker provider through the supervisor tunnel (Compose)", () => {
+  // A TEST-NET address the test host cannot route to: only the supervisor can reach the computer.
+  const UNREACHABLE = { host: "192.0.2.10", port: 4100 };
+
+  /** The supervisor accepts CONNECT to the unreachable endpoint and forwards it to the computer emulator. */
+  async function tunnelled(computer: Handler, onUpgrade?: (socket: Duplex) => void) {
+    const target = await emulator(computer);
+    const computerServer = servers.at(-1) as unknown as Server;
+    if (onUpgrade) computerServer.on("upgrade", (_request, socket) => onUpgrade(socket));
+    const connects: Array<{ target: string; auth?: string }> = [];
+    const supervisor = await emulator((request, _body, response) => {
+      if (request.url === `/computers/${BOT}/ensure`) return json(response, 200, { ...ensured(0), endpoint: UNREACHABLE });
+      json(response, 404, {});
+    });
+    const supervisorServer = servers.at(-1) as unknown as Server;
+    supervisorServer.on("connect", (request: IncomingMessage, client: Duplex, head: Buffer) => {
+      connects.push({ target: request.url ?? "", ...(request.headers["proxy-authorization"] ? { auth: request.headers["proxy-authorization"] } : {}) });
+      const upstream = netConnect(target.port, "127.0.0.1", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        upstream.pipe(client).pipe(upstream);
+      });
+      upstream.on("error", () => client.destroy());
+      client.on("error", () => upstream.destroy());
+    });
+    const provider = new DockerSandboxProvider({ supervisorUrl: supervisor.url, supervisorToken: SUPERVISOR_TOKEN, computerTunnel: true });
+    const ctx = context();
+    const ref = await provider.provision({ botId: BOT, ownerKey: "f".repeat(64), generation: 1, fence: 1, egress: EGRESS }, permit, ctx);
+    return { provider, ref, ctx, connects, computer: target };
+  }
+
+  test("health, files and agent stdio reach the computer only through the authenticated CONNECT route", async () => {
+    const bytes = Uint8Array.of(7, 8, 9);
+    const { provider, ref, ctx, connects, computer } = await tunnelled((request, _body, response) => {
+      if (request.url === "/health") return json(response, 200, { ready: true, guard: true, offline: true, proxy: true, workspace: true });
+      if (request.url === "/files/write-raw") return json(response, 200, { bytes: 3 });
+      json(response, 404, {});
+    }, (socket) => socket.end("HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"));
+    await expect(provider.prepare(ref, permit, ctx)).resolves.toBeUndefined();
+    const stream = Readable.toWeb(Readable.from([bytes])) as ReadableStream<Uint8Array>;
+    await expect(provider.writeFileBytes(ref, { path: "notes/a.bin", bytes: stream, sizeBytes: 3 }, permit, ctx)).resolves.toEqual({ bytes: 3 });
+    await expect(provider.openAgentStdio(ref, { profile: "codex" } as unknown as AgentStdioLaunch, permit, ctx)).rejects.toMatchObject({ code: "busy" });
+    expect(connects).toEqual(Array(3).fill({ target: "192.0.2.10:4100", auth: `Bearer ${SUPERVISOR_TOKEN}` }));
+    expect(computer.requests.map(({ path, auth }) => ({ path, auth }))).toEqual([
+      { path: "/health", auth: `Bearer ${COMPUTER_TOKEN}` }, { path: "/files/write-raw", auth: `Bearer ${COMPUTER_TOKEN}` },
+    ]);
+  });
+
+  test("the tunnel is on only for Compose clients of the supervisor socket", () => {
+    const docker = { SANDBOX_PROVIDER: "docker", SANDBOX_SUPERVISOR_TOKEN: SUPERVISOR_TOKEN };
+    expect(readSandboxSettings({ ...docker, OWNBOT_SUPERVISOR_TUNNEL: "client" })).toMatchObject({ computerTunnel: true });
+    expect(readSandboxSettings(docker)).not.toHaveProperty("computerTunnel");
+    expect(readSandboxSettings({ ...docker, OWNBOT_SUPERVISOR_TUNNEL: "host" })).not.toHaveProperty("computerTunnel");
   });
 });

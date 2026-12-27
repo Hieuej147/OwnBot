@@ -10,6 +10,7 @@ import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
 import { limitIdleRequestBodies } from "../../../packages/contracts/src/request-body-idle.node.ts";
 import { createMemberWebVisits } from "./member-web-visits.ts";
 import { createComputerMetrics } from "./metrics.ts";
+import { createComputerTunnel } from "./computer-tunnel.ts";
 import { createComputerService } from "./computers.ts";
 import { readSupervisorSettings } from "./config.ts";
 import { createDockerEngine, verifyComputerRuntime } from "./docker-engine.ts";
@@ -74,6 +75,8 @@ async function main(): Promise<void> {
   });
   limitIdleRequestBodies(server as Server);
   if (settings.screenKey) server.on("upgrade", screens.upgrade);
+  // Compose API and worker containers reach computers through this CONNECT route (supervisor-tunnel.mjs).
+  server.on("connect", createComputerTunnel({ deployment: settings.deployment, token: settings.token, engine }).handle);
   const maintain = () => {
     personalProviders.reap();
     void memberWebVisits.poll().catch(() => logEvent({ event: "supervisor.member_web_visits_failed" }));

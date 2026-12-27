@@ -2,6 +2,8 @@
 
 import configparser
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +11,8 @@ import subprocess
 import tempfile
 import time
 import unittest
+
+from restore import ProofError, Snapshot, target_volumes
 
 
 HERE = Path(__file__).resolve().parent
@@ -29,10 +33,13 @@ class OperationsTest(unittest.TestCase):
             shutil.copy(HERE.parents[1] / "apps/server/production" / file, self.scripts)
         self.backups = self.root / "backups"
         self.backups.mkdir()
+        self.volume_labels = self.root / "volume-labels"
+        self.volume_labels.mkdir()
         self.env = {
             "PATH": f"{self.root}:{os.environ['PATH']}",
             "OWNBOT_BACKUP_DIR": str(self.backups),
             "TEST_NOTIFY_ARGS": str(self.root / "notify-args"),
+            "TEST_VOLUME_LABELS": str(self.volume_labels),
         }
 
     def executable(self, name, script):
@@ -162,7 +169,14 @@ case "$1 $2" in
       if [[ "${TEST_REPLICAS:-}" == 1 && ! -f "$TEST_BACKUP_TRACE.stopped" ]]; then printf 'api\nworker\napi\n'; fi
     fi ;;
   'container inspect') printf 'archive-image\n' ;;
-  'volume ls') ;;
+  'volume ls')
+    for labels in "$TEST_VOLUME_LABELS"/*; do
+      if [[ -f "$labels" ]] && grep -Fxq -- "${4#label=}" "$labels"; then
+        basename -- "$labels"
+      fi
+    done ;;
+  'volume inspect') cat -- "$TEST_VOLUME_LABELS/$5" ;;
+  'run --rm') tar -czf - -T /dev/null ;;
   'compose --project-name')
     case "$*" in
       *'/host-drain.ts begin '*'--reason backup --wait 1800')
@@ -186,6 +200,69 @@ case "$1 $2" in
 esac
 """)
         return self.run_script("bash", self.scripts / "backup.sh", *options)
+
+    def backup_volume(self, name, labels):
+        (self.volume_labels / name).write_text(
+            "".join(f"{key}={value}\n" for key, value in labels.items()), encoding="utf-8")
+
+    def volume_snapshot(self):
+        result = self.backup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot, = self.backups.glob("ownbot-*")
+        return Snapshot(snapshot, None).verify()
+
+    def test_backup_and_restore_personal_provider_home(self):
+        ref = "c8a8d6ac-2b3d-4df0-bfe0-371c5d1d4e20"
+        scope = json.dumps(["personal", "production", ref], separators=(",", ":"))
+        name = f"ownbot-ph-{hashlib.sha256(scope.encode()).hexdigest()}"
+        labels = {
+            "ownbot.deployment": "production",
+            "ownbot.provider": "codex",
+            "ownbot.provider-volume": "personal-home",
+            "ownbot.provider-owner": "a" * 64,
+            "ownbot.provider-home-generation": "2",
+            "ownbot.provider-home-ref": ref,
+        }
+        self.backup_volume(name, labels)
+        self.backup_volume("ownbot-ph-" + "b" * 64, {**labels, "ownbot.provider-volume": "home"})
+        self.backup_volume("ownbot-ph-" + "c" * 64, {
+            **labels, "ownbot.deployment": "other", "com.docker.compose.project": "ownbot-production",
+        })
+
+        expected, archived = self.volume_snapshot()
+        prefix = f"volumes/{name}"
+        self.assertEqual(set(expected), {"postgres.dump", prefix + ".tgz", prefix + ".labels"})
+        self.assertEqual(target_volumes("recovery", archived), {prefix + ".tgz": (name, labels)})
+
+        for old, new in ((b"=production", b"=other"), (b"=personal-home", b"=home"),
+                         (ref.encode(), b"5776a273-5c78-4c85-b878-b12d15639600"), (b"generation=2", b"generation=0")):
+            with self.subTest(label=new), self.assertRaises(ProofError):
+                target_volumes("recovery", {prefix: archived[prefix].replace(old, new)})
+
+    def test_restore_preserves_compose_owner_provider_home_labels(self):
+        name = "ownbot-production-provider-home-codex"
+        labels = {
+            "ownbot.deployment": "production",
+            "ownbot.provider": "codex",
+            "ownbot.provider-volume": "home",
+            "com.docker.compose.project": "ownbot-production",
+            "com.docker.compose.volume": "codex_owner_credentials",
+            "com.docker.compose.version": "2.39.4",
+            "com.docker.compose.config-hash": "a" * 64,
+        }
+        self.backup_volume(name, labels)
+
+        _, archived = self.volume_snapshot()
+        prefix = f"volumes/{name}"
+        self.assertEqual(target_volumes("recovery", archived), {prefix + ".tgz": (name, labels)})
+
+        for old, new in ((b"=production", b"=other"), (b"provider=codex", b"provider=claude"),
+                         (b"volume=home", b"volume=runtime"), (b"project=ownbot-production", b"project=other"),
+                         (b"codex_owner_credentials", b"claude_owner_credentials")):
+            with self.subTest(label=new), self.assertRaises(ProofError):
+                target_volumes("recovery", {prefix: archived[prefix].replace(old, new)})
+        with self.assertRaises(ProofError):
+            target_volumes("recovery", {"volumes/ownbot-production-provider-runtime-codex": archived[prefix]})
 
     def test_quiesced_backup_times_out_then_stops_and_restarts_before_ending_its_drain(self):
         trace = self.root / "backup-trace"
