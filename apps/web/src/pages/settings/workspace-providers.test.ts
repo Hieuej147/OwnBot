@@ -4,16 +4,16 @@ import { expect, test } from "vitest";
 import { PersonalProviderRow, WorkspaceAccessRow } from "./workspace-providers";
 
 const usage = {
-  provider: "codex", mode: "owner_subscription", dailyRuns: 1, dailyRunLimit: 5, activeRuns: 0,
+  provider: "kimi", mode: "owner_subscription", dailyRuns: 1, dailyRunLimit: 5, activeRuns: 0,
   concurrentRunLimit: null, resetsAt: "2099-01-01T00:00:00.000Z",
 } as const;
 
 test("a member signed out of their own account sees the owner grant they run on, and can still connect", () => {
   const html = renderToStaticMarkup(createElement(PersonalProviderRow, {
-    provider: { id: "codex", name: "Codex", access: "owner_subscription", personal: "signed_out", ownerUsage: usage },
+    provider: { id: "kimi", name: "Kimi", access: "owner_subscription", personal: "signed_out", ownerUsage: usage },
     changed: async () => {},
   }));
-  expect(html).toContain("Owner-shared sign-in");
+  expect(html).toContain("Owner&#x27;s subscription");
   expect(html).not.toContain("Signed out");
   expect(html).toMatch(/1 of 5 runs today · 0 active · Resets /);
   expect(html).toContain("Use my own account");
@@ -26,7 +26,7 @@ test("a member's own ready account wins over an owner grant", () => {
   }));
   expect(html).toContain("Signed in");
   expect(html).toContain("Disconnect");
-  expect(html).not.toContain("Owner-shared");
+  expect(html).not.toContain("Owner&#x27;s subscription");
 });
 
 test("an owner-shared provider shows its access and today's use as secondary text", () => {

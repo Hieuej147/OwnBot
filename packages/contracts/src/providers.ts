@@ -108,11 +108,11 @@ export const ProvidersResponseSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
 });
 
-export const OwnerGatewayProviderSchema = z.enum(["claude", "codex"]);
+export const OwnerGatewayProviderSchema = z.enum(["claude", "codex", "kimi", "mistral"]);
 export type OwnerGatewayProvider = z.infer<typeof OwnerGatewayProviderSchema>;
 export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_key"]);
 export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
-export const ModelGatewayProviderSchema = z.enum(["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"]);
+export const ModelGatewayProviderSchema = z.enum([...OwnerGatewayProviderSchema.options, "opencode", "pi", "inception", "deepseek", "openrouter"]);
 export type ModelGatewayProvider = z.infer<typeof ModelGatewayProviderSchema>;
 export const ModelGatewayModeSchema = z.enum([...OwnerProviderModeSchema.options, "shared"]);
 export type ModelGatewayMode = z.infer<typeof ModelGatewayModeSchema>;
@@ -146,10 +146,15 @@ export const INCEPTION_MODELS = [inceptionModel("mercury-3", "Mercury 3", 1_000_
   inceptionModel("mercury-2", "Mercury 2", 128_000, 50_000)];
 
 export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
+export const KIMI_GATEWAY_MODEL = "kimi-for-coding";
+export const MISTRAL_GATEWAY_MODEL = "mistral-medium-3.5";
 export const OWNER_PROVIDER_TERMS_VERSION = 1;
 export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
-  const company = provider === "claude" ? "Anthropic" : "OpenAI";
-  return `I have reviewed ${company}’s terms and accept responsibility for this member’s use, charges, and any restrictions on my account.`;
+  const company = { claude: "Anthropic", codex: "OpenAI", kimi: "Moonshot AI", mistral: "Mistral AI" }[provider];
+  const acknowledgment = `I have reviewed ${company}’s terms and accept responsibility for this member’s use, charges, and any restrictions on my account.`;
+  if (provider === "kimi") return acknowledgment + " Kimi restricts making an account available to others without authorization.";
+  if (provider === "mistral") return acknowledgment + " Mistral's consumer terms restrict sharing accounts and credentials.";
+  return acknowledgment;
 }
 const ProviderQuota = {
   dailyRunLimit: z.number().int().min(1).max(10_000).nullable(),
@@ -184,15 +189,14 @@ export const OwnerProviderUsageSchema = z.object({
 }).strict();
 export type OwnerProviderUsage = z.infer<typeof OwnerProviderUsageSchema>;
 
-export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "owner_subscription", "owner_api_key", "pending", "unavailable"]);
+export const WorkspaceProviderAccessSchema = z.enum(["host", "shared", "own_sign_in", "owner_subscription", "owner_api_key", "unavailable"]);
 export type WorkspaceProviderAccess = z.infer<typeof WorkspaceProviderAccessSchema>;
 export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, string> = {
   host: "Host account",
   shared: "Team key (shared)",
   own_sign_in: "Personal account",
-  owner_subscription: "Owner-shared sign-in",
+  owner_subscription: "Owner's subscription",
   owner_api_key: "Owner-shared API key",
-  pending: "Pending workspace access",
   unavailable: "No workspace access",
 };
 export const WorkspaceProvidersSchema = z.object({

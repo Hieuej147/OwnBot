@@ -30,8 +30,8 @@ test("sends only changed fields", () => {
 test("member bot provider choices use the server's workspace access and retain the saved provider on edit", async () => {
   const request = vi.fn<HostRequest>(async () => Response.json({ providers: [
     { id: "claude", name: "Claude Code", access: "unavailable" },
-    { id: "codex", name: "Codex", access: "owner_subscription" },
-    { id: "pi", name: "Pi", access: "pending", personal: "connecting" },
+    { id: "mistral", name: "Mistral", access: "owner_subscription" },
+    { id: "pi", name: "Pi", access: "unavailable", personal: "connecting" },
     { id: "grok", name: "Grok", access: "host" },
     { id: "opencode", name: "OpenCode", access: "shared" },
     { id: "cursor", name: "Cursor", access: "own_sign_in", personal: "ready" },
@@ -40,7 +40,7 @@ test("member bot provider choices use the server's workspace access and retain t
   const signal = new AbortController().signal;
   const offered = await listBotProviders(request, true, signal);
   expect(request).toHaveBeenCalledWith("/api/me/providers", expect.objectContaining({ signal }));
-  expect(offered).toEqual(["codex", "grok", "opencode", "cursor", "cline"]);
+  expect(offered).toEqual(["mistral", "grok", "opencode", "cursor", "cline"]);
   expect(botProviderOptions(offered, null, true).map(({ value }) => value)).toEqual(offered);
   const saved = botForm(record);
   const options = botProviderOptions(offered, saved.provider, true);

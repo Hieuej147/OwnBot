@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { CODEX_KEY_FLAGS, OPENCODE_GO_KEY, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, type AgentModelReply, type AgentStdioOutput } from "../../../packages/contracts/src/sandbox.ts";
-import { CODEX_GATEWAY_ACCOUNT_ID as account, INCEPTION_MODELS, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
+import { CODEX_GATEWAY_ACCOUNT_ID as account, INCEPTION_MODELS, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const fakeAccess = [encode({ alg: "none", typ: "JWT" }), encode({
@@ -155,6 +155,44 @@ export async function providerGatewayLaunch(
     return { args: [], env: {
       ...noProxy, ANTHROPIC_BASE_URL: relay.url, ANTHROPIC_AUTH_TOKEN: relay.nonce,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    } };
+  }
+  if (profile === "mistral" && mode !== "shared") {
+    return { args: [], env: {
+      ...noProxy, MISTRAL_API_KEY: relay.nonce,
+      VIBE_ACTIVE_MODEL: MISTRAL_GATEWAY_MODEL,
+      VIBE_PROVIDERS: JSON.stringify([{
+        name: "mistral", backend: "mistral", api_style: "openai", api_base: relay.url + "/v1",
+        api_key_env_var: "MISTRAL_API_KEY", preserve_api_base: true,
+      }]),
+    } };
+  }
+  if (profile === "kimi" && mode !== "shared") {
+    // Keep ACP's default config, session metadata and a placeholder login in the computer's own
+    // gateway state volume. KIMI_BASE_URL overrides providers.*.base_url in each CLI process.
+    const directory = join(home, ".kimi");
+    const credentials = join(directory, "credentials");
+    await mkdir(credentials, { recursive: true, mode: 0o700 });
+    await writeHomeFile(credentials, "kimi-code.json", JSON.stringify({
+      access_token: "ownbot-placeholder", refresh_token: "", expires_at: 4_102_444_800,
+      expires_in: 0, token_type: "Bearer", scope: "",
+    }));
+    await writeHomeFile(directory, "config.toml", [
+      `default_model = "${KIMI_GATEWAY_MODEL}"`,
+      "telemetry = false",
+      "[providers.ownbot]",
+      'type = "kimi"',
+      'base_url = "http://127.0.0.1:1/v1"',
+      'api_key = "ownbot-placeholder"',
+      `[models.${KIMI_GATEWAY_MODEL}]`,
+      'provider = "ownbot"',
+      `model = "${KIMI_GATEWAY_MODEL}"`,
+      "max_context_size = 262144",
+      'capabilities = ["thinking", "image_in"]',
+      "",
+    ].join("\n"));
+    return { args: [], env: {
+      ...noProxy, KIMI_SHARE_DIR: directory, KIMI_BASE_URL: relay.url + "/v1", KIMI_API_KEY: relay.nonce,
     } };
   }
   if (profile !== "codex" && mode !== "shared") throw new Error("Invalid model relay profile");

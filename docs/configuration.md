@@ -183,7 +183,7 @@ Set `OWNBOT_PUBLIC_URL` for links. Configure credentials per bot in **Messaging*
 
 Workspace file operations can share an agent computer with CLI turns. Governed shell commands request the tool profile, which has no provider credential mounts. If the agent profile is in use, those commands report that the computer is busy.
 
-### Route Team keys through the model gateway
+### Route Team keys and owner-account grants through the model gateway
 
 | Variable | Default | Accepted values and effect |
 | --- | --- | --- |
@@ -192,6 +192,7 @@ Workspace file operations can share an agent computer with CLI turns. Governed s
 | `MODEL_GATEWAY_SOCKET` | `/run/ownbot-model/gateway.sock` | Unix socket path. Development defaults to `.dev/model-gateway/gateway.sock` in the checkout. |
 
 See [Model gateway](../apps/model-gateway/README.md) for provider credential mounts and upgrade steps.
+The pinned Vibe browser sign-in uses `VIBE_CLI_OIDC_ENABLED=0` inside its login process so it stores the browser-issued API key. OwnBot sets this flag when launching sign-in.
 
 ### Configure the supervisor
 

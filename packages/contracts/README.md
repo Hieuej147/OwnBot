@@ -62,7 +62,7 @@ text, reasoning, tool, or terminal frames clear the status for that run.
 | --- | --- |
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode, providers, and optional desktop capabilities. Desktop clients check for `desktop.webSession` and `desktop.computers` before sign-in. |
 | `GET /api/me` | `MeResponseSchema` contains the authenticated user, role and time zone. |
-| `GET /api/me/providers` | `WorkspaceProvidersSchema` lists the CLI catalog and the authenticated workspace’s provider access. The catalog includes providers that can be selected on a bot while access is pending or unavailable. |
+| `GET /api/me/providers` | `WorkspaceProvidersSchema` lists the CLI catalog and the authenticated workspace’s provider access. The catalog includes providers that can be selected on a bot while access is unavailable. |
 | `POST /api/me/devices/web-session` | Device bearer key and no body. Returns `DesktopSessionCodeSchema` (201). |
 | `GET /api/desktop-session?code=<code>` | Query uses `DesktopSessionCodeSchema`. Sets the browser session cookie and redirects to `/` on success (303). |
 | `GET /api/desktop-session/expired` | Plain-text sign-in expiry page (410). |

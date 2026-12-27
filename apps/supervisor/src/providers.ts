@@ -17,6 +17,11 @@ import { blockedVersion } from "./provider-update-checks.ts";
 type Login = NonNullable<ProviderSetting["login"]>;
 const USAGE_WITHOUT_RESET_MS = 15 * 60_000;
 
+function acceptsHostKey(release: Release) {
+  // Kimi ACP still requires a sign-in file outside the gateway profile.
+  return Boolean(release.key) || (release.id === "kimi" && process.env.MODEL_GATEWAY_ENABLED === "true");
+}
+
 export interface ProviderLoginProcess {
   output: AsyncIterable<Uint8Array>;
   completed: Promise<number>;
@@ -228,7 +233,7 @@ export function createProviderService(
       // Going back to the release offered as the update is what Update already does.
       ...(previous && previous.version !== updateVersion ? { previousVersion: previous.version } : {}),
       ...(state === "ready" && signedIn !== false && windows.length ? { usage: windows } : {}),
-      acceptsKey: Boolean(release.key), ...(release.signInOptional ? { signInOptional: true as const, signedIn } : {}),
+      acceptsKey: acceptsHostKey(release), ...(release.signInOptional ? { signInOptional: true as const, signedIn } : {}),
       ...(attempt?.login ? { login: attempt.login } : {}),
     };
   }
@@ -359,7 +364,7 @@ export function createProviderService(
               delete attempt.login;
               break;
             case "key":
-              if (!release.key || attempt) throw new ProviderRefusal("conflict");
+              if (!acceptsHostKey(release) || attempt) throw new ProviderRefusal("conflict");
               // Pi's key names the variable it is for (NAME=value), one of the allowed key variables.
               if (release.key === AGENT_NAMED_KEY && !parseNamedAgentKey(command.key)) throw new ProviderRefusal("conflict");
               await storage.setKey(release, command.key);

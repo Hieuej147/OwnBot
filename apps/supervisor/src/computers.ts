@@ -5,7 +5,7 @@ import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, Comput
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
-import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames, supportsTeamLogin } from "./provider-lock.ts";
+import { inspectProviderRelease, providerVolumeLabels, providerVolumeNames, supportsModelGatewayComputer, supportsTeamLogin } from "./provider-lock.ts";
 import { ProviderConfigError } from "./provider-config.ts";
 import type { ProviderRuntimeCatalog } from "./provider-runtime-catalog.ts";
 import { logEvent } from "../../../packages/contracts/src/logging/logger.ts";
@@ -315,7 +315,7 @@ export function createComputerService(options: {
     const version = protectRuntime ? running?.labels[LABEL.providerVersion] : request.agentVersion;
     const release = provider ? await (options.resolveProviderRuntime ?? inspectProviderRelease)(provider, version) : undefined;
     if (provider && !release) throw new SupervisorError("provider_not_installed");
-    if (modelGateway && (!release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
+    if (modelGateway && (!release || !supportsModelGatewayComputer(release))) throw new SupervisorError("provider_private_only");
     if (!modelGateway && team && request.profile === "agent" && (request.sharedWorkspace || !release || !supportsTeamLogin(release))) throw new SupervisorError("provider_private_only");
     const personalVolume = personal && release ? await options.homes!.resolve(release.id, personal) : undefined;
     if (personal && !personalVolume) throw new SupervisorError("not_found");

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +51,42 @@ test("Codex trusts the relay CA through CODEX_CA_CERTIFICATE and gets an HTTPS b
 });
 
 const relay = { url: "http://127.0.0.1:1234/relay", nonce: "fixture-placeholder" };
+
+test.each(["owner_subscription", "owner_api_key"] as const)("Kimi %s launches with a loopback provider and a local placeholder", async (mode) => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-kimi-relay-test-"));
+  const launch = await providerGatewayLaunch("kimi", mode, home, relay);
+  try {
+    const directory = launch.env.KIMI_SHARE_DIR!;
+    expect(directory).toBe(join(home, ".kimi"));
+    expect(launch.env).toMatchObject({ KIMI_BASE_URL: relay.url + "/v1", KIMI_API_KEY: relay.nonce });
+    const config = await readFile(join(directory, "config.toml"), "utf8");
+    expect(config).toContain('base_url = "http://127.0.0.1:1/v1"');
+    expect(config).toContain('api_key = "ownbot-placeholder"');
+    expect(config).not.toMatch(/oauth|auth\.kimi\.com/);
+    expect(JSON.parse(await readFile(join(directory, "credentials/kimi-code.json"), "utf8"))).toMatchObject({
+      access_token: "ownbot-placeholder", refresh_token: "",
+    });
+    const metadata = join(directory, "kimi.json");
+    await writeFile(metadata, '{"work_dirs":[]}');
+    const next = await providerGatewayLaunch("kimi", mode, home, { url: "http://127.0.0.1:5678/next", nonce: "next-placeholder" });
+    expect(next.env.KIMI_BASE_URL).toBe("http://127.0.0.1:5678/next/v1");
+    expect(await readFile(metadata, "utf8")).toBe('{"work_dirs":[]}');
+    expect(await readFile(join(directory, "config.toml"), "utf8")).toBe(config);
+    expect(launch.args).toEqual([]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test.each(["owner_subscription", "owner_api_key"] as const)("Vibe %s launches with a loopback API base and a placeholder key", async (mode) => {
+  const launch = await providerGatewayLaunch("mistral", mode, "/unused-fixture-home", relay);
+  expect(launch.args).toEqual([]);
+  expect(launch.env.MISTRAL_API_KEY).toBe(relay.nonce);
+  expect(JSON.parse(launch.env.VIBE_PROVIDERS!)).toEqual([{
+    name: "mistral", backend: "mistral", api_style: "openai", api_base: relay.url + "/v1",
+    api_key_env_var: "MISTRAL_API_KEY", preserve_api_base: true,
+  }]);
+});
 
 test.each(["claude", "codex", "opencode"] as const)("shared %s receives a loopback endpoint and placeholder", async (provider) => {
   const settings = JSON.stringify({ permissions: [{ action: "shell", resource: "*", effect: "ask" }] });

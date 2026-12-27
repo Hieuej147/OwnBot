@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -120,6 +120,99 @@ function barrier() {
   const promise = new Promise<void>((resolve) => { release = resolve; });
   return { promise, release };
 }
+
+test.each([
+  ["kimi", "https://api.kimi.com/coding/v1/chat/completions"],
+  ["mistral", "https://api.mistral.ai/v1/chat/completions"],
+] as const)("%s owner grants allow only the fixed chat completion route", (provider, upstream) => {
+  for (const mode of ["owner_subscription", "owner_api_key"] as const) {
+    expect(upstreamRoute(provider, mode, "POST", "/v1/chat/completions")?.href).toBe(upstream);
+    for (const path of ["/v1/chat/completions?stream=true", "/v1/chat/completions?", "/v1/files", "/v1/models",
+      "/v1/chat/../chat/completions", "//example.test/v1/chat/completions", "/api/oauth/token"]) {
+      expect(upstreamRoute(provider, mode, "POST", path)).toBeUndefined();
+    }
+    expect(upstreamRoute(provider, mode, "GET", "/v1/chat/completions")).toBeUndefined();
+    expect(inferenceHeaders(provider, { mode, access: "fixture-host-credential" }, {
+      authorization: "Bearer fixture-placeholder", "x-msh-platform": "fixture-member-value",
+    }).get("authorization")).toBe("Bearer fixture-host-credential");
+  }
+  expect(upstreamRoute(provider, "shared", "POST", "/v1/chat/completions")).toBeUndefined();
+});
+
+test("Kimi owner and member requests share the refresh lease and persist the rotated token before release", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-kimi-refresh-"));
+  const path = join(home, ".kimi/credentials/kimi-code.json");
+  const entered = barrier();
+  const release = barrier();
+  let held = false;
+  let leases = 0;
+  const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+    expect(held).toBe(true);
+    expect(url).toBe("https://auth.kimi.com/api/oauth/token");
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("x-msh-device-id")).toBe("fixture-host-device");
+    expect(init?.body).toBeInstanceOf(URLSearchParams);
+    expect((init?.body as URLSearchParams).get("refresh_token")).toBe("fixture-kimi-refresh-old");
+    entered.release();
+    await release.promise;
+    return Response.json({ access_token: "fixture-kimi-access-new", refresh_token: "fixture-kimi-refresh-new", expires_in: 3600 });
+  });
+  try {
+    await mkdir(join(home, ".kimi/credentials"), { recursive: true });
+    await writeFile(path, JSON.stringify({ access_token: "fixture-kimi-access-old", refresh_token: "fixture-kimi-refresh-old", expires_at: 1 }));
+    await writeFile(join(home, ".kimi/device_id"), "fixture-host-device");
+    const vault = ownerCredentials({ kimi: home }, async (provider, refresh) => {
+      expect(provider).toBe("kimi");
+      held = true;
+      leases++;
+      try {
+        const result = await refresh();
+        expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ refresh_token: "fixture-kimi-refresh-new" });
+        return result;
+      } finally {
+        held = false;
+      }
+    }, fetcher);
+    const owner = await vault.discover("kimi", "auto");
+    const member = await vault.discover("kimi", "owner_subscription");
+    expect(owner?.revision).toBe(member?.revision);
+    const forOwner = vault.access("kimi", "owner_subscription", owner!.revision);
+    await Promise.race([entered.promise, forOwner.then(() => { throw new Error("Kimi refresh did not start"); })]);
+    const forMember = vault.access("kimi", "owner_subscription", member!.revision);
+    release.release();
+    for (const result of await Promise.all([forOwner, forMember])) {
+      expect(result).toMatchObject({ access: "fixture-kimi-access-new", refresh: "fixture-kimi-refresh-new", revision: owner!.revision });
+    }
+    expect(leases).toBe(1);
+    expect(fetcher).toHaveBeenCalledOnce();
+    const restarted = ownerCredentials({ kimi: home }, (_provider, refresh) => refresh(), fetcher);
+    expect(await restarted.discover("kimi", "owner_subscription")).toMatchObject({
+      access: "fixture-kimi-access-new", refresh: "fixture-kimi-refresh-new",
+    });
+  } finally {
+    release.release();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("Vibe 3.1.0 browser sign-in and an explicitly saved key have separate credential modes", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-vibe-credentials-"));
+  const fetcher = vi.fn<typeof fetch>();
+  try {
+    await mkdir(join(home, ".vibe"));
+    await writeFile(join(home, ".vibe/.env"), 'MISTRAL_API_KEY="fixture-vibe-browser-key"\n');
+    await writeFile(join(home, ".ownbot-api-key"), "fixture-vibe-explicit-key");
+    const vault = ownerCredentials({ mistral: home }, (_provider, refresh) => refresh(), fetcher);
+    const stored = await vault.discover("mistral", "owner_subscription");
+    expect(stored?.mode).toBe("owner_subscription");
+    expect(await vault.access("mistral", "owner_subscription", stored!.revision)).toMatchObject({ access: "fixture-vibe-browser-key" });
+    expect(await vault.discover("mistral", "auto")).toMatchObject({ mode: "owner_api_key", access: "fixture-vibe-explicit-key" });
+    expect(await vault.discover("mistral", "shared")).toBeUndefined();
+    expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("concurrent requests share one refresh and retain the credential revision", async () => {
   const directory = await mkdtemp(join(tmpdir(), "ownbot-refresh-test-"));

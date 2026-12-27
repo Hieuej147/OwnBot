@@ -82,6 +82,8 @@ services:
       - model_gateway_socket:/run/ownbot-model
       - claude_owner_credentials:/credentials/claude
       - codex_owner_credentials:/credentials/codex
+      - kimi_owner_credentials:/credentials/kimi
+      - mistral_owner_credentials:/credentials/mistral:ro
       - opencode_owner_credentials:/credentials/opencode:ro
       - pi_owner_credentials:/credentials/pi:ro
       - inception_owner_credentials:/credentials/inception:ro
@@ -130,6 +132,18 @@ volumes:
     labels:
       ownbot.deployment: production
       ownbot.provider: codex
+      ownbot.provider-volume: home
+  kimi_owner_credentials:
+    name: ownbot-production-provider-home-kimi
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: kimi
+      ownbot.provider-volume: home
+  mistral_owner_credentials:
+    name: ownbot-production-provider-home-mistral
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: mistral
       ownbot.provider-volume: home
   opencode_owner_credentials:
     name: ownbot-production-provider-home-opencode

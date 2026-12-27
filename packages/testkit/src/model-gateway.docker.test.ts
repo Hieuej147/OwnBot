@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,8 @@ import { expect, test } from "vitest";
 import { DockerSandboxProvider } from "@ownbot/adapters";
 import type { ActionPermit, ProviderEvent, SandboxContext } from "@ownbot/adapter-kit";
 import { claudeSession } from "../../adapters/src/providers/claude.ts";
+import { acpSession } from "../../adapters/src/providers/acp.ts";
+import { ACP_PROVIDER_ARGS, KIMI_GATEWAY_MODEL } from "@ownbot/contracts";
 import { openModelGateway } from "@ownbot/runner/executor/model-gateway.ts";
 import { openProviderProcess } from "@ownbot/runner/executor/provider-process.ts";
 import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
@@ -22,11 +24,20 @@ import { dockerTestRuntime } from "./docker-test-runtime.ts";
 
 const image = process.env.SANDBOX_TEST_IMAGE ?? "";
 const proxyImage = process.env.SANDBOX_PROXY_TEST_IMAGE ?? "";
-const sourceVolume = process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "";
 const enable = process.env.VERIFY_SANDBOX === "1" &&
   /^(?:runc|runsc)$/.test(process.env.SANDBOX_TEST_RUNTIME ?? "") &&
-  /^sha256:[0-9a-f]{64}$/.test(image) && /^sha256:[0-9a-f]{64}$/.test(proxyImage) &&
-  /^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(sourceVolume);
+  /^sha256:[0-9a-f]{64}$/.test(image) && /^sha256:[0-9a-f]{64}$/.test(proxyImage);
+
+function scanForCredentials(container: string, credentials: string[]) {
+  // Keep the scan patterns out of process arguments and scan while the provider CLI is live.
+  const scan = spawnSync("docker", ["exec", "-i", container, "/bin/sh", "-ec", [
+    `pattern=$(mktemp); trap 'rm -f "$pattern"' EXIT`,
+    'cat > "$pattern"',
+    '{ env; find /opt/ownbot/provider-home -xdev -type f -exec cat {} +; for path in /proc/[0-9]*/cmdline /proc/[0-9]*/environ; do cat "$path" || true; done; } 2>/dev/null | grep -aFq -f "$pattern" && exit 9',
+    'test "$?" -eq 1',
+  ].join("\n")], { input: credentials.join("\n") + "\n", encoding: "utf8", timeout: 15_000 });
+  expect(scan.status).toBe(0);
+}
 
 function docker(args: string[], input?: string) {
   const result = spawnSync("docker", args, { input, encoding: "utf8", timeout: 30_000 });
@@ -53,10 +64,24 @@ function reply(block: object, reason: string) {
   });
 }
 
-test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s credential stays outside the member's computer with native Read enabled", async (mode) => {
+const fixtureCases = [
+  { profile: "claude", mode: "owner_subscription", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
+  { profile: "claude", mode: "shared", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
+  { profile: "kimi", mode: "owner_subscription", version: "1.52.0", sourceVolume: process.env.SANDBOX_TEST_KIMI_RUNTIME_VOLUME ?? "" },
+] as const;
+for (const fixture of fixtureCases) {
+  test.skipIf(!enable || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(fixture.sourceVolume))(
+    `${fixture.profile} ${fixture.mode} keeps host credentials outside the member computer`,
+    () => checkCredentialIsolation(fixture),
+    150_000,
+  );
+}
+
+async function checkCredentialIsolation({ profile, mode, version, sourceVolume }: (typeof fixtureCases)[number]) {
   const team = mode === "shared";
+  const kimi = profile === "kimi";
   const marker = "fixture-team-api-key";
-  const credentialFile = team ? ".ownbot-api-key" : ".credentials.json";
+  const credentialFile = team ? ".ownbot-api-key" : kimi ? ".kimi/credentials/kimi-code.json" : ".credentials.json";
   const deployment = "model" + Date.now().toString(36);
   const memberRuntime = dockerTestRuntime();
   const config = {
@@ -71,8 +96,11 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
   const threadId = crypto.randomUUID();
   const owner = crypto.randomUUID();
   const credential = { claudeAiOauth: { accessToken: "fixture-owner-access", refreshToken: "fixture-owner-refresh", expiresAt: Date.now() + 3_600_000 } };
-  const contents = team ? marker : JSON.stringify(credential);
-  const release = inspectProviderRelease("claude", "2.1.263")!;
+  const contents = team ? marker : JSON.stringify(kimi ? {
+    access_token: credential.claudeAiOauth.accessToken, refresh_token: credential.claudeAiOauth.refreshToken,
+    expires_at: credential.claudeAiOauth.expiresAt / 1000,
+  } : credential);
+  const release = inspectProviderRelease(profile, version)!;
   const volumes = providerVolumeNames(deployment, release);
   const names = resourceNames(config, botId);
   const path = join(directory, "gateway.sock");
@@ -83,21 +111,24 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
   let turns = 0;
   let toolResult = "";
   const gateway = createModelGateway({
-    key, deployment, credentials: ownerCredentials({ claude: directory, codex: directory }, (_provider, refresh) => refresh()),
+    key, deployment, credentials: ownerCredentials({ [profile]: directory }, (_provider, refresh) => refresh()),
     authorize: async (scope) => scope.userId === userId && scope.botId === botId && scope.runId === runId && scope.generation === 1,
     fetchUpstream: async (url, init) => {
-      expect(new URL(String(url)).pathname).toBe("/v1/messages");
       const headers = new Headers(init?.headers);
+      if (kimi) {
+        expect(String(url)).toBe("https://api.kimi.com/coding/v1/chat/completions");
+        expect(headers.get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
+        scanForCredentials(names.container, [credential.claudeAiOauth.accessToken, credential.claudeAiOauth.refreshToken]);
+        const chunk = {
+          id: "fixture-kimi-response", object: "chat.completion.chunk", created: 1, model: KIMI_GATEWAY_MODEL,
+          choices: [{ index: 0, delta: { role: "assistant", content: "Gateway fixture completed" }, finish_reason: "stop" }],
+        };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+      }
+      expect(new URL(String(url)).pathname).toBe("/v1/messages");
       if (team) {
         expect(headers.get("x-api-key")).toBe(marker);
-        // Scan while the provider CLI is live. Pass the pattern through stdin so it stays out of argv.
-        const scan = spawnSync("docker", ["exec", "-i", names.container, "/bin/sh", "-ec", [
-          `pattern=$(mktemp); trap 'rm -f "$pattern"' EXIT`,
-          'cat > "$pattern"',
-          '{ env; find /opt/ownbot/provider-home -xdev -type f -exec cat {} +; for path in /proc/[0-9]*/cmdline /proc/[0-9]*/environ; do cat "$path" || true; done; } 2>/dev/null | grep -aFq -f "$pattern" && exit 9',
-          'test "$?" -eq 1',
-        ].join("\n")], { input: marker + "\n", encoding: "utf8", timeout: 15_000 });
-        expect(scan.status).toBe(0);
+        scanForCredentials(names.container, [marker]);
       } else {
         expect(headers.get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
         expect(headers.get("anthropic-beta")).toContain("oauth-2025-04-20");
@@ -119,15 +150,16 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
   };
 
   try {
+    if (kimi) await mkdir(join(directory, ".kimi/credentials"), { recursive: true });
     await writeFile(join(directory, credentialFile), contents, { mode: 0o600 });
     await new Promise<void>((resolve, reject) => { gateway.once("error", reject).listen(path, resolve); });
     docker(["volume", "inspect", sourceVolume]);
     await engine.createVolume(volumes.home, providerVolumeLabels(deployment, release.id, "home"));
     await engine.createVolume(volumes.runtime, providerVolumeLabels(deployment, release.id, "runtime"));
     docker(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh",
-      "-v", `${sourceVolume}:/source:ro`, "-v", `${volumes.runtime}:/target`, image, "-ec", "cp -a /source/. /target/; test -x /target/claude"]);
+      "-v", `${sourceVolume}:/source:ro`, "-v", `${volumes.runtime}:/target`, image, "-ec", 'cp -a /source/. /target/; test -x "/target/$1"', "ownbot", release.entry]);
     docker(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "-i", "--entrypoint", "/bin/sh",
-      "-v", `${volumes.home}:/fixture`, image, "-ec", 'cat > "/fixture/$1"; chmod 644 "/fixture/$1"', "ownbot", credentialFile], contents);
+      "-v", `${volumes.home}:/fixture`, image, "-ec", 'mkdir -p "$(dirname "/fixture/$1")"; cat > "/fixture/$1"; chmod 644 "/fixture/$1"', "ownbot", credentialFile], contents);
     const token = "model-gateway-supervisor-fixture".repeat(2);
     const app = createSupervisorApp({ token, computers: createComputerService({ config, engine }), healthy: async () => true });
     supervisor = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
@@ -137,8 +169,8 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
     });
     const computer = await provider.provision({
       botId, ownerKey: "c".repeat(64), generation: 1, fence: 1, profile: "agent",
-      agentProvider: "claude", agentVersion: release.version, modelGateway: true, memberComputer: true, egress: { revision: 1, hosts: [] },
-      skills: emptySkillSnapshot("claude"),
+      agentProvider: profile, agentVersion: release.version, modelGateway: true, memberComputer: true, egress: { revision: 1, hosts: [] },
+      skills: emptySkillSnapshot(profile),
     }, permit, context());
     await provider.prepare(computer, permit, context());
     expect(docker(["inspect", "--format", "{{.HostConfig.Runtime}}", names.container]).trim()).toBe(memberRuntime);
@@ -169,15 +201,16 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
 
     expect(shell).not.toContain(marker);
 
-    const inference = await openModelGateway("claude", mode, {
+    const inference = await openModelGateway(profile, mode, {
       botId, userId, threadId, runId, generation: 1, computerFence: 1, owner, fence: 1, sessionId: crypto.randomUUID(),
     }, signal);
-    const session = await claudeSession({
-      model: "claude-sonnet-4-6", signal,
+    const openSession = kimi ? acpSession(ACP_PROVIDER_ARGS.kimi, { cumulativeToolArguments: true }) : claudeSession;
+    const session = await openSession({
+      model: kimi ? KIMI_GATEWAY_MODEL : "claude-sonnet-4-6", signal,
       tools: { list: [], call: async () => ({ text: "", error: true }),
         mcp: { token: "fixture-mcp", request: async () => new Response(null, { status: 404 }) } },
       launch: async (args) => {
-        const stdio = await provider.openAgentStdio(computer, { profile: "claude", modelGateway: inference.mode, args }, permit, context());
+        const stdio = await provider.openAgentStdio(computer, { profile, modelGateway: inference.mode, args }, permit, context());
         return openProviderProcess(stdio, undefined, inference.forward);
       },
     });
@@ -188,8 +221,9 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
         if (event.type === "permission") await session.answerPermission(event.request.requestId, event.request.tool === "Read");
       }
     } finally { await session.close(); }
-    expect(observed).toEqual(expect.arrayContaining([expect.objectContaining({ type: "permission", request: expect.objectContaining({ tool: "Read" }) })]));
     expect(observed.flatMap((event) => event.type === "text" ? [event.delta] : []).join("")).toContain("Gateway fixture completed");
+    if (kimi) return;
+    expect(observed).toEqual(expect.arrayContaining([expect.objectContaining({ type: "permission", request: expect.objectContaining({ tool: "Read" }) })]));
     expect(JSON.parse(toolResult).messages.at(-1)?.content).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_read_fixture", is_error: true }),
     ]));
@@ -201,10 +235,10 @@ test.skipIf(!enable).each(["owner_subscription", "shared"] as const)("the %s cre
     await new Promise<void>((resolve) => { gateway.close(() => resolve()); gateway.closeAllConnections(); });
     for (const container of await engine.listContainers({ [LABEL.deployment]: deployment })) await engine.removeContainer(container.name);
     for (const network of [names.network, names.outbound]) await engine.removeNetwork(network).catch(() => {});
-    for (const volume of [volumes.home, volumes.runtime, names.volume, names.browserProfile, cliStateVolume(names, "claude-gateway")]) {
+    for (const volume of [volumes.home, volumes.runtime, names.volume, names.browserProfile, cliStateVolume(names, profile + "-gateway")]) {
       await engine.removeVolume(volume).catch(() => {});
     }
     for (const [name, value] of saved) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     await rm(directory, { recursive: true, force: true });
   }
-}, 150_000);
+}

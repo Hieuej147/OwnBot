@@ -14,7 +14,7 @@ const { useProviderModels, useProviderSettings } = vi.hoisted(() => ({
 vi.mock("../../lib/providers/queries", () => ({
   useProviderModels, useProviderSettings,
   useWorkspaceProviders: () => ({ data: [
-    { id: "codex", name: "Codex", access: "pending", personal: "signed_out" },
+    { id: "codex", name: "Codex", access: "unavailable", personal: "signed_out" },
     { id: "claude", name: "Claude Code", access: "own_sign_in", personal: "ready" },
     { id: "pi", name: "Pi", access: "unavailable" },
   ] }),

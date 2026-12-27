@@ -8,7 +8,7 @@ const usage = {
 
 test("an owner grant shows until the member's own account is ready", () => {
   const granted = personalProviderRow({ id: "codex", name: "Codex", access: "owner_subscription", personal: "signed_out", ownerUsage: usage });
-  expect(granted).toMatchObject({ granted: true, status: "Owner-shared sign-in", connectLabel: "Use my own account" });
+  expect(granted).toMatchObject({ granted: true, status: "Owner's subscription", connectLabel: "Use my own account" });
   expect(granted.usage).toMatch(/^1 of 5 runs today/);
   expect(personalProviderRow({ id: "codex", name: "Codex", access: "owner_subscription", personal: "signed_out" }, "connecting"))
     .toMatchObject({ granted: false, status: "Signing in", usage: undefined });

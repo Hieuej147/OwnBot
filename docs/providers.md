@@ -78,6 +78,14 @@ Team-key runs follow the provider’s **Native tools for members** setting, just
 
 With a Team key, OpenCode Go models that use the OpenAI or Anthropic API work. Go models served through the Gemini API are not available through the gateway.
 
+### Grant access to an owner account
+
+Enable the model gateway and connect Claude Code, Codex, Kimi, or Mistral Vibe in **Settings → Providers**. To use a saved API key, choose **Use API key** there. Kimi accepts a Kimi Code key for this gateway route. Vibe 3.1.0 uses the key saved by its browser sign-in on headless Linux.
+
+On web or mobile, open **People**, select the member, and choose **Use my provider account** for the relevant provider. Select the credential, review and acknowledge the provider terms, then grant access. Optional daily and concurrent limits default to unlimited. Members see **Owner's subscription** or **Owner-shared API key** and their run usage under **Settings → Providers**. Revoking the grant stops active runs using it. Kimi and Vibe require **Native tools for members** to be enabled and a run policy that permits those tools.
+
+The Kimi grant offers Kimi for Coding and the Vibe grant offers Mistral Medium 3.5. Provider quotas and billing still apply to the owner's account. Kimi's hosted search and fetch endpoints are outside the inference allowlist.
+
 ## Change versions
 
 As the owner, open the installed provider in **Settings → Providers** and use the available version or update controls. OwnBot installs approved pins. Upstream update checks can report that a newer release exists before OwnBot includes it in the lock. A running bot is bound to its current runtime. Start a new turn after switching and verify that the provider is ready.

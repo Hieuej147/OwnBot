@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST } from "../../../packages/contracts/src/sandbox.ts";
+import { OwnerGatewayProviderSchema } from "../../../packages/contracts/src/providers.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
 import { desktopKey, openTeachInput, sealTeachInput, signDesktopOperation } from "../../../packages/contracts/src/sandbox-desktop.node.ts";
@@ -648,6 +649,24 @@ test("a private member computer fails closed without a registered runsc runtime"
   const computers = createComputerService({ config, engine, proxyReady: async () => true });
   await expect(computers.ensure(BOT, { ...ensureOf(1, 1), memberComputer: true })).rejects.toMatchObject({ code: "unavailable" });
   expect(containers.size).toBe(0);
+});
+
+test.each(OwnerGatewayProviderSchema.options)("a member's model-gateway computer starts %s without the owner home", async (id) => {
+  const { engine, containers, volumes } = memoryEngine();
+  const release = PROVIDER_RELEASES.find((candidate) => candidate.id === id)!;
+  const provider = providerVolumeNames(config.deployment, release);
+  volumes.set(provider.home, providerVolumeLabels(config.deployment, release.id, "home"));
+  volumes.set(provider.runtime, providerVolumeLabels(config.deployment, release.id, "runtime"));
+  engine.hasRunsc = async () => true;
+  const health = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/health")
+    ? Response.json({ ready: true, guard: true, offline: true, proxy: true, workspace: true, shellIsolation: "namespace" })
+    : Response.json({ active: false }));
+  const computers = createComputerService({ ...DESKTOP_UP, config, engine, fetch: health, proxyReady: async () => true });
+  const ref = await computers.ensure(BOT, { ...ensureOf(1, 1, STRANGER), memberComputer: true, modelGateway: true,
+    profile: "agent", agentProvider: release.id, skills: emptySkillSnapshot(release.id) });
+  const body = (containers.get(ref.providerRef)!.spec as ComputerSpec).body;
+  expect(body.Env).toContain("OWNBOT_AGENT_MODEL_GATEWAY=1");
+  expect(body.HostConfig.Mounts.some(({ Source }) => Source === provider.home)).toBe(false);
 });
 
 test("the member computer spec hashes its required runtime and selects the namespace jail on runsc", () => {

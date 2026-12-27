@@ -4,7 +4,8 @@ import { dirname } from "node:path";
 export const DEV_GATEWAY_IMAGE = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7";
 export const DEV_GATEWAY_CONTAINER = "ownbot-dev-model-gateway";
 // Kept local because this module is also imported by the pre-install environment loader.
-const PROVIDERS = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"] as const;
+const PROVIDERS = ["claude", "codex", "kimi", "mistral", "opencode", "pi", "inception", "deepseek", "openrouter"] as const;
+const WRITABLE_HOMES = new Set(["claude", "codex", "kimi"]);
 type Provider = typeof PROVIDERS[number];
 const CONTAINER_SOCKET_DIR = "/run/ownbot-model";
 
@@ -27,7 +28,7 @@ export function ownerHomeVolumes(deployment: string): Record<Provider, string> {
 export function devGatewayDockerArgs(input: {
   repo: string; socketPath: string; uid: number; gid: number; homes: Partial<Record<Provider, string>>;
 }): string[] {
-  const mounts = Object.entries(input.homes).flatMap(([provider, volume]) => ["--volume", `${volume}:/credentials/${provider}${provider === "claude" || provider === "codex" ? "" : ":ro"}`]);
+  const mounts = Object.entries(input.homes).flatMap(([provider, volume]) => ["--volume", `${volume}:/credentials/${provider}${WRITABLE_HOMES.has(provider) ? "" : ":ro"}`]);
   return [
     "run", "--rm", "--init", "--name", DEV_GATEWAY_CONTAINER, "--network", "host", "--read-only",
     "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", `${input.uid}:${input.gid}`,

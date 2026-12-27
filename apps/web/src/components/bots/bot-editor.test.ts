@@ -230,7 +230,7 @@ test("a member editing a bot can keep its unavailable provider or switch to one 
   useWorkspaceProviders.mockReturnValue({ data: [
     { id: "claude", name: "Claude Code", access: "unavailable" },
     { id: "codex", name: "Codex", access: "owner_api_key" },
-    { id: "pi", name: "Pi", access: "pending" },
+    { id: "pi", name: "Pi", access: "unavailable" },
   ] });
   const save = vi.fn(async () => {});
   const existing: BotRecord = { ...bot, runtime: { kind: "cli", provider: "claude" }, workspaceOwned: true };

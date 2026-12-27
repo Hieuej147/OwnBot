@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, OwnerGatewayProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, OwnerGatewayProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -25,6 +25,16 @@ const PI_UPSTREAMS = {
   fireworks: "https://api.fireworks.ai/inference/v1",
 } satisfies Record<PiGatewayBackend, string>;
 
+const OWNER_CHAT_UPSTREAMS = {
+  kimi: "https://api.kimi.com/coding/v1",
+  mistral: PI_UPSTREAMS.mistral,
+};
+
+const OWNER_CHAT_MODELS = {
+  kimi: { id: KIMI_GATEWAY_MODEL, name: "Kimi for Coding", efforts: [] },
+  mistral: { id: MISTRAL_GATEWAY_MODEL, name: "Mistral Medium 3.5", efforts: [] },
+};
+
 export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGatewayMode, method: string, path: string, piBackend?: PiGatewayBackend) {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("#")) return;
   const split = path.indexOf("?");
@@ -46,6 +56,9 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
     if (!(method === "POST" && pathname === "/v1/responses") && !(method === "GET" && pathname === "/v1/models")) return;
     if (query.size) return;
     origin = openai;
+  } else if (provider === "kimi" || provider === "mistral") {
+    if (mode === "shared" || method !== "POST" || path !== "/v1/chat/completions") return;
+    return new URL(OWNER_CHAT_UPSTREAMS[provider] + "/chat/completions");
   } else {
     if (query.size) return;
     const catalog = method === "GET" && pathname === "/v1/models";
@@ -92,6 +105,10 @@ export function inferenceHeaders(provider: ModelGatewayProvider, credential: { m
     headers.set("anthropic-beta", [...betas].join(","));
   }
   if (provider === "codex" && credential.accountId) headers.set("chatgpt-account-id", credential.accountId);
+  if (provider === "kimi") {
+    headers.set("x-msh-platform", "kimi_cli");
+    headers.set("x-msh-version", "1.52.0");
+  }
   return headers;
 }
 
@@ -175,6 +192,11 @@ export function createModelGateway(options: {
         return;
       }
       const stored = await options.credentials.discover(provider, mode);
+      if (stored && (provider === "kimi" || provider === "mistral")) {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+          .end(JSON.stringify({ models: [OWNER_CHAT_MODELS[provider]] }));
+        return;
+      }
       const credential = stored && await options.credentials.access(provider, stored.mode, stored.revision);
       if (!credential) { error(response, 404); return; }
       const target = credential.mode === "owner_subscription"

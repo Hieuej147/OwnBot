@@ -1520,6 +1520,13 @@
       "when": 1798304087738,
       "tag": "0216_shared_provider_gateway",
       "breakpoints": true
+    },
+    {
+      "idx": 217,
+      "version": "7",
+      "when": 1798344489489,
+      "tag": "0217_owner-provider-kimi-mistral",
+      "breakpoints": true
     }
   ]
 }

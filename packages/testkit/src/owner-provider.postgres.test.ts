@@ -14,7 +14,7 @@ import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { asUser, createAgentHarness, signInAs } from "./harness.ts";
 
-test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner grants are audited, quota admission is serialized and revocation stops pending runs", async () => {
+test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["claude", "kimi"] as const)("%s owner grants are audited, quota admission is serialized and revocation stops pending runs", async (provider) => {
   const previous = process.env.MODEL_GATEWAY_ENABLED;
   process.env.MODEL_GATEWAY_ENABLED = "true";
   const scratch = await createScratchDatabase();
@@ -27,7 +27,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner grants are audited, quot
     await signInAs(db, owner, "owner");
     await signInAs(db, member, "member");
     await signInAs(db, admin, "admin");
-    const path = `/api/admin/people/${member}/owner-providers/claude`;
+    const path = `/api/admin/people/${member}/owner-providers/${provider}`;
     const request = (actor: string, method: string, body?: unknown) => harness.app.request(path, {
       method, headers: { ...asUser(actor), "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -37,10 +37,10 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner grants are audited, quot
     expect((await request(owner, "PUT", { ...grant, termsVersion: 0 })).status).toBe(400);
     expect((await request(owner, "PUT", grant)).status).toBe(204);
     expect(await listOwnerProviderUsage(db, member)).toEqual([expect.objectContaining({
-      provider: "claude", dailyRuns: 0, activeRuns: 0, dailyRunLimit: 1,
+      provider, dailyRuns: 0, activeRuns: 0, dailyRunLimit: 1,
     })]);
 
-    const bot = await createBot(db, { userId: owner, name: "Shared fixture", provider: "claude" });
+    const bot = await createBot(db, { userId: owner, name: "Shared fixture", provider });
     await db.insert(hostBotGrants).values({ userId: member, botId: bot.id, level: "chat" });
     await db.insert(botComputers).values({ userId: member, botId: bot.id, state: "running", generation: 1, fence: 1, providerKind: "fake" });
     const credentialRevision = crypto.randomUUID();
@@ -60,7 +60,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("owner grants are audited, quot
       const sessionId = crypto.randomUUID();
       await db.insert(botComputerSessions).values({ id: sessionId, userId: member, botId: bot.id, runId: scope.runId,
         generation: 1, fence: 1, lane: "interactive", leaseUntil: new Date(Date.now() + 60_000), createdAt: new Date() });
-      return { ...lease, botId: bot.id, provider: "claude", mode: "owner_subscription", credentialRevision, generation: 1, computerFence: 1, sessionId };
+      return { ...lease, botId: bot.id, provider, mode: "owner_subscription", credentialRevision, generation: 1, computerFence: 1, sessionId };
     };
     const first = await start();
     const second = await start();

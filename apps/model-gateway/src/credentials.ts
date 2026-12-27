@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { OwnerGatewayProviderSchema, parseNamedAgentKey, piGatewayBackend, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { parseEnv } from "node:util";
+import { OwnerGatewayProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 
 type OAuthFields = Record<string, unknown>;
 type Snapshot = { revision: string; fingerprint: string };
@@ -16,7 +17,9 @@ const MAX_FILE = 64 * 1024;
 const OAUTH = {
   claude: { file: ".credentials.json", endpoint: "https://platform.claude.com/v1/oauth/token", clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e" },
   codex: { file: "auth.json", endpoint: "https://auth.openai.com/oauth/token", clientId: "app_EMoamEEZ73f0CkXaXp7hrann" },
+  kimi: { file: ".kimi/credentials/kimi-code.json", endpoint: "https://auth.kimi.com/api/oauth/token", clientId: "17e5f671-d194-4dfb-9706-5516cb48c098" },
 };
+const SUBSCRIPTION_FILE = { claude: OAUTH.claude.file, codex: OAUTH.codex.file, kimi: OAUTH.kimi.file, mistral: ".vibe/.env" };
 
 function field(value: unknown) {
   return typeof value === "string" && value.length <= 16_384 && /^[\x21-\x7e]+$/.test(value) ? value : undefined;
@@ -51,8 +54,8 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
   async function load(provider: ModelGatewayProvider, mode: ModelGatewayMode): Promise<Credential | undefined> {
     const home = homes[provider];
     const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
-    if (!home || (mode !== "shared" && !ownerProvider.success)) return;
-    const path = join(home, mode === "owner_subscription" && ownerProvider.success ? OAUTH[ownerProvider.data].file : ".ownbot-api-key");
+    if (!home || (mode === "shared" ? !supportsSharedProvider(provider) : !ownerProvider.success)) return;
+    const path = join(home, mode === "owner_subscription" && ownerProvider.success ? SUBSCRIPTION_FILE[ownerProvider.data] : ".ownbot-api-key");
     try {
       const contents = await secureRead(path);
       const digest = fingerprint(contents);
@@ -69,11 +72,18 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
         const access = field(contents.trim());
         return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
       }
+      // Vibe 3.1.0 browser sign-in on headless Linux writes a long-lived API key.
+      if (provider === "mistral") {
+        const access = field(parseEnv(contents).MISTRAL_API_KEY);
+        return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
+      }
       const document = JSON.parse(contents) as OAuthFields;
-      const oauth = (provider === "claude" ? document.claudeAiOauth : document.tokens) as OAuthFields;
+      const oauth = (provider === "claude" ? document.claudeAiOauth : provider === "kimi" ? document : document.tokens) as OAuthFields;
       const access = field(provider === "claude" ? oauth.accessToken : oauth.access_token);
       const refresh = field(provider === "claude" ? oauth.refreshToken : oauth.refresh_token);
-      const expiry = provider === "claude" ? Number(oauth.expiresAt) : access && jwtExpiry(access);
+      const expiry = provider === "claude" ? Number(oauth.expiresAt)
+        : provider === "kimi" ? Number(oauth.expires_at) * 1000
+        : access && jwtExpiry(access);
       const accountId = provider === "codex" ? field(oauth.account_id) : undefined;
       if (!access || !refresh || !expiry || !Number.isFinite(expiry) || (provider === "codex" && !accountId)) return;
       return { mode, revision, access, refresh, expiry, accountId, path, fingerprint: digest, document };
@@ -95,29 +105,39 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
       const current = await load(provider, mode);
       if (!current || current.revision !== revision) return;
       if (!current.expiry || current.expiry > Date.now() + REFRESH_SKEW_MS) return current;
-      const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
-      if (!ownerProvider.success) return;
+      if (provider !== "claude" && provider !== "codex" && provider !== "kimi") return;
       const started = refreshing.get(provider);
       if (started) return started.then((renewed) => renewed?.revision === revision ? renewed : undefined);
-      const refresh = lease(ownerProvider.data, async () => {
+      const refresh = lease(provider, async () => {
         const latest = await load(provider, mode);
-        if (!latest || latest.revision !== revision || !latest.expiry) return;
+        if (!latest || latest.revision !== revision || !latest.expiry || !latest.refresh) return;
         if (latest.expiry > Date.now() + REFRESH_SKEW_MS) return latest;
-        const settings = OAUTH[ownerProvider.data];
+        const settings = OAUTH[provider];
+        const grant = { grant_type: "refresh_token", refresh_token: latest.refresh, client_id: settings.clientId };
+        const headers = new Headers({ "content-type": "application/json", accept: "application/json" });
+        if (provider === "kimi") {
+          const deviceId = field((await secureRead(join(homes.kimi!, ".kimi/device_id"))).trim());
+          if (!deviceId) return;
+          headers.set("content-type", "application/x-www-form-urlencoded");
+          headers.set("x-msh-platform", "kimi_cli");
+          headers.set("x-msh-version", "1.52.0");
+          headers.set("x-msh-device-id", deviceId);
+        }
         const response = await fetchUpstream(settings.endpoint, {
           method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
-          headers: { "content-type": "application/json", accept: "application/json" },
-          body: JSON.stringify({ grant_type: "refresh_token", refresh_token: latest.refresh, client_id: settings.clientId }),
+          headers, body: provider === "kimi" ? new URLSearchParams(grant) : JSON.stringify(grant),
         });
         if (!response.ok) { await response.body?.cancel(); return; }
         const result = await response.json() as OAuthFields;
         const access = field(result.access_token);
         const refresh = field(result.refresh_token) ?? latest.refresh;
-        const expiry = provider === "claude" ? Date.now() + Number(result.expires_in) * 1000 : access && jwtExpiry(access);
+        const expiry = provider === "codex" ? access && jwtExpiry(access) : Date.now() + Number(result.expires_in) * 1000;
         if (!access || !expiry || !Number.isFinite(expiry) || expiry <= Date.now() || !latest.document) return;
         const document = latest.document;
         if (provider === "claude") {
           document.claudeAiOauth = { ...document.claudeAiOauth as object, accessToken: access, refreshToken: refresh, expiresAt: expiry };
+        } else if (provider === "kimi") {
+          Object.assign(document, { access_token: access, refresh_token: refresh, expires_at: expiry / 1000, expires_in: Number(result.expires_in) });
         } else {
           document.tokens = { ...document.tokens as object, access_token: access, refresh_token: refresh,
             ...(field(result.id_token) ? { id_token: result.id_token } : {}) };

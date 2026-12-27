@@ -1,5 +1,5 @@
 import { ownerProviderHomeLabels, ownerProviderHomeName } from "./provider-home-store.ts";
-import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, type ProviderId } from "../../../packages/contracts/src/providers.ts";
+import { ACP_PROVIDER_ARGS, CODEX_CONFIG_FLAGS, OwnerGatewayProviderSchema, type ProviderId } from "../../../packages/contracts/src/providers.ts";
 import { AGENT_NAMED_KEY, OPENCODE_GO_KEY } from "../../../packages/contracts/src/sandbox.ts";
 import { HERMES_WHEELS } from "./hermes-wheels.ts";
 import { compareProviderVersions } from "./provider-versions.ts";
@@ -250,6 +250,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
       arm64: { url: "https://github.com/mistralai/mistral-vibe/releases/download/v3.1.0/vibe-acp-linux-aarch64-3.1.0.tar.gz", sha256: "96276b6d7cc49473e48a79f95c397a05dc7f8b1d5c459893562e0dd533112074" },
     },
     acpSignIn: { methodId: "browser-auth", args: ACP_PROVIDER_ARGS.mistral },
+    loginEnv: ["VIBE_CLI_OIDC_ENABLED=0"],
     hosts: ["api.mistral.ai", "console.mistral.ai"],
     home: [`VIBE_HOME=${PROVIDER_HOME}/.vibe`, "VIBE_ENABLE_TELEMETRY=0"],
     key: "MISTRAL_API_KEY",
@@ -354,6 +355,17 @@ export function inspectProviderRelease(id: string, version?: string) {
 export function supportsTeamLogin(release: ProviderRelease): boolean {
   const pinned = inspectProviderRelease(release.id, release.version);
   return release.teamKeyOnly === true && pinned?.teamKeyOnly === true && release.key !== undefined && release.key === pinned.key;
+}
+
+/**
+ * This release can run in a model-gateway computer: a fresh gateway state home, with the real
+ * credential kept on the host. Team-key releases qualify, and so do the pinned owner-grant
+ * providers, whose relay writes a placeholder sign-in into that home.
+ */
+export function supportsModelGatewayComputer(release: ProviderRelease): boolean {
+  if (supportsTeamLogin(release)) return true;
+  const pinned = inspectProviderRelease(release.id, release.version);
+  return pinned !== undefined && OwnerGatewayProviderSchema.safeParse(release.id).success;
 }
 
 export function providerVolumeNames(deployment: string, release: ProviderRelease) {
