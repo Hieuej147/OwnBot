@@ -55,6 +55,19 @@ jobs:
             exit 1
           fi
           printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
+      - name: Protect already published release pins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.revision.outputs.version }}
+        run: |
+          if ! gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/releases" -F per_page=100 |
+            jq -se --arg tag "$VERSION" \
+              'length > 0 and all(.[][]; .tag_name != $tag or all(.assets[]; .name != "release-manifest.txt"))' >/dev/null; then
+            printf '::error::Could not confirm that this tag is unpublished. Use a new version for new images.\n'
+            exit 1
+          fi
+
   build:
     name: Build and push ${{ matrix.service }} (${{ matrix.arch }})
     needs: release
@@ -145,18 +158,6 @@ jobs:
       matrix:
         service: [app, edge, supervisor, agent-computer, egress-proxy]
     steps:
-      - name: Protect already published release pins
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release.outputs.version }}
-        run: |
-          if ! gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/releases" -F per_page=100 |
-            jq -se --arg tag "$VERSION" \
-              'length > 0 and all(.[][]; .tag_name != $tag or all(.assets[]; .name != "release-manifest.txt"))' >/dev/null; then
-            printf '::error::Could not confirm that this tag is unpublished. Use a new version for new images.\n'
-            exit 1
-          fi
       - name: Log in to GHCR
         env:
           GHCR_TOKEN: ${{ github.token }}

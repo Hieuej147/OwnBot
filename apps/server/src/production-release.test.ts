@@ -90,10 +90,10 @@ function workflowStep(name: string) {
 
 test("production publishing depends on the release gate and runs only for version tag pushes", () => {
   expect(workflow.match(/^on:\n([\s\S]*?)\n\S/m)?.[1]?.trim()).toBe("push:\n    tags: ['v*']");
-  const publishJob = workflow.split(/^  publish:\n/m)[1]?.split(/^  [\w-]+:\n/m)[0];
-  expect(publishJob).toBeDefined();
-  expect(publishJob).toMatch(/^    needs: release$/m);
-  expect(publishJob).not.toMatch(/^    if:/m);
+  const job = (name: string) => workflow.split(new RegExp(`^  ${name}:\n`, "m"))[1]?.split(/^  [\w-]+:\n/m)[0];
+  expect(job("build")).toMatch(/^    needs: release$/m);
+  expect(job("publish")).toMatch(/^    needs: \[release, build\]$/m);
+  for (const name of ["build", "publish"]) expect(job(name)).not.toMatch(/^    if:/m);
 });
 
 test("the release gate fails closed on invalid tags, off-main commits, and missing or unsuccessful CI", () => {
@@ -234,10 +234,11 @@ test("the release manifest exports the complete digest set used by production Co
   }
 });
 
-test("the publish jobs protect existing public release pins before building images", () => {
-  const publish = workflow.split(/^  publish:\n/m)[1]?.split(/^  [\w-]+:\n/m)[0] ?? "";
-  expect(publish.indexOf("Protect already published release pins")).toBeGreaterThan(0);
-  expect(publish.indexOf("Protect already published release pins")).toBeLessThan(publish.indexOf("Build and publish attested image"));
+test("the release gate protects existing public release pins before any image is built", () => {
+  const release = workflow.split(/^  release:\n/m)[1]?.split(/^  [\w-]+:\n/m)[0] ?? "";
+  expect(release.indexOf("Protect already published release pins")).toBeGreaterThan(0);
+  expect(workflow.indexOf("Protect already published release pins")).toBeLessThan(workflow.indexOf("Build and push attested image by digest"));
+  expect(workflow.split("Protect already published release pins")).toHaveLength(2);
 });
 
 test("the release workflow attaches the manifest and does not overwrite an existing asset", () => {
