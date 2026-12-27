@@ -178,12 +178,16 @@ export function killSessionDescendants(leader: number | undefined): void {
   if (processes.find(({ pid }) => pid === leader)?.ppid !== process.pid) return;
   const descendants = descendantProcessIds(processes, new Set([leader]));
   for (const proc of processes) {
-    if (!descendants.has(proc.pid) || proc.session === leader || proc.uid !== process.getuid?.() || proc.state === "Z" || !proc.startTime) continue;
-    try {
-      const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
-      if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === proc.startTime) process.kill(proc.pid, "SIGKILL");
-    } catch { /* the descendant exited */ }
+    if (descendants.has(proc.pid) && proc.session !== leader) killProcess(proc);
   }
+}
+
+function killProcess(proc: ProcessInfo): void {
+  if (proc.uid !== process.getuid?.() || proc.state === "Z" || !proc.startTime) return;
+  try {
+    const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
+    if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === proc.startTime) process.kill(proc.pid, "SIGKILL");
+  } catch { /* the process exited */ }
 }
 
 /**
@@ -237,6 +241,15 @@ export function filterStrayProcesses(
  */
 export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): number[] {
   return filterStrayProcesses(readProcesses(), exclude);
+}
+
+export function killStrayProcesses(pids: number[]): void {
+  const processes = readProcesses();
+  const strays = new Set(filterStrayProcesses(processes, terminalBridges));
+  const detected = new Set(pids);
+  for (const proc of processes) {
+    if (detected.has(proc.pid) && strays.has(proc.pid)) killProcess(proc);
+  }
 }
 
 /**

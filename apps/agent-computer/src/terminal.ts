@@ -5,7 +5,7 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { TERMINAL_MAX_INPUT_BYTES } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { SANDBOX_WORKSPACE } from "../../../packages/contracts/src/sandbox.ts";
-import { screenSocketHandshake } from "../../../packages/contracts/src/screen-relay.node.ts";
+import { closeRetiringViewer, screenSocketHandshake } from "../../../packages/contracts/src/screen-relay.node.ts";
 import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, shellJail, SYSTEM_PATH, terminalBridges } from "./shell.ts";
 
 // Match the websockify heartbeat in desktop/start.sh.
@@ -62,13 +62,13 @@ function readFrame(bytes: Buffer): TerminalFrame | null {
 }
 
 /** One binary channel to an unprivileged PTY. Messages can carry input or a window size only. */
-export async function serveTerminal(request: IncomingMessage, socket: Duplex, head: Buffer, cwd: string = SANDBOX_WORKSPACE): Promise<void> {
+export async function serveTerminal(request: IncomingMessage, socket: Duplex, head: Buffer, cwd: string = SANDBOX_WORKSPACE, retirement?: AbortSignal): Promise<void> {
   socket.on("error", () => socket.destroy());
   // Upgraded HTTP sockets allow half-open; a browser that leaves must end the shell too.
   socket.once("end", () => socket.destroy());
   const handshake = screenSocketHandshake(request);
   if (!handshake || !isTerminalUser()) {
-    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
     return;
   }
   ensureCommandTemp();
@@ -100,7 +100,14 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
   });
   child.stdin.on("error", () => socket.destroy());
   child.stdout.on("error", () => socket.destroy());
+  let upgraded = false;
+  const retire = () => {
+    if (upgraded) closeRetiringViewer(socket);
+    else socket.destroy();
+  };
+  retirement?.addEventListener("abort", retire, { once: true });
   socket.once("close", () => {
+    retirement?.removeEventListener("abort", retire);
     child.stdin.destroy();
     child.stdout.destroy();
     child.kill("SIGTERM");
@@ -109,6 +116,7 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
   let pending = Buffer.alloc(0);
   let message: Buffer | null = null;
   const receive = (data: Buffer) => {
+    if (retirement?.aborted) return;
     try {
       pending = Buffer.concat([pending, data]);
       while (pending.length) {
@@ -153,6 +161,7 @@ export async function serveTerminal(request: IncomingMessage, socket: Duplex, he
   socket.on("drain", () => child.stdout.resume());
   child.once("spawn", () => {
     if (socket.destroyed) return;
+    upgraded = true;
     socket.write(handshake.response);
     const ping = frame(9, Buffer.alloc(0));
     const heartbeat = setInterval(() => {

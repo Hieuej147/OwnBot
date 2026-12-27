@@ -1,7 +1,7 @@
 import { PERSONAL_HOME_LABEL, type ProviderHomeStore } from "./provider-home-store.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { connect } from "node:net";
-import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
+import { authorityPayload, COMPUTER_SESSIONS_HEADER, type ComputerHealth, ComputerHealthSchema, type EnsureRequest, type EnsureResponse, type InventoryEntry, RuntimeActivitySchema, SANDBOX_EGRESS_PROXY_PORT, type StopRequest, type SupervisorJobRequest, type WorkspaceRequest } from "../../../packages/contracts/src/sandbox.ts";
 import { computerOwnerKey } from "../../../packages/contracts/src/sandbox-supervisor.node.ts";
 import { attachDesktop, desktopAttached, desktopCloseKey, startDesktop, type DesktopAttach, type DesktopProbe } from "./desktop-start.ts";
 import { type DockerEngine, EngineUnavailableError } from "./engine.ts";
@@ -199,14 +199,23 @@ export function createComputerService(options: {
     }).catch(() => { throw new SupervisorError("unavailable"); });
   }
 
-  async function runtimeActivity(botId: string, ownerKey: string, runtime: Runtime): Promise<{ active: boolean; sessionCapacity?: number }> {
-    if (!options.fetch || !runtime.running) return { active: false };
-    const response = await runtimeRequest(botId, ownerKey, runtime, "/jobs/activity", AbortSignal.timeout(3_000));
-    if (response.status === 404) { await response.body?.cancel(); return { active: false }; } // Older computer images.
-    const activity = await response.json().catch(() => null) as { active?: unknown } | null;
-    if (!response.ok || typeof activity?.active !== "boolean") throw new SupervisorError("unavailable");
-    const capacity = response.headers.get(COMPUTER_SESSIONS_HEADER);
-    return { active: activity.active, ...(capacity && /^[1-8]$/.test(capacity) ? { sessionCapacity: Number(capacity) } : {}) };
+  async function runtimeActivity(botId: string, ownerKey: string, runtime: Runtime, name: string): Promise<{ active: boolean; retiring?: boolean; sessionCapacity?: number }> {
+    if (!runtime.running) return { active: false, retiring: true };
+    if (!options.fetch) return { active: false };
+    try {
+      const response = await runtimeRequest(botId, ownerKey, runtime, "/jobs/activity", AbortSignal.timeout(3_000));
+      if (response.status === 404) { await response.body?.cancel(); return { active: false }; } // Older computer images.
+      const activity = RuntimeActivitySchema.safeParse(await response.json().catch(() => null));
+      if (!response.ok || !activity.success) throw new SupervisorError("unavailable");
+      const { active, retiring } = activity.data;
+      const capacity = response.headers.get(COMPUTER_SESSIONS_HEADER);
+      return { active, retiring, ...(capacity && /^[1-8]$/.test(capacity) ? { sessionCapacity: Number(capacity) } : {}) };
+    } catch (error) {
+      // A retiring process can exit between Docker inspection and this request.
+      const current = await owned(name, ownerKey, botId, "computer");
+      if (!current || (current.instance === runtime.instance && !current.running)) return { active: false, retiring: true };
+      throw error;
+    }
   }
   const runtimeInUse = async (...args: Parameters<typeof runtimeActivity>) => (await runtimeActivity(...args)).active;
 
@@ -287,7 +296,8 @@ export function createComputerService(options: {
     const running = !legacyShared && existing?.running && existing.ip ? existing : undefined;
     const sameGeneration = running?.labels[LABEL.generation] === String(request.generation);
     // A newer generation means the database retired the old runtime: it is replaced even if it no longer answers.
-    const runningActivity = running && sameGeneration ? await runtimeActivity(botId, request.ownerKey, running) : undefined;
+    const runningActivity = running && sameGeneration ? await runtimeActivity(botId, request.ownerKey, running, names.container) : undefined;
+    if (runningActivity?.retiring && (request.join || runningActivity.active)) throw new SupervisorError("busy");
     const protectRuntime = request.join || runningActivity?.active;
     const runningGateway = running?.labels[LABEL.modelGateway] === "true";
     const modelGateway = request.modelGateway === true || Boolean(protectRuntime && runningGateway && !request.profile);
@@ -455,7 +465,7 @@ export function createComputerService(options: {
     let fresh = true;
     if (current) {
       const running = Number(current.labels[LABEL.generation]);
-      if (running === request.generation && current.running && current.labels[LABEL.spec] === spec.specHash && current.ip) {
+      if (running === request.generation && current.running && !runningActivity?.retiring && current.labels[LABEL.spec] === spec.specHash && current.ip) {
         fresh = false;
       } else if (protectRuntime && sameGeneration && current.ip && (!request.profile || current.labels[LABEL.profile])) {
         await verifyMounts();
@@ -535,7 +545,8 @@ export function createComputerService(options: {
       event: "supervisor.computer_started", botId, generation: request.generation, fresh,
       proxyMs, volumesMs, containerMs, readyMs, totalMs: Math.round(performance.now() - ensureStart),
     });
-    const activity = fresh ? await runtimeActivity(botId, request.ownerKey, started) : runningActivity;
+    const activity = fresh ? await runtimeActivity(botId, request.ownerKey, started, names.container) : runningActivity;
+    if (fresh && activity?.retiring) throw new SupervisorError("busy");
     await cleanSnapshotVolumes(request.ownerKey, botId, [...skillPlan?.volumes ?? [], ...providerConfig?.volumes ?? []].map(({ name }) => name));
     return {
       providerRef: names.container,
@@ -569,13 +580,14 @@ export function createComputerService(options: {
       const key = `${request.ownerKey}:${botId}`;
       if (!maintenance) closing.set(key, generation);
       try {
-        if (request.activity && !request.revoke && options.screenInUse?.(botId, generation, request.activity, request.ownerKey)) {
+        const activity = request.revoke ? undefined : await runtimeActivity(botId, request.ownerKey, existing, names.container);
+        if (activity?.active || (!activity?.retiring && request.activity && !request.revoke &&
+            options.screenInUse?.(botId, generation, request.activity, request.ownerKey))) {
           throw new SupervisorError("busy");
         }
-        if (!request.revoke && await runtimeInUse(botId, request.ownerKey, existing)) throw new SupervisorError("busy");
         options.revokeScreen?.(botId, request.ownerKey);
         // A desktop that was never started has no browser profile to flush.
-        if (existing.running && request.graceful && !request.revoke && generation === request.generation && !aborted.aborted &&
+        if (existing.running && !activity?.retiring && request.graceful && !request.revoke && generation === request.generation && !aborted.aborted &&
             existing.ip && await attached(`http://${existing.ip}:${COMPUTER_PORT}`)) {
           const signal = AbortSignal.any([aborted, AbortSignal.timeout(BROWSER_CLOSE_TIMEOUT_MS)]);
           const closed = await waitForBrowserClose(signal, () => engine.closeBrowser(names.container, generation, desktopCloseKey(config, botId, request.ownerKey, generation), signal));
@@ -651,7 +663,7 @@ export function createComputerService(options: {
     let published = false;
     try {
       if (existing && options.screenInUse?.(botId, currentGeneration, "maintenance", ownerKey)) throw new SupervisorError("busy");
-      if (existing && await runtimeInUse(botId, ownerKey, existing)) throw new SupervisorError("busy");
+      if (existing && await runtimeInUse(botId, ownerKey, existing, names.container)) throw new SupervisorError("busy");
       try {
         await backups.fenceMaintenance(scope, generation, request.fence);
         // Collect inactive staged volumes from an interrupted supervisor before allocating another.

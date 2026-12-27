@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
+import { once } from "node:events";
 import { openSync } from "node:fs";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -15,6 +17,8 @@ import { readProcesses } from "./shell.ts";
 const token = "a".repeat(64);
 const sign = (authority: SandboxAuthority) => createHmac("sha256", token).update(authorityPayload(authority)).digest("hex");
 
+vi.mock("node:child_process", { spy: true });
+
 // The intermediate child exits before the CLI reports its escaped descendant.
 const fixture = `
   const { spawn, spawnSync } = require("node:child_process");
@@ -30,7 +34,7 @@ const fixture = `
   process.stdin.pipe(process.stdout);
 `;
 
-test("two CLI sessions stream and renew, and a dirty exit never stops the live peer", async () => {
+test("a dirty CLI exit retires with a terminal attached and the next session runs on a fresh computer", async () => {
   const botId = crypto.randomUUID();
   const userId = crypto.randomUUID();
   let retirement!: () => void;
@@ -39,10 +43,10 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
   const fixturePids = new Set<number>();
   const sockets = new Set<Duplex>();
   const strays = () => readProcesses().filter(({ pid, state }) => fixturePids.has(pid) && state !== "Z").map(({ pid }) => pid);
-  const server = createComputerServer({
-    token, sessionCapacity: 2, strays,
+  const computer = (generation: number) => createComputerServer({
+    token, sessionCapacity: 2, strays: generation === 1 ? strays : () => strays().filter((pid) => !oldPids.has(pid)),
     health: () => ({ ready: true, guard: true, offline: true, proxy: true, workspace: true }),
-    checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
+    checkAuthority: createAuthorityCheck({ token, botId, generation }),
     workspace: {
       verifyNativePath: () => {},
       openDirectory: () => openSync(import.meta.dirname, "r"),
@@ -51,10 +55,12 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
       read: () => ({ content: "", truncated: false }), write: () => ({ bytes: 0 }),
       writeRaw: async () => ({ bytes: 0 }),
     },
-    retire, agent: { catalog: new Map([["fixture", {
+    retire, terminalCwd: import.meta.dirname, agent: { catalog: new Map([["fixture", {
       command: process.execPath, args: ["-e", fixture], env: { HOME: "/opt/ownbot/provider-home" },
     }]]) },
   });
+  const oldPids = new Set<number>();
+  const server = computer(1);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   onTestFinished(() => {
     for (const socket of sockets) socket.destroy();
@@ -68,20 +74,22 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
   const post = (path: string, authority: SandboxAuthority) => fetch(`http://127.0.0.1:${port}${path}`, {
     method: "POST", headers: { authorization }, body: JSON.stringify({ authority, signature: sign(authority), path: "fixture.txt", maxBytes: 64 }),
   });
-  const open = async (escape: boolean) => {
+  const upgrade = (port: number, path: string, headers: Record<string, string>) => new Promise<{ socket: Duplex; head: Buffer }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, headers: { authorization, connection: "Upgrade", ...headers } });
+    req.once("upgrade", (_res, socket, head) => {
+      sockets.add(socket);
+      resolve({ socket, head });
+    });
+    req.once("response", (res) => { res.resume(); reject(new Error(`Upgrade refused with ${res.statusCode}`)); });
+    req.once("error", reject);
+    req.end();
+  });
+  const open = async (escape: boolean, generation = 1, target = port) => {
     const authority: SandboxAuthority = {
-      userId, botId, generation: 1, fence: 2, runId: crypto.randomUUID(), sessionId: crypto.randomUUID(),
+      userId, botId, generation, fence: 2, runId: crypto.randomUUID(), sessionId: crypto.randomUUID(),
       operationId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 15_000,
     };
-    const socket = await new Promise<Duplex>((resolve, reject) => {
-      const req = request({ host: "127.0.0.1", port, path: "/agent/stdio",
-        headers: { authorization, upgrade: AGENT_STDIO_PROTOCOL, connection: "Upgrade" } });
-      req.once("upgrade", (_res, stream) => resolve(stream));
-      req.once("response", (res) => { res.resume(); reject(new Error(`Upgrade refused with ${res.statusCode}`)); });
-      req.once("error", reject);
-      req.end();
-    });
-    sockets.add(socket);
+    const { socket } = await upgrade(target, "/agent/stdio", { upgrade: AGENT_STDIO_PROTOCOL });
     const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
     const output = async () => {
       const next = await lines.next();
@@ -105,7 +113,7 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
       send({ type: "renew_authority", authority: next, signature: sign(next) });
       return output();
     };
-    return { authority, output, send, renew, ...processIds };
+    return { authority, output, send, renew, socket, ...processIds };
   };
   const [first, second] = await Promise.all([open(true), open(false)]);
   expect(first).toMatchObject({
@@ -137,10 +145,39 @@ test("two CLI sessions stream and renew, and a dirty exit never stops the live p
   expect(retire).not.toHaveBeenCalled();
   second.send({ type: "stdin", data: Buffer.from("peer still works\n").toString("base64") });
   await expect(second.output()).resolves.toMatchObject({ type: "stdout", data: Buffer.from("peer still works\n").toString("base64") });
-  second.send({ type: "eof" });
+  const uid = vi.spyOn(process, "getuid").mockReturnValue(1000);
+  const gid = vi.spyOn(process, "getgid").mockReturnValue(1000);
+  // Keep the real WebSocket and substitute a bridge that works under any test UID.
+  vi.mocked(spawn).mockImplementationOnce(() => spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "pipe", "ignore"] }));
+  const kill = vi.spyOn(process, "kill");
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  const terminal = await upgrade(port, "/v1/terminal", {
+    upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+  }).finally(() => { uid.mockRestore(); gid.mockRestore(); });
+  const terminalFrames = [terminal.head];
+  terminal.socket.on("data", (chunk: Buffer) => terminalFrames.push(chunk));
+  const terminalEnded = once(terminal.socket, "end");
+  const agentEnded = once(second.socket, "end");
+
+  process.kill(second.pid, "SIGTERM");
   await expect(second.output()).resolves.toMatchObject({ type: "exit", clean: false });
+  await agentEnded;
+  expect(await (await fetch(`http://127.0.0.1:${port}/jobs/activity`, { headers: { authorization } })).json())
+    .toMatchObject({ retiring: true });
+  await terminalEnded;
+  expect(Buffer.concat(terminalFrames).toString()).toContain("Computer is retiring");
   await retired;
   expect(retire).toHaveBeenCalledOnce();
+  expect(kill).toHaveBeenCalledWith(first.orphan, "SIGKILL");
+  await expect(open(false)).rejects.toThrow("Upgrade refused with 409");
+
+  for (const pid of fixturePids) oldPids.add(pid);
+  const replacement = computer(2);
+  await new Promise<void>((resolve) => replacement.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => { replacement.close(); });
+  const next = await open(false, 2, (replacement.address() as AddressInfo).port);
+  next.send({ type: "eof" });
+  await expect(next.output()).resolves.toMatchObject({ type: "exit", clean: true });
 });
 
 test("a desktop that never attaches retires the computer only after the running CLI session ends", async () => {

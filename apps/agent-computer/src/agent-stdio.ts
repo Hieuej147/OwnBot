@@ -24,7 +24,7 @@ import { ModelGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBacken
 import { openModelRelay, providerGatewayLaunch } from "./model-relay.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
-import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants } from "./shell.ts";
+import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants, killStrayProcesses } from "./shell.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** Where the provider's sign-in lives (the home volume) and the file its pasted API key is in. */
@@ -158,9 +158,9 @@ export interface AgentStdioOptions {
   checkAuthority(authority: SandboxAuthority, signature: string): boolean;
   onAuthorized?(authority: SandboxAuthority): boolean | void;
   onProcessSession?(pid: number | undefined): void;
+  canSpawn?(): boolean;
   onDirty?(): void;
   strays(): number[];
-  retire(): void;
 }
 
 function write(stream: NodeJS.WritableStream, data: string | Buffer): Promise<void> {
@@ -233,6 +233,13 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
     const key = launch ? {} : profileKey(executable);
     const env = { ...agentLaunchEnvironment(executable, key), ...launch?.env };
     if (relay) Object.assign(env, { OWNBOT_MCP_URL: `http://127.0.0.1:${relay.port}/mcp`, OWNBOT_MCP_TOKEN: relay.token });
+    if (options.canSpawn?.() === false) {
+      relay?.close();
+      modelRelay?.close();
+      await cleanupLaunch?.().catch(() => {});
+      finish(socket, { type: "error", code: "busy" });
+      return;
+    }
     child = spawn(executable.command, [...launch?.args ?? [], ...agentLaunchArguments(executable, key)], { cwd, env, stdio: "pipe", detached: true });
     options.onProcessSession?.(child.pid);
   } catch {
@@ -330,18 +337,20 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   killGroup(child, "SIGKILL");
   await killSession(child.pid);
   await cleanupLaunch?.().catch(() => {});
-  const clean = options.strays().length === 0;
+  const strays = options.strays();
+  const clean = strays.length === 0;
   const result = { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) };
   if (clean) {
     finish(socket, result);
     return;
   }
   options.onDirty?.();
+  killStrayProcesses(strays);
   if (!socket.destroyed) await new Promise<void>((resolve) => {
-    socket.once("close", resolve);
+    const deadline = setTimeout(() => socket.destroy(), KILL_GRACE_MS).unref();
+    socket.once("close", () => { clearTimeout(deadline); resolve(); });
     finish(socket, result);
   });
-  options.retire();
 }
 
 /** A renewal has the same scope as the original session and must extend its live deadline. */
