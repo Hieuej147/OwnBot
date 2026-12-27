@@ -8,23 +8,25 @@ export function sameSession(a: SandboxAuthority, b: SandboxAuthority): boolean {
 
 interface AgentSession {
   authority?: SandboxAuthority;
-  processSession?: number;
 }
 
 export function createSessionRegistry(cliLimit: number) {
   const agents = new Set<AgentSession>();
   const operations = new Set<object>();
+  let agentsStarted = 0;
   let retiring = false;
   const legacyAgent = () => [...agents].find(({ authority }) => authority && !authority.sessionId);
   return {
     get active() { return agents.size + operations.size > 0; },
     get agentsActive() { return agents.size > 0; },
+    get agentsStarted() { return agentsStarted; },
     get retiring() { return retiring; },
-    markDirty() { retiring = true; },
+    markRetiring() { retiring = true; },
     startAgent() {
       if (retiring || agents.size >= cliLimit || legacyAgent()) return;
       const entry: AgentSession = {};
       agents.add(entry);
+      agentsStarted += 1;
       return {
         authorize(authority: SandboxAuthority) {
           if (entry.authority) {
@@ -35,11 +37,6 @@ export function createSessionRegistry(cliLimit: number) {
           }
           entry.authority = authority;
           return true;
-        },
-        setProcessSession(pid: number | undefined) { entry.processSession = pid; },
-        finishProcess() {
-          entry.processSession = undefined;
-          return [...agents].some((other) => other.processSession !== undefined);
         },
         end() { agents.delete(entry); },
       };
