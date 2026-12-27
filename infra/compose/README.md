@@ -2,7 +2,9 @@
 
 Deploy a pinned image set on a Linux Docker host. Use the [self-hosting guide](../../docs/self-hosting.md) for DNS, identity providers, backups, and upgrades.
 
-For a fresh amd64 Ubuntu 24.04 VPS, start with [cloud-init](../../docs/self-hosting.md#quick-start-with-cloud-init). For a panel-managed deployment, follow [Coolify and Dokploy](../../docs/deploy-coolify-dokploy.md).
+For a fresh Ubuntu 24.04 VPS on amd64 or arm64, start with [cloud-init](../../docs/self-hosting.md#quick-start-with-cloud-init). For a panel-managed deployment, follow [Coolify and Dokploy](../../docs/deploy-coolify-dokploy.md).
+
+On Oracle Ampere A1, allow TCP 80 and 443 in the VCN Security List and in the Oracle Ubuntu image's iptables rules. For first-boot setup and optional HTTP/3, follow the [Oracle Ampere A1 instructions](../../docs/self-hosting.md#oracle-ampere-a1).
 
 ## Prepare the files
 

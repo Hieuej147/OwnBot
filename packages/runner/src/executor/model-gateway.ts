@@ -3,23 +3,35 @@ import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
-import { ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
+import { GatewayAccountRevisionSchema, ModelGatewayDeploymentSchema, PersonalGatewayProviderSchema, ProviderModelsSchema, ModelGatewayProviderSchema, ModelGatewayModeSchema, PiGatewayBackendSchema, RunLeaseSchema, type GatewaySignInCommand, type ModelGatewayProvider, type ModelGatewayMode } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { z } from "zod";
 
 export const MODEL_CAPABILITY_TTL_MS = 60_000;
 const CapabilitySchema = RunLeaseSchema.extend({
-  deployment: z.string().regex(/^[a-z0-9-]{1,24}$/),
+  deployment: ModelGatewayDeploymentSchema,
   botId: z.string().uuid(),
   provider: ModelGatewayProviderSchema,
   mode: ModelGatewayModeSchema,
-  credentialRevision: z.string().uuid(),
+  credentialRevision: z.union([z.string().uuid(), GatewayAccountRevisionSchema]),
   generation: z.number().int().positive(),
   computerFence: z.number().int().positive(),
   sessionId: z.string().uuid(),
   action: z.enum(["admit", "inference", "probe"]),
   expiresAt: z.number().int(),
+}).strict().refine((claims) => claims.mode === "personal_gateway"
+  ? typeof claims.credentialRevision === "number" && PersonalGatewayProviderSchema.safeParse(claims.provider).success
+  : typeof claims.credentialRevision === "string");
+const PersonalCatalogSchema = z.object({
+  deployment: ModelGatewayDeploymentSchema,
+  action: z.literal("catalog"),
+  userId: z.string().uuid(),
+  provider: PersonalGatewayProviderSchema,
+  mode: z.literal("personal_gateway"),
+  credentialRevision: GatewayAccountRevisionSchema,
+  expiresAt: z.number().int(),
 }).strict();
+type PersonalCatalog = z.infer<typeof PersonalCatalogSchema>;
 type Capability = z.infer<typeof CapabilitySchema>;
 
 function sign(key: string, payload: string) {
@@ -27,18 +39,33 @@ function sign(key: string, payload: string) {
 }
 
 export function modelCapability(key: string, claims: Omit<Capability, "expiresAt">, now = Date.now()) {
+  return signClaims(key, claims, now);
+}
+
+function signClaims(key: string, claims: object, now = Date.now()) {
   const payload = Buffer.from(JSON.stringify({ ...claims, expiresAt: now + MODEL_CAPABILITY_TTL_MS })).toString("base64url");
   return payload + "." + sign(key, payload).toString("base64url");
 }
 
 export function verifyModelCapability(key: string, value: string, deployment: string, action: Capability["action"], now = Date.now()) {
+  const parsed = verifyClaims(key, value, deployment, CapabilitySchema, now);
+  if (parsed?.action === action) return parsed;
+}
+
+export function verifyPersonalCatalogCapability(key: string, value: string, deployment: string, now = Date.now()) {
+  return verifyClaims(key, value, deployment, PersonalCatalogSchema, now);
+}
+
+function verifyClaims<T extends { deployment: string; expiresAt: number }>(
+  key: string, value: string, deployment: string, schema: z.ZodType<T>, now: number,
+) {
   if (!/^[\w-]{1,2048}\.[\w-]{43}$/.test(value)) return;
   const [payload, signature] = value.split(".") as [string, string];
   const mac = Buffer.from(signature, "base64url");
   if (mac.length !== 32 || !timingSafeEqual(mac, sign(key, payload))) return;
   try {
-    const parsed = CapabilitySchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
-    if (parsed.deployment === deployment && parsed.action === action && parsed.expiresAt > now &&
+    const parsed = schema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+    if (parsed.deployment === deployment && parsed.expiresAt > now &&
         parsed.expiresAt <= now + MODEL_CAPABILITY_TTL_MS) return parsed;
   } catch { return; }
 }
@@ -59,12 +86,16 @@ export function modelGatewayEnabled(source = process.env): boolean {
   return source.MODEL_GATEWAY_ENABLED === "true";
 }
 
+export function modelGatewayDeployment(source = process.env) {
+  return modelGatewayEnabled(source) ? source.SANDBOX_DEPLOYMENT ?? "dev" : undefined;
+}
+
 export function modelGatewaySettings(source = process.env) {
-  if (!modelGatewayEnabled(source)) return;
+  const deployment = modelGatewayDeployment(source);
+  if (deployment === undefined) return;
   const key = source.MODEL_GATEWAY_KEY;
-  const deployment = source.SANDBOX_DEPLOYMENT ?? "dev";
   const socketPath = source.MODEL_GATEWAY_SOCKET ?? "/run/ownbot-model/gateway.sock";
-  if (!key || Buffer.byteLength(key) < 32 || !/^[a-z0-9-]{1,24}$/.test(deployment) || !socketPath.startsWith("/")) {
+  if (!key || Buffer.byteLength(key) < 32 || !ModelGatewayDeploymentSchema.safeParse(deployment).success || !socketPath.startsWith("/")) {
     throw new Error("Invalid model gateway configuration");
   }
   const service = source.MODEL_GATEWAY_URL;
@@ -103,6 +134,17 @@ function send(settings: NonNullable<ReturnType<typeof modelGatewaySettings>>, in
   });
 }
 
+/** The authenticated API forwards the current actor's account commands over the host transport. */
+export async function sendGatewaySignIn(command: GatewaySignInCommand, signal: AbortSignal) {
+  const settings = modelGatewaySettings();
+  if (!settings) return;
+  return send(settings, {
+    method: "POST", path: "/accounts/sign-in", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment), "content-type": "application/json" },
+    body: Buffer.from(JSON.stringify(command)),
+  });
+}
+
 export async function listModelGatewayCatalog(provider: ModelGatewayProvider, mode?: ModelGatewayMode) {
   const settings = modelGatewaySettings();
   if (!settings) return;
@@ -114,27 +156,45 @@ export async function listModelGatewayCatalog(provider: ModelGatewayProvider, mo
   return ProviderModelsSchema.parse(await response.json());
 }
 
+export async function listPersonalGatewayCatalog(scope: Pick<PersonalCatalog, "userId" | "provider" | "credentialRevision">) {
+  const settings = modelGatewaySettings();
+  if (!settings) return;
+  const token = signClaims(settings.key, { ...scope, deployment: settings.deployment, action: "catalog", mode: "personal_gateway" });
+  const response = await send(settings, {
+    method: "GET", path: `/catalog/${scope.provider}/personal_gateway`, signal: AbortSignal.timeout(30_000),
+    headers: { authorization: "Bearer " + token },
+  });
+  if (!response.ok) { await response.body?.cancel(); return; }
+  return ProviderModelsSchema.parse(await response.json());
+}
+
+export type ModelGatewaySelection = Exclude<ModelGatewayMode, "personal_gateway"> | "auto" | { mode: "personal_gateway"; revision: number };
+
 export async function openModelGateway(
   provider: ModelGatewayProvider,
-  mode: ModelGatewayMode | "auto",
-  scope: Omit<OwnerProviderRunScope, "provider" | "mode" | "credentialRevision">,
+  mode: ModelGatewaySelection,
+  scope: Omit<OwnerProviderRunScope, "provider" | "mode" | "credentialRevision" | "deployment">,
   signal: AbortSignal,
   probe = false,
 ) {
   const settings = modelGatewaySettings();
   if (!settings) throw new Error("Model gateway is unavailable");
   const setupSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-  const discovered = await send(settings, {
-    method: "POST", path: `/credential/${provider}/${mode}`, signal: setupSignal,
-    headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment) },
-  });
-  if (!discovered.ok) {
-    await discovered.body?.cancel();
-    throw new Error("Provider credential is unavailable");
-  }
-
-  const selected = z.object({ mode: ModelGatewayModeSchema, revision: z.string().uuid(), piBackend: PiGatewayBackendSchema.optional() }).parse(await discovered.json());
-  if (mode !== "auto" && selected.mode !== mode) throw new Error("Owner provider credential is unavailable");
+  const selected = typeof mode === "string" ? await (async () => {
+    const discovered = await send(settings, {
+      method: "POST", path: `/credential/${provider}/${mode}`, signal: setupSignal,
+      headers: { authorization: "Bearer " + modelGatewayServiceToken(settings.key, settings.deployment) },
+    });
+    if (!discovered.ok) {
+      await discovered.body?.cancel();
+      throw new Error("Provider credential is unavailable");
+    }
+    const credential = z.object({
+      mode: ModelGatewayModeSchema.exclude(["personal_gateway"]), revision: z.string().uuid(), piBackend: PiGatewayBackendSchema.optional(),
+    }).parse(await discovered.json());
+    if (mode !== "auto" && credential.mode !== mode) throw new Error("Owner provider credential is unavailable");
+    return credential;
+  })() : { ...mode, piBackend: undefined };
   const claims = { ...scope, deployment: settings.deployment, provider, mode: selected.mode, credentialRevision: selected.revision };
   if (!probe) {
     const admitted = await send(settings, {
@@ -142,7 +202,7 @@ export async function openModelGateway(
       headers: { authorization: "Bearer " + modelCapability(settings.key, { ...claims, action: "admit" }) },
     });
     await admitted.body?.cancel();
-    if (!admitted.ok) throw new Error("Owner provider access or quota is unavailable");
+    if (!admitted.ok) throw new Error("Provider access or quota is unavailable");
   }
   return {
     mode: selected.mode,

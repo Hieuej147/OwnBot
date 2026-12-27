@@ -6,6 +6,7 @@ ARG BUILD_IMAGE
 
 FROM ${BUILD_IMAGE} AS build
 ARG BUILD_IMAGE
+ARG TARGETARCH
 RUN case "$BUILD_IMAGE" in *@sha256:*) ;; *) echo "BUILD_IMAGE must be pinned by digest" >&2; exit 1 ;; esac
 COPY SHA256SUMS go.tar.gz smokescreen.tar.gz /in/
 RUN cd /in && sha256sum -c SHA256SUMS \
@@ -18,10 +19,10 @@ ENV PATH=/usr/local/go/bin:$PATH \
     GOSUMDB=off \
     GOTOOLCHAIN=local \
     CGO_ENABLED=0 \
-    GOOS=linux \
-    GOARCH=amd64
+    GOOS=linux
 WORKDIR /src
 RUN go telemetry off \
+ && test "$(go env GOARCH)" = "${TARGETARCH:-$(dpkg --print-architecture)}" \
  && go version \
  && go vet ./cmd/ownbot-egress/ \
  && go test -count=1 -v ./cmd/ownbot-egress/ \

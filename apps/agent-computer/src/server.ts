@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync } from "node:fs";
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
+import type { Duplex } from "node:stream";
 import {
   type ComputerError,
   type ComputerHealth,
@@ -15,6 +16,7 @@ import {
   ListRequestSchema,
   ReadRequestSchema,
   ReadRawRequestSchema,
+  RuntimeActivitySchema,
   SANDBOX_BODY_MAX_BYTES,
   type SandboxAuthority,
   VerifyNativePathRequestSchema,
@@ -32,6 +34,7 @@ import { createShellJobs, runCommand, strayProcesses } from "./shell.ts";
 import { createScreenControl } from "./screen-control.ts";
 import { computerScreenAsset, computerScreenSocket } from "./screen.ts";
 import { SCREEN_TTL_MS, type ScreenMode } from "../../../packages/contracts/src/sandbox-screen.ts";
+import { COMPUTER_RETIRING } from "../../../packages/contracts/src/screen-relay.node.ts";
 import { OWNER_UPLOAD_SIZE_HEADER, OwnerFilePathSchema, OwnerUploadPathSchema, SCREENSHOT_MAX_BYTES, ownerUploadSize } from "../../../packages/contracts/src/sandbox-owner.ts";
 import { DESKTOP_BODY_LIMIT, DESKTOP_ROUTES, DesktopEnvelopeSchema, desktopRoute } from "../../../packages/contracts/src/sandbox-desktop.ts";
 import { desktopRequest, protectedTeachingRequest, requestDesktopScreenshot, teachingRequest } from "./desktop.ts";
@@ -79,7 +82,7 @@ export interface ComputerApiOptions {
   checkAuthority(authority: SandboxAuthority, signature: string, existingJob?: boolean): boolean;
   /** May probe (the egress proxy): answered fresh on each request. */
   health(): ComputerHealth | Promise<ComputerHealth>;
-  /** Who lists the stray processes after a command (tests replace it). */
+  /** Lists processes outside the runtime and terminal groups for shell cleanup checks. */
   strays?: () => number[];
   /** Where the owner terminal starts (default /workspace; tests use a temporary folder). */
   terminalCwd?: string;
@@ -197,28 +200,43 @@ export function createComputerServer(options: ComputerApiOptions): Server {
   };
   const capacity = options.sessionCapacity ?? 3;
   const sessions = createSessionRegistry(capacity);
+  const retirement = new AbortController();
+  const viewers = new Set<Duplex>();
   let terminalActive = false;
   let executing = false;
   let retired = false;
   const strays = options.strays ?? strayProcesses;
-  const jobs = createShellJobs(() => sessions.agentsActive || executing ? [] : strays());
+  const runShell: typeof runCommand = async (command) => {
+    const agentsStarted = sessions.agentsStarted;
+    const overlapsAgent = sessions.agentsActive;
+    const prior = new Set(strays());
+    // Ignore existing processes and skip attribution when a CLI overlaps the command.
+    return runCommand({ ...command, strays: () => overlapsAgent || sessions.agentsStarted !== agentsStarted
+      ? [] : strays().filter((pid) => !prior.has(pid)) });
+  };
+  const jobs = createShellJobs(runShell);
   let maintenance: { id: string; expiresAt: number } | undefined;
   const maintaining = () => Boolean(maintenance && maintenance.expiresAt > Date.now());
   const busyForMaintenance = () => jobs.active || sessions.active || executing || terminalActive ||
     ownerUploads.size > 0 || transfers.size > 0 || Boolean(control?.inUse() || control?.busy());
   const retireIfIdle = () => {
-    if (!retired && sessions.retiring && !sessions.active && !terminalActive) {
+    if (!retired && sessions.retiring && !sessions.active && viewers.size === 0) {
       retired = true;
       options.retire?.();
     }
   };
-  // A desktop that failed or exited is not restarted in place. Running work ends normally (its
-  // desktop operations fail), then the computer retires and the supervisor replaces it.
-  const retireWithoutDesktop = () => {
-    sessions.markDirty();
+  const trackViewer = (socket: Duplex) => {
+    viewers.add(socket);
+    socket.once("close", () => { viewers.delete(socket); retireIfIdle(); });
+  };
+  const markRetiring = () => {
+    sessions.markRetiring();
+    retirement.abort(COMPUTER_RETIRING);
     retireIfIdle();
   };
-  options.desktop?.onLost?.(retireWithoutDesktop);
+  // A desktop that failed or exited is not restarted in place. Running work ends normally (its
+  // desktop operations fail), then the computer retires and the supervisor replaces it.
+  options.desktop?.onLost?.(markRetiring);
   const hasToken = (request: IncomingMessage) => {
     const header = request.headers.authorization ?? "";
     return header.startsWith("Bearer ") && sameSecret(header.slice(7), options.token);
@@ -266,12 +284,17 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     }
     if (control && options.desktop?.screen() && request.method === "POST" && path === "/v1/screen/control-lease") {
       const body = await readBody(request, 1024).catch(() => null);
-      if (maintaining()) return refuse(response, "busy");
+      if (maintaining() || sessions.retiring) return refuse(response, "busy");
       return control.change(body) ? send(response, 200, { ok: true }) : refuse(response, "busy");
     }
     if (request.method === "GET" && path === "/jobs/activity") {
       response.setHeader(COMPUTER_SESSIONS_HEADER, String(capacity));
-      return send(response, 200, { active: jobs.active || sessions.active || ((sessions.retiring || kubernetes) && terminalActive) || Boolean(control?.busy()), ...(control ? { screenControl: control.inUse() } : {}) });
+      const activity: z.input<typeof RuntimeActivitySchema> = {
+        active: jobs.active || sessions.active || (kubernetes && !sessions.retiring && terminalActive) || Boolean(control?.busy()),
+        ...(sessions.retiring ? { retiring: true } : {}),
+        ...(control ? { screenControl: !sessions.retiring && control.inUse() } : {}),
+      };
+      return send(response, 200, activity);
     }
     if (request.method === "POST" && (path === "/jobs/status" || path === "/jobs/cancel")) {
       try {
@@ -285,7 +308,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     }
     if (options.desktop && request.method === "POST" && path === "/v1/desktop/attach") {
       if (await options.desktop.attach()) return send(response, 200, { desktop: true });
-      retireWithoutDesktop();
+      markRetiring();
       return refuse(response, "unavailable");
     }
     if (options.desktop?.screen() && path.startsWith("/v1/screen/")) return computerScreenAsset(request, response);
@@ -568,12 +591,11 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     executing = true;
     response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
     try {
-      await runCommand({
+      await runShell({
         command: request.command,
         cwd: `/proc/self/fd/${cwdFd}`,
         timeoutMs,
         signal: abort.signal,
-        strays: () => sessions.agentsActive ? [] : strays(),
         onFrame: (frame) => void response.write(`${JSON.stringify(frame)}\n`),
       });
     } finally {
@@ -587,28 +609,32 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     (request, response) => handle(request, response).catch(() => refuse(response, "failed")));
   server.on("upgrade", (request, socket, head) => {
     if (request.url === "/v1/terminal") {
-      if (terminalActive || maintaining() || !hasToken(request)) {
+      if (terminalActive || sessions.retiring || maintaining() || !hasToken(request)) {
         socket.on("error", () => socket.destroy());
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
       terminalActive = true;
-      void serveTerminal(request, socket, head, options.terminalCwd).catch(() => socket.destroy()).finally(() => {
+      trackViewer(socket);
+      void serveTerminal(request, socket, head, options.terminalCwd, retirement.signal).catch(() => socket.destroy()).finally(() => {
         terminalActive = false;
-        retireIfIdle();
       });
       return;
     }
     if (maintaining()) return void socket.destroy();
     const screen = options.desktop?.screen();
     if (screen && request.url?.startsWith("/v1/screen/")) {
-      if (!hasToken(request)) return void socket.destroy();
+      if (!hasToken(request) || sessions.retiring) return void socket.destroy();
       if (control && request.url !== "/v1/screen/view") {
         const id = /^\/v1\/screen\/control\/([a-f0-9-]{36})$/.exec(request.url)?.[1];
         const lease = id && control.lease(id);
         if (!lease) return void socket.destroy();
-        computerScreenSocket(request, socket, head, screen, "control", lease.abort.signal);
-      } else computerScreenSocket(request, socket, head, screen);
+        trackViewer(socket);
+        computerScreenSocket(request, socket, head, screen, "control", AbortSignal.any([retirement.signal, lease.abort.signal]));
+      } else {
+        trackViewer(socket);
+        computerScreenSocket(request, socket, head, screen, undefined, retirement.signal);
+      }
       return;
     }
     socket.on("error", () => socket.destroy());
@@ -627,9 +653,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     }
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${AGENT_STDIO_RENEWAL_HEADER}: 1\r\n\r\n`);
     void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace,
-      strays: () => agent.finishProcess() || executing || jobs.active ? [] : strays(),
-      onAuthorized: agent.authorize, onProcessSession: agent.setProcessSession,
-      onDirty: sessions.markDirty, retire: retireIfIdle,
+      onAuthorized: agent.authorize, canSpawn: () => !sessions.retiring,
     }).finally(() => { agent.end(); retireIfIdle(); });
   });
   return server;

@@ -6,7 +6,12 @@ cd -- "$root"
 
 service=${1:?Usage: build-image.sh <app|edge|supervisor|agent-computer|egress-proxy> [Buildx options]}
 shift
-options=(--platform linux/amd64 "$@")
+options=(--platform "${OWNBOT_IMAGE_PLATFORM:-linux/amd64}" "$@")
+for arg in "$@"; do
+  case "$arg" in
+    --platform|--platform=*) options=("$@"); break ;;
+  esac
+done
 
 case "$service" in
   app|edge|supervisor)

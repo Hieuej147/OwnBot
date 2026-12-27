@@ -159,6 +159,11 @@ export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
 export const AGENT_STDIO_PROTOCOL = "ownbot-stdio-v1";
 export const AGENT_STDIO_RENEWAL_HEADER = "ownbot-stdio-renewal";
 export const COMPUTER_SESSIONS_HEADER = "ownbot-computer-sessions";
+export const RuntimeActivitySchema = z.object({
+  active: z.boolean(),
+  retiring: z.boolean().optional(),
+  screenControl: z.boolean().optional(),
+});
 export const AGENT_STDIO_MAX_CHUNK = 64 * 1024;
 export const AGENT_STDIO_MAX_LINE = 2 * AGENT_STDIO_MAX_CHUNK;
 export const AGENT_STDIO_MAX_BYTES = 32 * 1024 * 1024;

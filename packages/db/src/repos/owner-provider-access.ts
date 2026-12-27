@@ -1,16 +1,17 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { ModelGatewayProviderSchema, OwnerGatewayProviderSchema, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type ModelGatewayMode, type RunLease, type SharedProviderQuota } from "@ownbot/contracts";
+import { ModelGatewayProviderSchema, OwnerGatewayProviderSchema, type ExecutionIntent, type OwnerGatewayProvider, type OwnerProviderGrantBody, type ModelGatewayProvider, type ModelGatewayMode, type RunLease, type SharedProviderQuota } from "@ownbot/contracts";
 import type { Db, DbTransaction } from "../client.ts";
 import { botComputers, botComputerSessions, bots, hostMemberProviders, ownerProviderGrants, ownerProviderRuns, runs, sharedProviderQuotas, threads } from "../schema.ts";
 import { hasActorAccess } from "./actor-access.ts";
 import { getHostOwnerId, getUserRole, recordAuthEvent } from "./auth.ts";
-import { hasActiveBotAccess, hasSharedCliAccess } from "./host-access.ts";
+import { getAccessibleBot, hasActiveBotAccess, hasSharedCliAccess } from "./host-access.ts";
 import { insertAuditEvent } from "./audit.ts";
+import { getPersonalGatewaySelection, getReadyPersonalGatewayRevision } from "./gateway-provider-accounts.ts";
 import { getProviderAccount } from "./provider-accounts.ts";
 import { requestRunStop } from "./run-leases.ts";
 
 export type OwnerProviderRunScope = RunLease & {
-  botId: string; provider: ModelGatewayProvider; mode: ModelGatewayMode; credentialRevision: string;
+  botId: string; provider: ModelGatewayProvider; mode: ModelGatewayMode; credentialRevision: string | number; deployment?: string;
   generation: number; computerFence: number; sessionId: string;
 };
 
@@ -159,21 +160,43 @@ async function currentComputerSession(db: Db | DbTransaction, scope: OwnerProvid
   return Boolean(row);
 }
 
+export async function authorizePersonalGatewayAccount(db: Db | DbTransaction, scope: {
+  deployment?: string; userId: string; provider: ModelGatewayProvider; credentialRevision: string | number;
+}) {
+  return scope.deployment !== undefined && typeof scope.credentialRevision === "number" &&
+    await hasActorAccess(db, scope.userId) &&
+    (!await getHostOwnerId(db) || !!await getUserRole(db, scope.userId)) &&
+    await getReadyPersonalGatewayRevision(db, scope, scope.deployment) === scope.credentialRevision;
+}
+
+async function personalGatewayBotAccess(db: Db | DbTransaction, scope: OwnerProviderRunScope) {
+  const bot = await getAccessibleBot(db, scope);
+  return !!bot && !bot.archivedAt && bot.runtimeKind === "cli" && bot.provider === scope.provider;
+}
+
 export async function authorizeOwnerProviderProbe(db: Db, scope: OwnerProviderRunScope) {
-  const ownerId = await getHostOwnerId(db);
-  if (!ownerId || !await hasActorAccess(db, scope.userId) || !await currentComputerSession(db, scope, true)) return false;
-  if (scope.mode !== "shared") return ownerId === scope.userId && await hasActiveBotAccess(db, scope);
+  const personal = scope.mode === "personal_gateway";
+  const ownerId = personal ? undefined : await getHostOwnerId(db);
+  if (!await currentComputerSession(db, scope, true)) return false;
+  if (!personal && (!ownerId || !await hasActorAccess(db, scope.userId))) return false;
+  if (!personal && scope.deployment && await getPersonalGatewaySelection(db, scope, scope.deployment)) return false;
+  if (!personal && scope.mode !== "shared") return ownerId === scope.userId && await hasActiveBotAccess(db, scope);
   const [thread] = await db.select({ id: threads.id }).from(threads).where(and(
     eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(threads.botId, scope.botId),
   ));
-  if (!thread || !await hasSharedCliAccess(db, scope, scope.provider)) return false;
+  if (!thread) return false;
+  if (personal) return await personalGatewayBotAccess(db, scope) && await authorizePersonalGatewayAccount(db, scope);
+  if (!ownerId || !await hasSharedCliAccess(db, scope, scope.provider)) return false;
   // Probes have no durable run reservation. Quota-limited members need an admitted run.
   const quota = await sharedQuota(db, ownerId, scope.userId, scope.provider);
   return !quota?.dailyRunLimit && !quota?.concurrentRunLimit;
 }
 
 async function currentRun(db: Db | DbTransaction, scope: OwnerProviderRunScope) {
-  const [row] = await db.select({ id: runs.id, createdAt: runs.createdAt }).from(runs)
+  const [row] = await db.select({
+    id: runs.id, createdAt: runs.createdAt,
+    personal: sql<ExecutionIntent["bot"]["personalProvider"] | null>`${runs.executionIntent}->'bot'->'personalProvider'`,
+  }).from(runs)
     .innerJoin(threads, and(eq(threads.id, runs.threadId), eq(threads.userId, scope.userId), eq(threads.botId, scope.botId)))
     .where(and(eq(runs.id, scope.runId), eq(runs.threadId, scope.threadId), eq(runs.leaseFence, scope.fence), eq(runs.leaseOwner, scope.owner),
       eq(runs.status, "running"), isNull(runs.stopRequestedAt),
@@ -190,10 +213,17 @@ async function reservation(db: Db | DbTransaction, scope: OwnerProviderRunScope)
 
 export async function authorizeOwnerProviderRun(db: Db, scope: OwnerProviderRunScope, admit = false) {
   return db.transaction(async (tx) => {
-    if (admit) await lockGrant(tx, scope.userId, scope.provider);
+    if (admit && scope.mode !== "personal_gateway") await lockGrant(tx, scope.userId, scope.provider);
     const run = await currentRun(tx, scope);
-    if (!run || !await hasActorAccess(tx, scope.userId) || !await hasActiveBotAccess(tx, scope) ||
-        !await currentComputerSession(tx, scope)) return false;
+    if (!run || !await currentComputerSession(tx, scope)) return false;
+    const pinned = run.personal;
+    if (scope.mode === "personal_gateway") {
+      return pinned?.mode === scope.mode && pinned.deployment === scope.deployment && pinned.revision === scope.credentialRevision &&
+        await personalGatewayBotAccess(tx, scope) && await authorizePersonalGatewayAccount(tx, scope);
+    }
+    if (pinned || typeof scope.credentialRevision !== "string" ||
+        (scope.deployment && await getPersonalGatewaySelection(tx, scope, scope.deployment)) ||
+        !await hasActorAccess(tx, scope.userId) || !await hasActiveBotAccess(tx, scope)) return false;
     const ownerId = await getHostOwnerId(tx);
     const shared = scope.mode === "shared";
     const own = ownerId === scope.userId;

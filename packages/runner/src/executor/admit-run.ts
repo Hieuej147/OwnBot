@@ -1,8 +1,8 @@
-import { reopenTaskForReply, verifyOwnerProviderAdmission } from "@ownbot/db";
+import { getPersonalGatewaySelection, reopenTaskForReply, verifyOwnerProviderAdmission } from "@ownbot/db";
 import { EventType } from "@ag-ui/core";
 import { ModelGatewayProviderSchema, ExecutionIntentSchema, shortThreadTitle, type RunScope } from "@ownbot/contracts";
 import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, keepChatAttachments, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
-import { modelGatewayEnabled } from "./model-gateway.ts";
+import { modelGatewayDeployment } from "./model-gateway.ts";
 import { loggedMessageLinked, loggedRunStarted } from "../agui/event-log.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
 import type { ExecuteRunInput } from "./run-executor.ts";
@@ -51,14 +51,24 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
   const scope = { userId: input.actorId, threadId: input.thread.id, runId: input.runId };
   let directDispatch = false;
   const gatewayProvider = ModelGatewayProviderSchema.safeParse(input.bot.provider);
+  const deployment = modelGatewayDeployment();
+  let personalGatewayRevision: number | undefined;
   const begun = await beginRun(db, {
-    ...(input.bot.runtimeKind === "cli" && modelGatewayEnabled() && gatewayProvider.success
-      ? { verifyAdmission: (tx) => verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data, input.bot.id) }
+    ...(input.bot.runtimeKind === "cli" && deployment !== undefined && gatewayProvider.success
+      ? { verifyAdmission: async (tx) => {
+        const selected = await getPersonalGatewaySelection(tx, { userId: scope.userId, provider: gatewayProvider.data }, deployment);
+        if (!selected) return verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data, input.bot.id);
+        personalGatewayRevision = selected.revision;
+        return selected.ready;
+      } }
       : {}),
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
     taskReplyIds: options?.fromTaskJob ? [] : taskReplyIds(input),
     admission: async (tx, admitted) => {
       const intent = executionSnapshot({ ...input, initiator: admitted.run.initiator, botMessage: admitted.run.botMessage ?? undefined }, admitted.routine, admitted);
+      if (deployment !== undefined && personalGatewayRevision !== undefined) {
+        intent.bot.personalProvider = { mode: "personal_gateway", deployment, revision: personalGatewayRevision };
+      }
       if (!intent.backgroundWork && input.bot.runtimeKind === "cli" && await getThreadTask(tx, scope)) intent.backgroundWork = true;
       if (options?.surfaceActionFingerprint) intent.surfaceActionFingerprint = options.surfaceActionFingerprint;
       if (!options?.fromChatQueue && intent.userMessages.length > 0) {

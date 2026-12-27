@@ -6,8 +6,8 @@ Run the production Compose stack on a trusted Linux host. The stack serves the w
 
 | Requirement | What to prepare |
 | --- | --- |
-| VPS | Use Ubuntu 24.04 LTS on x86_64 with at least 4 vCPU, 8 GB RAM, and 80 GB disk. Allow extra disk space for computer images and backups. |
-| Docker Engine and Compose | Use a Linux amd64 host with access to the release images and the local Docker socket. Use Docker Engine 28 or newer and Compose. The API and Caddy use a private application bridge. |
+| VPS | Use Ubuntu 24.04 LTS on amd64 or arm64 with at least 4 vCPU, 8 GB RAM, and 80 GB disk. Allow extra disk space for computer images and backups. |
+| Docker Engine and Compose | Use Docker Engine 28 or newer and Compose with access to the release images and the local Docker socket. The API and Caddy use a private application bridge. |
 | DNS and HTTPS | Point a hostname such as `bot.example.com` at the host. Allow inbound TCP 80 and 443 for Caddy, plus UDP 443 for HTTP/3 if needed. Reserve host loopback port 15432 for Postgres and port 4300 when using computers. See the [Docker firewall guidance](../infra/compose/README.md#pull-and-start). |
 | Identity provider | Register an OAuth or OpenID Connect application and know the verified email of the initial owner. |
 | Release | Use a successful publish run, its manifest, and a checkout of the same tag. |
@@ -24,10 +24,14 @@ The `ownbot` service user has Docker access. Provider CLIs still need their own 
 
 For existing hosts managed by a deployment panel, see [Coolify and Dokploy](deploy-coolify-dokploy.md).
 
+### Oracle Ampere A1
+
+Choose the arm64 Ubuntu 24.04 image. Allow inbound TCP 80 and 443 in the VCN Security List attached to the instance's subnet and in the Oracle image's iptables rules. Allow UDP 443 in both places if you use HTTP/3. Preserve the image's existing iSCSI rules and remove the `ufw` commands from the cloud-init template before launch. [Oracle Security Lists](https://docs.oracle.com/en-us/iaas/Content/Network/Concepts/securitylists.htm), [Oracle platform image firewall guidance](https://docs.oracle.com/en-us/iaas/Content/Compute/References/images.htm#essential-firewall-rules)
+
 ## Pin a release
 
 1. In GitHub Actions, open the successful **Publish production images** run for your version tag. Download its `release-manifest-<tag>-<attempt>` artifact.
-2. Compare the manifest’s release and commit with your checkout. Save a copy for recovery. The workflow checks that all five image digests can be pulled anonymously.
+2. Compare the manifest’s release and commit with your checkout. Save a copy for recovery. The workflow checks that all five multi-architecture indexes and both platform manifests in each index are accessible anonymously. Docker selects the image for the host architecture.
 3. Copy [the Compose environment template](../infra/compose/.env.example) to `infra/compose/.env`. Restrict the file to mode `0600`. Copy the image prefix and digests from that manifest as one set.
 4. Set `OWNBOT_HOST`, the owner email, and the identity provider values. Generate two independent hex passwords with `openssl rand -hex 32` for `POSTGRES_PASSWORD` and `OWNBOT_DB_PASSWORD`. Generate independent values for `BETTER_AUTH_SECRET` and `OWNBOT_SECRETS_KEY` with `openssl rand -base64 32`.
 

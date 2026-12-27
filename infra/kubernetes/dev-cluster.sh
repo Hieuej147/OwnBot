@@ -47,7 +47,7 @@ case "${1:-}" in
 TOML
     k3d cluster create "$name" --image "${OWNBOT_K3D_IMAGE:-rancher/k3s:v1.34.2-k3s1}" \
       --agents 1 --api-port "127.0.0.1:${OWNBOT_K3D_API_PORT:-6550}" --wait --timeout 120s --kubeconfig-update-default=false --kubeconfig-switch-context=false \
-      --k3s-arg '--disable=traefik@server:*' --k3s-arg '--disable=servicelb@server:*' \
+      --k3s-arg '--disable=traefik@server:*' \
       --k3s-arg '--disable=metrics-server@server:*' \
       --volume "$runsc:/usr/local/bin/runsc:ro@all" \
       --volume "$helpers:/usr/local/bin/gvisor-bin:ro@all" \
@@ -139,12 +139,50 @@ YAML
     kubectl -n ownbot delete pod ownbot-live-test --wait=false > /dev/null
     [[ $phase == Succeeded ]]
     ;;
+  smoke)
+    export KUBECONFIG="$state/kubeconfig"
+    kubectl -n ownbot rollout status deployment/ownbot-api --timeout=120s
+    kubectl -n ownbot rollout status deployment/ownbot-edge --timeout=120s
+    host="$(kubectl -n ownbot get configmap ownbot-config -o jsonpath='{.data.OWNBOT_HOST}')"
+    # Use the Service IP path with the site's hostname for TLS SNI and HTTP routing.
+    kubectl -n ownbot exec -i deployment/ownbot-api -- node --input-type=module - "$host" <<'JS'
+import { get } from "node:https";
+
+const hostname = process.argv[2];
+const options = {
+  hostname: "ownbot-edge.ownbot.svc",
+  servername: hostname,
+  headers: { Host: hostname },
+  path: "/health",
+  rejectUnauthorized: hostname !== "localhost" && !hostname.endsWith(".localhost"),
+  signal: AbortSignal.timeout(10000),
+};
+const request = get(options, async (response) => {
+  if (response.statusCode !== 200) {
+    console.error(`Edge /health returned HTTP ${response.statusCode}`);
+    process.exitCode = 1;
+    response.resume();
+    return;
+  }
+  response.setEncoding("utf8");
+  let body = "";
+  for await (const chunk of response) body += chunk;
+  const health = JSON.parse(body);
+  if (health.status !== "ok" || health.db !== "ok") throw new Error("Edge /health did not report a healthy API and database");
+  console.log("Edge /health is healthy.");
+});
+request.on("error", (error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
+JS
+    ;;
   delete)
     k3d cluster delete "$name"
     rm -f -- "$state/kubeconfig" "$state/config-v3.toml.tmpl"
     ;;
   *)
-    printf 'Usage: %s create|test [gvisor|runc]|delete\n' "$0" >&2
+    printf 'Usage: %s create|test [gvisor|runc]|smoke|delete\n' "$0" >&2
     exit 2
     ;;
 esac

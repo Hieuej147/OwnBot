@@ -49,8 +49,9 @@ write_files:
          "$version" =~ ^v[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,126}$ ]] ||
         die 'Set a lowercase DNS name, owner email and release tag.'
       source /etc/os-release
-      [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && "$(dpkg --print-architecture)" == amd64 ]] ||
-        die 'OwnBot cloud-init requires Ubuntu 24.04 on amd64.'
+      arch=$(dpkg --print-architecture)
+      [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && ( "$arch" == amd64 || "$arch" == arm64 ) ]] ||
+        die 'OwnBot cloud-init requires Ubuntu 24.04 on amd64 or arm64.'
       [[ ! -e "$root" || -d "$root/.git" ]] || die 'The deployment path is occupied by another directory.'
 
       export DEBIAN_FRONTEND=noninteractive
@@ -76,7 +77,7 @@ write_files:
       install -d -m 0755 /etc/apt/keyrings
       install -m 0644 "$work/docker.asc" /etc/apt/keyrings/docker.asc
       printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/ubuntu' \
-        'Suites: noble' 'Components: stable' 'Architectures: amd64' \
+        'Suites: noble' 'Components: stable' "Architectures: $arch" \
         'Signed-By: /etc/apt/keyrings/docker.asc' > /etc/apt/sources.list.d/docker.sources
       chmod 0644 /etc/apt/sources.list.d/docker.sources
       apt-get update

@@ -8,6 +8,32 @@ import { assertE2eDatabaseUrl } from "./environment.ts";
 
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
+test("Codex sign-in resumes polling after a gateway becomes unavailable", async ({ page }) => {
+  const flow = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000 };
+  let polls = 0;
+  await page.route("**/api/me/providers", (route) => route.fulfill({ json: { providers: [{
+    id: "codex", name: "Codex", access: polls >= 2 ? "own_sign_in" : "unavailable",
+    gatewaySignIn: { canConnect: true, state: polls >= 2 ? "ready" : "needs_reconnect" },
+  }] } }));
+  await page.route("**/api/me/providers/codex/gateway/login", (route) => route.fulfill({ json: {
+    ...flow, state: "connecting", pollAfterMs: 250,
+    challenge: { kind: "device", url: "https://auth.openai.com/codex/device", code: "FIXTURE-CRASH" },
+  } }));
+  await page.route(`**/api/me/providers/codex/gateway/login/${flow.id}/poll`, async (route) => {
+    polls++;
+    if (polls === 1) {
+      await route.fulfill({ status: 503, json: { error: "provider_unavailable" } });
+      return;
+    }
+    await route.fulfill({ json: { ...flow, state: "ready" } });
+  });
+  await page.goto("/settings/workspace-providers");
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("FIXTURE-CRASH")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Disconnect" })).toBeVisible();
+  expect(polls).toBe(2);
+});
+
 for (const [provider, name] of [
   ["claude", "Claude Code"], ["opencode", "OpenCode"], ["pi", "Pi"],
 ] as const) {

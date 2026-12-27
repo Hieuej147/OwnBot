@@ -83,7 +83,7 @@ metadata:
   name: ownbot-model-gateway
   namespace: ownbot
 spec:
-  # Scale to one after provisioning its TLS keypair and owner credential mounts.
+  # Set a replica count in the overlay after provisioning TLS and shared storage.
   replicas: 0
   strategy: {type: Recreate}
   selector:
@@ -96,6 +96,9 @@ spec:
     spec:
       serviceAccountName: ownbot-gateway
       automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: model-gateway
           image: ownbot-app:configure
@@ -107,6 +110,10 @@ spec:
             - name: MODEL_GATEWAY_KEY
               valueFrom:
                 secretKeyRef: {name: ownbot-secrets, key: MODEL_GATEWAY_KEY}
+            - name: MODEL_GATEWAY_ACCOUNT_STORE_KEY
+              valueFrom:
+                secretKeyRef: {name: ownbot-gateway-accounts, key: MODEL_GATEWAY_ACCOUNT_STORE_KEY}
+            - {name: MODEL_GATEWAY_ACCOUNT_STORE_DIR, value: /credentials/accounts}
             - {name: MODEL_GATEWAY_ENABLED, value: "true"}
             - {name: SANDBOX_DEPLOYMENT, value: ownbot}
             - {name: MODEL_GATEWAY_URL, value: "https://ownbot-model-gateway.ownbot.svc:4443"}
@@ -119,6 +126,7 @@ spec:
             - {name: tls, mountPath: /run/ownbot-gateway-tls, readOnly: true}
             - {name: claude, mountPath: /credentials/claude}
             - {name: codex, mountPath: /credentials/codex}
+            - {name: accounts, mountPath: /credentials/accounts}
       volumes:
         - name: tls
           secret: {secretName: ownbot-gateway-tls}
@@ -126,6 +134,19 @@ spec:
           persistentVolumeClaim: {claimName: ownbot-gateway-claude}
         - name: codex
           persistentVolumeClaim: {claimName: ownbot-gateway-codex}
+        - name: accounts
+          persistentVolumeClaim: {claimName: ownbot-gateway-accounts}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ownbot-gateway-accounts
+  namespace: ownbot
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service

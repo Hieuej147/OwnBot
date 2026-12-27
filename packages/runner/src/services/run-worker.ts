@@ -7,7 +7,7 @@ import type { BackgroundJobHandlers, JobWorkerHost, SecretStore } from "@ownbot/
 import type { MemoryEmbedder } from "@ownbot/adapters";
 import { discardEndedRunMemoryChanges, recoverRoutine, deferEarlyRoutineWakeup, dispatchBotDelivery, dispatchChatQueue, dispatchChannelTask, expireTeachSession, postChannelTaskResult, relayBotReply, offerDueSchedule, recordCoalescedBatch, RUN_STEER_CHANNEL, ThreadBusyError } from "@ownbot/db";
 import { nextRoutineRun, ROUTINE_MIN_INTERVAL_MS } from "./schedule-timing.ts";
-import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, markInteractiveExecutionStarted, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
+import { ACTOR_REVOKED_CHANNEL, INTERACTIVE_RUN_CHANNEL, RUN_STOP_CHANNEL, listQueuedInteractiveRuns, markInteractiveExecutionStarted, getAccessibleBot, getHostOwnerId, getThreadForUser, heartbeatRunLease, readRunLease, claimRunLease, loadExecutionIntent, pinPersonalGatewayIntent, getReadyPersonalGatewayRevision, markRoutineExecutionStarted, retireBackgroundJob, settleQueuedRunStop, stageMissingBotMemoryEmbeddings, withCompletedRunFence, insertUsageRecord, setGeneratedTitle } from "@ownbot/db";
 import { env } from "../env.ts";
 import { startClaimedRun, type RunExecutorDeps } from "../executor/run-executor.ts";
 import { admitRun, wakeCommittedInteractiveRun } from "../executor/admit-run.ts";
@@ -26,6 +26,7 @@ import { createMemorySyncHandler } from "./semantic-memory.ts";
 import type { SubscribeRunEvents } from "./event-tail.ts";
 import { createRunPreviewPublisher } from "./run-preview-notifications.ts";
 import { taskNoticeContext } from "../executor/task-context.ts";
+import { modelGatewayDeployment } from "../executor/model-gateway.ts";
 import { resolveProviderAccess } from "../executor/provider-access.ts";
 
 // Allow room for an attachment and its decoding and copying during startup.
@@ -115,6 +116,8 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
     const intent = await loadExecutionIntent(deps.db, scope);
     const thread = await getThreadForUser(deps.db, scope);
     if (!intent || !thread) throw new Error("Claimed execution intent is missing");
+    const deployment = modelGatewayDeployment();
+    if (deployment !== undefined) await pinPersonalGatewayIntent(deps.db, lease, intent, deployment);
     if (receipt) await markRoutineExecutionStarted(deps.db, lease);
     let checking: Promise<void> | undefined;
     const check = () => checking ??= (async () => {
@@ -125,15 +128,19 @@ export function createRunWorker(deps: RunExecutorDeps & { runs: RunRegistry; hos
         if (renew) renewAt = now + renewInterval;
         const bot = state && await getAccessibleBot(deps.db, { userId: scope.userId, botId: thread.botId });
         const provider = intent.bot.provider;
-        const hostOwner = bot && provider ? await getHostOwnerId(deps.db) : undefined;
-        const access = hostOwner && provider && bot && bot.provider === provider
+        const personal = intent.bot.personalProvider;
+        const personalGateway = personal?.mode === "personal_gateway";
+        const hostOwner = !personalGateway && bot && provider ? await getHostOwnerId(deps.db) : undefined;
+        const personalValid = personalGateway && deployment === personal.deployment && provider && bot?.provider === provider && bot.runtimeKind === "cli" &&
+          await getReadyPersonalGatewayRevision(deps.db, { userId: scope.userId, provider }, deployment) === personal.revision;
+        const access = !personalGateway && hostOwner && provider && bot && bot.provider === provider
           ? await resolveProviderAccess(deps, scope.userId, provider, {
             botId: bot.id, workspacePrivate: bot.memberPrivate,
             restricted: bot.memberPrivate || bot.memberEdited || intent.bot.memberEdited,
           })
           : undefined;
         if (!state || state.stopRequested || !bot || bot.archivedAt ||
-            (hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in" && access !== "owner_subscription" && access !== "owner_api_key")) {
+            (personalGateway ? !personalValid : hostOwner && access !== "host" && access !== "shared" && access !== "own_sign_in" && access !== "owner_subscription" && access !== "owner_api_key")) {
           deps.runs.stop({ ...scope, reason: state ? "stop" : "shutdown" });
         }
       } catch {

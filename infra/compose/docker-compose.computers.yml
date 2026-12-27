@@ -74,12 +74,16 @@ services:
     environment:
       MODEL_GATEWAY_ENABLED: ${MODEL_GATEWAY_ENABLED:-false}
       MODEL_GATEWAY_KEY: ${MODEL_GATEWAY_KEY:-}
+      MODEL_GATEWAY_ACCOUNT_STORE_DIR: /credentials/accounts
+      MODEL_GATEWAY_ACCOUNT_STORE_KEY: ${MODEL_GATEWAY_ACCOUNT_STORE_KEY:-}
+      MODEL_GATEWAY_CLAUDE_SETUP_TOKEN: ${MODEL_GATEWAY_CLAUDE_SETUP_TOKEN:-false}
       SANDBOX_DEPLOYMENT: production
       DATABASE_URL: postgresql://ownbot:${OWNBOT_DB_PASSWORD:?Set OWNBOT_DB_PASSWORD}@postgres:5432/ownbot
       DB_POOL_MAX: "4"
     networks: [database]
     volumes:
       - model_gateway_socket:/run/ownbot-model
+      - model_gateway_accounts:/credentials/accounts
       - claude_owner_credentials:/credentials/claude
       - codex_owner_credentials:/credentials/codex
       - kimi_owner_credentials:/credentials/kimi
@@ -123,6 +127,7 @@ volumes:
   supervisor_state:
   supervisor_socket:
   model_gateway_socket:
+  model_gateway_accounts:
   claude_owner_credentials:
     name: ownbot-production-provider-home-claude
     labels:

@@ -1,0 +1,3 @@
+(api_upstream) {
+	to ownbot-api.ownbot.svc:{args[0]}
+}

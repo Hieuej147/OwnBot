@@ -7,7 +7,7 @@ case "$1" in
   chromium) exit 0 ;;
   chrome)
     if [[ "$(dpkg --print-architecture)" != amd64 ]]; then
-      echo 'Google publishes Chrome for amd64 only' >&2
+      echo 'BROWSER=chrome requires linux/amd64. Use BROWSER=chromium on arm64.' >&2
       exit 1
     fi
     key_url=https://dl.google.com/linux/linux_signing_key.pub

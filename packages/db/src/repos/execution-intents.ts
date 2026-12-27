@@ -8,6 +8,7 @@ import { stageBackgroundJob } from "./job-outbox.ts";
 import { withRunLease } from "./run-leases.ts";
 import { wakeBotWaits, wokenWaitsText } from "./bot-waits.ts";
 import { recordTaskThreadActivity } from "./task-activity.ts";
+import { getPersonalGatewaySelection } from "./gateway-provider-accounts.ts";
 import { getProviderAccount } from "./provider-accounts.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
@@ -38,6 +39,22 @@ export async function loadExecutionIntent(db: Db, scope: RunScope): Promise<Exec
   const [row] = await db.select({ intent: runs.executionIntent }).from(runs).innerJoin(threads, eq(threads.id, runs.threadId))
     .where(and(eq(threads.userId, scope.userId), eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId)));
   return row?.intent ? ExecutionIntentSchema.parse(row.intent) : undefined;
+}
+
+/** Pin a personal gateway account for intents admitted outside the interactive path, or queued before connection. */
+export async function pinPersonalGatewayIntent(db: Db, scope: RunLease, intent: ExecutionIntent, deployment: string) {
+  const provider = intent.bot.provider;
+  if (intent.bot.personalProvider?.mode === "personal_gateway" || intent.bot.runtimeKind !== "cli" || !provider) return;
+  const selected = await getPersonalGatewaySelection(db, { userId: scope.userId, provider }, deployment);
+  if (!selected) return;
+  const { revision } = selected;
+  const personalProvider = { mode: "personal_gateway", deployment, revision } as const;
+  await withRunLease(db, scope, scope, async (tx) => {
+    await tx.update(runs).set({
+      executionIntent: sql`jsonb_set(${runs.executionIntent}, '{bot,personalProvider}', ${JSON.stringify(personalProvider)}::jsonb)`,
+    }).where(and(eq(runs.threadId, scope.threadId), eq(runs.id, scope.runId)));
+  }, { allowStop: true });
+  intent.bot.personalProvider = personalProvider;
 }
 
 /** Routines keep their user turn off the active thread until the business lease is acquired. */

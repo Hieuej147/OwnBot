@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { constants, openSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import { expect, test, vi } from "vitest";
 import type { ActionPermit, SandboxContext } from "@ownbot/adapter-kit";
 import { DockerSandboxProvider } from "@ownbot/adapters";
@@ -67,8 +68,6 @@ test("agent stdio survives its initial authority with a renewal, refuses another
       runId: crypto.randomUUID(), issuedAt: Date.now(), expiresAt: Date.now() + 1_000,
     },
   });
-  let cleaned!: () => void;
-  const stopped = new Promise<void>((resolve) => { cleaned = resolve; });
   const server = createComputerServer({
     token,
     checkAuthority: createAuthorityCheck({ token, botId, generation: 1 }),
@@ -89,8 +88,10 @@ test("agent stdio survives its initial authority with a renewal, refuses another
       }]]),
     },
     retire: () => { throw new Error("unexpected retirement"); },
-    strays: () => { cleaned(); return []; },
   });
+  // The computer closes a session's socket only after its CLI has exited and been cleaned up.
+  const upgrades: Duplex[] = [];
+  server.on("upgrade", (_request, socket: Duplex) => { upgrades.push(socket); });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const port = (server.address() as AddressInfo).port;
@@ -136,9 +137,11 @@ test("agent stdio survives its initial authority with a renewal, refuses another
     await session.writeStdin(Buffer.from("Xin chào"));
     expect(await echo).toMatchObject({ value: { type: "stdout", data: Buffer.from("Xin chào").toString("base64") } });
     stop.abort();
-    await stopped;
+    const sessionSocket = upgrades.at(-1)!;
+    if (!sessionSocket.destroyed) await once(sessionSocket, "close");
     expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-    await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+    // Stop still waits for the computer to confirm the CLI session is cleaned up.
+    expect(await events.next()).toMatchObject({ value: { type: "exit", clean: true } });
   } finally {
     session?.stop();
     server.close();

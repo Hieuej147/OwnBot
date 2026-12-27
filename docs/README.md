@@ -25,6 +25,7 @@
 | --- | --- |
 | [Self-hosting](self-hosting.md) | Set up HTTPS, sign-in, upgrades, and backups. |
 | [Kubernetes](self-host-kubernetes.md) | Deploy the API, worker, and isolated computer pods on k3s. |
+| [Two-node Kubernetes cluster](self-host-kubernetes-cluster.md) | Deploy on Contabo and Oracle Cloud with WireGuard, gVisor, and Longhorn. |
 | [Coolify and Dokploy](deploy-coolify-dokploy.md) | Deploy a pinned Compose release with a hosting panel. |
 | [Compose runbook](../infra/compose/README.md) | Pull a digest set and start the production stack. |
 | [Configuration](configuration.md) | Look up environment variables and production settings. |

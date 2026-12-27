@@ -33,18 +33,23 @@ test("the Codex relay serves loopback HTTPS that only its own CA trusts", async 
   }
 });
 
-test("Codex trusts the relay CA through CODEX_CA_CERTIFICATE and gets an HTTPS backend", async () => {
+test.each(["owner_subscription", "personal_gateway"] as const)("Codex %s uses placeholder ChatGPT auth and the loopback TLS relay", async (mode) => {
   const home = await mkdtemp(join(tmpdir(), "ownbot-relay-home-"));
   try {
     const relay = { url: "https://127.0.0.1:4443/nonce", nonce: "nonce", ca: "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n" };
-    const launch = await providerGatewayLaunch("codex", "owner_subscription", home, relay);
+    const launch = await providerGatewayLaunch("codex", mode, home, relay);
+    expect(launch.env.OPENAI_API_KEY).toBeUndefined();
+    expect(JSON.parse(await readFile(join(home, "auth.json"), "utf8"))).toMatchObject({
+      auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { refresh_token: expect.stringContaining("placeholder") },
+    });
     expect(launch.args).toContain(`chatgpt_base_url="https://127.0.0.1:4443/nonce/backend-api/"`);
     expect(await readFile(launch.env.CODEX_CA_CERTIFICATE!, "utf8")).toBe(relay.ca);
     expect(launch.args).toContain(`shell_environment_policy.exclude=["CODEX_CA_CERTIFICATE","CODEX_REFRESH_TOKEN_URL_OVERRIDE","OPENAI_API_KEY"]`);
     // The gateway rewrites the placeholder account in JSON bodies, and the relay forwards no content-encoding.
     expect(launch.args).toContain("features.enable_request_compression=false");
-    const claude = await providerGatewayLaunch("claude", "owner_subscription", home, { url: "http://127.0.0.1:1/n", nonce: "n" });
+    const claude = await providerGatewayLaunch("claude", mode, home, { url: "http://127.0.0.1:1/n", nonce: "n" });
     expect(claude.env).not.toHaveProperty("CODEX_CA_CERTIFICATE");
+    expect(claude.env).toMatchObject({ ANTHROPIC_BASE_URL: "http://127.0.0.1:1/n", ANTHROPIC_AUTH_TOKEN: "n" });
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -77,7 +82,7 @@ test.each(["owner_api_key", "shared"] as const)("Antigravity %s launches Gemini 
   }
 });
 
-test.each(["owner_subscription", "owner_api_key"] as const)("Kimi %s launches with a loopback provider and a local placeholder", async (mode) => {
+test.each(["owner_subscription", "owner_api_key", "personal_gateway"] as const)("Kimi %s launches with a loopback provider and a local placeholder", async (mode) => {
   const home = await mkdtemp(join(tmpdir(), "ownbot-kimi-relay-test-"));
   const launch = await providerGatewayLaunch("kimi", mode, home, relay);
   try {
@@ -103,7 +108,7 @@ test.each(["owner_subscription", "owner_api_key"] as const)("Kimi %s launches wi
   }
 });
 
-test.each(["owner_subscription", "owner_api_key"] as const)("Vibe %s launches with a loopback API base and a placeholder key", async (mode) => {
+test.each(["owner_subscription", "owner_api_key", "personal_gateway"] as const)("Vibe %s launches with a loopback API base and a placeholder key", async (mode) => {
   const launch = await providerGatewayLaunch("mistral", mode, "/unused-fixture-home", relay);
   expect(launch.args).toEqual([]);
   expect(launch.env.MISTRAL_API_KEY).toBe(relay.nonce);

@@ -2,11 +2,12 @@ import { createServer as createTlsServer, type ServerOptions as TlsServerOptions
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, PersonalGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
-import { verifyModelCapability, verifyModelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
+import { verifyModelCapability, verifyModelGatewayServiceToken, verifyPersonalCatalogCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
-import type { ownerCredentials } from "./credentials.ts";
+import { kimiOAuth, type ownerCredentials, type personalCredentials } from "./credentials.ts";
+import type { createGatewaySignIn } from "./gateway-sign-in.ts";
 
 type Credentials = ReturnType<typeof ownerCredentials>;
 const anthro = "https://api.anthropic.com";
@@ -27,6 +28,8 @@ const PI_UPSTREAMS = {
   together: "https://api.together.ai/v1",
   fireworks: "https://api.fireworks.ai/inference/v1",
 } satisfies Record<PiGatewayBackend, string>;
+
+export const MISTRAL_MODELS_URL = PI_UPSTREAMS.mistral + "/models";
 
 const OWNER_CHAT_UPSTREAMS = {
   kimi: "https://api.kimi.com/coding/v1",
@@ -56,11 +59,16 @@ function geminiRoute(method: string, pathname: string, query: URLSearchParams) {
   return url;
 }
 
+function usesSubscription(mode: ModelGatewayMode) {
+  return mode === "owner_subscription" || mode === "personal_gateway";
+}
+
 export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGatewayMode, method: string, path: string, piBackend?: PiGatewayBackend) {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("#")) return;
   const split = path.indexOf("?");
   const pathname = split < 0 ? path : path.slice(0, split);
   const query = new URLSearchParams(split < 0 ? "" : path.slice(split + 1));
+  if (mode === "personal_gateway" && !PersonalGatewayProviderSchema.safeParse(provider).success) return;
   if (mode === "owner_subscription" && !OwnerSubscriptionProviderSchema.safeParse(provider).success) return;
   if (mode === "owner_api_key" && !OwnerGatewayProviderSchema.safeParse(provider).success) return;
   if (provider === "antigravity") return geminiRoute(method, pathname, query);
@@ -74,7 +82,7 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
     if (method !== "POST" || !["/v1/messages", "/v1/messages/count_tokens"].includes(pathname)) return;
     if ([...query].some(([name, value]) => name !== "beta" || value !== "true")) return;
     origin = anthro;
-  } else if (provider === "codex" && mode === "owner_subscription") {
+  } else if (provider === "codex" && usesSubscription(mode)) {
     if (!(method === "POST" && pathname === "/backend-api/codex/responses") &&
         !(method === "GET" && ["/backend-api/wham/accounts/check", "/backend-api/wham/settings/user", "/backend-api/codex/models"].includes(pathname))) return;
     if ([...query].some(([name, value]) => name !== "client_version" || !/^[\w.+-]{1,64}$/.test(value))) return;
@@ -110,7 +118,7 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
   return new URL(path, origin);
 }
 
-export function inferenceHeaders(provider: ModelGatewayProvider, credential: { mode: ModelGatewayMode; access: string; accountId?: string; piBackend?: PiGatewayBackend }, client: IncomingMessage["headers"], path = "") {
+export function inferenceHeaders(provider: ModelGatewayProvider, credential: { mode: ModelGatewayMode; access: string; accountId?: string; deviceId?: string; piBackend?: PiGatewayBackend }, client: IncomingMessage["headers"], path = "") {
   const headers = new Headers();
   const anthropic = provider === "claude" || credential.piBackend === "anthropic" || (provider === "opencode" && path === "/v1/messages");
   const providerHeaders = provider === "antigravity" ? [] : anthropic
@@ -122,12 +130,12 @@ export function inferenceHeaders(provider: ModelGatewayProvider, credential: { m
     if (typeof value === "string" && value.length <= 2048) headers.set(name, value);
   }
   if (provider === "antigravity") headers.set("x-goog-api-key", credential.access);
-  else if (anthropic && credential.mode !== "owner_subscription") {
+  else if (anthropic && !usesSubscription(credential.mode)) {
     headers.set("x-api-key", credential.access);
     if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
   }
   else headers.set("authorization", "Bearer " + credential.access);
-  if (provider === "claude" && credential.mode === "owner_subscription") {
+  if (provider === "claude" && usesSubscription(credential.mode)) {
     const betas = new Set((headers.get("anthropic-beta") ?? "").split(",").map((beta) => beta.trim()).filter(Boolean));
     betas.add("oauth-2025-04-20");
     headers.set("anthropic-beta", [...betas].join(","));
@@ -135,7 +143,8 @@ export function inferenceHeaders(provider: ModelGatewayProvider, credential: { m
   if (provider === "codex" && credential.accountId) headers.set("chatgpt-account-id", credential.accountId);
   if (provider === "kimi") {
     headers.set("x-msh-platform", "kimi_cli");
-    headers.set("x-msh-version", "1.52.0");
+    headers.set("x-msh-version", kimiOAuth.version);
+    if (credential.deviceId) headers.set("x-msh-device-id", credential.deviceId);
   }
   return headers;
 }
@@ -147,12 +156,12 @@ function error(response: ServerResponse, status: number) {
   response.end(JSON.stringify({ type: "error", error: { type, message: "Model gateway request could not be completed." } }));
 }
 
-async function requestBody(request: IncomingMessage) {
+async function requestBody(request: IncomingMessage, maxBytes = MODEL_REQUEST_MAX_BYTES) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MODEL_REQUEST_MAX_BYTES) return;
+    if (size > maxBytes) return;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -202,33 +211,82 @@ export function createModelGateway(options: {
   key: string; deployment: string; credentials: Credentials;
   authorize(scope: OwnerProviderRunScope, admit?: boolean): Promise<boolean>;
   authorizeProbe?(scope: OwnerProviderRunScope): Promise<boolean>;
+  personal?: {
+    credentials: ReturnType<typeof personalCredentials>;
+    authorizeCatalog(scope: NonNullable<ReturnType<typeof verifyPersonalCatalogCapability>>): Promise<boolean>;
+    rejectClaudeToken?(userId: string, revision: number): Promise<unknown>;
+  };
+  accountSignIn?: ReturnType<typeof createGatewaySignIn>;
   fetchUpstream?: typeof fetch;
   tls?: Pick<TlsServerOptions, "key" | "cert">;
 }) {
   const fetchUpstream = options.fetchUpstream ?? fetch;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const path = request.url ?? "";
-    const catalogPath = /^\/catalog\/([a-z]+)(?:\/(owner_subscription|owner_api_key|shared))?$/.exec(path);
+    const catalogPath = /^\/catalog\/([a-z]+)(?:\/(owner_subscription|owner_api_key|shared|personal_gateway))?$/.exec(path);
     const service = () => verifyModelGatewayServiceToken(options.key, options.deployment, request.headers.authorization);
-    if (request.method === "GET" && catalogPath) {
+    if (request.method === "POST" && path === "/accounts/sign-in") {
+      const hidden = () => response.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" })
+        .end('{"error":"not_found"}');
       if (!service()) { error(response, 401); return; }
+      if (!options.accountSignIn) { hidden(); return; }
+      const controller = new AbortController();
+      response.once("close", () => controller.abort());
+      const body = await requestBody(request, GATEWAY_SIGN_IN_BODY_MAX_BYTES);
+      if (!body) { error(response, 413); return; }
+      let raw: unknown;
+      try { raw = JSON.parse(body.toString("utf8")); }
+      catch { error(response, 400); return; }
+      const command = GatewaySignInCommandSchema.safeParse(raw);
+      if (!command.success) { error(response, 400); return; }
+      const reply = await options.accountSignIn.execute(command.data, controller.signal);
+      if (reply.status === 200) {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(reply.payload));
+      } else if (reply.status === 204) {
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+      } else if (reply.status === 404) {
+        hidden();
+      } else {
+        error(response, reply.status);
+      }
+      return;
+    }
+    if (request.method === "GET" && catalogPath) {
+      const personal = catalogPath[2] === "personal_gateway";
+      const header = request.headers.authorization;
+      const claims = personal && header?.startsWith("Bearer ") &&
+        verifyPersonalCatalogCapability(options.key, header.slice(7), options.deployment);
+      if (personal ? !claims || claims.provider !== catalogPath[1] : !service()) { error(response, 401); return; }
       const parsed = ModelGatewayProviderSchema.safeParse(catalogPath[1]);
       if (!parsed.success) { error(response, 404); return; }
       const provider = parsed.data;
       const mode = catalogPath[2] ? ModelGatewayModeSchema.parse(catalogPath[2]) : "auto";
-      if (provider === "claude" && mode !== "shared") {
+      const authorizeCatalog = () => claims && options.personal ? options.personal.authorizeCatalog(claims) : Promise.resolve(false);
+      if (personal && !await authorizeCatalog()) { error(response, 404); return; }
+      // The subscription-backed Claude CLI uses its bundled model catalog.
+      if (!personal && provider === "claude" && mode !== "shared") {
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end('{"models":[]}');
         return;
       }
-      const stored = await options.credentials.discover(provider, mode);
+      const stored = personal ? undefined : await options.credentials.discover(provider, mode);
       if (stored && (provider === "kimi" || provider === "mistral" || provider === "copilot")) {
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
           .end(JSON.stringify({ models: [FIXED_CATALOG_MODELS[provider]] }));
         return;
       }
-      const credential = stored && await options.credentials.access(provider, stored.mode, stored.revision);
-      if (!credential) { error(response, 404); return; }
-      const target = provider === "antigravity" ? GEMINI_MODELS_PATH : credential.mode === "owner_subscription"
+      const credential = claims ? await options.personal?.credentials.access(claims, claims.credentialRevision)
+        : stored && await options.credentials.access(provider, stored.mode, stored.revision);
+      if (!credential || (personal && !await authorizeCatalog())) { error(response, 404); return; }
+      if (personal && (provider === "kimi" || provider === "mistral")) {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+          .end(JSON.stringify({ models: [FIXED_CATALOG_MODELS[provider]] }));
+        return;
+      }
+      if (personal && provider === "claude") {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end('{"models":[]}');
+        return;
+      }
+      const target = provider === "antigravity" ? GEMINI_MODELS_PATH : usesSubscription(credential.mode)
         ? "/backend-api/codex/models?client_version=0.160.1" : "/v1/models";
       const url = upstreamRoute(provider, credential.mode, "GET", target, credential.piBackend);
       if (!url) { error(response, 404); return; }
@@ -239,6 +297,7 @@ export function createModelGateway(options: {
       if (!result.ok || !result.body) { await result.body?.cancel(); error(response, 502); return; }
       let json = "";
       for await (const chunk of sanitizedBody(result.body, false, [credential.access, credential.refresh ?? credential.access], credential.accountId)) json += chunk;
+      if (personal && !await authorizeCatalog()) { error(response, 404); return; }
       const payload = JSON.parse(json);
       const rows: unknown = payload.models ?? payload.data;
       if (!Array.isArray(rows)) { error(response, 502); return; }
@@ -282,9 +341,11 @@ export function createModelGateway(options: {
     if (!claims) { error(response, 401); return; }
     // Ids and outcomes only: request and response bodies, headers and credentials never reach the log.
     const ids = { provider: claims.provider, mode: claims.mode, runId: claims.runId, botId: claims.botId };
+    const personal = claims.mode === "personal_gateway";
     if (admit) {
-      const allowed = await options.credentials.discover(claims.provider, claims.mode).then((credential) => credential?.revision === claims.credentialRevision) &&
-        await options.authorize(claims, true);
+      const available = personal ? !!options.personal
+        : await options.credentials.discover(claims.provider, claims.mode).then((credential) => credential?.revision === claims.credentialRevision);
+      const allowed = available && await options.authorize(claims, true);
       logEvent({ event: "model_gateway.admission", ...ids, outcome: allowed ? "allowed" : "refused" });
       if (!allowed) { error(response, 403); return; }
       response.writeHead(204).end();
@@ -311,7 +372,11 @@ export function createModelGateway(options: {
     try {
       const body = method === "POST" ? await requestBody(request) : undefined;
       if (method === "POST" && !body) { error(response, 413); return; }
-      const credential = await options.credentials.access(claims.provider, claims.mode, claims.credentialRevision);
+      const personalProvider = PersonalGatewayProviderSchema.safeParse(claims.provider);
+      const credential = personal
+        ? personalProvider.success && typeof claims.credentialRevision === "number"
+          && await options.personal?.credentials.access({ userId: claims.userId, provider: personalProvider.data }, claims.credentialRevision)
+        : typeof claims.credentialRevision === "string" && await options.credentials.access(claims.provider, claims.mode, claims.credentialRevision);
       if (!credential || !await authorize()) { outcome("refused", 403); error(response, 403); return; }
       const upstream = upstreamRoute(claims.provider, claims.mode, method, inferencePath, credential.piBackend);
       if (!upstream) { outcome("refused", 404); error(response, 404); return; }
@@ -325,11 +390,21 @@ export function createModelGateway(options: {
         method, body: upstreamBody, headers,
         redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30 * 60_000)]),
       });
+      if (personal && !await authorize()) {
+        await result.body?.cancel();
+        outcome("refused", 403);
+        error(response, 403);
+        return;
+      }
       const declared = result.headers.get("content-type")?.split(";")[0] ?? "";
       // The ChatGPT Codex backend streams responses without a content-type; every Codex POST route is a stream.
       const type = declared || (method === "POST" && claims.provider === "codex" ? "text/event-stream" : "");
       if (!result.ok || !successTypes.has(type) || !result.body) {
         await result.body?.cancel();
+        if (personal && claims.provider === "claude" && typeof claims.credentialRevision === "number" &&
+          !credential.refresh && result.status === 401) {
+          await options.personal?.rejectClaudeToken?.(claims.userId, claims.credentialRevision).catch(() => undefined);
+        }
         const retry = result.headers.get("retry-after");
         if (retry && /^\d{1,6}$/.test(retry)) response.setHeader("retry-after", retry);
         outcome("upstream_error", result.status);
@@ -337,7 +412,7 @@ export function createModelGateway(options: {
         return;
       }
       response.writeHead(result.status, { "content-type": type, "cache-control": "no-store" });
-      const sensitive = [credential.access, credential.refresh].filter((value): value is string => Boolean(value));
+      const sensitive = [credential.access, credential.refresh, credential.deviceId].filter((value): value is string => Boolean(value));
       try {
         await pipeline(sanitizedBody(result.body, type === "text/event-stream", sensitive, credential.accountId), response, { signal: abort.signal });
         outcome("completed", result.status);

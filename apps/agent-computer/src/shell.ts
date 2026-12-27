@@ -232,8 +232,7 @@ export function filterStrayProcesses(
 /**
  * Process ids in this PID namespace other than init (1), this API, desktop processes (uid 1001),
  * the active terminal bridge, and processes in sessions belonging to the terminal: what a command
- * left running. setsid or a double fork escapes a process group; the lifecycle removes a computer
- * with stray processes.
+ * left running when compared with a snapshot taken before it started.
  */
 export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): number[] {
   return filterStrayProcesses(readProcesses(), exclude);
@@ -388,7 +387,7 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
 }
 
 /** One managed shell per runtime. Completed results are bounded and live with that runtime. */
-export function createShellJobs(strays: () => number[], run = runCommand) {
+export function createShellJobs(run: typeof runCommand) {
   const jobs = new Map<string, { status: CommandJobStatus; abort: AbortController; done: Promise<void> }>();
   let active = false;
   let dirty = false;
@@ -408,7 +407,7 @@ export function createShellJobs(strays: () => number[], run = runCommand) {
       const abort = new AbortController();
       const result: CommandJobStatus = { jobId: id, status: "running", exitCode: null, stdout: "", stderr: "", truncated: false };
       active = true;
-      const done = run({ ...options, signal: abort.signal, managed: true, strays, onFrame(frame) {
+      const done = run({ ...options, signal: abort.signal, managed: true, onFrame(frame) {
         if (frame.type === "stdout" || frame.type === "stderr") {
           result[frame.type] += frame.data;
           return;

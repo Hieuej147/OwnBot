@@ -22,6 +22,18 @@ export function screenSocketHandshake(incoming: IncomingMessage) {
   };
 }
 
+export const COMPUTER_RETIRING = "Computer is retiring";
+
+/** Send a WebSocket Going Away frame and bound the time a stalled viewer can take to close. */
+export function closeRetiringViewer(socket: Duplex): void {
+  if (socket.destroyed) return;
+  if (socket.writableEnded) { socket.destroy(); return; }
+  const reason = Buffer.from(COMPUTER_RETIRING);
+  const deadline = setTimeout(() => socket.destroy(), 1_000).unref();
+  socket.once("close", () => clearTimeout(deadline));
+  socket.end(Buffer.concat([Buffer.from([0x88, reason.length + 2, 0x03, 0xe9]), reason]), () => socket.destroy());
+}
+
 /** A fixed-destination WebSocket upgrade. Only handshake fields cross a trust boundary. */
 export function relayScreenSocket(
   incoming: IncomingMessage, client: Duplex, head: Buffer, destination: URL,
@@ -46,11 +58,17 @@ export function relayScreenSocket(
   });
   const deadline = setTimeout(() => client.destroy(), 5_000);
   const abort = () => client.destroy();
-  signal?.addEventListener("abort", abort, { once: true });
+  const end = () => {
+    if (!upgraded || signal?.reason !== COMPUTER_RETIRING) return abort();
+    upstream?.unpipe(client);
+    client.unpipe(upstream);
+    closeRetiringViewer(client);
+  };
+  signal?.addEventListener("abort", end, { once: true });
   client.on("error", abort);
   client.once("close", () => {
     clearTimeout(deadline);
-    signal?.removeEventListener("abort", abort);
+    signal?.removeEventListener("abort", end);
     upstream?.destroy();
     dial.destroy();
   });

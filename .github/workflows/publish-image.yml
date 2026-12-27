@@ -55,38 +55,49 @@ jobs:
             exit 1
           fi
           printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
-  publish:
-    name: Publish ${{ matrix.service }} to GHCR
-    needs: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      app: ${{ steps.digest.outputs.app }}
-      edge: ${{ steps.digest.outputs.edge }}
-      supervisor: ${{ steps.digest.outputs.supervisor }}
-      agent_computer: ${{ steps.digest.outputs.agent_computer }}
-      egress_proxy: ${{ steps.digest.outputs.egress_proxy }}
-    strategy:
-      fail-fast: false
-      matrix:
-        service: [app, edge, supervisor, agent-computer, egress-proxy]
-    steps:
       - name: Protect already published release pins
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release.outputs.version }}
+          VERSION: ${{ steps.revision.outputs.version }}
         run: |
-          set -euo pipefail
           if ! gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/releases" -F per_page=100 |
             jq -se --arg tag "$VERSION" \
               'length > 0 and all(.[][]; .tag_name != $tag or all(.assets[]; .name != "release-manifest.txt"))' >/dev/null; then
             printf '::error::Could not confirm that this tag is unpublished. Use a new version for new images.\n'
             exit 1
           fi
+
+  build:
+    name: Build and push ${{ matrix.service }} (${{ matrix.arch }})
+    needs: release
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      app-amd64: ${{ steps.digest.outputs.app-amd64 }}
+      app-arm64: ${{ steps.digest.outputs.app-arm64 }}
+      edge-amd64: ${{ steps.digest.outputs.edge-amd64 }}
+      edge-arm64: ${{ steps.digest.outputs.edge-arm64 }}
+      supervisor-amd64: ${{ steps.digest.outputs.supervisor-amd64 }}
+      supervisor-arm64: ${{ steps.digest.outputs.supervisor-arm64 }}
+      agent-computer-amd64: ${{ steps.digest.outputs.agent-computer-amd64 }}
+      agent-computer-arm64: ${{ steps.digest.outputs.agent-computer-arm64 }}
+      egress-proxy-amd64: ${{ steps.digest.outputs.egress-proxy-amd64 }}
+      egress-proxy-arm64: ${{ steps.digest.outputs.egress-proxy-arm64 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [app, edge, supervisor, agent-computer, egress-proxy]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ needs.release.outputs.commit }}
@@ -107,22 +118,72 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Build and publish attested image
+      - name: Build and push attested image by digest
+        id: digest
+        shell: bash
         env:
           SERVICE: ${{ matrix.service }}
-          VERSION: ${{ needs.release.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          OWNBOT_IMAGE_PLATFORM: linux/${{ matrix.arch }}
         run: |
           commit=$(git rev-parse HEAD)
           image="ghcr.io/${GITHUB_REPOSITORY,,}-$SERVICE"
           bash apps/server/production/build-image.sh "$SERVICE" \
-            --tag "$image:$VERSION" --tag "$image:sha-$commit" \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$commit" \
-            --metadata-file "$RUNNER_TEMP/image-metadata.json" --provenance=mode=max --sbom=true --push
+            --metadata-file "$RUNNER_TEMP/image-metadata.json" --provenance=mode=max --sbom=true
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/image-metadata.json")
+          printf '%s-%s=%s\n' "$SERVICE" "$ARCH" "$digest" >> "$GITHUB_OUTPUT"
       - name: Log out of GHCR
         if: always()
         run: docker logout ghcr.io
-      - name: Verify the pushed digest and both tags are publicly accessible on GHCR
+
+  publish:
+    name: Publish ${{ matrix.service }} image index to GHCR
+    needs: [release, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      app: ${{ steps.digest.outputs.app }}
+      edge: ${{ steps.digest.outputs.edge }}
+      supervisor: ${{ steps.digest.outputs.supervisor }}
+      agent_computer: ${{ steps.digest.outputs.agent_computer }}
+      egress_proxy: ${{ steps.digest.outputs.egress_proxy }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [app, edge, supervisor, agent-computer, egress-proxy]
+    steps:
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish the index with both platforms and their attestations
+        shell: bash
+        env:
+          SERVICE: ${{ matrix.service }}
+          VERSION: ${{ needs.release.outputs.version }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+          AMD64_DIGEST: ${{ needs.build.outputs[format('{0}-amd64', matrix.service)] }}
+          ARM64_DIGEST: ${{ needs.build.outputs[format('{0}-arm64', matrix.service)] }}
+        run: |
+          for digest in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              printf '::error::Missing or invalid build digest for %s.\n' "$SERVICE"
+              exit 1
+            fi
+          done
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-$SERVICE"
+          docker buildx imagetools create --tag "$image:$VERSION" --tag "$image:sha-$COMMIT" \
+            --metadata-file "$RUNNER_TEMP/index-metadata.json" "$image@$AMD64_DIGEST" "$image@$ARM64_DIGEST"
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io
+      - name: Verify the index, both tags, and both platforms are public on GHCR
         id: digest
         shell: bash
         env:
@@ -130,7 +191,7 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
           COMMIT: ${{ needs.release.outputs.commit }}
         run: |
-          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/image-metadata.json")
+          digest=$(jq -er '."containerimage.descriptor".digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/index-metadata.json")
           package="${GITHUB_REPOSITORY,,}-$SERVICE"
           error="Make GHCR package $package Public in Package settings, then rerun this release if anonymous access still fails."
           # The registry issues a pull token without any GitHub credentials for public packages.
@@ -139,20 +200,43 @@ jobs:
             printf '::error::%s\n' "$error"
             exit 1
           fi
-          for reference in "$VERSION" "sha-$COMMIT" "$digest"; do
-            if ! actual=$(curl -q -fsS --retry 3 --dump-header - --output /dev/null \
+          manifest="$RUNNER_TEMP/registry-manifest.json"
+          accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+          verify_reference() {
+            local reference=$1 expected=$2 actual
+            if ! curl -q -fsS --retry 3 --output "$manifest" \
                 --header "Authorization: Bearer $token" \
-                --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
-                "https://ghcr.io/v2/$package/manifests/$reference" \
-                | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { print $2 }'); then
+                --header "Accept: $accept" "https://ghcr.io/v2/$package/manifests/$reference"; then
               printf '::error::Cannot read %s anonymously. %s\n' "$reference" "$error"
               exit 1
             fi
-            if [[ "$actual" != "$digest" ]]; then
-              printf '::error::%s does not resolve to the pushed digest %s.\n' "$reference" "$digest"
+            actual=$(sha256sum < "$manifest")
+            if [[ "sha256:${actual%% *}" != "$expected" ]]; then
+              printf '::error::%s does not resolve to the pushed digest %s.\n' "$reference" "$expected"
               exit 1
             fi
+          }
+          for reference in "$VERSION" "sha-$COMMIT" "$digest"; do
+            verify_reference "$reference" "$digest"
           done
+          # Attestation manifests have a separate descriptor linked to each runnable image.
+          if ! platform_digests=$(jq -er '
+              .manifests as $all
+              | [$all[] | select(.platform.os == "linux")] as $images
+              | select(($images | map(.platform.architecture) | sort) == ["amd64", "arm64"])
+              | select(all($images[]; .digest as $image
+                  | ($image | test("^sha256:[0-9a-f]{64}$"))
+                  and
+                  any($all[]; .annotations["vnd.docker.reference.type"] == "attestation-manifest"
+                      and .annotations["vnd.docker.reference.digest"] == $image)))
+              | $images[].digest' "$manifest"); then
+            printf '::error::The published index must contain both Linux platforms and their attestations.\n'
+            exit 1
+          fi
+          while IFS= read -r platform_digest; do
+            verify_reference "$platform_digest" "$platform_digest"
+            jq -e '.config.digest and (.layers | type == "array")' "$manifest" >/dev/null
+          done <<< "$platform_digests"
           # Each matrix job sets its own output key.
           printf '%s=%s\n' "${SERVICE//-/_}" "$digest" >> "$GITHUB_OUTPUT"
 

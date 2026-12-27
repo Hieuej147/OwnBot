@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { createShellJobs } from "./shell.ts";
+import { createShellJobs, runCommand } from "./shell.ts";
 import { createComputerServer } from "./server.ts";
 import { createAuthorityCheck } from "./authority.ts";
 import { authorityPayload } from "../../../packages/contracts/src/sandbox.ts";
@@ -16,7 +16,7 @@ const id = "7.95ab7318-0dd8-42aa-a07f-b8fa21aca5b0";
 
 test("completion and bounded output remain available after dispatch releases the caller", async () => {
   let finish!: () => void;
-  const jobs = createShellJobs(() => [], (request) => new Promise<void>((resolve) => {
+  const jobs = createShellJobs((request) => new Promise<void>((resolve) => {
     finish = () => {
       request.onFrame({ type: "stdout", data: "finished" });
       request.onFrame({ type: "exit", code: 0, timedOut: false, truncated: false, clean: true });
@@ -34,7 +34,7 @@ test("completion and bounded output remain available after dispatch releases the
 
 test("cancel reaps a descendant that opened its own session and clears active work", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "ownbot-shell-job-"));
-  const jobs = createShellJobs(() => []);
+  const jobs = createShellJobs((options) => runCommand({ ...options, strays: () => [] }));
   let ready!: () => void;
   const observed = new Promise<void>((resolve) => { ready = resolve; });
   const watcher = watch(cwd, (_event, name) => { if (name === "ready") ready(); });

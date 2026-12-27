@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ownbot-edge
+  namespace: ownbot
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ownbot-edge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ownbot-edge
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+        # Allow Caddy to bind 80 and 443 inside this pod without capabilities.
+        sysctls:
+          - {name: net.ipv4.ip_unprivileged_port_start, value: "80"}
+      containers:
+        - name: edge
+          image: ownbot-edge
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - name: OWNBOT_HOST
+              valueFrom:
+                configMapKeyRef: {name: ownbot-config, key: OWNBOT_HOST}
+            - name: OWNBOT_EDGE_PROXY
+              valueFrom:
+                configMapKeyRef: {name: ownbot-config, key: OWNBOT_EDGE_PROXY, optional: true}
+            - {name: OWNBOT_EDGE_UPSTREAM, value: kubernetes}
+            - {name: XDG_CONFIG_HOME, value: /data/config}
+          ports:
+            - {name: http, containerPort: 80, protocol: TCP}
+            - {name: https, containerPort: 443, protocol: TCP}
+            - {name: http3, containerPort: 443, protocol: UDP}
+          readinessProbe:
+            tcpSocket: {port: https}
+          resources:
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: caddy-data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: caddy-data
+          persistentVolumeClaim: {claimName: ownbot-edge-data}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ownbot-edge-data
+  namespace: ownbot
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ownbot-edge
+  namespace: ownbot
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector:
+    app.kubernetes.io/name: ownbot-edge
+  ports:
+    - {name: http, port: 80, targetPort: http, protocol: TCP}
+    - {name: https, port: 443, targetPort: https, protocol: TCP}
+    - {name: http3, port: 443, targetPort: http3, protocol: UDP}

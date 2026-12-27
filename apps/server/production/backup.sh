@@ -185,7 +185,7 @@ managed=$(docker volume ls --filter label=ownbot.deployment=production --format 
 service_volumes=$(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')
 while IFS= read -r volume; do
   case "$volume" in
-    "$project"_artifacts|"$project"_caddy_data|"$project"_supervisor_state) ;;
+    "$project"_artifacts|"$project"_caddy_data|"$project"_supervisor_state|"$project"_model_gateway_accounts) ;;
     "$project"-*|ownbot-ph-*) ;;
     *) continue ;;
   esac

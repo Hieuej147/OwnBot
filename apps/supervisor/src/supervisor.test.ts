@@ -223,6 +223,51 @@ test("idle removal waits for a managed job, then removes the runtime and hides t
   expect((await status(6)).status).toBe(404);
 });
 
+test("a retiring runtime drains live work without admitting joins and can stop with a screen attached", async () => {
+  const { engine, containers } = memoryEngine();
+  let removing!: () => void;
+  const removingComputer = new Promise<void>((resolve) => { removing = resolve; });
+  let finishRemoval!: () => void;
+  const blockedRemoval = new Promise<void>((resolve) => { finishRemoval = resolve; });
+  onTestFinished(finishRemoval);
+  const removeContainer = engine.removeContainer;
+  const name = resourceNames(config, BOT).container;
+  engine.removeContainer = async (container) => {
+    if (container === name) {
+      removing();
+      await blockedRemoval;
+    }
+    await removeContainer(container);
+  };
+  let retiring = false;
+  let active = false;
+  const revokeScreen = vi.fn();
+  const computers = createComputerService({
+    ...DESKTOP_UP, config, engine, ready: async () => true, proxyReady: async () => true,
+    fetch: async () => Response.json({ active, retiring }),
+    screenInUse: () => true, revokeScreen,
+  });
+  const first = await computers.ensure(BOT, ensureOf(1, 1));
+  const instance = containers.get(first.providerRef)?.instance;
+  const stop = { ownerKey: OWNER, generation: 1, fence: 1, activity: "idle" as const };
+  active = retiring = true;
+  await expect(computers.ensure(BOT, { ...ensureOf(1, 1), join: true })).rejects.toMatchObject({ code: "busy" });
+  await expect(computers.stop(BOT, stop)).rejects.toMatchObject({ code: "busy" });
+  expect(containers.get(first.providerRef)?.instance).toBe(instance);
+  expect(revokeScreen).not.toHaveBeenCalled();
+  active = false;
+  const stopping = computers.stop(BOT, stop);
+  await Promise.race([removingComputer, stopping]);
+  expect(containers.get(first.providerRef)?.instance).toBe(instance);
+  expect(revokeScreen).toHaveBeenCalledWith(BOT, OWNER);
+  const ensuring = computers.ensure(BOT, ensureOf(2, 2));
+  retiring = false;
+  finishRemoval();
+  await stopping;
+  await expect(ensuring).resolves.toMatchObject({ fresh: true, generation: 2 });
+  expect(containers.get(first.providerRef)?.instance).not.toBe(instance);
+});
+
 test("a new generation replaces a runtime that no longer answers, and a join reports it unavailable", async () => {
   const { engine, containers } = memoryEngine();
   let wedged: unknown;

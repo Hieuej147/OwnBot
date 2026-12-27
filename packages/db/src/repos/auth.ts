@@ -7,6 +7,7 @@ import { insertAuditEvent } from "./audit.ts";
 import { pauseRoutines } from "./routine-pauses.ts";
 import { activeBotAccessCondition } from "./host-access.ts";
 import { ACTOR_REVOKED_CHANNEL, actorAccessCondition, lockActorRevocation } from "./actor-access.ts";
+import { disconnectGatewayAccountsForRevocation } from "./gateway-provider-accounts.ts";
 import { cleanUpActorAccess } from "./offboarding.ts";
 import { publishThreadChangesWhere } from "./thread-changes.ts";
 import { cancelTaskContinuations } from "./task-continuations.ts";
@@ -164,6 +165,7 @@ export async function revokeUserAccess(db: Db, input: { userId: string; revokedB
     const email = normalizeEmail(user.email);
     await tx.insert(revokedAccess).values({ email, revokedBy: input.revokedBy }).onConflictDoNothing();
     await tx.update(users).set({ authEpoch: sql`${users.authEpoch} + 1` }).where(eq(users.id, input.userId));
+    await disconnectGatewayAccountsForRevocation(tx, input.userId);
     await tx.delete(sessions).where(eq(sessions.userId, input.userId));
     const devices = await tx.select({ id: hostDeviceKeys.id }).from(hostDeviceKeys)
       .where(eq(hostDeviceKeys.userId, input.userId)).for("update");

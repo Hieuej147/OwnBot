@@ -1,10 +1,12 @@
 import type { ActionPermit } from "@ownbot/adapter-kit";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { loadAllYaml, loadYaml } from "@kubernetes/client-node";
 // The package has no exports map; this is the generated serializer the typed API calls use.
 import { ObjectSerializer } from "@kubernetes/client-node/dist/gen/models/ObjectSerializer.js";
 import { SandboxUnavailableError, computerOwnerKey, teamComputerKey } from "@ownbot/adapter-kit";
 import { computerName, computerPod, homeClaim, runtimeClass, sandboxNetworkPolicies } from "./kubernetes-resources.ts";
+import { NON_PUBLIC_IPV4 } from "./kubernetes-settings.ts";
 import { KubernetesSandboxProvider } from "./kubernetes-sandbox.ts";
 import { USER, context, emptySkills, fakeKubernetes, fixtureSkills, request, settings } from "./kubernetes-sandbox.test-support.ts";
 
@@ -12,6 +14,34 @@ import { USER, context, emptySkills, fakeKubernetes, fixtureSkills, request, set
 const permit = {} as ActionPermit;
 
 describe("Kubernetes sandbox", () => {
+  it("finds the workspace claim precreated by the Compose migration", async () => {
+    const kube = fakeKubernetes();
+    const options = { ...settings(), deployment: "production" };
+    const userId = "10000000-0000-4000-8000-000000000001";
+    const botId = "20000000-0000-4000-8000-000000000002";
+    const ownerKey = computerOwnerKey(options.deployment, userId, botId);
+    const name = "ownbot-53c88530d278b146929c42efca21788fc80e87";
+    kube.claims.set(name, {
+      metadata: {
+        name, namespace: options.namespace,
+        labels: { "ownbot.io/deployment": "production", "ownbot.io/claim-kind": "workspace",
+          "ownbot.io/bot": botId, "ownbot.io/generation": "5" },
+        annotations: { "ownbot.io/home": "2f937eea2410dcaf485f886da9908bcaff1409cdbc930a04e1eba6359e7ee223" },
+      },
+    });
+    kube.core.createNamespacedPersistentVolumeClaim.mockRejectedValueOnce(Object.assign(new Error("Already exists"), { code: 409 }));
+    const caller = context();
+    const provider = new KubernetesSandboxProvider(options, kube.sdk, kube.fetcher);
+    const ref = await provider.provision(request({ botId, ownerKey, generation: 5, requiredRuntime: "member" }), permit, {
+      ...caller, botId, userId, authority: { ...caller.authority, botId, userId, generation: 5 },
+    });
+    expect(ref.providerRef).toBe(name);
+    expect(kube.core.readNamespacedPersistentVolumeClaim).toHaveBeenCalledWith(expect.objectContaining({ name }), expect.anything());
+    expect(kube.pods.get(name)?.spec?.volumes).toContainEqual({
+      name: "workspace", persistentVolumeClaim: { claimName: name },
+    });
+  });
+
   it("creates the proxy and isolated member pod and passes bootstrap only on stdin", async () => {
     const kube = fakeKubernetes();
     const provider = new KubernetesSandboxProvider(settings(), kube.sdk, kube.fetcher);
@@ -208,6 +238,104 @@ describe("Kubernetes sandbox", () => {
     const yaml = readFileSync(new URL("../../../infra/kubernetes/network-policies.yaml", import.meta.url), "utf8");
     expect(yaml.split("\n---\n")[1]).toMatch(/name: model-gateway-ingress[\s\S]+ownbot\.io\/computer-client: "true"[\s\S]+port: 4443/);
     expect(yaml.split("\n---\n")[1]).not.toMatch(/namespaceSelector|ipBlock/);
+  });
+
+  it("uses a Kustomize image pin and keeps Caddy state on a ReadWriteOnce claim", () => {
+    const base = new URL("../../../infra/kubernetes/", import.meta.url);
+    const kustomization = loadYaml<{ resources: string[]; images: { name: string; newTag: string }[] }>(
+      readFileSync(new URL("kustomization.yaml", base), "utf8"),
+    );
+    const resources = loadAllYaml(readFileSync(new URL("edge.yaml", base), "utf8"));
+    expect(kustomization.resources).toContain("edge.yaml");
+    expect(kustomization.images).toContainEqual({ name: "ownbot-edge", newTag: "configure" });
+    expect(resources).toContainEqual(expect.objectContaining({
+      kind: "Deployment",
+      spec: expect.objectContaining({
+        replicas: 1,
+        strategy: { type: "Recreate" },
+        template: expect.objectContaining({
+          spec: expect.objectContaining({
+            containers: [expect.objectContaining({
+              image: "ownbot-edge",
+              volumeMounts: expect.arrayContaining([{ name: "caddy-data", mountPath: "/data" }]),
+            })],
+            volumes: expect.arrayContaining([{ name: "caddy-data", persistentVolumeClaim: { claimName: "ownbot-edge-data" } }]),
+          }),
+        }),
+      }),
+    }));
+    expect(resources).toContainEqual(expect.objectContaining({
+      kind: "PersistentVolumeClaim",
+      metadata: { name: "ownbot-edge-data", namespace: "ownbot" },
+      spec: expect.objectContaining({ accessModes: ["ReadWriteOnce"] }),
+    }));
+    expect(resources).toContainEqual(expect.objectContaining({
+      kind: "Service",
+      spec: expect.objectContaining({
+        type: "LoadBalancer",
+        externalTrafficPolicy: "Local",
+        ports: [
+          { name: "http", port: 80, targetPort: "http", protocol: "TCP" },
+          { name: "https", port: 443, targetPort: "https", protocol: "TCP" },
+          { name: "http3", port: 443, targetPort: "http3", protocol: "UDP" },
+        ],
+      }),
+    }));
+  });
+
+  it("starts Caddy without privilege escalation by removing its file capability from the edge image", () => {
+    const edge = loadAllYaml(readFileSync(new URL("../../../infra/kubernetes/edge.yaml", import.meta.url), "utf8"))
+      .find((resource) => resource.kind === "Deployment");
+    expect(edge.spec.template.spec.securityContext.sysctls)
+      .toContainEqual({ name: "net.ipv4.ip_unprivileged_port_start", value: "80" });
+    expect(edge.spec.template.spec.containers[0].securityContext)
+      .toMatchObject({ allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } });
+    // With no_new_privs, exec of a binary that carries file capabilities fails with EPERM.
+    const dockerfile = readFileSync(new URL("../../../infra/compose/Dockerfile", import.meta.url), "utf8");
+    const stage = dockerfile.slice(dockerfile.indexOf(" AS edge\n"));
+    expect(stage).toMatch(/^RUN setcap -r \/usr\/bin\/caddy$/m);
+  });
+
+  it("limits edge egress to the API, cluster DNS, and public HTTPS", () => {
+    const policies = loadAllYaml(readFileSync(new URL("../../../infra/kubernetes/network-policies.yaml", import.meta.url), "utf8"));
+    const edge = policies.find((policy) => policy.metadata.name === "edge");
+    const api = policies.find((policy) => policy.metadata.name === "api-ingress");
+    const edgeSelector = { matchLabels: { "app.kubernetes.io/name": "ownbot-edge" } };
+    const apiSelector = { matchLabels: { "app.kubernetes.io/name": "ownbot-api" } };
+    const apiPorts = [{ port: 3000, protocol: "TCP" }, { port: 4301, protocol: "TCP" }];
+
+    expect(edge.spec).toEqual({
+      podSelector: edgeSelector,
+      policyTypes: ["Ingress", "Egress"],
+      ingress: [{ ports: [{ port: 80, protocol: "TCP" }, { port: 443, protocol: "TCP" }, { port: 443, protocol: "UDP" }] }],
+      egress: [
+        { to: [{ podSelector: apiSelector }], ports: apiPorts },
+        {
+          to: [{
+            namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } },
+            podSelector: { matchLabels: { "k8s-app": "kube-dns" } },
+          }],
+          ports: [{ port: 53, protocol: "UDP" }, { port: 53, protocol: "TCP" }],
+        },
+        {
+          to: [{ ipBlock: { cidr: "0.0.0.0/0", except: expect.arrayContaining(NON_PUBLIC_IPV4) } }],
+          ports: [{ port: 443, protocol: "TCP" }],
+        },
+      ],
+    });
+    expect(ObjectSerializer.serialize(api, "V1NetworkPolicy", "").spec).toEqual({
+      podSelector: apiSelector,
+      policyTypes: ["Ingress"],
+      ingress: [
+        { from: [{ podSelector: edgeSelector }], ports: apiPorts },
+        {
+          from: [{ podSelector: {
+            matchExpressions: [{ key: "app.kubernetes.io/name", operator: "In", values: ["ownbot-api", "ownbot-worker"] }],
+          } }],
+          ports: [{ port: 3000, protocol: "TCP" }],
+        },
+      ],
+    });
   });
 });
 

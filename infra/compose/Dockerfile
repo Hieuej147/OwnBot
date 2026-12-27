@@ -50,7 +50,7 @@ COPY packages/db/drizzle/ packages/db/drizzle/
 COPY packages/db/builtin-catalog/ packages/db/builtin-catalog/
 COPY infra/compose/api-discovery.mjs infra/compose/supervisor-tunnel.mjs infra/compose/
 COPY THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model /run/ownbot-supervisor
+RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model /run/ownbot-supervisor /credentials/accounts
 USER node
 CMD ["node", "apps/server/src/index.ts"]
 
@@ -73,6 +73,10 @@ RUN cc -O2 -static -Wall -Wextra -Werror -o /usr/local/bin/ownbot-caddy-start /t
 FROM ${CADDY_IMAGE} AS edge
 ENV HOME=/data
 RUN mkdir -p /data/caddy && chown 10001:10001 /data /config /data/caddy && chmod 0700 /data
+# Drop the upstream file capability. A Kubernetes pod without privilege escalation cannot exec a
+# binary whose file capabilities it may not gain, and binds low ports through a pod sysctl instead.
+# Compose keeps binding them: its launcher raises an ambient capability that survives this exec.
+RUN setcap -r /usr/bin/caddy
 COPY --from=edge-launcher /usr/local/bin/ownbot-caddy-start /usr/local/bin/ownbot-caddy-start
 COPY --from=web-build /app/apps/web/dist/ /srv/
 COPY infra/compose/Caddyfile infra/compose/Caddyfile.direct infra/compose/Caddyfile.cloudflare infra/compose/Caddyfile.upstream.* infra/compose/Caddyfile.internal.* /etc/caddy/
