@@ -240,7 +240,7 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
     withSignInFlow: <T>(account: SignInAccount, work: (state: {
       now: number;
       current: GatewaySignInFlowData | undefined;
-      metadata: { generation: number; status: string };
+      metadata: { generation: number; status: string; stored: boolean };
       save(flow: GatewaySignInFlowData): Promise<void>;
       remove(): Promise<void>;
       allowStart(): Promise<boolean>;
@@ -253,7 +253,7 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
         const stored = await recoverExpired(tx, scope, await getGatewayProviderAccount(tx, scope));
         return work({
           now, current: current && current.expiresAt > now ? current : undefined,
-          metadata: { generation: stored?.generation ?? 0, status: stored?.status ?? "needs_reconnect" },
+          metadata: { generation: stored?.generation ?? 0, status: stored?.status ?? "needs_reconnect", stored: Boolean(stored?.blobId) },
           save: (flow) => saveGatewaySignInFlow(tx, scope, flow),
           remove: () => removeGatewaySignInFlow(tx, scope),
           allowStart: () => allowGatewaySignInStart(tx, scope.deployment),

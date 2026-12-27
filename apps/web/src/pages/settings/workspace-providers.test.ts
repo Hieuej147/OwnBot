@@ -72,6 +72,7 @@ test.each([
   ["ready", false, "Ready", "Disconnect"],
   ["connecting", true, "Connecting", "Resume sign-in"],
   ["needs_reconnect", true, "Needs reconnect", "Connect"],
+  ["not_connected", true, "Not connected", "Connect"],
 ] as const)("gateway status %s shows the account action", (state, canConnect, label, action) => {
   const html = renderToStaticMarkup(createElement(GatewayProviderRow, {
     provider: { id: "claude", name: "Claude", access: "own_sign_in", gatewaySignIn: { state, canConnect } },

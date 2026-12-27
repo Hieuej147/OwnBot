@@ -214,7 +214,10 @@ export const KUBERNETES_CLI_SIGNIN_UNAVAILABLE = "On Kubernetes, ask the operato
 export const CliSignInUnavailableReasonSchema = z.literal("kubernetes_cli_signin_unavailable");
 
 export const GatewaySignInStatusSchema = z.enum(["connecting", "ready", "needs_reconnect"]);
-export const GatewaySignInAvailabilitySchema = z.object({ state: GatewaySignInStatusSchema, canConnect: z.boolean() }).strict();
+/** A row's state on the settings page; only a stored sign-in that stopped working needs a reconnect. */
+export const GatewaySignInAvailabilitySchema = z.object({
+  state: z.enum([...GatewaySignInStatusSchema.options, "not_connected"]), canConnect: z.boolean(),
+}).strict();
 
 export const WorkspaceProvidersSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string(), access: WorkspaceProviderAccessSchema, personal: z.enum(["signed_out", "connecting", "ready", "unavailable"]).optional(), signInUnavailableReason: CliSignInUnavailableReasonSchema.optional(), gatewaySignIn: GatewaySignInAvailabilitySchema.optional(), ownerUsage: OwnerProviderUsageSchema.optional(), sharedUsage: SharedProviderUsageSchema.optional() })),

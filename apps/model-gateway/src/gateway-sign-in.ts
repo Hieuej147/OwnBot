@@ -201,7 +201,9 @@ export function createGatewaySignIn(
           if (!canConnect && metadata.status !== "ready") return;
           const connecting = canConnect && current?.session === command.session && (current.status === "connecting"
             || ((current.status === "starting" || current.status === "answered") && current.leaseUntil! > time));
-          return { canConnect, state: connecting ? "connecting" : metadata.status === "ready" ? "ready" : "needs_reconnect" } as const;
+          // Without a stored sign-in there is nothing to reconnect: never connected, or disconnected.
+          const idle = metadata.status === "ready" ? "ready" : metadata.stored ? "needs_reconnect" : "not_connected";
+          return { canConnect, state: connecting ? "connecting" : idle } as const;
         });
         if (status) payload[provider] = status;
       }));

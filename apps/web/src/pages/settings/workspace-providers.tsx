@@ -186,7 +186,7 @@ export function GatewayProviderRow({ provider, changed }: {
     }
   }
 
-  const label = state === "connecting" ? "Connecting" : state === "ready" ? "Ready" : "Needs reconnect";
+  const label = state === "connecting" ? "Connecting" : state === "ready" ? "Ready" : state === "not_connected" ? "Not connected" : "Needs reconnect";
   const usage = provider.sharedUsage ?? provider.ownerUsage;
   return <SettingsRow label={id === "mistral" ? "Mistral Vibe" : provider.name} control={<>
     <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{label}</span>

@@ -21,7 +21,7 @@ const signer = { key: "fixture-signing-key".repeat(3), deployment: "fixture" };
 
 function fixture(fetchUpstream: typeof fetch, claudeSetupToken = false) {
   let time = Date.now();
-  const status = { generation: 0, status: "needs_reconnect" as const };
+  const status = { generation: 0, status: "needs_reconnect" as string, stored: false };
   const flows = new Map<string, GatewaySignInFlowData>();
   const withSignInFlow: NonNullable<ReturnType<typeof createAccountStore>>["withSignInFlow"] = async (account, work) => {
     const key = JSON.stringify([account.userId, account.provider]);
@@ -53,7 +53,7 @@ function fixture(fetchUpstream: typeof fetch, claudeSetupToken = false) {
   const options = { fetchUpstream, claudeSetupToken, now: () => time };
   const signIn = createGatewaySignIn(store, options);
   return {
-    execute: signIn.execute, signIn, store, restart: () => createGatewaySignIn(store, options),
+    execute: signIn.execute, signIn, store, status, restart: () => createGatewaySignIn(store, options),
     advance: (ms: number) => { time += ms; },
   };
 }
@@ -141,6 +141,16 @@ test.each(["expired_token", "access_denied"])("Codex %s ends the flow without st
   expect(await poll()).toMatchObject({ status: 200, payload: { state: "needs_reconnect" } });
   expect(await poll()).toEqual({ status: 404 });
   expect(store.replace).not.toHaveBeenCalled();
+});
+
+test("a row needs a reconnect only when a stored sign-in stopped working", async () => {
+  const { execute, status } = fixture(async () => { throw new Error("unexpected upstream call"); });
+  const rows = async () => { const reply = await execute({ userId: scope.userId, session: scope.session, action: "status" }); return "payload" in reply ? reply.payload : undefined; };
+  expect(await rows()).toMatchObject({ codex: { state: "not_connected", canConnect: true } });
+  status.stored = true;
+  expect(await rows()).toMatchObject({ codex: { state: "needs_reconnect" } });
+  status.status = "ready";
+  expect(await rows()).toMatchObject({ codex: { state: "ready" } });
 });
 
 test("expiry and cancel discard the device flow after a gateway restart", async () => {
