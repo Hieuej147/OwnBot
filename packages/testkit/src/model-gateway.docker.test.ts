@@ -78,7 +78,7 @@ for (const fixture of fixtureCases) {
 }
 
 const fixtureText = "Gateway fixture completed";
-const geminiModel = "gemini-3.5-flash";
+const geminiModel = "gemini-3.8-flash";
 
 function copilotReply() {
   const part = { type: "output_text", text: fixtureText, annotations: [] };
