@@ -178,16 +178,12 @@ export function killSessionDescendants(leader: number | undefined): void {
   if (processes.find(({ pid }) => pid === leader)?.ppid !== process.pid) return;
   const descendants = descendantProcessIds(processes, new Set([leader]));
   for (const proc of processes) {
-    if (descendants.has(proc.pid) && proc.session !== leader) killProcess(proc);
+    if (!descendants.has(proc.pid) || proc.session === leader || proc.uid !== process.getuid?.() || proc.state === "Z" || !proc.startTime) continue;
+    try {
+      const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
+      if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === proc.startTime) process.kill(proc.pid, "SIGKILL");
+    } catch { /* the descendant exited */ }
   }
-}
-
-function killProcess(proc: ProcessInfo): void {
-  if (proc.uid !== process.getuid?.() || proc.state === "Z" || !proc.startTime) return;
-  try {
-    const stat = readFileSync(`/proc/${proc.pid}/stat`, "utf8");
-    if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] === proc.startTime) process.kill(proc.pid, "SIGKILL");
-  } catch { /* the process exited */ }
 }
 
 /**
@@ -236,20 +232,10 @@ export function filterStrayProcesses(
 /**
  * Process ids in this PID namespace other than init (1), this API, desktop processes (uid 1001),
  * the active terminal bridge, and processes in sessions belonging to the terminal: what a command
- * left running. setsid or a double fork escapes a process group; the lifecycle removes a computer
- * with stray processes.
+ * left running when compared with a snapshot taken before it started.
  */
 export function strayProcesses(exclude: ReadonlySet<number> = terminalBridges): number[] {
   return filterStrayProcesses(readProcesses(), exclude);
-}
-
-export function killStrayProcesses(pids: number[]): void {
-  const processes = readProcesses();
-  const strays = new Set(filterStrayProcesses(processes, terminalBridges));
-  const detected = new Set(pids);
-  for (const proc of processes) {
-    if (detected.has(proc.pid) && strays.has(proc.pid)) killProcess(proc);
-  }
 }
 
 /**
@@ -401,7 +387,7 @@ export function runCommand(options: RunCommandOptions): Promise<void> {
 }
 
 /** One managed shell per runtime. Completed results are bounded and live with that runtime. */
-export function createShellJobs(strays: () => number[], run = runCommand) {
+export function createShellJobs(run: typeof runCommand) {
   const jobs = new Map<string, { status: CommandJobStatus; abort: AbortController; done: Promise<void> }>();
   let active = false;
   let dirty = false;
@@ -421,7 +407,7 @@ export function createShellJobs(strays: () => number[], run = runCommand) {
       const abort = new AbortController();
       const result: CommandJobStatus = { jobId: id, status: "running", exitCode: null, stdout: "", stderr: "", truncated: false };
       active = true;
-      const done = run({ ...options, signal: abort.signal, managed: true, strays, onFrame(frame) {
+      const done = run({ ...options, signal: abort.signal, managed: true, onFrame(frame) {
         if (frame.type === "stdout" || frame.type === "stderr") {
           result[frame.type] += frame.data;
           return;

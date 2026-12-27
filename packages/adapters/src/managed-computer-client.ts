@@ -44,7 +44,7 @@ import { type ComputerConnector, connectorFetch, connectorRequestOptions } from 
 
 const FILE_TIMEOUT_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 5_000;
-/** How long a closed agent session may take to send its exit frame: the computer's 2s TERM grace, its session sweep (~1s) and the stray check. */
+/** Time for the computer's TERM grace, session cleanup, and exit frame. */
 const AGENT_STDIO_STOP_GRACE_MS = 10_000;
 const AGENT_STDIO_RENEWAL_ACK_MS = 5_000;
 /** Longest NDJSON line of /exec: an 8 KiB frame JSON-escaped, with its envelope. */
@@ -257,17 +257,15 @@ export abstract class ManagedComputerClient {
     let endTimer: ReturnType<typeof setTimeout> | undefined;
     let renewal: { operationId: string; answer(accepted: boolean): void; fail(): void } | undefined;
     const stop = () => { socket.destroy(); };
-    // Ending only our side lets the computer stop the CLI, clean its session and send the exit
-    // frame (clean or not); cutting the socket lost that frame and every closed CLI looked dirty.
+    // Keep reading after a stop or abort so the computer can confirm CLI session cleanup.
     const end = () => {
       if (socket.destroyed || socket.writableEnded) return;
       socket.end();
       endTimer = setTimeout(() => socket.destroy(new AgentStdioError("shutdown_timeout")), AGENT_STDIO_STOP_GRACE_MS).unref();
     };
-    signal.addEventListener("abort", stop, { once: true });
-    socket.once("close", () => { clearTimeout(endTimer); signal.removeEventListener("abort", stop); renewal?.fail(); });
-    if (signal.aborted) stop();
+    socket.once("close", () => { clearTimeout(endTimer); signal.removeEventListener("abort", end); renewal?.fail(); });
     const send = (frame: unknown) => new Promise<void>((resolve, reject) => {
+      if (socket.destroyed || socket.writableEnded) return reject(new AgentStdioError("connection_lost"));
       socket.write(`${JSON.stringify(frame)}\n`, (error) => error ? reject(new AgentStdioError("connection_lost")) : resolve());
     });
     try {
@@ -276,6 +274,8 @@ export abstract class ManagedComputerClient {
       stop();
       throw error;
     }
+    signal.addEventListener("abort", end, { once: true });
+    if (signal.aborted) end();
 
     // Both counts restart when the computer accepts a renewed authority, as they do there.
     let sent = 0;

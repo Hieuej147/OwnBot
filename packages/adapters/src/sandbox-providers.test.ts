@@ -4,7 +4,7 @@ import { type AddressInfo, connect as netConnect } from "node:net";
 import { type Duplex, Readable } from "node:stream";
 import { afterEach, describe, expect, test } from "vitest";
 import { type ActionPermit, type AgentStdioLaunch, type ComputerRef, type SandboxContext, type SandboxProvider, SandboxRequestError, SandboxUnavailableError } from "@ownbot/adapter-kit";
-import { type SandboxAuthority, authorityPayload } from "@ownbot/adapter-kit";
+import { AGENT_STDIO_PROTOCOL, type SandboxAuthority, authorityPayload } from "@ownbot/adapter-kit";
 import { PROVIDER_RUN_ERROR_MESSAGES } from "../../contracts/src/event-log.ts";
 import { DockerSandboxProvider, isLoopbackHttpUrl } from "./docker-sandbox.ts";
 import { FakeSandboxProvider } from "./fake-sandbox.ts";
@@ -360,5 +360,22 @@ describe("docker provider through the supervisor tunnel (Compose)", () => {
     expect(readSandboxSettings({ ...docker, OWNBOT_SUPERVISOR_TUNNEL: "client" })).toMatchObject({ computerTunnel: true });
     expect(readSandboxSettings(docker)).not.toHaveProperty("computerTunnel");
     expect(readSandboxSettings({ ...docker, OWNBOT_SUPERVISOR_TUNNEL: "host" })).not.toHaveProperty("computerTunnel");
+  });
+
+  test("aborting an active CLI still receives its cleanup frame through the tunnel", async () => {
+    const exit = { type: "exit", code: null, signal: 15, clean: true };
+    const { provider, ref, ctx } = await tunnelled((_request, _body, response) => json(response, 404, {}), (socket) => {
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n\r\n`);
+      socket.once("data", () => socket.write('{"type":"stdout","data":"cmVhZHk="}\n'));
+      socket.once("end", () => socket.end(`${JSON.stringify(exit)}\n`));
+    });
+    const controller = new AbortController();
+    const session = await provider.openAgentStdio(ref, { profile: "codex" }, permit, { ...ctx, signal: controller.signal });
+    const events = session.events[Symbol.asyncIterator]();
+    await expect(events.next()).resolves.toMatchObject({ value: { type: "stdout" } });
+    controller.abort();
+    await expect(session.writeStdin(Buffer.from("late input"))).rejects.toMatchObject({ reason: "connection_lost" });
+    await expect(events.next()).resolves.toEqual({ done: false, value: exit });
+    await expect(events.next()).resolves.toMatchObject({ done: true });
   });
 });

@@ -82,7 +82,7 @@ export interface ComputerApiOptions {
   checkAuthority(authority: SandboxAuthority, signature: string, existingJob?: boolean): boolean;
   /** May probe (the egress proxy): answered fresh on each request. */
   health(): ComputerHealth | Promise<ComputerHealth>;
-  /** Who lists the stray processes after a command (tests replace it). */
+  /** Lists processes outside the runtime and terminal groups for shell cleanup checks. */
   strays?: () => number[];
   /** Where the owner terminal starts (default /workspace; tests use a temporary folder). */
   terminalCwd?: string;
@@ -206,7 +206,15 @@ export function createComputerServer(options: ComputerApiOptions): Server {
   let executing = false;
   let retired = false;
   const strays = options.strays ?? strayProcesses;
-  const jobs = createShellJobs(() => sessions.agentsActive || executing ? [] : strays());
+  const runShell: typeof runCommand = async (command) => {
+    const agentsStarted = sessions.agentsStarted;
+    const overlapsAgent = sessions.agentsActive;
+    const prior = new Set(strays());
+    // Ignore existing processes and skip attribution when a CLI overlaps the command.
+    return runCommand({ ...command, strays: () => overlapsAgent || sessions.agentsStarted !== agentsStarted
+      ? [] : strays().filter((pid) => !prior.has(pid)) });
+  };
+  const jobs = createShellJobs(runShell);
   let maintenance: { id: string; expiresAt: number } | undefined;
   const maintaining = () => Boolean(maintenance && maintenance.expiresAt > Date.now());
   const busyForMaintenance = () => jobs.active || sessions.active || executing || terminalActive ||
@@ -222,7 +230,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     socket.once("close", () => { viewers.delete(socket); retireIfIdle(); });
   };
   const markRetiring = () => {
-    sessions.markDirty();
+    sessions.markRetiring();
     retirement.abort(COMPUTER_RETIRING);
     retireIfIdle();
   };
@@ -583,12 +591,11 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     executing = true;
     response.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
     try {
-      await runCommand({
+      await runShell({
         command: request.command,
         cwd: `/proc/self/fd/${cwdFd}`,
         timeoutMs,
         signal: abort.signal,
-        strays: () => sessions.agentsActive ? [] : strays(),
         onFrame: (frame) => void response.write(`${JSON.stringify(frame)}\n`),
       });
     } finally {
@@ -646,9 +653,7 @@ export function createComputerServer(options: ComputerApiOptions): Server {
     }
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: ${AGENT_STDIO_PROTOCOL}\r\n${AGENT_STDIO_RENEWAL_HEADER}: 1\r\n\r\n`);
     void serveAgentStdio(socket, { ...options.agent, checkAuthority: options.checkAuthority, workspace: options.workspace,
-      strays: () => agent.finishProcess() || executing || jobs.active ? [] : strays(),
-      onAuthorized: agent.authorize, onProcessSession: agent.setProcessSession,
-      canSpawn: () => !sessions.retiring, onDirty: markRetiring,
+      onAuthorized: agent.authorize, canSpawn: () => !sessions.retiring,
     }).finally(() => { agent.end(); retireIfIdle(); });
   });
   return server;

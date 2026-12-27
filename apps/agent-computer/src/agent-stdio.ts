@@ -24,7 +24,7 @@ import { ModelGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBacken
 import { openModelRelay, providerGatewayLaunch } from "./model-relay.ts";
 import { openMcpRelay } from "./mcp-relay.ts";
 import { enableCursorOwnBotMcp } from "./cursor-mcp.ts";
-import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession, killSessionDescendants, killStrayProcesses } from "./shell.ts";
+import { COMMAND_ENV, COMMAND_PATH, ensureCommandTemp, KILL_GRACE_MS, killSession } from "./shell.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** Where the provider's sign-in lives (the home volume) and the file its pasted API key is in. */
@@ -157,10 +157,7 @@ export interface AgentStdioOptions {
   workspace: Workspace;
   checkAuthority(authority: SandboxAuthority, signature: string): boolean;
   onAuthorized?(authority: SandboxAuthority): boolean | void;
-  onProcessSession?(pid: number | undefined): void;
   canSpawn?(): boolean;
-  onDirty?(): void;
-  strays(): number[];
 }
 
 function write(stream: NodeJS.WritableStream, data: string | Buffer): Promise<void> {
@@ -241,7 +238,6 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
       return;
     }
     child = spawn(executable.command, [...launch?.args ?? [], ...agentLaunchArguments(executable, key)], { cwd, env, stdio: "pipe", detached: true });
-    options.onProcessSession?.(child.pid);
   } catch {
     relay?.close();
     modelRelay?.close();
@@ -254,7 +250,9 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   let failure: AgentStdioFailure | undefined;
   const stop = () => {
     if (killTimer) return;
-    killSessionDescendants(child.pid);
+    deadline.close();
+    relay?.close();
+    modelRelay?.close();
     killGroup(child, "SIGTERM");
     killTimer = setTimeout(() => {
       killGroup(child, "SIGKILL");
@@ -329,28 +327,13 @@ async function runAgent(socket: Duplex, lines: AsyncIterator<unknown>, executabl
   void readInput().catch(() => { if (!killTimer) fail("invalid_input"); });
   const outputFailed = () => fail("output_failed");
   const [termination] = await Promise.all([exit, pump("stdout").catch(outputFailed), pump("stderr").catch(outputFailed)]);
-  deadline.close();
   clearTimeout(killTimer);
   socket.removeListener("close", stop);
-  relay?.close();
-  modelRelay?.close();
   killGroup(child, "SIGKILL");
   await killSession(child.pid);
   await cleanupLaunch?.().catch(() => {});
-  const strays = options.strays();
-  const clean = strays.length === 0;
-  const result = { type: "exit", ...termination, clean, ...(failure ? { failure } : {}) };
-  if (clean) {
-    finish(socket, result);
-    return;
-  }
-  options.onDirty?.();
-  killStrayProcesses(strays);
-  if (!socket.destroyed) await new Promise<void>((resolve) => {
-    const deadline = setTimeout(() => socket.destroy(), KILL_GRACE_MS).unref();
-    socket.once("close", () => { clearTimeout(deadline); resolve(); });
-    finish(socket, result);
-  });
+  // The exit confirms cleanup of the CLI's own session. Detached work can outlive it.
+  finish(socket, { type: "exit", ...termination, clean: true, ...(failure ? { failure } : {}) });
 }
 
 /** A renewal has the same scope as the original session and must extend its live deadline. */
