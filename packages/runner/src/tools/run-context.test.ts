@@ -231,8 +231,9 @@ test("remote mailbox and group work tools follow the run origin and lease", () =
   const direct = runTools({ ...options, remote: true, channelTask: false });
   expect(direct.registry.map(({ name }) => name)).toContain(SEND_BOT_MESSAGE_TOOL);
   const group = runTools({ ...options, remote: true, channelTask: true });
+  // Group work reaches other bots through channel_assign, not private messages.
   expect(group.registry.map(({ name }) => name).filter((name) => name.startsWith("channel_") || name === "list_agents")).toEqual([
-    "list_agents", "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
+    "channel_history", "channel_assign", "channel_result", "channel_reply", "channel_transfer", "channel_cancel",
     "channel_remember", "channel_forget_memory",
   ]);
   expect(runTools({ ...options, remote: true, hasLease: false }).registry.map(({ name }) => name)).not.toContain(SEND_BOT_MESSAGE_TOOL);
@@ -375,7 +376,7 @@ const taskExcludedTools = [
 test.each([
   [{ initiator: "person", channelTask: false }, ["task_create", "history_read", "send_message", "ui_show"], ["channel_history", "report_outcome"]],
   [{ initiator: "routine", channelTask: false }, ["task_create", "report_outcome", "schedule_list"], ["schedule_update", "channel_history"]],
-  [{ initiator: "person", channelTask: true }, ["channel_history", "task_create"], ["history_read", "send_message", "ui_show", "report_outcome"]],
+  [{ initiator: "person", channelTask: true }, ["channel_history"], ["history_read", "send_message", "ui_show", "report_outcome", "task_create", "rename_thread"]],
   [{ initiator: "person", channelTask: false, messagingTurn: true }, ["rename_thread", "schedule_list"], ["history_read", "task_create", "ui_show", "attach_files"]],
 ] as const)("preserves fixed tool eligibility outside personal tasks (%j)", (surface, included, excluded) => {
   const at = runTools({ base: createToolRegistry({ schedules: {} as never }), connectors: [], policy: allow,

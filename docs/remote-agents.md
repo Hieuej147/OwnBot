@@ -104,8 +104,8 @@ OwnBot offers a small set of tools. The run surface, lease, data sharing, and po
 | Memory | `remember`, `forget_memory`, `search_memories`, `recall_memory`, `messaging_remember`, `messaging_forget_memory` when sharing permits |
 | Skills | `list_skills`, `read_skill`, `read_skill_file` when sharing permits |
 | Past chats | `history_search`, `history_read` in eligible private chats |
-| Other bots | `list_agents`, `send_message` |
-| Groups | `list_channels`, `send_to_channel`, `channel_history`, `channel_assign`, `channel_result`, `channel_reply`, `channel_transfer`, `channel_cancel`, `channel_remember`, `channel_forget_memory` |
+| Other bots | `list_agents`, `send_message` outside group work; group work reaches other bots with `channel_assign` |
+| Groups | `list_channels` and `send_to_channel` outside group work; inside it, `channel_history`, `channel_assign`, `channel_result`, `channel_reply`, `channel_transfer`, `channel_cancel`, `channel_remember`, `channel_forget_memory` |
 | Routines | `schedule_create`, `schedule_update`, `schedule_list`, `schedule_cancel`, `report_outcome` |
 | Visuals | `ui_show`, `ui_update`, `ui_close`, `html_render` |
 | Catalog and connections | `tool_search`, `tool_describe`, `tool_call`, and granted MCP and app tools |

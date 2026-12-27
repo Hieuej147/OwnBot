@@ -868,6 +868,22 @@ describe("runTools channel tools", () => {
     }
   });
 
+  test("group work offers no task, thread rename, or group management tools on any runtime", () => {
+    // A group request already runs in the background and posts its answer, so a task it starts has
+    // nowhere to report; the execution thread is hidden, and groups are managed from a bot's own chat.
+    const policy = defaultPolicy({ personalRules: [rule("allow", "allow")] });
+    const hidden = ["task_create", "task_update", "task_continue", "rename_thread", "create_channel", "update_channel",
+      "list_channels", "send_to_channel", "list_agents", "send_message", "interrupt_agent"];
+    for (const runtime of [{ cli: false }, { cli: true }, { remote: true }]) {
+      const names = runTools({ connectors: [], policy, initiator: "person", hasLease: true, channelTask: true, ...runtime })
+        .registry.map(({ name }) => name);
+      expect(names.filter((name) => hidden.includes(name))).toEqual([]);
+      expect(names).toContain("channel_reply");
+    }
+    const own = runTools({ connectors: [], policy, initiator: "person", hasLease: true, channelTask: false, cli: true }).registry.map(({ name }) => name);
+    expect(own).toEqual(expect.arrayContaining(["task_create", "rename_thread", "create_channel", "list_agents"]));
+  });
+
   test("new channel assignments require between one and twenty UUID source messages", () => {
     const schema = toolRegistry.find(({ name }) => name === "channel_assign")!.inputSchema;
     const args = schema.parse(SAMPLE_INPUT.channel_assign);

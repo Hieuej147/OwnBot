@@ -24,7 +24,6 @@ import {
   MESSAGING_MEMORY_TOOLS,
   RECALL_MEMORY_TOOL,
   SEND_BOT_MESSAGE_TOOL,
-  SEND_TO_CHANNEL_TOOL,
   TOOL_DESCRIBE,
   type InitiatorKind,
   isConnectorToolName,
@@ -63,6 +62,7 @@ export { ToolCallError, createComposioToolListing, logComposioFailure, createMcp
  */
 // `channelTask` undefined: the registry was already chosen for the run (runTools), so it is kept.
 const PRIVATE_MESSAGING_TOOLS = [SEND_BOT_MESSAGE_TOOL, LIST_BOT_PEERS_TOOL, INTERRUPT_AGENT_TOOL];
+const RENAME_THREAD_TOOL = "rename_thread";
 type RuntimeToolContext = {
   initiator: InitiatorKind;
   userComputer?: ToolCallContext["userComputer"];
@@ -85,8 +85,10 @@ function runtimeRegistry(registry: ToolRegistry, { initiator, hasLease, channelT
   const outside: readonly string[] = [
     ...(visual && (cli || remote) ? [] : A2UI_TOOLS),
     ...(visual && (cli || remote) ? [] : [HTML_RENDER_TOOL]),
+    // A group request already runs in the background and posts its answer: a task it started would
+    // have nowhere to report, its thread is hidden, and groups are managed from a bot's own chat.
     ...(channelTask === undefined ? [] : channelTask
-      ? cli || remote ? [SEND_TO_CHANNEL_TOOL, SEND_BOT_MESSAGE_TOOL, ...(cli ? [INTERRUPT_AGENT_TOOL] : [])] : [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS]
+      ? [...CHANNEL_HANDOFF_TOOLS, ...PRIVATE_MESSAGING_TOOLS, ...TASK_TOOLS, RENAME_THREAD_TOOL]
       : CHANNEL_TOOLS),
     // Group work reads its history with channel_history, and an outside sender must not read the
     // bot's private chats: both keep the history tools out of the catalog.
