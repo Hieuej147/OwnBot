@@ -38,7 +38,7 @@ Run `createdb` once with a fresh Postgres volume. The Compose service initialize
 
 Open the URL Vite prints. Check readiness with `curl -fsS http://localhost:3000/health` if the client cannot load. The template enables single-user mode and leaves computers off. Add a [remote AG-UI agent](remote-agents.md) or enable [local computers](../apps/supervisor/README.md#local-development) for CLI bots.
 
-To try owner-shared provider access, set `MODEL_GATEWAY_ENABLED=true` and a `MODEL_GATEWAY_KEY` of at least 32 random bytes in `.env`, and run `pnpm dev:all` or add `--filter @ownbot/model-gateway` to the command above. Development services meet the gateway at `.dev/model-gateway/gateway.sock` in the checkout unless `MODEL_GATEWAY_SOCKET` is set.
+To try owner-shared provider access, set `MODEL_GATEWAY_ENABLED=true` and a `MODEL_GATEWAY_KEY` of at least 32 random bytes in `.env`, and run `pnpm dev:all` or add `--filter @ownbot/model-gateway` to the command above. Development services meet the gateway at `.dev/model-gateway/gateway.sock` in the checkout unless `MODEL_GATEWAY_SOCKET` is set. To try personal gateway sign-in, also set `MODEL_GATEWAY_ACCOUNT_STORE_KEY` to 32 random bytes in hex that differ from `MODEL_GATEWAY_KEY`, and `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN=true` for the Claude token paste. The development gateway keeps the encrypted sign-ins in `.dev/model-gateway-accounts`.
 
 The API and worker need matching database, artifact, and integration settings. Exported values take precedence over `.env`. See [Configuration](configuration.md).
 
