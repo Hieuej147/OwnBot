@@ -1,10 +1,11 @@
-import { CODEX_CONFIG_FLAGS, CliSessionMissingError, MCP_TOOL_PREFIX, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderUsage } from "@ownbot/adapter-kit";
+import { CODEX_CONFIG_FLAGS, CliSessionMissingError, MCP_TOOL_PREFIX, OWNBOT_TOOL_NAMESPACES, ProviderTurnError, contextCompacted, contextUsage, ownBotToolNamespace, providerPlan, type ProviderEvent, type ProviderSessionFactory, type ProviderToolResult, type ProviderUsage } from "@ownbot/adapter-kit";
 import { createHash } from "node:crypto";
 import { isOwnBotMcpTool } from "../provider-mcp.ts";
 import { RpcError, rpcPeer } from "./json-rpc.ts";
 import { eventQueue, permissionAnswers } from "./queue.ts";
 
 type Params = Record<string, unknown> & { threadId?: string };
+type CodexEvent = ProviderEvent | { type: "dynamic-tool"; dispatch(): void };
 type Item = {
   type?: string;
   id?: string;
@@ -100,7 +101,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
     "-c", "features.hooks=false", "-c", "features.plugins=false", "-c", "features.apps=false",
     "app-server",
   ], start.signal);
-  let events = eventQueue<ProviderEvent>();
+  let events = eventQueue<CodexEvent>();
+  const pendingTools = new Set<() => void>();
   const items = new Map<string, Item>();
   const nativeRequests = new Map<string, string[]>();
   const active = new Set<string>();
@@ -152,10 +154,22 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         return { decision: allowed ? "accept" : "decline" };
       }
       if (method === "item/tool/call") {
+        if (operation !== "auto" || (runningTurn && typeof params.turnId === "string" && params.turnId !== runningTurn)) {
+          throw new RpcError(-32602, "unknown turn");
+        }
         const tool = dynamicTool(params.namespace, params.tool);
         if (!tool) throw new RpcError(-32602, "unknown dynamic tool");
         const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments as Record<string, unknown> : {};
-        const outcome = await start.tools.call(tool.name, args);
+        // Dispatch after earlier text notifications have reached the consumer. The provider can
+        // keep streaming while the tool runs, so only the RPC response waits for its result.
+        const outcome = await new Promise<ProviderToolResult>((resolve, reject) => {
+          const cancel = () => reject(new RpcError(-32602, "turn ended"));
+          pendingTools.add(cancel);
+          events.push({ type: "dynamic-tool", dispatch: () => {
+            pendingTools.delete(cancel);
+            Promise.resolve().then(() => start.tools.call(tool.name, args)).then(resolve, reject);
+          } });
+        });
         return { contentItems: [
           { type: "inputText", text: outcome.text },
           ...(outcome.image ? [{ type: "inputImage", imageUrl: `data:${outcome.image.mimeType};base64,${outcome.image.data}` }] : []),
@@ -198,6 +212,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
           }
         } else if (item.type === "reasoning") {
           events.push({ type: method === "item/started" ? "reasoning-start" : "reasoning-end" });
+        } else if (item.type === "agentMessage") {
+          if (method === "item/completed" && typeof item.id === "string") events.push({ type: "text-end", itemId: item.id });
         } else if (method === "item/started") {
           items.set(item.id, item);
           if (operation === "auto" && item.type === "dynamicToolCall") {
@@ -242,7 +258,8 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         }
       } else if (method === "item/agentMessage/delta") {
         reasoningPart = undefined;
-        events.push({ type: "text", delta: String(params.delta ?? "") });
+        const itemId = typeof params.itemId === "string" && params.itemId ? params.itemId : undefined;
+        events.push({ type: "text", delta: String(params.delta ?? ""), ...(itemId ? { itemId } : {}) });
       } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
         // Each summary part starts with its own heading. Separate parts so the headings stay apart.
         const part = `${String(params.itemId ?? "")}:${String(params.summaryIndex ?? params.contentIndex ?? "")}`;
@@ -341,7 +358,7 @@ export const codexSession: ProviderSessionFactory = async (start) => {
 
   async function* run(signal: AbortSignal, text?: string): AsyncGenerator<ProviderEvent> {
     signal.throwIfAborted();
-    events = eventQueue<ProviderEvent>();
+    events = eventQueue<CodexEvent>();
     operation = text === undefined ? "manual" : "auto";
     compactionItems.clear();
     legacyCompaction = false;
@@ -370,8 +387,13 @@ export const codexSession: ProviderSessionFactory = async (start) => {
         })).turn.id;
         interrupt();
       }
-      yield* events.drain();
+      for await (const event of events.drain()) {
+        if (event.type === "dynamic-tool") event.dispatch();
+        else yield event;
+      }
     } finally {
+      for (const cancel of pendingTools) cancel();
+      pendingTools.clear();
       operation = undefined;
       runningTurn = undefined;
       interrupt = undefined;

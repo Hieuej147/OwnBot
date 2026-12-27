@@ -219,6 +219,65 @@ test("a tool call that arrives while text is being written keeps the text in ord
 });
 
 test.each([
+  { provider: "codex", name: "ui_show", args: { help: true }, itemId: "answer" },
+  { provider: "codex", name: "get_current_time", args: {}, itemId: "answer" },
+  { provider: "claude", name: "tool_call", args: { id: "ownbot.ui_show", arguments: { help: true } }, itemId: undefined },
+] as const)("$provider keeps a sentence whole across $name and in stored replay", async ({ provider, name, args, itemId }) => {
+  let releaseTool!: () => void;
+  const toolReleased = new Promise<void>((resolve) => { releaseTool = resolve; });
+  let startTool!: () => void;
+  const toolStarted = new Promise<void>((resolve) => { startTool = resolve; });
+  const frames: BaseEvent[] = [];
+  const runtime = createCliRuntime({
+    provider,
+    start: async ({ tools }) => ({
+      async *turn(): AsyncGenerator<ProviderEvent> {
+        yield { type: "text", itemId, delta: "I will illus" };
+        const call = tools.call(name, args);
+        await toolStarted;
+        yield { type: "text", itemId, delta: "trate the flow. " };
+        releaseTool();
+        await call;
+        if (itemId) {
+          yield { type: "text-end", itemId };
+          yield { type: "text", itemId: "next", delta: "Separately." };
+          yield { type: "text-end", itemId: "next" };
+        }
+        yield { type: "done" };
+      },
+      answerPermission: vi.fn(), close: async () => {},
+    }),
+  });
+  await runtime.run({
+    threadId: "thread", runId: "run", messages: [],
+    tools: { tools: [{ name, description: name, inputSchema: z.object({}), execute: async () => {
+      startTool();
+      await toolReleased;
+      return { ok: true };
+    } }], refuseUnknownTool: vi.fn(), runApproved: vi.fn() } as unknown as GovernedToolSet,
+    cli: { permission: vi.fn(), observe: vi.fn(), ask: vi.fn(), approve: vi.fn(), launch: vi.fn(), rememberUiArguments: vi.fn() },
+  }, async (frame) => { frames.push(frame); });
+
+  // The tool's durable boundary frames put the two text deltas in separate write batches.
+  const stored = frames.map((frame, index) => ({
+    seq: index + 1, type: frame.type, payload: frame, runId: "run", createdAt: new Date(0),
+  }));
+  expect(stored.map(({ type }) => type)).toEqual([
+    EventType.TEXT_MESSAGE_START, EventType.TEXT_MESSAGE_CONTENT,
+    EventType.TOOL_CALL_START, EventType.TOOL_CALL_ARGS, EventType.TOOL_CALL_END,
+    EventType.TEXT_MESSAGE_CONTENT, EventType.TOOL_CALL_RESULT, EventType.TEXT_MESSAGE_END,
+    ...(itemId ? [EventType.TEXT_MESSAGE_START, EventType.TEXT_MESSAGE_CONTENT, EventType.TEXT_MESSAGE_END] : []),
+    EventType.RUN_FINISHED,
+  ]);
+  const messages = projectMessages(stored);
+  const [answer, toolAnchor, toolResult, next] = messages;
+  expect(answer).toMatchObject({ role: "assistant", text: "I will illustrate the flow. " });
+  expect(toolAnchor?.toolCalls).toEqual([expect.objectContaining({ id: toolResult?.toolCallId, function: expect.objectContaining({ name }) })]);
+  expect(toolResult).toMatchObject({ role: "tool", toolContent: '{"ok":true}' });
+  if (itemId) expect(next).toMatchObject({ role: "assistant", text: "Separately." });
+});
+
+test.each([
   { answer: "done_by_person", isError: false, message: "The person did this themselves" },
   { answer: null, isError: true, message: "The person chose not to do this" },
 ] as const)("a built-in CLI hand-off reports the person's answer ($answer)", async ({ answer, isError, message }) => {

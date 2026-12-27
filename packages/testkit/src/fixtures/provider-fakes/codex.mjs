@@ -50,6 +50,8 @@ export function fakeCodexAppServer(send, log) {
     send({ method: "item/reasoning/summaryTextDelta", params: { ...scope, itemId: "r1", delta: "planning", summaryIndex: 0 } });
     item("item/completed", { type: "reasoning", id: "r1", summary: ["planning"], content: [] });
     send({ method: "item/agentMessage/delta", params: { ...scope, itemId: "m1", delta: `You said ${params.input[0].text}. ` } });
+    // This message completes before the command starts; cli-runtime tests cover a tool that starts mid-text.
+    item("item/completed", { type: "agentMessage", id: "m1", text: `You said ${params.input[0].text}. ` });
     item("item/started", { type: "commandExecution", id: "c1", status: "inProgress" });
     const command = await ask("item/commandExecution/requestApproval", { ...scope, itemId: "c1", command: "printf ok", cwd: "/workspace", startedAtMs: 0 });
     const commandItem = { type: "commandExecution", id: "c1", status: command.decision === "accept" ? "completed" : "declined", aggregatedOutput: command.decision === "accept" ? "ok\0" : null };

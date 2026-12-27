@@ -39,6 +39,26 @@ describe("foldResumeEvents", () => {
     expect(result.status).toEqual({ type: "complete", reason: "unknown" });
   });
 
+  test.each(["I will ", ""])("keeps open text before a tool when replaying a run (%j)", (prefix) => {
+    const result = foldResumeEvents([
+      { type: EventType.TEXT_MESSAGE_START, messageId: "answer", role: "assistant" },
+      ...(prefix ? [{ type: EventType.TEXT_MESSAGE_CONTENT, messageId: "answer", delta: prefix }] : []),
+      { type: EventType.TOOL_CALL_START, toolCallId: "call-1", toolCallName: "lookup", parentMessageId: "anchor" },
+      { type: EventType.TOOL_CALL_END, toolCallId: "call-1" },
+      { type: EventType.TOOL_CALL_RESULT, messageId: "tool-1", toolCallId: "call-1", content: "sunny" },
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "answer", delta: "check the weather." },
+      { type: EventType.TEXT_MESSAGE_END, messageId: "answer" },
+      { type: EventType.TEXT_MESSAGE_START, messageId: "next", role: "assistant" },
+      { type: EventType.TEXT_MESSAGE_CONTENT, messageId: "next", delta: "A new message." },
+      { type: EventType.TEXT_MESSAGE_END, messageId: "next" },
+    ] as BaseEvent[]);
+    expect(result.content).toMatchObject([
+      { type: "text", text: `${prefix}check the weather.` },
+      { type: "tool-call", toolCallId: "call-1", result: "sunny" },
+      { type: "text", text: "A new message." },
+    ]);
+  });
+
   test("marks a cancelled run incomplete and cancelled", () => {
     expect(foldResumeEvents([{ type: EventType.RUN_ERROR, threadId: "thread-1", runId: "run-1", code: "cancelled", message: "Cancelled" } as BaseEvent]).status)
       .toEqual({ type: "incomplete", reason: "cancelled" });

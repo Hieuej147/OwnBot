@@ -52,7 +52,9 @@ export class ProviderTurnError extends Error {
 
 export type ProviderEvent =
   | ({ type: "retrying" } & ProviderRetry)
-  | { type: "text" | "reasoning"; delta: string }
+  | { type: "text"; delta: string; itemId?: string }
+  | { type: "text-end"; itemId: string }
+  | { type: "reasoning"; delta: string }
   | { type: "tool-arguments"; callKey: string; tool: string; delta: string; discarded?: true }
   | { type: "reasoning-start" | "reasoning-end" }
   | { type: "permission"; request: ProviderPermission }

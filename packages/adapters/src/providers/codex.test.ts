@@ -62,6 +62,28 @@ test("Codex retries only the running turn and tolerates missing or malformed fie
   expect(events.slice(1)).toEqual([{ type: "retrying" }, { type: "text", delta: "Hello back" }, { type: "done" }]);
 });
 
+test("Codex dispatches a dynamic tool after earlier text deltas reach the consumer", async () => {
+  const scope = { threadId: "thread", turnId: "turn" };
+  const { run, events, call } = await openCodex((send) => {
+    send({ method: "item/agentMessage/delta", params: { ...scope, itemId: "answer", delta: "I will " } });
+    send({ id: "call-1", method: "item/tool/call", params: { ...scope, namespace: "ownbot", tool: "remember", arguments: {} } });
+    send({ method: "item/agentMessage/delta", params: { ...scope, itemId: "answer", delta: "continue." } });
+    send({ method: "item/completed", params: { ...scope, item: { type: "agentMessage", id: "answer" } } });
+  }, [{ name: "remember", description: "Remember", inputSchema: { type: "object" } }]);
+  let seen: ProviderEvent[] = [];
+  call.mockImplementationOnce(async () => {
+    seen = events.slice(1);
+    return { text: "Done", error: false };
+  });
+  await run();
+  expect(seen).toEqual([{ type: "text", itemId: "answer", delta: "I will " }]);
+  expect(events.slice(2)).toEqual([
+    { type: "text", itemId: "answer", delta: "continue." },
+    { type: "text-end", itemId: "answer" },
+    { type: "done" },
+  ]);
+});
+
 test.each([
   ["usageLimitExceeded", "limit", false],
   ["rateLimitExceeded", "rateLimit", true],
