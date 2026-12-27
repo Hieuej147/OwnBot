@@ -1,4 +1,4 @@
-import { OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, type MemberWebVisit, ownerProviderTerms, PROVIDER_NAMES, mayManageHostRole, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person } from "@ownbot/contracts";
+import { OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerSubscriptionProviderSchema, type MemberWebVisit, ownerProviderTerms, PROVIDER_NAMES, mayManageHostRole, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person } from "@ownbot/contracts";
 import { useEffect, useState } from "react";
 import { Alert, Share, Text, View } from "react-native";
 import { useAction } from "../../lib/api/use-action";
@@ -150,7 +150,8 @@ function Invitations({ inviting, close }: { inviting: boolean; close: () => void
 }
 
 function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvider; grant?: OwnerProviderUsage; save(body?: import("@ownbot/contracts").OwnerProviderGrantBody): void }) {
-  const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? "owner_subscription");
+  const subscription = OwnerSubscriptionProviderSchema.safeParse(provider).success;
+  const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? (subscription ? "owner_subscription" : "owner_api_key"));
   const [daily, setDaily] = useState(String(grant?.dailyRunLimit ?? ""));
   const [concurrent, setConcurrent] = useState(String(grant?.concurrentRunLimit ?? ""));
   const submit = () => {
@@ -164,10 +165,10 @@ function ProviderGrant({ provider, grant, save }: { provider: OwnerGatewayProvid
     ]);
   };
   return <View className="gap-2 px-3">
-    <SelectField label="Credential" value={mode} options={[
+    {subscription ? <SelectField label="Credential" value={mode} options={[
       { value: "owner_subscription", label: "My provider sign-in" },
       { value: "owner_api_key", label: "My API key" },
-    ]} onChange={setMode} />
+    ]} onChange={setMode} /> : <Text className="text-sm text-muted-foreground">My API key</Text>}
     <TextField label="Daily run limit (1–10,000)" placeholder="Unlimited" value={daily} onChangeText={setDaily} keyboardType="number-pad" />
     <TextField label="Concurrent run limit (1–100)" placeholder="Unlimited" value={concurrent} onChangeText={setConcurrent} keyboardType="number-pad" />
     <Button label={grant ? "Update provider access" : "Grant provider access"} onPress={submit} />

@@ -223,6 +223,8 @@ Read `GET /api/me/providers/:provider/models` for the personal account's model c
 
 With the model gateway enabled, `GET /api/admin/people` includes `ownerProviders` for the owner. The owner can set access with `PUT /api/admin/people/:personId/owner-providers/:provider` using `OwnerProviderGrantBodySchema`, or revoke it with `DELETE` on the same path. Both operations return 204. `GET /api/me/providers` reports the member's access mode and `ownerUsage` when granted. Usage includes the daily and concurrent run counts, optional limits, and the daily reset time.
 
+Copilot and Antigravity owner grants accept `owner_api_key`. Their Team-key access uses the existing shared-provider settings and quota endpoints.
+
 The owner reads or sets the default member Web access permission with `GET` or `PUT /api/admin/host/member-web-access`. For one member, use `GET` or `PUT /api/admin/people/:personId/web-access`. The setting shape is `{ allowed: boolean }` and writes return 204. A global write replaces per-member settings. The owner reads recent host and time records with `GET /api/admin/people/:personId/web-visits`. A granted member uses `PATCH /api/bots/:botId/sandbox/egress` with `{ webAccess: boolean }` for their own bot. The sandbox egress response includes `maySetWebAccess` for private member bots.
 
 

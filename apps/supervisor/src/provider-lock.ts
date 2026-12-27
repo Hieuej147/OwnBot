@@ -284,7 +284,7 @@ export const PROVIDER_RELEASES: readonly ProviderRelease[] = [
     signedInFile: `${PROVIDER_HOME}/antigravity-acp/antigravity-oauth-token`,
     // Antigravity 1.5.4 loads its plan and models from daily-cloudcode-pa (its logs: "Request rejected by proxy").
     hosts: ["accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com"],
-    home: [`GEMINI_HOME=${PROVIDER_HOME}`, "WSL_DISTRO_NAME=OwnBot"],
+    home: [`GEMINI_HOME=${PROVIDER_HOME}`, "WSL_DISTRO_NAME=OwnBot", "AGY_CLI_DISABLE_AUTO_UPDATE=true"],
     key: "GEMINI_API_KEY",
   },
   // Pi signs in with a key for one of the providers it serves (NAME=value), and
@@ -359,8 +359,8 @@ export function supportsTeamLogin(release: ProviderRelease): boolean {
 
 /**
  * This release can run in a model-gateway computer: a fresh gateway state home, with the real
- * credential kept on the host. Team-key releases qualify, and so do the pinned owner-grant
- * providers, whose relay writes a placeholder sign-in into that home.
+ * credential kept on the host. Team-key releases and pinned owner-grant providers qualify,
+ * including the Copilot and Antigravity pins with their API-key-only relay configuration.
  */
 export function supportsModelGatewayComputer(release: ProviderRelease): boolean {
   if (supportsTeamLogin(release)) return true;

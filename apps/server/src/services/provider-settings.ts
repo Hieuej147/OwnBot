@@ -3,7 +3,7 @@ import {
   type Db,
 } from "@ownbot/db";
 import {
-  ModelGatewayProviderSchema, OwnerGatewayProviderSchema,
+  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema,
   PROVIDER_NAMES,
   ProviderIdSchema,
   ProviderModelsSchema,
@@ -116,7 +116,7 @@ export function createProviderSettings(
       return result.data;
     },
     async models(id: keyof typeof PROVIDER_NAMES) {
-      const provider = OwnerGatewayProviderSchema.safeParse(id);
+      const provider = OwnerSubscriptionProviderSchema.safeParse(id);
       if (modelGatewayEnabled() && provider.success) {
         const models = await listModelGatewayCatalog(provider.data).catch(() => undefined);
         if (!models) throw unavailable();

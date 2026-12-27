@@ -16,7 +16,7 @@ import { createScratchDatabase, migrationsFolder, type ScratchDatabase } from "@
 import { computerOwnerKey, createSandboxLifecycle } from "@ownbot/runner/sandbox/lifecycle.ts";
 import { asUser, createAgentHarness, postRun, readSseEvents, runBody, scriptedRuntime, signInAs, type AgentHarness } from "./harness.ts";
 
-const shareable: readonly ProviderId[] = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"];
+const shareable: readonly ProviderId[] = ["claude", "codex", "opencode", "antigravity", "copilot", "pi", "inception", "deepseek", "openrouter"];
 const memberProvidersPath = "/api/admin/member-providers";
 
 describe.skipIf(process.env.VERIFY_DATABASE !== "1")("shared host access", () => {

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 export const DEV_GATEWAY_IMAGE = "node:24.18.1-bookworm-slim@sha256:235600a8101ab264e117b1768e925532262668dc9b581ef1dd7d96ced463b8e7";
 export const DEV_GATEWAY_CONTAINER = "ownbot-dev-model-gateway";
 // Kept local because this module is also imported by the pre-install environment loader.
-const PROVIDERS = ["claude", "codex", "kimi", "mistral", "opencode", "pi", "inception", "deepseek", "openrouter"] as const;
+const PROVIDERS = ["claude", "codex", "kimi", "mistral", "copilot", "antigravity", "opencode", "pi", "inception", "deepseek", "openrouter"] as const;
 const WRITABLE_HOMES = new Set(["claude", "codex", "kimi"]);
 type Provider = typeof PROVIDERS[number];
 const CONTAINER_SOCKET_DIR = "/run/ownbot-model";

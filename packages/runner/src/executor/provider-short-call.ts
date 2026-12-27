@@ -7,7 +7,7 @@ import type { RunExecutorDeps } from "./run-executor.ts";
 import type { CompleteInput } from "./agent-runtime.ts";
 import { governedProviderLaunch } from "./cli-permissions.ts";
 import type { CliRunAccess } from "./cli-runtime.ts";
-import { OwnerGatewayProviderSchema } from "@ownbot/contracts";
+import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
 import { modelGatewayEnabled } from "./model-gateway.ts";
 import { resolveProviderAccess } from "./provider-access.ts";
 
@@ -89,7 +89,7 @@ export function createProviderShortCall(
     const account = access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: input.userId, provider }) : undefined;
     const ownSignIn = account?.state === "ready" ? account.revision : undefined;
     const modelGateway = shared ? "shared" as const
-      : access === "host" && modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(provider).success ? "auto" as const : undefined;
+      : access === "host" && modelGatewayEnabled() && OwnerSubscriptionProviderSchema.safeParse(provider).success ? "auto" as const : undefined;
     if (access !== "host" && !ownSignIn && !(shared && (input.allowSharedReview || await deps.cliOwner?.(input.userId)))) {
       throw new Error("No CLI provider is available for this short call.");
     }

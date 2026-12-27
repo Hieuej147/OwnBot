@@ -80,8 +80,8 @@ function Provider({ setting, changed, nativeTools }: {
     </View>}
     {(status === "signed_out" || (status === "ready" && setting.signInOptional && !connected)) &&
       <Button label="Connect account" testID="provider-connect" disabled={locked} onPress={() => send({ action: "connect" })} />}
-    {setting.acceptsKey && (status === "signed_out" || (setting.signInOptional && status === "ready")) &&
-      <SecretField label={setting.signInOptional ? "API key (free models work without it)" : "Or use an API key"} action="Save API key" busy={locked} onSave={(key) => send({ action: "key", key })} />}
+    {setting.acceptsKey && (status === "signed_out" || (status === "ready" && (setting.signInOptional || (owner && (id === "copilot" || id === "antigravity"))))) &&
+      <SecretField label={id === "copilot" ? "API key (OPENAI_API_KEY=value for Team or owner grants)" : setting.signInOptional ? "API key (free models work without it)" : "Or use an API key"} action="Save API key" busy={locked} onSave={(key) => send({ action: "key", key })} />}
     {connected && <Button label="Disconnect" secondary testID="provider-disconnect" disabled={locked} onPress={disconnect} />}
     <Failure text={error} />
   </>;

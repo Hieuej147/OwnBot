@@ -7,7 +7,7 @@ import { createReadStream, readFileSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import Docker from "dockerode";
 import { SANDBOX_EGRESS_PROXY_URL } from "../../../packages/contracts/src/sandbox.ts";
-import { OwnerGatewayProviderSchema } from "../../../packages/contracts/src/providers.ts";
+import { OwnerSubscriptionProviderSchema } from "../../../packages/contracts/src/providers.ts";
 import { ProviderModelsSchema } from "../../../packages/contracts/src/provider-settings.ts";
 import type { ComputerService } from "./computers.ts";
 import type { DockerEngine } from "./engine.ts";
@@ -518,7 +518,7 @@ export function createDockerProviderStorage(config: SupervisorConfig, engine: Do
     },
     async models(release) {
       // With the model gateway, owner catalogs must not start a CLI against the owner home.
-      if (process.env.MODEL_GATEWAY_ENABLED === "true" && OwnerGatewayProviderSchema.safeParse(release.id).success) {
+      if (process.env.MODEL_GATEWAY_ENABLED === "true" && OwnerSubscriptionProviderSchema.safeParse(release.id).success) {
         throw new ProviderRefusal("unavailable");
       }
       return models(release);

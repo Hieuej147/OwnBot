@@ -84,7 +84,7 @@ export function ProviderApiKey({ setting, pending, onCommand }: ConnectionProps)
       }>
         {editing && (
           <form id="provider-key-form" onSubmit={submit} className="flex flex-wrap items-center gap-2 pt-2">
-            <Input type="password" aria-label={`${name} API key`} placeholder={setting.id === "pi" ? "NAME=value" : "API key"} autoComplete="off" maxLength={4096}
+            <Input type="password" aria-label={`${name} API key`} placeholder={setting.id === "copilot" ? "OPENAI_API_KEY=value" : setting.id === "pi" ? "NAME=value" : "API key"} autoComplete="off" maxLength={4096}
               value={key} onChange={(event) => setKey(event.target.value)} className="w-60" />
             <Button type="submit" size="sm" disabled={pending || !key.trim()}>Save API key</Button>
           </form>

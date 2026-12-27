@@ -33,7 +33,7 @@ async function verifyGateway(browser: Browser, baseURL: string | undefined, prov
   const team = provider === "opencode";
   const mode = team ? "shared" : "owner_api_key";
   const route = team ? "/v1/chat/completions" : "/v1/messages";
-  const label = team ? "Team key (shared)" : "Owner-shared API key";
+  const label = team ? "Team key (shared)" : "Owner's API key";
   const databaseUrl = process.env.DATABASE_URL;
   assertE2eDatabaseUrl(databaseUrl);
   if (!baseURL) throw new Error("E2E browser origin required");

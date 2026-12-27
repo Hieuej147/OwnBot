@@ -14,7 +14,9 @@ import { createRunWorker } from "@ownbot/runner/services/run-worker.ts";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
 import { asUser, createAgentHarness, signInAs } from "./harness.ts";
 
-test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["claude", "kimi"] as const)("%s owner grants are audited, quota admission is serialized and revocation stops pending runs", async (provider) => {
+test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
+  ["claude", "owner_subscription"], ["kimi", "owner_subscription"], ["antigravity", "owner_api_key"],
+] as const)("%s %s grants are audited, quota admission is serialized and revocation stops pending runs", async (provider, mode) => {
   const previous = process.env.MODEL_GATEWAY_ENABLED;
   process.env.MODEL_GATEWAY_ENABLED = "true";
   const scratch = await createScratchDatabase();
@@ -32,9 +34,10 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["claude", "kimi"] as cons
       method, headers: { ...asUser(actor), "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    const grant = { mode: "owner_subscription", termsVersion: 1, dailyRunLimit: 1, concurrentRunLimit: null };
+    const grant = { mode, termsVersion: 1, dailyRunLimit: 1, concurrentRunLimit: null };
     expect((await request(admin, "PUT", grant)).status).toBe(403);
     expect((await request(owner, "PUT", { ...grant, termsVersion: 0 })).status).toBe(400);
+    if (mode === "owner_api_key") expect((await request(owner, "PUT", { ...grant, mode: "owner_subscription" })).status).toBe(400);
     expect((await request(owner, "PUT", grant)).status).toBe(204);
     expect(await listOwnerProviderUsage(db, member)).toEqual([expect.objectContaining({
       provider, dailyRuns: 0, activeRuns: 0, dailyRunLimit: 1,
@@ -60,7 +63,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["claude", "kimi"] as cons
       const sessionId = crypto.randomUUID();
       await db.insert(botComputerSessions).values({ id: sessionId, userId: member, botId: bot.id, runId: scope.runId,
         generation: 1, fence: 1, lane: "interactive", leaseUntil: new Date(Date.now() + 60_000), createdAt: new Date() });
-      return { ...lease, botId: bot.id, provider, mode: "owner_subscription", credentialRevision, generation: 1, computerFence: 1, sessionId };
+      return { ...lease, botId: bot.id, provider, mode, credentialRevision, generation: 1, computerFence: 1, sessionId };
     };
     const first = await start();
     const second = await start();
@@ -279,7 +282,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("a private sign-in does not req
   }
 }, 60_000);
 
-test.skipIf(process.env.VERIFY_DATABASE !== "1")("Team key admissions share a fenced quota and become invalid when the owner disables sharing", async () => {
+test.skipIf(process.env.VERIFY_DATABASE !== "1").each(["opencode", "copilot"] as const)("%s Team key admissions share a fenced quota and become invalid when the owner disables sharing", async (provider) => {
   vi.stubEnv("MODEL_GATEWAY_ENABLED", "true");
   const scratch = await createScratchDatabase();
   const { db } = scratch.handle;
@@ -291,7 +294,6 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("Team key admissions share a fe
     await signInAs(db, owner!.id, "owner");
     await signInAs(db, member!.id, "member");
     const userId = member!.id;
-    const provider = "opencode";
     const bot = await createBot(db, { userId, name: "Team fixture", provider, memberPrivate: true });
     const setSharing = (allow: boolean) => updateHostMemberProvider(db, { actorId: owner!.id, provider, allow, termsAccepted: allow });
     const queue = async () => {

@@ -52,6 +52,31 @@ test("Codex trusts the relay CA through CODEX_CA_CERTIFICATE and gets an HTTPS b
 
 const relay = { url: "http://127.0.0.1:1234/relay", nonce: "fixture-placeholder" };
 
+test.each(["owner_api_key", "shared"] as const)("Copilot %s launches OpenAI BYOK with a loopback endpoint and a placeholder", async (mode) => {
+  const launch = await providerGatewayLaunch("copilot", mode, "/unused-fixture-home", relay);
+  expect(launch.args).toEqual(["--disable-builtin-mcps"]);
+  expect(launch.env).toMatchObject({
+    COPILOT_PROVIDER_BASE_URL: relay.url + "/v1", COPILOT_PROVIDER_TYPE: "openai",
+    COPILOT_PROVIDER_WIRE_API: "responses", COPILOT_PROVIDER_API_KEY: relay.nonce, COPILOT_MODEL: "gpt-5.4-mini",
+  });
+  expect(launch.env).not.toHaveProperty("COPILOT_GITHUB_TOKEN");
+});
+
+test.each(["owner_api_key", "shared"] as const)("Antigravity %s launches Gemini ACP with a loopback endpoint and a placeholder", async (mode) => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-gemini-relay-test-"));
+  try {
+    const launch = await providerGatewayLaunch("antigravity", mode, home, relay);
+    expect(launch.args).toEqual([]);
+    expect(launch.env).toMatchObject({ GEMINI_API_KEY: relay.nonce, GOOGLE_GEMINI_BASE_URL: relay.url });
+    expect(JSON.parse(await readFile(join(home, "antigravity-acp/settings.json"), "utf8"))).toEqual({
+      modelProvider: "gemini", auth: { type: "gemini-api-key" },
+    });
+    expect(launch.env).not.toHaveProperty("GOOGLE_APPLICATION_CREDENTIALS");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test.each(["owner_subscription", "owner_api_key"] as const)("Kimi %s launches with a loopback provider and a local placeholder", async (mode) => {
   const home = await mkdtemp(join(tmpdir(), "ownbot-kimi-relay-test-"));
   const launch = await providerGatewayLaunch("kimi", mode, home, relay);

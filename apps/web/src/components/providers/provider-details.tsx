@@ -166,7 +166,7 @@ export function ProviderDetails({ setting, owner, checksEnabled, nativeTools }: 
       {owner && <ProviderNativeTools id={id} mode={nativeTools ?? defaultProviderNativeToolMode(id)} />}
       {PROVIDER_NATIVE_APPROVALS[id] !== "enforced" && <p className="text-sm text-muted-foreground">{CLI_APPROVAL_LIMIT}</p>}
       {installed && <ProviderConnection setting={setting} pending={pending} onCommand={onCommand} />}
-      {acceptsKey && (status === "signed_out" || (signInOptional && ready)) && (
+      {acceptsKey && (status === "signed_out" || (ready && (signInOptional || (owner && (id === "copilot" || id === "antigravity"))))) && (
         <ProviderApiKey setting={setting} pending={pending} onCommand={onCommand} />
       )}
       {(status === "not_installed" || setting.version) && <ProviderRuntime setting={setting} pendingAction={pendingAction} onCommand={onCommand} owner={owner} checksEnabled={checksEnabled} />}

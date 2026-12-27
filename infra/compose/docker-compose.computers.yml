@@ -84,6 +84,8 @@ services:
       - codex_owner_credentials:/credentials/codex
       - kimi_owner_credentials:/credentials/kimi
       - mistral_owner_credentials:/credentials/mistral:ro
+      - copilot_owner_credentials:/credentials/copilot:ro
+      - antigravity_owner_credentials:/credentials/antigravity:ro
       - opencode_owner_credentials:/credentials/opencode:ro
       - pi_owner_credentials:/credentials/pi:ro
       - inception_owner_credentials:/credentials/inception:ro
@@ -144,6 +146,18 @@ volumes:
     labels:
       ownbot.deployment: production
       ownbot.provider: mistral
+      ownbot.provider-volume: home
+  copilot_owner_credentials:
+    name: ownbot-production-provider-home-copilot
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: copilot
+      ownbot.provider-volume: home
+  antigravity_owner_credentials:
+    name: ownbot-production-provider-home-antigravity
+    labels:
+      ownbot.deployment: production
+      ownbot.provider: antigravity
       ownbot.provider-volume: home
   opencode_owner_credentials:
     name: ownbot-production-provider-home-opencode

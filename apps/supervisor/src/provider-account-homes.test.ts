@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { SHARED_CLI_PROVIDERS } from "../../../packages/contracts/src/providers.ts";
 import { CODEX_KEY_FLAGS } from "../../../packages/contracts/src/sandbox.ts";
-import { inspectProviderRelease, PROVIDER_HOME, supportsTeamLogin } from "./provider-lock.ts";
+import { inspectProviderRelease, PROVIDER_HOME, supportsModelGatewayComputer, supportsTeamLogin } from "./provider-lock.ts";
 
 function release(id: string) {
   const found = inspectProviderRelease(id);
@@ -34,8 +34,12 @@ describe("saved CLI accounts", () => {
 });
 
 describe("providers shared with members", () => {
-  test.each(SHARED_CLI_PROVIDERS)("%s runs on a team computer with only the owner's saved key", (id) => {
-    expect(supportsTeamLogin(release(id))).toBe(true);
+  test.each(SHARED_CLI_PROVIDERS)("%s supports Team keys through a model-gateway computer", (id) => {
+    expect(supportsModelGatewayComputer(release(id))).toBe(true);
+  });
+
+  test.each(["copilot", "antigravity"])("%s requires the gateway to use a Team key", (id) => {
+    expect(supportsTeamLogin(release(id))).toBe(false);
   });
 
   test("Codex reads the saved key through the provider its key flags select", () => {

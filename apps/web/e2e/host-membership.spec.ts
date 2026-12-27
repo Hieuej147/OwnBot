@@ -107,8 +107,8 @@ test("an invited member signs in and sees only the granted bot", async ({ browse
 
     await test.step("The owner controls the Team keys available to members", async () => {
       const section = owner.getByRole("region", { name: "Team keys for members" });
-      const names = ["Claude Code", "Codex", "OpenCode", "Pi", "Inception", "DeepSeek", "OpenRouter"];
-      const ids = ["claude", "codex", "opencode", "pi", "inception", "deepseek", "openrouter"];
+      const names = ["Claude Code", "Codex", "OpenCode", "Gemini (Antigravity)", "GitHub Copilot", "Pi", "Inception", "DeepSeek", "OpenRouter"];
+      const ids = ["claude", "codex", "opencode", "antigravity", "copilot", "pi", "inception", "deepseek", "openrouter"];
       const terms = section.getByRole("switch", { name: "Acknowledge provider terms" });
       const toggles = names.map((name) => section.getByRole("switch", { name, exact: true }));
       const catalog = async () => member.evaluate(async () => {

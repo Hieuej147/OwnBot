@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { CODEX_KEY_FLAGS, OPENCODE_GO_KEY, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, type AgentModelReply, type AgentStdioOutput } from "../../../packages/contracts/src/sandbox.ts";
-import { CODEX_GATEWAY_ACCOUNT_ID as account, INCEPTION_MODELS, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
+import { ANTIGRAVITY_ACP_DATA_DIR, CODEX_GATEWAY_ACCOUNT_ID as account, COPILOT_GATEWAY_MODEL, INCEPTION_MODELS, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const fakeAccess = [encode({ alg: "none", typ: "JWT" }), encode({
@@ -155,6 +155,22 @@ export async function providerGatewayLaunch(
     return { args: [], env: {
       ...noProxy, ANTHROPIC_BASE_URL: relay.url, ANTHROPIC_AUTH_TOKEN: relay.nonce,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    } };
+  }
+  if (profile === "copilot" || profile === "antigravity") {
+    if (mode === "owner_subscription") throw new Error("Invalid model relay profile");
+    if (profile === "copilot") {
+      return { args: ["--disable-builtin-mcps"], env: {
+        ...noProxy, COPILOT_OFFLINE: "true", COPILOT_PROVIDER_TYPE: "openai", COPILOT_PROVIDER_WIRE_API: "responses",
+        COPILOT_PROVIDER_BASE_URL: relay.url + "/v1", COPILOT_PROVIDER_API_KEY: relay.nonce, COPILOT_MODEL: COPILOT_GATEWAY_MODEL,
+      } };
+    }
+    const directory = join(home, ANTIGRAVITY_ACP_DATA_DIR);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    // ACP selects the Gemini API credential from this profile, using the key from its environment.
+    await writeHomeFile(directory, "settings.json", JSON.stringify({ modelProvider: "gemini", auth: { type: "gemini-api-key" } }));
+    return { args: [], env: {
+      ...noProxy, GEMINI_API_KEY: relay.nonce, GOOGLE_GEMINI_BASE_URL: relay.url,
     } };
   }
   if (profile === "mistral" && mode !== "shared") {

@@ -5,11 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { expect, test } from "vitest";
-import { DockerSandboxProvider } from "@ownbot/adapters";
+import { DockerSandboxProvider, PROVIDER_SESSIONS } from "@ownbot/adapters";
 import type { ActionPermit, ProviderEvent, SandboxContext } from "@ownbot/adapter-kit";
-import { claudeSession } from "../../adapters/src/providers/claude.ts";
-import { acpSession } from "../../adapters/src/providers/acp.ts";
-import { ACP_PROVIDER_ARGS, KIMI_GATEWAY_MODEL } from "@ownbot/contracts";
+import { COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL } from "@ownbot/contracts";
 import { openModelGateway } from "@ownbot/runner/executor/model-gateway.ts";
 import { openProviderProcess } from "@ownbot/runner/executor/provider-process.ts";
 import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
@@ -68,6 +66,8 @@ const fixtureCases = [
   { profile: "claude", mode: "owner_subscription", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
   { profile: "claude", mode: "shared", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
   { profile: "kimi", mode: "owner_subscription", version: "1.52.0", sourceVolume: process.env.SANDBOX_TEST_KIMI_RUNTIME_VOLUME ?? "" },
+  { profile: "copilot", mode: "owner_api_key", version: "1.0.105", sourceVolume: process.env.SANDBOX_TEST_COPILOT_RUNTIME_VOLUME ?? "" },
+  { profile: "antigravity", mode: "owner_api_key", version: "1.5.4", sourceVolume: process.env.SANDBOX_TEST_ANTIGRAVITY_RUNTIME_VOLUME ?? "" },
 ] as const;
 for (const fixture of fixtureCases) {
   test.skipIf(!enable || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(fixture.sourceVolume))(
@@ -77,11 +77,39 @@ for (const fixture of fixtureCases) {
   );
 }
 
+const fixtureText = "Gateway fixture completed";
+const geminiModel = "gemini-3.5-flash";
+
+function copilotReply() {
+  const part = { type: "output_text", text: fixtureText, annotations: [] };
+  const item = { id: "msg_gateway_fixture", type: "message", role: "assistant", status: "completed", content: [part] };
+  const response = {
+    id: "resp_gateway_fixture", object: "response", created_at: 1, model: COPILOT_GATEWAY_MODEL, status: "in_progress", output: [],
+  };
+  const textPosition = { item_id: item.id, output_index: 0, content_index: 0 };
+  const events = [
+    { type: "response.created", response },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+    { type: "response.content_part.added", ...textPosition, part: { ...part, text: "" } },
+    { type: "response.output_text.delta", ...textPosition, delta: fixtureText },
+    { type: "response.output_text.done", ...textPosition, text: fixtureText },
+    { type: "response.content_part.done", ...textPosition, part },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { ...response, output: [item], status: "completed",
+      usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 } } },
+  ];
+  return new Response(events.map((event, sequence_number) =>
+    `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
 async function checkCredentialIsolation({ profile, mode, version, sourceVolume }: (typeof fixtureCases)[number]) {
   const team = mode === "shared";
   const kimi = profile === "kimi";
-  const marker = "fixture-team-api-key";
-  const credentialFile = team ? ".ownbot-api-key" : kimi ? ".kimi/credentials/kimi-code.json" : ".credentials.json";
+  const ownerApiKey = mode === "owner_api_key";
+  const marker = `fixture-${profile}-api-key`;
+  const credentialFile = team || ownerApiKey ? ".ownbot-api-key" : kimi ? ".kimi/credentials/kimi-code.json" : ".credentials.json";
   const deployment = "model" + Date.now().toString(36);
   const memberRuntime = dockerTestRuntime();
   const config = {
@@ -96,7 +124,7 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
   const threadId = crypto.randomUUID();
   const owner = crypto.randomUUID();
   const credential = { claudeAiOauth: { accessToken: "fixture-owner-access", refreshToken: "fixture-owner-refresh", expiresAt: Date.now() + 3_600_000 } };
-  const contents = team ? marker : JSON.stringify(kimi ? {
+  const contents = profile === "copilot" ? `OPENAI_API_KEY=${marker}` : team || ownerApiKey ? marker : JSON.stringify(kimi ? {
     access_token: credential.claudeAiOauth.accessToken, refresh_token: credential.claudeAiOauth.refreshToken,
     expires_at: credential.claudeAiOauth.expiresAt / 1000,
   } : credential);
@@ -115,6 +143,36 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
     authorize: async (scope) => scope.userId === userId && scope.botId === botId && scope.runId === runId && scope.generation === 1,
     fetchUpstream: async (url, init) => {
       const headers = new Headers(init?.headers);
+      const target = new URL(String(url));
+      if (profile === "copilot") {
+        expect(target.origin).toBe("https://api.openai.com");
+        expect(headers.get("authorization")).toBe("Bearer " + marker);
+        if (init?.method === "GET") {
+          expect(target.pathname).toBe("/v1/models");
+          return Response.json({ object: "list", data: [{ object: "model", id: COPILOT_GATEWAY_MODEL, created: 1, owned_by: "openai" }] });
+        }
+        expect(target.pathname).toBe("/v1/responses");
+        scanForCredentials(names.container, [marker]);
+        return copilotReply();
+      }
+      if (profile === "antigravity") {
+        expect(target.origin).toBe("https://generativelanguage.googleapis.com");
+        expect(target.searchParams.has("key")).toBe(false);
+        expect(headers.get("x-goog-api-key")).toBe(marker);
+        if (init?.method === "GET") {
+          expect(target.pathname).toBe("/v1beta/models");
+          return Response.json({ models: [{ name: `models/${geminiModel}`, displayName: "Gemini 3.5 Flash",
+            inputTokenLimit: 1_048_576, outputTokenLimit: 65_536, supportedGenerationMethods: ["generateContent"] }] });
+        }
+        expect(target.pathname).toMatch(/^\/v1beta\/models\/[\w.-]+:(generateContent|streamGenerateContent)$/);
+        scanForCredentials(names.container, [marker]);
+        const reply = { candidates: [{ content: { role: "model", parts: [{ text: fixtureText }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } };
+        if (target.searchParams.get("alt") === "sse") {
+          return new Response(`data: ${JSON.stringify(reply)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+        }
+        return Response.json(target.pathname.endsWith(":streamGenerateContent") ? [reply] : reply);
+      }
       if (kimi) {
         expect(String(url)).toBe("https://api.kimi.com/coding/v1/chat/completions");
         expect(headers.get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
@@ -125,7 +183,7 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
         };
         return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
       }
-      expect(new URL(String(url)).pathname).toBe("/v1/messages");
+      expect(target.pathname).toBe("/v1/messages");
       if (team) {
         expect(headers.get("x-api-key")).toBe(marker);
         scanForCredentials(names.container, [marker]);
@@ -204,9 +262,10 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
     const inference = await openModelGateway(profile, mode, {
       botId, userId, threadId, runId, generation: 1, computerFence: 1, owner, fence: 1, sessionId: crypto.randomUUID(),
     }, signal);
-    const openSession = kimi ? acpSession(ACP_PROVIDER_ARGS.kimi, { cumulativeToolArguments: true }) : claudeSession;
+    const openSession = PROVIDER_SESSIONS[profile]!;
+    const models = { claude: "claude-sonnet-4-6", kimi: KIMI_GATEWAY_MODEL, copilot: COPILOT_GATEWAY_MODEL, antigravity: geminiModel };
     const session = await openSession({
-      model: kimi ? KIMI_GATEWAY_MODEL : "claude-sonnet-4-6", signal,
+      model: models[profile], signal,
       tools: { list: [], call: async () => ({ text: "", error: true }),
         mcp: { token: "fixture-mcp", request: async () => new Response(null, { status: 404 }) } },
       launch: async (args) => {
@@ -221,8 +280,8 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
         if (event.type === "permission") await session.answerPermission(event.request.requestId, event.request.tool === "Read");
       }
     } finally { await session.close(); }
-    expect(observed.flatMap((event) => event.type === "text" ? [event.delta] : []).join("")).toContain("Gateway fixture completed");
-    if (kimi) return;
+    expect(observed.flatMap((event) => event.type === "text" ? [event.delta] : []).join("")).toContain(fixtureText);
+    if (profile !== "claude") return;
     expect(observed).toEqual(expect.arrayContaining([expect.objectContaining({ type: "permission", request: expect.objectContaining({ tool: "Read" }) })]));
     expect(JSON.parse(toolResult).messages.at(-1)?.content).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_read_fixture", is_error: true }),

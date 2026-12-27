@@ -42,7 +42,9 @@ export const SHARED_PROVIDER_ACCESS: Readonly<Record<ProviderId, SharedProviderA
   inception: { key: "Inception API key", terms: "Inception’s API terms apply to shared usage." },
   deepseek: { key: "DeepSeek API key", terms: "DeepSeek’s API terms apply to shared usage." },
   openrouter: { key: "OpenRouter API key", terms: "OpenRouter’s API terms apply to shared usage." },
-  antigravity: null, cursor: null, cline: null, kimi: null, devin: null, copilot: null,
+  antigravity: { key: "Gemini API key", terms: "Google’s Gemini API terms apply to shared Antigravity usage." },
+  copilot: { key: "OpenAI API key", terms: "GitHub Copilot and OpenAI API terms apply to shared Copilot BYOK usage." },
+  cursor: null, cline: null, kimi: null, devin: null,
   mistral: null, hermes: null, grok: null, acp: null,
   muse: null,
 };
@@ -108,7 +110,8 @@ export const ProvidersResponseSchema = z.object({
   providers: z.array(z.object({ id: ProviderIdSchema, name: z.string() })),
 });
 
-export const OwnerGatewayProviderSchema = z.enum(["claude", "codex", "kimi", "mistral"]);
+export const OwnerSubscriptionProviderSchema = z.enum(["claude", "codex", "kimi", "mistral"]);
+export const OwnerGatewayProviderSchema = z.enum([...OwnerSubscriptionProviderSchema.options, "copilot", "antigravity"]);
 export type OwnerGatewayProvider = z.infer<typeof OwnerGatewayProviderSchema>;
 export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_key"]);
 export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
@@ -148,12 +151,16 @@ export const INCEPTION_MODELS = [inceptionModel("mercury-3", "Mercury 3", 1_000_
 export const CODEX_GATEWAY_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001";
 export const KIMI_GATEWAY_MODEL = "kimi-for-coding";
 export const MISTRAL_GATEWAY_MODEL = "mistral-medium-3.5";
+export const COPILOT_GATEWAY_MODEL = "gpt-5.4-mini";
+export const ANTIGRAVITY_ACP_DATA_DIR = "antigravity-acp";
 export const OWNER_PROVIDER_TERMS_VERSION = 1;
 export function ownerProviderTerms(provider: OwnerGatewayProvider): string {
-  const company = { claude: "Anthropic", codex: "OpenAI", kimi: "Moonshot AI", mistral: "Mistral AI" }[provider];
+  const company = { claude: "Anthropic", codex: "OpenAI", kimi: "Moonshot AI", mistral: "Mistral AI", copilot: "GitHub", antigravity: "Google" }[provider];
   const acknowledgment = `I have reviewed ${company}’s terms and accept responsibility for this member’s use, charges, and any restrictions on my account.`;
   if (provider === "kimi") return acknowledgment + " Kimi restricts making an account available to others without authorization.";
   if (provider === "mistral") return acknowledgment + " Mistral's consumer terms restrict sharing accounts and credentials.";
+  if (provider === "copilot") return acknowledgment + " I accept the OpenAI API terms and charges for Copilot BYOK.";
+  if (provider === "antigravity") return acknowledgment + " I accept the Gemini API terms and charges for Antigravity.";
   return acknowledgment;
 }
 const ProviderQuota = {
@@ -196,7 +203,7 @@ export const WORKSPACE_PROVIDER_ACCESS_LABELS: Record<WorkspaceProviderAccess, s
   shared: "Team key (shared)",
   own_sign_in: "Personal account",
   owner_subscription: "Owner's subscription",
-  owner_api_key: "Owner-shared API key",
+  owner_api_key: "Owner's API key",
   unavailable: "No workspace access",
 };
 export const WorkspaceProvidersSchema = z.object({
@@ -225,5 +232,5 @@ export const ACP_PROVIDER_ARGS = {
   mistral: [],
   hermes: ["acp"],
   grok: ["--no-auto-update", "--permission-mode", "default", "agent", "stdio"],
-  antigravity: ["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp"],
+  antigravity: ["acp", "--gemini-dir=/opt/ownbot/provider-home", `--app-data-dir=${ANTIGRAVITY_ACP_DATA_DIR}`, "--disable-telemetry"],
 } as const satisfies Partial<Record<ProviderId, readonly string[]>>;

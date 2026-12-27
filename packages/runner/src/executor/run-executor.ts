@@ -150,7 +150,7 @@ import { type UsageWriter } from "./usage-recorder.ts";
 import { cliPermissions, createRunApproval, createRunQuestion } from "./cli-permissions.ts";
 import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
-import { OwnerGatewayProviderSchema } from "@ownbot/contracts";
+import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
 import { nativeToolModeForRun } from "./native-tool-mode.ts";
 import { modelGatewayEnabled } from "./model-gateway.ts";
 import { resolveProviderAccess } from "./provider-access.ts";
@@ -172,8 +172,8 @@ async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; b
   const ownerCli = access === "host";
   const account = provider && access === "own_sign_in" ? await getProviderAccount(deps.db, { userId: scope.userId, provider }) : undefined;
   const ownSignIn = account?.state === "ready" ? account.revision : undefined;
-  // The owner's own runs also go through the gateway when it is on, so it is the only token refresher.
-  const gatewayProvider = OwnerGatewayProviderSchema.safeParse(provider);
+  // Where the gateway manages the owner's subscription, it must be the only token refresher.
+  const gatewayProvider = OwnerSubscriptionProviderSchema.safeParse(provider);
   const modelGateway = access === "shared" || access === "owner_api_key" || access === "owner_subscription" ? access
     : ownerCli && gatewayProvider.success && modelGatewayEnabled() ? "auto" as const : undefined;
   return { ownerCli, ownSignIn, modelGateway };

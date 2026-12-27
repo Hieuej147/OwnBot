@@ -1,6 +1,6 @@
 import type { PersonalProviderHome } from "@ownbot/contracts";
 import { createHash } from "node:crypto";
-import { OwnerGatewayProviderSchema } from "@ownbot/contracts";
+import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
 import { modelGatewayEnabled } from "../executor/model-gateway.ts";
 import { SandboxInUseError, SandboxRequestError, SandboxUnavailableError, type ActionPermit, type AgentStdioSession, type ComputerRef, type SandboxContext, type SandboxProvider } from "@ownbot/adapter-kit";
 import { DEFAULT_EGRESS, SANDBOX_AUTHORITY_MAX_TTL_MS, SANDBOX_IDLE_MS, WORKSPACE_OPERATION_TIMEOUT_MS, WorkspaceMaintenanceResultSchema, type CommandJobStatus, type ComputerMaintenance, type ComputerProviderKind, type ComputerStopReason, type RunLease, type SandboxProfile, type WorkspaceOperation, effectiveEgressPolicy } from "@ownbot/contracts";
@@ -279,8 +279,8 @@ export function createSandboxLifecycle(options: {
       const ownerAgent = startingCli && !bot.memberPrivate && !bot.memberEdited && await options.canUseAgentProfile?.(scope.userId);
       const ownerProvider = ownerAgent ? bot.provider : undefined;
       const agentProvider = run?.agentProvider ?? ownerProvider;
-      // A member's own sign-in never goes through the gateway; owner and granted runs do, so the gateway is the only refresher.
-      const gatewayAgent = !personalHome && (run?.modelGateway || (modelGatewayEnabled() && OwnerGatewayProviderSchema.safeParse(agentProvider).success));
+      // Members' personal sign-ins are isolated from gateway runs. The gateway refreshes the subscriptions it manages.
+      const gatewayAgent = !personalHome && (run?.modelGateway || (modelGatewayEnabled() && OwnerSubscriptionProviderSchema.safeParse(agentProvider).success));
       // An OwnBot operation can use the jailed shell in the existing agent computer.
       const profile = ownerProvider ? "agent" : shared && run?.profile === "tool" ? undefined : run?.profile;
       const teamOwner = hostOwner ?? bot.userId;

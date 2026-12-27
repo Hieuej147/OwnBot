@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerProviderModeSchema,
+  OWNER_PROVIDER_TERMS_VERSION, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerProviderModeSchema, OwnerSubscriptionProviderSchema,
   SharedProviderQuotaSchema, type SharedProviderQuota, type SharedProviderUsage, ownerProviderTerms, PROVIDER_NAMES, type OwnerGatewayProvider, type OwnerProviderMode, type OwnerProviderUsage, type Person,
 } from "@ownbot/contracts";
 import { ownerUsageText, queryKeys } from "@ownbot/client-core";
@@ -22,7 +22,8 @@ export function OwnerProviderControls({ person }: { person: Person }) {
 }
 
 function ProviderGrant({ personId, provider, grant }: { personId: string; provider: OwnerGatewayProvider; grant?: OwnerProviderUsage }) {
-  const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? "owner_subscription");
+  const subscription = OwnerSubscriptionProviderSchema.safeParse(provider).success;
+  const [mode, setMode] = useState<OwnerProviderMode>(grant?.mode ?? (subscription ? "owner_subscription" : "owner_api_key"));
   const [daily, setDaily] = useState(String(grant?.dailyRunLimit ?? ""));
   const [concurrent, setConcurrent] = useState(String(grant?.concurrentRunLimit ?? ""));
   const [terms, setTerms] = useState(false);
@@ -48,8 +49,8 @@ function ProviderGrant({ personId, provider, grant }: { personId: string; provid
     <p className="text-sm font-medium text-foreground">Use my {PROVIDER_NAMES[provider]} account</p>
     <div className="grid gap-3 sm:grid-cols-3">
       <label className="space-y-1 text-xs text-muted-foreground">Credential
-        <Select className="w-full" value={mode} onChange={(event) => setMode(OwnerProviderModeSchema.parse(event.target.value))}>
-          <option value="owner_subscription">My provider sign-in</option>
+        <Select className="w-full" value={mode} disabled={!subscription} onChange={(event) => setMode(OwnerProviderModeSchema.parse(event.target.value))}>
+          {subscription && <option value="owner_subscription">My provider sign-in</option>}
           <option value="owner_api_key">My API key</option>
         </Select>
       </label>

@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { requireAdmin } from "./admin-guard.ts";
-import { MemberWebAccessSettingSchema, ModelGatewayProviderSchema, SharedProviderQuotaSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, PersonRoleBodySchema } from "@ownbot/contracts";
+import { MemberWebAccessSettingSchema, ModelGatewayProviderSchema, SharedProviderQuotaSchema, OwnerGatewayProviderSchema, OwnerProviderGrantBodySchema, OwnerSubscriptionProviderSchema, PersonRoleBodySchema } from "@ownbot/contracts";
 import { AuthRequestError } from "../auth/errors.ts";
 import { RequestError } from "../http/errors.ts";
 import { PeopleError, type PeopleService } from "../services/people.ts";
@@ -69,6 +69,7 @@ export function peopleRoutes(service: PeopleService): Hono {
     const provider = OwnerGatewayProviderSchema.safeParse(c.req.param("provider"));
     if (!provider.success) throw new PeopleError("not_found");
     const grant = c.req.method === "PUT" ? await parseBody(c, OwnerProviderGrantBodySchema) : undefined;
+    if (grant?.mode === "owner_subscription" && !OwnerSubscriptionProviderSchema.safeParse(provider.data).success) throw new RequestError("invalid_body");
     await service.ownerProvider(actor, member, provider.data, grant);
     return c.body(null, 204);
   });

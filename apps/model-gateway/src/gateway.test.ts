@@ -77,6 +77,53 @@ test("a Codex stream the ChatGPT backend sends without a content-type reaches th
 
 const signingKey = "model-gateway-fixture-key".repeat(2);
 
+test.each(["owner_api_key", "shared"] as const)("%s Copilot BYOK only reaches OpenAI Responses and the model list", (mode) => {
+  expect(upstreamRoute("copilot", mode, "POST", "/v1/responses")?.href).toBe("https://api.openai.com/v1/responses");
+  expect(upstreamRoute("copilot", mode, "GET", "/v1/models")?.href).toBe("https://api.openai.com/v1/models");
+  for (const path of ["/v1/chat/completions", "/v1/responses?stream=true", "/v1/responses?", "/v1/responses/foo", "/api/oauth/token", "//github.com/v1/responses"]) {
+    expect(upstreamRoute("copilot", mode, "POST", path)).toBeUndefined();
+  }
+  expect(upstreamRoute("copilot", mode, "GET", "/v1/responses")).toBeUndefined();
+  expect(upstreamRoute("copilot", "owner_subscription", "POST", "/v1/responses")).toBeUndefined();
+});
+
+test("Copilot gateway credential discovery only accepts a saved OpenAI key", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-copilot-key-"));
+  const path = join(home, ".ownbot-api-key");
+  const credentials = ownerCredentials({ copilot: home }, (_provider, refresh) => refresh());
+  try {
+    await writeFile(path, "fixture-github-token", { mode: 0o600 });
+    expect(await credentials.discover("copilot", "auto")).toBeUndefined();
+    expect(await credentials.discover("copilot", "shared")).toBeUndefined();
+    await writeFile(path, "OPENAI_API_KEY=fixture-openai-key", { mode: 0o600 });
+    expect(await credentials.discover("copilot", "auto")).toMatchObject({ mode: "owner_api_key", access: "fixture-openai-key" });
+    expect(await credentials.discover("copilot", "shared")).toMatchObject({ mode: "shared", access: "fixture-openai-key" });
+    expect(await credentials.discover("copilot", "owner_subscription")).toBeUndefined();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test.each(["owner_api_key", "shared"] as const)("%s Antigravity permits only Gemini inference, streaming and model listing", (mode) => {
+  const model = "/v1beta/models/gemini-3.5-flash";
+  const origin = "https://generativelanguage.googleapis.com";
+  const stream = `${model}:streamGenerateContent`;
+  expect(upstreamRoute("antigravity", mode, "POST", `${model}:generateContent`)?.href).toBe(`${origin}${model}:generateContent`);
+  expect(upstreamRoute("antigravity", mode, "POST", `${stream}?alt=sse`)?.href).toBe(`${origin}${stream}?alt=sse`);
+  expect(upstreamRoute("antigravity", mode, "GET", "/v1beta/models")?.href).toBe(`${origin}/v1beta/models`);
+  expect(upstreamRoute("antigravity", mode, "GET", "/v1beta/models?pageSize=1000&pageToken=fixture")?.href).toBe(`${origin}/v1beta/models?pageSize=1000&pageToken=fixture`);
+  for (const path of [`${stream}?alt=sse&key=placeholder`, `${stream}?alt=sse&%6bey=placeholder`, `${stream}?alt=sse&alt=sse`,
+    `${model}:countTokens`, `${model}:generateContent?alt=sse`, `/v1beta/files:upload`, `/v1beta/models/../${model}:generateContent`]) {
+    expect(upstreamRoute("antigravity", mode, "POST", path)).toBeUndefined();
+  }
+  expect(upstreamRoute("antigravity", mode, "GET", "/v1beta/models?key=placeholder")).toBeUndefined();
+  expect(upstreamRoute("antigravity", mode, "POST", "/v1beta/models")).toBeUndefined();
+  expect(upstreamRoute("antigravity", "owner_subscription", "GET", "/v1beta/models")).toBeUndefined();
+  expect(Object.fromEntries(inferenceHeaders("antigravity", { mode, access: "fixture-host-key" }, {
+    authorization: "Bearer fixture-client", "x-goog-api-key": "fixture-placeholder", "x-goog-user-project": "other-project",
+  }))).toEqual({ "x-goog-api-key": "fixture-host-key" });
+});
+
 test("a capability binds the deployment, run, actor, bot, provider, revision, generation, fence and action", () => {
   const scope = {
     userId: crypto.randomUUID(), botId: crypto.randomUUID(), threadId: crypto.randomUUID(), runId: crypto.randomUUID(),
@@ -297,6 +344,8 @@ test.each([
   ["inception", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
   ["deepseek", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
   ["openrouter", undefined, "/v1/chat/completions", "authorization", "Bearer fixture-team-key"],
+  ["copilot", undefined, "/v1/responses", "authorization", "Bearer fixture-team-key"],
+  ["antigravity", undefined, "/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse", "x-goog-api-key", "fixture-team-key"],
 ] as const)("streams a shared %s %s %s request with host authentication", async (provider, piBackend, path, authHeader, authValue) => {
   const revision = crypto.randomUUID();
   const credential = { mode: "shared", access: "fixture-team-key", revision, piBackend } as const;
@@ -319,8 +368,17 @@ test.each([
       owner: crypto.randomUUID(), sessionId: crypto.randomUUID(), fence: 1, computerFence: 1, credentialRevision: revision,
       generation: 1, provider, mode: "shared", deployment: "local", action: "inference",
     });
+    if (provider === "antigravity") {
+      const denied = await fetch(`http://127.0.0.1:${port}/inference${path}&key=attacker-placeholder`, {
+        method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}",
+      });
+      expect(denied.status).toBe(404);
+      expect(upstream).not.toHaveBeenCalled();
+      await denied.body?.cancel();
+    }
     const response = await fetch(`http://127.0.0.1:${port}/inference${path}`, {
-      method: "POST", headers: { authorization: `Bearer ${token}`, "x-api-key": "attacker-placeholder", "x-fixture-proxy": "unexpected" }, body: "{}",
+      method: "POST", headers: { authorization: `Bearer ${token}`, "x-api-key": "attacker-placeholder",
+        "x-goog-api-key": "attacker-placeholder", "x-fixture-proxy": "unexpected" }, body: "{}",
     });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('data: {"text":"[redacted]"}\n\ndata: [DONE]\n\n');
@@ -355,5 +413,35 @@ test("the Inception catalog lists only chat models registered in the computer", 
     expect(await response.json()).toEqual({ models: [{ id: "mercury-3", name: "Mercury 3", efforts: [] }] });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Antigravity lists Gemini generation models with the host key and Gemini model IDs", async () => {
+  const home = await mkdtemp(join(tmpdir(), "ownbot-gemini-key-"));
+  const marker = "fixture-gemini-key";
+  await writeFile(join(home, ".ownbot-api-key"), marker, { mode: 0o600 });
+  const server = createModelGateway({
+    key: signingKey, deployment: "local", authorize: async () => false,
+    credentials: ownerCredentials({ antigravity: home }, (_provider, refresh) => refresh()),
+    fetchUpstream: async (url, init) => {
+      expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/models");
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe(marker);
+      return Response.json({ models: [
+        { name: "models/gemini-3.5-flash", displayName: "Gemini 3.5 Flash", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] },
+      ] });
+    },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as import("node:net").AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/catalog/antigravity/owner_api_key`, {
+      headers: { authorization: `Bearer ${modelGatewayServiceToken(signingKey, "local")}` },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ models: [{ id: "gemini-3.5-flash", name: "Gemini 3.5 Flash", efforts: [] }] });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(home, { recursive: true, force: true });
   }
 });

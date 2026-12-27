@@ -551,6 +551,8 @@ export function agentKeyEnvironment(keyEnv: string, stored: string): Record<stri
     const named = parseNamedAgentKey(key);
     return named ? { [named.name]: named.value } : {};
   }
+  // Copilot's named OpenAI key is used by the host model gateway only.
+  if (keyEnv === "COPILOT_GITHUB_TOKEN" && key.startsWith("OPENAI_API_KEY=")) return {};
   if (keyEnv === OPENCODE_GO_KEY) return { [OPENCODE_GO_KEY]: JSON.stringify({ provider: { "opencode-go": { options: { apiKey: key } } } }) };
   return { [keyEnv]: key };
 }

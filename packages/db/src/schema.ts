@@ -43,6 +43,7 @@ import {
   type AvatarConfig,
   ProviderIdSchema,
   OwnerGatewayProviderSchema,
+  OwnerSubscriptionProviderSchema,
   ProviderNativeToolModeSchema,
   SHARED_CLI_PROVIDERS,
   type ProviderId,
@@ -778,7 +779,7 @@ export const ownerProviderGrants = pgTable("owner_provider_grants", {
 }, (table) => [
   primaryKey({ columns: [table.ownerId, table.userId, table.provider] }),
   check("owner_provider_grant_provider", oneOf(table.provider, OwnerGatewayProviderSchema.options)),
-  check("owner_provider_grant_mode", oneOf(table.mode, ["owner_subscription", "owner_api_key"])),
+  check("owner_provider_grant_mode", sql`${table.mode} = 'owner_api_key' or (${table.mode} = 'owner_subscription' and ${oneOf(table.provider, OwnerSubscriptionProviderSchema.options)})`),
   check("owner_provider_grant_quota", sql`${table.dailyRunLimit} between 1 and 10000 and ${table.concurrentRunLimit} between 1 and 100`),
 ]);
 

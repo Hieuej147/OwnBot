@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
-import { OwnerGatewayProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 
 type OAuthFields = Record<string, unknown>;
 type Snapshot = { revision: string; fingerprint: string };
@@ -55,7 +55,9 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
     const home = homes[provider];
     const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
     if (!home || (mode === "shared" ? !supportsSharedProvider(provider) : !ownerProvider.success)) return;
-    const path = join(home, mode === "owner_subscription" && ownerProvider.success ? SUBSCRIPTION_FILE[ownerProvider.data] : ".ownbot-api-key");
+    const subscription = OwnerSubscriptionProviderSchema.safeParse(provider);
+    if (mode === "owner_subscription" && !subscription.success) return;
+    const path = join(home, mode === "owner_subscription" && subscription.success ? SUBSCRIPTION_FILE[subscription.data] : ".ownbot-api-key");
     try {
       const contents = await secureRead(path);
       const digest = fingerprint(contents);
@@ -63,6 +65,12 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
       const revision = old?.fingerprint === digest ? old.revision : randomUUID();
       revisions.set(path, { fingerprint: digest, revision });
       if (mode !== "owner_subscription") {
+        if (provider === "copilot") {
+          // A saved GitHub token in the same settings field is only for direct sign-in.
+          const named = parseNamedAgentKey(contents);
+          const access = named?.name === "OPENAI_API_KEY" ? field(named.value) : undefined;
+          return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
+        }
         if (provider === "pi") {
           const named = parseNamedAgentKey(contents);
           const piBackend = named && piGatewayBackend(named.name);

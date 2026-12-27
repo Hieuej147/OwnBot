@@ -487,7 +487,7 @@ test("Antigravity, which needs sign-in, is signed in once with its key method", 
   const session = await PROVIDER_SESSIONS.antigravity!({ launch: localLaunch(fakeProviderCli("acp"), log, relay), tools, signal: new AbortController().signal });
   await session.close();
   const logged = entries(log);
-  expect((logged[0] as { argv: string[] }).argv).toEqual(["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp"]);
+  expect((logged[0] as { argv: string[] }).argv).toEqual(["acp", "--gemini-dir=/opt/ownbot/provider-home", "--app-data-dir=antigravity-acp", "--disable-telemetry"]);
   expect(logged.filter((entry) => "authenticate" in entry)).toEqual([{ authenticate: "gemini-api-key" }]);
   expect(logged).toContainEqual({ "session/new": { sessionId: null, cwd: "/workspace", mcp: true } });
 });

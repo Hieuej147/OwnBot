@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, OwnerGatewayProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { ProviderModelsSchema, INCEPTION_MODELS, CODEX_GATEWAY_ACCOUNT_ID, COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, ModelGatewayProviderSchema, ModelGatewayModeSchema, OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
@@ -11,6 +11,8 @@ type Credentials = ReturnType<typeof ownerCredentials>;
 const anthro = "https://api.anthropic.com";
 const chatgpt = "https://chatgpt.com";
 const openai = "https://api.openai.com";
+const gemini = "https://generativelanguage.googleapis.com";
+const GEMINI_MODELS_PATH = "/v1beta/models";
 
 const PI_UPSTREAMS = {
   anthropic: anthro,
@@ -30,17 +32,41 @@ const OWNER_CHAT_UPSTREAMS = {
   mistral: PI_UPSTREAMS.mistral,
 };
 
-const OWNER_CHAT_MODELS = {
+const FIXED_CATALOG_MODELS = {
   kimi: { id: KIMI_GATEWAY_MODEL, name: "Kimi for Coding", efforts: [] },
   mistral: { id: MISTRAL_GATEWAY_MODEL, name: "Mistral Medium 3.5", efforts: [] },
+  copilot: { id: COPILOT_GATEWAY_MODEL, name: "GPT-5.4 mini", efforts: [] },
 };
+
+function geminiRoute(method: string, pathname: string, query: URLSearchParams) {
+  if (method === "GET" && pathname === GEMINI_MODELS_PATH) {
+    if ([...query].some(([name, value]) => query.getAll(name).length !== 1 || !(
+      (name === "pageSize" && /^(?:[1-9]\d{0,2}|1000)$/.test(value)) ||
+      (name === "pageToken" && /^[A-Za-z0-9_+=\/-]{1,512}$/.test(value))
+    ))) return;
+  } else {
+    const action = /^\/v1beta\/models\/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,199}:(generateContent|streamGenerateContent)$/.exec(pathname)?.[1];
+    if (method !== "POST" || !action) return;
+    if (query.size && (action !== "streamGenerateContent" || query.size !== 1 || query.get("alt") !== "sse")) return;
+  }
+
+  const url = new URL(pathname, gemini);
+  url.search = query.toString();
+  return url;
+}
 
 export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGatewayMode, method: string, path: string, piBackend?: PiGatewayBackend) {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("#")) return;
   const split = path.indexOf("?");
   const pathname = split < 0 ? path : path.slice(0, split);
   const query = new URLSearchParams(split < 0 ? "" : path.slice(split + 1));
-  if (mode !== "shared" && !OwnerGatewayProviderSchema.safeParse(provider).success) return;
+  if (mode === "owner_subscription" && !OwnerSubscriptionProviderSchema.safeParse(provider).success) return;
+  if (mode === "owner_api_key" && !OwnerGatewayProviderSchema.safeParse(provider).success) return;
+  if (provider === "antigravity") return geminiRoute(method, pathname, query);
+  if (provider === "copilot") {
+    if ((method === "POST" && path === "/v1/responses") || (method === "GET" && path === "/v1/models")) return new URL(path, openai);
+    return;
+  }
   let origin: string;
   if (provider === "claude" || (provider === "pi" && piBackend === "anthropic")) {
     if (mode === "shared" && method === "GET" && pathname === "/v1/models" && !query.size) return new URL(pathname, anthro);
@@ -86,7 +112,7 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
 export function inferenceHeaders(provider: ModelGatewayProvider, credential: { mode: ModelGatewayMode; access: string; accountId?: string; piBackend?: PiGatewayBackend }, client: IncomingMessage["headers"], path = "") {
   const headers = new Headers();
   const anthropic = provider === "claude" || credential.piBackend === "anthropic" || (provider === "opencode" && path === "/v1/messages");
-  const providerHeaders = anthropic
+  const providerHeaders = provider === "antigravity" ? [] : anthropic
     ? ["anthropic-version", "anthropic-beta", "x-app"]
     : ["openai-beta", "originator"];
   for (const name of MODEL_REQUEST_HEADERS) {
@@ -94,7 +120,8 @@ export function inferenceHeaders(provider: ModelGatewayProvider, credential: { m
     const value = client[name];
     if (typeof value === "string" && value.length <= 2048) headers.set(name, value);
   }
-  if (anthropic && credential.mode !== "owner_subscription") {
+  if (provider === "antigravity") headers.set("x-goog-api-key", credential.access);
+  else if (anthropic && credential.mode !== "owner_subscription") {
     headers.set("x-api-key", credential.access);
     if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
   }
@@ -192,14 +219,14 @@ export function createModelGateway(options: {
         return;
       }
       const stored = await options.credentials.discover(provider, mode);
-      if (stored && (provider === "kimi" || provider === "mistral")) {
+      if (stored && (provider === "kimi" || provider === "mistral" || provider === "copilot")) {
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
-          .end(JSON.stringify({ models: [OWNER_CHAT_MODELS[provider]] }));
+          .end(JSON.stringify({ models: [FIXED_CATALOG_MODELS[provider]] }));
         return;
       }
       const credential = stored && await options.credentials.access(provider, stored.mode, stored.revision);
       if (!credential) { error(response, 404); return; }
-      const target = credential.mode === "owner_subscription"
+      const target = provider === "antigravity" ? GEMINI_MODELS_PATH : credential.mode === "owner_subscription"
         ? "/backend-api/codex/models?client_version=0.160.1" : "/v1/models";
       const url = upstreamRoute(provider, credential.mode, "GET", target, credential.piBackend);
       if (!url) { error(response, 404); return; }
@@ -213,14 +240,17 @@ export function createModelGateway(options: {
       const payload = JSON.parse(json);
       const rows: unknown = payload.models ?? payload.data;
       if (!Array.isArray(rows)) { error(response, 502); return; }
+      const geminiCatalog = provider === "antigravity";
       const models = ProviderModelsSchema.parse({
         models: rows.slice(0, 1000).flatMap((item) => {
           if (provider === "opencode" && item?.type && item.type !== "chat") return [];
-          const model = item?.slug ?? item?.id;
+          if (geminiCatalog && !(Array.isArray(item?.supportedGenerationMethods) && item.supportedGenerationMethods.includes("generateContent"))) return [];
+          const model = geminiCatalog && typeof item?.name === "string" && item.name.startsWith("models/")
+            ? item.name.slice("models/".length) : item?.slug ?? item?.id;
           if (provider === "inception" && !INCEPTION_MODELS.some(({ id }) => id === model)) return [];
           const prefix = provider === "opencode" ? "opencode-go" : credential.piBackend;
           const id = prefix && typeof model === "string" ? `${prefix}/${model}` : model;
-          const name = item?.display_name ?? item?.name ?? model;
+          const name = geminiCatalog ? item?.displayName ?? model : item?.display_name ?? item?.name ?? model;
           return typeof id === "string" && id && id.length <= 200 && typeof name === "string" && name && name.length <= 200
             ? [{ id, name, efforts: [] }]
             : [];

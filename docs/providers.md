@@ -26,7 +26,7 @@ The [supervisor provider lock](../apps/supervisor/src/provider-lock.ts) fixes re
 | `cline` | `3.0.68` | Device sign-in |
 | `kimi` | `1.52.0` | Device sign-in |
 | `devin` | `3000.14.30821` | Browser sign-in with a pasted callback URL |
-| `copilot` | `1.0.105` | Device sign-in |
+| `copilot` | `1.0.105` | Device sign-in or OpenAI BYOK through the model gateway for members |
 | `mistral` | `3.1.0` | Browser sign-in with a pasted callback URL, or API key |
 | `grok` | `1.0.22` | Device sign-in |
 | `antigravity` | `1.5.4` | Paste flow or API key |
@@ -75,6 +75,8 @@ Team-key runs follow the provider’s **Native tools for members** setting, just
 | OpenCode | OpenCode Go API key |
 | Pi | A named key as `NAME=value`. Supported Team keys are Anthropic, OpenAI, DeepSeek, OpenRouter, Mistral, Groq, Cerebras, xAI, Together and Fireworks. |
 | Inception, DeepSeek, OpenRouter | API key from the named provider |
+| GitHub Copilot | OpenAI API key as `OPENAI_API_KEY=value`. The gateway uses OpenAI Responses and offers GPT-5.4 mini. |
+| Gemini (Antigravity) | Gemini Developer API key from Google AI Studio. |
 
 With a Team key, OpenCode Go models that use the OpenAI or Anthropic API work. Go models served through the Gemini API are not available through the gateway.
 
@@ -82,7 +84,9 @@ With a Team key, OpenCode Go models that use the OpenAI or Anthropic API work. G
 
 Enable the model gateway and connect Claude Code, Codex, Kimi, or Mistral Vibe in **Settings → Providers**. To use a saved API key, choose **Use API key** there. Kimi accepts a Kimi Code key for this gateway route. Vibe 3.1.0 uses the key saved by its browser sign-in on headless Linux.
 
-On web or mobile, open **People**, select the member, and choose **Use my provider account** for the relevant provider. Select the credential, review and acknowledge the provider terms, then grant access. Optional daily and concurrent limits default to unlimited. Members see **Owner's subscription** or **Owner-shared API key** and their run usage under **Settings → Providers**. Revoking the grant stops active runs using it. Kimi and Vibe require **Native tools for members** to be enabled and a run policy that permits those tools.
+Copilot and Antigravity support **My API key** grants and Team keys. Save the same key format listed above. Copilot uses the named entry to identify an OpenAI key for BYOK. The owner's direct Copilot session uses GitHub sign-in. Antigravity uses the Gemini Developer API for member grants. [Copilot BYOK authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) · [Antigravity Gemini API setup](https://antigravity.google/docs/gemini-api/)
+
+On web or mobile, open **People**, select the member, and choose **Use my provider account** for the relevant provider. Select the credential, review and acknowledge the provider terms, then grant access. Optional daily and concurrent limits default to unlimited. Members see **Owner's subscription** or **Owner's API key** and their run usage under **Settings → Providers**. Revoking the grant stops active runs using it. Kimi, Vibe, Copilot, and Antigravity require **Native tools for members** to be enabled and a run policy that permits those tools.
 
 The Kimi grant offers Kimi for Coding and the Vibe grant offers Mistral Medium 3.5. Provider quotas and billing still apply to the owner's account. Kimi's hosted search and fetch endpoints are outside the inference allowlist.
 
