@@ -2,7 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
 import { expect, test, vi } from "vitest";
 import { VISUAL_MEDIA_LIMITS } from "../../../packages/contracts/src/visual-media.ts";
-import { boundedVisualMedia, openVisualMedia } from "./visual-media.ts";
+import { VISUAL_MEDIA_HEADERS, boundedVisualMedia, openVisualMedia } from "./visual-media.ts";
 
 const signal = () => new AbortController().signal;
 const reply = (statusCode: number, headers: IncomingMessage["headers"] = {}) =>
@@ -62,4 +62,10 @@ test("cancels an in-flight redirected request when the parent ends", async () =>
   parent.abort();
   await outcome;
   expect(open.mock.calls[0]?.[1]).toBe(open.mock.calls[1]?.[1]);
+});
+
+test("media requests name a generic client, since some hosts refuse requests without a User-Agent", () => {
+  // Wikimedia answers 403 to a request with no User-Agent.
+  expect(VISUAL_MEDIA_HEADERS["user-agent"]).toBe("OwnBot-media/1.0");
+  expect(VISUAL_MEDIA_HEADERS["accept-encoding"]).toBe("identity");
 });

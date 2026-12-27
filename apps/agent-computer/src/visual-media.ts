@@ -7,6 +7,8 @@ import { SANDBOX_EGRESS_PROXY_URL } from "../../../packages/contracts/src/sandbo
 import { WorkspaceError } from "./workspace.ts";
 
 const redirects = new Set([301, 302, 303, 307, 308]);
+// A generic client name: some hosts (Wikimedia) refuse requests without a User-Agent.
+export const VISUAL_MEDIA_HEADERS = { "accept-encoding": "identity", "user-agent": "OwnBot-media/1.0" } as const;
 const unavailable = () => new WorkspaceError("unavailable");
 
 function requestHop(url: URL, signal: AbortSignal): Promise<IncomingMessage> {
@@ -18,7 +20,7 @@ function requestHop(url: URL, signal: AbortSignal): Promise<IncomingMessage> {
   // validate and pin the DNS answer here as well, including addresses local to this container.
   return new Promise((resolve, reject) => {
     const options: RequestOptions & { autoSelectFamily: false } = {
-      signal, agent: agent ?? false, autoSelectFamily: false, headers: { "accept-encoding": "identity" },
+      signal, agent: agent ?? false, autoSelectFamily: false, headers: VISUAL_MEDIA_HEADERS,
       ...(direct ? { lookup(hostname, _options, done) {
         lookup(hostname, { all: true }, (error, addresses) => {
           const first = addresses?.[0];
