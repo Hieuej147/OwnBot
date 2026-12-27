@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Back up, restore, and update a digest-pinned OwnBot Kubernetes deployment."""
+"""Back up, restore, migrate, and update a digest-pinned OwnBot Kubernetes deployment."""
 
 import argparse
 from contextlib import contextmanager
@@ -22,6 +22,7 @@ INFRA = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(INFRA / "updater"), str(INFRA / "compose")]
 import release
 from deployment import ProofArguments, ProofError, execute
+import compose_migration
 
 
 POSTGRES_IMAGE = ("pgvector/pgvector:0.8.2-pg16-bookworm@"
@@ -411,14 +412,31 @@ def snapshot_files(snapshot, identity, allowed):
 
 EMPTY_ARCHIVE = 'entry=$(find /archive -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit); test -z "$entry"'
 RESTORE_TAR = EMPTY_ARCHIVE + ' && exec tar --numeric-owner --same-owner --same-permissions -C /archive -xzf -'
+EMPTY_DATABASE = """
+SELECT NOT EXISTS (
+  SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+    AND c.relkind IN ('r', 'p', 'f', 'm', 'v', 'S')
+    AND NOT EXISTS (
+      SELECT FROM pg_catalog.pg_depend d
+      WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+    )
+)
+"""
 
 
-def restore_database(cluster, directory, drained):
+def restore_database(cluster, directory, drained, *, require_fresh=False):
     with cluster.job(cluster.pg_image, database=True) as pod:
+        if require_fresh and cluster.postgres(pod, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", EMPTY_DATABASE,
+                                              stdout=subprocess.PIPE,
+                                              failure="Could not check the destination database.").strip() != b"t":
+            raise ProofError("Compose migration requires an empty destination Postgres database.")
         with (directory / DUMP).open("rb") as dump:
             toc = cluster.pod_exec(pod, "pg_restore", "--list", stdin=dump, stdout=subprocess.PIPE,
                                    failure="Could not verify the Postgres dump.")
         options = ["--single-transaction", "--exit-on-error", "--no-owner", "--no-privileges"]
+        if require_fresh:
+            options.append("--no-comments")
         if drained:
             # Keep the destination's existing drain table and row through the restore transaction.
             drain_entry = re.compile(rb"^\d+; \d+ \d+ (?:(?:TABLE(?: DATA)?|CONSTRAINT) public host_drain |SCHEMA - public )")
@@ -429,6 +447,29 @@ def restore_database(cluster, directory, drained):
         with (directory / DUMP).open("rb") as dump:
             cluster.postgres(pod, "pg_restore", *options, stdin=dump, timeout=TRANSFER_TIMEOUT,
                              failure="Postgres restore failed.")
+
+
+def production_migrations(cluster, image):
+    with cluster.job(image, database=True) as pod:
+        cluster.pod_exec(pod, "node", "packages/db/src/migrate-production.ts", timeout=900,
+                         failure="OwnBot production migrations failed.")
+
+
+def check_empty_claim(cluster, namespace, name):
+    with cluster.job(cluster.pg_image, claim=name, read_only=True, namespace=namespace) as pod:
+        cluster.pod_exec(pod, "sh", "-eu", "-c", EMPTY_ARCHIVE, namespace=namespace,
+                         failure="Restore requires empty destination PVCs.")
+
+
+def restore_claim(cluster, archive_path, namespace, name, *, desktop=False):
+    command = RESTORE_TAR
+    if desktop:
+        # The Kubernetes desktop mounts the profile subdirectory of the claim.
+        command += " --transform='flags=rh;s,^\\.,./profile,'"
+    with cluster.job(cluster.pg_image, claim=name, namespace=namespace) as pod:
+        with archive_path.open("rb") as archive:
+            cluster.pod_exec(pod, "sh", "-eu", "-c", command, stdin=archive, namespace=namespace,
+                             timeout=TRANSFER_TIMEOUT, failure="Could not restore the PVC archive.")
 
 
 def restore(cluster, snapshot, identity):
@@ -456,22 +497,197 @@ def restore(cluster, snapshot, identity):
             namespace, name = allowed[relative]
             if name in mounts[namespace]:
                 raise ProofError("Stop workloads using the backup PVCs before restoring.")
-            with cluster.job(cluster.pg_image, claim=name, read_only=True, namespace=namespace) as pod:
-                cluster.pod_exec(pod, "sh", "-eu", "-c", EMPTY_ARCHIVE, namespace=namespace,
-                                 failure="Restore requires empty destination PVCs.")
+            check_empty_claim(cluster, namespace, name)
         restore_database(cluster, directory, drained)
         for relative in sorted(volumes):
             namespace, name = allowed[relative]
-            with cluster.job(cluster.pg_image, claim=name, namespace=namespace) as pod:
-                with (directory / relative).open("rb") as archive:
-                    cluster.pod_exec(pod, "sh", "-eu", "-c", RESTORE_TAR, stdin=archive, namespace=namespace,
-                                     timeout=TRANSFER_TIMEOUT, failure="Could not restore the PVC archive.")
+            restore_claim(cluster, directory / relative, namespace, name)
         for relative, state in states.items():
             namespace, name = allowed[relative]
             cluster.kubectl("patch", f"pvc/{name}", "--type=merge", "--patch-file=/dev/stdin",
                             data=json.dumps({"metadata": {"annotations": {WORKSPACE_STATE: state}}}).encode(),
                             namespace=namespace, failure="Could not restore workspace selection metadata.")
     print("Restore complete. Resume workloads after verifying the restored data.")
+
+
+MIGRATION_SETTINGS = (
+    "ARTIFACT_STORE", "ARTIFACTS_DIR", "S3_BUCKET", "SANDBOX_DEPLOYMENT", "KUBERNETES_SANDBOX_NAMESPACE",
+    "KUBERNETES_SANDBOX_SCREEN", "KUBERNETES_SANDBOX_STORAGE_CLASS", "KUBERNETES_SANDBOX_STORAGE_SIZE",
+    "KUBERNETES_SANDBOX_HOME_STORAGE_SIZE",
+)
+
+
+def migration_settings(cluster, deployments):
+    config, = cluster.objects("configmap", "ownbot-config")
+    config = config.get("data", {})
+    settings = []
+    specs = []
+    for role in ("api", "worker"):
+        containers = deployments[f"ownbot-{role}"]["spec"]["template"]["spec"]
+        app, = (container for container in containers["containers"] if container["name"] == role)
+        env_from = app.get("envFrom", [])
+        if not any(entry.get("configMapRef", {}).get("name") == "ownbot-config" and not entry.get("prefix")
+                   for entry in env_from):
+            raise ProofError("API and worker must read migration settings from ownbot-config.")
+        effective = {key: config.get(key, "").strip() for key in MIGRATION_SETTINGS}
+        for entry in app.get("env", []):
+            if entry["name"] in effective:
+                if "value" not in entry:
+                    raise ProofError("Use ownbot-config or literal values for migration settings.")
+                effective[entry["name"]] = entry["value"].strip()
+        settings.append(effective)
+        specs.append((app, containers.get("volumes", [])))
+    if settings[0] != settings[1]:
+        raise ProofError("API and worker migration settings must agree.")
+    settings = settings[0]
+    if ((settings["SANDBOX_DEPLOYMENT"] or "dev") != cluster.deployment
+        or (settings["KUBERNETES_SANDBOX_NAMESPACE"] or "ownbot-sandboxes") != cluster.sandboxes):
+        raise ProofError("Select --deployment and --sandbox-namespace to match the sandbox configuration.")
+    return settings, specs
+
+
+def artifact_destination(args, settings, specs):
+    store = settings["ARTIFACT_STORE"] or "local"
+    if store != args.source_artifact_store:
+        raise ProofError("The target ARTIFACT_STORE must match the Compose artifact storage kind.")
+    if store == "s3":
+        if not (args.s3_artifacts and args.s3_remote and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", args.s3_remote)
+                and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", settings["S3_BUCKET"])):
+            raise ProofError("S3 migration needs a separate --s3-artifacts backup, --s3-remote and the target S3_BUCKET.")
+        return None
+    if args.s3_artifacts or args.s3_remote or args.rclone_config:
+        raise ProofError("The S3 migration options require an S3 artifact store.")
+    directory = settings["ARTIFACTS_DIR"] or "/app/data/artifacts"
+    if not Path(directory).is_absolute():
+        raise ProofError("Set an absolute ARTIFACTS_DIR on the API and worker.")
+    claims = set()
+    for app, volumes in specs:
+        mounts = [mount for mount in app.get("volumeMounts", [])
+                  if mount["mountPath"] == directory and not any(mount.get(key) for key in
+                                                                 ("readOnly", "subPath", "subPathExpr"))]
+        claim = next((volume.get("persistentVolumeClaim", {}) for volume in volumes
+                      if len(mounts) == 1 and volume["name"] == mounts[0]["name"]), {})
+        if not claim or claim.get("readOnly"):
+            raise ProofError("Mount the artifact PVC root read-write at ARTIFACTS_DIR in both API and worker.")
+        claims.add(claim["claimName"])
+    if len(claims) != 1:
+        raise ProofError("API and worker must use the same artifact PVC.")
+    return claims.pop()
+
+
+def s3_transfer(args, settings, rows):
+    source = args.s3_artifacts.absolute()
+    if source.is_symlink() or not source.is_dir():
+        raise ProofError("Choose the local backup directory containing the S3 artifacts prefix contents.")
+    for path in source.rglob("*"):
+        parts = path.relative_to(source).parts
+        if (path.is_symlink() or not all(re.fullmatch(compose_migration.UUID, part) for part in parts)
+            or not ((len(parts) == 1 and path.is_dir()) or (len(parts) == 2 and path.is_file()))):
+            raise ProofError("The S3 backup must contain only artifact objects under their member IDs.")
+    for user, key, size, checksum in rows["artifacts"]:
+        if (not all(re.fullmatch(compose_migration.UUID, value) for value in (user, key))
+            or not re.fullmatch(r"[0-9]+", size) or not re.fullmatch(compose_migration.HEX, checksum)):
+            raise ProofError("The dump has invalid S3 artifact metadata.")
+        path = source / user / key
+        if not path.is_file() or path.stat().st_size != int(size) or file_digest(path) != checksum:
+            raise ProofError("The S3 backup is missing an artifact or its checksum does not match the dump.")
+    remote = f'{args.s3_remote}:{settings["S3_BUCKET"]}/artifacts'
+    command = ("rclone", "--config", str(args.rclone_config)) if args.rclone_config else ("rclone",)
+    return command, str(source), remote
+
+
+def migrate_from_compose(cluster, args):
+    with compose_migration.stage_snapshot(args.archive, args.identity, verify_checksums) as (directory, volumes):
+        deployments = {item["metadata"]["name"]: item for item in cluster.objects("deployments")}
+        if (not {"ownbot-api", "ownbot-worker", "ownbot-edge"} <= deployments.keys() or
+            any(deployments[name]["spec"].get("replicas", 1) != 0 or
+                deployments[name].get("status", {}).get("replicas", 0) != 0
+                for name in (f"ownbot-{role}" for role in WORKLOADS) if name in deployments) or
+            cluster.objects("pods", "-l", "app.kubernetes.io/name in "
+                            "(ownbot-api,ownbot-worker,ownbot-model-gateway,ownbot-edge)") or
+            cluster.objects("pods", namespace=cluster.sandboxes)):
+            raise ProofError("Scale API, worker, gateway and edge to zero and wait for their pods and sandbox pods to stop.")
+        settings, specs = migration_settings(cluster, deployments)
+        local_claim = artifact_destination(args, settings, specs)
+        image = specs[0][0]["image"]
+        if not pinned_image(image):
+            raise ProofError("The target API must use a digest-pinned image for production migrations.")
+        rows = compose_migration.dump_metadata(directory, run)
+        plan = compose_migration.volume_plan(directory, volumes, rows, args, settings, local_claim, verify_volume)
+        if rows["gateway_provider_accounts"] and {scope for (scope,) in rows["gateway_provider_accounts"]} != {cluster.deployment}:
+            raise ProofError("Gateway accounts require the original SANDBOX_DEPLOYMENT on API, worker and gateway. "
+                             "For Compose set it to production and use --deployment production.")
+        if plan.account_store and "ownbot-model-gateway" in deployments:
+            gateway, = (c for c in deployments["ownbot-model-gateway"]["spec"]["template"]["spec"]["containers"]
+                        if c["name"] == "model-gateway")
+            deployment = next((item.get("value") for item in gateway.get("env", [])
+                               if item["name"] == "SANDBOX_DEPLOYMENT"), None)
+            if deployment != cluster.deployment:
+                raise ProofError("Set the gateway SANDBOX_DEPLOYMENT to the same value as API and worker.")
+        s3 = s3_transfer(args, settings, rows) if args.source_artifact_store == "s3" else None
+        dynamic = compose_migration.computer_claims(plan, cluster, settings, run)
+        targets = {relative: (cluster.namespace, name) for relative, name in plan.claims.items()}
+        targets.update({relative: (cluster.sandboxes, pvc["metadata"]["name"]) for relative, pvc in dynamic.items()})
+        if len(set(targets.values())) != len(targets):
+            raise ProofError("Multiple Compose volumes map to the same destination PVC.")
+        namespaces = {ns for ns, _ in targets.values()}
+        existing = {(ns, item["metadata"]["name"]): item for ns in namespaces for item in cluster.objects("pvc", namespace=ns)}
+        mounts = {ns: cluster.mounts(ns) for ns in namespaces}
+        for relative, target in targets.items():
+            ns, name = target
+            if name in mounts[ns]:
+                raise ProofError("Stop workloads using the destination PVCs before migrating.")
+            pvc = existing.get(target)
+            if pvc is None and relative not in dynamic:
+                raise ProofError(f"Provision the destination PVC {ns}/{name} before migrating.")
+            if pvc is not None:
+                meta = pvc["metadata"]
+                expected = dynamic[relative]["metadata"] if relative in dynamic else {}
+                if meta.get("deletionTimestamp") or WORKSPACE_STATE in meta.get("annotations", {}) or any(
+                    meta.get(field, {}).get(key) != value
+                    for field in ("labels", "annotations") for key, value in expected.get(field, {}).items()
+                    if key not in ("ownbot.io/bot", "ownbot.io/generation")
+                ):
+                    raise ProofError("An existing destination PVC has incompatible ownership or workspace state.")
+
+        print("Postgres dump -> external Postgres, followed by production migrations.")
+        for relative, (ns, name) in sorted(targets.items()):
+            print(f'{volumes[relative][0]} -> {ns}/{name}')
+        if s3:
+            print("Separate S3 artifact backup -> target bucket artifacts prefix.")
+        for item in sorted(set(plan.skipped)):
+            print(f"Skipped {item}")
+        for member, provider in sorted(plan.personal):
+            print(f"Skipped personal provider home for member {member} ({provider}). Reconnect through gateway sign-in.")
+        for scope, provider in sorted(plan.unmatched_personal):
+            print(f"Skipped personal provider home for unmatched Compose member scope {scope} ({provider}).")
+        if plan.account_store:
+            print("Copy the original MODEL_GATEWAY_ACCOUNT_STORE_KEY into the ownbot-gateway-accounts Secret.")
+        if not args.apply:
+            print("Dry run complete. --apply checks destination emptiness and writes the migration.")
+            return
+
+        if s3:
+            command, source, remote = s3
+            if run((*command, "lsf", "--max-depth", "1", remote), "Could not inspect the target S3 artifacts prefix.",
+                   stdout=subprocess.PIPE).strip():
+                raise ProofError("Compose migration requires an empty target S3 artifacts prefix.")
+        for relative, (ns, name) in sorted(targets.items()):
+            if (ns, name) in existing:
+                check_empty_claim(cluster, ns, name)
+        restore_database(cluster, directory, False, require_fresh=True)
+        production_migrations(cluster, image)
+        for relative, (ns, name) in sorted(targets.items()):
+            if (ns, name) not in existing:
+                cluster.kubectl("create", "-f", "-", data=json.dumps(dynamic[relative]).encode(), namespace=ns,
+                                 failure="Could not provision a destination computer PVC.")
+            restore_claim(cluster, directory / relative, ns, name, desktop=plan.computers.get(relative, {}).get("kind") == "desktop")
+        if s3:
+            run((*command, "copy", "--immutable", source, remote),
+                "Could not restore S3 artifacts.", timeout=TRANSFER_TIMEOUT)
+            run((*command, "check", "--download", source, remote),
+                "Could not verify restored S3 artifacts.", timeout=TRANSFER_TIMEOUT)
+    print("Compose migration complete. Verify the restored data before cutover.")
 
 
 def image_pins(kustomization):
@@ -617,9 +833,7 @@ class Update:
             self.save()
             write_pins(self.kustomization, candidate)
             self.preflight(candidate)
-            with self.cluster.job(candidate["app"], database=True) as pod:
-                self.cluster.pod_exec(pod, "node", "packages/db/src/migrate-production.ts", timeout=900,
-                                      failure="OwnBot production migrations failed.")
+            production_migrations(self.cluster, candidate["app"])
             self.apply_overlay(candidate, restart_clients=restart_clients)
         except RUN_ERRORS as error:
             try:
@@ -660,6 +874,15 @@ def main():
     recover = actions.add_parser("restore")
     recover.add_argument("snapshot", type=Path)
     recover.add_argument("--identity", type=Path)
+    migrate = actions.add_parser("migrate-from-compose", help="plan or restore a production Compose backup")
+    migrate.add_argument("--archive", type=Path, required=True, help="the completed backup.sh snapshot directory")
+    migrate.add_argument("--identity", type=Path, help="age identity file for an encrypted snapshot")
+    migrate.add_argument("--source-artifact-store", choices=("local", "s3"), required=True)
+    migrate.add_argument("--s3-artifacts", type=Path, help="separate backup of the S3 artifacts prefix contents")
+    migrate.add_argument("--s3-remote", help="rclone remote name for the target S3 service")
+    migrate.add_argument("--rclone-config", type=Path, help="protected rclone config for the S3 destination")
+    migrate.add_argument("--restore-caddy", action="store_true")
+    migrate.add_argument("--apply", action="store_true", help="write to the quiesced cluster (default is dry run)")
     for action in ("backup", "update", "apply"):
         command = actions.add_parser(action)
         command.add_argument("--backup-dir", type=Path, required=True)
@@ -684,6 +907,9 @@ def main():
     deployment_key = hashlib.sha256(f"{cluster.context}/{cluster.namespace}".encode()).hexdigest()
     local_state = state_home / "ownbot-k8s" / deployment_key
     state = args.state or (args.overlay / ".ownbot-ops/state.json" if args.overlay else local_state / "state.json")
+    if args.action == "migrate-from-compose" and not args.apply:
+        migrate_from_compose(cluster, args)
+        return
     local_state.mkdir(mode=0o700, parents=True, exist_ok=True)
     state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (local_state / "operations.lock").open("a") as lock:
@@ -691,13 +917,15 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ProofError("Another deployment operation holds the state lock.") from None
-        if args.action in ("backup", "restore"):
+        if args.action in ("backup", "restore", "migrate-from-compose"):
             if state.is_file() and read_json(state).get("recovery"):
                 raise ProofError("An interrupted update needs rollback before backup or restore.")
             if args.action == "backup":
                 backup(cluster, args.backup_dir, args.recipients, args.include_workspaces)
-            else:
+            elif args.action == "restore":
                 restore(cluster, args.snapshot, args.identity)
+            else:
+                migrate_from_compose(cluster, args)
         else:
             updater = Update(cluster, args.overlay, state)
             if args.action == "rollback":

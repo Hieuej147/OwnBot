@@ -467,6 +467,8 @@ PROVIDER_RUNTIMES=$(printf '{"codex":{"claim":"%s","version":"%s","entry":"bin/c
 
 ## 6. Provision Postgres, deploy and sign in
 
+For an existing Compose installation, follow [Move from Compose](self-host-kubernetes.md#move-from-compose). Prepare the database and site below, apply the overlay with workloads at zero replicas, and let the migration command load the dump before running production migrations.
+
 ### Choose the application database
 
 Both choices give OwnBot a PostgreSQL database separate from k3s's own datastore. Use a dedicated database and role with ownership of that database, pgvector enabled, and direct or session-capable connections. Use a shared private S3-compatible artifact bucket reachable by the API and worker.

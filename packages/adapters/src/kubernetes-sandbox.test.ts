@@ -14,6 +14,34 @@ import { USER, context, emptySkills, fakeKubernetes, fixtureSkills, request, set
 const permit = {} as ActionPermit;
 
 describe("Kubernetes sandbox", () => {
+  it("finds the workspace claim precreated by the Compose migration", async () => {
+    const kube = fakeKubernetes();
+    const options = { ...settings(), deployment: "production" };
+    const userId = "10000000-0000-4000-8000-000000000001";
+    const botId = "20000000-0000-4000-8000-000000000002";
+    const ownerKey = computerOwnerKey(options.deployment, userId, botId);
+    const name = "ownbot-53c88530d278b146929c42efca21788fc80e87";
+    kube.claims.set(name, {
+      metadata: {
+        name, namespace: options.namespace,
+        labels: { "ownbot.io/deployment": "production", "ownbot.io/claim-kind": "workspace",
+          "ownbot.io/bot": botId, "ownbot.io/generation": "5" },
+        annotations: { "ownbot.io/home": "2f937eea2410dcaf485f886da9908bcaff1409cdbc930a04e1eba6359e7ee223" },
+      },
+    });
+    kube.core.createNamespacedPersistentVolumeClaim.mockRejectedValueOnce(Object.assign(new Error("Already exists"), { code: 409 }));
+    const caller = context();
+    const provider = new KubernetesSandboxProvider(options, kube.sdk, kube.fetcher);
+    const ref = await provider.provision(request({ botId, ownerKey, generation: 5, requiredRuntime: "member" }), permit, {
+      ...caller, botId, userId, authority: { ...caller.authority, botId, userId, generation: 5 },
+    });
+    expect(ref.providerRef).toBe(name);
+    expect(kube.core.readNamespacedPersistentVolumeClaim).toHaveBeenCalledWith(expect.objectContaining({ name }), expect.anything());
+    expect(kube.pods.get(name)?.spec?.volumes).toContainEqual({
+      name: "workspace", persistentVolumeClaim: { claimName: name },
+    });
+  });
+
   it("creates the proxy and isolated member pod and passes bootstrap only on stdin", async () => {
     const kube = fakeKubernetes();
     const provider = new KubernetesSandboxProvider(settings(), kube.sdk, kube.fetcher);

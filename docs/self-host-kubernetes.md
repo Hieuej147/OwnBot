@@ -161,6 +161,34 @@ python3 -B infra/kubernetes/ops.py --overlay "$OVERLAY" restore \
 
 Use the completed snapshot directory. Supply `--identity` for encrypted snapshots. Restore verifies the snapshot before writing and refuses unrecognized claims. The database transaction and PVC writes complete independently. If restore fails after a write, keep the workloads stopped and prepare empty destinations before retrying.
 
+## Move from Compose
+
+1. On the VPS, block incoming traffic, let active runs finish, and stop the API, worker, edge, supervisor, gateway, discovery service, and any computer, proxy, or provider containers that are running. Use the [Compose runbook](../infra/compose/README.md#pull-and-start) for your installed files and leave Postgres running. For an S3 or Garage installation, leave the object store available and copy the contents of the `artifacts/` prefix to an independent directory with `rclone copy` in the same maintenance window. From the VPS checkout, take the [Compose backup](self-hosting.md#back-up-data) while the writers are stopped.
+
+   ```bash
+   backup_dir=/srv/ownbot-backups
+   bash apps/server/production/backup.sh "$backup_dir"
+   ```
+
+2. Copy the entire completed snapshot directory to private storage accessible from the cluster operator's machine. Copy the separate S3 object backup if applicable. Keep the age identity and the original deployment secrets in protected storage. The snapshot contains credential data. Use age encryption and allow enough private temporary disk space on the operator's machine to stage the plaintext.
+3. Prepare a fresh cluster using the sections above. Use a release at least as new as the Compose source. Apply the site overlay with the API, worker, gateway and edge set to zero replicas, and leave the external Postgres database empty. The migration runs the production migration Job after loading the dump. Keep other database and storage writers stopped. The operator machine needs `kubectl`, a compatible `pg_restore`, and the project Node version with checkout dependencies installed. Use `age` for encrypted snapshots and `rclone` for S3.
+
+   - Carry over `OWNBOT_SECRETS_KEY`, `BETTER_AUTH_SECRET` and the relevant identity provider settings via the protected site secrets. Use the existing public hostname and OAuth callback for cutover.
+   - Use the same artifact storage kind on both installations. For local storage, mount a shared, empty PVC at the absolute `ARTIFACTS_DIR` on both API and worker. For S3, provision the target bucket with an empty `artifacts/` prefix. Configure an rclone remote to the same S3 endpoint with access to that bucket. The command takes the bucket name from the cluster's `S3_BUCKET`.
+   - Configure sandbox storage accessible to the maintenance Jobs and to the nodes that will run the restored computers. Provision the CLI runtimes the bots use. The command creates workspace claims using the sandbox provider's naming and storage configuration. Enable `KUBERNETES_SANDBOX_SCREEN` to move saved browser profiles. If the snapshot contains gateway volumes, provision empty claims for Claude, Codex and the gateway account store as applicable. Keep `SANDBOX_DEPLOYMENT=production` on the API, worker and gateway to preserve gateway sign-ins. Copy the original `MODEL_GATEWAY_ACCOUNT_STORE_KEY` into the gateway-only `ownbot-gateway-accounts` Secret from your protected Compose settings.
+
+4. Check out the release tag you installed, with Node.js 24 and `pnpm install --ignore-scripts --frozen-lockfile`, because the command computes workspace claim names with the sandbox provider's own code. From that checkout, set `SNAPSHOT` to the copied directory and run the dry run. The example uses local artifacts and an encrypted snapshot. Omit `--identity` for plaintext. Use `--source-artifact-store s3 --s3-artifacts "$OBJECT_BACKUP" --s3-remote "$TARGET_REMOTE"` for S3, with `OBJECT_BACKUP` pointing to the directory containing the copied contents of `artifacts/`, and `TARGET_REMOTE` set to the name of the configured rclone remote. Use `--rclone-config` if the remote is in a separate protected config file. Add `--restore-caddy` to move Caddy data to `ownbot-edge-data` for the same hostname. By default Caddy can obtain new certificates through ACME.
+
+   ```bash
+   python3 -B infra/kubernetes/ops.py --deployment production migrate-from-compose \
+     --archive "$SNAPSHOT" --source-artifact-store local --identity /etc/ownbot/backup-identity.txt
+   ```
+
+   Review the mapping and rerun the same command with `--apply`. It checks that the target database and selected claims are empty. Members listed by UUID with skipped personal homes must reconnect through gateway sign-in. The command refuses data that lacks a destination, including Docker workspace revisions, Team storage, nonempty unsupported provider homes, and supervisor state such as workspace history. Export and preserve that data separately before preparing a snapshot compatible with the move.
+
+5. Restore the intended replica counts through the site overlay. Verify health, sign-in, existing users and chats, bots, file downloads, workspace files, and gateway connections. Test against the new edge with your intended hostname using an operator-only DNS override when a valid certificate is already available. If ACME needs public DNS, finish the HTTPS checks as soon as the new certificate is issued after the switch.
+6. Switch the public DNS records to the new edge and confirm HTTPS and sign-in publicly. Keep the VPS installation stopped with its database, volumes and configuration intact until the checks pass. If migration fails after a write, keep both installations quiesced and prepare empty destinations before retrying.
+
 ## Disposable cluster
 
 Put k3d and kubectl on PATH or in `~/.local/bin`. Export `OWNBOT_RUNSC_BINARY` and `OWNBOT_RUNSC_SHIM_BINARY` if the verified executables are outside PATH. The `gvisor-bin` helpers must sit next to `runsc`. Set `OWNBOT_K3D_SOURCE_DIR` to this checkout to mount it read-only on the nodes for the live test, then run `infra/kubernetes/dev-cluster.sh create`. Use the printed kubeconfig for the new cluster, and `infra/kubernetes/dev-cluster.sh delete` when finished. The script uses Docker without invoking sudo. Its node firewall drops new pod-to-node connections except those addressed to the `kubernetes` Service, which CoreDNS and the storage provisioner need. Sandbox NetworkPolicies still reject that path for computers and proxies. The fixture disables metrics-server.
