@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger, setLogger } from "../../../packages/contracts/src/logging/logger.ts";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST } from "../../../packages/contracts/src/sandbox.ts";
+import { COMPUTER_SESSIONS_HEADER, EnsureResponseSchema, SANDBOX_EGRESS_PROXY_HOST, type EnsureRequest } from "../../../packages/contracts/src/sandbox.ts";
 import { OwnerGatewayProviderSchema } from "../../../packages/contracts/src/providers.ts";
 import { skillContentDigest, skillsDigest } from "../../../packages/contracts/src/skills.node.ts";
 import { emptySkillSnapshot, planSkillMounts } from "./skills.ts";
@@ -1967,6 +1967,71 @@ test("Web access uses a routed bridge and an open proxy, and switching off resto
   await computers.ensure(BOT, ensureOf(2, 3));
   expect(memory.networks.get(names.network)).toMatchObject({ internal: true, bridgeName: names.internalBridge });
   expect(memory.containers.get(names.proxy)?.spec.body.Env).toEqual(['OWNBOT_EGRESS_POLICY={"revision":2,"hosts":["api.example.com"]}']);
+});
+
+describe("owner model gateway egress", () => {
+  const names = resourceNames(config, BOT);
+  const request = {
+    ...ensureOf(1, 1), modelGateway: true, profile: "agent", agentProvider: "codex", skills: emptySkillSnapshot("codex"),
+  } satisfies EnsureRequest;
+  const open = { revision: 2, hosts: [], mode: "open" as const };
+
+  function setup(firewall = true) {
+    const memory = memoryEngine({ firewall });
+    const release = inspectProviderRelease("codex")!;
+    const provider = providerVolumeNames(config.deployment, release);
+    memory.volumes.set(provider.runtime, providerVolumeLabels(config.deployment, release.id, "runtime"));
+    return { ...memory, computers: service(memory.engine) };
+  }
+
+  test.each([
+    { policy: "open", egress: open, routed: true },
+    { policy: "empty allowlist", egress: { revision: 2, hosts: [] }, routed: false },
+    { policy: "non-empty allowlist", egress: EGRESS, routed: true },
+  ])("keeps the computer internal and applies the $policy proxy policy", async ({ egress, routed }) => {
+    const { computers, networks, containers, calls } = setup(routed);
+    await computers.ensure(BOT, { ...request, egress });
+
+    expect(networks.get(names.network)).toMatchObject({ internal: true, bridgeName: names.internalBridge });
+    const computer = containers.get(names.container)!;
+    expect(computer.networks).toEqual([names.network]);
+    expect((computer.spec as ComputerSpec).body.Env.some((entry) => entry.startsWith("OWNBOT_WEB_ACCESS="))).toBe(false);
+    expect(containers.get(names.proxy)!.networks).toEqual(routed ? [names.network, names.outbound] : [names.network]);
+    expect(containers.get(names.proxy)!.spec.body.Env).toEqual([`OWNBOT_EGRESS_POLICY=${JSON.stringify(egress)}`]);
+    const firewallCall = `verifyWebAccessFirewall ${names.outbound} ${names.routedBridge}`;
+    if (routed) {
+      expect(networks.get(names.outbound)).toMatchObject({ internal: false, bridgeName: names.routedBridge });
+      expect(calls).toContain(firewallCall);
+      expect(calls.indexOf(firewallCall)).toBeLessThan(calls.indexOf(`connectNetwork ${names.outbound} ${names.proxy}`));
+    } else {
+      expect(networks.has(names.outbound)).toBe(false);
+      expect(calls.some((call) => call.startsWith("verifyWebAccessFirewall "))).toBe(false);
+    }
+  });
+
+  test("attaches a retained proxy that lacks its outbound route", async () => {
+    const { computers, networks, containers } = setup();
+    const first = await computers.ensure(BOT, { ...request, egress: open });
+    const proxy = containers.get(names.proxy)!;
+    const computer = containers.get(names.container)!;
+    networks.delete(names.outbound);
+    proxy.networks = [names.network];
+
+    const next = await computers.ensure(BOT, { ...request, fence: 2, egress: open });
+
+    expect(next).toMatchObject({ generation: first.generation, specHash: first.specHash, fresh: false });
+    expect(containers.get(names.container)).toBe(computer);
+    expect(containers.get(names.proxy)).toBe(proxy);
+    expect(proxy.networks).toEqual([names.network, names.outbound]);
+  });
+
+  test("fails closed without the host firewall", async () => {
+    const { computers, networks, containers, calls } = setup(false);
+    await expect(computers.ensure(BOT, { ...request, egress: open })).rejects.toMatchObject({ code: "egress_firewall_required" });
+    expect(networks.has(names.outbound)).toBe(false);
+    expect(containers.size).toBe(0);
+    expect(calls.some((call) => call.startsWith("connectNetwork "))).toBe(false);
+  });
 });
 
 test("a revoked generation cannot make a delayed first ensure", async () => {

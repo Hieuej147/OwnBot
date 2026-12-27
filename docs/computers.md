@@ -13,7 +13,7 @@ Give a local bot a Docker workspace, shell, browser, and desktop. Use the live s
 | --- | --- |
 | Supervisor | Talks to Docker. Creates and stops computers, tracks generations and ownership, and issues scoped operations to each runtime. |
 | Agent computer | Runs inside the container. Provides the workspace, Chromium and desktop, command execution, and file transfer. |
-| Egress proxy | Runs separately when Web access is off. Checks which destinations the computer can reach. |
+| Egress proxy | Runs in a separate container and enforces the computer’s proxy destination policy. |
 | Screen relay | Gives the browser access through short-lived capabilities. Verifies the computer generation and whether the session permits viewing or control. |
 
 Only the supervisor needs the Docker socket. Computers have constrained resources, a read-only root filesystem, and writable volumes. Stopping or replacing a container can preserve the volumes. Use the host’s backup workflow to preserve files and provider login state. Workspace archives stream between the computer volume and backup storage.
@@ -98,9 +98,10 @@ Linux 5.10 added `nosymfollow`, which blocks traversal through all symlinks on a
 
 | Setting | Network path |
 | --- | --- |
-| **Web access** off | The computer uses an internal network and a proxy. Provider hosts required for its session are allowed. Extra hosts must be in both the bot’s allowlist and the operator’s `SANDBOX_EGRESS_ALLOWED_HOSTS` ceiling. |
-| **Web access** on for an owner bot | The computer uses a routed bridge for public destinations. The supervisor checks the host firewall before starting it. |
+| **Web access** off for a computer outside model gateway mode | The computer uses an internal network and a proxy. Provider hosts required for its session are allowed. Extra hosts must be in both the bot’s allowlist and the operator’s `SANDBOX_EGRESS_ALLOWED_HOSTS` ceiling. |
+| **Web access** on for an owner bot outside model gateway mode | The computer uses a routed bridge for public destinations. The supervisor checks the host firewall before starting it. |
 | **Web access** on for a member’s private bot | The computer stays on its internal bridge. Its proxy reaches public HTTP on port 80 and HTTPS via CONNECT on port 443 through a routed bridge protected by the same host firewall. |
+| Owner bot in model gateway mode | The computer stays on its internal bridge. With **Web access** on, its proxy reaches public HTTP and HTTPS through a firewalled routed bridge. With **Web access** off, that route is available only when the bot has an effective host allowlist, and the proxy enforces that list. |
 
 Owner bots default to Web access on. Private member bots default to off. In **People**, the owner can use **Members may turn on Web access** to apply a default to all members, or open **Access and sessions** to set one member’s permission. Applying the all-members setting replaces individual permissions. A member with permission can use **Web access** in their own bot settings. Revoking permission resets the affected bots to off and stops their running computers.
 
@@ -119,9 +120,9 @@ sudo bash apps/supervisor/scripts/restrict-computer-egress.sh --install
 
 The first command prints the rules. The second applies them and enables the systemd unit for Docker restarts. On a host without systemd, `--apply` applies the rules for the current session. Arrange to reapply them after Docker or firewall restarts. Reapply the rules after upgrades that change bridge names.
 
-If the supervisor reports **Web access requires the host firewall**, verify the rules on the Docker host. You can keep using the restricted network path with Web access off while fixing the host setup.
+If the supervisor reports **Web access requires the host firewall**, verify the rules on the Docker host. You can use the restricted network path with **Web access** off while fixing the firewall. For an owner bot in model gateway mode, this also requires an empty effective allowlist.
 
-The supervisor checks the firewall with a short-lived probe container before it starts a Web access computer. Docker startup and the probe have separate time limits. If the rules are installed but the check fails only some of the time on a busy host, raise the [probe timeouts](configuration.md#configure-the-supervisor).
+The supervisor checks the firewall with a short-lived probe container before using a routed bridge for a computer or its proxy. Docker startup and the probe have separate time limits. If the rules are installed but the check fails only some of the time on a busy host, raise the [probe timeouts](configuration.md#configure-the-supervisor).
 
 ## Work in the browser, shell, and desktop
 

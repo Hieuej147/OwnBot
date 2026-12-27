@@ -292,7 +292,10 @@ export function createComputerService(options: {
     const runningGateway = running?.labels[LABEL.modelGateway] === "true";
     const modelGateway = request.modelGateway === true || Boolean(protectRuntime && runningGateway && !request.profile);
     const webAccess = !modelGateway && !memberWeb && request.egress.mode === "open";
-    const proxyOutbound = memberWeb || (!webAccess && !modelGateway);
+    const gatewayOwnerWeb = modelGateway && !memberUserId && !request.memberComputer && !request.sharedWorkspace &&
+      (request.egress.mode === "open" || request.egress.hosts.length > 0);
+    const firewalledProxy = memberWeb || gatewayOwnerWeb;
+    const proxyOutbound = firewalledProxy || (!webAccess && !modelGateway);
     if (protectRuntime && running && (
       runningGateway !== modelGateway ||
       running.labels[LABEL.memberRuntime] !== memberRuntime ||
@@ -376,10 +379,10 @@ export function createComputerService(options: {
         await engine.removeNetwork(names.outbound);
       }
     } else {
-      // Member computers stay internal. Only their validating proxy uses the firewalled routed bridge.
-      const outboundBridge = memberWeb ? names.routedBridge : names.outboundBridge;
+      // Member and model gateway computers stay internal. Only their validating proxy uses the firewalled routed bridge.
+      const outboundBridge = firewalledProxy ? names.routedBridge : names.outboundBridge;
       await ensureNetwork(names.outbound, outboundLabels, false, outboundBridge, removeAttached);
-      if (memberWeb && !(await engine.verifyWebAccessFirewall(names.outbound, outboundBridge, config.image).catch(() => false))) {
+      if (firewalledProxy && !(await engine.verifyWebAccessFirewall(names.outbound, outboundBridge, config.image).catch(() => false))) {
         await Promise.allSettled([engine.removeContainer(names.container), engine.removeContainer(names.proxy)]);
         await engine.removeNetwork(names.outbound).catch(() => {});
         await cleanSnapshotVolumes(request.ownerKey, botId);
@@ -412,6 +415,10 @@ export function createComputerService(options: {
       (proxyOutbound || Object.keys(currentProxy.networks).every((name) => name === names.network)) &&
       currentProxy.labels[LABEL.generation] === String(request.generation) &&
       ((!memberUserId && !modelGateway && staleEgress) || currentProxy.labels[LABEL.egress] === proxy.policyHash);
+    if (gatewayOwnerWeb && proxyKept && !currentProxy.networks[names.outbound]) {
+      // Existing gateway proxies can gain the verified route without changing their policy or internal address.
+      await engine.connectNetwork(names.outbound, names.proxy);
+    }
     let proxyMs = 0;
     let proxyAddress = proxyKept ? currentProxy.networks[names.network] : undefined;
     if (!proxyKept) {
