@@ -272,7 +272,7 @@ test.each(ProviderIdSchema.options)("%s prefers the catalog and gets a Markdown 
   expect(both).toContain("Draw processes and architecture with a Flow block, never as Mermaid or ASCII art");
   expect(both).toContain("Reserve html_render for simulations, animations, custom interactions");
   expect(both).toContain("[[visual:<surfaceId>]]");
-  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("A follow_up action carries the person's next question in context.question");
+  expect(cliToolInstructions(provider, [{ name: UI_SHOW_TOOL }])).toContain("Use FollowUpChips for up to three optional follow-ups that fill an empty draft");
   const off = cliToolInstructions(provider, [{ name: "browser_snapshot" }]);
   expect(off).toContain("Use Markdown tables, lists, or numbered steps.");
   expect(off).not.toContain("Mermaid");

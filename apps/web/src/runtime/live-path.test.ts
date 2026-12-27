@@ -382,6 +382,8 @@ test("a history visual fetches its immutable body only near the viewport and reu
   const surface = testSurface("OwnBotStats", { title: "Orders received", items: [{ label: "Orders", value: "18" }] });
   const { a2ui_operations: _body, ...header } = surface;
   const fetch = vi.fn(async () => Response.json(surface));
+  // The viewer lookup (/api/me) keys checklist state; only the surface body must wait for the viewport.
+  const surfaceCalls = () => fetch.mock.calls.filter((call) => String((call as unknown[])[0]).includes("/surfaces/"));
   restore = configureApiClient({ fetch });
   let setNear!: () => void;
   vi.stubGlobal("IntersectionObserver", class {
@@ -395,16 +397,16 @@ test("a history visual fetches its immutable body only near the viewport and reu
   }) });
   mounted = await mount(view);
   expect(mounted.container.textContent).toContain(surface.summary);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(surfaceCalls()).toHaveLength(0);
   await settled(setNear);
   await vi.waitFor(() => expect(mounted!.container.querySelector("dl")?.textContent).toBe("Orders18"));
-  expect(fetch.mock.calls).toHaveLength(1);
+  expect(surfaceCalls()).toHaveLength(1);
   expect(fetch).toHaveBeenCalledWith(`/api/threads/${threadId}/surfaces/${surface.surfaceId}`, expect.anything());
   mounted.unmount();
   mounted = await mount(view);
   await settled(setNear);
   await vi.waitFor(() => expect(mounted!.container.querySelector("dl")?.textContent).toBe("Orders18"));
-  expect(fetch.mock.calls).toHaveLength(1);
+  expect(surfaceCalls()).toHaveLength(1);
   client.clear();
 });
 

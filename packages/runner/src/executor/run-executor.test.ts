@@ -578,7 +578,8 @@ test.each(["commit", "compose", "write failure", "cancel", "invalid", "ask", "de
         expect(seen.map((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status)).not.toContain("removed");
       } else {
         expect(projected).toEqual([]);
-        if (snapshotEnabled) expect(seen.some((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status === "removed")).toBe(true);
+        // An invalid call that is never retried keeps its title and summary as a live fallback.
+        if (snapshotEnabled) expect(seen.some((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status === (scenario === "invalid" ? "failed" : "removed"))).toBe(true);
         if (scenario === "invalid") expect(seen.some((frame) => readRichUiPreview(frame as Parameters<typeof readRichUiPreview>[0])?.status === "retrying")).toBe(true);
       }
     } finally {

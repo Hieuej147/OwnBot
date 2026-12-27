@@ -38,7 +38,7 @@ test("accepts dated steps and only allows hosted artifact IDs as gallery image s
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery(item)] }).success).toBe(true);
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery({ ...item, url: item.source.url })] }).success).toBe(false);
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [gallery({ ...item, artifactId: item.source.url })] }).success).toBe(false);
-  expect(buildA2uiCompositionPreview([gallery(item)], {}, input.summary)).toBeNull();
+  expect(buildA2uiCompositionPreview([gallery(item)], {}, input.summary)?.components).toHaveLength(1); // Galleries stream a partial preview.
   expect(UiShowCompositionInputSchema.safeParse({ ...input, components: [{ id: "root", component: "Steps",
     items: [{ label: "Pilot", time: "June 4", status: "current" }] }] }).success).toBe(true);
 });
