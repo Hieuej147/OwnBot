@@ -57,8 +57,8 @@ async function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse
   client.setQueryData(queryKeys.threadMessages(threadId), history);
   shown = history.messages.map(({ id, createdAt }) => ({ id, createdAt: new Date(createdAt) }));
   const runErrors = createRunErrorStore();
-  const render = () => createElement(QueryClientProvider, { client }, createElement(RunErrorProvider, { store: runErrors },
-    createElement(MemoryRouter, {}, createElement(Chat, { bot: bot(runtime), motion: "idle", threadId }))));
+  const render = () => createElement(QueryClientProvider, { client }, createElement(RunErrorProvider, { store: runErrors,
+    children: createElement(MemoryRouter, {}, createElement(Chat, { bot: bot(runtime), motion: "idle", threadId })) }));
   const chat = await mount(render());
   return { ...chat, showMessage: (message: typeof shown[number]) => {
     shown = [...shown, message];
