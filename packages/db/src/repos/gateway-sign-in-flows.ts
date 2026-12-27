@@ -1,7 +1,9 @@
+import type { ModelGatewayProvider } from "@ownbot/contracts";
 import { and, count, eq, getTableColumns, gt, lte, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { gatewaySignInFlows as flows } from "../schema.ts";
-import type { GatewayAccountScope } from "./gateway-provider-accounts.ts";
+
+export type GatewayAccountScope = { deployment: string; userId: string; provider: ModelGatewayProvider };
 
 export type GatewaySignInFlowRow = typeof flows.$inferSelect;
 export type GatewaySignInFlowData = Omit<GatewaySignInFlowRow, keyof GatewayAccountScope>;

@@ -1,11 +1,11 @@
-import { PersonalGatewayProviderSchema, type ModelGatewayProvider } from "@ownbot/contracts";
+import { PersonalGatewayProviderSchema } from "@ownbot/contracts";
 import { and, eq, getTableColumns, gt, isNotNull, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { gatewayAccountBlobCleanup as cleanup, gatewayProviderAccounts as accounts, users } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
-import { removeActorGatewaySignInFlows } from "./gateway-sign-in-flows.ts";
+import { removeActorGatewaySignInFlows, type GatewayAccountScope } from "./gateway-sign-in-flows.ts";
 
-export type GatewayAccountScope = { deployment: string; userId: string; provider: ModelGatewayProvider };
+export type { GatewayAccountScope };
 export type GatewayAccountBlob = GatewayAccountScope & { blobId: string };
 export type GatewayAccountAttempt = { id: string; generation: number; kind: "replace" | "refresh" };
 
