@@ -1,13 +1,13 @@
 import { Children, type ReactElement } from "react";
-import { createRunElapsed, createRunStatusClock, runStatus } from "@ownbot/client-core";
+import { clearRunCompletion, getRunCompletion, createRunElapsed, createRunStatusClock, noteRunCompletionFrame, releaseRunCompletion, RUN_DONE_MS, runStatus } from "@ownbot/client-core";
 import { afterEach, expect, test, vi } from "vitest";
-import { Thinking } from "./run-status-line";
+import { RunErrorNotice, Thinking } from "./run-status-line";
 
 vi.mock("react-native", () => ({ Text: "Text", View: "View" }));
 vi.mock("../shared/bot-avatar", () => ({ BotAvatar: "BotAvatar" }));
 vi.mock("./tool-line", () => ({ ShimmerText: "ShimmerText" }));
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { clearRunCompletion("thread"); vi.useRealTimers(); });
 
 const bot = { name: "My bot", avatar: null };
 const idle = { hasParts: false, waiting: false };
@@ -56,4 +56,31 @@ test("announces waiting without increasing the live text as elapsed time changes
   expect(avatar?.props).toMatchObject({ motion: "waiting" });
   expect(label?.props).toMatchObject({ children: { props: { children: "Waiting for you" } } });
   expect(timer?.props).toMatchObject({ startedAt: 0, withLabel: true });
+});
+
+test("renders Done for one play without an elapsed timer, then hides the line", () => {
+  vi.useFakeTimers();
+  const line = () => getRunCompletion("thread")?.playing
+    ? Thinking({ bot, status: runStatus(idle, { outcome: "completed" })!, startedAt: 0, reduceMotion: false })
+    : null;
+  noteRunCompletionFrame("thread", "run", { type: "RUN_FINISHED" });
+  releaseRunCompletion("thread", "run");
+  const children = Children.toArray(line()?.props.children);
+  expect(children).toMatchObject([
+    { props: { motion: "done", duration: RUN_DONE_MS } },
+    { props: { role: "status", children: { props: { children: "Done" } } } },
+  ]);
+  vi.advanceTimersByTime(RUN_DONE_MS - 1);
+  noteRunCompletionFrame("thread", "run", { type: "RUN_FINISHED" });
+  expect(line()?.props.testID).toBe("chat-run-done");
+  vi.advanceTimersByTime(1);
+  expect(line()).toBeNull();
+});
+
+test.each([false, true])("shows the bot beside the error and respects reduced motion (%s)", (reduceMotion) => {
+  const notice = RunErrorNotice({ bot, message: "Sample run error.", reduceMotion });
+  expect(Children.toArray(notice.props.children)).toMatchObject([
+    { props: { motion: reduceMotion ? undefined : "failed" } },
+    { props: { accessibilityRole: "alert", children: "Sample run error." } },
+  ]);
 });

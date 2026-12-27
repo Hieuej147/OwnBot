@@ -86,22 +86,23 @@ export function avatarMotion(state: AvatarMotionState): AvatarMotionId {
 export interface MotionStateRow {
   when: string;
   motion: string;
+  where: string;
   /** False for motions that only the studio can preview until the feature behind them exists. */
   live: boolean;
 }
 
 /** The state → motion table of the studio. */
 export const MOTION_STATES: readonly MotionStateRow[] = [
-  { when: "Idle", motion: "Idle", live: true },
-  { when: "Run started, no text yet", motion: "Thinking", live: true },
-  { when: "Streaming text", motion: "Working", live: true },
-  { when: "Waiting for approval or an answer", motion: "Waiting", live: true },
-  { when: "Rate limited (429)", motion: "Rate limited", live: true },
-  { when: "Run failed", motion: "Failed", live: true },
-  { when: "Run completed", motion: "Done, then Idle", live: true },
-  { when: "Inactive for 24 h", motion: "Asleep", live: true },
-  { when: "Bot created", motion: "Hatch, then Idle", live: true },
-  { when: "Message while closed", motion: "New message", live: true },
-  { when: "Running a routine", motion: "Routine", live: true },
-  { when: "Handing work to another bot", motion: "Handoff", live: true },
+  { when: "Idle", motion: "Idle", where: "Chat header and empty chat", live: true },
+  { when: "Run started, before output", motion: "Thinking", where: "Run status line", live: true },
+  { when: "Tool or text work", motion: "Working", where: "Run status line", live: true },
+  { when: "Waiting for input or a worker", motion: "Waiting", where: "Run status line", live: true },
+  { when: "Provider retry (429)", motion: "Rate limited", where: "Run status line", live: true },
+  { when: "Run failed or stopped with an error", motion: "Failed", where: "Run error notice", live: true },
+  { when: "Run completed", motion: "Done", where: "Run status line, once", live: true },
+  { when: "Inactive for 24 h", motion: "Asleep", where: "Chat header and empty chat", live: true },
+  { when: "Bot created", motion: "Hatch, then Idle", where: "Chat header and empty chat", live: true },
+  { when: "Message while closed", motion: "New message", where: "Sidebar", live: true },
+  { when: "Running a routine", motion: "Routine", where: "Run status line", live: true },
+  { when: "Passing work to a bot or starting a task", motion: "Handoff", where: "Run status line", live: true },
 ];

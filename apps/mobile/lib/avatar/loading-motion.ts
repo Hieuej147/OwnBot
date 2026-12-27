@@ -1,6 +1,6 @@
 import type { RunStatus } from "@ownbot/client-core";
 
-export type LoadingMotion = "hatch" | "idle" | "failed" | "done" | RunStatus["motion"];
+export type LoadingMotion = "hatch" | "idle" | RunStatus["motion"];
 
 // The opening pose starts at full size to match the native splash.
 export const loadingMotions = {
@@ -28,6 +28,16 @@ export const loadingMotions = {
     duration: 2400, loop: true, time: [0, 0.25, 0.5, 0.75, 1],
     width: [1, 0.99, 1, 1.01, 1], height: [1, 1.015, 1, 0.985, 1],
     lift: [0, 0, 0, 0, 0], rotation: ["0.06rad", "0.072rad", "0.06rad", "0.048rad", "0.06rad"],
+  },
+  routine: {
+    duration: 2400, loop: true, time: [0, 0.12, 0.3, 0.5, 1],
+    width: [1, 1.06, 0.98, 1, 1], height: [1, 0.9, 1.05, 1, 1],
+    lift: [0, 0, -0.2, 0, 0], rotation: ["0rad", "0rad", "0rad", "0rad", "0rad"],
+  },
+  handoff: {
+    duration: 2600, loop: true, time: [0, 0.2, 0.6, 0.85, 1],
+    width: [1, 0.99, 0.99, 1, 1], height: [1, 1.01, 1.01, 1, 1],
+    lift: [0, 0, 0, 0, 0], rotation: ["0rad", "0.1rad", "0.1rad", "0rad", "0rad"],
   },
   failed: {
     duration: 540, loop: false, time: [0, 0.55, 1],

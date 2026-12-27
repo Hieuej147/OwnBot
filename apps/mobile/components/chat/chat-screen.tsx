@@ -4,7 +4,7 @@ import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { Task, ThreadHistoryResponse, ThreadPage, ThreadRecord } from "@ownbot/contracts";
 import { useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { HostResponseError } from "../../lib/api/json";
@@ -23,6 +23,7 @@ import { useAuth, useSessionServices } from "../../lib/session/session-root";
 import { ChatActions } from "../inbox/chat-actions";
 import { IconButton, ScreenHeader } from "../inbox/screen-header";
 import { Button } from "../shared/button";
+import type { BotAvatar } from "../shared/bot-avatar";
 import { SafeArea } from "../shared/safe-area";
 import { Skeleton } from "../shared/skeleton";
 import { ChatComposer } from "./chat-composer";
@@ -46,9 +47,9 @@ export function ChatRoute() {
   return id && signedIn ? <OpenChat key={id} id={id} targetMessage={parseChatMessageId(messageId)} /> : null;
 }
 
-export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus, beforeComposer, targetMessage }: {
+export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus, taskFailure, beforeComposer, targetMessage }: {
   id: string; targetMessage?: string | undefined; task?: Task; taskPanel?: (openChatOptions: (() => void) | undefined) => ReactNode;
-  taskSubtitle?: ReactNode; taskWaitingStatus?: ReactNode; beforeComposer?: ReactNode;
+  taskSubtitle?: ReactNode; taskWaitingStatus?: ReactNode; taskFailure?: (bot: ComponentProps<typeof BotAvatar>["bot"]) => ReactNode; beforeComposer?: ReactNode;
 }) {
   const router = useRouter();
   const focused = useIsFocused();
@@ -95,7 +96,7 @@ export function OpenChat({ id, task, taskPanel, taskSubtitle, taskWaitingStatus,
     <SafeArea className="flex-1 bg-background">
       {thread && !denied ? <ChatScreen thread={thread} request={request} foreground={focused ? foreground : undefined}
         focused={focused} onBack={back} initial={cached?.history} task={task} taskPanel={taskPanel} taskSubtitle={taskSubtitle}
-        taskWaitingStatus={taskWaitingStatus} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
+        taskWaitingStatus={taskWaitingStatus} taskFailure={taskFailure} beforeComposer={beforeComposer} targetMessage={targetMessage} /> : <>
         <ScreenHeader title={task?.title ?? "Chat"} subtitle={taskSubtitle} back={back} />
         {taskWaitingStatus}
         {chat.isError ? <View className="gap-2 px-4 py-2">
@@ -116,7 +117,7 @@ function VisibleRunInterrupt({ id, onVisible }: { id: string | undefined; onVisi
   return null;
 }
 
-export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel, taskSubtitle, taskWaitingStatus, beforeComposer, targetMessage }: {
+export function ChatScreen({ thread, request, foreground, focused, onBack, initial, task, taskPanel, taskSubtitle, taskWaitingStatus, taskFailure, beforeComposer, targetMessage }: {
   thread: ThreadRecord;
   request: HostRequest;
   foreground: AbortSignal | undefined;
@@ -127,12 +128,13 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
   taskPanel?: (openChatOptions: (() => void) | undefined) => ReactNode;
   taskSubtitle?: ReactNode;
   taskWaitingStatus?: ReactNode;
+  taskFailure?: (bot: ComponentProps<typeof BotAvatar>["bot"]) => ReactNode;
   beforeComposer?: ReactNode;
   targetMessage?: string | undefined;
 }) {
   const { changes, saved, attachmentDrafts } = useSessionServices();
   const apps = useToolAppCatalog(thread.botId, focused);
-  const bot = useBots(focused).data?.find(({ id }) => id === thread.botId);
+  const bot = useBots(focused).data?.find(({ id }) => id === thread.botId) ?? { id: thread.botId, name: "Bot", avatar: null };
   const chat = useThreadRuntime(thread, request, foreground, { changes, saved, initial, attachmentDrafts });
   const threadRuntime = chat.runtime.thread;
   const running = useSyncExternalStore(threadRuntime.subscribe, () => threadRuntime.getState().isRunning);
@@ -198,11 +200,12 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
         failed={!!chat.error} onClose={endCall} onSend={onSend} />}
       <MessageMenuProvider threadId={thread.id} botId={thread.botId} reactions={chat.reactions} settled={chat.ready && !alternate} onReactions={chat.updateReactions}>
         <ToolAppCatalog.Provider value={apps}>
-          <Transcript ref={transcript} bot={bot} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
+          <Transcript ref={transcript} bot={bot} thread={chat.runtime.thread} threadId={thread.id} runId={chat.runId} delivery={delivery} loading={loading} history={history} repository={repository}
             request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
             branchSelection={alternate} onSelectVersion={selectVersion} onApproval={readOnly ? undefined : openApproval}
             waitingApproval={awaitingAnswer}
-            stopped={chat.error && !chat.showingSaved && task?.status !== "failed" ? `${chat.error.title}. ${chat.error.hint}` : undefined}
+            taskFailure={taskFailure?.(bot)}
+            stopped={chat.error && !chat.showingSaved ? `${chat.error.title}. ${chat.error.hint}` : undefined}
             readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
             readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
         </ToolAppCatalog.Provider>

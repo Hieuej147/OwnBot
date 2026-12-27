@@ -1,4 +1,4 @@
-import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
+import { INTERNAL_RUN_ERROR_MESSAGE, MemoryChangeThreadEventSchema, RoutineThreadEventSchema, ChatQueueResponseSchema, TeachDraftCardSchema, type ThreadHistoryMessage, type ThreadHistoryQuery, type ThreadHistoryResponse, type RunActivitySource, type WireInterrupt, type ThreadRecord, type CreateThreadBody, type ExportFormat, type ThreadListQuery, type ThreadPage } from "@ownbot/contracts";
 import { isSetupMessage, readMessageContent, toAgUiMessage, withoutSetupMessages } from "@ownbot/core";
 import { A2uiSurfaceSchema, ARTIFACT_INLINE_MAX_BYTES, ContextCompactionMarkerSchema, RichUiSurfaceSchema, type A2uiActionRequest, contextCompactionWarning, htmlPageArtifactIds, isInlineArtifactMedia, providerCompaction, readA2uiSurfaceInput, resolveA2uiAction, richUiSurfaceHeader, storedCallTarget } from "@ownbot/contracts";
 import type { ThreadReadStateBody } from "@ownbot/contracts";
@@ -11,6 +11,7 @@ import {
   addReaction,
   archiveThread,
   createThread,
+  currentChannelTask,
   changeChatMessage,
   clearThreadContext,
   enqueueChatMessage,
@@ -21,6 +22,8 @@ import {
   getChatReadPosition,
   getRunForThreadUser,
   getThreadForUser,
+  getThreadTask,
+  hasThreadRoutine,
   getThreadSurface,
   insertAuditEvent,
   isChannelExecutionThread,
@@ -94,6 +97,14 @@ function activityField(content: unknown) {
 function threadHistoryRole(role: string): ThreadHistoryMessage["role"] {
   if (role === "user" || role === "assistant" || role === "system" || role === "tool" || role === "reasoning") return role;
   throw new Error(`Unsupported stored message role: ${role}`);
+}
+
+async function activeRunSource(db: Db, scope: { userId: string; threadId: string; runId: string }): Promise<RunActivitySource | undefined> {
+  const [run, group, task] = await Promise.all([
+    getRunForThreadUser(db, scope), currentChannelTask(db, scope), getThreadTask(db, scope),
+  ]);
+  if (run?.initiator === "routine" || run?.taskId || group?.rootInitiator === "routine" || task?.source === "routine") return "routine";
+  if (group || task?.source === "bot" || run?.botMessage) return "handoff";
 }
 
 type History = Omit<Awaited<ReturnType<RunRequestService["history"]>>, "lastRunFailure" | "reset"> & { reset?: ThreadHistoryResponse["reset"] };
@@ -394,7 +405,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
     async history(userId: string, threadId: string, query: ThreadHistoryQuery): Promise<ThreadHistoryResponse> {
       // Capture the cursor before loading content so a concurrent reply cannot be acknowledged by an older history.
       const readState = query.scope === "current" ? await getChatReadPosition(db, { userId, threadId }) : undefined;
-      const [history, counts, open, expired, mailbox, queue, routineEvents, memoryEvents, context, contextMarkers, skillLearning, taskReports] = await Promise.all([
+      const [history, counts, open, expired, mailbox, queue, routineEvents, memoryEvents, context, contextMarkers, skillLearning, taskReports, routineThread] = await Promise.all([
         runRequests.history(threadId, userId, query.scope),
         listReactionCounts(db, { threadId, userId }),
         listThreadInterrupts(db, { threadId, userId, open: true }),
@@ -407,10 +418,14 @@ export function createThreadService({ db, runRequests, artifacts }: {
         listContextCompactionMarkers(db, { userId, threadId }),
         threadSkillLearning(db, { userId, threadId }),
         listTaskReports(db, { userId, threadId }),
+        query.scope === "current" && hasThreadRoutine(db, { userId, threadId }),
       ]);
-      const activeRun = query.scope === "current" && history.runId
-        ? { runId: history.runId, startSeq: await runStartSeq(db, { threadId, userId, runId: history.runId }) }
-        : null;
+      let activeRun: NonNullable<ThreadHistoryResponse["activeRun"]> | null = null;
+      if (query.scope === "current" && history.runId) {
+        const scope = { threadId, userId, runId: history.runId };
+        const [startSeq, source] = await Promise.all([runStartSeq(db, scope), activeRunSource(db, scope)]);
+        activeRun = { runId: scope.runId, startSeq, ...(source && { source }) };
+      }
       const assembled = assembleThreadHistory(history, counts, open, expired, activeRun, query);
       let readTarget = readState?.readTarget;
       if (readTarget?.kind === "interrupt" && !open.some(({ id }) => id === readTarget?.id)) readTarget = undefined;
@@ -456,6 +471,7 @@ export function createThreadService({ db, runRequests, artifacts }: {
         ...(skillLearning && questions?.length ? { skillLearning: { ...skillLearning, questions } } : {}),
         ...(taskReports.length ? { taskReports: taskReports.filter(({ seq }) => inContext(seq)) } : {}),
         ...(lastRunError ? { lastRunError } : {}),
+        ...(routineThread && { routineThread: true as const }),
         // A chat whose bot cannot compact and that never compacted keeps the history response it had.
         ...(compactionSupported || markers.length ? { contextCompaction: {
           supported: compactionSupported,

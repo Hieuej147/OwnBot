@@ -58,6 +58,9 @@ Run streams may include a `CUSTOM` event named `ownbot.provider_retry` with a va
 `ProviderRetrySchema`. The optional attempt counts describe the provider's retry. Subsequent
 text, reasoning, tool, or terminal frames clear the status for that run.
 
+Current thread history can include `routineThread: true` for a chat used by a routine.
+An active run can include `activeRun.source` of `routine` or `handoff` for its chat status.
+
 | Method and path | Contract |
 | --- | --- |
 | `GET /api/auth-config` | `AuthConfigResponseSchema` describes the host's auth mode, providers, and optional desktop capabilities. Desktop clients check for `desktop.webSession` and `desktop.computers` before sign-in. |

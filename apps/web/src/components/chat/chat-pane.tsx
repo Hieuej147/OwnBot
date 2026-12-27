@@ -142,6 +142,7 @@ export default function ChatPane({
     return () => onRunActivity(bot.id, { phase: "idle", failure: null, waitingApproval: false });
   }, [bot.id, phase, failure, waitingApproval, onRunActivity]);
 
+  const empty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
   const profileMotion = motion === "thinking" || motion === "working" ? "idle" : motion;
   return (
     <DraftGuard blockNavigation={workspaceAccess && panelOpen}>
@@ -149,7 +150,8 @@ export default function ChatPane({
         <section aria-label="Chat" className="flex min-h-0 min-w-0 flex-1 flex-col">
           <header className="flex h-12 shrink-0 items-center gap-2 px-3 md:px-4">
             {onOpenSidebar && <IconButton label="Open chats" icon={<IconMenu2 />} onClick={onOpenSidebar} />}
-            <Avatar bot={bot} size="sm" className="size-7" motion={profileMotion} />
+            <Avatar bot={bot} size="sm" className="size-7" motion={profileMotion}
+              still={empty || phase !== "idle" || !!failure || motion === "done"} />
             <div className="min-w-0 grow">
               <h1 className="truncate text-sm font-medium">{bot.name}</h1>
               <p className="truncate text-xs text-muted-foreground">{chatTitle ?? "New chat"}</p>

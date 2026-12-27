@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
 import { Animated, Pressable, Text, TextInput, View } from "react-native";
 import { taskContinuation, taskHasNewActivity, taskStatusLabels } from "@ownbot/client-core";
 import { CreateTaskInputSchema, TASK_TEXT_LIMIT, type CreateTaskInput, type Task, type TaskActionInput } from "@ownbot/contracts";
@@ -158,8 +158,15 @@ export function TaskComposer({ open, bots, lastBot, enabled, reduced, onClose, o
   </Sheet>;
 }
 
-export function TaskFailedNotice({ reason, busy, retry }: { reason: string | null; busy: boolean; retry: () => void }) {
+export function TaskFailedNotice({ bot, reduced, reason, busy, retry }: {
+  bot: ComponentProps<typeof BotAvatar>["bot"];
+  reduced: boolean;
+  reason: string | null;
+  busy: boolean;
+  retry: () => void;
+}) {
   return <View accessibilityLiveRegion="polite" className="mx-4 mb-2 flex-row items-center gap-2 rounded-xl border border-destructive/25 bg-card p-2">
+    <BotAvatar bot={bot} size={24} motion={reduced ? undefined : "failed"} />
     <View className="flex-1 gap-0.5"><Text className="font-semibold text-destructive">The task run failed</Text>
       <Text className="text-foreground">{reason ?? "Something went wrong during the run."}</Text></View>
     <Button label="Try again" secondary disabled={busy} onPress={retry} />

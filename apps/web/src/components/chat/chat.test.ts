@@ -8,6 +8,7 @@ import { mount, type Mounted } from "../bots/connectors/test-dom";
 import Chat from "./chat";
 import type { Bot } from "../../lib/bots/types";
 import { clearLiveSteered, noteSteeredFrame } from "../../lib/chat/live-steered";
+import { RunErrorProvider, createRunErrorStore } from "../../lib/chat/run-errors";
 
 const { passthrough } = vi.hoisted(() => ({ passthrough: ({ children }: { children?: ReactNode }) => children ?? null }));
 const threadId = "thread";
@@ -55,8 +56,9 @@ async function mountChat(runtime: Bot["runtime"], history: ThreadHistoryResponse
   const client = new QueryClient();
   client.setQueryData(queryKeys.threadMessages(threadId), history);
   shown = history.messages.map(({ id, createdAt }) => ({ id, createdAt: new Date(createdAt) }));
-  const render = () => createElement(QueryClientProvider, { client },
-    createElement(MemoryRouter, {}, createElement(Chat, { bot: bot(runtime), motion: "idle", threadId })));
+  const runErrors = createRunErrorStore();
+  const render = () => createElement(QueryClientProvider, { client }, createElement(RunErrorProvider, { store: runErrors },
+    createElement(MemoryRouter, {}, createElement(Chat, { bot: bot(runtime), motion: "idle", threadId }))));
   const chat = await mount(render());
   return { ...chat, showMessage: (message: typeof shown[number]) => {
     shown = [...shown, message];

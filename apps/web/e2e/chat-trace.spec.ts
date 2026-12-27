@@ -20,7 +20,11 @@ test("shows Thinking before output, then inline icon lines with collapsed result
     await expect(status.getByRole("status")).toHaveText("Thinking");
     await expect(status.locator("[data-run-elapsed]")).toHaveText(/^· \d+s$/);
   } finally { release(); }
-  await expect(conversation.getByText(TRACE_REPLY, { exact: true })).toBeVisible();
+  await Promise.all([
+    expect(conversation.getByText(TRACE_REPLY, { exact: true })).toBeVisible(),
+    expect(status.getByRole("status")).toHaveText("Done"),
+    expect(status.locator('[data-motion="done"]')).toBeVisible(),
+  ]);
   await expectReady(page);
   await expect(status).toHaveCount(0);
 

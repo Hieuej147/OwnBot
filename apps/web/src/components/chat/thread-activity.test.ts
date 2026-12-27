@@ -1,17 +1,19 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { act, createElement, Fragment } from "react";
-import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessage, type ThreadAssistantMessagePart, type ToolCallMessagePart } from "@assistant-ui/react";
+import { act, createElement, Fragment, useEffect, useSyncExternalStore } from "react";
+import { AssistantRuntimeProvider, ThreadPrimitive, useAuiState, useExternalStoreRuntime, type ThreadMessage, type ThreadAssistantMessagePart, type ToolCallMessagePart } from "@assistant-ui/react";
 import { button, click, mount, settled, type Mounted } from "../bots/connectors/test-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { A2UI_PART_NAME, ASK_UI_TOOL, ASK_USER_TOOL, CLAUDE_QUESTION_TOOL, PROVIDER_ACTIVITY_TOOL, PROVIDER_RETRY_EVENT, RUN_AGENT_TOOL } from "@ownbot/contracts";
-import { clearProviderRetry, noteProviderRetryFrame } from "@ownbot/client-core";
+import { clearProviderRetry, clearRunCompletion, getRunCompletion, noteProviderRetryFrame, noteRunCompletionFrame, releaseRunCompletion, subscribeRunCompletion } from "@ownbot/client-core";
 import ThreadActivity from "./thread-activity";
+import RunErrorNotice from "./run-error-notice";
+import { ONE_SHOT_MS } from "../../lib/avatar/avatar-motion";
 import type { Bot } from "../../lib/bots/types";
 import Message from "./message";
 import { toolRenderers, TranscriptPartsProvider } from "./tool-card";
 import { ThreadReactionsProvider } from "../reactions/thread-reactions";
 import { ChatBotProvider } from "../../lib/chat/chat-bot";
-import { createRunErrorStore, RunErrorProvider } from "../../lib/chat/run-errors";
+import { createRunErrorStore, RunErrorProvider, useRunError } from "../../lib/chat/run-errors";
 import { useRunActivity } from "../../lib/chat/use-run-activity";
 
 const worker = vi.hoisted(() => ({ ready: true, draining: undefined as "backup" | "update" | undefined }));
@@ -22,12 +24,13 @@ globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
 let mounted: Mounted | undefined;
 let turn = 0;
-afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; showTool = undefined; turn++; vi.useRealTimers(); });
+afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; showTool = undefined; turn++; clearRunCompletion("thread"); reduced = false; vi.useRealTimers(); });
 const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 afterEach(() => { queries.clear(); clearProviderRetry("thread", "run"); });
 // The bot avatar beside Thinking reads the reduced-motion preference and pauses off screen;
 // jsdom has neither matchMedia nor IntersectionObserver.
-window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+let reduced = false;
+window.matchMedia = ((query: string) => ({ matches: reduced && query.includes("prefers-reduced-motion"), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
 let showTool: ((visible: boolean) => void) | undefined;
 globalThis.IntersectionObserver = class {
   constructor(private callback: IntersectionObserverCallback) {}
@@ -48,8 +51,23 @@ function RunActivityProbe({ onAnswered, liveApproval }: { onAnswered: () => void
   return createElement("output", { "data-phase": activity.phase, "data-awaiting-input": activity.waitingApproval });
 }
 
-interface Props { parts?: ThreadAssistantMessagePart[]; running?: boolean; loading?: boolean; status?: "running" | "complete" | "incomplete" | "requires-action"; renderMessages?: boolean; userText?: string; noAssistant?: boolean; earlierParts?: ThreadAssistantMessagePart[]; finalParts?: ThreadAssistantMessagePart[]; previousParts?: ThreadAssistantMessagePart[]; onAnswered?: () => void; liveApproval?: boolean }
-function Example({ parts = [], running = true, loading = false, status = "running", renderMessages, userText = "Request", noAssistant, earlierParts, finalParts, previousParts, onAnswered, liveApproval = false }: Props) {
+function ActivityLines({ liveApproval, failure }: { liveApproval: boolean; failure?: string | undefined }) {
+  const threadKey = useAuiState((state) => state.threadListItem.id);
+  const error = useRunError(threadKey);
+  const completion = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion("thread"));
+  useEffect(() => {
+    if (!failure) return;
+    runErrors.report(threadKey, new Error(failure));
+    return () => runErrors.clear(threadKey);
+  }, [failure, threadKey]);
+  return createElement(Fragment, null,
+    createElement(ThreadActivity, { bot, threadId: "thread", waitingApproval: liveApproval, failed: !!error, completed: completion }),
+    createElement(RunErrorNotice, { bot }),
+  );
+}
+
+interface Props { parts?: ThreadAssistantMessagePart[]; running?: boolean; loading?: boolean; status?: "running" | "complete" | "incomplete" | "requires-action"; renderMessages?: boolean; userText?: string; noAssistant?: boolean; earlierParts?: ThreadAssistantMessagePart[]; finalParts?: ThreadAssistantMessagePart[]; previousParts?: ThreadAssistantMessagePart[]; onAnswered?: () => void; liveApproval?: boolean; failure?: string }
+function Example({ parts = [], running = true, loading = false, status = "running", renderMessages, userText = "Request", noAssistant, earlierParts, finalParts, previousParts, onAnswered, liveApproval = false, failure }: Props) {
   const message: ThreadMessage = { id: "a", role: "assistant", content: parts, createdAt: new Date(0), status: status === "requires-action" ? { type: status, reason: "interrupt" } : status === "complete" ? { type: status, reason: "stop" } : status === "incomplete" ? { type: status, reason: "cancelled" } : { type: "running" }, metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} } };
   const user: ThreadMessage = { id: `user-${turn}`, role: "user", content: [{ type: "text", text: userText }], createdAt: new Date(0), attachments: [], metadata: { custom: {} } };
   const messages: ThreadMessage[] = [];
@@ -61,7 +79,7 @@ function Example({ parts = [], running = true, loading = false, status = "runnin
   messages.push(message);
   if (finalParts) messages.push({ ...message, id: "final", content: finalParts });
   const runtime = useExternalStoreRuntime({ messages: noAssistant ? [] : messages, isRunning: running, isLoading: loading, convertMessage: (m) => m, onNew: async () => {} });
-  const activity = createElement(ThreadActivity, { bot, threadId: "thread", waitingApproval: liveApproval });
+  const activity = createElement(ActivityLines, { liveApproval, failure });
   const transcript = createElement(ThreadReactionsProvider, {
     children: createElement(TranscriptPartsProvider, { waitingApproval: liveApproval, children: createElement(Fragment, null,
       createElement(ThreadPrimitive.Messages, { children: () => createElement(Message) }), activity,
@@ -69,8 +87,10 @@ function Example({ parts = [], running = true, loading = false, status = "runnin
   });
   return createElement(QueryClientProvider, { client: queries }, createElement(ChatBotProvider, {
     botId: "my-bot",
-    children: createElement(AssistantRuntimeProvider, { runtime }, renderMessages ? transcript : activity,
-      onAnswered && createElement(RunErrorProvider, { store: runErrors, children: createElement(RunActivityProbe, { onAnswered, liveApproval }) })),
+    children: createElement(AssistantRuntimeProvider, { runtime },
+      createElement(RunErrorProvider, { store: runErrors, children: createElement(Fragment, null,
+        renderMessages ? transcript : activity,
+        onAnswered && createElement(RunActivityProbe, { onAnswered, liveApproval })) })),
   }));
 }
 const bot: Bot = { id: "00000000-0000-4000-8000-000000000001", name: "My bot", description: "", instructions: "", modelId: null, thinkingLevel: null, reasoningDisplay: "on",
@@ -235,6 +255,38 @@ test("hides while text arrives, shows the quiet gap, and removes the line when t
   expect(line()?.querySelector('[data-run-elapsed]')?.getAttribute("aria-hidden")).toBe("true");
   await update({ running: false, parts: [text("A lead line.")] });
   expect(line()).toBeNull();
+});
+
+test("plays Done once without an elapsed timer, then hides while history settles", async () => {
+  const container = await render({ noAssistant: true });
+  const line = () => container.querySelector("[data-run-status]");
+  vi.useFakeTimers();
+  await act(async () => noteRunCompletionFrame("thread", "run", { type: "RUN_FINISHED" }));
+  const done = line()?.querySelector('[data-motion="done"]');
+  expect(done).toBeTruthy();
+  expect(line()?.textContent).toBe("Done");
+  expect(line()?.querySelector("[data-run-elapsed]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(ONE_SHOT_MS.done - 1));
+  await act(async () => noteRunCompletionFrame("thread", "run", { type: "RUN_FINISHED" }));
+  expect(line()?.querySelector('[data-motion="done"]')).toBe(done);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(line()).toBeNull();
+  expect(getRunCompletion("thread")?.playing).toBe(false);
+  await act(async () => releaseRunCompletion("thread", "run"));
+});
+
+test("replaces the status avatar with the failed avatar in the run error notice", async () => {
+  const container = await render({ noAssistant: true, failure: "Sample run error." });
+  expect(container.querySelector("[data-run-status]")).toBeNull();
+  expect(container.querySelector('[role="alert"] [data-motion="failed"]')).not.toBeNull();
+});
+
+test("keeps the status label with a static avatar under reduced motion", async () => {
+  reduced = true;
+  const container = await render({ noAssistant: true });
+  const line = container.querySelector("[data-run-status]");
+  expect(line?.querySelector('[data-motion="thinking"][data-static="true"]')).not.toBeNull();
+  expect(line?.querySelector('[role="status"]')?.textContent).toBe("Thinking");
 });
 
 test.each([

@@ -2,13 +2,14 @@ import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
 import {
-  chatBranch, chatBranchHead, chatSiblingVersions, contextMarkersByMessage, createRunStatusClock,
-  providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, taskReportsByMessage, type toThreadMessages,
+  chatBranch, chatBranchHead, chatSiblingVersions, getRunCompletion, contextMarkersByMessage, createRunStatusClock,
+  providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, subscribeRunCompletion, taskReportsByMessage, type toThreadMessages,
 } from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type ComponentProps, type Ref } from "react";
+  type ComponentProps, type ReactNode, type Ref } from "react";
 import { AccessibilityInfo, FlatList, Platform, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
+import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
 import { createMessageJump } from "../../lib/chat/message-jump";
 import { useWorkerWaitingNotice } from "../../lib/chat/use-worker-status";
 import { Button } from "../shared/button";
@@ -18,7 +19,7 @@ import { createViewport } from "../../lib/chat/viewport";
 import { projectTranscript, sameList, sameTranscriptParts, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
-import { Thinking } from "./run-status-line";
+import { RunErrorNotice, Thinking } from "./run-status-line";
 import { ToolViewport, useToolVisibility } from "../../lib/chat/tool-visibility";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Skeleton } from "../shared/skeleton";
@@ -42,12 +43,13 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
   return undefined;
 }
 
-export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, bot, ref }: {
+export const Transcript = memo(function Transcript({ thread, threadId, runId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, taskFailure, bot, ref }: {
   thread: ThreadRuntime;
   /** The bot shown beside run status; undefined until the bot list loads. */
   bot?: ComponentProps<typeof BotAvatar>["bot"] | undefined;
   threadId: string;
+  runId: string | undefined;
   delivery: BotMailboxEntry | undefined;
   loading: boolean;
   history: ThreadHistoryResponse | undefined;
@@ -59,6 +61,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   onSelectVersion: (id: string) => void;
   onApproval?: ((id: string) => void) | undefined;
   stopped?: string | undefined;
+  taskFailure?: ReactNode;
   waitingApproval?: boolean | undefined;
   ref: Ref<TranscriptHandle>;
   readHead: string | null | undefined;
@@ -81,8 +84,17 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   useLayoutEffect(() => clock.update(running, threadId, activity.text), [activity.text, clock, running, threadId]);
   const { container, measure, register, toolInView } = useToolVisibility(activity.active?.toolCallId);
   const toolViewport = useMemo(() => ({ register, measure }), [register, measure]);
-  const status = running && startedAt !== undefined ? runStatus(activity, { retry, streaming, workerNotice: waitingNotice, toolInView }) : undefined;
+  const completed = useSyncExternalStore(subscribeRunCompletion, () => getRunCompletion(threadId));
+  const source = history?.activeRun && history.activeRun.runId === runId ? history.activeRun.source : undefined;
+  const showTaskFailure = !!taskFailure && !running && !completed?.playing;
+  const failed = !!stopped || showTaskFailure;
+  const status = failed || completed?.playing || (!completed && running && startedAt !== undefined) ? runStatus(activity, {
+    retry, streaming, workerNotice: waitingNotice, toolInView,
+    source: history?.routineThread ? "routine" : source,
+    outcome: failed ? "failed" : completed ? "completed" : undefined,
+  }) : undefined;
   const statusLabel = status?.label;
+  const visibleStatus = status?.motion === "failed" ? undefined : status;
   useEffect(() => {
     if (Platform.OS === "ios" && statusLabel) AccessibilityInfo.announceForAccessibilityWithOptions(statusLabel, { queue: true });
   }, [statusLabel]);
@@ -171,13 +183,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
     if (sent !== lastSent.current && !jumpHold.holding()) list.current?.scrollToOffset({ offset: 0, animated: false });
     lastSent.current = sent;
   }, [jumpHold, sent]);
-  const [reduceMotion, setReduceMotion] = useState(true);
-  useEffect(() => {
-    let active = true;
-    const listener = AccessibilityInfo.addEventListener("reduceMotionChanged", setReduceMotion);
-    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => { if (active) setReduceMotion(reduced); }).catch(() => undefined);
-    return () => { active = false; listener.remove(); };
-  }, []);
+  const reduceMotion = useReducedMotion();
   const forms = useMemo(() => new Map<string, SurfaceForm>(), [threadId]);
   const viewport = useMemo(createViewport, []);
   const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -232,7 +238,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
         maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
         ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
         ListEmptyComponent={loading && !delivery && !running ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
-        ListHeaderComponent={(delivery || status || missingTarget || stopped) ? <View>
+        ListHeaderComponent={(delivery || visibleStatus || missingTarget || stopped || showTaskFailure) ? <View>
           {missingTarget && <Text testID="search-message-unavailable" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">
             This message is unavailable in the loaded conversation.
           </Text>}
@@ -240,9 +246,8 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
             <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
             <Text className="text-foreground">{delivery.text}</Text>
           </View>}
-          {stopped && !running ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="py-2 text-sm text-destructive">
-            {stopped}
-          </Text> : status && startedAt !== undefined && <Thinking bot={bot} status={status} startedAt={startedAt} reduceMotion={reduceMotion} />}
+          {showTaskFailure ? taskFailure : stopped ? <RunErrorNotice bot={bot} message={stopped} reduceMotion={reduceMotion} />
+            : visibleStatus && <Thinking key={completed?.runId} bot={bot} status={visibleStatus} startedAt={startedAt} reduceMotion={reduceMotion} />}
         </View> : undefined} />
     </View>
   </ToolViewport.Provider>;

@@ -244,5 +244,5 @@ export function useThreadRuntime(thread: ThreadRecord, request: HostRequest, for
   }
 
   return { runtime, ready, historyVersion, readView: ready ? readView : undefined, history,
-    refreshContext, reactions, updateReactions, error, showingSaved, missing, canStop: !!runId && !stopping, stop };
+    refreshContext, reactions, updateReactions, error, showingSaved, missing, runId, canStop: !!runId && !stopping, stop };
 }

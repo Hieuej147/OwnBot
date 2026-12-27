@@ -55,6 +55,11 @@ describe("ThreadHistoryResponseSchema", () => {
     });
   });
 
+  test.each(["routine", "handoff"])("preserves the %s source of an active run", (source) => {
+    const input = { ...response(), routineThread: true, activeRun: { ...response().activeRun, source } };
+    expect(ThreadHistoryResponseSchema.parse(input)).toEqual(input);
+  });
+
   test("accepts additive fields without exposing them to current consumers", () => {
     const input = response();
     const parsed = ThreadHistoryResponseSchema.parse({

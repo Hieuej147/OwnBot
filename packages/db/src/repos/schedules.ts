@@ -60,6 +60,13 @@ export async function accountTimezone(db: Db, userId: string): Promise<string> {
   return (await storedAccountTimezone(db, userId)) ?? "UTC";
 }
 
+/** Group routines share execution threads with unrelated group work. */
+export async function hasThreadRoutine(db: Db, scope: { userId: string; threadId: string }): Promise<boolean> {
+  const [row] = await db.select({ id: schedules.id }).from(schedules)
+    .where(and(eq(schedules.userId, scope.userId), eq(schedules.threadId, scope.threadId), isNull(schedules.channelId))).limit(1);
+  return row !== undefined;
+}
+
 export async function listSchedules(db: Db | DbTransaction, userId: string, botId?: string): Promise<ScheduleRow[]> {
   return db.select().from(schedules).where(and(eq(schedules.userId, userId), botId === undefined ? undefined : eq(schedules.botId, botId)));
 }
