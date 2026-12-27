@@ -4,10 +4,10 @@ import { RequestError } from "../http/errors.ts";
 import type { PersonalProviders } from "../services/personal-providers.ts";
 import { parseBody } from "./bots.ts";
 
-function scope(c: Context) {
+function scope(c: Context, catalog = false) {
   const provider = ProviderIdSchema.safeParse(c.req.param("provider"));
   const credentialId = c.get("authCredentialId");
-  if (!provider.success || !credentialId || c.get("actor").role === "owner") throw new RequestError("not_found");
+  if (!provider.success || !credentialId || (!catalog && c.get("actor").role === "owner")) throw new RequestError("not_found");
   return { provider: provider.data, actor: { userId: c.get("actorId"), credentialId, checkCredential: c.get("checkCredential") } };
 }
 
@@ -20,8 +20,9 @@ function flowId(c: Context) {
 export function personalProviderRoutes(service: PersonalProviders) {
   const app = new Hono();
   app.get("/:provider/models", async (c) => {
-    const { provider, actor } = scope(c);
-    return c.json(await service.models(actor.userId, provider));
+    const { provider, actor } = scope(c, true);
+    c.header("Cache-Control", "private, no-store");
+    return c.json(await service.models(actor.userId, provider, c.get("actor").role === "owner"));
   });
   app.get("/:provider/usage", async (c) => {
     const { provider, actor } = scope(c);

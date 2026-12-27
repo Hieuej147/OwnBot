@@ -7,8 +7,8 @@ import { cancelCliApproval, cliApprovalDecision, cliQuestionAnswer, createCliApp
 import { ActionRefusedError } from "../gateway/gateway.ts";
 import { logEvent } from "../logging/logger.ts";
 import { argumentsFingerprint } from "../tools/fingerprint.ts";
-import { ModelGatewayProviderSchema, type ModelGatewayMode } from "@ownbot/contracts";
-import { openModelGateway } from "./model-gateway.ts";
+import { ModelGatewayProviderSchema } from "@ownbot/contracts";
+import { openModelGateway, type ModelGatewaySelection } from "./model-gateway.ts";
 import { ApprovalPending, safeCliJson, type RunActionScope } from "../tools/governed.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { ComputerLaunchBusy } from "../sandbox/session-admission.ts";
@@ -204,7 +204,7 @@ export function cliPermissions(options: RunPermissionContext & {
   waitForComputer?: () => () => void;
   onComputerReady?: () => void;
   /** The bot's computer and provider: absent, a launch fails before anything starts. */
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewayMode | "auto" };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewaySelection };
 }): CliRunAccess {
   const { db, scope, lease, gateway, push, signal } = options;
   const change = <T>(action: (tx: DbTransaction) => Promise<T>, allowStop = false) => lease
@@ -326,7 +326,7 @@ class NativePathRefusedError extends Error {}
 export function governedProviderLaunch({ scope, gateway, sandbox, skills, waitMs, lease, lane = "interactive", waitForComputer, onComputerReady, modelGatewayProbe = false }: {
   scope: RunActionScope;
   gateway: ActionGateway;
-  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewayMode | "auto" };
+  sandbox?: { lifecycle: SandboxLifecycle; provider: string; ownSignIn?: number; hostAccount?: boolean; modelGateway?: ModelGatewaySelection };
   skills?: readonly EnabledSkill[];
   waitMs?: number;
   lane?: ComputerSessionLane;

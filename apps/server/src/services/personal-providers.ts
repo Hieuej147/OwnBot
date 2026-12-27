@@ -1,14 +1,14 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import {
-  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
+  ModelGatewayProviderSchema, OwnerGatewayProviderSchema, PersonalGatewayProviderSchema, PERSONAL_PROVIDER_LOGIN_TTL_MS, PersonalProviderExecutorResultSchema, ProviderIdSchema, ProviderModelsSchema, ProviderUsageWindowSchema,
   type ModelGatewayProvider, type ModelGatewayMode, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
 } from "@ownbot/contracts";
 import {
-  claimProviderAccountWriter, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
+  claimProviderAccountWriter, getReadyPersonalGatewayRevision, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
   lockProviderAccount, personalProviderHome, updateProviderAccount,
   type Db, type DbTransaction, type ProviderAccount, type ProviderLoginFlowRecord,
 } from "@ownbot/db";
-import { modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
+import { listPersonalGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { z } from "zod";
 import { ProviderSettingsError } from "./provider-settings.ts";
 
@@ -125,8 +125,19 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       const flow = await getProviderLoginFlow(db, scope);
       return flow && flow.expiresAt.getTime() > now() ? "connecting" as const : "signed_out" as const;
     },
-    async models(userId: string, provider: ProviderId) {
+    async models(userId: string, provider: ProviderId, owner = false) {
       const scope = { userId, provider };
+      const deployment = modelGatewayDeployment();
+      const personal = PersonalGatewayProviderSchema.safeParse(provider);
+      if (deployment !== undefined && personal.success) {
+        const credentialRevision = await getReadyPersonalGatewayRevision(db, scope, deployment);
+        if (credentialRevision !== undefined) {
+          const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision }).catch(() => undefined);
+          if (!models) throw unavailable();
+          return models;
+        }
+      }
+      if (owner) throw hidden();
       const account = await getProviderAccount(db, scope);
       if (account?.state !== "ready") {
         const gateway = ModelGatewayProviderSchema.safeParse(provider);

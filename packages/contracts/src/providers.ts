@@ -117,7 +117,11 @@ export const OwnerProviderModeSchema = z.enum(["owner_subscription", "owner_api_
 export type OwnerProviderMode = z.infer<typeof OwnerProviderModeSchema>;
 export const ModelGatewayProviderSchema = z.enum([...OwnerGatewayProviderSchema.options, "opencode", "pi", "inception", "deepseek", "openrouter"]);
 export type ModelGatewayProvider = z.infer<typeof ModelGatewayProviderSchema>;
-export const ModelGatewayModeSchema = z.enum([...OwnerProviderModeSchema.options, "shared"]);
+export const PersonalGatewayProviderSchema = z.enum(["claude", "codex"]);
+export type PersonalGatewayProvider = z.infer<typeof PersonalGatewayProviderSchema>;
+export const ModelGatewayDeploymentSchema = z.string().regex(/^[a-z0-9-]{1,24}$/);
+export const GatewayAccountRevisionSchema = z.number().int().min(1).max(2_147_483_647);
+export const ModelGatewayModeSchema = z.enum([...OwnerProviderModeSchema.options, "shared", "personal_gateway"]);
 export type ModelGatewayMode = z.infer<typeof ModelGatewayModeSchema>;
 
 // Only these Pi backends have gateway routes. The named key and its value stay on the host.

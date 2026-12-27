@@ -1,12 +1,12 @@
 import { chmod, lstat, readFile, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import { ModelGatewayProviderSchema } from "@ownbot/contracts";
-import { createDb, authorizeOwnerProviderRun, authorizeOwnerProviderProbe, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { createDb, authorizePersonalGatewayAccount, authorizeOwnerProviderRun, authorizeOwnerProviderProbe, withOwnerProviderRefreshLease } from "@ownbot/db";
 import { modelGatewaySettings } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 import { createAccountStore } from "./account-store.ts";
 import { createModelGateway } from "./gateway.ts";
-import { ownerCredentials } from "./credentials.ts";
+import { ownerCredentials, personalCredentials } from "./credentials.ts";
 
 async function main() {
   const settings = modelGatewaySettings();
@@ -25,6 +25,10 @@ async function main() {
   const server = createModelGateway({
     ...settings, tls, credentials, authorize: (claims, admit) => authorizeOwnerProviderRun(db, claims, admit),
     authorizeProbe: (claims) => authorizeOwnerProviderProbe(db, claims),
+    ...(accountStore ? { personal: {
+      credentials: personalCredentials(accountStore),
+      authorizeCatalog: (claims) => authorizePersonalGatewayAccount(db, claims),
+    } } : {}),
   });
   if (settings.url) {
     await new Promise<void>((resolve, reject) => {

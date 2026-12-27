@@ -8,7 +8,7 @@ import { ApprovalAnswerSchema } from "./interrupts.ts";
 import { AuditTargetSchema } from "./audit-events.ts";
 import { ACTION_INTENTS } from "./policy.ts";
 import { RUNTIME_KINDS } from "./runtime.ts";
-import { ProviderIdSchema } from "./providers.ts";
+import { GatewayAccountRevisionSchema, ModelGatewayDeploymentSchema, ProviderIdSchema } from "./providers.ts";
 import { RoutineHookPayloadSchema, ThinkingLevelSchema } from "./schedules.ts";
 import { TASK_NOTICE_CONTEXT_BYTES } from "./tasks.ts";
 import { utf8Bytes } from "./untrusted-json.ts";
@@ -23,10 +23,12 @@ export const ExecutionIntentSchema = z.object({
     runtimeKind: z.enum(RUNTIME_KINDS), runtimeEndpointUrl: z.string().nullable(),
     remoteSurfaceEpoch: z.number().int().nonnegative().safe().optional(),
     provider: ProviderIdSchema.nullable().optional(),
-    personalProvider: z.object({
-      mode: z.literal("own_sign_in"),
-      revision: z.number().int().positive(),
-    }).strict().optional(),
+    personalProvider: z.discriminatedUnion("mode", [
+      z.object({ mode: z.literal("own_sign_in"), revision: z.number().int().positive() }).strict(),
+      z.object({
+        mode: z.literal("personal_gateway"), deployment: ModelGatewayDeploymentSchema, revision: GatewayAccountRevisionSchema,
+      }).strict(),
+    ]).optional(),
     name: z.string().optional(), richUi: RichUiModeSchema.optional(), memberEdited: z.boolean().optional(),
     thinkingLevel: ThinkingLevelSchema.nullable(), reasoningDisplay: z.enum(["on", "off"]),
   }).strict(),

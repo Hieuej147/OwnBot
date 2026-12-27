@@ -3,7 +3,9 @@ import { constants } from "node:fs";
 import { open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
-import { OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PiGatewayBackend } from "@ownbot/contracts";
+import { OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PersonalGatewayProvider, type PiGatewayBackend } from "@ownbot/contracts";
+
+import type { createAccountStore } from "./account-store.ts";
 
 type OAuthFields = Record<string, unknown>;
 type Snapshot = { revision: string; fingerprint: string };
@@ -11,6 +13,9 @@ export type Credential = {
   mode: ModelGatewayMode; piBackend?: PiGatewayBackend; revision: string; access: string; accountId?: string; refresh?: string; expiry?: number;
   path: string; fingerprint: string; document?: OAuthFields;
 };
+type OAuthProvider = keyof typeof OAUTH;
+type RelayCredential = Pick<Credential, "access" | "accountId" | "refresh" | "expiry">;
+type OAuthCredential = RelayCredential & { refresh: string; expiry: number; document: OAuthFields };
 type RefreshLease = <T>(provider: OwnerGatewayProvider, refresh: () => Promise<T>) => Promise<T>;
 const REFRESH_SKEW_MS = 120_000;
 const MAX_FILE = 64 * 1024;
@@ -48,10 +53,60 @@ async function secureRead(path: string) {
 
 const fingerprint = (contents: string) => createHash("sha256").update(contents).digest("base64url");
 
+function parseOAuth(provider: OAuthProvider, contents: string): OAuthCredential | undefined {
+  try {
+    const document = JSON.parse(contents) as OAuthFields;
+    const oauth = (provider === "claude" ? document.claudeAiOauth : provider === "kimi" ? document : document.tokens) as OAuthFields;
+    const access = field(provider === "claude" ? oauth.accessToken : oauth.access_token);
+    const refresh = field(provider === "claude" ? oauth.refreshToken : oauth.refresh_token);
+    const expiry = provider === "claude" ? Number(oauth.expiresAt)
+      : provider === "kimi" ? Number(oauth.expires_at) * 1000
+      : access && jwtExpiry(access);
+    const accountId = provider === "codex" ? field(oauth.account_id) : undefined;
+    if (!access || !refresh || !expiry || !Number.isFinite(expiry) || (provider === "codex" && !accountId)) return;
+    return { access, refresh, expiry, accountId, document };
+  } catch { return; }
+}
+
+async function refreshOAuth(provider: OAuthProvider, latest: OAuthCredential, fetchUpstream: typeof fetch, deviceId?: string) {
+  const settings = OAUTH[provider];
+  const grant = { grant_type: "refresh_token", refresh_token: latest.refresh, client_id: settings.clientId };
+  const headers = new Headers({ "content-type": "application/json", accept: "application/json" });
+  if (provider === "kimi") {
+    if (!deviceId) return;
+    headers.set("content-type", "application/x-www-form-urlencoded");
+    headers.set("x-msh-platform", "kimi_cli");
+    headers.set("x-msh-version", "1.52.0");
+    headers.set("x-msh-device-id", deviceId);
+  }
+  const response = await fetchUpstream(settings.endpoint, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+    headers, body: provider === "kimi" ? new URLSearchParams(grant) : JSON.stringify(grant),
+  });
+  if (!response.ok) { await response.body?.cancel(); return; }
+  const result = await response.json() as OAuthFields;
+  const access = field(result.access_token);
+  const refresh = field(result.refresh_token) ?? latest.refresh;
+  const expiry = provider === "codex" ? access && jwtExpiry(access) : Date.now() + Number(result.expires_in) * 1000;
+  if (!access || !expiry || !Number.isFinite(expiry) || expiry <= Date.now()) return;
+  const document = { ...latest.document };
+  if (provider === "claude") {
+    document.claudeAiOauth = { ...document.claudeAiOauth as object, accessToken: access, refreshToken: refresh, expiresAt: expiry };
+  } else if (provider === "kimi") {
+    Object.assign(document, { access_token: access, refresh_token: refresh, expires_at: expiry / 1000, expires_in: Number(result.expires_in) });
+  } else {
+    document.tokens = { ...document.tokens as object, access_token: access, refresh_token: refresh,
+      ...(field(result.id_token) ? { id_token: result.id_token } : {}) };
+    document.last_refresh = new Date().toISOString();
+  }
+  return { access, refresh, expiry, document };
+}
+
 export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, string>>, lease: RefreshLease, fetchUpstream = fetch) {
   const revisions = new Map<string, Snapshot>();
   const refreshing = new Map<ModelGatewayProvider, Promise<Credential | undefined>>();
   async function load(provider: ModelGatewayProvider, mode: ModelGatewayMode): Promise<Credential | undefined> {
+    if (mode === "personal_gateway") return;
     const home = homes[provider];
     const ownerProvider = OwnerGatewayProviderSchema.safeParse(provider);
     if (!home || (mode === "shared" ? !supportsSharedProvider(provider) : !ownerProvider.success)) return;
@@ -85,16 +140,9 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
         const access = field(parseEnv(contents).MISTRAL_API_KEY);
         return access ? { mode, access, revision, path, fingerprint: digest } : undefined;
       }
-      const document = JSON.parse(contents) as OAuthFields;
-      const oauth = (provider === "claude" ? document.claudeAiOauth : provider === "kimi" ? document : document.tokens) as OAuthFields;
-      const access = field(provider === "claude" ? oauth.accessToken : oauth.access_token);
-      const refresh = field(provider === "claude" ? oauth.refreshToken : oauth.refresh_token);
-      const expiry = provider === "claude" ? Number(oauth.expiresAt)
-        : provider === "kimi" ? Number(oauth.expires_at) * 1000
-        : access && jwtExpiry(access);
-      const accountId = provider === "codex" ? field(oauth.account_id) : undefined;
-      if (!access || !refresh || !expiry || !Number.isFinite(expiry) || (provider === "codex" && !accountId)) return;
-      return { mode, revision, access, refresh, expiry, accountId, path, fingerprint: digest, document };
+      if (provider !== "claude" && provider !== "codex" && provider !== "kimi") return;
+      const oauth = parseOAuth(provider, contents);
+      return oauth && { ...oauth, mode, revision, path, fingerprint: digest };
     } catch { return; }
   }
 
@@ -118,40 +166,12 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
       if (started) return started.then((renewed) => renewed?.revision === revision ? renewed : undefined);
       const refresh = lease(provider, async () => {
         const latest = await load(provider, mode);
-        if (!latest || latest.revision !== revision || !latest.expiry || !latest.refresh) return;
+        if (!latest || latest.revision !== revision || !latest.expiry || !latest.refresh || !latest.document) return;
         if (latest.expiry > Date.now() + REFRESH_SKEW_MS) return latest;
-        const settings = OAUTH[provider];
-        const grant = { grant_type: "refresh_token", refresh_token: latest.refresh, client_id: settings.clientId };
-        const headers = new Headers({ "content-type": "application/json", accept: "application/json" });
-        if (provider === "kimi") {
-          const deviceId = field((await secureRead(join(homes.kimi!, ".kimi/device_id"))).trim());
-          if (!deviceId) return;
-          headers.set("content-type", "application/x-www-form-urlencoded");
-          headers.set("x-msh-platform", "kimi_cli");
-          headers.set("x-msh-version", "1.52.0");
-          headers.set("x-msh-device-id", deviceId);
-        }
-        const response = await fetchUpstream(settings.endpoint, {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
-          headers, body: provider === "kimi" ? new URLSearchParams(grant) : JSON.stringify(grant),
-        });
-        if (!response.ok) { await response.body?.cancel(); return; }
-        const result = await response.json() as OAuthFields;
-        const access = field(result.access_token);
-        const refresh = field(result.refresh_token) ?? latest.refresh;
-        const expiry = provider === "codex" ? access && jwtExpiry(access) : Date.now() + Number(result.expires_in) * 1000;
-        if (!access || !expiry || !Number.isFinite(expiry) || expiry <= Date.now() || !latest.document) return;
-        const document = latest.document;
-        if (provider === "claude") {
-          document.claudeAiOauth = { ...document.claudeAiOauth as object, accessToken: access, refreshToken: refresh, expiresAt: expiry };
-        } else if (provider === "kimi") {
-          Object.assign(document, { access_token: access, refresh_token: refresh, expires_at: expiry / 1000, expires_in: Number(result.expires_in) });
-        } else {
-          document.tokens = { ...document.tokens as object, access_token: access, refresh_token: refresh,
-            ...(field(result.id_token) ? { id_token: result.id_token } : {}) };
-          document.last_refresh = new Date().toISOString();
-        }
-        const contents = JSON.stringify(document);
+        const deviceId = provider === "kimi" ? field((await secureRead(join(homes.kimi!, ".kimi/device_id"))).trim()) : undefined;
+        const renewed = await refreshOAuth(provider, { ...latest, refresh: latest.refresh, document: latest.document, expiry: latest.expiry }, fetchUpstream, deviceId);
+        if (!renewed) return;
+        const contents = JSON.stringify(renewed.document);
         const temp = latest.path + "." + randomUUID();
         try {
           await writeFile(temp, contents, { mode: 0o600, flag: "wx", flush: true });
@@ -164,10 +184,55 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
         } finally {
           await rm(temp, { force: true });
         }
-        return { ...latest, access, refresh, expiry };
+        return { ...latest, ...renewed };
       }).finally(() => refreshing.delete(provider));
       refreshing.set(provider, refresh);
       return refresh;
+    },
+  };
+}
+
+type PersonalAccount = { userId: string; provider: PersonalGatewayProvider };
+type PersonalCredential = RelayCredential & { mode: "personal_gateway"; piBackend?: never };
+
+function parsePersonalCredential(provider: PersonalGatewayProvider, blob: Buffer) {
+  const contents = blob.toString("utf8");
+  // Codex uses auth.json. Claude accepts the OAuth credential document or a setup token.
+  const oauth = parseOAuth(provider, contents);
+  const access = provider === "claude" && !contents.trimStart().startsWith("{") ? field(contents.trim()) : undefined;
+  return { oauth, credential: oauth ?? (access ? { access } : undefined) };
+}
+
+export function personalCredentials(store: Pick<NonNullable<ReturnType<typeof createAccountStore>>, "read" | "refresh">, fetchUpstream = fetch) {
+  const pending = new Map<string, Promise<PersonalCredential | undefined>>();
+
+  async function access(account: PersonalAccount, revision: number): Promise<PersonalCredential | undefined> {
+    const stored = await store.read(account);
+    if (stored?.revision !== revision) return;
+    const { oauth, credential } = parsePersonalCredential(account.provider, stored.credential);
+    if (!credential) return;
+    if (!oauth || oauth.expiry > Date.now() + REFRESH_SKEW_MS) return { ...credential, mode: "personal_gateway" };
+    await store.refresh(account, stored.generation, async (blob) => {
+      const current = parseOAuth(account.provider, blob.toString("utf8"));
+      const renewed = current && await refreshOAuth(account.provider, current, fetchUpstream);
+      if (!renewed) throw new Error("gateway_account_provider_refresh_failed");
+      return Buffer.from(JSON.stringify(renewed.document));
+    });
+    // A different replica may have rotated the same revision, or a reconnect may have fenced this attempt.
+    const latest = await store.read(account);
+    if (latest?.revision !== revision) return;
+    const refreshed = parseOAuth(account.provider, latest.credential.toString("utf8"));
+    if (refreshed && refreshed.expiry > Date.now()) return { ...refreshed, mode: "personal_gateway" };
+  }
+
+  return {
+    access(account: PersonalAccount, revision: number) {
+      const key = JSON.stringify([account.userId, account.provider, revision]);
+      const existing = pending.get(key);
+      if (existing) return existing;
+      const request = access(account, revision).finally(() => pending.delete(key));
+      pending.set(key, request);
+      return request;
     },
   };
 }

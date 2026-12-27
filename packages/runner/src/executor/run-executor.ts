@@ -1,6 +1,6 @@
 import type { userComputerForRun } from "../services/user-computer-gateway.ts";
 import { userComputerTurnNote, type UserComputerTurnState } from "./user-computer-turn.ts";
-import { getProviderNativeToolMode, getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
+import { getReadyPersonalGatewayRevision, getProviderNativeToolMode, getProviderAccount, getThreadTask, isOrdinaryChatTurn, listThreadInterrupts, listTaskReports, listTaskUpdates } from "@ownbot/db";
 import { VISUAL_MEDIA_LIMITS, computerTurnLane, supportsOwnBotOnly, type ProviderNativeToolMode } from "@ownbot/contracts";
 import { taskContext, taskReportsContext } from "./task-context.ts";
 import { taskNoticeGateway } from "./task-notice-policy.ts";
@@ -152,7 +152,7 @@ import { cliPermissions, createRunApproval, createRunQuestion } from "./cli-perm
 import { STEERED_MESSAGE_EVENT } from "./cli-runtime.ts";
 import type { SandboxLifecycle } from "../sandbox/lifecycle.ts";
 import { OwnerSubscriptionProviderSchema } from "@ownbot/contracts";
-import { modelGatewayEnabled } from "./model-gateway.ts";
+import { modelGatewayDeployment, modelGatewayEnabled, type ModelGatewaySelection } from "./model-gateway.ts";
 import { resolveProviderAccess } from "./provider-access.ts";
 
 /** A string field of a frame (its producer, the mapper or a remote runtime's ingress, checked it). */
@@ -165,7 +165,14 @@ function outcomeOf(frame: BaseEvent): string {
   return (frame as { outcome?: { type: string } }).outcome?.type ?? "success";
 }
 
-async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, workspacePrivate: boolean) {
+async function selectCliAccess(deps: RunExecutorDeps, scope: { userId: string; botId: string }, provider: ProviderId | null | undefined, restricted: boolean, workspacePrivate: boolean, personal?: ExecuteRunInput["personalProvider"]) {
+  if (personal?.mode === "personal_gateway") {
+    const deployment = modelGatewayDeployment();
+    const revision = deployment === personal.deployment && provider
+      ? await getReadyPersonalGatewayRevision(deps.db, { userId: scope.userId, provider }, deployment) : undefined;
+    const modelGateway: ModelGatewaySelection | undefined = deps.lease && deps.cliSandbox && revision === personal.revision ? personal : undefined;
+    return { ownerCli: Boolean(modelGateway && !restricted && await deps.cliOwner?.(scope.userId)), ownSignIn: undefined, modelGateway };
+  }
   const access = provider ? await resolveProviderAccess(deps, scope.userId, provider, {
     botId: scope.botId, restricted, workspacePrivate, allowShared: Boolean(deps.cliRuntime),
   }) : "unavailable";
@@ -1312,8 +1319,10 @@ function playRun(
       const restricted = currentBot.memberPrivate || currentBot.memberEdited || input.bot.memberEdited ||
         (!!deps.lease && input.bot.memberEdited === undefined && currentBot.instructions !== input.bot.instructions &&
           await wasBotRestrictionLifted(db, currentBot.id));
-      const { ownerCli, ownSignIn, modelGateway } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate);
-      const stalePersonal = input.personalProvider && ownSignIn !== input.personalProvider.revision;
+      const { ownerCli, ownSignIn, modelGateway } = await selectCliAccess(deps, actionScope, input.bot.provider, restricted, currentBot.memberPrivate, input.personalProvider);
+      const stalePersonal = input.personalProvider?.mode === "personal_gateway"
+        ? !modelGateway || currentBot.provider !== input.bot.provider || currentBot.runtimeKind !== "cli"
+        : input.personalProvider && ownSignIn !== input.personalProvider.revision;
       if (!remote && !fixtureRuntime && (stalePersonal || (!ownerCli && (!(ownSignIn || modelGateway) || currentBot.provider !== input.bot.provider)))) {
         await push(runErrorFrame("provider", PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable));
         await idle();

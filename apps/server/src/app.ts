@@ -34,8 +34,8 @@ import { createProviderRuntimes } from "@ownbot/runner/executor/cli-runtime.ts";
 import { createTeachSessionRepo, getBotForUser, insertUsageRecord, type Db } from "@ownbot/db";
 import { createHostOwnerCheck } from "@ownbot/runner/executor/host-owner.ts";
 import { PROVIDER_NAMES, ProviderIdSchema, WorkspaceProvidersSchema, type ModelGatewayProvider, type ModelGatewayMode, type ProviderModels } from "@ownbot/contracts";
-import { listSharedProviderUsage, listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
-import { listModelGatewayCatalog, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
+import { getReadyPersonalGatewayRevision, listSharedProviderUsage, listOwnerProviderUsage, withOwnerProviderRefreshLease } from "@ownbot/db";
+import { listModelGatewayCatalog, modelGatewayDeployment, modelGatewayEnabled } from "@ownbot/runner/executor/model-gateway.ts";
 import { resolveProviderAccess } from "@ownbot/runner/executor/provider-access.ts";
 import { type AppAuth, actorRoutes, createAppAuth, deviceKeysEnabled, publicAuthRoutes, requireUser, trustedOriginOnly } from "./auth/app-auth.ts";
 import { parseAuthSettings } from "./auth/settings.ts";
@@ -280,8 +280,11 @@ export function createApp(deps: AppDeps): Hono {
     const available = hostAccess ? [] : await personalProviders.available();
     const usage = modelGatewayEnabled() && !hostAccess ? await listOwnerProviderUsage(deps.db, userId) : [];
     const sharedUsage = modelGatewayEnabled() && !hostAccess ? await listSharedProviderUsage(deps.db, userId) : [];
+    const deployment = modelGatewayDeployment();
     const providers = await Promise.all(ProviderIdSchema.options.map(async (id) => {
-      const access = await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id);
+      const revision = deployment === undefined ? undefined : await getReadyPersonalGatewayRevision(deps.db, { userId, provider: id }, deployment);
+      const access = revision !== undefined ? "own_sign_in" as const
+        : await resolveProviderAccess({ db: deps.db, cliOwner: async () => hostAccess }, userId, id);
       const personal = access === "own_sign_in" ? "ready" as const
         : available.includes(id) ? await personalProviders.status(userId, id) : undefined;
       const ownerUsage = usage.find(({ provider }) => provider === id);

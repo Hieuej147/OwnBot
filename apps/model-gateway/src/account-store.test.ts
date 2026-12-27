@@ -11,6 +11,7 @@ import {
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createAccountStore } from "./account-store.ts";
+import { personalCredentials } from "./credentials.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -231,4 +232,43 @@ test("cleanup logs only normalized codes and account identifiers", async () => {
   } finally {
     log.restore();
   }
+});
+
+
+test("personal Codex requests share the G1 refresh and retain the account revision", async () => {
+  const vault = store();
+  const token = (expiresAt: number) => "fixture." + Buffer.from(JSON.stringify({ exp: expiresAt })).toString("base64url") + ".fixture";
+  const oldAccess = token(Date.now() / 1000 + 60);
+  const newAccess = token(Date.now() / 1000 + 3600);
+  await vault.replace(account, 0, Buffer.from(JSON.stringify({
+    tokens: { access_token: oldAccess, refresh_token: "fixture-old-refresh", account_id: "fixture-account" },
+  })));
+  const entered = barrier<void>();
+  const resume = barrier<void>();
+  const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+    expect(url).toBe("https://auth.openai.com/oauth/token");
+    expect(init?.redirect).toBe("error");
+    expect(JSON.parse(String(init?.body))).toMatchObject({ grant_type: "refresh_token", refresh_token: "fixture-old-refresh" });
+    expect(current().attemptKind).toBe("refresh");
+    entered.release();
+    await resume.promise;
+    return Response.json({ access_token: newAccess, refresh_token: "fixture-new-refresh" });
+  });
+  const credentials = personalCredentials(vault, fetcher);
+  const first = credentials.access(account, 1);
+  let second: typeof first;
+  try {
+    await Promise.race([entered.promise, first.then(() => { throw new Error("Refresh did not start"); })]);
+    second = credentials.access(account, 1);
+  } finally {
+    resume.release();
+  }
+  for (const result of await Promise.all([first, second])) {
+    expect(result).toMatchObject({
+      mode: "personal_gateway", access: newAccess, refresh: "fixture-new-refresh", accountId: "fixture-account",
+    });
+  }
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(await vault.read(account)).toMatchObject({ revision: 1, generation: 2 });
+  expect(await credentials.access(account, 2)).toBeUndefined();
 });

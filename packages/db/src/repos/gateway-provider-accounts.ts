@@ -1,4 +1,4 @@
-import type { ModelGatewayProvider } from "@ownbot/contracts";
+import { PersonalGatewayProviderSchema, type ModelGatewayProvider } from "@ownbot/contracts";
 import { and, eq, getTableColumns, gt, isNotNull, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import type { Db, DbTransaction } from "../client.ts";
 import { gatewayAccountBlobCleanup as cleanup, gatewayProviderAccounts as accounts, users } from "../schema.ts";
@@ -38,6 +38,16 @@ export async function getGatewayProviderAccount(db: Db | DbTransaction, scope: G
     attemptExpired: sql<boolean>`coalesce(${accounts.attemptExpiresAt} <= clock_timestamp(), false)`,
   }).from(accounts).where(scoped(scope));
   return account;
+}
+
+/** Selection uses metadata only. A ready account stays selected while its token refreshes. */
+export async function getReadyPersonalGatewayRevision(
+  db: Db | DbTransaction, { userId, provider }: { userId: string; provider: string }, deployment: string,
+) {
+  const parsed = PersonalGatewayProviderSchema.safeParse(provider);
+  if (!parsed.success) return;
+  const account = await getGatewayProviderAccount(db, { deployment, userId, provider: parsed.data });
+  return account?.status === "ready" ? account.revision : undefined;
 }
 
 /** Commit this reservation before using a refresh token or writing any bytes. */

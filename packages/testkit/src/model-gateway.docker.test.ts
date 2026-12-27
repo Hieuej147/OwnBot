@@ -11,7 +11,7 @@ import { COPILOT_GATEWAY_MODEL, KIMI_GATEWAY_MODEL } from "@ownbot/contracts";
 import { openModelGateway } from "@ownbot/runner/executor/model-gateway.ts";
 import { openProviderProcess } from "@ownbot/runner/executor/provider-process.ts";
 import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
-import { ownerCredentials } from "../../../apps/model-gateway/src/credentials.ts";
+import { ownerCredentials, personalCredentials } from "../../../apps/model-gateway/src/credentials.ts";
 import { createComputerService } from "../../../apps/supervisor/src/computers.ts";
 import { createDockerEngine } from "../../../apps/supervisor/src/docker-engine.ts";
 import { emptySkillSnapshot } from "../../../apps/supervisor/src/skills.ts";
@@ -40,7 +40,7 @@ function scanForCredentials(container: string, credentials: string[]) {
 function docker(args: string[], input?: string) {
   const result = spawnSync("docker", args, { input, encoding: "utf8", timeout: 30_000 });
   if (result.status !== 0) throw new Error("Docker fixture operation failed: " + args.slice(0, 3).join(" "));
-  return result.stdout;
+  return args[0] === "logs" ? result.stdout + result.stderr : result.stdout;
 }
 
 function reply(block: object, reason: string) {
@@ -64,6 +64,7 @@ function reply(block: object, reason: string) {
 
 const fixtureCases = [
   { profile: "claude", mode: "owner_subscription", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
+  { profile: "claude", mode: "personal_gateway", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
   { profile: "claude", mode: "shared", version: "2.1.263", sourceVolume: process.env.SANDBOX_TEST_CLAUDE_RUNTIME_VOLUME ?? "" },
   { profile: "kimi", mode: "owner_subscription", version: "1.52.0", sourceVolume: process.env.SANDBOX_TEST_KIMI_RUNTIME_VOLUME ?? "" },
   { profile: "copilot", mode: "owner_api_key", version: "1.0.105", sourceVolume: process.env.SANDBOX_TEST_COPILOT_RUNTIME_VOLUME ?? "" },
@@ -106,6 +107,7 @@ function copilotReply() {
 
 async function checkCredentialIsolation({ profile, mode, version, sourceVolume }: (typeof fixtureCases)[number]) {
   const team = mode === "shared";
+  const personal = mode === "personal_gateway";
   const kimi = profile === "kimi";
   const ownerApiKey = mode === "owner_api_key";
   const marker = `fixture-${profile}-api-key`;
@@ -140,6 +142,14 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
   let toolResult = "";
   const gateway = createModelGateway({
     key, deployment, credentials: ownerCredentials({ [profile]: directory }, (_provider, refresh) => refresh()),
+    ...(personal ? { personal: {
+      credentials: personalCredentials({
+        read: async (account) => account.userId === userId && account.provider === profile
+          ? { credential: Buffer.from(contents), generation: 1, revision: 1 } : undefined,
+        refresh: async () => { throw new Error("Unexpected refresh"); },
+      }),
+      authorizeCatalog: async () => false,
+    } } : {}),
     authorize: async (scope) => scope.userId === userId && scope.botId === botId && scope.runId === runId && scope.generation === 1,
     fetchUpstream: async (url, init) => {
       const headers = new Headers(init?.headers);
@@ -190,6 +200,7 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
       } else {
         expect(headers.get("authorization")).toBe("Bearer " + credential.claudeAiOauth.accessToken);
         expect(headers.get("anthropic-beta")).toContain("oauth-2025-04-20");
+        if (personal) scanForCredentials(names.container, [credential.claudeAiOauth.accessToken, credential.claudeAiOauth.refreshToken]);
       }
       if (++turns === 1) return reply({
         type: "tool_use", id: "toolu_read_fixture", name: "Read", input: { file_path: "/workspace/credential-link" },
@@ -259,7 +270,8 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
 
     expect(shell).not.toContain(marker);
 
-    const inference = await openModelGateway(profile, mode, {
+    const selection = mode === "personal_gateway" ? { mode, revision: 1 } as const : mode;
+    const inference = await openModelGateway(profile, selection, {
       botId, userId, threadId, runId, generation: 1, computerFence: 1, owner, fence: 1, sessionId: crypto.randomUUID(),
     }, signal);
     const openSession = PROVIDER_SESSIONS[profile]!;
@@ -289,6 +301,14 @@ async function checkCredentialIsolation({ profile, mode, version, sourceVolume }
     expect(toolResult).not.toContain(marker);
     expect(toolResult).not.toContain(credential.claudeAiOauth.accessToken);
     expect(toolResult).not.toContain(credential.claudeAiOauth.refreshToken);
+    if (personal) {
+      const launch = docker(["inspect", "--format", "{{json .Config}} {{json .Mounts}}", names.container]);
+      const logs = docker(["logs", names.container]);
+      for (const secret of [credential.claudeAiOauth.accessToken, credential.claudeAiOauth.refreshToken]) {
+        expect(launch).not.toContain(secret);
+        expect(logs).not.toContain(secret);
+      }
+    }
   } finally {
     supervisor?.close();
     await new Promise<void>((resolve) => { gateway.close(() => resolve()); gateway.closeAllConnections(); });
