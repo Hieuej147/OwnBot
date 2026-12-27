@@ -7,6 +7,20 @@ import { PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
 const tool = (toolName: string, args = {}) => ({ toolName, args, argsText: JSON.stringify(args) });
 
 test.each([
+  ["browser_navigate", "Using the browser", "working"],
+  ["run_command", "Running a command", "working"],
+  ["web_search", "Searching the web", "working"],
+  ["mcp__ownbot__ui_show", "Preparing a visual", "working"],
+  ["channel_assign", "Handing off", "handoff"],
+  ["channel_transfer", "Handing off", "handoff"],
+  ["channel_reply", "Working", "working"],
+  ["unrecognized_private_tool", "Working", "working"],
+  ["browser_unrecognized_private_tool", "Working", "working"],
+])("uses the shared status for the group tool %s", (name, label, motion) => {
+  expect(runStatus({ hasParts: true, waiting: false, active: tool(name) }, { group: true })).toEqual({ motion, label });
+});
+
+test.each([
   [tool("ui_show"), "Preparing a visual"],
   [tool("ui_update"), "Preparing a visual"],
   [tool("html_render"), "Preparing a visual"],

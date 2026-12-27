@@ -18,18 +18,21 @@ export function runActivityParts(messages: readonly ThreadMessage[], running: bo
   const last = messages.at(-1);
   const interrupted = last?.role === "assistant" && last.status.type === "requires-action" && last.status.reason === "interrupt";
   // A live question may leave the stream open until the person answers it.
-  const waiting = liveApproval || interrupted || (running && pending.some((part) => {
-    const { name } = traceCallInput(part);
-    return (part.approval !== undefined && part.approval.approved === undefined) ||
-      name === ASK_USER_TOOL || name === ASK_UI_TOOL || name === CLAUDE_QUESTION_TOOL;
-  }));
+  const waiting = liveApproval || interrupted || (running && pending.some(toolAwaitsAnswer));
   const active = running && !waiting ? pending.at(-1) : undefined;
   const hasParts = !!text || parts.some((part) => part.type !== "text" && (part.type !== "data" || part.name !== ACTIVITY_PART_NAME));
   return { hasParts, active, text, waiting };
 }
 
+export function toolAwaitsAnswer(part: ToolCallMessagePart): boolean {
+  const { name } = traceCallInput(part);
+  return (part.approval !== undefined && part.approval.approved === undefined) ||
+    name === ASK_USER_TOOL || name === ASK_UI_TOOL || name === CLAUDE_QUESTION_TOOL;
+}
+
 type Activity = { hasParts: boolean; waiting: boolean; active?: Parameters<typeof traceCallInput>[0] | undefined };
 type Options = {
+  group?: boolean;
   streaming?: boolean;
   toolInView?: boolean;
   retry?: string | undefined;
@@ -46,7 +49,7 @@ function activeToolLabel(name: string) {
   if (icon === "terminal") return "Running a command";
   if (icon === "file" || icon === "file-pencil") return "Working with files";
   if (icon === "search" || (icon === "link" && name !== "secret_request")) return "Searching the web";
-  if (icon === "world" || USER_COMPUTER_TOOLS.includes(name) || /^(browser|computer)_/.test(name)) return "Using the browser";
+  if (icon === "world" || USER_COMPUTER_TOOLS.includes(name) || (icon && /^(browser|computer)_/.test(name))) return "Using the browser";
   if (icon === "brain" || name === "channel_forget_memory") return "Checking memory";
   return "Working";
 }
@@ -57,11 +60,12 @@ const handoffTools = new Set([
 ]);
 
 /** The status at the end of a live reply. The caller owns the run's lifetime and tool visibility. */
-export function runStatus(activity: Activity, { streaming, toolInView, retry, workerNotice, source, outcome }: Options = {}): RunStatus | undefined {
+export function runStatus(activity: Activity, { group, streaming, toolInView, retry, workerNotice, source, outcome }: Options = {}): RunStatus | undefined {
   if (outcome === "failed") return { motion: "failed", label: undefined };
   if (outcome === "completed") return { motion: "done", label: "Done" };
   const tool = activity.active && traceCallInput(activity.active).name.toLowerCase();
-  const handingOff = (tool !== undefined && handoffTools.has(tool)) || (source === "handoff" && !activity.hasParts);
+  const handingOff = group ? tool === CHANNEL_ASSIGN_TOOL || tool === CHANNEL_TRANSFER_TOOL
+    : (tool !== undefined && handoffTools.has(tool)) || (source === "handoff" && !activity.hasParts);
   if (streaming && source !== "routine" && !handingOff) return;
   if (retry) return { motion: "rate-limited", label: retry };
   if (activity.waiting) return { motion: "waiting", label: "Waiting for you" };

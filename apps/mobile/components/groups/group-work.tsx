@@ -1,18 +1,26 @@
-import { liveDraftTargets, pausedGroups, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
+import { groupReplyMotion, liveDraftTargets, pausedGroups, RUN_DONE_MS, taskStatusText, workingBots, workingSentence, type PickedMention } from "@ownbot/client-core";
 import { CHANNEL_ASSIGNMENT_LIMIT, plainMentionText, type ChannelTask } from "@ownbot/contracts";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { useReducedMotion } from "../../lib/avatar/use-reduced-motion";
+import { useGroupLiveReplies } from "../../lib/groups/live-draft";
+import { BotAvatar } from "../shared/bot-avatar";
 import { Button } from "../shared/button";
 import { Sheet, SheetItem } from "../shared/form";
 import { Icon } from "../shared/icon";
-import { GroupLiveReplies } from "./group-live-replies";
+import { GroupLiveReplies, type GroupBot } from "./group-live-replies";
 
 /** Above the message box: who works, what waits for the person, and work that stopped. */
-export function GroupWork({ open, stopped, members, busy, nameOf, openChat, onResume, onDrop }: {
-  open: readonly ChannelTask[]; stopped: readonly ChannelTask[]; members: readonly PickedMention[]; busy: boolean; nameOf: (botId: string) => string;
+export function GroupWork({ open, stopped, members, bots, busy, nameOf, openChat, onResume, onDrop }: {
+  open: readonly ChannelTask[]; stopped: readonly ChannelTask[]; members: readonly PickedMention[]; bots: readonly GroupBot[];
+  busy: boolean; nameOf: (botId: string) => string;
   openChat: (threadId: string) => void; onResume: (taskId: string, botId: string | null) => void; onDrop: (taskId: string) => void;
 }) {
   const [reassigning, setReassigning] = useState<ChannelTask>();
+  const targets = useMemo(() => liveDraftTargets(open), [open]);
+  const replies = useGroupLiveReplies(targets);
+  const reduced = useReducedMotion();
+  const botsById = useMemo(() => new Map(bots.map((bot) => [bot.id, bot])), [bots]);
   const working = workingBots(open);
   const waiting = open.filter((task) => task.waitingForPerson && task.executionThreadId);
   const paused = pausedGroups(stopped);
@@ -24,12 +32,23 @@ export function GroupWork({ open, stopped, members, busy, nameOf, openChat, onRe
   ];
   const others = (asked: readonly string[]) => members.filter(({ botId }) => !asked.includes(botId));
   const reassign = cards.find(({ task }) => task.id === reassigning?.id);
-  if (!working.length && !waiting.length && !cards.length) return null;
+  if (!working.length && !waiting.length && !cards.length && !replies.some(({ draft }) => draft.visible)) return null;
 
   return <View className="max-h-[45vh] shrink-0">
     <ScrollView keyboardShouldPersistTaps="handled" className="grow-0" contentContainerClassName="gap-2 px-4 py-2">
-      <GroupLiveReplies targets={liveDraftTargets(open)} nameOf={nameOf} />
-      {working.length > 0 && <Text testID="group-working" accessibilityLiveRegion="polite" className="text-muted-foreground">{workingSentence(working.map(nameOf))}…</Text>}
+      <GroupLiveReplies replies={replies} botsById={botsById} nameOf={nameOf} reduced={reduced} />
+      {working.length > 0 && <View className="flex-row items-center gap-2">
+        <View className="flex-row pr-2">
+          {working.map((botId) => {
+            const bot = botsById.get(botId);
+            const motion = groupReplyMotion(replies, botId);
+            return bot && <View key={botId} className="-mr-2 rounded-full bg-background">
+              <BotAvatar bot={bot} size={32} motion={reduced ? undefined : motion} duration={motion === "done" ? RUN_DONE_MS : undefined} />
+            </View>;
+          })}
+        </View>
+        <Text testID="group-working" accessibilityLiveRegion="polite" className="min-w-0 shrink text-muted-foreground">{workingSentence(working.map(nameOf))}…</Text>
+      </View>}
       {waiting.map((task) => <Pressable key={task.id} accessibilityRole="button" accessibilityHint="Opens the bot's work" testID={`group-waiting-${task.id}`}
         onPress={() => openChat(task.executionThreadId!)} className="min-h-14 flex-row items-center gap-3 rounded-2xl border border-border bg-card px-4 active:bg-muted">
         <Icon name="lock" size={18} className="text-waiting" />

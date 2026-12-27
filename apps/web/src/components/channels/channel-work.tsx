@@ -4,11 +4,11 @@ import { Link } from "react-router-dom";
 import { IconChevronDown, IconPlayerStop } from "@tabler/icons-react";
 import { CHANNEL_ASSIGNMENT_LIMIT, plainMentionText, storedCallTarget, type AnswerQuestionBody, type ChannelTask, type ChannelWaitingItem } from "@ownbot/contracts";
 import type { Bot } from "../../lib/bots/types";
-import { taskStatusText } from "@ownbot/client-core";
-import { pausedGroups, workingSentence, type AwaitingGroup, type AwaitingState, type LiveDraft, type LiveDraftTarget } from "@ownbot/client-core";
-import { useLiveDraft } from "../../lib/channels/live-draft";
+import { groupReplyMotion, groupReplyStatus, pausedGroups, taskStatusText, workingSentence, type AwaitingGroup, type AwaitingState, type GroupLiveReply, type LiveDraftTarget } from "@ownbot/client-core";
+import { useGroupLiveReplies } from "../../lib/channels/live-draft";
 import { BotMessageText } from "./channel-history";
 import { PlanCard } from "../chat/plan-card";
+import { RunElapsed } from "../chat/thread-activity";
 import { cn } from "../../lib/utils";
 import { QuestionCard } from "../approvals/question-card";
 import { ConfirmCard } from "../approvals/confirm-card";
@@ -22,53 +22,54 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
  * waiting for and any stopped work.
  */
 
-function stepText(draft: LiveDraft): string {
-  if (draft.step?.kind === "thinking") return "Thinking";
-  if (draft.step?.kind === "tool") return `Using ${draft.step.name}`;
-  return "Writing";
-}
-
-/** One member's reply as it is written. Nothing shows until it has text or a step; it goes when the run ends and the answer is posted. */
-function LiveReply({ target, bot, name }: { target: LiveDraftTarget; bot: Bot | undefined; name: string }) {
-  const draft = useLiveDraft(target.executionThreadId, target.runId);
-  if (!draft || draft.finished || (!draft.text && !draft.step && !draft.plan)) return null;
+function LiveReply({ reply, bot, name }: { reply: GroupLiveReply; bot: Bot | undefined; name: string }) {
+  const { target, draft, startedAt } = reply;
+  const status = groupReplyStatus(reply);
+  if (!draft.visible || !status) return null;
   return (
-    <li data-live-reply={target.id} aria-busy="true" className="flex gap-3">
-      {bot ? <Avatar bot={bot} size="sm" motion="working" /> : null}
+    <li data-live-reply={target.id} aria-busy={!draft.finished} className="flex gap-3">
+      {bot ? <Avatar bot={bot} size="sm" motion={status.motion} aria-hidden="true" /> : null}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="flex items-baseline gap-2 text-sm">
+        <p className="flex items-baseline gap-2 text-sm text-muted-foreground">
           <span className="font-medium text-foreground">{name}</span>
-          <span className="animate-pulse text-xs text-muted-foreground" data-live-step>{stepText(draft)}</span>
+          <span className="text-xs" data-live-step>{status.label}</span>
+          {!draft.finished && <RunElapsed startedAt={startedAt} withLabel />}
         </p>
-        {draft.plan ? <PlanCard plan={draft.plan} running /> : null}
-        {draft.text ? <BotMessageText text={draft.text} streaming /> : null}
+        {!draft.finished && draft.plan ? <PlanCard plan={draft.plan} running /> : null}
+        {!draft.finished && draft.text ? <BotMessageText text={draft.text} streaming /> : null}
       </div>
     </li>
   );
 }
 
 /** Under the history: the replies members are writing now, streamed from their runs. */
-export function ChannelLiveReplies({ targets, botsById, name }: { targets: readonly LiveDraftTarget[]; botsById: ReadonlyMap<string, Bot>; name: (botId: string) => string }) {
-  if (targets.length === 0) return null;
-  return (
-    <ol aria-label="Replies being written" className="flex flex-col gap-4">
-      {targets.map((target) => <LiveReply key={`${target.id}@${target.runId}`} target={target} bot={botsById.get(target.recipientBotId)} name={name(target.recipientBotId)} />)}
-    </ol>
-  );
+export function ChannelLiveWork({ targets, botIds, botsById, name }: {
+  targets: readonly LiveDraftTarget[]; botIds: readonly string[]; botsById: ReadonlyMap<string, Bot>; name: (botId: string) => string;
+}) {
+  const replies = useGroupLiveReplies(targets);
+  const visible = replies.filter(({ draft }) => draft.visible);
+  return <>
+    {visible.length > 0 && <ol aria-label="Replies being written" className="flex flex-col gap-4">
+      {visible.map((reply) => <LiveReply key={reply.target.runId} reply={reply} bot={botsById.get(reply.target.recipientBotId)} name={name(reply.target.recipientBotId)} />)}
+    </ol>}
+    <ChannelActivity botIds={botIds} botsById={botsById} name={name} replies={replies} />
+  </>;
 }
 
 /** One line under the history while members work:their faces and "Writer and Editor are working". */
-export function ChannelActivity({ botIds, botsById, name }: { botIds: readonly string[]; botsById: ReadonlyMap<string, Bot>; name: (botId: string) => string }) {
+function ChannelActivity({ botIds, botsById, name, replies }: {
+  botIds: readonly string[]; botsById: ReadonlyMap<string, Bot>; name: (botId: string) => string; replies: readonly GroupLiveReply[];
+}) {
   if (botIds.length === 0) return null;
   return (
     <div role="status" aria-live="polite" data-channel-activity className="flex items-center gap-3 text-sm text-muted-foreground">
       <span className="flex shrink-0 -space-x-3">
         {botIds.map((botId) => {
           const bot = botsById.get(botId);
-          return bot ? <Avatar key={botId} bot={bot} size="sm" motion="working" className="rounded-full ring-2 ring-background" /> : null;
+          return bot ? <Avatar key={botId} bot={bot} size="sm" motion={groupReplyMotion(replies, botId)} aria-hidden="true" className="rounded-full ring-2 ring-background" /> : null;
         })}
       </span>
-      <span className="animate-pulse">{workingSentence(botIds.map(name))}</span>
+      <span className="motion-safe:animate-pulse">{workingSentence(botIds.map(name))}</span>
     </div>
   );
 }

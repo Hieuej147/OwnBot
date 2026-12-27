@@ -18,7 +18,7 @@ import ChannelComposer from "./channel-composer";
 import ChannelHistory from "./channel-history";
 import ChannelMembers from "./channel-members";
 import ChannelSettings from "./channel-settings";
-import { ChannelActivity, ChannelApprovals, ChannelAwaiting, ChannelLiveReplies, ChannelStopped } from "./channel-work";
+import { ChannelApprovals, ChannelAwaiting, ChannelLiveWork, ChannelStopped } from "./channel-work";
 
 type Pane = "members" | "settings";
 
@@ -127,8 +127,7 @@ export default function ChannelView({ channelId, bots, now, backHref, onOpenSide
               onReply={setReplyTo} onStop={stopTask} stopping={stopping}
               older={{ has: history.hasNextPage, loading: history.isFetchingNextPage, failed: history.isFetchNextPageError, load: () => void history.fetchNextPage({ cancelRefetch: false }) }} />
           )}
-          <ChannelLiveReplies targets={liveDraftTargets(tasks.tasks)} botsById={botsById} name={recipientName} />
-          <ChannelActivity botIds={working} botsById={botsById} name={recipientName} />
+          <ChannelLiveWork targets={liveDraftTargets(tasks.tasks)} botIds={working} botsById={botsById} name={recipientName} />
         </div>
       </div>
 

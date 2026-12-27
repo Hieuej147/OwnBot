@@ -84,7 +84,7 @@ function BotLine({ bot, status, startedAt, still = false }: {
     {status && <Avatar bot={bot} size="sm" className="size-6 shrink-0" motion={status.motion} still={still} aria-hidden="true" />}
     <span role="status" aria-live="polite"
       className={!label ? "sr-only" : status?.motion === "thinking" ? "tool-line-running" : undefined}>{label}</span>
-    {status && startedAt !== undefined && <Elapsed startedAt={startedAt} withLabel={label !== undefined} />}
+    {status && startedAt !== undefined && <RunElapsed startedAt={startedAt} withLabel={label !== undefined} />}
   </div>;
 }
 
@@ -105,7 +105,7 @@ function Thinking({ bot, activity, startedAt, retry, streaming, source, still }:
   </div>;
 }
 
-function Elapsed({ startedAt, withLabel }: { startedAt: number; withLabel: boolean }) {
+export function RunElapsed({ startedAt, withLabel }: { startedAt: number; withLabel: boolean }) {
   const elapsed = useMemo(() => createRunElapsed(startedAt), [startedAt]);
   const time = useSyncExternalStore(elapsed.subscribe, elapsed.getSnapshot, elapsed.getSnapshot);
   return <span data-run-elapsed="" aria-hidden="true" className="shrink-0 tabular-nums">{withLabel && "· "}{time}</span>;

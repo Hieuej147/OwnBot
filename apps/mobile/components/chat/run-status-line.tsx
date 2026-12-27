@@ -17,7 +17,7 @@ export function Thinking({ bot, status, startedAt, reduceMotion }: {
     {label && <View role="status" accessibilityLiveRegion="polite" className="min-w-0 shrink">
       {motion === "thinking" && !reduceMotion ? <ShimmerText label={label} /> : <Text className="text-sm text-muted-foreground">{label}</Text>}
     </View>}
-    {startedAt !== undefined && motion !== "done" && <Elapsed startedAt={startedAt} withLabel={label !== undefined} />}
+    {startedAt !== undefined && motion !== "done" && <RunElapsed startedAt={startedAt} withLabel={label !== undefined} />}
   </View>;
 }
 
@@ -34,7 +34,7 @@ export function RunErrorNotice({ bot, message, reduceMotion }: {
   </View>;
 }
 
-function Elapsed({ startedAt, withLabel }: { startedAt: number; withLabel: boolean }) {
+export function RunElapsed({ startedAt, withLabel }: { startedAt: number; withLabel: boolean }) {
   const elapsed = useMemo(() => createRunElapsed(startedAt), [startedAt]);
   const time = useSyncExternalStore(elapsed.subscribe, elapsed.getSnapshot, elapsed.getSnapshot);
   return <Text aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants"

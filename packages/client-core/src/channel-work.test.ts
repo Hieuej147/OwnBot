@@ -79,4 +79,5 @@ test("live drafts follow running tasks with a run, oldest first, up to the limit
   expect(targets).toHaveLength(LIVE_DRAFT_LIMIT);
   expect(targets.map((target) => target.id)).toEqual([...running].reverse().slice(0, LIVE_DRAFT_LIMIT).map((target) => target.id));
   expect(targets[0]).toMatchObject({ runId: running.at(-1)!.runId, executionThreadId: running.at(-1)!.executionThreadId });
+  expect(liveDraftTargets([waiting])).toMatchObject([{ runId: waiting.runId, waitingForPerson: true }]);
 });

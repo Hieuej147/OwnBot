@@ -29,13 +29,17 @@ export function releaseRunCompletion(threadId: string, runId: string): void {
   if (!completion.view.playing) clearRunCompletion(threadId);
 }
 
-/** Only a successful terminal frame from the attached stream starts the one-shot. */
-export function noteRunCompletionFrame(threadId: string, runId: string, event: {
+export function isSuccessfulRunFinish(event: {
   type: string; outcome?: unknown;
-}): void {
-  if (event.type !== "RUN_FINISHED") return;
+}): boolean {
   const outcome = event.outcome;
-  if (outcome !== undefined && !(outcome && typeof outcome === "object" && "type" in outcome && outcome.type === "success")) return;
+  return event.type === "RUN_FINISHED" && (outcome === undefined ||
+    !!(outcome && typeof outcome === "object" && "type" in outcome && outcome.type === "success"));
+}
+
+/** Only a successful terminal frame from the attached stream starts the one-shot. */
+export function noteRunCompletionFrame(threadId: string, runId: string, event: Parameters<typeof isSuccessfulRunFinish>[0]): void {
+  if (!isSuccessfulRunFinish(event)) return;
   const previous = completions.get(threadId);
   if (previous?.view.runId === runId) return;
   if (previous) clearTimeout(previous.timeout);
