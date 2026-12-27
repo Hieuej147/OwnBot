@@ -90,6 +90,42 @@ test("renders a directed flow and a readable text version", () => {
   expect(document.querySelector("details")?.textContent).toContain("API · Host");
 });
 
+test("relayouts a flow at the measured width and shows a legend only for long labels", async () => {
+  const long = "Return the saved record to the client application";
+  const surface = composedSurface([{ id: "root", component: "Flow", data: {
+    title: "Request path", direction: "left-to-right",
+    nodes: [{ id: "client", label: "Client" }, { id: "api", label: "API" }],
+    edges: [{ from: "client", to: "api", label: "Truy vấn dữ liệu" }, { from: "api", to: "client", label: long }],
+  } }]);
+  let resize!: (width: number) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) {
+      resize = (width) => callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    observe() {}
+    disconnect = disconnect;
+  });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const view = await mount(createElement(SurfaceContent, { surface }));
+  try {
+    const region = view.container.querySelector<HTMLElement>('[role="region"][aria-label="Request path"]')!;
+    const canvas = region.firstElementChild as HTMLElement;
+    act(() => resize(300));
+    expect(region.classList.contains("overflow-x-auto")).toBe(false);
+    expect(parseFloat(canvas.style.width)).toBeLessThanOrEqual(300);
+    expect(canvas.textContent).toContain("Truy vấn\ndữ liệu");
+    expect([...region.parentElement!.querySelectorAll(":scope > ul > li")].map((item) => item.textContent)).toEqual([`1. ${long}`]);
+    expect(region.parentElement?.querySelector("details")?.textContent).toContain(`API → Client (${long})`);
+    act(() => resize(150));
+    expect(region.classList.contains("overflow-x-auto")).toBe(true);
+    act(() => resize(1000));
+    expect(region.classList.contains("overflow-x-auto")).toBe(false);
+    expect(parseFloat(canvas.style.width)).toBeGreaterThan(parseFloat(canvas.style.height));
+  } finally { view.unmount(); }
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
 test("shows gallery captions and sources and advances between owned images", async () => {
   const ids = [crypto.randomUUID(), crypto.randomUUID()];
   const source = { label: "Trail guide", url: "https://example.test/trail" };

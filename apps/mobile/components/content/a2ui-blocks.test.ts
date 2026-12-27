@@ -3,10 +3,12 @@ import { expect, test, vi } from "vitest";
 import { ArtifactImage, CatalogBlock, ImageGallery } from "./a2ui-blocks";
 import { Disclosure, WebLink } from "./primitives";
 
-const selection = vi.hoisted(() => ({ index: 0 }));
+const state = vi.hoisted(() => ({ index: 0, width: undefined as number | undefined }));
 vi.mock("react", async (load) => ({
   ...await load<typeof import("react")>(),
-  useState: () => [selection.index, (index: number) => { selection.index = index; }],
+  useState: (initial?: number) => initial === undefined
+    ? [state.width, (width: number) => { state.width = width; }]
+    : [state.index, (index: number) => { state.index = index; }],
 }));
 vi.mock("react-native", () => ({ Image: "Image", ScrollView: "ScrollView", Text: "Text", View: "View" }));
 vi.mock("react-native-svg", () => ({ default: "Svg", Path: "Path" }));
@@ -40,8 +42,42 @@ test("renders flow edges with theme color and a text version of the connections"
   expect(JSON.stringify(description?.props.children)).toContain("HTTPS");
 });
 
+test("uses the native layout width and scrolls only when the diagram still overflows", () => {
+  state.width = undefined;
+  const long = "Return the saved record to the client application";
+  const view = CatalogBlock({ block: { template: "flow", data: {
+    title: "Request path", direction: "left-to-right",
+    nodes: [{ id: "a", label: "Client" }, { id: "b", label: "API" }],
+    edges: [{ from: "a", to: "b", label: "Truy vấn dữ liệu" }, { from: "b", to: "a", label: long }],
+  } } });
+  const body = view.props.children[1];
+  const render = () => elements(body.type(body.props));
+  const diagram = render().find((element) => element.props.accessibilityRole === "image")!;
+  const onLayout = diagram.props.onLayout as (event: { nativeEvent: { layout: { width: number } } }) => void;
+  const measure = (width: number) => onLayout({ nativeEvent: { layout: { width } } });
+  const canvas = (rendered: ReturnType<typeof render>) => rendered.find((element) => element.type === "Svg")!.props as
+    { width: number; height: number };
+  try {
+    measure(300);
+    const narrow = render();
+    expect(canvas(narrow).width).toBeLessThanOrEqual(300);
+    expect(canvas(narrow).height).toBeGreaterThan(canvas(narrow).width);
+    expect(narrow.some((element) => element.type === "ScrollView")).toBe(false);
+    expect(narrow.some((element) => element.props.children === "Truy vấn\ndữ liệu")).toBe(true);
+    expect(narrow.some((element) => element.props.children === "1")).toBe(true);
+    expect(narrow.filter((element) => Array.isArray(element.props.children) && element.props.children[1] === ". ")
+      .map((element) => (element.props.children as string[]).join(""))).toEqual([`1. ${long}`]);
+    measure(150);
+    expect(render().some((element) => element.type === "ScrollView")).toBe(true);
+    measure(1000);
+    const wide = render();
+    expect(wide.some((element) => element.type === "ScrollView")).toBe(false);
+    expect(canvas(wide).width).toBeGreaterThan(canvas(wide).height);
+  } finally { state.width = undefined; }
+});
+
 test("uses an artifact image and a user-opened source link for the selected gallery slide", () => {
-  selection.index = 0;
+  state.index = 0;
   const ids = [crypto.randomUUID(), crypto.randomUUID()];
   const source = { label: "Trail guide", url: "https://example.test/trail" };
   const data = { title: "Trail", items: ids.map((artifactId, index) =>

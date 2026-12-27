@@ -51,33 +51,41 @@ export function Media({ image, link }: { image?: A2uiImage | undefined; link?: {
 }
 
 function FlowView({ data }: { data: A2uiFlow }) {
-  const flow = layoutFlow(data);
+  const [availableWidth, setAvailableWidth] = useState<number>();
+  const flow = layoutFlow(data, availableWidth);
   const theme = useTheme();
+  const diagram = <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden
+    style={{ width: flow.width, height: flow.height }}>
+    <Svg width={flow.width} height={flow.height} style={{ position: "absolute" }}>
+      {flow.edges.map((edge, index) => <Path key={index} d={edge.path} fill="none" stroke={theme.secondary} strokeWidth={1.5} />)}
+    </Svg>
+    {flow.nodes.map(({ id, x, y, label, kind, group }) => <View key={id}
+      className="absolute justify-center overflow-hidden rounded-lg border border-border bg-card p-2"
+      style={{ left: x, top: y, width: flow.nodeWidth, height: flow.nodeHeight }}>
+      <Text numberOfLines={2} className="text-center font-medium text-foreground">{label}</Text>
+      {(kind || group) && <Text numberOfLines={1} className="text-center text-xs text-muted-foreground">
+        {[kind, group].filter(Boolean).join(" · ")}
+      </Text>}
+    </View>)}
+    {flow.edges.map(({ pill }, index) => pill && <View key={index}
+      className="absolute items-center justify-center rounded-full border border-border bg-background"
+      style={{ left: pill.x, top: pill.y, width: pill.width, height: pill.height }}>
+      <Text allowFontScaling={false} className="text-center text-foreground"
+        style={{ fontSize: 12, includeFontPadding: false, lineHeight: 14 }}>{pill.text}</Text>
+    </View>)}
+  </View>;
   return <View className="gap-2">
-    <View accessible accessibilityRole="image" accessibilityLabel={[
-      data.title, ...flow.nodes.map(({ label, kind, group }) => [label, kind, group].filter(Boolean).join(", ")),
-      ...flow.edges.map(({ from, to, label }) => `${from} to ${to}${label ? `, ${label}` : ""}`),
-    ].join(". ")}>
-      <ScrollView horizontal nestedScrollEnabled className="max-w-full">
-        <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden style={{ width: flow.width, height: flow.height }}>
-          <Svg width={flow.width} height={flow.height} style={{ position: "absolute" }}>
-            {flow.edges.map((edge, index) => <Path key={index} d={edge.path} fill="none" stroke={theme.secondary} strokeWidth={1.5} />)}
-          </Svg>
-          {flow.nodes.map(({ id, x, y, label, kind, group }) => <View key={id}
-            className="absolute justify-center overflow-hidden rounded-lg border border-border bg-card p-2"
-            style={{ left: x, top: y, width: flow.nodeWidth, height: flow.nodeHeight }}>
-            <Text numberOfLines={2} className="text-center font-medium text-foreground">{label}</Text>
-            {(kind || group) && <Text numberOfLines={1} className="text-center text-xs text-muted-foreground">
-              {[kind, group].filter(Boolean).join(" · ")}
-            </Text>}
-          </View>)}
-          {flow.edges.map((edge, index) => edge.label && <Text key={index}
-            className="absolute rounded-full border border-border bg-background px-1 text-center text-xs text-foreground"
-            style={{ left: edge.x - 9, top: edge.y - 9 }}>{index + 1}</Text>)}
-        </View>
-      </ScrollView>
+    <View onLayout={({ nativeEvent }) => setAvailableWidth(nativeEvent.layout.width)}
+      accessible accessibilityRole="image" accessibilityLabel={[
+        data.title, ...flow.nodes.map(({ label, kind, group }) => [label, kind, group].filter(Boolean).join(", ")),
+        ...flow.edges.map(({ from, to, label }) => `${from} to ${to}${label ? `, ${label}` : ""}`),
+      ].join(". ")}>
+      {availableWidth !== undefined && flow.width > availableWidth
+        ? <ScrollView horizontal nestedScrollEnabled className="max-w-full">{diagram}</ScrollView>
+        : diagram}
     </View>
-    {flow.edges.map((edge, index) => edge.label && <Text key={index} className="text-foreground">{index + 1}. {edge.label}</Text>)}
+    {flow.edges.map(({ label, legendNumber }, index) => legendNumber !== undefined
+      && <Text key={index} className="text-foreground">{legendNumber}. {label}</Text>)}
     <Disclosure label="Diagram as text">
       {flow.nodes.map(({ id, label, kind, group }) => <Text key={id} className="text-foreground">
         {[label, kind, group].filter(Boolean).join(" · ")}

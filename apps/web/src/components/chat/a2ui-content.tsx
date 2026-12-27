@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useId, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { lazy, Suspense, useContext, useId, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import {
   IconAlertTriangle, IconArrowDown, IconArrowRight, IconArrowUp, IconBell, IconCalendar, IconChartBar,
@@ -71,10 +71,24 @@ function SurfaceLink({ label, url, className }: { label: string; url: string; cl
 }
 
 function FlowView({ data }: { data: A2uiFlow }) {
-  const flow = layoutFlow(data);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState<number>();
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    setAvailableWidth(element.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAvailableWidth(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const flow = layoutFlow(data, availableWidth);
+  const scroll = availableWidth !== undefined && flow.width > availableWidth;
   return <div className="min-w-0 space-y-2 text-sm">
-    <div role="region" aria-label={data.title} tabIndex={0}
-      className="max-h-96 max-w-full overflow-auto rounded-lg focus-visible:outline-2 focus-visible:outline-ring">
+    <div ref={viewport} role="region" aria-label={data.title} tabIndex={0}
+      className={`w-full min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-ring ${scroll ? "overflow-x-auto" : ""}`}>
       <div aria-hidden="true" className="relative" style={{ width: flow.width, height: flow.height }}>
         <svg width={flow.width} height={flow.height} className="absolute inset-0">
           {flow.edges.map((edge, index) => <path key={index} d={edge.path} className="fill-none stroke-muted-foreground" strokeWidth={1.5} />)}
@@ -85,13 +99,13 @@ function FlowView({ data }: { data: A2uiFlow }) {
           <span className="line-clamp-2 font-medium wrap-anywhere">{label}</span>
           {(kind || group) && <span className="truncate text-xs text-muted-foreground">{[kind, group].filter(Boolean).join(" · ")}</span>}
         </div>)}
-        {flow.edges.map((edge, index) => edge.label && <span key={index}
-          className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-border bg-background px-1.5 text-xs"
-          style={{ left: edge.x, top: edge.y }}>{index + 1}</span>)}
+        {flow.edges.map(({ pill }, index) => pill && <span key={index}
+          className="absolute flex items-center justify-center rounded-full border border-border bg-background text-center text-[12px] leading-[14px] whitespace-pre"
+          style={{ left: pill.x, top: pill.y, width: pill.width, height: pill.height }}>{pill.text}</span>)}
       </div>
     </div>
-    {flow.edges.some((edge) => edge.label) && <ul className="space-y-1 wrap-anywhere">
-      {flow.edges.map((edge, index) => edge.label && <li key={index}>{index + 1}. {edge.label}</li>)}
+    {flow.edges.some((edge) => edge.legendNumber !== undefined) && <ul className="space-y-1 wrap-anywhere">
+      {flow.edges.map(({ label, legendNumber }, index) => legendNumber !== undefined && <li key={index}>{legendNumber}. {label}</li>)}
     </ul>}
     <p className="sr-only">{flow.nodes.map(({ label, kind, group }) => [label, kind, group].filter(Boolean).join(", ")).join(". ")}
       {flow.edges.map((edge) => ` ${edge.from} to ${edge.to}${edge.label ? `, ${edge.label}` : ""}.`)}</p>
