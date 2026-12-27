@@ -1,13 +1,14 @@
+import { createCipheriv, createPublicKey, publicEncrypt, randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { GatewaySignInFlowSchema, PROVIDER_RUN_ERROR_MESSAGES, WorkspaceProvidersSchema } from "@ownbot/contracts";
+import { GatewaySignInFlowSchema, gatewaySignInAnswerContext, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, PROVIDER_RUN_ERROR_MESSAGES, WorkspaceProvidersSchema } from "@ownbot/contracts";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import {
   authorizeOwnerProviderProbe, authorizeOwnerProviderRun, authorizePersonalGatewayAccount, botComputers, botComputerSessions,
   changeOwnerProviderGrant, claimRunLease, createBot, createThread, hostBotGrants,
-  getThreadForUser, listOwnerProviderUsage, listSharedProviderUsage, loadExecutionIntent, loadRunEventsThrough, pinPersonalGatewayIntent, providerAccounts, updateHostMemberProvider, users,
+  getThreadForUser, listOwnerProviderUsage, listSharedProviderUsage, loadExecutionIntent, loadRunEventsThrough, pinPersonalGatewayIntent, providerAccounts, revokeUserAccess, updateHostMemberProvider, users,
 } from "@ownbot/db";
 import { createScratchDatabase, migrationsFolder } from "@ownbot/db/migration-test-db";
 import { admitRun } from "@ownbot/runner/executor/admit-run.ts";
@@ -22,7 +23,13 @@ import { createModelGateway } from "../../../apps/model-gateway/src/gateway.ts";
 import { createGatewaySignIn } from "../../../apps/model-gateway/src/gateway-sign-in.ts";
 import { asUser, createAgentHarness, signInAs } from "./harness.ts";
 
-test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor's credential and enforce the pinned revision through revocation", async () => {
+test.skipIf(process.env.VERIFY_DATABASE !== "1").each([
+  { provider: "claude", upstream: "https://api.anthropic.com/v1/messages", path: "/v1/messages", catalogModel: undefined },
+  { provider: "kimi", upstream: "https://api.kimi.com/coding/v1/chat/completions", path: "/v1/chat/completions", catalogModel: KIMI_GATEWAY_MODEL },
+  { provider: "mistral", upstream: "https://api.mistral.ai/v1/chat/completions", path: "/v1/chat/completions", catalogModel: MISTRAL_GATEWAY_MODEL },
+] as const)("$provider personal relay uses the actor's credential and enforces the pinned revision through revocation", async ({
+  provider, upstream, path, catalogModel,
+}) => {
   const deployment = "personal-relay";
   const key = "personal-relay-fixture-key".repeat(2);
   const directory = await mkdtemp(join(tmpdir(), "ownbot-personal-relay-"));
@@ -39,7 +46,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     MODEL_GATEWAY_ACCOUNT_STORE_DIR: join(directory, "accounts"),
     MODEL_GATEWAY_ACCOUNT_STORE_KEY: Buffer.alloc(32, 47).toString("base64"),
   })!;
-  const credentials = ownerCredentials({ claude: directory }, (_provider, refresh) => refresh());
+  const credentials = ownerCredentials({ [provider]: directory }, (_provider, refresh) => refresh());
   const discover = vi.spyOn(credentials, "discover");
   const received: string[] = [];
   const ownerToken = { access: "fixture-personal-fred", refresh: "fixture-refresh-fred" };
@@ -50,7 +57,11 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
   const frame = (text: string) => new TextEncoder().encode(`data: ${JSON.stringify({ text })}\n\n`);
   const server = createModelGateway({
     key, deployment, credentials, accountSignIn: createGatewaySignIn(store, {
-      fetchUpstream: async (url) => {
+      fetchUpstream: async (url, init) => {
+        if (provider === "mistral" && String(url) === "https://api.mistral.ai/v1/models") {
+          expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${blair.access}`);
+          return Response.json({ data: [{ id: catalogModel }] });
+        }
         expect(String(url)).toBe("https://auth.openai.com/api/accounts/deviceauth/usercode");
         return Response.json({ device_auth_id: "fixture-private-device-id", user_code: "FIXTURE-123", interval: "5" });
       },
@@ -66,7 +77,8 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
         expect(new URL(String(url)).origin).toBe("https://chatgpt.com");
         return Response.json({ models: [{ slug: "fixture-codex-model", name: "Fixture Codex" }] });
       }
-      expect(String(url)).toBe("https://api.anthropic.com/v1/messages");
+      expect(String(url)).toBe(upstream);
+      if (provider === "kimi") expect(new Headers(init?.headers).get("x-msh-device-id")).toBe("a".repeat(32));
       const body = init?.body instanceof Uint8Array ? Buffer.from(init.body).toString() : String(init?.body);
       if (body.includes("upstream-failure")) return new Response(null, { status: 401 });
       if (streaming) throw new Error("Unexpected repeat upstream call");
@@ -93,14 +105,16 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     await signInAs(db, owner, "owner");
     await signInAs(db, a, "member");
     await signInAs(db, b, "member");
-    const provider = "claude";
+    const ownerMode = provider === "claude" ? "owner_subscription" : "owner_api_key";
     const ownerBot = await createBot(db, { userId: owner, name: "Shared fixture", provider });
     const privateBot = await createBot(db, { userId: a, name: "Private fixture", provider, memberPrivate: true });
     await db.insert(hostBotGrants).values({ userId: b, botId: ownerBot.id, level: "chat" });
-    expect(await updateHostMemberProvider(db, { actorId: owner, provider, allow: true, termsAccepted: true })).toBe("changed");
+    if (provider === "claude") {
+      expect(await updateHostMemberProvider(db, { actorId: owner, provider, allow: true, termsAccepted: true })).toBe("changed");
+    }
     for (const userId of [a, b]) {
       expect(await changeOwnerProviderGrant(db, owner, userId, provider, {
-        mode: "owner_subscription", termsVersion: 1, dailyRunLimit: 1,
+        mode: ownerMode, termsVersion: 1, dailyRunLimit: 1,
       })).toBe("ok");
     }
     await db.insert(providerAccounts).values({
@@ -114,17 +128,45 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     };
     const legacy = await queue(a, privateBot);
     expect((await loadExecutionIntent(db, legacy))?.bot.personalProvider).toMatchObject({ mode: "own_sign_in" });
-    expect(await resolveProviderAccess({ db }, b, provider, { botId: ownerBot.id })).toBe("owner_subscription");
+    expect(await resolveProviderAccess({ db }, b, provider, { botId: ownerBot.id })).toBe(ownerMode);
     expect(await changeOwnerProviderGrant(db, owner, b, provider)).toBe("ok");
-    expect(await resolveProviderAccess({ db }, b, provider, { botId: ownerBot.id })).toBe("shared");
+    expect(await resolveProviderAccess({ db }, b, provider, { botId: ownerBot.id })).toBe(provider === "claude" ? "shared" : "unavailable");
     expect(await changeOwnerProviderGrant(db, owner, b, provider, {
-      mode: "owner_subscription", termsVersion: 1, dailyRunLimit: 1,
+      mode: ownerMode, termsVersion: 1, dailyRunLimit: 1,
     })).toBe("ok");
 
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
     for (const [userId, token] of [[owner, ownerToken], [a, alex], [b, blair]] as const) {
-      expect(await store.replace({ userId, provider }, 0, Buffer.from(JSON.stringify({
-        claudeAiOauth: { accessToken: token.access, refreshToken: token.refresh, expiresAt: Date.now() + 3_600_000 },
-      })))).toEqual({ generation: 1, revision: 1 });
+      if (provider === "mistral" && userId === b) {
+        const path = "/api/me/providers/mistral/gateway/login";
+        const started = await harness.app.request(path, { method: "POST", headers: asUser(b) });
+        expect(started.status).toBe(200);
+        const flow = GatewaySignInFlowSchema.parse(await started.json());
+        if (flow.challenge?.kind !== "mistral_api_key" || !flow.nonce) throw new Error("Mistral challenge missing");
+        const key = randomBytes(32);
+        const iv = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", key, iv);
+        cipher.setAAD(gatewaySignInAnswerContext(flow.id, flow.nonce));
+        const publicKey = createPublicKey({ key: Buffer.from(flow.challenge.publicKey, "base64"), format: "der", type: "spki" });
+        const body = JSON.stringify({
+          nonce: flow.nonce, iv: iv.toString("base64"),
+          wrappedKey: publicEncrypt({ key: publicKey, oaepHash: "sha256" }, key).toString("base64"),
+          ciphertext: Buffer.concat([cipher.update(token.access), cipher.final(), cipher.getAuthTag()]).toString("base64"),
+        });
+        const answer = { method: "POST", headers: { ...asUser(b), "content-type": "application/json" }, body };
+        const connected = await harness.app.request(`${path}/${flow.id}/answer`, answer);
+        expect(connected.status).toBe(200);
+        expect(await connected.json()).toMatchObject({ state: "ready" });
+        const replay = await harness.app.request(`${path}/${flow.id}/answer`, answer);
+        expect(replay.status).toBe(404);
+        expect(await replay.json()).toEqual({ error: "not_found" });
+        continue;
+      }
+      const expiresAt = Date.now() + 3_600_000;
+      const credential = provider === "mistral" ? token.access : JSON.stringify(provider === "kimi"
+        ? { access_token: token.access, refresh_token: token.refresh, expires_at: expiresAt / 1000, device_id: "a".repeat(32) }
+        : { claudeAiOauth: { accessToken: token.access, refreshToken: token.refresh, expiresAt } });
+      expect(await store.replace({ userId, provider }, 0, Buffer.from(credential))).toEqual({ generation: 1, revision: 1 });
     }
     const codexAccess = 'fixture.' + Buffer.from(JSON.stringify({ exp: Date.now() / 1000 + 3600 })).toString("base64url") + '.fixture';
     await store.replace({ userId: b, provider: "codex" }, 0, Buffer.from(JSON.stringify({
@@ -154,7 +196,6 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     const ownerRun = await start(owner, ownerBot);
     const aRun = await start(a, privateBot, legacy);
     const bRun = await start(b, ownerBot);
-    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
     const login = "/api/me/providers/codex/gateway/login";
     const started = await harness.app.request(login, { method: "POST", headers: asUser(a) });
     expect(started.status).toBe(200);
@@ -190,7 +231,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     const open = (scope: typeof aRun, selection: Parameters<typeof openModelGateway>[1] = mode, probe = false) =>
       openModelGateway(provider, selection, scope, signal, probe);
     const infer = async (scope: typeof aRun, message = "fixture", probe = false) => (await open(scope, mode, probe)).forward({
-      method: "POST", path: "/v1/messages", headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ message })), signal,
+      method: "POST", path, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ message })), signal,
     });
 
     expect(await (await infer(ownerRun)).text()).toContain("personal reply");
@@ -198,8 +239,9 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     await expect(open({ ...aRun, userId: b })).rejects.toThrow("Provider access or quota is unavailable");
     await expect(open(aRun, { ...mode, revision: 2 })).rejects.toThrow("Provider access or quota is unavailable");
     expect(discover).not.toHaveBeenCalled();
-    await expect(open(aRun, "owner_subscription")).rejects.toThrow("Provider access or quota is unavailable");
-    await expect(open(aRun, "shared")).rejects.toThrow("Provider access or quota is unavailable");
+    await expect(open(aRun, ownerMode)).rejects.toThrow("Provider access or quota is unavailable");
+    await expect(open(aRun, "shared")).rejects.toThrow(provider === "claude"
+      ? "Provider access or quota is unavailable" : "Provider credential is unavailable");
     discover.mockClear();
 
     const failed = await infer(bRun, "upstream-failure");
@@ -207,7 +249,13 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
     await failed.body?.cancel();
     expect(discover).not.toHaveBeenCalled();
     expect(await listOwnerProviderUsage(db, b)).toEqual([expect.objectContaining({ dailyRuns: 0 })]);
-    expect(await listSharedProviderUsage(db, b, true)).toEqual([expect.objectContaining({ dailyRuns: 0 })]);
+    expect(await listSharedProviderUsage(db, b, true)).toEqual(provider === "claude"
+      ? [expect.objectContaining({ dailyRuns: 0 })] : []);
+    if (catalogModel) {
+      const catalog = await harness.app.request(`/api/me/providers/${provider}/models`, { headers: asUser(b) });
+      expect(catalog.status).toBe(200);
+      expect(await catalog.json()).toMatchObject({ models: [{ id: catalogModel }] });
+    }
 
     const catalog = await harness.app.request("/api/me/providers/codex/models", { headers: asUser(b) });
     expect(await catalog.json()).toEqual({ models: [{ id: "fixture-codex-model", name: "Fixture Codex", efforts: [] }] });
@@ -221,7 +269,7 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
 
     const stale = await open(bRun);
     expect(await store.replace({ userId: b, provider }, 1, Buffer.from("fixture-blair-reconnected"))).toEqual({ generation: 2, revision: 2 });
-    const deniedStale = await stale.forward({ method: "POST", path: "/v1/messages", headers: {}, body: Buffer.from("{}"), signal });
+    const deniedStale = await stale.forward({ method: "POST", path, headers: {}, body: Buffer.from("{}"), signal });
     expect(deniedStale.status).toBe(403);
     await deniedStale.body?.cancel();
     const { userId, threadId, runId, owner: leaseOwner, fence } = bRun;
@@ -239,10 +287,22 @@ test.skipIf(process.env.VERIFY_DATABASE !== "1")("personal relays use the actor'
       expect.objectContaining({ type: "RUN_ERROR", payload: expect.objectContaining({ message: PROVIDER_RUN_ERROR_MESSAGES.botProviderUnavailable }) }),
     ]));
 
+    if (provider === "kimi") {
+      await expect(store.refresh({ userId: b, provider }, 2, async () => {
+        throw new Error("Fixture refresh rejected");
+      })).rejects.toThrow("gateway_account_provider_refresh_failed");
+      expect(await store.metadata({ userId: b, provider })).toMatchObject({ status: "needs_reconnect" });
+      await expect(queue(b, ownerBot)).rejects.toMatchObject({ reason: "provider_unavailable" });
+      const unavailable = await harness.app.request("/api/me/providers/kimi/models", { headers: asUser(b) });
+      expect(unavailable.status).toBe(503);
+    }
+    expect(await revokeUserAccess(db, { userId: b, revokedBy: owner })).toBe(true);
+    expect(await store.read({ userId: b, provider })).toBeUndefined();
+
     const active = await infer(aRun);
     const reader = active.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("before revoke");
-    const disconnected = await harness.app.request("/api/me/providers/claude/gateway/disconnect", {
+    const disconnected = await harness.app.request(`/api/me/providers/${provider}/gateway/disconnect`, {
       method: "POST", headers: asUser(a),
     });
     expect(disconnected.status).toBe(204);

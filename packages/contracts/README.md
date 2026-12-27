@@ -232,7 +232,7 @@ Read `GET /api/me/providers/:provider/models` for the personal account's model c
 
 For supported providers, `GET /api/me/providers` includes `gatewaySignIn` with `canConnect` and a state of `connecting`, `ready`, or `needs_reconnect`. The owner and members can manage their own accounts.
 
-Send `POST /api/me/providers/:provider/gateway/login` to start or resume sign-in. A Codex challenge includes a verification URL, user code, expiry, and `pollAfterMs`. Send `POST` to the flow's `/login/:flowId/poll` path after that delay. For a Claude challenge, use the returned RSA-OAEP SHA-256 public key to wrap a fresh AES-GCM key, encrypt the token with a fresh 12-byte IV and `gatewaySignInAnswerContext(flowId, nonce)` as additional data, and post the base64 fields and nonce in `GatewaySignInAnswerSchema` to `/login/:flowId/answer`. Each nonce can be used once.
+Send `POST /api/me/providers/:provider/gateway/login` to start or resume sign-in. Codex and Kimi device challenges include a verification URL, user code, expiry, and `pollAfterMs`. Send `POST` to the flow's `/login/:flowId/poll` path after that delay. For a Claude setup-token or Mistral API key challenge, use the returned RSA-OAEP SHA-256 public key to wrap a fresh AES-GCM key, encrypt the credential with a fresh 12-byte IV and `gatewaySignInAnswerContext(flowId, nonce)` as additional data, and post the base64 fields and nonce in `GatewaySignInAnswerSchema` to `/login/:flowId/answer`. Each nonce can be used once.
 
 Use `POST` on the gateway flow's `/login/:flowId/cancel` or the gateway account's `/disconnect` path to end access. Both return 204. Invalid, unknown, or unauthorized flow IDs return `404 {"error":"not_found"}`. Responses use `Cache-Control: private, no-store`.
 

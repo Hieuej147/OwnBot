@@ -1,7 +1,7 @@
 import { createCipheriv, createPublicKey, publicEncrypt, randomBytes, webcrypto } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import {
-  GatewaySignInFlowSchema, gatewaySignInAnswerContext, type GatewaySignInCommand,
+  GatewaySignInFlowSchema, gatewaySignInAnswerContext, type GatewaySignInCommand, type GatewaySignInFlow, type PersonalGatewayProvider,
 } from "@ownbot/contracts";
 import { modelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
@@ -43,6 +43,7 @@ function fixture(fetchUpstream: typeof fetch, claudeSetupToken = false) {
   }
   const store = {
     withSignInFlow,
+    readForReconnect: async () => undefined,
     signInKey: () => keys ??= signInKey(),
     sealDevice: (_account: unknown, _id: string, value: Buffer) => value.toString("base64"),
     openDevice: (_account: unknown, _id: string, value: string) => Buffer.from(value, "base64"),
@@ -57,7 +58,7 @@ function fixture(fetchUpstream: typeof fetch, claudeSetupToken = false) {
   };
 }
 
-async function start(execute: ReturnType<typeof fixture>["execute"], provider: "codex" | "claude" = "codex") {
+async function start(execute: ReturnType<typeof fixture>["execute"], provider: PersonalGatewayProvider = "codex") {
   const reply = await execute({ ...scope, provider, action: "start" });
   if (reply.status !== 200) throw new Error("Device login failed to start");
   return GatewaySignInFlowSchema.parse(reply.payload);
@@ -165,31 +166,20 @@ function barrier() {
   return { promise, release };
 }
 
-test("cancel aborts an active Codex poll before it can exchange or save credentials", async () => {
-  const entered = barrier();
-  const aborted = barrier();
-  const upstream = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(deviceStart())
-    .mockImplementationOnce(async (_url, init) => {
-      const signal = init?.signal;
-      signal?.addEventListener("abort", aborted.release, { once: true });
-      entered.release();
-      await aborted.promise;
-      signal?.throwIfAborted();
-      throw new Error("Expected the poll to be aborted");
-    });
-  const { execute, advance, store } = fixture(upstream);
-  const { id } = await start(execute);
-  advance(2000);
-  const poll = { ...scope, action: "poll", flowId: id } as const;
-  const pending = execute(poll);
-  await entered.promise;
-  expect(await execute({ ...poll, action: "cancel" })).toEqual({ status: 204 });
-  await aborted.promise;
-  expect(await pending).toMatchObject({ status: 200, payload: { state: "needs_reconnect" } });
-  expect(await execute(poll)).toEqual({ status: 404 });
-  expect(store.replace).not.toHaveBeenCalled();
-});
+
+function encryptCredential(flow: GatewaySignInFlow, token: string) {
+  if (!flow.challenge || flow.challenge.kind === "device") throw new Error("Encrypted challenge missing");
+  const key = randomBytes(32);
+  const iv = randomBytes(12);
+  const nonce = "b".repeat(64);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(gatewaySignInAnswerContext(flow.id, nonce));
+  const publicKey = createPublicKey({ key: Buffer.from(flow.challenge.publicKey, "base64"), format: "der", type: "spki" });
+  return {
+    nonce, iv: iv.toString("base64"), wrappedKey: publicEncrypt({ key: publicKey, oaepHash: "sha256" }, key).toString("base64"),
+    ciphertext: Buffer.concat([cipher.update(token), cipher.final(), cipher.getAuthTag()]).toString("base64"),
+  };
+}
 
 test("Claude tokens are gated, validated once, and absent from responses and logs", async () => {
   const token = "sk-ant-oat01-fixture-setup-token";
@@ -229,16 +219,7 @@ test("Claude tokens are gated, validated once, and absent from responses and log
     expect(started.headers.get("cache-control")).toBe("no-store");
     expect(flow.challenge?.kind).toBe("claude_setup_token");
     if (flow.challenge?.kind !== "claude_setup_token") throw new Error("Setup-token challenge missing");
-    const key = randomBytes(32);
-    const iv = randomBytes(12);
-    const nonce = "b".repeat(64);
-    const cipher = createCipheriv("aes-256-gcm", key, iv);
-    cipher.setAAD(gatewaySignInAnswerContext(flow.id, nonce));
-    const publicKey = createPublicKey({ key: Buffer.from(flow.challenge.publicKey, "base64"), format: "der", type: "spki" });
-    const answer = {
-      nonce, iv: iv.toString("base64"), wrappedKey: publicEncrypt({ key: publicKey, oaepHash: "sha256" }, key).toString("base64"),
-      ciphertext: Buffer.concat([cipher.update(token), cipher.final(), cipher.getAuthTag()]).toString("base64"),
-    };
+    const answer = encryptCredential(flow, token);
     const submit = { ...claude, action: "answer", flowId: flow.id, answer } as const;
     const unauthorizedFlow = await command({ ...submit, userId: crypto.randomUUID() });
     expect(unauthorizedFlow.status).toBe(404);
@@ -260,6 +241,144 @@ test("Claude tokens are gated, validated once, and absent from responses and log
     expect(logs.output()).not.toContain(token);
   } finally {
     release.release();
+    logs.restore();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+const kimiScope = { ...scope, provider: "kimi" } as const;
+const kimiVerificationUrl = "https://www.kimi.com/code/device?user_code=FIXTURE-123";
+const kimiDeviceStart = (expiresIn = 120) => Response.json({
+  device_code: "fixture-private-kimi-code", user_code: "FIXTURE-123",
+  verification_uri_complete: kimiVerificationUrl, interval: 2, expires_in: expiresIn,
+});
+
+test.each([
+  { provider: "codex", startResponse: deviceStart },
+  { provider: "kimi", startResponse: kimiDeviceStart },
+] as const)("cancel aborts an active $provider poll before it can save credentials", async ({ provider, startResponse }) => {
+  const entered = barrier();
+  const aborted = barrier();
+  const upstream = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(startResponse())
+    .mockImplementationOnce(async (_url, init) => {
+      const signal = init?.signal;
+      signal?.addEventListener("abort", aborted.release, { once: true });
+      entered.release();
+      await aborted.promise;
+      signal?.throwIfAborted();
+      throw new Error("Expected the poll to be aborted");
+    });
+  const { execute, advance, store } = fixture(upstream);
+  const { id } = await start(execute, provider);
+  advance(2000);
+  const poll = { ...scope, provider, action: "poll", flowId: id } as const;
+  const pending = execute(poll);
+  await entered.promise;
+  expect(await execute({ ...poll, action: "cancel" })).toEqual({ status: 204 });
+  await aborted.promise;
+  expect(await pending).toMatchObject({ status: 200, payload: { state: "needs_reconnect" } });
+  expect(await execute(poll)).toEqual({ status: 404 });
+  expect(store.replace).not.toHaveBeenCalled();
+});
+
+test("Kimi resumes a pending device login and stores the account device ID with the OAuth credential", async () => {
+  const responses = [
+    kimiDeviceStart(), Response.json({ error: "authorization_pending" }, { status: 400 }),
+    Response.json({ access_token: "fixture-kimi-access", refresh_token: "fixture-kimi-refresh", expires_in: 3600 }),
+  ];
+  let deviceId: string | null = null;
+  const upstream = vi.fn<typeof fetch>(async (url, init) => {
+    const headers = new Headers(init?.headers);
+    const form = new URLSearchParams(String(init?.body));
+    expect(form.get("client_id")).toBe("17e5f671-d194-4dfb-9706-5516cb48c098");
+    expect(headers.get("x-msh-platform")).toBe("kimi_cli");
+    expect(headers.get("x-msh-version")).toBe("1.52.0");
+    expect(init?.redirect).toBe("error");
+    if (deviceId === null) {
+      expect(String(url)).toBe("https://auth.kimi.com/api/oauth/device_authorization");
+      deviceId = headers.get("x-msh-device-id");
+      expect(deviceId).toMatch(/^[a-f0-9]{32}$/);
+    } else {
+      expect(String(url)).toBe("https://auth.kimi.com/api/oauth/token");
+      expect(headers.get("x-msh-device-id")).toBe(deviceId);
+      expect(form.get("device_code")).toBe("fixture-private-kimi-code");
+      expect(form.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+    }
+    return responses.shift()!;
+  });
+  const { execute, store, advance, restart } = fixture(upstream);
+  let saved: unknown;
+  store.replace.mockImplementation(async (_account, generation, value) => {
+    saved = JSON.parse(value.toString());
+    return { generation: generation + 1, revision: 1 };
+  });
+  const flow = await start(execute, "kimi");
+  expect(flow.challenge).toEqual({ kind: "device", code: "FIXTURE-123", url: kimiVerificationUrl });
+  expect(JSON.stringify(flow)).not.toContain("fixture-private-kimi-code");
+  const poll = { ...kimiScope, action: "poll", flowId: flow.id } as const;
+  expect(await execute(poll)).toMatchObject({ payload: { state: "connecting", pollAfterMs: 2000 } });
+  expect(upstream).toHaveBeenCalledTimes(1);
+  advance(2000);
+  expect(await execute(poll)).toMatchObject({ payload: { state: "connecting" } });
+  advance(2000);
+  expect(await restart().execute(poll)).toMatchObject({ payload: { state: "ready" } });
+  expect(saved).toMatchObject({ device_id: deviceId, access_token: "fixture-kimi-access", refresh_token: "fixture-kimi-refresh" });
+});
+
+test.each(["expired_token", "access_denied"])("Kimi %s ends the flow without persisting a credential", async (error) => {
+  const upstream = vi.fn<typeof fetch>().mockResolvedValueOnce(kimiDeviceStart())
+    .mockResolvedValueOnce(Response.json({ error }, { status: 400 }));
+  const { execute, store, advance } = fixture(upstream);
+  const { id } = await start(execute, "kimi");
+  advance(2000);
+  expect(await execute({ ...kimiScope, action: "poll", flowId: id })).toMatchObject({ payload: { state: "needs_reconnect" } });
+  expect(store.replace).not.toHaveBeenCalled();
+});
+
+test("an expired Kimi flow does not send another poll", async () => {
+  const upstream = vi.fn<typeof fetch>().mockResolvedValueOnce(kimiDeviceStart(2));
+  const { execute, advance } = fixture(upstream);
+  const { id } = await start(execute, "kimi");
+  advance(2000);
+  expect(await execute({ ...kimiScope, action: "poll", flowId: id })).toEqual({ status: 404 });
+  expect(upstream).toHaveBeenCalledOnce();
+});
+
+test.each([200, 401])("a Mistral key validated with HTTP %s stays out of replies and logs", async (status) => {
+  const provider = { ...scope, provider: "mistral" } as const;
+  const key = "fixture-mistral-personal-key";
+  const upstream = vi.fn<typeof fetch>(async (url, init) => {
+    expect(String(url)).toBe("https://api.mistral.ai/v1/models");
+    expect(init?.method).toBe("GET");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + key);
+    return Response.json({ fixture_echo: key }, { status });
+  });
+  const { signIn, store } = fixture(upstream);
+  const server = createModelGateway({
+    ...signer, credentials: ownerCredentials({}, (_provider, refresh) => refresh()),
+    authorize: async () => false, accountSignIn: signIn,
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const logs = captureLogs();
+  try {
+    const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/accounts/sign-in`;
+    const command = (body: GatewaySignInCommand) => fetch(endpoint, { method: "POST", headers: {
+      authorization: "Bearer " + modelGatewayServiceToken(signer.key, signer.deployment),
+    }, body: JSON.stringify(body) });
+    const startResponse = await command({ ...provider, action: "start" });
+    const flow = GatewaySignInFlowSchema.parse(await startResponse.json());
+    expect(flow.challenge?.kind).toBe("mistral_api_key");
+    expect(upstream).not.toHaveBeenCalled();
+    const answer = encryptCredential(flow, key);
+    const reply = await command({ ...provider, action: "answer", flowId: flow.id, answer });
+    const body = await reply.text();
+    expect(JSON.parse(body)).toMatchObject({ state: status === 200 ? "ready" : "needs_reconnect" });
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(store.replace).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    expect(body + logs.output()).not.toContain(key);
+  } finally {
     logs.restore();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -6,7 +6,7 @@ import { GATEWAY_SIGN_IN_BODY_MAX_BYTES, GatewaySignInCommandSchema, ProviderMod
 import type { OwnerProviderRunScope } from "@ownbot/db";
 import { verifyModelCapability, verifyModelGatewayServiceToken, verifyPersonalCatalogCapability } from "@ownbot/runner/executor/model-gateway.ts";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
-import type { ownerCredentials, personalCredentials } from "./credentials.ts";
+import { kimiOAuth, type ownerCredentials, type personalCredentials } from "./credentials.ts";
 import type { createGatewaySignIn } from "./gateway-sign-in.ts";
 
 type Credentials = ReturnType<typeof ownerCredentials>;
@@ -28,6 +28,8 @@ const PI_UPSTREAMS = {
   together: "https://api.together.ai/v1",
   fireworks: "https://api.fireworks.ai/inference/v1",
 } satisfies Record<PiGatewayBackend, string>;
+
+export const MISTRAL_MODELS_URL = PI_UPSTREAMS.mistral + "/models";
 
 const OWNER_CHAT_UPSTREAMS = {
   kimi: "https://api.kimi.com/coding/v1",
@@ -116,7 +118,7 @@ export function upstreamRoute(provider: ModelGatewayProvider, mode: ModelGateway
   return new URL(path, origin);
 }
 
-export function inferenceHeaders(provider: ModelGatewayProvider, credential: { mode: ModelGatewayMode; access: string; accountId?: string; piBackend?: PiGatewayBackend }, client: IncomingMessage["headers"], path = "") {
+export function inferenceHeaders(provider: ModelGatewayProvider, credential: { mode: ModelGatewayMode; access: string; accountId?: string; deviceId?: string; piBackend?: PiGatewayBackend }, client: IncomingMessage["headers"], path = "") {
   const headers = new Headers();
   const anthropic = provider === "claude" || credential.piBackend === "anthropic" || (provider === "opencode" && path === "/v1/messages");
   const providerHeaders = provider === "antigravity" ? [] : anthropic
@@ -141,7 +143,8 @@ export function inferenceHeaders(provider: ModelGatewayProvider, credential: { m
   if (provider === "codex" && credential.accountId) headers.set("chatgpt-account-id", credential.accountId);
   if (provider === "kimi") {
     headers.set("x-msh-platform", "kimi_cli");
-    headers.set("x-msh-version", "1.52.0");
+    headers.set("x-msh-version", kimiOAuth.version);
+    if (credential.deviceId) headers.set("x-msh-device-id", credential.deviceId);
   }
   return headers;
 }
@@ -274,6 +277,11 @@ export function createModelGateway(options: {
       const credential = claims ? await options.personal?.credentials.access(claims, claims.credentialRevision)
         : stored && await options.credentials.access(provider, stored.mode, stored.revision);
       if (!credential || (personal && !await authorizeCatalog())) { error(response, 404); return; }
+      if (personal && (provider === "kimi" || provider === "mistral")) {
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+          .end(JSON.stringify({ models: [FIXED_CATALOG_MODELS[provider]] }));
+        return;
+      }
       if (personal && provider === "claude") {
         response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end('{"models":[]}');
         return;
@@ -404,7 +412,7 @@ export function createModelGateway(options: {
         return;
       }
       response.writeHead(result.status, { "content-type": type, "cache-control": "no-store" });
-      const sensitive = [credential.access, credential.refresh].filter((value): value is string => Boolean(value));
+      const sensitive = [credential.access, credential.refresh, credential.deviceId].filter((value): value is string => Boolean(value));
       try {
         await pipeline(sanitizedBody(result.body, type === "text/event-stream", sensitive, credential.accountId), response, { signal: abort.signal });
         outcome("completed", result.status);

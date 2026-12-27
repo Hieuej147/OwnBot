@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { CODEX_KEY_FLAGS, OPENCODE_GO_KEY, MODEL_REQUEST_HEADERS, MODEL_REQUEST_MAX_BYTES, type AgentModelReply, type AgentStdioOutput } from "../../../packages/contracts/src/sandbox.ts";
-import { ANTIGRAVITY_ACP_DATA_DIR, CODEX_GATEWAY_ACCOUNT_ID as account, COPILOT_GATEWAY_MODEL, INCEPTION_MODELS, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
+import { ANTIGRAVITY_ACP_DATA_DIR, CODEX_GATEWAY_ACCOUNT_ID as account, COPILOT_GATEWAY_MODEL, INCEPTION_MODELS, KIMI_GATEWAY_MODEL, MISTRAL_GATEWAY_MODEL, PersonalGatewayProviderSchema, type ModelGatewayMode, type PiGatewayBackend } from "../../../packages/contracts/src/providers.ts";
 
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const fakeAccess = [encode({ alg: "none", typ: "JWT" }), encode({
@@ -150,7 +150,7 @@ export async function providerGatewayLaunch(
   profile: string, mode: ModelGatewayMode, home: string, relay: { url: string; nonce: string; ca?: string },
   config: { piBackend?: PiGatewayBackend; opencode?: string } = {},
 ): Promise<{ args: string[]; env: Record<string, string>; cleanup?: () => Promise<void> }> {
-  if (mode === "personal_gateway" && profile !== "claude" && profile !== "codex") throw new Error("Invalid model relay profile");
+  if (mode === "personal_gateway" && !PersonalGatewayProviderSchema.safeParse(profile).success) throw new Error("Invalid model relay profile");
   const subscription = mode === "owner_subscription" || mode === "personal_gateway";
   const noProxy = { NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
   if (profile === "claude") {
