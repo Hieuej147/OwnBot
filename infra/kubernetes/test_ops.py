@@ -1,10 +1,13 @@
 """Operator CLI tests using a local fake kubectl. No cluster is required."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -34,7 +37,7 @@ live = fixture / "live.json"
 request = sys.stdin.buffer.read() if args[:2] == ["create", "-f"] or "-i" in args else b""
 job = json.loads(request) if args[:2] == ["create", "-f"] else None
 with (fixture / "calls.jsonl").open("a") as log:
-    log.write(json.dumps({"args": args, "job": job}) + "\\n")
+    log.write(json.dumps({"args": args, "job": job, "namespace": namespace}) + "\\n")
 
 def pins(path):
     return {image["name"].removeprefix("ownbot-"): image["newName"] + "@" + image["digest"]
@@ -45,13 +48,20 @@ def resources(images):
     deployments = [
         {"kind": "Deployment", "metadata": {"name": "ownbot-" + role, "namespace": namespace},
          "spec": {"replicas": replicas, "template": {"spec": {"containers": [
-             {"name": role, "image": images["edge" if role == "edge" else "app"]}]}}},
+             {"name": role, "image": images["edge" if role == "edge" else "app"],
+              "envFrom": [{"configMapRef": {"name": "ownbot-config"}}],
+              "env": [{"name": "SANDBOX_DEPLOYMENT", "value": "production"}] if role == "model-gateway" else [],
+              "volumeMounts": [{"name": "artifacts", "mountPath": "/data/artifacts"}]}],
+              "volumes": [{"name": "artifacts", "persistentVolumeClaim": {"claimName": "fixture-artifacts"}}]}}},
          "status": {"replicas": replicas}}
         for role in ("api", "worker", "model-gateway", "edge")
     ]
     config = {"kind": "ConfigMap", "metadata": {"namespace": namespace, "name": "ownbot-config"},
               "data": {"KUBERNETES_SANDBOX_COMPUTER_IMAGE": images["agent-computer"],
                        "KUBERNETES_SANDBOX_PROXY_IMAGE": images["egress-proxy"]}}
+    settings = fixture / "migration-settings.json"
+    if settings.exists():
+        config["data"].update(json.loads(settings.read_text()))
     return deployments, config
 
 if args[0] == "apply":
@@ -67,7 +77,8 @@ elif args[:2] == ["get", "configmap"]:
     print(json.dumps(resources(pins(live))[1]))
 elif args[:2] == ["get", "pvc"]:
     data = [{"metadata": {"name": name}}
-            for name in ("ownbot-gateway-claude", "ownbot-gateway-codex", "ownbot-gateway-accounts", "ownbot-edge-data")]
+            for name in ("ownbot-gateway-claude", "ownbot-gateway-codex", "ownbot-gateway-accounts",
+                         "ownbot-edge-data", "fixture-artifacts")]
     print(json.dumps({"kind": "List", "items": data if namespace == "ownbot" else []}))
 elif args[:2] == ["get", "pods"]:
     items = [{"metadata": {"name": "maintenance-pod"}}] if any(arg.startswith("job-name=") for arg in args) else []
@@ -82,6 +93,10 @@ elif args[0] == "exec":
     elif "pg_dump" in remote:
         print(os.environ["OPS_FIXTURE_DSN"], file=sys.stderr)
         sys.stdout.buffer.write(b"fixture dump")
+    elif "psql" in remote:
+        print("f" if (fixture / "database-not-empty").exists() else "t")
+    elif (fixture / "empty-check").exists() and remote[-1] == (fixture / "empty-check").read_text():
+        sys.exit(1)
     elif remote[0] == "tar":
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as tar:
             member = tarfile.TarInfo("./fixture")
@@ -90,7 +105,39 @@ elif args[0] == "exec":
 """
 
 
+FAKE_BACKUP_DOCKER = """#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+  'container ls')
+    if [[ "$*" == *label=com.docker.compose.project=* ]]; then printf 'postgres\\n'; fi ;;
+  'container inspect') printf 'fixture-image\\n' ;;
+  'volume ls')
+    for labels in "$OPS_FIXTURE/volume-labels"/*; do
+      if grep -Fxq -- "${4#label=}" "$labels"; then basename -- "$labels"; fi
+    done ;;
+  'volume inspect') cat -- "$OPS_FIXTURE/volume-labels/$5" ;;
+  'run --rm')
+    while [[ $1 != --mount ]]; do shift; done
+    volume=${2#type=volume,src=}
+    tar --numeric-owner -C "$OPS_FIXTURE/volume-data/${volume%%,*}" -czf - . ;;
+  'compose --project-name')
+    case "$*" in
+      *' ps -q postgres') printf 'fixture-postgres\\n' ;;
+      *' pg_dump '*) printf 'fixture dump' ;;
+      *' pg_restore --list') cat >/dev/null ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+"""
+
+
 class OperationsTest(unittest.TestCase):
+    MEMBER = "10000000-0000-4000-8000-000000000001"
+    BOT = "20000000-0000-4000-8000-000000000002"
+    SOURCE_OWNER = "2f937eea2410dcaf485f886da9908bcaff1409cdbc930a04e1eba6359e7ee223"
+    WORKSPACE = "ownbot-53c88530d278b146929c42efca21788fc80e87"
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -243,6 +290,202 @@ class OperationsTest(unittest.TestCase):
         self.assertIn("-i", db_restore)
         self.assertIn("-i", pvc_restore)
         self.assertLess(calls.index(db_restore), calls.index(pvc_restore))
+
+    def fixture_executable(self, name, script):
+        path = self.root / name
+        path.write_text(script)
+        path.chmod(0o700)
+
+    def compose_snapshot(self, *, unknown=False, s3=False, encrypted=False):
+        source = Path(__file__).resolve().parents[2] / "apps/server/production"
+        scripts = self.root / "apps/server/production"
+        scripts.mkdir(parents=True)
+        (self.root / "infra/compose").mkdir(parents=True)
+        for file in ("backup.sh", "backup-policy.sh"):
+            shutil.copyfile(source / file, scripts / file)
+        labels_dir, data_dir = self.root / "volume-labels", self.root / "volume-data"
+        labels_dir.mkdir()
+        data_dir.mkdir()
+
+        def volume(name, labels, *, contents=True):
+            (labels_dir / name).write_text("".join(f"{key}={value}\n" for key, value in labels.items()))
+            data = data_dir / name
+            data.mkdir()
+            if contents:
+                (data / "private-fixture-path").write_text("test content")
+
+        for logical in ("artifacts", "caddy_data", "supervisor_state", "model_gateway_accounts"):
+            volume("ownbot-production_" + logical, {"com.docker.compose.project": "ownbot-production",
+                   "com.docker.compose.volume": logical}, contents=logical != "supervisor_state" and not (s3 and logical == "artifacts"))
+        for provider in ("codex", "claude"):
+            volume(f"ownbot-production-provider-home-{provider}", {
+                "ownbot.deployment": "production", "ownbot.provider": provider, "ownbot.provider-volume": "home",
+                "com.docker.compose.project": "ownbot-production", "com.docker.compose.volume": f"{provider}_owner_credentials",
+            })
+        for role, kind in (("w", "workspace"), ("b", "browser-profile"), ("cli", "cli-state")):
+            suffix = "-codex-gateway" if role == "cli" else ""
+            volume(f"ownbot-production-{role}-{self.BOT.replace('-', '')}{suffix}", {
+                "ownbot.managed": "true", "ownbot.deployment": "production", "ownbot.kind": kind,
+                "ownbot.owner": self.SOURCE_OWNER, "ownbot.bot": self.BOT,
+            })
+        home_ref = "30000000-0000-4000-8000-000000000003"
+        home_digest = hashlib.sha256(f'["personal","production","{home_ref}"]'.encode()).hexdigest()
+        member_digest = hashlib.sha256(f'["production","{self.MEMBER}"]'.encode()).hexdigest()
+        volume("ownbot-ph-" + home_digest, {
+            "ownbot.deployment": "production", "ownbot.provider-volume": "personal-home",
+            "ownbot.provider": "codex", "ownbot.provider-owner": member_digest,
+            "ownbot.provider-home-ref": home_ref, "ownbot.provider-home-generation": "2",
+        })
+        if unknown:
+            volume("ownbot-production-unrecognized", {"ownbot.deployment": "production"})
+        dump = (
+            f"COPY public.users (id, email) FROM stdin;\n{self.MEMBER}\tmember@example.test\n\\.\n"
+            f"COPY public.bots (id, user_id) FROM stdin;\n{self.BOT}\t{self.MEMBER}\n\\.\n"
+            f"COPY public.bot_computers (user_id, bot_id, generation) FROM stdin;\n"
+            f"{self.MEMBER}\t{self.BOT}\t4\n\\.\n"
+            "COPY public.gateway_provider_accounts (deployment) FROM stdin;\nproduction\n\\.\n"
+            "COPY public.artifacts (user_id, storage_key, size_bytes, sha256) FROM stdin;\n\\.\n"
+        )
+        (self.root / "copy.sql").write_text(dump)
+        self.fixture_executable("pg_restore", '#!/usr/bin/env bash\ncat "$OPS_FIXTURE/copy.sql"\n')
+        self.fixture_executable("docker", FAKE_BACKUP_DOCKER)
+        env = {key: os.environ[key] for key in ("PATH", "OPS_FIXTURE")}
+        if encrypted:
+            self.fixture_executable("age", """#!/usr/bin/env bash
+set -eu
+case "$1" in
+  --encrypt) if [[ $# == 5 ]]; then cat > "$5"; else cat; fi ;;
+  --decrypt) cat "$4" ;;
+  *) exit 1 ;;
+esac
+""")
+            recipients = self.root / "recipients"
+            recipients.touch()
+            env["OWNBOT_BACKUP_AGE_RECIPIENTS_FILE"] = str(recipients)
+        result = subprocess.run(["bash", str(scripts / "backup.sh"), str(self.backups)], cwd=self.root,
+                                env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.root / "scaled-down").touch()
+        (self.root / "migration-settings.json").write_text(json.dumps({
+            "ARTIFACT_STORE": "s3" if s3 else "local", "ARTIFACTS_DIR": "/data/artifacts",
+            "S3_BUCKET": "fixture-bucket", "SANDBOX_DEPLOYMENT": "production",
+            "KUBERNETES_SANDBOX_SCREEN": "true", "KUBERNETES_SANDBOX_STORAGE_CLASS": "fixture-storage",
+        }))
+        snapshot, = self.backups.glob("ownbot-*")
+        return snapshot
+
+    def migrate(self, snapshot, *args, source_store="local"):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.invoke("--deployment", "production", "migrate-from-compose", "--archive", str(snapshot),
+                        "--source-artifact-store", source_store, *args)
+        return out.getvalue()
+
+    def test_compose_dry_run_maps_volumes_and_reports_skipped_personal_homes(self):
+        output = self.migrate(self.compose_snapshot())
+        for claim in ("fixture-artifacts", "ownbot-gateway-accounts", "ownbot-gateway-codex", "ownbot-gateway-claude",
+                      self.WORKSPACE, self.WORKSPACE + "-desktop"):
+            self.assertIn("/" + claim + "\n", output)
+        self.assertIn("-> external Postgres", output)
+        self.assertIn("Skipped Caddy data", output)
+        self.assertIn("Skipped Docker supervisor", output)
+        self.assertIn(f"member {self.MEMBER} (codex). Reconnect through gateway sign-in.", output)
+        self.assertIn("MODEL_GATEWAY_ACCOUNT_STORE_KEY", output)
+        self.assertNotIn("member@example.test", output)
+        self.assertNotIn("private-fixture-path", output)
+        self.assertTrue(all(call["args"][0] == "get" for call in self.calls()))
+        self.assertFalse((self.root / "local-state").exists())
+
+    def test_compose_applies_verified_dump_migrations_and_provider_claims(self):
+        self.migrate(self.compose_snapshot(), "--apply", "--restore-caddy")
+        calls = self.calls()
+        database = next(i for i, call in enumerate(calls) if "--single-transaction" in call["args"])
+        migration = next(i for i, call in enumerate(calls) if "packages/db/src/migrate-production.ts" in call["args"])
+        archive = next(i for i, call in enumerate(calls) if ops.RESTORE_TAR in call["args"])
+        self.assertLess(database, migration)
+        self.assertLess(migration, archive)
+        self.assertTrue(any("secretKeyRef" in json.dumps(call["job"]) for call in calls))
+        pvcs = {call["job"]["metadata"]["name"]: call["job"] for call in calls
+                if call["job"] and call["job"]["kind"] == "PersistentVolumeClaim"}
+        workspace = pvcs[self.WORKSPACE]
+        self.assertEqual(workspace["metadata"], {
+            "name": self.WORKSPACE, "namespace": "ownbot-sandboxes",
+            "labels": {"ownbot.io/deployment": "production", "ownbot.io/claim-kind": "workspace",
+                       "ownbot.io/bot": self.BOT, "ownbot.io/generation": "5"},
+            "annotations": {"ownbot.io/home": self.SOURCE_OWNER},
+        })
+        self.assertEqual(workspace["spec"], {"accessModes": ["ReadWriteOnce"], "storageClassName": "fixture-storage",
+                                             "resources": {"requests": {"storage": "10Gi"}}})
+        self.assertIn(self.WORKSPACE + "-desktop", pvcs)
+        self.assertEqual(len(pvcs), 3)
+        mounted = {volume["persistentVolumeClaim"]["claimName"] for call in calls
+                   if call["job"] and call["job"]["kind"] == "Job"
+                   for volume in call["job"]["spec"]["template"]["spec"].get("volumes", [])}
+        self.assertEqual(mounted, set(pvcs) | set(ops.CONTROL_CLAIMS) | {"fixture-artifacts"})
+        self.assertFalse(any("ownbot-ph-" in name for name in mounted))
+        self.assertNotIn(self.dsn, (self.root / "calls.jsonl").read_text())
+
+    def test_compose_refuses_unknown_volume(self):
+        with self.assertRaisesRegex(ops.ProofError, "unsupported volume"):
+            self.migrate(self.compose_snapshot(unknown=True), "--apply")
+        self.assertTrue(all(call["args"][0] == "get" for call in self.calls()))
+
+    def test_compose_refuses_checksum_mismatch_before_accessing_cluster(self):
+        snapshot = self.compose_snapshot()
+        (snapshot / "volumes/ownbot-production_artifacts.labels").write_text("tampered\n")
+        with self.assertRaisesRegex(ops.ProofError, "checksum verification failed"):
+            self.migrate(snapshot, "--apply")
+        self.assertFalse((self.root / "calls.jsonl").exists())
+
+    def test_compose_accepts_the_encrypted_backup_layout(self):
+        snapshot = self.compose_snapshot(encrypted=True)
+        identity = self.root / "identity"
+        identity.touch()
+        self.assertTrue((snapshot / "snapshot.tar.age").is_file())
+        with self.assertRaisesRegex(ops.ProofError, "requires age and a readable --identity"):
+            self.migrate(snapshot)
+        report = self.migrate(snapshot, "--identity", str(identity))
+        self.assertIn(self.WORKSPACE, report)
+        self.assertTrue(all(call["args"][0] == "get" for call in self.calls()))
+
+    def test_compose_refuses_a_nonempty_destination_claim_before_postgres_restore(self):
+        snapshot = self.compose_snapshot()
+        (self.root / "empty-check").write_text(ops.EMPTY_ARCHIVE)
+        with self.assertRaisesRegex(ops.ProofError, "empty destination PVCs"):
+            self.migrate(snapshot, "--apply")
+        self.assertFalse(any("--single-transaction" in call["args"] for call in self.calls()))
+
+    def test_compose_refuses_nonempty_postgres(self):
+        snapshot = self.compose_snapshot()
+        (self.root / "database-not-empty").touch()
+        with self.assertRaisesRegex(ops.ProofError, "empty destination Postgres"):
+            self.migrate(snapshot, "--apply")
+        self.assertFalse(any("--single-transaction" in call["args"] for call in self.calls()))
+
+    def test_compose_refuses_mismatched_artifact_storage(self):
+        with self.assertRaisesRegex(ops.ProofError, "must match the Compose artifact storage kind"):
+            self.migrate(self.compose_snapshot(s3=True), "--apply")
+        self.assertTrue(all(call["args"][0] == "get" for call in self.calls()))
+
+    def test_compose_restores_separate_s3_artifacts_to_the_configured_bucket(self):
+        snapshot = self.compose_snapshot(s3=True)
+        source = self.root / "object-backup"
+        key = "40000000-0000-4000-8000-000000000004"
+        (source / self.MEMBER).mkdir(parents=True)
+        (source / self.MEMBER / key).write_bytes(b"object")
+        metadata = self.root / "copy.sql"
+        checksum = hashlib.sha256(b"object").hexdigest()
+        metadata.write_text(metadata.read_text()[:-3] + f"{self.MEMBER}\t{key}\t6\t{checksum}\n\\.\n")
+        self.fixture_executable("rclone", '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$OPS_FIXTURE/rclone-calls"\n')
+        args = ("--s3-artifacts", str(source), "--s3-remote", "destination")
+        self.migrate(snapshot, *args, source_store="s3")
+        self.assertFalse((self.root / "rclone-calls").exists())
+        self.migrate(snapshot, "--apply", *args, source_store="s3")
+        self.assertEqual((self.root / "rclone-calls").read_text().splitlines(), [
+            "lsf --max-depth 1 destination:fixture-bucket/artifacts",
+            f"copy --immutable {source} destination:fixture-bucket/artifacts",
+            f"check --download {source} destination:fixture-bucket/artifacts",
+        ])
 
 
 class BaseManifestTest(unittest.TestCase):
