@@ -464,13 +464,13 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
 
   test("defers the next task during approval and finishes the task with the approved continuation", async () => {
     vi.stubEnv("TOOL_POLICY_MODE", "rules");
-    await askBefore(handle.db, userId, ["rename_thread"]);
+    await askBefore(handle.db, userId, ["channel_remember"]);
     const { emulator, handlers } = await emulated([
-      { response: { kind: "tool-calls", text: [], calls: [{ id: "call_rename", name: "rename_thread", arguments: '{"title":"Reviewed"}' }] } },
+      { response: { kind: "tool-calls", text: [], calls: [{ id: "call_remember", name: "channel_remember", arguments: '{"text":"Drafts are reviewed on Fridays."}' }] } },
       answer("Done."),
     ]);
     const { channel, bots: [writer] } = await channelWith("Writer");
-    const first = await dispatch(handlers, await assign(channel.id, { recipientBotId: writer!.id, text: "Rename and report", operationId: "first" }));
+    const first = await dispatch(handlers, await assign(channel.id, { recipientBotId: writer!.id, text: "Remember the review day and report", operationId: "first" }));
     const threadId = first.executionThreadId!;
     await runOnce(handlers, threadId, first.runId!);
     const [interrupt] = await listThreadInterrupts(handle.db, { userId, threadId, open: true });
@@ -501,20 +501,20 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
 
   test("an approval a member's run waits for shows in its group with the call, and an answer from the group finishes the task", async () => {
     vi.stubEnv("TOOL_POLICY_MODE", "rules");
-    await askBefore(handle.db, userId, ["rename_thread"]);
+    await askBefore(handle.db, userId, ["channel_remember"]);
     const { handlers } = await emulated([
-      { response: { kind: "tool-calls", text: [], calls: [{ id: "call_rename", name: "rename_thread", arguments: '{"title":"Reviewed"}' }] } },
-      answer("Renamed."),
+      { response: { kind: "tool-calls", text: [], calls: [{ id: "call_remember", name: "channel_remember", arguments: '{"text":"Drafts are reviewed on Fridays."}' }] } },
+      answer("Remembered."),
     ]);
     const { channel, bots: [writer] } = await channelWith("Writer");
     const waiting = async (actor = userId) => call("GET", `/api/channels/${channel.id}/waiting`, undefined, actor);
     expect(await (await waiting()).json()).toEqual({ items: [] });
-    const task = await dispatch(handlers, await assign(channel.id, { recipientBotId: writer!.id, text: "Rename it", operationId: "rename" }));
+    const task = await dispatch(handlers, await assign(channel.id, { recipientBotId: writer!.id, text: "Remember the review day", operationId: "remember" }));
     await runOnce(handlers, task.executionThreadId!, task.runId!);
     const listed = ChannelWaitingSchema.parse(await (await waiting()).json()).items;
     expect(listed).toEqual([expect.objectContaining({
-      kind: "approval_required", taskId: task.id, botId: writer!.id, threadId: task.executionThreadId, toolName: "rename_thread",
-      arguments: '{"title":"Reviewed"}', answerTogether: false,
+      kind: "approval_required", taskId: task.id, botId: writer!.id, threadId: task.executionThreadId, toolName: "channel_remember",
+      arguments: '{"text":"Drafts are reviewed on Fridays."}', answerTogether: false,
     })]);
     const stranger = await seedActor(handle.db); strangers.push(stranger);
     expect((await waiting(stranger)).status).toBe(404);
@@ -527,7 +527,7 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("group channel tasks: one c
     expect(await (await waiting()).json()).toEqual({ items: [] });
     await resumeOnce(handlers, task.executionThreadId!, runId);
     const done = await postResult(handlers, task, runId);
-    expect((await history(channel.id)).at(-1)).toMatchObject({ id: done.resultMessageId, text: "Renamed." });
+    expect((await history(channel.id)).at(-1)).toMatchObject({ id: done.resultMessageId, text: "Remembered." });
   });
 
   test("a group approval for tool_call shows the target tool and its unwrapped arguments", async () => {
