@@ -7,4 +7,8 @@ case "$OWNBOT_EDGE_PROXY" in
     *) printf '%s\n' 'OWNBOT_EDGE_PROXY must be direct or cloudflare.' >&2; exit 1 ;;
 esac
 
+if [ "${OWNBOT_EDGE_UPSTREAM:-}" = kubernetes ]; then
+    exec "$@"
+fi
+
 exec ownbot-caddy-start "$@"

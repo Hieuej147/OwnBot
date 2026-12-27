@@ -1,10 +1,10 @@
-# Run OwnBot computers on Kubernetes
+# Run OwnBot on Kubernetes
 
 Set `SANDBOX_PROVIDER=kubernetes` on the API and worker to run computers as pods. Use `SANDBOX_COMPUTER_MODE=private` for private computers or `team` to mount read-only Team files on the owner’s eligible computers. Both use the service account in the manifests or a trusted `KUBECONFIG`. The standard single-server deployment continues to use the Docker supervisor when Docker computers are enabled.
 
 ## Prepare k3s and storage
 
-1. Install a pinned k3s release on the first server using the [k3s quick-start guide](https://docs.k3s.io/quick-start) and containerd. The server needs a routed IPv4 pod network, an IPv4 Service CIDR, and reachable Postgres. Keep k3s's network policy controller enabled when using its default Flannel setup.
+1. Install a pinned k3s release on the first server using the [k3s quick-start guide](https://docs.k3s.io/quick-start) and containerd. The server needs a routed IPv4 pod network, an IPv4 Service CIDR, and reachable Postgres. Keep k3s's network policy controller enabled when using its default Flannel setup. Keep ServiceLB enabled and disable Traefik with `--disable traefik` on every server, or move Traefik off TCP 80 and TCP/UDP 443 on the nodes that serve OwnBot. [K3s networking services](https://docs.k3s.io/networking/networking-services)
 2. On each gVisor node, install the verified `runsc` and `containerd-shim-runsc-v1` binaries and the `gvisor-bin` helpers from the same [gVisor release](https://gvisor.dev/docs/user_guide/install/). Put both binaries on the k3s service's PATH and the helpers in `gvisor-bin` next to `runsc`. For k3s with containerd 2, extend `/var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.tmpl`. Then restart the k3s service on the node. On containerd 1.7, use the v2 template and the `plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc` table. [K3s containerd configuration](https://docs.k3s.io/advanced#configuring-containerd)
  
    ```toml
@@ -21,16 +21,63 @@ Set `SANDBOX_PROVIDER=kubernetes` on the API and worker to run computers as pods
 
 ## Apply the manifests
 
-Apply [the namespace, RBAC, RuntimeClass and network policy manifests](../infra/kubernetes/). Use a Kustomize overlay to supply these deployment-specific values before applying the workloads.
+1. Set the images in a Kustomize overlay. For an overlay in `deploy-k8s/` at the checkout root, start with the following `kustomization.yaml`. Replace both digest placeholders with values from the release manifest. Use an edge image built with Kubernetes upstream support. Set the computer and proxy image digests in the app configuration.
 
-- Pin `ownbot-app` to a release image digest and set the computer and proxy image digests in the configuration. Use images built from a release containing Kubernetes support.
-- Create the `ownbot-config` ConfigMap and `ownbot-secrets` Secret in the `ownbot` namespace. Configure external Postgres, authentication, public origin, and artifact storage as in [Configuration](configuration.md). Use the same `SANDBOX_DEPLOYMENT` and sandbox settings for API and worker. Keep the sandbox master key and screen key in the Secret. Run the app image's production migration command against the database before starting the API or worker.
-- Route the edge's API and SSE traffic to the API Service port 3000. Route `/screen/*` and its WebSocket upgrades to port 4301. Set `SANDBOX_SCREEN_ORIGIN` to the public HTTPS origin and `SANDBOX_SCREEN_KEY` to a separate secret. Set `KUBERNETES_SANDBOX_SCREEN=true` for screen viewing, control, Teach, screenshots, and owner uploads. The authenticated terminal can run with the screen viewer disabled.
-- The Role grants the controller get/list/create/delete on pods, get/create on pod attach and exec, get/create/update/delete on PVCs, get/create on NetworkPolicies, and create on immutable skill ConfigMaps in one sandbox namespace. It has no cluster-wide Role. The sandbox pods and gateway have no mounted Kubernetes credential. When using a kubeconfig, use a dedicated account with the same Role and workload network access.
+   ```yaml
+   apiVersion: kustomize.config.k8s.io/v1beta1
+   kind: Kustomization
+   resources:
+     - ../infra/kubernetes
+   images:
+     - name: ownbot-app
+       newName: ghcr.io/hieuej147/ownbot-app
+       digest: sha256:<app-digest>
+     - name: ownbot-edge
+       newName: ghcr.io/hieuej147/ownbot-edge
+       digest: sha256:<edge-digest>
+   ```
+
+2. From the checkout root, run `kubectl apply -f infra/kubernetes/namespaces.yaml`. Provision the `ownbot-config` ConfigMap and `ownbot-secrets` Secret in `ownbot` using your deployment's configuration and secret store. Configure external Postgres, authentication, and artifact storage as in the [configuration reference](configuration.md). Give the API and worker the same `SANDBOX_DEPLOYMENT` and sandbox settings. Add these settings to the ConfigMap, substituting your public hostname.
+
+   ```yaml
+   data:
+     OWNBOT_HOST: bot.example.com
+     OWNBOT_EDGE_PROXY: direct
+     OWNBOT_PUBLIC_URL: https://bot.example.com
+     BETTER_AUTH_URL: https://bot.example.com
+     SANDBOX_SCREEN_ORIGIN: https://bot.example.com
+     KUBERNETES_SANDBOX_SCREEN: "true"
+     OWNBOT_COMPUTER_API_URL: http://ownbot-api.ownbot.svc:3000
+   ```
+
+   Set `SANDBOX_SCREEN_KEY` to a separate secret in `ownbot-secrets` alongside the sandbox master key and other credentials. `KUBERNETES_SANDBOX_SCREEN` enables screen viewing, control, Teach, screenshots, and owner uploads. The authenticated terminal can run with the screen viewer disabled. The edge reads only its hostname and proxy mode from the ConfigMap. Its Deployment selects `OWNBOT_EDGE_UPSTREAM=kubernetes`.
+
+3. Give the edge's `ownbot-edge-data` PVC a ReadWriteOnce storage class writable by UID/GID 10001. The base uses the cluster default. Set `storageClassName` in the overlay if needed, and retain the claim across upgrades. Run `node packages/db/src/migrate-production.ts` in the app image with the database configuration before starting the API or worker. Apply the overlay.
+
+   ```bash
+   kubectl apply -k deploy-k8s
+   kubectl -n ownbot get pods,svc,pvc
+   kubectl -n ownbot get pods -l app.kubernetes.io/name=ownbot-edge -o wide
+   ```
+
+4. Point the hostname's DNS A record to the public address that routes to the node running the Ready edge pod. The edge Service uses `externalTrafficPolicy: Local` to preserve the client source address. On a multi-node cluster, direct traffic only to nodes with a local Ready edge endpoint and update routing if the endpoint moves. With NAT in front of ServiceLB, omit the k3s `node-external-ip` setting when using this policy. Allow inbound TCP 80/443 and UDP 443 for HTTP/3. [K3s ServiceLB](https://docs.k3s.io/networking/networking-services#service-load-balancer)
+5. Once DNS and automatic TLS are ready, run `curl -fsS https://bot.example.com/health` from outside the cluster and confirm `{"status":"ok","db":"ok"}`. Open the web app, sign in, start a chat and verify live updates, then open a computer screen if enabled. Caddy serves the web build and forwards API and SSE traffic to port 3000 and `/screen/*` WebSocket upgrades to port 4301 on the API Service.
+
+### Enable the Cloudflare proxy
+
+1. Start with the record set to **DNS only** and verify public HTTPS so Caddy has already obtained a certificate.
+2. Change `OWNBOT_EDGE_PROXY` in `ownbot-config` to `cloudflare` and run `kubectl -n ownbot rollout restart deployment/ownbot-edge`. Enable proxying for the DNS record when the edge restarts. Verify that your load-balancer path preserves Cloudflare's source IPs so Caddy can authenticate the proxy connection.
+3. Set Cloudflare TLS to **Full (strict)**. Let `/.well-known/acme-challenge/*` through on port 80 without redirects, caching, or challenges so Caddy can renew the origin certificate. Keep caching and bot challenges off API paths. Repeat the public health, SSE, and screen checks through Cloudflare.
+
+### Controller permissions
+
+The Role grants the controller get/list/create/delete on pods, get/create on pod attach and exec, get/create/update/delete on PVCs, get/create on NetworkPolicies, and create on immutable skill ConfigMaps in one sandbox namespace. It has no cluster-wide Role. The sandbox pods, edge, and gateway have no mounted Kubernetes credential. When using a kubeconfig, use a dedicated account with the same Role and workload network access.
 
 ## Enforce the network boundary
 
 Use a CNI that enforces ingress and egress NetworkPolicy. K3s ships a network policy controller for its default network. The sandbox namespace has a default deny policy. Each computer gets a per-computer policy that allows traffic only to its own proxy pod on TCP 4750. The computer uses the proxy pod address and has no direct DNS route. The proxy permits the provider hosts and bot allowlist when Web access is off, and public HTTP and HTTPS when Web access is on. Proxy DNS uses specific public IPv4 resolvers. Private, reserved, loopback, link-local, metadata, pod, service, LAN and node ranges are excluded from proxy connections. The proxy checks resolved destinations before dialing as well.
+
+The edge policy permits egress to API pods on TCP 3000 and 4301, CoreDNS pods on TCP/UDP 53, and public IPv4 destinations on TCP 443 for ACME. In the overlay, add any pod, Service, LAN, and node CIDRs outside the base exclusions to the public HTTPS rule's `ipBlock.except`. Patch the DNS selectors if your cluster uses different DNS labels. Enforce node-destination exclusions on the edge with the node firewall or host-aware CNI policy where standard NetworkPolicy exempts node traffic.
 
 Set `KUBERNETES_SANDBOX_EXCLUDED_CIDRS` to the complete pod and service CIDRs, the LAN ranges, and every public and private node address or covering CIDR. Update these ranges before admitting nodes. Keep the sandbox namespace dedicated to this deployment. Additional allow policies are additive and can weaken isolation. Confirm that your CNI enforces the policy before serving users. [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
 
@@ -105,3 +152,14 @@ infra/kubernetes/dev-cluster.sh test runc
 ```
 
 The fixture checks proxy isolation, read-only skill files, run and control-gated uploads, screen capture, and a workspace backup and restore through a new pod generation. Delete the disposable cluster when finished.
+
+### Verify the edge on k3d
+
+Use the disposable cluster's kubeconfig and follow [Apply the manifests](#apply-the-manifests) with test Postgres, credentials, and image digests. For a local Caddy certificate, set `OWNBOT_HOST=ownbot.localhost`, use `https://ownbot.localhost` for the app, auth, and screen origins, and leave the edge in direct mode. To build and import the app and edge locally, include `app` and `edge` in the image build and import above and use `pin_local_image` for their overlay pins.
+
+```bash
+infra/kubernetes/dev-cluster.sh smoke
+kubectl -n ownbot port-forward svc/ownbot-edge 8443:443
+```
+
+The smoke command checks HTTPS `/health` through the edge Service from inside the cluster. It accepts Caddy's local certificate for localhost names. With the forward running, use `curl -kfsS --resolve ownbot.localhost:8443:127.0.0.1 https://ownbot.localhost:8443/health` for a local check from the host. Use the public health check in the apply steps to verify ServiceLB, DNS, and public TLS together.

@@ -6,3 +6,7 @@ resources:
   - runtimeclass.yaml
   - network-policies.yaml
   - workloads.yaml
+  - edge.yaml
+images:
+  - name: ownbot-edge
+    newTag: configure
