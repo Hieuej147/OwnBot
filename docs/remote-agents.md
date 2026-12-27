@@ -13,6 +13,14 @@ Public HTTPS endpoints need no allowlist entry. For a local development agent, a
 
 A bot credential takes precedence over the operator header and is bound to the saved endpoint origin. An origin change needs its own credential. Use TLS for public deployments.
 
+### Connect an agent on the production Docker host
+
+Since v0.2.5, loopback URLs such as `http://127.0.0.1:8000` and `http://localhost:8000` no longer reach host-local agents in Compose production. The API and worker each have their own loopback interface.
+
+1. Run the agent in a container and have it listen on the container's network interface, for example on `0.0.0.0:8000`. On the Docker host, attach it with `docker network connect ownbot-production_application remote-agent`, replacing `remote-agent` with its container name. For an agent managed by Compose, declare `ownbot-production_application` as an `external: true` network and add it to the agent service's `networks`.
+2. Add the exact origin `http://remote-agent:8000` to the comma-separated `REMOTE_AGENT_PRIVATE_ORIGINS` setting in `infra/compose/.env`. Apply the change to both `api` and `worker` with `c up -d --no-deps api worker` using the [production Compose command](../infra/compose/README.md#pull-and-start).
+3. Register the agent with `http://<container-or-service-name>:<port>` and its endpoint path if it has one, for example `http://remote-agent:8000/ag-ui`. Test the connection before saving.
+
 ## Read the request
 
 OwnBot sends JSON with `Accept: text/event-stream`. Set up your handler for a POST to the configured URL. Treat attachments and conversation contents as user data.
@@ -149,7 +157,7 @@ Run the example’s tests with its fake model before entering real credentials. 
 
 | Symptom | Check |
 | --- | --- |
-| Endpoint rejected in the editor | Use the full HTTP(S) URL. For plain HTTP, private DNS, or loopback, add the exact origin to the private origin list. |
+| Endpoint rejected in the editor | Use the full HTTP(S) URL. For plain HTTP or private DNS, add the exact origin to the private origin list. For a same-host agent in Compose production, [use its container or service name](#connect-an-agent-on-the-production-docker-host). |
 | Authentication failure | Use the header and value expected by the agent. If both credentials exist, check the bot credential first. |
 | Stream ends early | Check event order, IDs, content type, terminal event, and the [remote limits](configuration.md#connect-remote-ag-ui-agents). |
 | A tool ran but the agent cannot see its result | Match the tool call ID to the tool-result message on the next POST. Check whether the action is waiting for approval. |

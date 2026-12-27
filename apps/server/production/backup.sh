@@ -186,14 +186,21 @@ service_volumes=$(docker volume ls --filter "label=com.docker.compose.project=$p
 while IFS= read -r volume; do
   case "$volume" in
     "$project"_artifacts|"$project"_caddy_data|"$project"_supervisor_state) ;;
-    "$project"-*) ;;
+    "$project"-*|ownbot-ph-*) ;;
     *) continue ;;
   esac
   # A volume name can appear in both queries. Store exactly one archive and its labels.
   archive="$raw/volumes/$volume.tgz"
+  labels="$raw/volumes/$volume.labels"
   [[ ! -f "$archive" ]] || continue
   docker volume inspect --format '{{range $key, $value := .Labels}}{{printf "%s=%s\n" $key $value}}{{end}}' "$volume" \
-    > "$raw/volumes/$volume.labels"
+    > "$labels"
+  if [[ "$volume" == ownbot-ph-* ]] &&
+    ! { grep -Fxq 'ownbot.deployment=production' "$labels" &&
+      grep -Fxq 'ownbot.provider-volume=personal-home' "$labels"; }; then
+    rm -- "$labels"
+    continue
+  fi
   docker run --rm --pull=never --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE \
     --security-opt no-new-privileges --mount "type=volume,src=$volume,dst=/archive,readonly,volume-nocopy" \
     --entrypoint tar "$archive_image" --numeric-owner -C /archive -czf - . > "$archive"
