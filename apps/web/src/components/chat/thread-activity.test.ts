@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { createElement, Fragment } from "react";
+import { act, createElement, Fragment } from "react";
 import { AssistantRuntimeProvider, ThreadPrimitive, useExternalStoreRuntime, type ThreadMessage, type ThreadAssistantMessagePart, type ToolCallMessagePart } from "@assistant-ui/react";
 import { button, click, mount, settled, type Mounted } from "../bots/connectors/test-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,13 +22,24 @@ globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
 let mounted: Mounted | undefined;
 let turn = 0;
-afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; turn++; });
+afterEach(() => { mounted?.unmount(); mounted = undefined; worker.ready = true; worker.draining = undefined; showTool = undefined; turn++; vi.useRealTimers(); });
 const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 afterEach(() => { queries.clear(); clearProviderRetry("thread", "run"); });
 // The bot avatar beside Thinking reads the reduced-motion preference and pauses off screen;
 // jsdom has neither matchMedia nor IntersectionObserver.
 window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
-globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
+let showTool: ((visible: boolean) => void) | undefined;
+globalThis.IntersectionObserver = class {
+  constructor(private callback: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    if (target.hasAttribute("data-running-tool-ids")) {
+      showTool = (isIntersecting) => this.callback([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      showTool(true);
+    }
+  }
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof IntersectionObserver;
 
 const runErrors = createRunErrorStore();
 const completed = () => {};
@@ -87,18 +98,22 @@ test.each([
   expect(container.textContent).toBe(userText);
 });
 
-test("shimmers before output and yields to the first action line", async () => {
+test("shimmers before output and keeps the avatar and timer beside a visible running tool", async () => {
   const container = await render({ noAssistant: true, renderMessages: true });
   const thinking = container.querySelector('[role="status"].tool-line-running')!;
   expect(thinking.textContent).toBe("Thinking");
   // The bot's avatar sits beside the line, in its thinking motion.
   expect(thinking.parentElement!.querySelector('[data-motion="thinking"]')).not.toBeNull();
   await mounted!.rerender(createElement(Example, { renderMessages: true, parts: [tool()] }));
-  expect(container.querySelector('[role="status"]')).toBeNull();
-  expect(container.querySelector('[data-motion="thinking"]')).toBeNull();
+  await settled(() => {});
+  expect(container.querySelector('[data-run-status] [role="status"]')?.textContent).toBe("");
+  expect(container.querySelector('[data-run-status] [data-motion="working"]')).not.toBeNull();
+  expect(container.querySelector('[data-run-elapsed]')?.textContent).toMatch(/^\d+s$/);
   const line = container.querySelector('[data-tool="web_search"] summary')!;
   expect(line.querySelector(".tool-line-running")?.textContent).toBe("Searched the web");
   expect(line.textContent).toContain("private query");
+  await settled(() => showTool?.(false));
+  expect(container.querySelector('[data-run-status] [role="status"]')?.textContent).toBe("Searching the web");
 });
 
 test("an earlier turn's tools leave the current turn's Thinking line visible", async () => {
@@ -196,10 +211,54 @@ test("shows message actions only after the final assistant text after inline act
   while (answer && answer.textContent !== "Final answer.") answer = walker.nextNode();
   expect(answer?.compareDocumentPosition(actions[1]!)).toBe(4);
 });
-test("hides the Thinking line when text arrives", async () => {
-  const container = await render({ parts: [text("Answer")] });
-  expect(container.querySelector('[role="status"]')).toBeNull();
+test("hides while text arrives, shows the quiet gap, and removes the line when the run ends", async () => {
+  const container = await render({ noAssistant: true });
+  const line = () => container.querySelector("[data-run-status]");
+  const label = () => line()?.querySelector('[role="status"]')?.textContent;
+
+  // The mount helper schedules a task to settle React. Keep that task under fake timer control.
+  vi.useFakeTimers();
+  const update = async (props: Props) => {
+    const rendering = mounted!.rerender(createElement(Example, props));
+    await vi.advanceTimersByTimeAsync(0);
+    await rendering;
+  };
+  await update({ parts: [text("A lead")] });
+  expect(line()).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await update({ parts: [text("A lead line.")] });
+  await act(async () => vi.advanceTimersByTimeAsync(1499));
+  expect(line()).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(label()).toBe("Working");
+  expect(line()?.querySelector('[data-motion="working"]')).not.toBeNull();
+  expect(line()?.querySelector('[data-run-elapsed]')?.getAttribute("aria-hidden")).toBe("true");
+  await update({ running: false, parts: [text("A lead line.")] });
+  expect(line()).toBeNull();
 });
+
+test.each([
+  ["ui_show", "Preparing a visual"],
+  ["run_command", "Running a command"],
+  ["read_file", "Working with files"],
+  ["web_search", "Searching the web"],
+  ["browser_act", "Using the browser"],
+  ["search_memories", "Checking memory"],
+  ["send_message", "Messaging a bot"],
+])("shows %s activity when its tool card is out of view", async (toolName, label) => {
+  const container = await render({ parts: [tool({ toolName })] });
+  expect(container.querySelector('[data-run-status] [role="status"]')?.textContent).toBe(label);
+});
+
+test("shows Waiting for you while the run needs approval or an answer", async () => {
+  const container = await render({ liveApproval: true });
+  const line = container.querySelector("[data-run-status]");
+  expect(line?.querySelector('[role="status"]')?.textContent).toBe("Waiting for you");
+  expect(line?.querySelector('[data-motion="waiting"]')).not.toBeNull();
+  await mounted!.rerender(createElement(Example, { parts: [tool({ toolName: ASK_USER_TOOL })] }));
+  expect(container.querySelector('[data-run-status] [role="status"]')?.textContent).toBe("Waiting for you");
+});
+
 test("says it waits for a worker when none is online before the run's first output", async () => {
   worker.ready = false;
   const container = await render({ noAssistant: true });
@@ -219,7 +278,7 @@ test.each([
   await settled(() => {});
   expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
   await mounted!.rerender(createElement(Example, { parts: [text("Answer")] }));
-  expect(container.querySelector('[role="status"]')).toBeNull();
+  expect(container.querySelector("[data-run-status]")).toBeNull();
 });
 
 test.each([false, true])("shows a provider retry before output or with an active tool line (%s)", async (activeTool) => {
@@ -227,6 +286,7 @@ test.each([false, true])("shows a provider retry before output or with an active
   if (activeTool) expect(container.querySelector("[data-tool]")).not.toBeNull();
   await settled(() => noteProviderRetryFrame("thread", "run", { type: "CUSTOM", name: PROVIDER_RETRY_EVENT, value: { attempt: 2 } }));
   expect(container.querySelector('[role="status"]')?.textContent).toBe("Reconnecting to the provider… (attempt 2)");
+  expect(container.querySelector('[data-run-status] [data-motion="rate-limited"]')).not.toBeNull();
   await settled(() => noteProviderRetryFrame("thread", "run", { type: activeTool ? "TOOL_CALL_RESULT" : "TEXT_MESSAGE_CONTENT" }));
   expect(container.textContent).not.toContain("Reconnecting");
 });

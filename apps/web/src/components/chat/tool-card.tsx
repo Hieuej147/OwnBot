@@ -317,7 +317,7 @@ function subagentNeedsInput(message: ThreadMessage, interrupts: readonly AgUiInt
   });
 }
 
-function SubagentRun({ message, assignment, result }: { message: ThreadMessage; assignment?: string | undefined; result?: string | undefined }) {
+function SubagentRun({ message, assignment, result, toolCallId }: { message: ThreadMessage; toolCallId: string; assignment?: string | undefined; result?: string | undefined }) {
   const { interrupts, running } = useRunState();
   const needsInput = subagentNeedsInput(message, interrupts);
   const meta = message.metadata.custom[AG_UI_NAMESPACE] as { name?: unknown; description?: unknown; result?: unknown } | undefined;
@@ -343,7 +343,7 @@ function SubagentRun({ message, assignment, result }: { message: ThreadMessage; 
   const duplicate = finalText !== undefined && markdown !== undefined && finalText.trim() === markdown.trim();
 
   return <ToolLine label={title} detail={task?.split(/\r?\n/, 1)[0]} icon="robot" running={state === "running"}
-    failed={state === "failed"} reveal={needsInput} data-subagent={title} data-state={state}>
+    failed={state === "failed"} reveal={needsInput} runningToolIds={[toolCallId]} data-subagent={title} data-state={state}>
     {task && <p className="whitespace-pre-wrap text-muted-foreground">{task}</p>}
     <ToolParts Text={SubagentText} omitPart={duplicate ? resultIndex : undefined} />
     {markdown && <TextMessagePartProvider text={markdown}><MarkdownText smooth={false} images="link" /></TextMessagePartProvider>}
@@ -355,7 +355,7 @@ const SubagentCards: ToolCallMessagePartComponent = (part) => {
   // A shared tool result cannot be attributed to a particular child of a parallel call.
   const result = part.messages?.length === 1 && part.result !== undefined ? toolResultText(part.result) : undefined;
   return <div className="min-w-0 space-y-2"><SubagentRuns>
-    {({ message }) => <SubagentRun message={message} assignment={assignment} result={result} />}
+    {({ message }) => <SubagentRun message={message} assignment={assignment} result={result} toolCallId={part.toolCallId} />}
   </SubagentRuns></div>;
 };
 
@@ -506,7 +506,7 @@ function ToolCallLine({ part }: { part: ToolCallMessagePartProps }) {
   const extra = target === SECRET_REQUEST_TOOL ? secretRequestSummary(inputText) : undefined;
   const details = Boolean(input && input !== "{}" || resultText !== undefined || activity || screenState);
   return <>
-    <ToolLine {...content} {...outcome} logo={readToolApp(part, apps)?.logo} data-tool={target} data-state={outcome.state}>
+    <ToolLine {...content} {...outcome} logo={readToolApp(part, apps)?.logo} data-tool={target} data-state={outcome.state} runningToolIds={[part.toolCallId]}>
       {details ? <>
         {input && input !== "{}" && <>
           <TraceField label="Input" value={command ? redactCliOutput(command) : input} />
@@ -634,7 +634,10 @@ export function ToolParts({ Text, omitPart }: { Text: TextMessagePartComponent; 
     return messageId === message.id ? bounded : <MessageByIndexProvider index={messageIndex}>{bounded}</MessageByIndexProvider>;
   };
   const renderGroup = (group: BrowserGroup) => <ToolRenderBoundary name="Browser activity">
-    <BrowserActivity steps={group.map(({ item, details }) => ({ id: rowKey(item), details, line: renderPart(item) }))} active={running && group.some(({ item }) => item.running)} />
+    <BrowserActivity steps={group.map(({ item, details }) => ({
+      id: rowKey(item), details, line: renderPart(item),
+      runningToolId: item.running && item.part.type === "tool-call" ? item.part.toolCallId : undefined,
+    }))} active={running && group.some(({ item }) => item.running)} />
   </ToolRenderBoundary>;
 
   if (!shared) return groupBrowserSteps(parts, (item) => browserDetails(item, threadId)).map((row) =>

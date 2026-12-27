@@ -17,7 +17,7 @@ function timing(value: Animated.Value, duration: number) {
 }
 
 export const BotAvatar = memo(function BotAvatar({ bot, size = 44, motion }: {
-  bot: AvatarBot; size?: number; motion?: LoadingMotion;
+  bot: AvatarBot; size?: number; motion?: LoadingMotion | undefined;
 }) {
   const theme = useTheme();
   const [breath] = useState(() => new Animated.Value(0));

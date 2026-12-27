@@ -102,7 +102,7 @@ function ToolStep({ part, status, trace }: { part: ToolCallMessagePart; status: 
       : part.messages?.length === 1 ? outcome.result : undefined;
     return <ToolLine key={message.id} label={label} detail={assignment?.split(/\r?\n/, 1)[0]}
       icon="robot" running={message.status?.type === "running"} failed={message.status?.type === "incomplete" && message.status.reason === "error"}
-      reveal={!historical && subagentNeedsApproval(message, interrupts)} reduceMotion={reduceMotion}>
+      reveal={!historical && subagentNeedsApproval(message, interrupts)} reduceMotion={reduceMotion} runningToolIds={[part.toolCallId]}>
       {assignment && <Text className="text-sm text-muted-foreground">{assignment}</Text>}
       {row.plan && <PlanCard plan={row.plan} />}
       {row.parts.map((entry) => entry.kind === "text"
@@ -119,7 +119,7 @@ function ToolStep({ part, status, trace }: { part: ToolCallMessagePart; status: 
     ? desktopCommand ? redactCliOutput(target.arguments) : target.arguments : undefined;
   const result = outcome.result;
   const controls = target.name === USER_COMPUTER_UI_TREE_TOOL ? controlRows(result) : undefined;
-  return <ToolLine {...content} {...outcome} logo={readToolApp(part, apps)?.logo} testID={`tool-${part.toolCallId}`} reduceMotion={reduceMotion}>
+  return <ToolLine {...content} {...outcome} logo={readToolApp(part, apps)?.logo} testID={`tool-${part.toolCallId}`} reduceMotion={reduceMotion} runningToolIds={[part.toolCallId]}>
     {input || result !== undefined ? <>
       {input && <TraceField label="Input" value={input}>
         <Text selectable className="rounded-lg bg-muted p-2 font-mono text-sm text-foreground">{input}</Text>
@@ -183,7 +183,10 @@ function TracePart({ entry, trace }: { entry: Exclude<TranscriptPart, { kind: "t
   if (entry.kind === "trace") return renderStep(entry.step);
   const active = entry.steps.some(({ item }) => item.status.type === "running");
   const { label, detail, running } = browserSummary(entry.steps.map(({ details }) => details), active);
-  return <ToolLine label={label} detail={detail ? `· ${detail}` : undefined} icon="world" running={running} reduceMotion={trace.reduceMotion}>
+  const runningToolIds = entry.steps.flatMap(({ item, details }) =>
+    details.pending && item.status.type === "running" && item.part.type === "tool-call" ? [item.part.toolCallId] : []);
+  return <ToolLine label={label} detail={detail ? `· ${detail}` : undefined} icon="world" running={running}
+    reduceMotion={trace.reduceMotion} runningToolIds={runningToolIds}>
     {entry.steps.map(({ item, details: { href, title } }) => <View key={item.id}>
       {renderStep(item)}
       {href && <Text accessibilityRole="link" className="text-primary underline" onPress={() => openHttp(href)}>{title ?? href}</Text>}

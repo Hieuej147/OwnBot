@@ -1,6 +1,6 @@
 // Thinking adapted from OpenBot chat-transcript.tsx (MIT, Copyright (c) 2026 CopilotKit).
-import { useSyncExternalStore, type ReactNode } from "react";
-import { providerRetryLabel, subscribeProviderRetry, workerWaitingNotice } from "@ownbot/client-core";
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { providerRetryLabel, subscribeProviderRetry, createRunElapsed, createRunStatusClock, workerWaitingNotice, type RunStatus } from "@ownbot/client-core";
 import { useAuiState } from "@assistant-ui/react";
 import { useQuery } from "@tanstack/react-query";
 import { workerStatus } from "../../api/notifications";
@@ -14,26 +14,87 @@ export default function ThreadActivity({ bot, waitingApproval, threadId }: {
   waitingApproval?: boolean | undefined;
 }) {
   const running = useAuiState((state) => state.thread.isRunning);
+  const threadKey = useAuiState((state) => state.threadListItem.id);
   const messages = useAuiState((state) => state.thread.messages);
   const retry = useSyncExternalStore(subscribeProviderRetry, () => running ? providerRetryLabel(threadId) : undefined, () => undefined);
-  const { hasParts, waiting } = threadActivityParts(messages, running, waitingApproval);
-  if (retry) return <BotLine bot={bot}><span role="status">{retry}</span></BotLine>;
-  if (!running || hasParts || waiting) return null;
-  return <Thinking bot={bot} />;
+  const activity = useMemo(() => threadActivityParts(messages, running, waitingApproval), [messages, running, waitingApproval]);
+  const [clock] = useState(createRunStatusClock);
+  const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getSnapshot);
+  useLayoutEffect(() => () => clock.reset(), [clock]);
+  useLayoutEffect(() => clock.update(running, threadKey, activity.text), [activity.text, clock, running, threadKey]);
+  if (!running || startedAt === undefined) return null;
+  return <Thinking bot={bot} startedAt={startedAt} activity={activity} retry={retry} streaming={streaming} />;
 }
 
-/** The bot's avatar beside a line that stands in for its reply until the reply starts. */
-function BotLine({ bot, children }: { bot: Bot; children: ReactNode }) {
-  return <div className="my-3 flex items-center gap-2 text-sm text-muted-foreground">
-    <Avatar bot={bot} size="sm" className="size-6" motion="thinking" />
-    {children}
+/** Watch the visible running label, including a browser group that folded the tool into its summary. */
+function useToolInView(transcript: HTMLElement | null, toolCallId: string | undefined) {
+  const [visibleTool, setVisibleTool] = useState<string>();
+  useEffect(() => {
+    if (!transcript || !toolCallId) return;
+    const root = transcript;
+    const id = toolCallId;
+    let labels: Element[] = [];
+    const visible = new Set<Element>();
+    const intersection = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!labels.includes(entry.target)) continue;
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      setVisibleTool(visible.size ? toolCallId : undefined);
+    });
+    function watchLabels() {
+      const next = [...root.querySelectorAll("[data-running-tool-ids]")]
+        .filter((label) => label.getAttribute("data-running-tool-ids")?.split(" ").includes(id));
+      for (const label of labels) {
+        if (next.includes(label)) continue;
+        intersection.unobserve(label);
+        visible.delete(label);
+      }
+      const previous = labels;
+      labels = next;
+      for (const label of next) if (!previous.includes(label)) intersection.observe(label);
+      if (!visible.size) setVisibleTool(undefined);
+    }
+    watchLabels();
+    const changes = new MutationObserver(watchLabels);
+    changes.observe(transcript, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-running-tool-ids"] });
+    return () => {
+      intersection.disconnect();
+      changes.disconnect();
+    };
+  }, [transcript, toolCallId]);
+  return !!toolCallId && visibleTool === toolCallId;
+}
+
+function BotLine({ bot, status, startedAt }: { bot: Bot; status: RunStatus | undefined; startedAt: number }) {
+  const label = status?.label;
+  return <div data-run-status={status ? "" : undefined}
+    className={status ? "my-3 flex items-center gap-2 text-sm text-muted-foreground" : "sr-only"}>
+    {status && <Avatar bot={bot} size="sm" className="size-6 shrink-0" motion={status.motion} aria-hidden="true" />}
+    <span role="status" aria-live="polite"
+      className={!label ? "sr-only" : status?.motion === "thinking" ? "tool-line-running" : undefined}>{label}</span>
+    {status && <Elapsed startedAt={startedAt} withLabel={label !== undefined} />}
   </div>;
 }
 
-function Thinking({ bot }: { bot: Bot }) {
-  const status = useQuery({ queryKey: ["worker-status"], queryFn: workerStatus, refetchInterval: 5_000, retry: false });
-  const notice = workerWaitingNotice(status.data);
-  return <BotLine bot={bot}>
-    <span role="status" className={notice ? undefined : "tool-line-running"}>{notice ?? "Thinking"}</span>
-  </BotLine>;
+function Thinking({ bot, activity, startedAt, retry, streaming }: {
+  bot: Bot; activity: ReturnType<typeof threadActivityParts>; startedAt: number; retry: string | undefined; streaming: boolean;
+}) {
+  const worker = useQuery({
+    queryKey: ["worker-status"], queryFn: workerStatus, refetchInterval: 5_000, retry: false,
+    enabled: !activity.hasParts && !activity.waiting && !retry,
+  });
+  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
+  const toolInView = useToolInView(anchor?.parentElement ?? null, activity.active?.toolCallId);
+  const status = activity.status({ streaming, retry, workerNotice: workerWaitingNotice(worker.data), toolInView });
+  return <div ref={setAnchor}>
+    <BotLine bot={bot} status={status} startedAt={startedAt} />
+  </div>;
+}
+
+function Elapsed({ startedAt, withLabel }: { startedAt: number; withLabel: boolean }) {
+  const elapsed = useMemo(() => createRunElapsed(startedAt), [startedAt]);
+  const time = useSyncExternalStore(elapsed.subscribe, elapsed.getSnapshot, elapsed.getSnapshot);
+  return <span data-run-elapsed="" aria-hidden="true" className="shrink-0 tabular-nums">{withLabel && "· "}{time}</span>;
 }

@@ -1,8 +1,8 @@
 import type { ThreadMessage } from "@assistant-ui/react-native";
-import { readTaskCreateResult, rowToThreadMessage, toolLineContent, toolLineLabel, toolLineOutcome } from "@ownbot/client-core";
+import { readTaskCreateResult, rowToThreadMessage, runActivityParts, toolLineContent, toolLineLabel, toolLineOutcome } from "@ownbot/client-core";
 import { A2UI_PART_NAME, PROVIDER_ACTIVITY_TOOL } from "@ownbot/contracts";
 import { expect, test } from "vitest";
-import { awaitingOutput, pendingApproval, projectTranscript } from "./transcript-parts";
+import { pendingApproval, projectTranscript } from "./transcript-parts";
 
 const plan = (status: "pending" | "in_progress" | "completed") => ({ steps: [{ title: "Đọc ghi chú", status }] });
 const reply = (id: string, content: ThreadMessage["content"]) =>
@@ -22,11 +22,11 @@ test("a turn shows its latest plan on the message that opens it, and a Claude to
 
 test("an accepted turn waits until it shows output", () => {
   const user = rowToThreadMessage({ id: "user", role: "user", content: "Hi", createdAt: new Date(0) });
-  expect(awaitingOutput([user])).toBe(true);
-  expect(awaitingOutput([user, reply("accepted", [])])).toBe(true);
-  expect(awaitingOutput([user, reply("text", [{ type: "text", text: "Hello" }])])).toBe(false);
-  expect(awaitingOutput([user, reply("tool", [step("read", "Read")])])).toBe(false);
-  expect(awaitingOutput([user, reply("reasoning", [{ type: "reasoning", text: "Check the page." }])])).toBe(false);
+  expect(runActivityParts([user], true).hasParts).toBe(false);
+  expect(runActivityParts([user, reply("accepted", [])], true).hasParts).toBe(false);
+  expect(runActivityParts([user, reply("text", [{ type: "text", text: "Hello" }])], true).hasParts).toBe(true);
+  expect(runActivityParts([user, reply("tool", [step("read", "Read")])], true).hasParts).toBe(true);
+  expect(runActivityParts([user, reply("reasoning", [{ type: "reasoning", text: "Check the page." }])], true).hasParts).toBe(true);
 });
 
 test("a malformed plan part shows no plan", () => {

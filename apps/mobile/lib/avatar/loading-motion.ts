@@ -1,12 +1,28 @@
-export type LoadingMotion = "hatch" | "idle" | "waiting" | "failed" | "done";
+import type { RunStatus } from "@ownbot/client-core";
 
-// The opening pose starts at full size to match the native splash. The other
-// poses use the lean, slump and hop of the web auth avatar.
+export type LoadingMotion = "hatch" | "idle" | "failed" | "done" | RunStatus["motion"];
+
+// The opening pose starts at full size to match the native splash.
 export const loadingMotions = {
   hatch: {
     duration: 680, loop: false, time: [0, 0.24, 0.52, 0.76, 1],
     width: [1, 1.04, 0.97, 1.01, 1], height: [1, 0.94, 1.06, 0.99, 1],
     lift: [0, 0, -0.1, 0, 0], rotation: ["0rad", "0rad", "0rad", "0rad", "0rad"],
+  },
+  thinking: {
+    duration: 2800, loop: true, time: [0, 0.5, 1],
+    width: [1, 1, 1], height: [1, 1, 1],
+    lift: [0, 0, 0], rotation: ["-0.05rad", "-0.075rad", "-0.05rad"],
+  },
+  working: {
+    duration: 1600, loop: true, time: [0, 0.25, 0.5, 0.75, 1],
+    width: [1, 0.99, 1, 0.99, 1], height: [1, 1.01, 1, 1.01, 1],
+    lift: [0, -0.04, 0, -0.04, 0], rotation: ["0rad", "0.03rad", "0rad", "-0.03rad", "0rad"],
+  },
+  "rate-limited": {
+    duration: 2400, loop: true, time: [0, 0.5, 1],
+    width: [1, 1, 1], height: [1, 1, 1],
+    lift: [0, -0.02, 0], rotation: ["0rad", "0rad", "0rad"],
   },
   waiting: {
     duration: 2400, loop: true, time: [0, 0.25, 0.5, 0.75, 1],

@@ -3,11 +3,12 @@ import { browserSummary, type browserStepDetails } from "@ownbot/client-core";
 import type { ReactNode } from "react";
 import { ToolLine } from "./tool-line";
 
-type Step = { id: string; details: NonNullable<ReturnType<typeof browserStepDetails>>; line: ReactNode };
+type Step = { id: string; details: NonNullable<ReturnType<typeof browserStepDetails>>; line: ReactNode; runningToolId?: string | undefined };
 
 export function BrowserActivity({ steps, active }: { steps: Step[]; active: boolean }) {
   const { label, detail, running } = browserSummary(steps.map((step) => step.details), active);
-  return <ToolLine label={label} detail={detail ? `· ${detail}` : undefined} icon="world" running={running} data-browser-activity="">
+  return <ToolLine label={label} detail={detail ? `· ${detail}` : undefined} icon="world" running={running} data-browser-activity=""
+    runningToolIds={steps.flatMap(({ runningToolId, details }) => runningToolId && details.pending ? [runningToolId] : [])}>
     <ol className="space-y-2">
       {steps.map(({ id, details: step, line }) => <li key={id} className="min-w-0">
         {line}

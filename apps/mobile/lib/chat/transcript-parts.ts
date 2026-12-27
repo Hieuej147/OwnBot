@@ -157,20 +157,6 @@ export function projectTranscript(messages: readonly ThreadMessage[], threadId?:
     surfaces: surfaces.get(message.id) ?? none, attachments: attachments.get(message.id) ?? attachmentsOf(message) }));
 }
 
-/**
- * True until the turn shows output. The host logs RUN_STARTED when it accepts the message, before a
- * worker picks it up, so that frame says nothing about waiting.
- */
-export function awaitingOutput(messages: readonly ThreadMessage[]) {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]!;
-    if (message.role === "user") break;
-    if (message.role === "assistant" && message.content.some((part) => part.type === "text" && part.text.trim() ||
-      part.type === "tool-call" || part.type === "reasoning" || part.type === "data" && part.name !== ACTIVITY_PART_NAME)) return false;
-  }
-  return true;
-}
-
 function sameStep(left: TraceStep, right: TraceStep) {
   return left.id === right.id && left.part === right.part && left.status.type === right.status.type;
 }

@@ -1,9 +1,10 @@
 // Adapted from OpenBot ToolLine (MIT, Copyright (c) 2026 CopilotKit).
 import { toolLineLabel, type ToolIcon } from "@ownbot/client-core";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useState, type ComponentRef, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import Animated, { cancelAnimation, Easing, useAnimatedProps, useSharedValue, withRepeat, withTiming } from "react-native-reanimated";
 import Svg, { Defs, LinearGradient, Mask, Rect, Stop, Text as SvgText } from "react-native-svg";
+import { ToolViewport } from "../../lib/chat/tool-visibility";
 import { useTheme } from "../../lib/appearance/theme";
 import { Icon } from "../shared/icon";
 import { ToolAppLogo } from "./tool-app-logo";
@@ -47,7 +48,7 @@ export function ShimmerText({ label }: { label: string }) {
   </View>;
 }
 
-export function ToolLine({ label, detail, icon, logo, running, refused, failed, reduceMotion, reveal, children, testID }: {
+export function ToolLine({ label, detail, icon, logo, running, refused, failed, reduceMotion, reveal, children, testID, runningToolIds }: {
   label: string;
   detail?: string | undefined;
   icon: ToolIcon;
@@ -59,7 +60,13 @@ export function ToolLine({ label, detail, icon, logo, running, refused, failed, 
   reduceMotion: boolean;
   children?: ReactNode;
   testID?: string | undefined;
+  runningToolIds?: readonly string[] | undefined;
 }) {
+  const viewport = useContext(ToolViewport);
+  const ids = running ? runningToolIds?.join(" ") : undefined;
+  const watchLabel = useCallback((view: ComponentRef<typeof View> | null) => {
+    if (view && ids) return viewport?.register(view, ids);
+  }, [ids, viewport]);
   const [open, setOpen] = useState(false);
   useEffect(() => { if (reveal) setOpen(true); }, [reveal]);
   const tone = refused ? "text-destructive" : failed ? "text-amber-600 dark:text-amber-500" : "text-muted-foreground";
@@ -68,7 +75,8 @@ export function ToolLine({ label, detail, icon, logo, running, refused, failed, 
   const fallback = <Icon name={icon === "device-desktop" ? "computer" : icon} size={16} className={tone} />;
   const line = <>
     {logo ? <ToolAppLogo uri={logo} fallback={fallback} /> : fallback}
-    <View className={`min-w-0 ${labelWidth}`}>
+    <View ref={ids ? watchLabel : undefined} collapsable={ids ? false : undefined} onLayout={ids ? viewport?.measure : undefined}
+      className={`min-w-0 ${labelWidth}`}>
       {running && !reduceMotion ? <ShimmerText label={title} /> : <Text numberOfLines={1} className={`text-sm ${tone}`}>{title}</Text>}
     </View>
     {detail && <Text numberOfLines={1} className={`min-w-0 shrink text-sm opacity-70 ${tone}`}>{detail}</Text>}

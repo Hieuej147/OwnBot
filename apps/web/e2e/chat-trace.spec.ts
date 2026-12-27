@@ -14,13 +14,15 @@ test("shows Thinking before output, then inline icon lines with collapsed result
   }, { times: 1 });
 
   const conversation = chat(page);
+  const status = conversation.locator("[data-run-status]");
   try {
     await sendMessage(page, TRACE_PROMPT);
-    await expect(conversation.getByRole("status").filter({ hasText: /^Thinking$/ })).toHaveClass(/tool-line-running/);
+    await expect(status.getByRole("status")).toHaveText("Thinking");
+    await expect(status.locator("[data-run-elapsed]")).toHaveText(/^· \d+s$/);
   } finally { release(); }
   await expect(conversation.getByText(TRACE_REPLY, { exact: true })).toBeVisible();
-  await expect(conversation.getByRole("status").filter({ hasText: /^Thinking$/ })).toHaveCount(0);
   await expectReady(page);
+  await expect(status).toHaveCount(0);
 
   const command = conversation.locator("details").filter({ has: page.locator("summary > span [data-tool-icon=terminal]") })
     .filter({ hasText: "Ran a command" });

@@ -1,11 +1,13 @@
-// Thinking adapted from OpenBot chat-transcript.tsx (MIT, Copyright (c) 2026 CopilotKit).
 import { useAgUiInterrupts } from "@assistant-ui/react-ag-ui";
 import type { ThreadMessage, ThreadRuntime } from "@assistant-ui/react-native";
 import type { BotMailboxEntry, ThreadHistoryResponse } from "@ownbot/contracts";
-import { chatBranch, chatBranchHead, chatSiblingVersions, contextMarkersByMessage, providerRetryLabel, subscribeProviderRetry, taskReportsByMessage, type toThreadMessages } from "@ownbot/client-core";
+import {
+  chatBranch, chatBranchHead, chatSiblingVersions, contextMarkersByMessage, createRunStatusClock,
+  providerRetryLabel, runActivityParts, runStatus, subscribeProviderRetry, taskReportsByMessage, type toThreadMessages,
+} from "@ownbot/client-core";
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ComponentProps, type Ref } from "react";
-import { AccessibilityInfo, FlatList, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
+import { AccessibilityInfo, FlatList, Platform, Text, View, type FlatListProps, type LayoutRectangle, type ListRenderItem, type ListViewToken } from "react-native";
 import type { HostRequest } from "../../lib/api/host";
 import { createMessageJump } from "../../lib/chat/message-jump";
 import { useWorkerWaitingNotice } from "../../lib/chat/use-worker-status";
@@ -13,10 +15,11 @@ import { Button } from "../shared/button";
 import { ContextMarkers, ContextResetDivider, useEarlierMessages } from "./chat-context-timeline";
 import { createFramedStore } from "../../lib/chat/framed-store";
 import { createViewport } from "../../lib/chat/viewport";
-import { awaitingOutput, projectTranscript, sameList, sameTranscriptParts, type TranscriptRow } from "../../lib/chat/transcript-parts";
+import { projectTranscript, sameList, sameTranscriptParts, type TranscriptRow } from "../../lib/chat/transcript-parts";
 import type { SurfaceForm } from "../../lib/content/form-state";
 import { MessageRow } from "./message-parts";
-import { ShimmerText } from "./tool-line";
+import { Thinking } from "./run-status-line";
+import { ToolViewport, useToolVisibility } from "../../lib/chat/tool-visibility";
 import { BotAvatar } from "../shared/bot-avatar";
 import { Skeleton } from "../shared/skeleton";
 import { ChatTaskReports } from "../tasks/chat-task-card";
@@ -40,9 +43,9 @@ function lastUserMessage(messages: readonly ThreadMessage[]) {
 }
 
 export const Transcript = memo(function Transcript({ thread, threadId, delivery, loading, history, repository, readHead, readMessageId, readSeq, onVisibleSeq,
-  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, stopped, bot, ref }: {
+  request, foreground, targetMessage, branchSelection, onSelectVersion, onApproval, waitingApproval, stopped, bot, ref }: {
   thread: ThreadRuntime;
-  /** The bot shown beside Thinking; undefined until the bot list loads. */
+  /** The bot shown beside run status; undefined until the bot list loads. */
   bot?: ComponentProps<typeof BotAvatar>["bot"] | undefined;
   threadId: string;
   delivery: BotMailboxEntry | undefined;
@@ -56,6 +59,7 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   onSelectVersion: (id: string) => void;
   onApproval?: ((id: string) => void) | undefined;
   stopped?: string | undefined;
+  waitingApproval?: boolean | undefined;
   ref: Ref<TranscriptHandle>;
   readHead: string | null | undefined;
   readMessageId: string | undefined;
@@ -67,10 +71,21 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
   const messages = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const running = useSyncExternalStore(thread.subscribe, () => thread.getState().isRunning);
   const retry = useSyncExternalStore(subscribeProviderRetry, () => running ? providerRetryLabel(threadId) : undefined);
-  const beforeOutput = awaitingOutput(messages);
-  const waitingNotice = useWorkerWaitingNotice(running && !retry && !delivery && beforeOutput &&
+  const waitingForInput = waitingApproval || interrupts.length > 0;
+  const activity = useMemo(() => runActivityParts(messages, running, waitingForInput), [messages, running, waitingForInput]);
+  const waitingNotice = useWorkerWaitingNotice(running && !retry && !delivery && !activity.hasParts && !activity.waiting &&
     messages.some(({ role }) => role === "user"), request, foreground);
-  const thinking = running && (retry || beforeOutput);
+  const [clock] = useState(createRunStatusClock);
+  const { startedAt, streaming } = useSyncExternalStore(clock.subscribe, clock.getSnapshot);
+  useLayoutEffect(() => () => clock.reset(), [clock]);
+  useLayoutEffect(() => clock.update(running, threadId, activity.text), [activity.text, clock, running, threadId]);
+  const { container, measure, register, toolInView } = useToolVisibility(activity.active?.toolCallId);
+  const toolViewport = useMemo(() => ({ register, measure }), [register, measure]);
+  const status = running && startedAt !== undefined ? runStatus(activity, { retry, streaming, workerNotice: waitingNotice, toolInView }) : undefined;
+  const statusLabel = status?.label;
+  useEffect(() => {
+    if (Platform.OS === "ios" && statusLabel) AccessibilityInfo.announceForAccessibilityWithOptions(statusLabel, { queue: true });
+  }, [statusLabel]);
   const versionEntries = repository?.messages;
   const versions = useMemo(() => chatSiblingVersions(versionEntries ?? []), [versionEntries]);
   const alternate = useMemo(() => !running && branchSelection && versionEntries
@@ -205,37 +220,30 @@ export const Transcript = memo(function Transcript({ thread, threadId, delivery,
       <ChatTaskReports reports={(isEarlier ? earlierReports : reports).get(id)} />
     </View>;
   }, [branchSelection, earlier, earlierIds, earlierMarkers, earlierReports, forms, history?.reset, interrupts, markers, onApproval, onSelectVersion, reduceMotion, reports, running, targetMessage, threadId, versions, viewport]);
-  return <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
-    data={data} renderItem={renderMessage} keyExtractor={messageKey} CellRendererComponent={Cell} inverted windowSize={9}
-    viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
-    onLayout={({ nativeEvent }) => { jumpMetrics.current.viewport = nativeEvent.layout.height; followJump(); }}
-    onContentSizeChange={(_width, height) => { jumpMetrics.current.content = height; followJump(); }}
-    scrollEventThrottle={16} onScroll={({ nativeEvent }) => { jumpMetrics.current.offset = nativeEvent.contentOffset.y; followJump(); }}
-    onScrollBeginDrag={jumpHold.release}
-    maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
-    ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
-    ListEmptyComponent={loading && !delivery && !thinking ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
-    ListHeaderComponent={(delivery || thinking || missingTarget || stopped) ? <View>
-      {missingTarget && <Text testID="search-message-unavailable" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">
-        This message is unavailable in the loaded conversation.
-      </Text>}
-      {delivery && <View className="gap-1 rounded-2xl border border-border bg-card p-4">
-        <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
-        <Text className="text-foreground">{delivery.text}</Text>
-      </View>}
-      {stopped && !running ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="py-2 text-sm text-destructive">
-        {stopped}
-      </Text> : thinking && <Thinking bot={bot} label={retry ?? waitingNotice} reduceMotion={reduceMotion} />}
-    </View> : undefined} />;
+  return <ToolViewport.Provider value={toolViewport}>
+    <View ref={container} collapsable={false} className="flex-1">
+      <FlatList ref={list} className="flex-1" contentContainerClassName="px-4 py-3" testID="chat-transcript"
+        data={data} renderItem={renderMessage} keyExtractor={messageKey} CellRendererComponent={Cell} inverted windowSize={9}
+        viewabilityConfig={visibility} onViewableItemsChanged={viewChanged}
+        onLayout={({ nativeEvent }) => { jumpMetrics.current.viewport = nativeEvent.layout.height; followJump(); measure(); }}
+        onContentSizeChange={(_width, height) => { jumpMetrics.current.content = height; followJump(); measure(); }}
+        scrollEventThrottle={16} onScroll={({ nativeEvent }) => { jumpMetrics.current.offset = nativeEvent.contentOffset.y; followJump(); measure(); }}
+        onScrollBeginDrag={jumpHold.release}
+        maintainVisibleContentPosition={anchor} keyboardShouldPersistTaps="handled"
+        ListFooterComponent={<><ContextMarkers markers={earlierMarkers.get(null)} /><ChatTaskReports reports={earlierReports.get(null)} /></>}
+        ListEmptyComponent={loading && !delivery && !running ? <View><Skeleton label="Loading chat…" layout="messages" /></View> : undefined}
+        ListHeaderComponent={(delivery || status || missingTarget || stopped) ? <View>
+          {missingTarget && <Text testID="search-message-unavailable" accessibilityLiveRegion="polite" className="py-2 text-sm text-muted-foreground">
+            This message is unavailable in the loaded conversation.
+          </Text>}
+          {delivery && <View className="gap-1 rounded-2xl border border-border bg-card p-4">
+            <Text className="text-sm font-semibold text-foreground">From {delivery.senderName}</Text>
+            <Text className="text-foreground">{delivery.text}</Text>
+          </View>}
+          {stopped && !running ? <Text accessibilityRole="alert" accessibilityLiveRegion="polite" testID="chat-error" className="py-2 text-sm text-destructive">
+            {stopped}
+          </Text> : status && startedAt !== undefined && <Thinking bot={bot} status={status} startedAt={startedAt} reduceMotion={reduceMotion} />}
+        </View> : undefined} />
+    </View>
+  </ToolViewport.Provider>;
 });
-
-function Thinking({ bot, label, reduceMotion }: {
-  bot: ComponentProps<typeof BotAvatar>["bot"] | undefined; label: string | undefined; reduceMotion: boolean;
-}) {
-  return <View testID="chat-thinking" accessibilityLiveRegion="polite" className="flex-row items-center gap-2 py-2">
-    {bot && <BotAvatar bot={bot} size={24} />}
-    {label || reduceMotion
-      ? <Text className="text-sm text-muted-foreground">{label ?? "Thinking"}</Text>
-      : <ShimmerText label="Thinking" />}
-  </View>;
-}

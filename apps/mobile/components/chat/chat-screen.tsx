@@ -201,6 +201,7 @@ export function ChatScreen({ thread, request, foreground, focused, onBack, initi
           <Transcript ref={transcript} bot={bot} thread={chat.runtime.thread} threadId={thread.id} delivery={delivery} loading={loading} history={history} repository={repository}
             request={request} foreground={foreground} targetMessage={selectedVersion ?? (chosenVersion ? undefined : targetMessage)}
             branchSelection={alternate} onSelectVersion={selectVersion} onApproval={readOnly ? undefined : openApproval}
+            waitingApproval={awaitingAnswer}
             stopped={chat.error && !chat.showingSaved && task?.status !== "failed" ? `${chat.error.title}. ${chat.error.hint}` : undefined}
             readHead={chat.readView?.headId} readMessageId={target?.kind === "message" ? target.id : undefined}
             readSeq={readPosition?.seq} onVisibleSeq={setVisibleSeq} />
