@@ -26,6 +26,7 @@ const TAG_SIZE = 16;
 const HEADER_SIZE = 1 + IV_SIZE + TAG_SIZE;
 const MAX_CREDENTIAL_SIZE = 64 * 1024;
 const CLEANUP_BATCH = 100;
+const PROVIDER_REFRESH_FAILED = "gateway_account_provider_refresh_failed";
 const BLOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const generateKeyPairAsync = promisify(generateKeyPair);
 
@@ -210,7 +211,25 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
 
   async function guarded<T>(code: string, work: () => Promise<T>) {
     try { return await work(); }
-    catch { throw new Error(code); }
+    catch (error) {
+      // The provider's refusal is a normalized code callers act on; every other failure is hidden.
+      if (error instanceof Error && error.message === PROVIDER_REFRESH_FAILED) throw error;
+      throw new Error(code);
+    }
+  }
+
+  function readAccount(account: Account, reconnect: boolean) {
+    return guarded("gateway_account_read_failed", () => {
+      const scope = scopeFor(account);
+      return withGatewayAccountLease(db, scope, async (tx, allowed) => {
+        if (!allowed) return;
+        const current = await recoverExpired(tx, scope, await getGatewayProviderAccount(tx, scope));
+        if (!current?.blobId || (!reconnect && (current.status !== "ready" || current.attemptKind === "refresh"))) return;
+        const credential = await readBlob(scope, current.blobId, current.generation);
+        if (!credential) throw new Error("gateway_account_missing_blob");
+        return { credential, generation: current.generation, revision: current.revision };
+      });
+    });
   }
 
   return {
@@ -250,17 +269,8 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
         return { generation: current?.generation ?? 0, status: current?.status ?? "needs_reconnect" as const };
       });
     }),
-    read: (account: Account) => guarded("gateway_account_read_failed", () => {
-      const scope = scopeFor(account);
-      return withGatewayAccountLease(db, scope, async (tx, allowed) => {
-        if (!allowed) return;
-        const current = await recoverExpired(tx, scope, await getGatewayProviderAccount(tx, scope));
-        if (current?.status !== "ready" || !current.blobId || current.attemptKind === "refresh") return;
-        const credential = await readBlob(scope, current.blobId, current.generation);
-        if (!credential) throw new Error("gateway_account_missing_blob");
-        return { credential, generation: current.generation, revision: current.revision };
-      });
-    }),
+    read: (account: Account) => readAccount(account, false),
+    readForReconnect: (account: SignInAccount) => readAccount(account, true),
     replace: (account: Account, expectedGeneration: number, credential: Buffer, fence?: GatewaySignInFence) => guarded("gateway_account_replace_failed", async () => {
       if (!validCredential(credential)) throw new Error("gateway_account_invalid_credential");
       const scope = scopeFor(account);
@@ -292,7 +302,7 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
         await withGatewayAccountLease(db, scope, async (tx, allowed) => {
           if (allowed) await abandonGatewayAccountAttempt(tx, scope, attempt);
         });
-        throw new Error("gateway_account_provider_refresh_failed");
+        throw new Error(PROVIDER_REFRESH_FAILED);
       }
       return finishWrite(scope, attempt, rotated);
     }),

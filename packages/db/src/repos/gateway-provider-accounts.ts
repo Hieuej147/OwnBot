@@ -41,14 +41,21 @@ export async function getGatewayProviderAccount(db: Db | DbTransaction, scope: G
   return account;
 }
 
-/** Selection uses metadata only. A ready account stays selected while its token refreshes. */
-export async function getReadyPersonalGatewayRevision(
+/** A failed refresh retains the connection until the actor disconnects or reconnects. */
+export async function getPersonalGatewaySelection(
   db: Db | DbTransaction, { userId, provider }: { userId: string; provider: string }, deployment: string,
 ) {
   const parsed = PersonalGatewayProviderSchema.safeParse(provider);
   if (!parsed.success) return;
   const account = await getGatewayProviderAccount(db, { deployment, userId, provider: parsed.data });
-  return account?.status === "ready" ? account.revision : undefined;
+  if (account?.blobId) return { revision: account.revision, ready: account.status === "ready" };
+}
+
+export async function getReadyPersonalGatewayRevision(
+  db: Db | DbTransaction, scope: { userId: string; provider: string }, deployment: string,
+) {
+  const selected = await getPersonalGatewaySelection(db, scope, deployment);
+  if (selected?.ready) return selected.revision;
 }
 
 /** Commit this reservation before using a refresh token or writing any bytes. */

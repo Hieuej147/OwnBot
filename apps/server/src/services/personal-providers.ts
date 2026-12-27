@@ -5,7 +5,7 @@ import {
   type ModelGatewayProvider, type PersonalGatewayProvider, type ModelGatewayMode, type PersonalProviderAnswer, type PersonalProviderExecutorCommand, type PersonalProviderExecutorResult, type PersonalProviderFlow, type PersonalProviderHome, type ProviderId, type ProviderModels, type ProviderUsageWindow,
 } from "@ownbot/contracts";
 import {
-  claimProviderAccountWriter, getReadyPersonalGatewayRevision, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
+  claimProviderAccountWriter, getPersonalGatewaySelection, getOwnerProviderGrant, hasMemberProvider, releaseProviderAccountWriter, consumeProviderLoginNonce, deleteProviderLoginFlow, getProviderAccount, getProviderLoginFlow, insertProviderLoginFlow,
   lockProviderAccount, personalProviderHome, updateProviderAccount,
   type Db, type DbTransaction, type ProviderAccount, type ProviderLoginFlowRecord,
 } from "@ownbot/db";
@@ -131,9 +131,10 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
       const deployment = modelGatewayDeployment();
       const personal = PersonalGatewayProviderSchema.safeParse(provider);
       if (deployment !== undefined && personal.success) {
-        const credentialRevision = await getReadyPersonalGatewayRevision(db, scope, deployment);
-        if (credentialRevision !== undefined) {
-          const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision }).catch(() => undefined);
+        const selected = await getPersonalGatewaySelection(db, scope, deployment);
+        if (selected) {
+          if (!selected.ready) throw unavailable();
+          const models = await listPersonalGatewayCatalog({ userId, provider: personal.data, credentialRevision: selected.revision }).catch(() => undefined);
           if (!models) throw unavailable();
           return models;
         }
@@ -271,7 +272,7 @@ export function createPersonalGatewaySignIn(send = sendGatewaySignIn, key: strin
     const parsed = GatewaySignInResultSchema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw unavailable();
     const flow = parsed.data;
-    return flow.state === "connecting" && flow.challenge?.kind === "claude_setup_token"
+    return flow.state === "connecting" && flow.challenge && flow.challenge.kind !== "device"
       ? { ...flow, nonce: nonce(binding, provider, flow.id) } : flow;
   }
 

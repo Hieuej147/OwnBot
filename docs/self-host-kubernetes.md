@@ -59,7 +59,7 @@ The base includes the `ownbot-gateway-accounts` ReadWriteMany (RWX) claim. It us
 | Background commands | Start, status, and cancel in the current computer generation. | Same jailed job runner and signed status/cancel calls. Jobs end when their pod ends. |
 | Team files and native skill snapshots | Team volume and read-only native skill mounts. | Read-only Team share at `/team/shared` and read-only verified skill mounts for Claude and Codex. The owner’s bot workspace is also visible at its own `/team/bots/<bot-id>` path. |
 | Workspace backups and restore | Workspace archives and atomic volume selection through the supervisor. | Up to five workspace revisions on PVCs. Update, reset, and recover use isolated helpers and atomically publish successful restores. Graceful stops attempt a checkpoint. |
-| In-app CLI sign-in | Isolated owner or personal home under the supervisor’s writer and login flow. | Gateway sign-in supports Codex and gated Claude setup tokens. Direct owner and personal homes require operator provisioning. |
+| In-app CLI sign-in | Isolated owner or personal home under the supervisor’s writer and login flow. | Gateway sign-in supports Codex and Kimi device codes, Mistral Vibe API keys, and gated Claude setup tokens. Direct owner and personal homes require operator provisioning. |
 
 Kubernetes Team mode creates an RWX claim named `ownbot-team-<first 44 hex characters of the Team key>`. Identify the claim in the sandbox namespace using its `ownbot.io/claim-kind=team` label and deployment label. Seed files from an operator-controlled workload with write access to that claim. The computer mounts the claim read-only. Team CLI computers require a gateway relay because Kubernetes does not mount an owner login into Team computers.
 

@@ -76,7 +76,7 @@ export async function pollGatewaySignIn(provider: ProviderId, flow: GatewaySignI
 }
 
 export async function answerGatewaySignIn(provider: ProviderId, flow: GatewaySignInFlow, token: string) {
-  if (flow.challenge?.kind !== "claude_setup_token" || !flow.nonce) throw new Error("Setup token challenge is missing");
+  if (!flow.challenge || flow.challenge.kind === "device" || !flow.nonce) throw new Error("Credential challenge is missing");
   const decode = (value: string) => Uint8Array.from(atob(value), (byte) => byte.charCodeAt(0));
   const encode = (value: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(value)));
   const publicKey = await crypto.subtle.importKey("spki", decode(flow.challenge.publicKey),

@@ -16,7 +16,7 @@ function seconds(value: unknown, fallback: number) {
   return typeof number === "number" && Number.isSafeInteger(number) && number >= 0 ? number : fallback;
 }
 
-type Device = Omit<Awaited<ReturnType<typeof startCodexDeviceLogin>>, "ttlMs">;
+type Device = { deviceAuthId: string; intervalMs: number; challenge: { code: string } };
 
 async function post(fetchUpstream: typeof fetch, url: string, body: object | URLSearchParams, signal: AbortSignal) {
   const form = body instanceof URLSearchParams;

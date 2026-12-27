@@ -13,6 +13,7 @@ import {
 import { createScratchDatabase, migrateScratchDatabase, type ScratchDatabase } from "@ownbot/db/migration-test-db";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { createAccountStore } from "./account-store.ts";
+import { personalCredentials } from "./credentials.ts";
 import { createGatewaySignIn } from "./gateway-sign-in.ts";
 
 const settings = { deployment: "fixture", key: "fixture-relay-key".repeat(3) };
@@ -59,6 +60,63 @@ describe.skipIf(process.env.VERIFY_DATABASE !== "1")("gateway sign-in on shared 
     await second.db.insert(users).values({ id: userId, email: userId + "@example.com" });
     return { userId, session };
   }
+
+  test("a second gateway polls and refreshes Kimi with the original encrypted account device ID", async () => {
+    const scope = { ...await actor(), provider: "kimi" } as const;
+    const account = { ...scope, deployment: settings.deployment };
+    const a = createAccountStore(scratch.handle.db, settings, source)!;
+    const b = createAccountStore(second.db, settings, source)!;
+    const deviceCode = "fixture-private-kimi-authorization";
+    const refresh = "fixture-private-kimi-refresh";
+    let deviceId: string | null = null;
+    const upstream = vi.fn<typeof fetch>(async (url, init) => {
+      const headers = new Headers(init?.headers);
+      const form = new URLSearchParams(String(init?.body));
+      expect(form.get("client_id")).toBe("17e5f671-d194-4dfb-9706-5516cb48c098");
+      if (String(url) === "https://auth.kimi.com/api/oauth/device_authorization") {
+        const sent = headers.get("x-msh-device-id");
+        if (deviceId) expect(sent).toBe(deviceId);
+        deviceId = sent;
+        return Response.json({ device_code: deviceCode, user_code: "FIXTURE-KIMI",
+          verification_uri_complete: "https://www.kimi.com/code/device?user_code=FIXTURE-KIMI", interval: 2, expires_in: 90 });
+      }
+      expect(String(url)).toBe("https://auth.kimi.com/api/oauth/token");
+      expect(headers.get("x-msh-device-id")).toBe(deviceId);
+      if (form.get("grant_type") === "refresh_token") {
+        expect(form.get("refresh_token")).toBe(refresh);
+        return Response.json({ access_token: "fixture-rotated", refresh_token: "fixture-rotated-refresh", expires_in: 3600 });
+      }
+      expect(form.get("device_code")).toBe(deviceCode);
+      return Response.json({ access_token: "fixture-initial-access", refresh_token: refresh, expires_in: 30 });
+    });
+
+    const started = await createGatewaySignIn(a, { fetchUpstream: upstream }).execute({ ...scope, action: "start" });
+    if (started.status !== 200) throw new Error("Kimi sign-in did not start");
+    const flow = GatewaySignInFlowSchema.parse(started.payload);
+    expect(deviceId).toMatch(/^[a-f0-9]{32}$/);
+    await withGatewayAccountLease(second.db, account, async (tx) => {
+      const row = (await readGatewaySignInFlow(tx, account))!;
+      expect(row.deviceSecret).toBeTruthy();
+      expect(JSON.stringify(row)).not.toContain(deviceCode);
+      expect(JSON.stringify(row)).not.toContain(deviceId!);
+      await saveGatewaySignInFlow(tx, account, { ...row, nextPollAt: 0 });
+    });
+    const gatewayB = createGatewaySignIn(b, { fetchUpstream: upstream });
+    expect(await gatewayB.execute({ ...scope, action: "poll", flowId: flow.id })).toMatchObject({ payload: { state: "ready" } });
+    expect(await personalCredentials(b, upstream).access(account, 1))
+      .toMatchObject({ access: "fixture-rotated", deviceId });
+    const stored = await a.read(account);
+    expect(stored).toMatchObject({ revision: 1, generation: 2 });
+    expect(JSON.parse(stored!.credential.toString())).toMatchObject({
+      device_id: deviceId, refresh_token: "fixture-rotated-refresh",
+    });
+    expect(upstream).toHaveBeenCalledTimes(3);
+    await expect(b.refresh(account, 2, async () => { throw new Error("Fixture refresh rejected"); }))
+      .rejects.toThrow("gateway_account_provider_refresh_failed");
+    expect(await b.read(account)).toBeUndefined();
+    expect(await gatewayB.execute({ ...scope, action: "start" })).toMatchObject({ payload: { state: "connecting" } });
+    expect(upstream).toHaveBeenCalledTimes(4);
+  });
 
   test("one replica polls and a second resumes after the poller is killed", async () => {
     const scope = { ...await actor(), provider: "codex" } as const;

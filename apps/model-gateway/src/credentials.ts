@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, rm, writeFile } from "node:fs/promises";
+import { machine, release, type as osType } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import { OwnerGatewayProviderSchema, OwnerSubscriptionProviderSchema, parseNamedAgentKey, piGatewayBackend, supportsSharedProvider, type OwnerGatewayProvider, type ModelGatewayProvider, type ModelGatewayMode, type PersonalGatewayProvider, type PiGatewayBackend } from "@ownbot/contracts";
@@ -10,20 +11,38 @@ import type { createAccountStore } from "./account-store.ts";
 type OAuthFields = Record<string, unknown>;
 type Snapshot = { revision: string; fingerprint: string };
 export type Credential = {
-  mode: ModelGatewayMode; piBackend?: PiGatewayBackend; revision: string; access: string; accountId?: string; refresh?: string; expiry?: number;
+  mode: ModelGatewayMode; piBackend?: PiGatewayBackend; revision: string; access: string; accountId?: string; deviceId?: string; refresh?: string; expiry?: number;
   path: string; fingerprint: string; document?: OAuthFields;
 };
 type OAuthProvider = keyof typeof OAUTH;
-type RelayCredential = Pick<Credential, "access" | "accountId" | "refresh" | "expiry">;
+type RelayCredential = Pick<Credential, "access" | "accountId" | "deviceId" | "refresh" | "expiry">;
 type OAuthCredential = RelayCredential & { refresh: string; expiry: number; document: OAuthFields };
 type RefreshLease = <T>(provider: OwnerGatewayProvider, refresh: () => Promise<T>) => Promise<T>;
 const REFRESH_SKEW_MS = 120_000;
 const MAX_FILE = 64 * 1024;
 export const codexOAuth = { file: "auth.json", endpoint: "https://auth.openai.com/oauth/token", clientId: "app_EMoamEEZ73f0CkXaXp7hrann" };
+export const kimiOAuth = {
+  file: ".kimi/credentials/kimi-code.json",
+  endpoint: "https://auth.kimi.com/api/oauth/token",
+  deviceEndpoint: "https://auth.kimi.com/api/oauth/device_authorization",
+  clientId: "17e5f671-d194-4dfb-9706-5516cb48c098",
+  version: "1.52.0",
+};
+
+export function kimiOAuthHeaders(deviceId: string) {
+  return new Headers({
+    "content-type": "application/x-www-form-urlencoded", accept: "application/json",
+    "x-msh-platform": "kimi_cli", "x-msh-version": kimiOAuth.version,
+    "x-msh-device-name": "OwnBot", "x-msh-device-model": `${osType()} ${machine()}`,
+    "x-msh-os-version": release().replace(/[^\x20-\x7e]/g, "") || "unknown",
+    "x-msh-device-id": deviceId,
+  });
+}
+
 const OAUTH = {
   claude: { file: ".credentials.json", endpoint: "https://platform.claude.com/v1/oauth/token", clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e" },
   codex: codexOAuth,
-  kimi: { file: ".kimi/credentials/kimi-code.json", endpoint: "https://auth.kimi.com/api/oauth/token", clientId: "17e5f671-d194-4dfb-9706-5516cb48c098" },
+  kimi: kimiOAuth,
 };
 const SUBSCRIPTION_FILE = { claude: OAUTH.claude.file, codex: OAUTH.codex.file, kimi: OAUTH.kimi.file, mistral: ".vibe/.env" };
 
@@ -67,21 +86,17 @@ function parseOAuth(provider: OAuthProvider, contents: string): OAuthCredential 
       : access && jwtExpiry(access);
     const accountId = provider === "codex" ? field(oauth.account_id) : undefined;
     if (!access || !refresh || !expiry || !Number.isFinite(expiry) || (provider === "codex" && !accountId)) return;
-    return { access, refresh, expiry, accountId, document };
+    const deviceId = provider === "kimi" ? field(oauth.device_id) : undefined;
+    return { access, refresh, expiry, accountId, deviceId, document };
   } catch { return; }
 }
 
 async function refreshOAuth(provider: OAuthProvider, latest: OAuthCredential, fetchUpstream: typeof fetch, deviceId?: string) {
   const settings = OAUTH[provider];
   const grant = { grant_type: "refresh_token", refresh_token: latest.refresh, client_id: settings.clientId };
-  const headers = new Headers({ "content-type": "application/json", accept: "application/json" });
-  if (provider === "kimi") {
-    if (!deviceId) return;
-    headers.set("content-type", "application/x-www-form-urlencoded");
-    headers.set("x-msh-platform", "kimi_cli");
-    headers.set("x-msh-version", "1.52.0");
-    headers.set("x-msh-device-id", deviceId);
-  }
+  if (provider === "kimi" && !deviceId) return;
+  const headers = provider === "kimi" ? kimiOAuthHeaders(deviceId!)
+    : new Headers({ "content-type": "application/json", accept: "application/json" });
   const response = await fetchUpstream(settings.endpoint, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
     headers, body: provider === "kimi" ? new URLSearchParams(grant) : JSON.stringify(grant),
@@ -198,11 +213,21 @@ export function ownerCredentials(homes: Partial<Record<ModelGatewayProvider, str
 type PersonalAccount = { userId: string; provider: PersonalGatewayProvider };
 type PersonalCredential = RelayCredential & { mode: "personal_gateway"; piBackend?: never };
 
+export function personalKimiDeviceId(blob: Buffer) {
+  return parseOAuth("kimi", blob.toString("utf8"))?.deviceId;
+}
+
+function parsePersonalOAuth(provider: PersonalGatewayProvider, contents: string) {
+  if (provider === "mistral") return;
+  const oauth = parseOAuth(provider, contents);
+  return provider !== "kimi" || oauth?.deviceId ? oauth : undefined;
+}
+
 function parsePersonalCredential(provider: PersonalGatewayProvider, blob: Buffer) {
   const contents = blob.toString("utf8");
-  // Codex uses auth.json. Claude accepts the OAuth credential document or a setup token.
-  const oauth = parseOAuth(provider, contents);
-  const access = provider === "claude" && !contents.trimStart().startsWith("{") ? field(contents.trim()) : undefined;
+  const oauth = parsePersonalOAuth(provider, contents);
+  const access = provider === "mistral" || (provider === "claude" && !contents.trimStart().startsWith("{"))
+    ? field(contents.trim()) : undefined;
   return { oauth, credential: oauth ?? (access ? { access } : undefined) };
 }
 
@@ -211,21 +236,33 @@ export function personalCredentials(store: Pick<NonNullable<ReturnType<typeof cr
 
   async function access(account: PersonalAccount, revision: number): Promise<PersonalCredential | undefined> {
     const stored = await store.read(account);
-    if (stored?.revision !== revision) return;
-    const { oauth, credential } = parsePersonalCredential(account.provider, stored.credential);
+    if (!stored) return;
+    let parsed: ReturnType<typeof parsePersonalCredential>;
+    try {
+      if (stored.revision !== revision) return;
+      parsed = parsePersonalCredential(account.provider, stored.credential);
+    } finally { stored.credential.fill(0); }
+    const { oauth, credential } = parsed;
     if (!credential) return;
     if (!oauth || oauth.expiry > Date.now() + REFRESH_SKEW_MS) return { ...credential, mode: "personal_gateway" };
+    const { provider } = account;
+    if (provider === "mistral") return;
     await store.refresh(account, stored.generation, async (blob) => {
-      const current = parseOAuth(account.provider, blob.toString("utf8"));
-      const renewed = current && await refreshOAuth(account.provider, current, fetchUpstream);
-      if (!renewed) throw new Error("gateway_account_provider_refresh_failed");
-      return Buffer.from(JSON.stringify(renewed.document));
+      try {
+        const current = parsePersonalOAuth(provider, blob.toString("utf8"));
+        const renewed = current && await refreshOAuth(provider, current, fetchUpstream, current.deviceId);
+        if (!renewed) throw new Error("gateway_account_provider_refresh_failed");
+        return Buffer.from(JSON.stringify(renewed.document));
+      } finally { blob.fill(0); }
     });
     // A different replica may have rotated the same revision, or a reconnect may have fenced this attempt.
     const latest = await store.read(account);
-    if (latest?.revision !== revision) return;
-    const refreshed = parseOAuth(account.provider, latest.credential.toString("utf8"));
-    if (refreshed && refreshed.expiry > Date.now()) return { ...refreshed, mode: "personal_gateway" };
+    if (!latest) return;
+    try {
+      if (latest.revision !== revision) return;
+      const refreshed = parsePersonalOAuth(provider, latest.credential.toString("utf8"));
+      if (refreshed && refreshed.expiry > Date.now()) return { ...refreshed, mode: "personal_gateway" };
+    } finally { latest.credential.fill(0); }
   }
 
   return {

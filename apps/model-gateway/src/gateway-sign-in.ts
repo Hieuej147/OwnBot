@@ -1,26 +1,36 @@
 import { randomUUID, webcrypto } from "node:crypto";
 import {
-  CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, PersonalGatewayProviderSchema, gatewaySignInAnswerContext,
+  CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, MISTRAL_API_KEY_MAX_LENGTH, PersonalGatewayProviderSchema, gatewaySignInAnswerContext,
   type GatewaySignInAnswer, type GatewaySignInCommand, type GatewaySignInResult,
   type GatewaySignInStatusResult, type PersonalGatewayProvider,
 } from "@ownbot/contracts";
 import type { GatewaySignInFlowData as Flow } from "@ownbot/db";
 import type { createAccountStore } from "./account-store.ts";
 import { CODEX_DEVICE_TTL_MS, pollCodexDeviceLogin, startCodexDeviceLogin } from "./codex-device-login.ts";
-import { inferenceHeaders, upstreamRoute } from "./gateway.ts";
+import { credentialField, personalKimiDeviceId } from "./credentials.ts";
+import { inferenceHeaders, MISTRAL_MODELS_URL, upstreamRoute } from "./gateway.ts";
+import { KIMI_DEVICE_TTL_MS, pollKimiDeviceLogin, startKimiDeviceLogin } from "./kimi-device-login.ts";
 
 type Account = { userId: string; provider: PersonalGatewayProvider };
-type Device = Pick<Awaited<ReturnType<typeof startCodexDeviceLogin>>, "challenge" | "deviceAuthId" | "intervalMs">;
+type Device = {
+  challenge: { kind: "device"; code: string; url: string };
+  deviceAuthId: string;
+  deviceId?: string;
+  intervalMs: number;
+};
 type Reply =
   | { status: 200; payload: GatewaySignInResult | GatewaySignInStatusResult }
   | { status: 204 | 404 | 409 | 502 };
 
-const CLAUDE_TTL_MS = 10 * 60_000;
+const PASTE_TTL_MS = 10 * 60_000;
+const signInKind = {
+  codex: "device", kimi: "device", claude: "claude_setup_token", mistral: "mistral_api_key",
+} satisfies Record<PersonalGatewayProvider, Flow["kind"]>;
 const LEASE_MS = 30_000;
 
 export function createGatewaySignIn(
   store: Pick<NonNullable<ReturnType<typeof createAccountStore>>,
-    "withSignInFlow" | "signInKey" | "sealDevice" | "openDevice" | "replace" | "disconnect">,
+    "withSignInFlow" | "signInKey" | "sealDevice" | "openDevice" | "readForReconnect" | "replace" | "disconnect">,
   { claudeSetupToken = false, fetchUpstream = fetch, now = Date.now } = {},
 ) {
   // Postgres owns flow state. Controllers only shorten local cancellation.
@@ -29,10 +39,12 @@ export function createGatewaySignIn(
   function device(account: Account, flow: Flow): Device {
     const plaintext = store.openDevice(account, flow.id, flow.deviceSecret!);
     try {
-      const { code, deviceAuthId } = JSON.parse(plaintext.toString()) as { code: string; deviceAuthId: string };
+      const { code, deviceAuthId, url, deviceId } = JSON.parse(plaintext.toString()) as {
+        code: string; deviceAuthId: string; url?: string; deviceId?: string;
+      };
       return {
-        challenge: { kind: "device", code, url: CODEX_DEVICE_VERIFICATION_URL },
-        deviceAuthId, intervalMs: flow.intervalMs!,
+        challenge: { kind: "device", code, url: url ?? CODEX_DEVICE_VERIFICATION_URL },
+        deviceAuthId, deviceId, intervalMs: flow.intervalMs!,
       };
     } finally { plaintext.fill(0); }
   }
@@ -44,7 +56,7 @@ export function createGatewaySignIn(
       else {
         const key = await store.signInKey();
         if (key.id !== flow.keyId) return { status: 502 };
-        challenge = { kind: "claude_setup_token", publicKey: key.publicKey };
+        challenge = { kind: flow.kind, publicKey: key.publicKey };
       }
     }
     const nextPollAt = flow.leaseUntil && flow.intervalMs
@@ -58,7 +70,7 @@ export function createGatewaySignIn(
     } };
   }
 
-  async function validateClaude(flow: Flow, answer: GatewaySignInAnswer, signal: AbortSignal) {
+  async function validateAnswer(flow: Flow, answer: GatewaySignInAnswer, signal: AbortSignal) {
     const shared = await store.signInKey();
     if (shared.id !== flow.keyId) return;
     const key = await webcrypto.subtle.unwrapKey("raw", Uint8Array.from(Buffer.from(answer.wrappedKey, "base64")), shared.privateKey,
@@ -69,21 +81,42 @@ export function createGatewaySignIn(
     }, key, Uint8Array.from(Buffer.from(answer.ciphertext, "base64"))));
     try {
       const access = plaintext.toString("utf8");
-      if (access.length > CLAUDE_SETUP_TOKEN_MAX_LENGTH || !/^sk-ant-oat01-[a-z0-9_-]+$/i.test(access)) return;
-      const endpoint = upstreamRoute("claude", "personal_gateway", "POST", "/v1/messages/count_tokens?beta=true")!;
-      const response = await fetchUpstream(endpoint, {
-        method: "POST", redirect: "error", cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-        headers: inferenceHeaders("claude", { mode: "personal_gateway", access }, {
-          "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "claude-code-20250219", "x-app": "cli",
-        }),
-        body: JSON.stringify({ model: "claude-haiku-4-5", messages: [{ role: "user", content: "ping" }] }),
-      });
+      const validationSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+      let response: Response;
+      if (flow.kind === "mistral_api_key") {
+        if (access.length > MISTRAL_API_KEY_MAX_LENGTH || !credentialField(access)) return;
+        response = await fetchUpstream(MISTRAL_MODELS_URL, {
+          method: "GET", redirect: "error", cache: "no-store", signal: validationSignal,
+          headers: inferenceHeaders("mistral", { mode: "personal_gateway", access }, { accept: "application/json" }),
+        });
+      } else {
+        if (access.length > CLAUDE_SETUP_TOKEN_MAX_LENGTH || !/^sk-ant-oat01-[a-z0-9_-]+$/i.test(access)) return;
+        const endpoint = upstreamRoute("claude", "personal_gateway", "POST", "/v1/messages/count_tokens?beta=true")!;
+        response = await fetchUpstream(endpoint, {
+          method: "POST", redirect: "error", cache: "no-store", signal: validationSignal,
+          headers: inferenceHeaders("claude", { mode: "personal_gateway", access }, {
+            "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": "claude-code-20250219", "x-app": "cli",
+          }),
+          body: JSON.stringify({ model: "claude-haiku-4-5", messages: [{ role: "user", content: "ping" }] }),
+        });
+      }
       await response.body?.cancel();
       if (response.ok) return Buffer.from(plaintext);
     } finally {
       plaintext.fill(0);
     }
+  }
+
+  async function initializeDevice(account: Account, signal: AbortSignal): Promise<Device & { ttlMs: number } | undefined> {
+    if (account.provider === "codex") return startCodexDeviceLogin(fetchUpstream, signal);
+    if (account.provider !== "kimi") return;
+    const stored = await store.readForReconnect(account);
+    let deviceId: string | undefined;
+    if (stored) {
+      try { deviceId = personalKimiDeviceId(stored.credential); }
+      finally { stored.credential.fill(0); }
+    }
+    return startKimiDeviceLogin(fetchUpstream, signal, deviceId);
   }
 
   async function start(account: Account, session: string, requestSignal: AbortSignal): Promise<Reply> {
@@ -96,8 +129,9 @@ export function createGatewaySignIn(
       if ((!current || current.status === "ready") && !await allowStart()) return { conflict: true } as const;
       const flow: Flow = {
         id: randomUUID(), session, generation: metadata.generation,
-        kind: account.provider === "codex" ? "device" : "claude_setup_token", status: "starting",
-        expiresAt: time + (account.provider === "codex" ? CODEX_DEVICE_TTL_MS : CLAUDE_TTL_MS),
+        kind: signInKind[account.provider], status: "starting",
+        expiresAt: time + (account.provider === "codex" ? CODEX_DEVICE_TTL_MS
+          : account.provider === "kimi" ? KIMI_DEVICE_TTL_MS : PASTE_TTL_MS),
         intervalMs: null, nextPollAt: null, deviceSecret: null, keyId: null,
         leaseId: randomUUID(), leaseUntil: time + LEASE_MS,
       };
@@ -113,15 +147,16 @@ export function createGatewaySignIn(
     active.set(flow.id, controller);
     const signal = AbortSignal.any([controller.signal, requestSignal, AbortSignal.timeout(LEASE_MS - 5000)]);
     try {
-      const initialized = flow.kind === "device" ? await startCodexDeviceLogin(fetchUpstream, signal) : undefined;
+      const initialized = await initializeDevice(account, signal);
       const key = initialized ? undefined : await store.signInKey();
       signal.throwIfAborted();
       const saved = await store.withSignInFlow(account, async ({ current, now: currentTime, save, remove }) => {
         if (!owns(current, flow, currentTime)) return;
-        const expiresAt = Math.min(flow.expiresAt, currentTime + (initialized?.ttlMs ?? CLAUDE_TTL_MS));
+        const expiresAt = Math.min(flow.expiresAt, currentTime + (initialized?.ttlMs ?? PASTE_TTL_MS));
         if (expiresAt <= currentTime) { await remove(); return; }
         const secret = initialized && Buffer.from(JSON.stringify({
           code: initialized.challenge.code, deviceAuthId: initialized.deviceAuthId,
+          url: initialized.challenge.url, deviceId: initialized.deviceId,
         }));
         try {
           const connected: Flow = {
@@ -162,7 +197,7 @@ export function createGatewaySignIn(
       const payload: GatewaySignInStatusResult = {};
       await Promise.all(PersonalGatewayProviderSchema.options.map(async (provider) => {
         const status = await store.withSignInFlow({ userId: command.userId, provider }, async ({ metadata, current, now: time }) => {
-          const canConnect = provider === "codex" || claudeSetupToken;
+          const canConnect = provider !== "claude" || claudeSetupToken;
           if (!canConnect && metadata.status !== "ready") return;
           const connecting = canConnect && current?.session === command.session && (current.status === "connecting"
             || ((current.status === "starting" || current.status === "answered") && current.leaseUntil! > time));
@@ -189,7 +224,7 @@ export function createGatewaySignIn(
         await remove();
         return { cancelled: true } as const;
       }
-      if (command.action === "answer" && (current.kind !== "claude_setup_token" || current.status !== "connecting")) return;
+      if (command.action === "answer" && (current.kind === "device" || current.status !== "connecting")) return;
       if (current.status === "ready") return { flow: current, time } as const;
       if (current.status === "answered" && current.leaseUntil! <= time) {
         await remove();
@@ -223,10 +258,13 @@ export function createGatewaySignIn(
     try {
       let credential: Buffer | undefined;
       if (command.action === "answer") {
-        credential = await validateClaude(flow, command.answer, signal);
+        credential = await validateAnswer(flow, command.answer, signal);
       } else {
-        const polled = await pollCodexDeviceLogin(fetchUpstream, device(account, flow), signal, now, async () =>
-          !!await store.withSignInFlow(account, async ({ current, now: currentTime }) => owns(current, flow, currentTime)));
+        const challenge = device(account, flow);
+        const polled = account.provider === "kimi"
+          ? await pollKimiDeviceLogin(fetchUpstream, challenge, signal, now)
+          : await pollCodexDeviceLogin(fetchUpstream, challenge, signal, now, async () =>
+            !!await store.withSignInFlow(account, async ({ current, now: currentTime }) => owns(current, flow, currentTime)));
         if (polled.state === "pending") {
           const pending = await finish(account, flow, polled.intervalMs);
           if (pending) return result(account, pending.flow, "connecting", pending.time);

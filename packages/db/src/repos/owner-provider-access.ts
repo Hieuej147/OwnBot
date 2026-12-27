@@ -6,7 +6,7 @@ import { hasActorAccess } from "./actor-access.ts";
 import { getHostOwnerId, getUserRole, recordAuthEvent } from "./auth.ts";
 import { getAccessibleBot, hasActiveBotAccess, hasSharedCliAccess } from "./host-access.ts";
 import { insertAuditEvent } from "./audit.ts";
-import { getReadyPersonalGatewayRevision } from "./gateway-provider-accounts.ts";
+import { getPersonalGatewaySelection, getReadyPersonalGatewayRevision } from "./gateway-provider-accounts.ts";
 import { getProviderAccount } from "./provider-accounts.ts";
 import { requestRunStop } from "./run-leases.ts";
 
@@ -179,7 +179,7 @@ export async function authorizeOwnerProviderProbe(db: Db, scope: OwnerProviderRu
   const ownerId = personal ? undefined : await getHostOwnerId(db);
   if (!await currentComputerSession(db, scope, true)) return false;
   if (!personal && (!ownerId || !await hasActorAccess(db, scope.userId))) return false;
-  if (!personal && scope.deployment && await getReadyPersonalGatewayRevision(db, scope, scope.deployment) !== undefined) return false;
+  if (!personal && scope.deployment && await getPersonalGatewaySelection(db, scope, scope.deployment)) return false;
   if (!personal && scope.mode !== "shared") return ownerId === scope.userId && await hasActiveBotAccess(db, scope);
   const [thread] = await db.select({ id: threads.id }).from(threads).where(and(
     eq(threads.userId, scope.userId), eq(threads.id, scope.threadId), eq(threads.botId, scope.botId),
@@ -222,6 +222,7 @@ export async function authorizeOwnerProviderRun(db: Db, scope: OwnerProviderRunS
         await personalGatewayBotAccess(tx, scope) && await authorizePersonalGatewayAccount(tx, scope);
     }
     if (pinned || typeof scope.credentialRevision !== "string" ||
+        (scope.deployment && await getPersonalGatewaySelection(tx, scope, scope.deployment)) ||
         !await hasActorAccess(tx, scope.userId) || !await hasActiveBotAccess(tx, scope)) return false;
     const ownerId = await getHostOwnerId(tx);
     const shared = scope.mode === "shared";

@@ -82,3 +82,41 @@ test.each([
   expect(html).not.toContain("Claude setup token");
   if (!canConnect) expect(html).not.toContain("Reconnect");
 });
+
+test.each([
+  ["kimi", "Kimi"],
+  ["mistral", "Mistral Vibe"],
+] as const)("%s shows Connect, status, Reconnect and Disconnect", (id, name) => {
+  const render = (state: "ready" | "needs_reconnect") => renderToStaticMarkup(createElement(GatewayProviderRow, {
+    provider: { id, name, access: state === "ready" ? "own_sign_in" : "unavailable", gatewaySignIn: { state, canConnect: true } },
+    changed: async () => {},
+  }));
+  expect(render("needs_reconnect")).toContain(">Connect</button>");
+  const ready = render("ready");
+  expect(ready).toContain(">Ready</span>");
+  expect(ready).toContain(">Reconnect</button>");
+  expect(ready).toContain(">Disconnect</button>");
+});
+
+test("the Kimi panel shows the provider link and a copyable code", () => {
+  const html = renderToStaticMarkup(createElement(GatewaySignInPanel, {
+    flow: { id: crypto.randomUUID(), state: "connecting", expiresAt: Date.now() + 1000,
+      challenge: { kind: "device", url: "https://www.kimi.com/code/device?user_code=FIXTURE-456", code: "FIXTURE-456" } },
+    pending: false, submit: () => {},
+  }));
+  expect(html).toContain("Open Kimi sign-in");
+  expect(html).toContain('href="https://www.kimi.com/code/device?user_code=FIXTURE-456"');
+  expect(html).toContain("Copy code");
+});
+
+test("the Vibe panel asks for an API key in a password field", () => {
+  const html = renderToStaticMarkup(createElement(GatewaySignInPanel, {
+    flow: { id: crypto.randomUUID(), state: "connecting", expiresAt: Date.now() + 1000,
+      challenge: { kind: "mistral_api_key", publicKey: "Zml4dHVyZQ==" }, nonce: "a".repeat(64) },
+    pending: false, submit: () => {},
+  }));
+  expect(html).toContain("MISTRAL_API_KEY");
+  expect(html).toContain('type="password"');
+  expect(html).toContain("Connect Vibe");
+  expect(html).not.toContain("Zml4dHVyZQ==");
+});

@@ -82,7 +82,7 @@ test.each(["owner_api_key", "shared"] as const)("Antigravity %s launches Gemini 
   }
 });
 
-test.each(["owner_subscription", "owner_api_key"] as const)("Kimi %s launches with a loopback provider and a local placeholder", async (mode) => {
+test.each(["owner_subscription", "owner_api_key", "personal_gateway"] as const)("Kimi %s launches with a loopback provider and a local placeholder", async (mode) => {
   const home = await mkdtemp(join(tmpdir(), "ownbot-kimi-relay-test-"));
   const launch = await providerGatewayLaunch("kimi", mode, home, relay);
   try {
@@ -108,7 +108,7 @@ test.each(["owner_subscription", "owner_api_key"] as const)("Kimi %s launches wi
   }
 });
 
-test.each(["owner_subscription", "owner_api_key"] as const)("Vibe %s launches with a loopback API base and a placeholder key", async (mode) => {
+test.each(["owner_subscription", "owner_api_key", "personal_gateway"] as const)("Vibe %s launches with a loopback API base and a placeholder key", async (mode) => {
   const launch = await providerGatewayLaunch("mistral", mode, "/unused-fixture-home", relay);
   expect(launch.args).toEqual([]);
   expect(launch.env.MISTRAL_API_KEY).toBe(relay.nonce);

@@ -1,4 +1,4 @@
-import { CLAUDE_SETUP_TOKEN_MAX_LENGTH, type GatewaySignInFlow, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
+import { CLAUDE_SETUP_TOKEN_MAX_LENGTH, CODEX_DEVICE_VERIFICATION_URL, MISTRAL_API_KEY_MAX_LENGTH, type GatewaySignInFlow, KUBERNETES_CLI_SIGNIN_UNAVAILABLE, PROVIDER_NATIVE_APPROVALS, WORKSPACE_PROVIDER_ACCESS_LABELS, type PersonalProviderFlow, type WorkspaceProvider } from "@ownbot/contracts";
 import { ownerUsageText, personalProviderRow } from "@ownbot/client-core";
 import { useEffect, useState } from "react";
 import { answerGatewaySignIn, cancelGatewaySignIn, disconnectGatewaySignIn, pollGatewaySignIn, startGatewaySignIn, answerPersonalProvider, cancelPersonalProvider, disconnectPersonalProvider, pollPersonalProvider, startPersonalProvider } from "../../lib/providers/personal";
@@ -93,8 +93,9 @@ export function GatewaySignInPanel({ flow, pending, submit }: {
   const [token, setToken] = useState("");
   const { challenge } = flow;
   if (challenge?.kind === "device") {
+    const provider = challenge.url === CODEX_DEVICE_VERIFICATION_URL ? "Codex" : "Kimi";
     return <div className="space-y-2 pt-2 text-sm">
-      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open Codex sign-in</a>
+      <a href={challenge.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Open {provider} sign-in</a>
       <div className="flex flex-wrap items-center gap-2">
         <span>Device code <code>{challenge.code}</code></span>
         <Button size="sm" variant="outline" onClick={async () => {
@@ -109,18 +110,21 @@ export function GatewaySignInPanel({ flow, pending, submit }: {
       </div>
     </div>;
   }
-  if (challenge?.kind !== "claude_setup_token" || !flow.nonce) return null;
+  if (!challenge || !flow.nonce) return null;
+  const mistral = challenge.kind === "mistral_api_key";
   return <div className="space-y-2 pt-2 text-sm">
-    <p>Run <code>claude setup-token</code> on your machine and paste the token here.</p>
+    {mistral
+      ? <p>Paste your personal <code>MISTRAL_API_KEY</code>.</p>
+      : <p>Run <code>claude setup-token</code> on your machine and paste the token here.</p>}
     <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
       event.preventDefault();
       if (pending || !token.trim()) return;
       submit(token.trim());
       setToken("");
     }}>
-      <Input type="password" aria-label="Claude setup token" autoComplete="off" value={token}
-        maxLength={CLAUDE_SETUP_TOKEN_MAX_LENGTH} onChange={(event) => setToken(event.target.value)} className="w-60" />
-      <Button size="sm" type="submit" disabled={pending || !token.trim()}>Connect Claude</Button>
+      <Input type="password" aria-label={mistral ? "Mistral API key" : "Claude setup token"} autoComplete="off" value={token}
+        maxLength={mistral ? MISTRAL_API_KEY_MAX_LENGTH : CLAUDE_SETUP_TOKEN_MAX_LENGTH} onChange={(event) => setToken(event.target.value)} className="w-60" />
+      <Button size="sm" type="submit" disabled={pending || !token.trim()}>Connect {mistral ? "Vibe" : "Claude"}</Button>
     </form>
   </div>;
 }
@@ -156,7 +160,7 @@ export function GatewayProviderRow({ provider, changed }: {
   }, [changed, connecting, flow, id]);
 
   useEffect(() => {
-    if (!connecting || flow.challenge?.kind !== "claude_setup_token" || pending) return;
+    if (!connecting || !flow.challenge || flow.challenge.kind === "device" || pending) return;
     const timer = setTimeout(() => {
       setFlow(undefined);
       setError("Sign-in ended. Connect again to retry.");
@@ -184,7 +188,7 @@ export function GatewayProviderRow({ provider, changed }: {
 
   const label = state === "connecting" ? "Connecting" : state === "ready" ? "Ready" : "Needs reconnect";
   const usage = provider.sharedUsage ?? provider.ownerUsage;
-  return <SettingsRow label={provider.name} control={<>
+  return <SettingsRow label={id === "mistral" ? "Mistral Vibe" : provider.name} control={<>
     <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{label}</span>
     {connecting
       ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void act(() => cancelGatewaySignIn(id, flow.id))}>Cancel sign-in</Button>
@@ -198,6 +202,8 @@ export function GatewayProviderRow({ provider, changed }: {
     {provider.access !== "own_sign_in" && provider.access !== "unavailable" &&
       <p className="text-sm text-muted-foreground">{WORKSPACE_PROVIDER_ACCESS_LABELS[provider.access]}</p>}
     {usage && <p className="text-sm text-muted-foreground">{ownerUsageText(usage)}</p>}
+    {state === "ready" && id === "kimi" && <p className="text-sm text-muted-foreground">Manage devices in your Kimi account.</p>}
+    {state === "ready" && id === "mistral" && <p className="text-sm text-muted-foreground">Revoke keys in the Mistral console.</p>}
     {connecting && <GatewaySignInPanel key={flow.id} flow={flow} pending={pending}
       submit={(token) => void act(() => answerGatewaySignIn(id, flow, token))} />}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

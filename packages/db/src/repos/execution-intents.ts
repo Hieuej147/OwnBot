@@ -8,7 +8,7 @@ import { stageBackgroundJob } from "./job-outbox.ts";
 import { withRunLease } from "./run-leases.ts";
 import { wakeBotWaits, wokenWaitsText } from "./bot-waits.ts";
 import { recordTaskThreadActivity } from "./task-activity.ts";
-import { getReadyPersonalGatewayRevision } from "./gateway-provider-accounts.ts";
+import { getPersonalGatewaySelection } from "./gateway-provider-accounts.ts";
 import { getProviderAccount } from "./provider-accounts.ts";
 import { publishThreadChanges } from "./thread-changes.ts";
 
@@ -45,8 +45,9 @@ export async function loadExecutionIntent(db: Db, scope: RunScope): Promise<Exec
 export async function pinPersonalGatewayIntent(db: Db, scope: RunLease, intent: ExecutionIntent, deployment: string) {
   const provider = intent.bot.provider;
   if (intent.bot.personalProvider?.mode === "personal_gateway" || intent.bot.runtimeKind !== "cli" || !provider) return;
-  const revision = await getReadyPersonalGatewayRevision(db, { userId: scope.userId, provider }, deployment);
-  if (revision === undefined) return;
+  const selected = await getPersonalGatewaySelection(db, { userId: scope.userId, provider }, deployment);
+  if (!selected) return;
+  const { revision } = selected;
   const personalProvider = { mode: "personal_gateway", deployment, revision } as const;
   await withRunLease(db, scope, scope, async (tx) => {
     await tx.update(runs).set({

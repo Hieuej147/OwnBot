@@ -1,5 +1,5 @@
 import type { ActionGateway, ProviderSessionFactory } from "@ownbot/adapter-kit";
-import { getAccessibleBot, getReadyPersonalGatewayRevision, getProviderAccount, loadExecutionIntent } from "@ownbot/db";
+import { getAccessibleBot, getPersonalGatewaySelection, getProviderAccount, loadExecutionIntent } from "@ownbot/db";
 import { PersonalGatewayProviderSchema, redactCliOutput, type InitiatorKind, type ProviderId } from "@ownbot/contracts";
 import { createActionGateway, createDbAuditStore, createDbPolicySource } from "../gateway/gateway.ts";
 import { toolPolicyMode } from "../gateway/mode.ts";
@@ -87,9 +87,10 @@ export function createProviderShortCall(
     const personalEligible = available && bot.runtimeKind === "cli" && PersonalGatewayProviderSchema.safeParse(provider).success;
     const intent = personalEligible ? await loadExecutionIntent(deps.db, input) : undefined;
     const pinned = intent?.bot.id === input.botId && intent.bot.provider === provider ? intent.bot.personalProvider : undefined;
-    const revision = personalEligible && deployment !== undefined
-      ? await getReadyPersonalGatewayRevision(deps.db, { userId: input.userId, provider }, deployment) : undefined;
-    if (pinned?.mode === "personal_gateway" && (deployment !== pinned.deployment || revision !== pinned.revision)) {
+    const selected = personalEligible && deployment !== undefined
+      ? await getPersonalGatewaySelection(deps.db, { userId: input.userId, provider }, deployment) : undefined;
+    const revision = selected?.revision;
+    if (selected?.ready === false || (pinned?.mode === "personal_gateway" && (deployment !== pinned.deployment || revision !== pinned.revision))) {
       throw new Error("No CLI provider is available for this short call.");
     }
     const access = revision === undefined && available ? await resolveProviderAccess(deps, input.userId, provider, {

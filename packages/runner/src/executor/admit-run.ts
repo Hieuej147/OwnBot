@@ -1,4 +1,4 @@
-import { getReadyPersonalGatewayRevision, reopenTaskForReply, verifyOwnerProviderAdmission } from "@ownbot/db";
+import { getPersonalGatewaySelection, reopenTaskForReply, verifyOwnerProviderAdmission } from "@ownbot/db";
 import { EventType } from "@ag-ui/core";
 import { ModelGatewayProviderSchema, ExecutionIntentSchema, shortThreadTitle, type RunScope } from "@ownbot/contracts";
 import { type Db, type DbTransaction, type RoutineContext, ThreadBusyError, appendMessages, beginRun, getThreadForUser, inheritMessagingRunOrigin, keepChatAttachments, pendingChatMessageIds, setFirstMessageTitle, storeExecutionIntent } from "@ownbot/db";
@@ -56,8 +56,10 @@ export async function admitRun(db: Db | DbTransaction, input: ExecuteRunInput, o
   const begun = await beginRun(db, {
     ...(input.bot.runtimeKind === "cli" && deployment !== undefined && gatewayProvider.success
       ? { verifyAdmission: async (tx) => {
-        personalGatewayRevision = await getReadyPersonalGatewayRevision(tx, { userId: scope.userId, provider: gatewayProvider.data }, deployment);
-        return personalGatewayRevision !== undefined || verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data, input.bot.id);
+        const selected = await getPersonalGatewaySelection(tx, { userId: scope.userId, provider: gatewayProvider.data }, deployment);
+        if (!selected) return verifyOwnerProviderAdmission(tx, scope.userId, gatewayProvider.data, input.bot.id);
+        personalGatewayRevision = selected.revision;
+        return selected.ready;
       } }
       : {}),
     ...scope, initiator: input.initiator, botMessage: input.botMessage, resume: input.resume ?? null, fingerprint: argumentsFingerprint,
