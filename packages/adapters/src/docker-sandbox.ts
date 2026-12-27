@@ -6,6 +6,7 @@ import {
   type SupervisorJobRequest, type WorkspaceRequest, WORKSPACE_OPERATION_TIMEOUT_MS, signSupervisorRequest,
 } from "@ownbot/adapter-kit";
 import { ManagedComputerClient, readBounded, RESPONSE_MAX_BYTES } from "./managed-computer-client.ts";
+import { supervisorConnector } from "./supervisor-tunnel.ts";
 
 export { signAuthority } from "./managed-computer-client.ts";
 
@@ -18,6 +19,8 @@ export interface DockerSandboxOptions {
   supervisorToken: string;
   /** For tests: the fetch to use. */
   fetch?: typeof globalThis.fetch;
+  /** Compose: reach computers through the supervisor, because this process cannot route to their bridges. */
+  computerTunnel?: boolean;
 }
 
 /** Whether `url` is http on a loopback address without credentials, as required for the supervisor's local API. */
@@ -44,7 +47,8 @@ export class DockerSandboxProvider extends ManagedComputerClient implements Sand
   private readonly computers = new Map<string, EnsureResponse & { webAccess: boolean }>();
 
   constructor(private readonly options: DockerSandboxOptions) {
-    super(options.fetch ?? globalThis.fetch);
+    super(options.fetch ?? globalThis.fetch,
+      options.computerTunnel ? supervisorConnector(options.supervisorUrl, options.supervisorToken) : undefined);
     if (!isLoopbackHttpUrl(options.supervisorUrl)) throw new Error("SANDBOX_SUPERVISOR_URL must be http on a loopback address");
     if (options.supervisorToken.length < 32) throw new Error("SANDBOX_SUPERVISOR_TOKEN must be at least 32 characters");
   }

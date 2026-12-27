@@ -13,6 +13,8 @@ export interface SandboxSettings {
   /** docker only. */
   supervisorUrl?: string;
   supervisorToken?: string;
+  /** docker only: computers are reached through the supervisor (OWNBOT_SUPERVISOR_TUNNEL=client in Compose). */
+  computerTunnel?: true;
   kubernetes?: KubernetesSandboxOptions;
 }
 
@@ -35,7 +37,7 @@ export function readSandboxSettings(env: Record<string, string | undefined>): Sa
   const supervisorUrl = env.SANDBOX_SUPERVISOR_URL?.trim() || "http://127.0.0.1:4300";
   const supervisorToken = env.SANDBOX_SUPERVISOR_TOKEN?.trim() ?? "";
   if (supervisorToken.length < 32) throw new Error("SANDBOX_PROVIDER=docker needs SANDBOX_SUPERVISOR_TOKEN (at least 32 characters).");
-  return { provider: "docker", supervisorUrl, supervisorToken };
+  return { provider: "docker", supervisorUrl, supervisorToken, ...(env.OWNBOT_SUPERVISOR_TUNNEL === "client" ? { computerTunnel: true as const } : {}) };
 }
 
 /** The provider of these settings; never a fallback to the host or to another provider. */
@@ -49,6 +51,8 @@ export function createSandboxProvider(settings: SandboxSettings): SandboxProvide
       if (!settings.kubernetes) throw new Error("Kubernetes sandbox settings are required");
       return new KubernetesSandboxProvider(settings.kubernetes);
     case "docker":
-      return new DockerSandboxProvider({ supervisorUrl: settings.supervisorUrl!, supervisorToken: settings.supervisorToken! });
+      return new DockerSandboxProvider({
+        supervisorUrl: settings.supervisorUrl!, supervisorToken: settings.supervisorToken!, ...(settings.computerTunnel ? { computerTunnel: true } : {}),
+      });
   }
 }

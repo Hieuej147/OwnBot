@@ -93,7 +93,7 @@ python3 -B infra/compose/edge-proxy-smoke.py --edge-image ownbot-local-edge:dev
 
 The [Caddyfile](Caddyfile) serves the built frontend and routes API and screen traffic to healthy replicas with least-connections balancing. Caddy flushes SSE as it arrives and upgrades WebSockets on the same public origin. The API trusts client-address headers from Caddy's configured bridge IP. If you set `TRUSTED_PROXIES` explicitly on an earlier release, update it to trust the edge's bridge address. Update any host-loopback database, Desktop API, or remote-agent URL overrides to addresses that the app containers can reach.
 
-The supervisor keeps its host loopback listener. A private Unix socket carries its HTTP and WebSocket traffic to per-container loopback listeners in the API and worker. Only the supervisor mounts the Docker socket. The model gateway keeps its separate socket and credential volumes. App services and Caddy use bounded Docker log rotation.
+The supervisor keeps its host loopback listener. A private Unix socket carries its HTTP and WebSocket traffic to per-container loopback listeners in the API and worker. The API and worker cannot route to a computer's bridge, so they open their computer connections through the supervisor's `CONNECT` route on the same socket. The supervisor accepts only its token and only the API port of a running computer of this deployment. Only the supervisor mounts the Docker socket. The model gateway keeps its separate socket and credential volumes. App services and Caddy use bounded Docker log rotation.
 
 ## Scale API and worker replicas
 

@@ -40,6 +40,7 @@ import {
 } from "@ownbot/adapter-kit";
 import type { z } from "zod";
 import { observeProviderUsage } from "./provider-usage.ts";
+import { type ComputerConnector, connectorFetch, connectorRequestOptions } from "./supervisor-tunnel.ts";
 
 const FILE_TIMEOUT_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 5_000;
@@ -79,7 +80,12 @@ export async function readBounded(response: Response, max: number): Promise<stri
 
 /** Operations on the signed API of a bootstrapped OwnBot computer. */
 export abstract class ManagedComputerClient {
-  protected constructor(protected readonly fetch: typeof globalThis.fetch) {}
+  /** Requests to the computer's own API; through `connector` when the host cannot route to it. */
+  private readonly computerFetch: typeof globalThis.fetch;
+
+  protected constructor(protected readonly fetch: typeof globalThis.fetch, private readonly connector?: ComputerConnector) {
+    this.computerFetch = connector ? connectorFetch(connector) : fetch;
+  }
 
   protected abstract known(computer: ComputerRef): EnsureResponse & { webAccess: boolean };
 
@@ -98,7 +104,7 @@ export abstract class ManagedComputerClient {
     const url = `http://${ensured.endpoint.host}:${ensured.endpoint.port}${path}`;
     const signed = body === null ? undefined : JSON.stringify({ ...body, authority: context.authority, signature: signAuthority(ensured.token, context.authority) });
     try {
-      return await this.fetch(url, {
+      return await this.computerFetch(url, {
         method: body === null ? "GET" : "POST",
         headers: { authorization: `Bearer ${ensured.token}`, ...(signed ? { "content-type": "application/json" } : {}) },
         ...(signed ? { body: signed } : {}),
@@ -222,7 +228,8 @@ export abstract class ManagedComputerClient {
     });
     const { socket, supportsRenewal } = await new Promise<{ socket: Duplex; supportsRenewal: boolean }>((resolve, reject) => {
       const req = httpRequest({
-        hostname: endpoint.host, port: endpoint.port, path: "/agent/stdio", agent: false,
+        hostname: endpoint.host, port: endpoint.port, path: "/agent/stdio",
+        ...(this.connector ? connectorRequestOptions(this.connector, endpoint.host, endpoint.port, signal) : { agent: false }),
         headers: { authorization: `Bearer ${token}`, connection: "Upgrade", upgrade: AGENT_STDIO_PROTOCOL },
       });
       const abort = () => { req.destroy(new AgentStdioError("connection_lost")); };
@@ -446,7 +453,7 @@ export abstract class ManagedComputerClient {
         signal: idle.signal,
         redirect: "error",
       };
-      response = await this.fetch(url, request);
+      response = await this.computerFetch(url, request);
     } catch {
       context.signal.throwIfAborted();
       throw new SandboxUnavailableError();
