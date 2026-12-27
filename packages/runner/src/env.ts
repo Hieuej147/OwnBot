@@ -313,7 +313,7 @@ export const env = {
   mcp: parseMcpSettings(process.env),
   /** Composio (COMPOSIO_*); off unless COMPOSIO_API_KEY is set. */
   composio: parseComposioSettings(process.env),
-  /** The sandbox (SANDBOX_*); off unless SANDBOX_PROVIDER is docker or fake. */
+  /** The sandbox (SANDBOX_*); off unless SANDBOX_PROVIDER is docker, kubernetes or fake. */
   sandbox: parseSandboxSettings(process.env),
   /** The passphrase of users' secrets (OWNBOT_SECRETS_KEY); checked against the database at start. */
   secretsKey: parseSecretsKey(process.env),
