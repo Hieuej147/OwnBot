@@ -22,7 +22,7 @@ COMPOSE_PROJECT = "com.docker.compose.project"
 COMPOSE_VOLUME = "com.docker.compose.volume"
 TABLES = ("users", "bots", "threads", "messages", "events")
 PERSONAL_HOME_PREFIX = "ownbot-ph-"
-VOLUME_FILE = re.compile(r"volumes/(ownbot-production(?:_(?:artifacts|caddy_data|supervisor_state)|"
+VOLUME_FILE = re.compile(r"volumes/(ownbot-production(?:_(?:artifacts|caddy_data|supervisor_state|model_gateway_accounts)|"
                          rf"-[a-zA-Z0-9][a-zA-Z0-9_.-]*)|{PERSONAL_HOME_PREFIX}[0-9a-f]{{64}})\.(tgz|labels)")
 OWNER_HOME = re.compile(rf"{PRODUCTION}-provider-home-([a-z0-9]+)")
 COPY_COUNTS = r"""

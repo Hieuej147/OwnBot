@@ -3,6 +3,7 @@ import { and, eq, getTableColumns, gt, isNotNull, isNull, ne, notExists, or, sql
 import type { Db, DbTransaction } from "../client.ts";
 import { gatewayAccountBlobCleanup as cleanup, gatewayProviderAccounts as accounts, users } from "../schema.ts";
 import { lockActorAccess } from "./actor-access.ts";
+import { removeActorGatewaySignInFlows } from "./gateway-sign-in-flows.ts";
 
 export type GatewayAccountScope = { deployment: string; userId: string; provider: ModelGatewayProvider };
 export type GatewayAccountBlob = GatewayAccountScope & { blobId: string };
@@ -98,6 +99,7 @@ export async function disconnectGatewayAccount(tx: DbTransaction, scope: Gateway
 
 /** The caller holds the exclusive actor-access lock in the member revocation transaction. */
 export async function disconnectGatewayAccountsForRevocation(tx: DbTransaction, userId: string) {
+  await removeActorGatewaySignInFlows(tx, userId);
   await tx.update(accounts).set(disconnectValues).where(and(eq(accounts.userId, userId), connected));
 }
 

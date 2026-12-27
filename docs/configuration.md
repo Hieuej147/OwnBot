@@ -190,6 +190,11 @@ Workspace file operations can share an agent computer with CLI turns. Governed s
 | `MODEL_GATEWAY_ENABLED` | `false` | Set to `true` on the API, worker, supervisor and gateway to enable Team-key runs and owner-account grants. Production also needs the `model-gateway` Compose profile. |
 | `MODEL_GATEWAY_KEY` | Unset | At least 32 random bytes, shared by the API, worker and gateway. |
 | `MODEL_GATEWAY_SOCKET` | `/run/ownbot-model/gateway.sock` | Unix socket path. Development defaults to `.dev/model-gateway/gateway.sock` in the checkout. |
+| `MODEL_GATEWAY_ACCOUNT_STORE_DIR` | Unset. Compose and Kubernetes use `/credentials/accounts`. | Persistent encrypted sign-in store mounted by the gateway. All replicas use the same directory. |
+| `MODEL_GATEWAY_ACCOUNT_STORE_KEY` | Unset | Gateway-only encryption key for personal sign-ins. Generate it with `openssl rand -hex 32` and keep it distinct from `MODEL_GATEWAY_KEY`. |
+| `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN` | `false` | Enables Claude setup-token sign-in. Enable only after Anthropic approves this use for your deployment. |
+
+Keep a separate secure backup of the account-store key. Losing the key loses every stored sign-in, including those in old backups. Restore the original key with the matching database and account-store volume. Compose release updates preserve the key in the deployment environment.
 
 See [Model gateway](../apps/model-gateway/README.md) for provider credential mounts and upgrade steps.
 The pinned Vibe browser sign-in uses `VIBE_CLI_OIDC_ENABLED=0` inside its login process so it stores the browser-issued API key. OwnBot sets this flag when launching sign-in.

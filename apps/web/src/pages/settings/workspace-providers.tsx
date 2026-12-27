@@ -140,7 +140,7 @@ export function GatewayProviderRow({ provider, changed }: {
     if (!connecting || flow.pollAfterMs === undefined) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void pollGatewaySignIn(id, flow.id, controller.signal).then(async (next) => {
+      void pollGatewaySignIn(id, flow, controller.signal).then(async (next) => {
         if (controller.signal.aborted) return;
         setFlow(next.state === "connecting" ? next : undefined);
         if (next.state === "needs_reconnect") setError("Sign-in ended. Connect again to retry.");

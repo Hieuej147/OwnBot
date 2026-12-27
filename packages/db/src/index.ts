@@ -1,6 +1,7 @@
 export * from "./schema.ts";
 export * from "./client.ts";
 export * from "./scope.ts";
+export * from "./repos/gateway-sign-in-flows.ts";
 export * from "./seed.ts";
 export * from "./repos/users.ts";
 export * from "./repos/bots.ts";

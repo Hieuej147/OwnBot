@@ -65,7 +65,10 @@ async function main() {
   let cleanupInProgress: Promise<void> | undefined;
   const cleanAccounts = () => {
     if (!accountStore || cleanupInProgress) return;
-    cleanupInProgress = accountStore.cleanup()
+    cleanupInProgress = Promise.allSettled([accountStore.cleanup(), accountStore.cleanupSignInFlows()])
+      .then((results) => {
+        if (results.some(({ status }) => status === "rejected")) throw new Error("gateway_account_cleanup_failed");
+      })
       .catch(() => logEvent({ event: "model_gateway.account_store_failed", code: "cleanup_failed" }))
       .finally(() => { cleanupInProgress = undefined; });
   };

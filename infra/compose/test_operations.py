@@ -264,6 +264,25 @@ esac
         with self.assertRaises(ProofError):
             target_volumes("recovery", {"volumes/ownbot-production-provider-runtime-codex": archived[prefix]})
 
+    def test_backup_and_restore_gateway_account_store(self):
+        name = "ownbot-production_model_gateway_accounts"
+        labels = {
+            "com.docker.compose.project": "ownbot-production",
+            "com.docker.compose.volume": "model_gateway_accounts",
+            "com.docker.compose.config-hash": "a" * 64,
+        }
+        self.backup_volume(name, labels)
+
+        expected, archived = self.volume_snapshot()
+        prefix = f"volumes/{name}"
+        self.assertIn(prefix + ".tgz", expected)
+        self.assertEqual(target_volumes("recovery", archived), {
+            prefix + ".tgz": ("recovery_model_gateway_accounts", {
+                "com.docker.compose.project": "recovery",
+                "com.docker.compose.volume": "model_gateway_accounts",
+            }),
+        })
+
     def test_quiesced_backup_times_out_then_stops_and_restarts_before_ending_its_drain(self):
         trace = self.root / "backup-trace"
         self.env.update(TEST_QUIESCE="1", TEST_BACKUP_TRACE=str(trace), TEST_DRAIN_RESULT="3")

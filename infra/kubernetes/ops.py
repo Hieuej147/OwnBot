@@ -26,7 +26,7 @@ from deployment import ProofArguments, ProofError, execute
 
 POSTGRES_IMAGE = ("pgvector/pgvector:0.8.2-pg16-bookworm@"
                   "sha256:00ba258a66dac104fd5171074a0084462a64a1369d8513f3d0a634e2f24d15bc")
-CONTROL_CLAIMS = ("ownbot-gateway-claude", "ownbot-gateway-codex", "ownbot-edge-data")
+CONTROL_CLAIMS = ("ownbot-gateway-claude", "ownbot-gateway-codex", "ownbot-gateway-accounts", "ownbot-edge-data")
 WORKSPACE = re.compile(r"ownbot-[0-9a-f]{38}(?:-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?")
 DESKTOP = re.compile(r"ownbot-[0-9a-f]{38}-desktop")
 WORKSPACE_STATE = "ownbot.io/workspace-state"

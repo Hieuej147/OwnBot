@@ -16,7 +16,7 @@ function seconds(value: unknown, fallback: number) {
   return typeof number === "number" && Number.isSafeInteger(number) && number >= 0 ? number : fallback;
 }
 
-type Device = Awaited<ReturnType<typeof startCodexDeviceLogin>>;
+type Device = Omit<Awaited<ReturnType<typeof startCodexDeviceLogin>>, "ttlMs">;
 
 async function post(fetchUpstream: typeof fetch, url: string, body: object | URLSearchParams, signal: AbortSignal) {
   const form = body instanceof URLSearchParams;
@@ -43,12 +43,14 @@ export async function startCodexDeviceLogin(fetchUpstream: typeof fetch, signal:
   return {
     challenge: { kind: "device", code, url: CODEX_DEVICE_VERIFICATION_URL } as const,
     deviceAuthId,
-    intervalMs: Math.max(1000, seconds(data.interval, 5) * 1000),
+    intervalMs: Math.min(CODEX_DEVICE_TTL_MS, Math.max(1000, seconds(data.interval, 5) * 1000)),
     ttlMs: Math.min(CODEX_DEVICE_TTL_MS, seconds(data.expires_in, CODEX_DEVICE_TTL_MS / 1000) * 1000),
   };
 }
 
-export async function pollCodexDeviceLogin(fetchUpstream: typeof fetch, device: Device, signal: AbortSignal, now: () => number) {
+export async function pollCodexDeviceLogin(fetchUpstream: typeof fetch, device: Device, signal: AbortSignal, now: () => number,
+  canExchange: () => Promise<boolean>,
+) {
   const response = await post(fetchUpstream, DEVICE_API + "/token", {
     device_auth_id: device.deviceAuthId, user_code: device.challenge.code,
   }, signal);
@@ -58,7 +60,8 @@ export async function pollCodexDeviceLogin(fetchUpstream: typeof fetch, device: 
   if (code === "expired_token" || code === "access_denied") return { state: "failed" } as const;
   if (code === "slow_down" || response.status === 429) {
     const retryAfter = Number(response.headers.get("retry-after")) * 1000;
-    return { state: "pending", intervalMs: Math.max(device.intervalMs + 5000, Number.isFinite(retryAfter) ? retryAfter : 0) } as const;
+    return { state: "pending", intervalMs: Math.min(CODEX_DEVICE_TTL_MS,
+      Math.ceil(Math.max(device.intervalMs + 5000, Number.isFinite(retryAfter) ? retryAfter : 0))) } as const;
   }
   // The pinned CLI also treats HTTP 403 and 404 as a device authorization still in progress.
   if (code === "authorization_pending" || response.status === 403 || response.status === 404) {
@@ -69,6 +72,8 @@ export async function pollCodexDeviceLogin(fetchUpstream: typeof fetch, device: 
   const authorizationCode = credentialField(payload.authorization_code);
   const codeVerifier = credentialField(payload.code_verifier);
   if (!authorizationCode || !codeVerifier) return { state: "failed" } as const;
+  signal.throwIfAborted();
+  if (!await canExchange()) return { state: "failed" } as const;
   const exchanged = await post(fetchUpstream, codexOAuth.endpoint, new URLSearchParams({
     grant_type: "authorization_code", client_id: codexOAuth.clientId, redirect_uri: DEVICE_CALLBACK,
     code: authorizationCode, code_verifier: codeVerifier,

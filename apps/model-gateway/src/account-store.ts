@@ -1,16 +1,23 @@
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, generateKeyPair, hkdfSync, randomBytes, randomUUID, webcrypto } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import type { PersonalGatewayProvider } from "@ownbot/contracts";
 import {
-  abandonGatewayAccountAttempt, disconnectGatewayAccount, finishGatewayAccountBlobCleanup,
+  abandonGatewayAccountAttempt, allowGatewaySignInStart, checkGatewaySignInFence, cleanupGatewaySignInFlows,
+  completeGatewaySignInFlow, disconnectGatewayAccount, finishGatewayAccountBlobCleanup, gatewaySignInTime,
   getGatewayProviderAccount, isGatewayAccountBlobPending, listGatewayAccountBlobCleanup,
-  publishGatewayAccountBlob, stageGatewayAccountBlob, withGatewayAccountLease,
+  publishGatewayAccountBlob, readGatewaySignInFlow, removeGatewaySignInFlow, saveGatewaySignInFlow,
+  stageGatewayAccountBlob, withGatewayAccountLease, withGatewaySignInKeyLock,
   type Db, type DbTransaction, type GatewayAccountAttempt, type GatewayAccountScope,
+  type GatewaySignInFence, type GatewaySignInFlowData,
 } from "@ownbot/db";
 import { logEvent } from "@ownbot/runner/logging/logger.ts";
 
 type Account = Pick<GatewayAccountScope, "userId" | "provider">;
+type SignInAccount = { userId: string; provider: PersonalGatewayProvider };
+type SignInKey = { id: string; publicKey: string; privateKey: webcrypto.CryptoKey };
 type StoredAccount = NonNullable<Awaited<ReturnType<typeof getGatewayProviderAccount>>>;
 type Refresh = (credential: Buffer) => Promise<Buffer>;
 const KEY_VERSION = 1;
@@ -20,6 +27,7 @@ const HEADER_SIZE = 1 + IV_SIZE + TAG_SIZE;
 const MAX_CREDENTIAL_SIZE = 64 * 1024;
 const CLEANUP_BATCH = 100;
 const BLOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const generateKeyPairAsync = promisify(generateKeyPair);
 
 function decodeKey(value: string) {
   if (/^(?:[a-f\d]{2})+$/i.test(value)) return Buffer.from(value, "hex");
@@ -64,12 +72,26 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
     return { shard, file, temp: file + ".tmp" };
   }
 
-  async function writeBlob(scope: GatewayAccountScope, attempt: GatewayAccountAttempt, credential: Buffer) {
-    const { shard, file, temp } = location(attempt.id);
+  function seal(plaintext: Buffer, context: Buffer) {
     const iv = randomBytes(IV_SIZE);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
-    cipher.setAAD(aad(scope, attempt.id, attempt.generation + 1));
-    const ciphertext = Buffer.concat([cipher.update(credential), cipher.final()]);
+    cipher.setAAD(context);
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    return Buffer.concat([Buffer.from([KEY_VERSION]), iv, cipher.getAuthTag(), ciphertext]);
+  }
+
+  function unseal(bytes: Buffer, context: Buffer) {
+    if (bytes.length <= HEADER_SIZE || bytes[0] !== KEY_VERSION) throw new Error("gateway_account_invalid_blob");
+    const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(1, 1 + IV_SIZE));
+    decipher.setAAD(context);
+    decipher.setAuthTag(bytes.subarray(1 + IV_SIZE, HEADER_SIZE));
+    const plaintext = decipher.update(bytes.subarray(HEADER_SIZE));
+    try { decipher.final(); return plaintext; }
+    catch (error) { plaintext.fill(0); throw error; }
+  }
+
+  async function writeBlob(scope: GatewayAccountScope, attempt: GatewayAccountAttempt, credential: Buffer) {
+    const { shard, file, temp } = location(attempt.id);
     const created = await mkdir(shard, { recursive: true, mode: 0o700 });
     // A replica can observe a newly created shard before its creator has synced the root.
     await syncDirectory(root);
@@ -79,7 +101,7 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
         if (parent === dirname(created)) break;
       }
     }
-    await writeFile(temp, Buffer.concat([Buffer.from([KEY_VERSION]), iv, cipher.getAuthTag(), ciphertext]), {
+    await writeFile(temp, seal(credential, aad(scope, attempt.id, attempt.generation + 1)), {
       mode: 0o600, flag: "wx", flush: true,
     });
     await rename(temp, file);
@@ -88,6 +110,10 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
 
   async function readBlob(scope: GatewayAccountScope, id: string, generation: number) {
     const { file } = location(id);
+    return readSealed(file, aad(scope, id, generation));
+  }
+
+  async function readSealed(file: string, context: Buffer) {
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       .catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     if (!handle) return;
@@ -98,13 +124,52 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
       }
       const buffer = Buffer.alloc(stat.size + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead !== stat.size || buffer[0] !== KEY_VERSION) throw new Error("gateway_account_invalid_blob");
-      const bytes = buffer.subarray(0, bytesRead);
-      const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(1, 1 + IV_SIZE));
-      decipher.setAAD(aad(scope, id, generation));
-      decipher.setAuthTag(bytes.subarray(1 + IV_SIZE, HEADER_SIZE));
-      return Buffer.concat([decipher.update(bytes.subarray(HEADER_SIZE)), decipher.final()]);
+      if (bytesRead !== stat.size) throw new Error("gateway_account_invalid_blob");
+      return unseal(buffer.subarray(0, bytesRead), context);
     } finally { await handle.close(); }
+  }
+
+  const keyContext = Buffer.from(JSON.stringify(["claude-sign-in-key", settings.deployment]));
+  const keyFile = join(root, "claude-sign-in-key");
+  let signInKey: Promise<SignInKey> | undefined;
+
+  async function loadSignInKey() {
+    return withGatewaySignInKeyLock(db, settings.deployment, async () => {
+      let plaintext = await readSealed(keyFile, keyContext);
+      if (!plaintext) {
+        const { privateKey } = await generateKeyPairAsync("rsa", { modulusLength: 2048 });
+        const der = privateKey.export({ format: "der", type: "pkcs8" });
+        const temp = keyFile + "." + randomUUID() + ".tmp";
+        const candidate = Buffer.concat([Buffer.from(randomUUID()), der]);
+        der.fill(0);
+        try {
+          await mkdir(root, { recursive: true, mode: 0o700 });
+          await writeFile(temp, seal(candidate, keyContext), { mode: 0o600, flag: "wx", flush: true });
+          // A writer that lost its DB connection cannot overwrite the published key.
+          await link(temp, keyFile).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+        } finally {
+          candidate.fill(0);
+          await rm(temp, { force: true });
+        }
+        plaintext = await readSealed(keyFile, keyContext);
+      }
+      if (!plaintext) throw new Error("gateway_sign_in_key_missing");
+      try {
+        await syncDirectory(root);
+        const id = plaintext.toString("ascii", 0, 36);
+        if (!BLOB_ID.test(id)) throw new Error("gateway_sign_in_key_invalid");
+        const der = plaintext.subarray(36);
+        const publicKey = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" }))
+          .export({ format: "der", type: "spki" }).toString("base64");
+        const privateKey = await webcrypto.subtle.importKey("pkcs8", der,
+          { name: "RSA-OAEP", hash: "SHA-256" }, false, ["unwrapKey"]);
+        return { id, publicKey, privateKey };
+      } finally { plaintext.fill(0); }
+    });
+  }
+
+  function signInContext(account: SignInAccount, flowId: string) {
+    return Buffer.from(JSON.stringify(["device-sign-in", settings.deployment, account.userId.toLowerCase(), account.provider, flowId]));
   }
 
   async function removeBlob(id: string) {
@@ -127,13 +192,19 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
     return getGatewayProviderAccount(tx, scope);
   }
 
-  function finishWrite(scope: GatewayAccountScope, attempt: GatewayAccountAttempt, credential: Buffer) {
+  function finishWrite(scope: GatewayAccountScope, attempt: GatewayAccountAttempt, credential: Buffer, fence?: GatewaySignInFence) {
     return withGatewayAccountLease(db, scope, async (tx, allowed) => {
       if (!allowed) return;
       const account = await getGatewayProviderAccount(tx, scope);
       if (account?.attemptId !== attempt.id || account.attemptKind !== attempt.kind || account.generation !== attempt.generation) return;
+      if (fence && !await checkGatewaySignInFence(tx, scope, fence)) {
+        await abandonGatewayAccountAttempt(tx, scope, attempt);
+        return;
+      }
       await writeBlob(scope, attempt, credential);
-      return publishGatewayAccountBlob(tx, scope, attempt);
+      const published = await publishGatewayAccountBlob(tx, scope, attempt);
+      if (published && fence) await completeGatewaySignInFlow(tx, scope, fence);
+      return published;
     });
   }
 
@@ -143,6 +214,34 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
   }
 
   return {
+    signInKey: () => signInKey ??= guarded("gateway_sign_in_key_failed", loadSignInKey)
+      .catch((error: unknown) => { signInKey = undefined; throw error; }),
+    sealDevice: (account: SignInAccount, id: string, secret: Buffer) => seal(secret, signInContext(account, id)).toString("base64"),
+    openDevice: (account: SignInAccount, id: string, secret: string) => unseal(Buffer.from(secret, "base64"), signInContext(account, id)),
+    withSignInFlow: <T>(account: SignInAccount, work: (state: {
+      now: number;
+      current: GatewaySignInFlowData | undefined;
+      metadata: { generation: number; status: string };
+      save(flow: GatewaySignInFlowData): Promise<void>;
+      remove(): Promise<void>;
+      allowStart(): Promise<boolean>;
+    }) => Promise<T>) => guarded("gateway_sign_in_state_failed", () => {
+      const scope = { ...scopeFor(account), provider: account.provider };
+      return withGatewayAccountLease(db, scope, async (tx, allowed) => {
+        if (!allowed) return;
+        const now = await gatewaySignInTime(tx);
+        const current = await readGatewaySignInFlow(tx, scope);
+        const stored = await recoverExpired(tx, scope, await getGatewayProviderAccount(tx, scope));
+        return work({
+          now, current: current && current.expiresAt > now ? current : undefined,
+          metadata: { generation: stored?.generation ?? 0, status: stored?.status ?? "needs_reconnect" },
+          save: (flow) => saveGatewaySignInFlow(tx, scope, flow),
+          remove: () => removeGatewaySignInFlow(tx, scope),
+          allowStart: () => allowGatewaySignInStart(tx, scope.deployment),
+        });
+      });
+    }),
+    cleanupSignInFlows: () => guarded("gateway_sign_in_cleanup_failed", () => cleanupGatewaySignInFlows(db, settings.deployment)),
     metadata: (account: Account) => guarded("gateway_account_metadata_failed", () => {
       const scope = scopeFor(account);
       return withGatewayAccountLease(db, scope, async (tx, allowed) => {
@@ -162,16 +261,16 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
         return { credential, generation: current.generation, revision: current.revision };
       });
     }),
-    replace: (account: Account, expectedGeneration: number, credential: Buffer) => guarded("gateway_account_replace_failed", async () => {
+    replace: (account: Account, expectedGeneration: number, credential: Buffer, fence?: GatewaySignInFence) => guarded("gateway_account_replace_failed", async () => {
       if (!validCredential(credential)) throw new Error("gateway_account_invalid_credential");
       const scope = scopeFor(account);
       const attempt = { id: randomUUID(), generation: expectedGeneration, kind: "replace" } as const;
       const staged = await withGatewayAccountLease(db, scope, async (tx, allowed) => {
-        if (!allowed) return false;
+        if (!allowed || (fence && !await checkGatewaySignInFence(tx, scope, fence))) return false;
         await recoverExpired(tx, scope, await getGatewayProviderAccount(tx, scope));
         return stageGatewayAccountBlob(tx, scope, attempt);
       });
-      if (staged) return finishWrite(scope, attempt, credential);
+      if (staged) return finishWrite(scope, attempt, credential, fence);
     }),
     refresh: (account: Account, expectedGeneration: number, renew: Refresh) => guarded("gateway_account_refresh_failed", async () => {
       const scope = scopeFor(account);
@@ -203,6 +302,7 @@ export function createAccountStore(db: Db, settings: { deployment: string; key: 
         if (!allowed) return;
         const current = await getGatewayProviderAccount(tx, scope);
         if (expectedRevision !== undefined && current?.revision !== expectedRevision) return;
+        if (expectedRevision === undefined) await removeGatewaySignInFlow(tx, scope);
         const blobId = current?.blobId;
         return { revision: await disconnectGatewayAccount(tx, scope), blobId };
       });

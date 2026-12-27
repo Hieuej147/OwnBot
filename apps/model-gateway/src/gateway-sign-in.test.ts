@@ -1,4 +1,4 @@
-import { createCipheriv, createPublicKey, publicEncrypt, randomBytes } from "node:crypto";
+import { createCipheriv, createPublicKey, publicEncrypt, randomBytes, webcrypto } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import {
   GatewaySignInFlowSchema, gatewaySignInAnswerContext, type GatewaySignInCommand,
@@ -6,6 +6,8 @@ import {
 import { modelGatewayServiceToken } from "@ownbot/runner/executor/model-gateway.ts";
 import { captureLogs } from "@ownbot/runner/logging/memory-sink.ts";
 import { expect, test, vi } from "vitest";
+import type { GatewaySignInFlowData } from "@ownbot/db";
+import type { createAccountStore } from "./account-store.ts";
 import { ownerCredentials } from "./credentials.ts";
 import { createGatewaySignIn } from "./gateway-sign-in.ts";
 import { createModelGateway } from "./gateway.ts";
@@ -20,8 +22,30 @@ const signer = { key: "fixture-signing-key".repeat(3), deployment: "fixture" };
 function fixture(fetchUpstream: typeof fetch, claudeSetupToken = false) {
   let time = Date.now();
   const status = { generation: 0, status: "needs_reconnect" as const };
+  const flows = new Map<string, GatewaySignInFlowData>();
+  const withSignInFlow: NonNullable<ReturnType<typeof createAccountStore>>["withSignInFlow"] = async (account, work) => {
+    const key = JSON.stringify([account.userId, account.provider]);
+    const current = flows.get(key);
+    return work({
+      now: time, current: current && current.expiresAt > time ? current : undefined, metadata: status,
+      save: async (flow) => { flows.set(key, flow); },
+      remove: async () => { flows.delete(key); },
+      allowStart: async () => true,
+    });
+  };
+  let keys: ReturnType<NonNullable<ReturnType<typeof createAccountStore>>["signInKey"]> | undefined;
+  async function signInKey() {
+    const pair = await webcrypto.subtle.generateKey({
+      name: "RSA-OAEP", modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1), hash: "SHA-256",
+    }, false, ["wrapKey", "unwrapKey"]);
+    const publicKey = Buffer.from(await webcrypto.subtle.exportKey("spki", pair.publicKey)).toString("base64");
+    return { id: crypto.randomUUID(), publicKey, privateKey: pair.privateKey };
+  }
   const store = {
-    metadata: vi.fn(async () => status),
+    withSignInFlow,
+    signInKey: () => keys ??= signInKey(),
+    sealDevice: (_account: unknown, _id: string, value: Buffer) => value.toString("base64"),
+    openDevice: (_account: unknown, _id: string, value: string) => Buffer.from(value, "base64"),
     replace: vi.fn(async (_account: unknown, generation: number, _credential: Buffer) => ({ generation: generation + 1, revision: 1 })),
     disconnect: vi.fn(async () => undefined),
   };
@@ -118,12 +142,12 @@ test.each(["expired_token", "access_denied"])("Codex %s ends the flow without st
   expect(store.replace).not.toHaveBeenCalled();
 });
 
-test("expiry, cancel, and a gateway restart discard the device flow", async () => {
+test("expiry and cancel discard the device flow after a gateway restart", async () => {
   const upstream = vi.fn<typeof fetch>(async () => deviceStart());
   const { execute, advance, restart } = fixture(upstream);
   const initial = await start(execute);
   const poll = { ...scope, action: "poll", flowId: initial.id } as const;
-  expect(await restart().execute(poll)).toEqual({ status: 404 });
+  expect(await restart().execute(poll)).toMatchObject({ status: 200, payload: { state: "connecting" } });
   expect(await execute({ ...poll, userId: crypto.randomUUID() })).toEqual({ status: 404 });
   expect(await execute({ ...poll, session: "b".repeat(64) })).toEqual({ status: 404 });
   expect(await execute({ ...poll, action: "cancel" })).toEqual({ status: 204 });

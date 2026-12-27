@@ -264,16 +264,19 @@ export function createApp(deps: AppDeps): Hono {
   const cliOwner = createHostOwnerCheck(deps.db, auth.mode === "single_user"
     ? { singleUser: true, ownerEmail: undefined }
     : { singleUser: false, ownerEmail: auth.settings.initialAdminEmails[0] });
-  const kubernetesSignIn = env.sandbox.provider === "kubernetes" ? KubernetesSandboxProvider.requireInAppCliSignIn : undefined;
+  // Only the in-computer home flows require the Docker writer.
+  const requireHomeSignIn = env.sandbox.provider === "kubernetes" ? KubernetesSandboxProvider.requireInAppCliSignIn : undefined;
+  // Shared by every API replica; each use adds its own domain label before signing.
+  const providerSigningKey = secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID();
   const personalProviders = createPersonalProviders({
-    db: deps.db, signingKey: secretsKey ?? env.sandbox.supervisorToken ?? crypto.randomUUID(),
+    db: deps.db, signingKey: providerSigningKey,
     executor: deps.personalProviderExecutor ?? createPersonalProviderExecutor(env.sandbox.provider === "docker" ? {
       url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
-    } : undefined, kubernetesSignIn),
-    kubernetesSignIn,
+    } : undefined, requireHomeSignIn),
+    kubernetesSignIn: requireHomeSignIn,
     ownerCatalog: deps.ownerProviderCatalog ?? listModelGatewayCatalog,
   });
-  const gatewaySignIn = createPersonalGatewaySignIn();
+  const gatewaySignIn = createPersonalGatewaySignIn(undefined, providerSigningKey);
   app.get("/api/me/providers", async (c) => {
     const userId = c.get("actorId");
     const hostAccess = await cliOwner(userId);
@@ -299,7 +302,7 @@ export function createApp(deps: AppDeps): Hono {
         : undefined;
       return { id, name: PROVIDER_NAMES[id], access, ...(personal ? { personal } : {}),
         ...(signIn ? { gatewaySignIn: signIn } : {}),
-        ...(kubernetesSignIn && !signIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
+        ...(requireHomeSignIn && !signIn ? { signInUnavailableReason: "kubernetes_cli_signin_unavailable" } : {}),
         ...(ownerUsage ? { ownerUsage } : {}), ...(teamUsage ? { sharedUsage: teamUsage } : {}) };
     }));
     return c.json(WorkspaceProvidersSchema.parse({ providers }));
@@ -308,7 +311,7 @@ export function createApp(deps: AppDeps): Hono {
   const providerSettings = createProviderSettings(env.sandbox.provider === "docker" ? {
     url: env.sandbox.supervisorUrl!, token: env.sandbox.supervisorToken!,
     account: { db: deps.db, ownerId: async () => (await getHostOwnerId(deps.db)) ?? (auth.mode === "single_user" ? DEV_USER_ID : undefined) },
-  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), kubernetesSignIn);
+  } : undefined, (provider, edit) => withOwnerProviderRefreshLease(deps.db, provider, edit), requireHomeSignIn);
   app.route("/api/provider-settings", providerSettingsRoutes(providerSettings, providerNativeToolPreferences(deps.db)));
   const templates = createBotTemplateService({ db: deps.db, readyProviders: deps.readyTemplateProviders ?? (async () => {
     try {

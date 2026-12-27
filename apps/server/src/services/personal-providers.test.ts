@@ -19,14 +19,18 @@ test("a Claude answer nonce is bound to the actor session and flow before forwar
       id, expiresAt: Date.now() + 60_000, state: "connecting", challenge: { kind: "claude_setup_token", publicKey: "Zml4dHVyZQ==" },
     }))
     .mockResolvedValueOnce(Response.json({ error: "not_found" }, { status: 404 }));
-  const gateway = createPersonalGatewaySignIn(send);
+  const bindingKey = "fixture-gateway-relay-key".repeat(2);
+  const gateway = createPersonalGatewaySignIn(send, bindingKey);
+  const second = createPersonalGatewaySignIn(send, bindingKey);
   const flow = await gateway.start(actor, "claude", signal);
   expect(flow.nonce).toMatch(/^[a-f0-9]{64}$/);
   const answer = { nonce: flow.nonce!, wrappedKey: "Zml4dHVyZQ==", iv: "Zml4dHVyZQ==", ciphertext: "Zml4dHVyZQ==" };
   for (const [requester, flowId] of [[{ ...actor, credentialId: "other-session" }, id], [actor, crypto.randomUUID()]] as const) {
-    await expect(gateway.flow(requester, "claude", flowId, answer, signal)).rejects.toMatchObject({ code: "not_found" });
+    await expect(second.flow(requester, "claude", flowId, answer, signal)).rejects.toMatchObject({ code: "not_found" });
   }
   expect(send).toHaveBeenCalledOnce();
-  await expect(gateway.flow(actor, "claude", id, answer, signal)).rejects.toMatchObject({ code: "not_found" });
-  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ action: "answer", flowId: id, answer }), signal);
+  await expect(second.flow(actor, "claude", id, answer, signal)).rejects.toMatchObject({ code: "not_found" });
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+    action: "answer", flowId: id, answer, session: send.mock.calls[0]![0].session,
+  }), signal);
 });

@@ -67,7 +67,7 @@ elif args[:2] == ["get", "configmap"]:
     print(json.dumps(resources(pins(live))[1]))
 elif args[:2] == ["get", "pvc"]:
     data = [{"metadata": {"name": name}}
-            for name in ("ownbot-gateway-claude", "ownbot-gateway-codex", "ownbot-edge-data")]
+            for name in ("ownbot-gateway-claude", "ownbot-gateway-codex", "ownbot-gateway-accounts", "ownbot-edge-data")]
     print(json.dumps({"kind": "List", "items": data if namespace == "ownbot" else []}))
 elif args[:2] == ["get", "pods"]:
     items = [{"metadata": {"name": "maintenance-pod"}}] if any(arg.startswith("job-name=") for arg in args) else []
@@ -190,6 +190,7 @@ class OperationsTest(unittest.TestCase):
         self.assertTrue(all(job["volumes"][0]["persistentVolumeClaim"]["readOnly"] for job in jobs[1:]))
         self.assertTrue(all(job["containers"][0]["volumeMounts"][0]["readOnly"] for job in jobs[1:]))
         self.assertEqual(len(list(self.backups.glob("ownbot-*/SHA256SUMS"))), 1)
+        self.assertEqual(len(list(self.backups.glob("ownbot-*/volumes/ownbot--ownbot-gateway-accounts.tgz"))), 1)
 
     def snapshot(self, unknown=False):
         path = self.root / "snapshot"
@@ -229,7 +230,7 @@ class OperationsTest(unittest.TestCase):
     def test_restore_streams_verified_dump_and_archive_to_jobs(self):
         (self.root / "scaled-down").touch()
         path = self.snapshot()
-        archive = ops.volume_file("ownbot", "ownbot-edge-data")
+        archive = ops.volume_file("ownbot", "ownbot-gateway-accounts")
         with tarfile.open(path / archive, "w:gz") as tar:
             member = tarfile.TarInfo("./fixture")
             member.size = 4

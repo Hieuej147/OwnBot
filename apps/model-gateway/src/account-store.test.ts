@@ -25,6 +25,7 @@ vi.mock("@ownbot/db", () => ({
   isGatewayAccountBlobPending: vi.fn(),
   listGatewayAccountBlobCleanup: vi.fn(),
   publishGatewayAccountBlob: vi.fn(),
+  removeGatewaySignInFlow: vi.fn(),
   stageGatewayAccountBlob: vi.fn(),
   withGatewayAccountLease: vi.fn(),
 }));

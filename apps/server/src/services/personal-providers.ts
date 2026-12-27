@@ -235,10 +235,10 @@ export function createPersonalProviders({ db, executor, signingKey, ownerCatalog
 
 export type PersonalProviders = ReturnType<typeof createPersonalProviders>;
 
-export function createPersonalGatewaySignIn(send = sendGatewaySignIn) {
-  // Login flows stop with this API process. The gateway compares this binding on every flow action.
-  const key = randomBytes(32);
-  const digest = (value: string[]) => createHmac("sha256", key).update(JSON.stringify(value)).digest("hex");
+export function createPersonalGatewaySignIn(send = sendGatewaySignIn, key: string | Buffer = randomBytes(32)) {
+  // All API replicas derive the same binding for the authenticated session.
+  const digest = (value: string[]) => createHmac("sha256", key)
+    .update(JSON.stringify(["ownbot.gateway-sign-in", ...value])).digest("hex");
   const session = (actor: Actor) => digest(["session", actor.userId, actor.credentialId]);
   const nonce = (binding: string, provider: PersonalGatewayProvider, flowId: string) =>
     digest(["answer", binding, provider, flowId]);

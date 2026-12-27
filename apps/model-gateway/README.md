@@ -45,7 +45,7 @@ Unit coverage uses fake upstreams. Postgres coverage uses the guarded test datab
 
 ## Connect a personal subscription
 
-With the per-account store enabled, the owner and members can open **Settings → Providers** and select **Connect** next to Codex. Open the verification link and enter the displayed device code in your own ChatGPT account. If your account or organization requires it, enable Codex device-code sign-in in your ChatGPT settings first. The gateway completes the authorization and stores the resulting Codex credential. A restart of the API or gateway ends pending sign-ins.
+With the per-account store enabled, the owner and members can open **Settings → Providers** and select **Connect** next to Codex. Open the verification link and enter the displayed device code in your own ChatGPT account. If your account or organization requires it, enable Codex device-code sign-in in your ChatGPT settings first. The gateway completes the authorization and stores the resulting Codex credential. Postgres keeps the flow and its encrypted device challenge until expiry. Any gateway replica can resume polling after a restart, once the previous poll lease expires.
 
 To allow Claude setup tokens, set `MODEL_GATEWAY_CLAUDE_SETUP_TOKEN=true` in the gateway process environment. The default is off. Enable this only for deployments authorized by Anthropic to use these credentials. Run `claude setup-token` on your machine, select **Connect** next to Claude, and paste the token. The browser needs a secure context to encrypt the token for the gateway. The gateway validates it with a token-count request and stores it encrypted. Connect again when a token expires.
 

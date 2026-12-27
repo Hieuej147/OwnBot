@@ -169,6 +169,27 @@ export const gatewayProviderAccounts = pgTable("gateway_provider_accounts", {
   check("gateway_provider_accounts_generation", sql`${t.generation} >= ${t.revision} and ${t.revision} >= 0`),
 ]);
 
+export const gatewaySignInFlows = pgTable("gateway_sign_in_flows", {
+  deployment: text("deployment").notNull(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  provider: text("provider", { enum: ["codex", "claude"] }).notNull(),
+  id: uuid("id").notNull().unique(),
+  session: text("session").notNull(),
+  kind: text("kind", { enum: ["device", "claude_setup_token"] }).notNull(),
+  status: text("status", { enum: ["starting", "connecting", "answered", "ready"] }).notNull(),
+  generation: integer("generation").notNull(),
+  expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  intervalMs: bigint("interval_ms", { mode: "number" }),
+  nextPollAt: bigint("next_poll_at", { mode: "number" }),
+  deviceSecret: text("device_secret"),
+  keyId: uuid("key_id"),
+  leaseId: uuid("lease_id"),
+  leaseUntil: bigint("lease_until", { mode: "number" }),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.provider, t.deployment] }),
+  index("gateway_sign_in_flows_expiry_idx").on(t.deployment, t.expiresAt),
+]);
+
 /** Register each blob before any file is written. A live pointer defers cleanup. */
 export const gatewayAccountBlobCleanup = pgTable("gateway_account_blob_cleanup", {
   blobId: uuid("blob_id").primaryKey(),

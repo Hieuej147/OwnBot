@@ -50,7 +50,7 @@ COPY packages/db/drizzle/ packages/db/drizzle/
 COPY packages/db/builtin-catalog/ packages/db/builtin-catalog/
 COPY infra/compose/api-discovery.mjs infra/compose/supervisor-tunnel.mjs infra/compose/
 COPY THIRD_PARTY_NOTICES ./
-RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model /run/ownbot-supervisor
+RUN install -d -o node -g node -m 0700 /data/artifacts /run/ownbot-model /run/ownbot-supervisor /credentials/accounts
 USER node
 CMD ["node", "apps/server/src/index.ts"]
 

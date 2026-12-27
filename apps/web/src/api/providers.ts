@@ -1,5 +1,5 @@
 import { GatewaySignInAnswerSchema, GatewaySignInFlowSchema, gatewaySignInAnswerContext, type GatewaySignInFlow, PersonalProviderFlowSchema, WorkspaceProvidersSchema, ProviderModelsSchema, ProviderSettingSchema, ProviderSettingsSchema, ProviderUpdatePreferenceSchema, ProviderNativeToolPreferenceSchema, type ProviderNativeToolMode, type PersonalProviderAnswer, type ProviderCommand, type ProviderId } from "@ownbot/contracts";
-import { apiJson, apiNoContent } from "./client";
+import { ApiError, apiJson, apiNoContent } from "./client";
 
 export async function listWorkspaceProviders(signal?: AbortSignal) {
   return WorkspaceProvidersSchema.parse(await apiJson<unknown>("/api/me/providers", { signal })).providers;
@@ -61,8 +61,19 @@ async function gatewayFlow(path: string, options: RequestInit = {}) {
 
 export const startGatewaySignIn = (provider: ProviderId) => gatewayFlow(`${gatewayPath(provider)}/login`);
 
-export const pollGatewaySignIn = (provider: ProviderId, flowId: string, signal: AbortSignal) =>
-  gatewayFlow(`${gatewayPath(provider)}/login/${flowId}/poll`, { signal });
+export async function pollGatewaySignIn(provider: ProviderId, flow: GatewaySignInFlow, signal: AbortSignal) {
+  try {
+    return await gatewayFlow(`${gatewayPath(provider)}/login/${flow.id}/poll`, { signal });
+  } catch (error) {
+    const retryAfterMs = Math.max(1000, Math.min(flow.pollAfterMs ?? 1000, 5000));
+    const unavailable = error instanceof TypeError ||
+      (error instanceof ApiError && [502, 503, 504].includes(error.status));
+    if (unavailable && !signal.aborted && Date.now() + retryAfterMs < flow.expiresAt) {
+      return { ...flow, pollAfterMs: retryAfterMs };
+    }
+    throw error;
+  }
+}
 
 export async function answerGatewaySignIn(provider: ProviderId, flow: GatewaySignInFlow, token: string) {
   if (flow.challenge?.kind !== "claude_setup_token" || !flow.nonce) throw new Error("Setup token challenge is missing");
